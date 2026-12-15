@@ -11,6 +11,7 @@ use gpui::{Image, ImageFormat};
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
+use crate::links::LinkTab;
 
 pub type Handoffs = PinHandoffs<Arc<Image>>;
 
@@ -44,7 +45,7 @@ async fn capture_still(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Opti
 }
 
 impl AppCoordinator {
-    pub(crate) fn hands_off_pin(&self, tab: &TabId) -> bool {
+    pub(crate) fn hands_off_pin(&self, tab: &TabId, link: Option<LinkTab>) -> bool {
         let state = self.store.snapshot();
         let request = {
             let mut bridge = self.bridge.lock();
@@ -68,17 +69,17 @@ impl AppCoordinator {
                 None => None,
             };
             if let Some(me) = me.upgrade() {
-                me.picture_taken(request, state, picture);
+                me.picture_taken(request, state, picture, link);
             }
         });
         true
     }
 
-    fn still_current(&self, request: &HandoffRequest, begun: &BrowserState) -> bool {
+    fn handoff_target(&self, request: &HandoffRequest, begun: &BrowserState) -> Option<TabId> {
         let now = self.store.snapshot();
         let mut bridge = self.bridge.lock();
         bridge.pin_handoffs.note_windows(&now, begun);
-        bridge.pin_handoffs.is_current(request, &now)
+        bridge.pin_handoffs.activation_target(request, &now)
     }
 
     fn picture_taken(
@@ -86,13 +87,11 @@ impl AppCoordinator {
         request: HandoffRequest,
         begun: Arc<BrowserState>,
         picture: Option<Arc<Image>>,
+        link: Option<LinkTab>,
     ) {
-        if !self.still_current(&request, &begun) {
-            self.bridge.lock().pin_handoffs.settle(&request);
-            self.pin_moved();
-            return;
-        }
-        if let Some(picture) = picture {
+        if let Some(picture) = picture
+            && self.handoff_target(&request, &begun).is_some()
+        {
             let now = self.store.snapshot();
             let holder_stays = now
                 .tab(request.holder.as_str())
@@ -114,28 +113,55 @@ impl AppCoordinator {
                     "ardia-pin-handoff",
                     crate::counted::token(),
                     paint_wait(),
-                    move |me| me.commit_handoff(request, begun),
+                    move |me| me.commit_handoff(request, begun, link),
                 );
                 return;
             }
         }
-        self.commit_handoff(request, begun);
+        self.commit_handoff(request, begun, link);
     }
 
-    fn commit_handoff(&self, request: HandoffRequest, begun: Arc<BrowserState>) {
-        let still = self.still_current(&request, &begun);
+    fn commit_handoff(
+        &self,
+        request: HandoffRequest,
+        begun: Arc<BrowserState>,
+        link: Option<LinkTab>,
+    ) {
+        let target = self.handoff_target(&request, &begun);
         self.bridge.lock().pin_handoffs.settle(&request);
-        if still {
+        let background = target.is_none();
+        let matches = link.as_ref().is_none_or(|link| {
+            self.store.read(|state| {
+                state.tabs.get(&request.holder).is_some_and(|page| {
+                    page.id == link.page && page.matches_open_link(link.url.as_str())
+                })
+            })
+        });
+        let mut activated = false;
+        if let Some(tab) = target
+            && matches
+        {
             self.bridge
                 .lock()
                 .pin_handoffs
-                .committing(Some(request.copy.clone()));
-            let done = self.dispatch_action(Action::ActivateTab {
-                tab: request.copy.clone(),
-            });
+                .committing(Some(tab.clone()));
+            let done = self.dispatch_action(Action::ActivateTab { tab });
             self.bridge.lock().pin_handoffs.committing(None);
-            if let Err(problem) = done {
-                log::debug!("the pinned page didn't move: {problem}");
+            match done {
+                Ok(_) => activated = true,
+                Err(problem) => log::debug!("the pinned page didn't move: {problem}"),
+            }
+        }
+        if let Some(link) = link {
+            let replaced = background
+                && matches
+                && (self.bridge.lock().pin_handoffs.has_replacement(&request)
+                    || self.store.read(|s| {
+                        s.active_tab(link.window.as_str())
+                            .is_some_and(|page| page.id == link.page)
+                    }));
+            if !(replaced || activated && self.finish_link_activation(&link)) {
+                self.open_interrupted_link(link, &begun, background);
             }
         }
         let unbridged = self
@@ -147,6 +173,51 @@ impl AppCoordinator {
             self.signal.emit(HostTopics::PAGE);
         }
         self.pin_moved();
+    }
+
+    fn open_interrupted_link(&self, link: LinkTab, begun: &BrowserState, background: bool) {
+        let Some(original) = begun.tabs.get(&link.tab) else {
+            return;
+        };
+        let state = self.store.snapshot();
+        let Some(profile) = state.profiles.get(&original.profile_id) else {
+            return;
+        };
+        if original
+            .container_id
+            .as_ref()
+            .is_some_and(|id| profile.container(id).is_none())
+        {
+            return;
+        }
+        let tab = ardia_state::NewTab {
+            url: Some(link.url.into()),
+            profile: Some(original.profile_id.clone()),
+            container: original.container_id.clone(),
+            background,
+            by_page: link.opener.is_some(),
+            opener: link.opener.filter(|id| {
+                state.tabs.get(id).is_some_and(|t| {
+                    t.window_id == link.destination
+                        && t.profile_id == original.profile_id
+                        && t.container_id == original.container_id
+                })
+            }),
+            ..Default::default()
+        };
+        let opened = self.dispatch_quietly(Action::NewTab {
+            window: link.destination.clone(),
+            tab,
+        });
+        if !background && opened.is_some() {
+            self.focus_link_window(link.destination);
+        }
+        if let (Some(group), Some(tab)) = (link.group, opened.and_then(|o| o.tab)) {
+            self.dispatch_quietly(Action::AddToGroup {
+                group,
+                tabs: vec![tab],
+            });
+        }
     }
 
     pub(crate) fn pin_moving(&self, tab: &TabId) -> Option<oneshot::Receiver<()>> {
@@ -203,6 +274,142 @@ fn paint_wait() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    enum Interruption {
+        SelectAnother,
+        Navigate,
+        Repeat,
+    }
+
+    fn interrupt_link_handoff(interruption: Interruption) {
+        use ardia_state::{BrowserStore, NewTab, ids::IdGen, model::TabPin, windows::WindowKind};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1,
+            ),
+            IdGen::with_launch("pin-link"),
+        ));
+        let open = || {
+            store
+                .dispatch(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://notes.test/".into()),
+                    frame: None,
+                })
+                .unwrap()
+                .window
+                .unwrap()
+        };
+        let first = open();
+        let second = open();
+        let url = "https://docs.test/original";
+        let page = store
+            .dispatch(Action::NewTab {
+                window: first,
+                tab: NewTab {
+                    url: Some(url.into()),
+                    pin: Some(TabPin::Row),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("switchToExistingTab", "sameWindow"),
+                from_sync: false,
+            })
+            .unwrap();
+        let app = AppCoordinator::new(
+            store.clone(),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            Default::default(),
+        );
+        let before = store.snapshot();
+        let profile = &before.tabs[&page].profile_id;
+        let link =
+            crate::links::existing_tab(&before, &second, profile, url, None, None, None).unwrap();
+        let request = app
+            .bridge
+            .lock()
+            .pin_handoffs
+            .begin(&before, &link.tab)
+            .unwrap();
+        if matches!(interruption, Interruption::Repeat) {
+            let newer = app
+                .bridge
+                .lock()
+                .pin_handoffs
+                .begin(&before, &link.tab)
+                .unwrap();
+            let again =
+                crate::links::existing_tab(&before, &second, profile, url, None, None, None)
+                    .unwrap();
+            app.picture_taken(request, before.clone(), None, Some(link));
+            app.picture_taken(newer, before.clone(), None, Some(again));
+            let after = store.snapshot();
+            assert_eq!(after.tabs.len(), before.tabs.len());
+            assert_eq!(after.active_tab(second.as_str()).unwrap().id, page);
+            return;
+        }
+        let cancel = matches!(interruption, Interruption::SelectAnother);
+        if cancel {
+            store
+                .dispatch(Action::NewTab {
+                    window: second.clone(),
+                    tab: NewTab {
+                        url: Some("https://newer.test/".into()),
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+        } else {
+            store
+                .dispatch(Action::Navigate {
+                    tab: page.clone(),
+                    input: "https://docs.test/other".into(),
+                })
+                .unwrap();
+        }
+        let selected = store
+            .snapshot()
+            .active_tab(second.as_str())
+            .unwrap()
+            .id
+            .clone();
+        app.picture_taken(request, before, None, Some(link));
+        let after = store.snapshot();
+        assert_ne!(after.tabs[&page].window_id, second);
+        assert!(
+            after
+                .tabs
+                .values()
+                .any(|t| t.window_id == second && t.pin.is_none() && t.url == url)
+        );
+        if cancel {
+            assert_eq!(after.active_tab(second.as_str()).unwrap().id, selected);
+        }
+    }
+
+    #[test]
+    fn a_link_survives_a_cancelled_pin_handoff_in_the_background() {
+        interrupt_link_handoff(Interruption::SelectAnother);
+    }
+
+    #[test]
+    fn a_link_does_not_move_a_pin_that_navigated_during_capture() {
+        interrupt_link_handoff(Interruption::Navigate);
+    }
+
+    #[test]
+    fn repeated_links_during_capture_only_move_the_pin_once() {
+        interrupt_link_handoff(Interruption::Repeat);
+    }
 
     #[test]
     fn screenshots_decode_from_devtools_replies() {

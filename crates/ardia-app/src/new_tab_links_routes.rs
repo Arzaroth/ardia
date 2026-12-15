@@ -576,6 +576,47 @@ fn peeked(f: &Fixture, link: EngineTabId) -> Option<bool> {
 }
 
 #[test]
+fn a_clicked_link_reuses_the_rewritten_destination_before_listing_a_tab() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let f = Fixture::answering("reuse-link");
+    let main = f.window_of(WindowKind::Main);
+    let opener = page_opener(&f);
+    f.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("newTabLinksOpenIn", "tab")
+                .set("switchToExistingTab", "sameWindow"),
+            from_sync: false,
+        })
+        .expect("settings");
+    let target = f
+        .app
+        .dispatch_action(Action::NewTab {
+            window: main.clone(),
+            tab: ardia_state::NewTab {
+                url: Some(REWRITTEN.into()),
+                background: true,
+                ..Default::default()
+            },
+        })
+        .expect("open destination")
+        .tab
+        .expect("destination");
+    f.pump();
+    let tabs = f.app.store().snapshot().tabs.len();
+    assert_eq!(f.active_in(&main), opener);
+    let link = f.click_link_from(&opener);
+    assert!(f.until_answering(rewrite_links_only, PATIENCE, || {
+        f.app.state_tab(link).is_some() || f.engine.tab_info(link).is_err()
+    }));
+    f.pump();
+    assert_eq!(f.active_in(&main), target);
+    assert_eq!(f.app.store().snapshot().tabs.len(), tabs);
+    assert!(f.app.state_tab(link).is_none());
+    assert!(f.engine.tab_info(link).is_err());
+}
+
+#[test]
 fn a_clicked_link_is_matched_and_opens_where_new_tab_links_go() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let _started = crate::telemetry::test_client::start_isolated(true);

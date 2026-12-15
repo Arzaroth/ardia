@@ -50,6 +50,9 @@ Ardia never creates the folder. `ardia config init` does, or the user does.
   `websiteEngines`, `protectedVideoInWebKit`, `offerWebKitForProtectedVideo`, `engineSwitchKeepsPage`,
   `engineSwitchAsksAboutUnsavedWork`, `engineSwitchCarriesSiteData`, `webKitFraudWarnings`. `searchEngine` must name an engine that already exists (built in, or
   one the user added in Settings).
+- `switchToExistingTab` controls **Settings › Tabs › Links › Switch to existing tabs**. It defaults to `off`.
+  Use `sameWindow` to look for an open tab in the link’s destination window or `everywhere` to include other
+  windows in the same profile. Links routed to Peek or Little Ardia keep their usual behavior.
 - `interfaceScale` (0.8 to 1.5 in steps of 0.05, default 1; this Mac only, not synced) is Settings › Appearance ›
   Interface size: it scales the whole app's UI, not web pages, and applies live.
 - `sidebarTextSize` (`default`, `large`, `larger`, or a whole number of points from 11 to 20; this Mac only, not

@@ -64,6 +64,12 @@ impl<P: Clone> PinHandoffs<P> {
         family_key(s, tab).is_some_and(|family| self.pending.contains_key(&family))
     }
 
+    pub fn has_replacement(&self, request: &HandoffRequest) -> bool {
+        self.pending.get(&request.family).is_some_and(|token| {
+            *token != request.token && self.latest_in.get(&request.target) == Some(token)
+        })
+    }
+
     pub fn is_committing(&self, copy: &TabId) -> bool {
         self.committing.as_ref() == Some(copy)
     }
@@ -112,15 +118,33 @@ impl<P: Clone> PinHandoffs<P> {
         }
     }
 
-    pub fn is_current(&self, request: &HandoffRequest, s: &BrowserState) -> bool {
-        self.pending.get(&request.family) == Some(&request.token)
-            && self.latest_in.get(&request.target) == Some(&request.token)
+    pub fn activation_target(&self, request: &HandoffRequest, s: &BrowserState) -> Option<TabId> {
+        if self.pending.get(&request.family) != Some(&request.token)
+            || self.latest_in.get(&request.target) != Some(&request.token)
+        {
+            return None;
+        }
+        let active = active_in(s, &request.target);
+        let returned = !s.windows.contains_key(&request.source)
+            && !s.tabs.contains_key(&request.copy)
             && s.tabs
-                .get(&request.copy)
-                .is_some_and(|t| t.window_id == request.target)
-            && active_in(s, &request.target) == request.before
-            && self.interaction_in(&request.target) == request.intent
-            && holder_of(s, &request.copy).is_some()
+                .get(&request.holder)
+                .is_some_and(|t| t.window_id == request.target && t.page.has_page());
+        if returned
+            && request.before.as_ref() == Some(&request.copy)
+            && active.as_ref() == Some(&request.holder)
+        {
+            return active;
+        }
+        if active != request.before || self.interaction_in(&request.target) != request.intent {
+            return None;
+        }
+        if returned {
+            return Some(request.holder.clone());
+        }
+        let tab = s.tabs.get(&request.copy)?;
+        (tab.window_id == request.target && holder_of(s, &request.copy).is_some())
+            .then(|| request.copy.clone())
     }
 
     pub fn settle(&mut self, request: &HandoffRequest) {
@@ -196,6 +220,46 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_source_during_capture_keeps_the_surviving_page_available() {
+        let mut state = shared();
+        let copy = TabId::new("b");
+        for tab in Arc::make_mut(&mut state.tabs)
+            .values_mut()
+            .filter(|t| t.pin.is_some())
+        {
+            Arc::make_mut(tab).pin = Some(crate::model::TabPin::Row);
+        }
+        let swapped = swap_pin_page(&state, &copy).unwrap();
+        let frozen = swap_pin_page(&swapped.state, &copy).unwrap().state;
+        let store =
+            crate::BrowserStore::in_memory(frozen, crate::ids::IdGen::with_launch("handoff"));
+        store
+            .dispatch(crate::Action::ActivateTab {
+                tab: TabId::new("c"),
+            })
+            .unwrap();
+        let before = store.snapshot();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let request = handoffs.begin(&before, &copy).unwrap();
+        store
+            .dispatch(crate::Action::CloseWindow {
+                window: request.source.clone(),
+            })
+            .unwrap();
+        let now = store.snapshot();
+        handoffs.note_windows(&now, &before);
+        assert!(!now.tabs.contains_key(&copy));
+        assert_eq!(now.tabs[&request.holder].window_id, request.target);
+        let tab = handoffs.activation_target(&request, &now).unwrap();
+        assert_eq!(tab, request.holder);
+        store.dispatch(crate::Action::ActivateTab { tab }).unwrap();
+        assert_eq!(
+            active_in(&store.snapshot(), &request.target),
+            Some(request.holder)
+        );
+    }
+
+    #[test]
     fn a_handoff_stays_current_until_the_window_moves_on() {
         let s = shared();
         let copy = TabId::new("b");
@@ -204,7 +268,7 @@ mod tests {
         let request = handoffs.begin(&s, &copy).unwrap();
         assert!(request.on_screen);
         assert_eq!(request.source.as_str(), "w1");
-        assert!(handoffs.is_current(&request, &s));
+        assert!(handoffs.activation_target(&request, &s).is_some());
         let mut moved = s.clone();
         let mut w = (*moved.windows[&WindowId::new("w2")]).clone();
         w.active_tab_ids
@@ -212,12 +276,12 @@ mod tests {
         w.chrome.popover = Some(crate::windows::Popover::Custom("x".into()));
         Arc::make_mut(&mut moved.windows).insert(w.id.clone(), Arc::new(w));
         handoffs.note_windows(&moved, &s);
-        assert!(!handoffs.is_current(&request, &moved));
+        assert!(handoffs.activation_target(&request, &moved).is_none());
         let newer = handoffs.begin(&s, &copy).unwrap();
-        assert!(!handoffs.is_current(&request, &s));
-        assert!(handoffs.is_current(&newer, &s));
+        assert!(handoffs.activation_target(&request, &s).is_none());
+        assert!(handoffs.activation_target(&newer, &s).is_some());
         handoffs.settle(&newer);
-        assert!(!handoffs.is_current(&newer, &s));
+        assert!(handoffs.activation_target(&newer, &s).is_none());
     }
 
     #[test]

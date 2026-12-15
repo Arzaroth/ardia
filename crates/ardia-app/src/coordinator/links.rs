@@ -278,6 +278,47 @@ impl AppCoordinator {
         );
     }
 
+    pub(crate) fn activate_link_tab(&self, target: crate::links::LinkTab) -> bool {
+        let tab = target.tab.clone();
+        if tab != target.page {
+            return self.hands_off_pin(&tab, Some(target));
+        }
+        if self.dispatch_action(Action::ActivateTab { tab }).is_err() {
+            return false;
+        }
+        self.finish_link_activation(&target)
+    }
+
+    pub(crate) fn finish_link_activation(&self, target: &crate::links::LinkTab) -> bool {
+        let window = target.window.clone();
+        let state = self.store.snapshot();
+        let Some(page) = state
+            .active_tab(window.as_str())
+            .filter(|page| page.id == target.page && page.matches_open_link(target.url.as_str()))
+        else {
+            return false;
+        };
+        if let Some(input) = target.anchor(page) {
+            crate::control_decide::passing_gate(|| {
+                self.dispatch_action(Action::Navigate {
+                    tab: page.id.clone(),
+                    input,
+                })
+            })
+            .ok();
+        }
+        self.focus_link_window(window);
+        ardia_telemetry::counts::count("links_switched_to_existing_tab");
+        true
+    }
+
+    pub(crate) fn focus_link_window(&self, window: ardia_state::WindowId) {
+        self.dispatch_quietly(Action::FocusWindow {
+            window: window.clone(),
+        });
+        self.effect(ShellEffect::FocusWindow { window });
+    }
+
     pub(crate) fn open_planned_link(
         &self,
         url: String,
@@ -309,13 +350,28 @@ impl AppCoordinator {
                 profile,
                 group,
             } => {
-                let index = group
+                if let Some(target) = crate::links::existing_tab(
+                    &state,
+                    &window,
+                    &profile,
+                    &url,
+                    None,
+                    None,
+                    group.as_ref(),
+                ) && self.activate_link_tab(target)
+                {
+                    return;
+                }
+                let previous = group
                     .is_none()
-                    .then(|| crate::links::app_link_index(&state, &window, &profile, batch.index))
-                    .flatten();
-                let after = (group.is_none() && index.is_none())
                     .then(|| opened.last(&window, &profile))
                     .flatten();
+                let batch_index = previous.as_ref().map_or(0, |(_, count)| *count);
+                let index = group
+                    .is_none()
+                    .then(|| crate::links::app_link_index(&state, &window, &profile, batch_index))
+                    .flatten();
+                let after = previous.filter(|_| index.is_none()).map(|(tab, _)| tab);
                 let outcome = self.dispatch_quietly(Action::NewTab {
                     window: window.clone(),
                     tab: ardia_state::NewTab {

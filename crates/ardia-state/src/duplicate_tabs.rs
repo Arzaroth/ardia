@@ -1,9 +1,114 @@
 use ardia_browsing_core::duplicates::{DuplicateCandidate, duplicate_ids};
 
 use crate::TabId;
+use crate::actions::PageUpdate;
+use crate::model::Millis;
 use crate::state::BrowserState;
+use crate::tabs::Tab;
 
 pub use ardia_browsing_core::duplicates::{PageKey, same_page_key};
+
+const OPENING_QUERY_WINDOW_MS: Millis = 10_000;
+
+fn link_page_key(url: &str) -> &str {
+    let (page, fragment) = url.split_once('#').unwrap_or((url, ""));
+    if fragment.starts_with('/') || fragment.starts_with("!/") {
+        return url;
+    }
+    if page.contains('?') {
+        return page;
+    }
+    same_page_key(page).0
+}
+
+fn added_query(original: &str, landed: &str) -> bool {
+    !original.contains(['?', '#'])
+        && !landed.contains('#')
+        && landed
+            .split_once('?')
+            .is_some_and(|(path, query)| !query.is_empty() && link_page_key(path) == original)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpeningLink {
+    #[default]
+    Current,
+    QueryAdded,
+}
+
+impl OpeningLink {
+    pub fn is_current(&self) -> bool {
+        *self == Self::Current
+    }
+}
+
+impl Tab {
+    pub fn matches_open_link(&self, url: &str) -> bool {
+        let key = link_page_key(url);
+        let current = link_page_key(self.live.navigation.as_deref().unwrap_or(&self.url));
+        current == key
+            || (self.opening_link == OpeningLink::QueryAdded && added_query(key, current))
+    }
+
+    pub(crate) fn same_link_page(&self, url: &str) -> bool {
+        link_page_key(&self.url) == link_page_key(url)
+    }
+
+    pub fn replace_synced_url(&mut self, url: &str) {
+        if !self.same_link_page(url) {
+            self.opening_link = OpeningLink::Current;
+            self.live.opening_started_at = None;
+        }
+        url.clone_into(&mut self.url);
+    }
+
+    pub(crate) fn copy_link_from(&mut self, from: &Tab) {
+        self.url.clone_from(&from.url);
+        self.opening_link = from.opening_link;
+    }
+
+    pub(crate) fn has_same_link(&self, other: &Tab) -> bool {
+        self.url == other.url && self.opening_link == other.opening_link
+    }
+
+    pub(crate) fn start_link_navigation(&mut self, url: &str, now: Millis) {
+        self.live.opening_started_at = self.url.is_empty().then_some(now);
+        if !self.same_link_page(url) {
+            self.opening_link = OpeningLink::Current;
+        }
+        if self.url.is_empty() {
+            self.url = url.to_owned();
+        }
+    }
+
+    pub(crate) fn note_link_navigation(&mut self, update: &PageUpdate, now: Millis) {
+        if self.live.opening_started_at.is_some()
+            && (update.requested.is_some() || update.can_go_back == Some(true))
+        {
+            self.live.opening_started_at = None;
+        }
+        if self.opening_link.is_current() && self.live.opening_started_at.is_none() {
+            return;
+        }
+        let Some(next) = update.url.as_deref().filter(|url| *url != self.url) else {
+            return;
+        };
+        let old = link_page_key(&self.url);
+        let next = link_page_key(next);
+        if old != next {
+            let added = self.live.opening_started_at.take().is_some_and(|start| {
+                (0..=OPENING_QUERY_WINDOW_MS).contains(&now.saturating_sub(start))
+                    && added_query(old, next)
+            });
+            self.opening_link = if added {
+                OpeningLink::QueryAdded
+            } else {
+                OpeningLink::Current
+            };
+        }
+    }
+}
 
 pub fn duplicate_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
     let tabs = state.view_tabs(window, None);
@@ -71,6 +176,144 @@ mod tests {
             ids.push(outcome.tab.expect("a new tab"));
         }
         (store, window, ids)
+    }
+
+    #[test]
+    fn opening_links_keep_slashes_in_query_values() {
+        let (store, _, ids) = store_with(&["https://a.test/page?next=/folder/"]);
+        let state = store.snapshot();
+        let tab = &state.tabs[&ids[0]];
+        assert!(tab.matches_open_link("https://a.test/page?next=/folder/#top"));
+        assert!(!tab.matches_open_link("https://a.test/page?next=/folder"));
+    }
+
+    #[test]
+    fn opening_links_survive_close_and_reopen_without_restarting_the_timer() {
+        let url = "https://a.test/artifact";
+        let (store, window, ids) = store_with(&[url]);
+        let at = store.snapshot().tabs[&ids[0]].created_at;
+        store
+            .dispatch_at(
+                Action::UpdatePage {
+                    tab: ids[0].clone(),
+                    update: PageUpdate {
+                        url: Some(format!("{url}?sk=42")),
+                        ..Default::default()
+                    },
+                },
+                at + 100,
+            )
+            .unwrap();
+        store
+            .dispatch(Action::CloseTabs {
+                tabs: ids,
+                last_closes_window: false,
+            })
+            .unwrap();
+        let reopened = store
+            .dispatch(Action::ReopenClosed {
+                window: Some(window),
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        let state = store.snapshot();
+        let tab = &state.tabs[&reopened];
+        assert!(tab.matches_open_link(url));
+        assert!(tab.live.opening_started_at.is_none());
+    }
+
+    #[test]
+    fn only_a_fresh_query_addition_without_another_history_entry_matches_the_opening_link() {
+        const OPEN: &str = "https://a.test/artifact/1";
+        const LANDED: &str = "https://a.test/artifact/1?sk=one";
+        let (store, _, ids) = store_with(&[OPEN, OPEN, OPEN, OPEN, OPEN, OPEN, LANDED]);
+        let update = |i: usize, url: &str, elapsed, back| {
+            let tab = &ids[i];
+            let at = store.snapshot().tabs[tab].created_at + elapsed;
+            store
+                .dispatch_at(
+                    Action::UpdatePage {
+                        tab: tab.clone(),
+                        update: PageUpdate {
+                            url: Some(url.into()),
+                            can_go_back: Some(back),
+                            ..Default::default()
+                        },
+                    },
+                    at,
+                )
+                .unwrap();
+        };
+        let matches = |i: usize, url: &str| store.snapshot().tabs[&ids[i]].matches_open_link(url);
+        let pending = serde_json::to_value(store.snapshot().tabs[&ids[0]].as_ref()).unwrap();
+        assert!(pending.get("openingLink").is_none());
+        update(0, LANDED, 100, false);
+        assert!(matches(0, OPEN));
+        assert!(matches(0, LANDED));
+        store
+            .dispatch(Action::SleepTabs {
+                tabs: vec![ids[0].clone()],
+            })
+            .unwrap();
+        assert!(matches(0, OPEN));
+        let saved = serde_json::to_value(store.snapshot().tabs[&ids[0]].as_ref()).unwrap();
+        let restored: Tab = serde_json::from_value(saved).unwrap();
+        assert!(restored.matches_open_link(OPEN));
+        let tab = ids[0].clone();
+        for fragment in ["install", "next"] {
+            let input = format!("{LANDED}#{fragment}");
+            store
+                .dispatch(Action::Navigate {
+                    tab: tab.clone(),
+                    input: input.clone(),
+                })
+                .unwrap();
+            update(0, &input, 200, true);
+            assert!(matches(0, OPEN));
+        }
+        assert!(!matches(0, "https://a.test/artifact/1?sk=two"));
+        update(0, "https://a.test/artifact/1?sk=two", 200, false);
+        assert!(!matches(0, OPEN));
+        update(1, LANDED, OPENING_QUERY_WINDOW_MS + 1, false);
+        update(2, LANDED, 100, true);
+        update(3, "https://b.test/artifact/1?sk=one", 100, false);
+        update(4, "https://a.test/artifact/2?sk=one", 100, false);
+        update(5, "https://a.test/elsewhere", 100, false);
+        update(5, LANDED, 200, false);
+        for i in 1..=6 {
+            assert!(!matches(i, OPEN), "tab {i}");
+        }
+    }
+
+    #[test]
+    fn opening_time_starts_when_a_blank_tab_first_navigates() {
+        let (store, _, ids) = store_with(&[""]);
+        let tab = ids[0].clone();
+        let now = store.snapshot().tabs[&tab].created_at + 60_000;
+        let link = "https://a.test/artifact";
+        store
+            .dispatch_at(
+                Action::Navigate {
+                    tab: tab.clone(),
+                    input: link.into(),
+                },
+                now,
+            )
+            .unwrap();
+        store
+            .dispatch_at(
+                Action::UpdatePage {
+                    tab: tab.clone(),
+                    update: PageUpdate {
+                        url: Some(format!("{link}?sk=one")),
+                        ..Default::default()
+                    },
+                },
+                now + 100,
+            )
+            .unwrap();
+        assert!(store.snapshot().tabs[&tab].matches_open_link(link));
     }
 
     #[test]
