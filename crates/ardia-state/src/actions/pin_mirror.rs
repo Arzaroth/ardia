@@ -885,6 +885,7 @@ impl Tx<'_> {
             let mut found = same
                 .iter()
                 .find(|m| m.page.has_page())
+                .or_else(|| same.iter().find(|m| !pin_home(m).is_empty()))
                 .or_else(|| same.first())
                 .map(|m| Arc::clone(m));
             if found.is_none() && tile {
