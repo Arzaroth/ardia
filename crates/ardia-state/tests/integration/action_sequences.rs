@@ -880,6 +880,34 @@ fn forgetting_a_tab_after_duplicating_a_pinned_automatic_group_keeps_pins_on_top
 }
 
 #[test]
+fn a_moved_top_app_merged_with_its_blank_mirror_keeps_its_page_as_home() {
+    use Op::*;
+    let ops = [
+        OpenWindow(0, false),
+        Pin(151, 1),
+        Move(121, 188, 1),
+        Commit(187, false),
+        Pin(0, 2),
+        Group(vec![16, 189]),
+    ];
+    let mut w = World::new();
+    w.open();
+    for op in &ops {
+        if let Some(action) = action(&w.state, op) {
+            w.act(action);
+        }
+    }
+    let tile = w
+        .state
+        .tabs
+        .values()
+        .find(|t| t.pin == Some(TabPin::TILE) && !t.url.is_empty())
+        .expect("the merged tile");
+    assert_eq!(tile.pinned_url.as_deref(), Some(tile.url.as_str()));
+    restores_each_window_unchanged(&ops).unwrap();
+}
+
+#[test]
 fn moving_a_block_that_names_a_tab_twice_lists_it_once() {
     use Op::*;
     replay(&[
