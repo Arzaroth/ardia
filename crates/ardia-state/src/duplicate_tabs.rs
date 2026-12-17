@@ -11,14 +11,14 @@ pub use ardia_browsing_core::duplicates::{PageKey, same_page_key};
 const OPENING_QUERY_WINDOW_MS: Millis = 10_000;
 
 fn link_page_key(url: &str) -> &str {
-    let (page, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let (document, fragment) = url.split_once('#').unwrap_or((url, ""));
     if fragment.starts_with('/') || fragment.starts_with("!/") {
-        return url;
+        return url.strip_suffix('/').unwrap_or(url);
     }
-    if page.contains('?') {
-        return page;
+    if document.contains('?') {
+        return document;
     }
-    same_page_key(page).0
+    same_page_key(url).0
 }
 
 fn added_query(original: &str, landed: &str) -> bool {

@@ -264,9 +264,12 @@ pub(crate) fn existing_tab(
             (Some(&page.id) != opener && page.matches_open_link(url.as_str()))
                 .then_some((tab, page))
         })
-        .max_by_key(|(tab, _)| {
+        .max_by_key(|(tab, page)| {
+            let current = page.live.navigation.as_deref().unwrap_or(&page.url);
             (
                 &tab.window_id == window,
+                current.split_once('#').map_or("", |(_, fragment)| fragment)
+                    == url.fragment().unwrap_or_default(),
                 tab.last_active_at,
                 state
                     .active_tab(tab.window_id.as_str())
@@ -1383,6 +1386,29 @@ mod tests {
 
         fn tabs_in_main_windows() -> SettingsPatch {
             SettingsPatch::new().set("openLinksInLittleArdia", false)
+        }
+
+        #[test]
+        fn incoming_links_prefer_the_tab_already_showing_the_requested_screen() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows());
+            let inbox = "https://mail.test/mail/u/0/#inbox";
+            for url in [inbox, "https://mail.test/mail/u/0/#spam"] {
+                app.open_url(url);
+                settle(&app);
+            }
+            let before = app.store().snapshot();
+            let tab = before.tabs.values().find(|t| t.url == inbox).unwrap();
+            app.dispatch_action(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("switchToExistingTab", "sameWindow"),
+                from_sync: false,
+            })
+            .unwrap();
+            app.open_url(inbox);
+            settle(&app);
+            let after = app.store().snapshot();
+            assert_eq!(after.tabs.len(), before.tabs.len());
+            assert_eq!(after.active_tab(tab.window_id.as_str()).unwrap().id, tab.id);
         }
 
         #[test]
