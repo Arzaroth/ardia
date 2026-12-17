@@ -102,9 +102,7 @@ impl AppCoordinator {
                     .pin_handoffs
                     .keep_frame(&request.copy, Arc::clone(&picture));
                 if request.on_screen && holder_stays {
-                    bridge
-                        .pin_handoffs
-                        .bridge(&request.source, &request.copy, picture);
+                    bridge.pin_handoffs.bridge(&request, picture);
                 }
             }
             if request.on_screen && holder_stays {
@@ -164,11 +162,7 @@ impl AppCoordinator {
                 self.open_interrupted_link(link, &begun, background);
             }
         }
-        let unbridged = self
-            .bridge
-            .lock()
-            .pin_handoffs
-            .unbridge(&request.source, &request.copy);
+        let unbridged = self.bridge.lock().pin_handoffs.unbridge(&request);
         if unbridged {
             self.signal.emit(HostTopics::PAGE);
         }
@@ -187,6 +181,23 @@ impl AppCoordinator {
             .container_id
             .as_ref()
             .is_some_and(|id| profile.container(id).is_none())
+        {
+            return;
+        }
+        if background
+            && state.tabs.values().any(|tab| {
+                tab.window_id == link.destination
+                    && tab.profile_id == original.profile_id
+                    && tab.container_id == original.container_id
+                    && !begun.tabs.contains_key(&tab.id)
+                    && tab.pin.is_none()
+                    && !tab.live.peek
+                    && tab.matches_open_link(link.url.as_str())
+                    && link.anchor(tab).is_none()
+                    && link.group.as_ref().is_none_or(|id| {
+                        state.group_of(tab.id.as_str()).is_some_and(|g| &g.id == id)
+                    })
+            })
         {
             return;
         }
@@ -279,6 +290,7 @@ mod tests {
         SelectAnother,
         Navigate,
         Repeat,
+        CancelRepeated,
     }
 
     fn interrupt_link_handoff(interruption: Interruption) {
@@ -357,7 +369,15 @@ mod tests {
             assert_eq!(after.active_tab(second.as_str()).unwrap().id, page);
             return;
         }
-        let cancel = matches!(interruption, Interruption::SelectAnother);
+        let repeated = matches!(interruption, Interruption::CancelRepeated);
+        let newer = repeated.then(|| {
+            app.bridge
+                .lock()
+                .pin_handoffs
+                .begin(&before, &link.tab)
+                .unwrap()
+        });
+        let cancel = repeated || matches!(interruption, Interruption::SelectAnother);
         if cancel {
             store
                 .dispatch(Action::NewTab {
@@ -382,14 +402,22 @@ mod tests {
             .unwrap()
             .id
             .clone();
+        if let Some(newer) = newer {
+            let again =
+                crate::links::existing_tab(&before, &second, profile, url, None, None, None)
+                    .unwrap();
+            app.picture_taken(newer, before.clone(), None, Some(again));
+        }
         app.picture_taken(request, before, None, Some(link));
         let after = store.snapshot();
         assert_ne!(after.tabs[&page].window_id, second);
-        assert!(
+        assert_eq!(
             after
                 .tabs
                 .values()
-                .any(|t| t.window_id == second && t.pin.is_none() && t.url == url)
+                .filter(|t| t.window_id == second && t.pin.is_none() && t.url == url)
+                .count(),
+            1
         );
         if cancel {
             assert_eq!(after.active_tab(second.as_str()).unwrap().id, selected);
@@ -409,6 +437,11 @@ mod tests {
     #[test]
     fn repeated_links_during_capture_only_move_the_pin_once() {
         interrupt_link_handoff(Interruption::Repeat);
+    }
+
+    #[test]
+    fn cancelled_repeated_links_open_once_when_captures_finish_in_reverse() {
+        interrupt_link_handoff(Interruption::CancelRepeated);
     }
 
     #[test]

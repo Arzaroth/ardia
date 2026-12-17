@@ -28,7 +28,7 @@ pub struct PinHandoffs<P> {
     latest_in: HashMap<WindowId, u64>,
     interactions: HashMap<WindowId, u64>,
     frames: HashMap<TabId, P>,
-    bridges: HashMap<WindowId, (TabId, P)>,
+    bridges: HashMap<WindowId, (u64, TabId, P)>,
     committing: Option<TabId>,
 }
 
@@ -160,13 +160,20 @@ impl<P: Clone> PinHandoffs<P> {
         self.frames.insert(copy.clone(), picture);
     }
 
-    pub fn bridge(&mut self, window: &WindowId, copy: &TabId, picture: P) {
-        self.bridges.insert(window.clone(), (copy.clone(), picture));
+    pub fn bridge(&mut self, request: &HandoffRequest, picture: P) {
+        self.bridges.insert(
+            request.source.clone(),
+            (request.token, request.copy.clone(), picture),
+        );
     }
 
-    pub fn unbridge(&mut self, window: &WindowId, copy: &TabId) -> bool {
-        if self.bridges.get(window).is_some_and(|(c, _)| c == copy) {
-            self.bridges.remove(window);
+    pub fn unbridge(&mut self, request: &HandoffRequest) -> bool {
+        if self
+            .bridges
+            .get(&request.source)
+            .is_some_and(|(token, _, _)| *token == request.token)
+        {
+            self.bridges.remove(&request.source);
             return true;
         }
         false
@@ -186,11 +193,11 @@ impl<P: Clone> PinHandoffs<P> {
                 .frames
                 .get(tab)
                 .cloned()
-                .or_else(|| self.bridges.get(window).map(|(_, p)| p.clone())),
+                .or_else(|| self.bridges.get(window).map(|(_, _, p)| p.clone())),
             None => self
                 .bridges
                 .get(window)
-                .map(|(copy, p)| self.frames.get(copy).cloned().unwrap_or_else(|| p.clone())),
+                .map(|(_, copy, p)| self.frames.get(copy).cloned().unwrap_or_else(|| p.clone())),
         }
     }
 
@@ -201,7 +208,7 @@ impl<P: Clone> PinHandoffs<P> {
 
     pub fn forget_stale(&mut self, s: &BrowserState) -> bool {
         let before = self.frames.len();
-        let bridged: Vec<TabId> = self.bridges.values().map(|(c, _)| c.clone()).collect();
+        let bridged: Vec<TabId> = self.bridges.values().map(|(_, c, _)| c.clone()).collect();
         self.frames.retain(|id, _| {
             holder_of_page(s.tabs.get(id).map(|t| &**t)).is_some() || bridged.contains(id)
         });
@@ -290,10 +297,13 @@ mod tests {
         let copy = TabId::new("b");
         let mut handoffs = PinHandoffs::<u8>::default();
         handoffs.keep_frame(&copy, 7);
-        handoffs.bridge(&WindowId::new("w1"), &copy, 7);
+        let first = handoffs.begin(&s, &copy).unwrap();
+        let next = handoffs.begin(&s, &copy).unwrap();
+        handoffs.bridge(&next, 7);
+        assert!(!handoffs.unbridge(&first));
         assert_eq!(handoffs.picture_in(&s, &WindowId::new("w1")), Some(7));
         let swapped = swap_pin_page(&s, &copy).unwrap().state;
-        assert!(handoffs.unbridge(&WindowId::new("w1"), &copy));
+        assert!(handoffs.unbridge(&next));
         assert_eq!(handoffs.picture_in(&swapped, &WindowId::new("w1")), Some(7));
         assert_eq!(handoffs.picture_in(&swapped, &WindowId::new("w2")), None);
         assert!(!handoffs.forget_stale(&swapped));
