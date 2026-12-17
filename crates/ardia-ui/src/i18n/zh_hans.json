@@ -2407,7 +2407,7 @@
  "When Ardia quits": "退出 Ardia 时",
  "When a Chromium page can't play protected video, Ardia offers to open it in WebKit.": "Chromium 无法播放受保护的视频时，Ardia 会建议用 WebKit 打开。",
  "When a hidden tab keeps the processor busy for 2 minutes.": "当隐藏的标签页持续占用处理器达 2 分钟时提醒。",
- "When a link is already open in this profile, switch to its tab instead of opening a duplicate.": "如果链接已在当前个人资料中打开，则切换到对应的标签页，避免重复打开。",
+ "Reuse tabs in this profile when a link would open a new tab. Peek and Little Ardia take priority.": "当链接原本会在新标签页中打开时，复用当前个人资料中的标签页。优先使用预览和 Little Ardia。",
  "When battery is low": "电量不足时",
  "When unplugged": "使用电池时",
  "When you click a link that would open a new tab.": "点击原本会打开新标签页的链接时生效。",

@@ -57,6 +57,9 @@ impl AppCoordinator {
         let Some(request) = request else {
             return false;
         };
+        if let Some(batch) = link.as_ref().and_then(|link| link.batch) {
+            self.hold_link_batch(batch);
+        }
         let capture = if request.on_screen {
             self.engine().zip(self.engine_tab(&request.holder))
         } else {
@@ -126,13 +129,17 @@ impl AppCoordinator {
         link: Option<LinkTab>,
     ) {
         let target = self.handoff_target(&request, &begun);
-        self.bridge.lock().pin_handoffs.settle(&request);
-        let background = target.is_none();
+        let batch = link.as_ref().and_then(|link| link.batch);
+        let now = self.store.snapshot();
+        let background = {
+            let mut bridge = self.bridge.lock();
+            let cancelled = target.is_none() && !bridge.pin_handoffs.still_wanted(&request, &now);
+            bridge.pin_handoffs.settle(&request);
+            cancelled
+        };
         let matches = link.as_ref().is_none_or(|link| {
-            self.store.read(|state| {
-                state.tabs.get(&request.holder).is_some_and(|page| {
-                    page.id == link.page && page.matches_open_link(link.url.as_str())
-                })
+            now.tabs.get(&request.holder).is_some_and(|page| {
+                page.id == link.page && page.matches_open_link(link.url.as_str())
             })
         });
         let mut activated = false;
@@ -167,6 +174,9 @@ impl AppCoordinator {
             self.signal.emit(HostTopics::PAGE);
         }
         self.pin_moved();
+        if let Some(batch) = batch {
+            self.release_link_batch(batch, true);
+        }
     }
 
     fn open_interrupted_link(&self, link: LinkTab, begun: &BrowserState, background: bool) {

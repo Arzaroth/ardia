@@ -350,7 +350,7 @@ impl AppCoordinator {
                 profile,
                 group,
             } => {
-                if let Some(target) = crate::links::existing_tab(
+                if let Some(mut target) = crate::links::existing_tab(
                     &state,
                     &window,
                     &profile,
@@ -358,9 +358,11 @@ impl AppCoordinator {
                     None,
                     None,
                     group.as_ref(),
-                ) && self.activate_link_tab(target)
-                {
-                    return;
+                ) {
+                    target.batch = (batch.index + 1 < batch.len).then_some(batch);
+                    if self.activate_link_tab(target) {
+                        return;
+                    }
                 }
                 let previous = group
                     .is_none()

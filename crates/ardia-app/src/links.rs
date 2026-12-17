@@ -95,7 +95,7 @@ pub type SettledLink = Box<dyn FnOnce(&crate::AppCoordinator, &BatchOpened) + Se
 pub struct BatchSlots {
     next: usize,
     len: usize,
-    held: bool,
+    holds: usize,
     ready: std::collections::BTreeMap<usize, Option<SettledLink>>,
     opened: BatchOpened,
 }
@@ -143,14 +143,14 @@ impl LinkBatches {
     pub fn next_due(&mut self, batch: Batch) -> Option<SettledLink> {
         let slots = self.slots(batch)?;
         let mut due = None;
-        while !slots.held && due.is_none() {
+        while slots.holds == 0 && due.is_none() {
             let Some(link) = slots.ready.remove(&slots.next) else {
                 break;
             };
             slots.next += 1;
             due = link;
         }
-        if due.is_none() && !slots.held && slots.next >= slots.len {
+        if due.is_none() && slots.holds == 0 && slots.next >= slots.len {
             self.waiting.remove(&batch.id);
         }
         due
@@ -159,13 +159,13 @@ impl LinkBatches {
     pub fn hold(&mut self, batch: Batch) {
         self.arrived();
         if let Some(slots) = self.slots(batch) {
-            slots.held = true;
+            slots.holds += 1;
         }
     }
 
     pub fn resume(&mut self, batch: Batch) -> Option<BatchOpened> {
         let slots = self.slots(batch)?;
-        slots.held = false;
+        slots.holds = slots.holds.saturating_sub(1);
         Some(slots.opened.clone())
     }
 
@@ -197,6 +197,7 @@ pub fn front_incognito(state: &BrowserState) -> Option<FrontIncognito> {
 }
 
 pub(crate) struct LinkTab {
+    pub batch: Option<Batch>,
     pub tab: TabId,
     pub window: WindowId,
     pub page: TabId,
@@ -280,6 +281,7 @@ pub(crate) fn existing_tab(
             )
         })?;
     Some(LinkTab {
+        batch: None,
         page: page.id.clone(),
         tab: tab.id.clone(),
         window: tab.window_id.clone(),
@@ -1205,6 +1207,13 @@ mod tests {
         batches.decided();
         batches.decided();
         assert!(batches.undecided(), "a quit waits for the held launch");
+        batches.hold(at(0));
+        batches.resume(at(0));
+        batches.decided();
+        assert!(
+            batches.next_due(at(0)).is_none(),
+            "the fallback is moving a pin"
+        );
         assert!(batches.resume(at(0)).is_some());
         batches.decided();
         assert!(!batches.undecided());

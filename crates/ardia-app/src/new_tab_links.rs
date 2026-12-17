@@ -277,10 +277,14 @@ impl AppCoordinator {
                 let Some(source) = state.tab(opener.as_str()) else {
                     return false;
                 };
+                let profile = profile.unwrap_or(&source.profile_id);
+                if profile != &source.profile_id {
+                    return false;
+                }
                 let Some(target) = crate::links::existing_tab(
                     &state,
                     window,
-                    &source.profile_id,
+                    profile,
                     rewrite.unwrap_or(url),
                     container,
                     Some(opener),
@@ -310,7 +314,7 @@ impl AppCoordinator {
                         window: window.clone(),
                         tab: ardia_state::NewTab {
                             url: Some(rewrite.unwrap_or(url).to_owned()),
-                            profile: Some(source.profile_id.clone()),
+                            profile: Some(profile.clone()),
                             container: container.cloned(),
                             opener: Some(opener.clone()),
                             by_page: true,

@@ -118,10 +118,19 @@ impl<P: Clone> PinHandoffs<P> {
         }
     }
 
+    fn is_latest(&self, request: &HandoffRequest) -> bool {
+        self.pending.get(&request.family) == Some(&request.token)
+            && self.latest_in.get(&request.target) == Some(&request.token)
+    }
+
+    pub fn still_wanted(&self, request: &HandoffRequest, s: &BrowserState) -> bool {
+        self.is_latest(request)
+            && active_in(s, &request.target) == request.before
+            && self.interaction_in(&request.target) == request.intent
+    }
+
     pub fn activation_target(&self, request: &HandoffRequest, s: &BrowserState) -> Option<TabId> {
-        if self.pending.get(&request.family) != Some(&request.token)
-            || self.latest_in.get(&request.target) != Some(&request.token)
-        {
+        if !self.is_latest(request) {
             return None;
         }
         let active = active_in(s, &request.target);
@@ -136,7 +145,7 @@ impl<P: Clone> PinHandoffs<P> {
         {
             return active;
         }
-        if active != request.before || self.interaction_in(&request.target) != request.intent {
+        if !self.still_wanted(request, s) {
             return None;
         }
         if returned {
