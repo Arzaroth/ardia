@@ -21,6 +21,20 @@ pub struct HandoffRequest {
 }
 
 impl HandoffRequest {
+    fn selection_matches(&self, s: &BrowserState) -> bool {
+        let Some(window) = s.windows.get(&self.target) else {
+            return false;
+        };
+        let before = &self.before;
+        before.chrome.popover == window.chrome.popover
+            && before.chrome.command_bar == window.chrome.command_bar
+            && before.profile_id == window.profile_id
+            && (before.active_tab_ids == window.active_tab_ids
+                || (self.returned(s)
+                    && before.active_tab() == Some(&self.copy)
+                    && window.active_tab() == Some(&self.holder)))
+    }
+
     fn returned(&self, s: &BrowserState) -> bool {
         !s.windows.contains_key(&self.source)
             && !s.tabs.contains_key(&self.copy)
@@ -31,10 +45,17 @@ impl HandoffRequest {
 }
 
 #[derive(Clone, Debug)]
+struct PendingSelection {
+    request: HandoffRequest,
+    url: Option<String>,
+    moved_on: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct PinHandoffs<P> {
     requests: u64,
     pending: HashMap<String, u64>,
-    latest_in: HashMap<WindowId, (u64, Option<String>)>,
+    latest_in: HashMap<WindowId, PendingSelection>,
     frames: HashMap<TabId, P>,
     bridges: HashMap<WindowId, (u64, TabId, P)>,
     committing: Option<TabId>,
@@ -71,14 +92,19 @@ impl<P: Clone> PinHandoffs<P> {
         family_key(s, tab).is_some_and(|family| self.pending.contains_key(&family))
     }
 
-    pub fn has_replacement(&self, request: &HandoffRequest, url: &str) -> bool {
-        self.latest_in
-            .get(&request.target)
-            .is_some_and(|(token, pending)| {
-                *token != request.token
-                    && self.pending.get(&request.family) == Some(token)
-                    && pending.as_deref() == Some(url)
-            })
+    pub fn replacement(&self, request: &HandoffRequest, url: &str) -> Option<u64> {
+        let next = self.latest_in.get(&request.target)?;
+        let token = next.request.token;
+        (token != request.token
+            && self.pending.get(&request.family) == Some(&token)
+            && next.url.as_deref() == Some(url))
+        .then_some(token)
+    }
+
+    pub fn note_selections(&mut self, s: &BrowserState) {
+        for selection in self.latest_in.values_mut() {
+            selection.moved_on |= !selection.request.selection_matches(s);
+        }
     }
 
     pub fn is_committing(&self, copy: &TabId) -> bool {
@@ -103,10 +129,8 @@ impl<P: Clone> PinHandoffs<P> {
         let token = self.requests;
         self.pending.insert(family.clone(), token);
         let target = tab.window_id.clone();
-        self.latest_in
-            .insert(target.clone(), (token, url.map(str::to_owned)));
         let source = holder.window_id.clone();
-        Some(HandoffRequest {
+        let request = HandoffRequest {
             token,
             family,
             copy: copy.clone(),
@@ -115,23 +139,25 @@ impl<P: Clone> PinHandoffs<P> {
             source,
             before,
             target,
-        })
+        };
+        self.latest_in.insert(
+            request.target.clone(),
+            PendingSelection {
+                request: request.clone(),
+                url: url.map(str::to_owned),
+                moved_on: false,
+            },
+        );
+        Some(request)
     }
 
     pub fn still_wanted(&self, request: &HandoffRequest, s: &BrowserState) -> bool {
-        let Some(window) = s.windows.get(&request.target) else {
-            return false;
-        };
-        let before = &request.before;
         self.pending.get(&request.family) == Some(&request.token)
-            && self.latest_in.get(&request.target).map(|entry| entry.0) == Some(request.token)
-            && before.chrome.popover == window.chrome.popover
-            && before.chrome.command_bar == window.chrome.command_bar
-            && before.profile_id == window.profile_id
-            && (before.active_tab_ids == window.active_tab_ids
-                || (request.returned(s)
-                    && before.active_tab() == Some(&request.copy)
-                    && window.active_tab() == Some(&request.holder)))
+            && self
+                .latest_in
+                .get(&request.target)
+                .is_some_and(|next| next.request.token == request.token && !next.moved_on)
+            && request.selection_matches(s)
     }
 
     pub fn activation_target(&self, request: &HandoffRequest, s: &BrowserState) -> Option<TabId> {
@@ -150,7 +176,12 @@ impl<P: Clone> PinHandoffs<P> {
         if self.pending.get(&request.family) == Some(&request.token) {
             self.pending.remove(&request.family);
         }
-        if self.latest_in.get(&request.target).map(|entry| entry.0) == Some(request.token) {
+        if self
+            .latest_in
+            .get(&request.target)
+            .map(|entry| entry.request.token)
+            == Some(request.token)
+        {
             self.latest_in.remove(&request.target);
         }
     }
@@ -289,11 +320,17 @@ mod tests {
         w.chrome.popover = Some(crate::windows::Popover::Custom("x".into()));
         Arc::make_mut(&mut moved.windows).insert(w.id.clone(), Arc::new(w));
         assert!(handoffs.activation_target(&request, &moved).is_none());
+        handoffs.note_selections(&moved);
+        handoffs.note_selections(&s);
+        assert!(handoffs.activation_target(&request, &s).is_none());
         let newer = handoffs
             .begin(&moved, &copy, Some("https://a.test/#two"))
             .unwrap();
-        assert!(!handoffs.has_replacement(&request, "https://a.test/#one"));
-        assert!(handoffs.has_replacement(&request, "https://a.test/#two"));
+        assert_eq!(handoffs.replacement(&request, "https://a.test/#one"), None);
+        assert_eq!(
+            handoffs.replacement(&request, "https://a.test/#two"),
+            Some(newer.token)
+        );
         assert!(handoffs.activation_target(&request, &s).is_none());
         assert!(handoffs.activation_target(&newer, &moved).is_some());
         handoffs.settle(&newer);

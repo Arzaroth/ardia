@@ -131,20 +131,38 @@ impl AppCoordinator {
         begun: Arc<BrowserState>,
         link: Option<LinkTab>,
     ) {
-        let batch = link.as_ref().and_then(|link| link.batch);
         let now = self.store.snapshot();
-        let (target, background) = {
-            let mut bridge = self.bridge.lock();
-            let target = bridge.pin_handoffs.activation_target(&request, &now);
-            let cancelled = target.is_none() && !bridge.pin_handoffs.still_wanted(&request, &now);
-            bridge.pin_handoffs.settle(&request);
-            (target, cancelled)
-        };
         let matches = link.as_ref().is_none_or(|link| {
             now.tabs
                 .get(&request.holder)
                 .is_some_and(|page| page.id == link.page && link.matches(page))
         });
+        let (target, background, replaced, batches) = {
+            let mut bridge = self.bridge.lock();
+            let target = bridge.pin_handoffs.activation_target(&request, &now);
+            let cancelled = target.is_none() && !bridge.pin_handoffs.still_wanted(&request, &now);
+            let mut batches = bridge
+                .pin_link_batches
+                .remove(&request.token)
+                .unwrap_or_default();
+            let mut replaced = false;
+            if let Some(link) = &link {
+                batches.extend(link.batch);
+                if cancelled
+                    && matches
+                    && let Some(next) = bridge.pin_handoffs.replacement(&request, link.url.as_str())
+                {
+                    bridge
+                        .pin_link_batches
+                        .entry(next)
+                        .or_default()
+                        .append(&mut batches);
+                    replaced = true;
+                }
+            }
+            bridge.pin_handoffs.settle(&request);
+            (target, cancelled, replaced, batches)
+        };
         let mut activated = false;
         if let Some(tab) = target
             && matches
@@ -161,18 +179,12 @@ impl AppCoordinator {
             }
         }
         if let Some(link) = link {
-            let replaced = background
+            let already_shown = background
                 && matches
-                && (self
-                    .bridge
-                    .lock()
-                    .pin_handoffs
-                    .has_replacement(&request, link.url.as_str())
-                    || self.store.read(|s| {
-                        s.active_tab(link.window.as_str())
-                            .is_some_and(|page| page.id == link.page && link.anchor(page).is_none())
-                    }));
-            if !(replaced || activated && self.finish_link_activation(&link)) {
+                && now
+                    .active_tab(link.window.as_str())
+                    .is_some_and(|page| page.id == link.page && link.anchor(page).is_none());
+            if !(replaced || already_shown || activated && self.finish_link_activation(&link)) {
                 self.open_interrupted_link(link, &begun, background);
             }
         }
@@ -181,7 +193,7 @@ impl AppCoordinator {
             self.signal.emit(HostTopics::PAGE);
         }
         self.pin_moved();
-        if let Some(batch) = batch {
+        for batch in batches {
             self.release_link_batch(batch, true);
         }
     }
@@ -321,10 +333,13 @@ mod tests {
 
     enum Interruption {
         SelectAnother,
+        SelectAndReturn,
+        ChangeContainer,
         Navigate,
         Repeat,
         CancelRepeated,
         CloseDestination,
+        Single,
         DifferentAnchors(bool),
     }
 
@@ -390,6 +405,32 @@ mod tests {
         )
         .unwrap();
         let opened = crate::links::BatchOpened::default();
+        if matches!(interruption, Interruption::Single) {
+            use futures::task::LocalSpawnExt;
+            let mut pool = futures::executor::LocalPool::new();
+            let spawner = pool.spawner();
+            app.attach_spawner(move |task| spawner.spawn_local(task).unwrap());
+            app.open_planned_link(
+                url.into(),
+                crate::links::LinkPlan::NewTab {
+                    window: second.clone(),
+                    profile: profile.clone(),
+                    group: None,
+                },
+                crate::links::Batch::SINGLE,
+                None,
+                &opened,
+                Default::default(),
+            );
+            assert!(app.hold_quit_for_undecided_links());
+            pool.run_until_stalled();
+            assert!(!app.links_wait_on_hooks());
+            assert_eq!(
+                store.snapshot().active_tab(second.as_str()).unwrap().id,
+                page
+            );
+            return;
+        }
         link.opened = Some(opened.clone());
         let request = app
             .bridge
@@ -453,8 +494,17 @@ mod tests {
                 .begin(&before, &link.tab, Some(url))
                 .unwrap();
             let again = link.clone();
+            let batch = crate::links::Batch {
+                id: 27,
+                index: 0,
+                len: 2,
+            };
+            app.hold_link_batch(batch);
+            link.batch = Some(batch);
             app.picture_taken(request, before.clone(), None, Some(link));
+            assert!(app.links_wait_on_hooks());
             app.picture_taken(newer, before.clone(), None, Some(again));
+            assert!(!app.links_wait_on_hooks());
             let after = store.snapshot();
             assert_eq!(after.tabs.len(), before.tabs.len());
             assert_eq!(after.active_tab(second.as_str()).unwrap().id, page);
@@ -468,7 +518,11 @@ mod tests {
                 .begin(&before, &link.tab, Some(url))
                 .unwrap()
         });
-        let cancel = repeated || matches!(interruption, Interruption::SelectAnother);
+        let cancel = repeated
+            || matches!(
+                interruption,
+                Interruption::SelectAnother | Interruption::SelectAndReturn
+            );
         if cancel {
             store
                 .dispatch(Action::NewTab {
@@ -477,6 +531,21 @@ mod tests {
                         url: Some("https://newer.test/".into()),
                         ..Default::default()
                     },
+                })
+                .unwrap();
+            if matches!(interruption, Interruption::SelectAndReturn) {
+                store
+                    .dispatch(Action::ActivateTab {
+                        tab: before.active_tab(second.as_str()).unwrap().id.clone(),
+                    })
+                    .unwrap();
+            }
+        } else if matches!(interruption, Interruption::ChangeContainer) {
+            let container = before.profiles[profile].containers[1].id.clone();
+            store
+                .dispatch(Action::MoveTabToContainer {
+                    tab: page.clone(),
+                    container: Some(container),
                 })
                 .unwrap();
         } else {
@@ -511,12 +580,26 @@ mod tests {
         );
         if cancel {
             assert_eq!(after.active_tab(second.as_str()).unwrap().id, selected);
+        } else {
+            assert!(
+                after
+                    .active_tab(second.as_str())
+                    .unwrap()
+                    .container_id
+                    .is_none()
+            );
         }
     }
 
     #[test]
     fn a_link_survives_a_cancelled_pin_handoff_in_the_background() {
         interrupt_link_handoff(Interruption::SelectAnother);
+        interrupt_link_handoff(Interruption::SelectAndReturn);
+    }
+
+    #[test]
+    fn a_link_does_not_follow_a_pin_into_another_container() {
+        interrupt_link_handoff(Interruption::ChangeContainer);
     }
 
     #[test]
@@ -539,6 +622,11 @@ mod tests {
         for reverse in [false, true] {
             interrupt_link_handoff(Interruption::DifferentAnchors(reverse));
         }
+    }
+
+    #[test]
+    fn a_single_external_link_holds_quit_until_the_pin_moves() {
+        interrupt_link_handoff(Interruption::Single);
     }
 
     #[test]

@@ -1289,7 +1289,7 @@ mod link_tests {
             1,
         );
         tab.page = TabPage::ASLEEP;
-        tab.opening_link = ardia_state::duplicate_tabs::OpeningLink::QueryAdded;
+        tab.opening_link = ardia_state::duplicate_tabs::OpeningLink::query_added(&tab.url);
         let remote = |url: &str| OpenTabValue {
             u: url.into(),
             t: String::new(),

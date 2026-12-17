@@ -377,7 +377,7 @@ impl AppCoordinator {
                 },
             )
         {
-            target.batch = (batch.index + 1 < batch.len).then_some(batch);
+            target.batch = Some(batch);
             target.opened = Some(opened.clone());
             if self.activate_link_tab(target) {
                 return;

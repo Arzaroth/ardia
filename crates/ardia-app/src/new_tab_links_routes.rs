@@ -576,6 +576,57 @@ fn peeked(f: &Fixture, link: EngineTabId) -> Option<bool> {
 }
 
 #[test]
+fn a_late_unmatched_click_keeps_its_opener_and_foreground_placement() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let f = Fixture::new("late-reuse");
+    let window = f.window_of(WindowKind::Main);
+    let opener = page_opener(&f);
+    let profile = f.app.store().snapshot().tabs[&opener].profile_id.clone();
+    let url = "https://unseen.test/page";
+    let tab = open_link(&f, &opener, url, None);
+    f.app
+        .store()
+        .dispatch(Action::NewTab {
+            window: window.clone(),
+            tab: ardia_state::NewTab {
+                url: Some("https://other.test/".into()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert_ne!(f.active_in(&window), opener);
+    let pending = crate::events_pump::PendingLink {
+        window: window.clone(),
+        opener: opener.clone(),
+        opener_engine: f.app.engine_tab(&opener),
+        profile: Some(profile.clone()),
+        container: None,
+        disposition: "foreground_tab".into(),
+        app_link: false,
+    };
+    let link = super::ClickedLink {
+        window: window.clone(),
+        opener: Some(opener.clone()),
+        profile: Some(profile),
+        opener_is_current: true,
+        disposition: pending.disposition.clone(),
+        page_route: Some(super::LinkRoute::TryExisting),
+        original: url.into(),
+        rewrite: None,
+        mouse_seq: 0,
+        peek: None,
+    };
+    f.app
+        .place_link_tab_late(tab, pending, f.engine.tab_info(tab).unwrap(), link);
+    let listed = f.app.state_tab(tab).unwrap();
+    assert_eq!(f.active_in(&window), listed);
+    assert_eq!(
+        f.app.store().snapshot().tabs[&listed].opener_id.as_ref(),
+        Some(&opener)
+    );
+}
+
+#[test]
 fn a_clicked_link_reuses_the_rewritten_destination_before_listing_a_tab() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let f = Fixture::answering("reuse-link");

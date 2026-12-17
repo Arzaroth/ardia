@@ -22,11 +22,13 @@ fn link_page_key(url: &str) -> &str {
 }
 
 fn added_query(original: &str, landed: &str) -> bool {
-    !original.contains(['?', '#'])
-        && !landed.contains('#')
-        && landed
-            .split_once('?')
-            .is_some_and(|(path, query)| !query.is_empty() && link_page_key(path) == original)
+    let (original, route) = original.split_once('#').unwrap_or((original, ""));
+    let (landed, next_route) = landed.split_once('#').unwrap_or((landed, ""));
+    route == next_route
+        && !original.contains('?')
+        && landed.split_once('?').is_some_and(|(path, query)| {
+            !query.is_empty() && link_page_key(path) == link_page_key(original)
+        })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -34,10 +36,18 @@ fn added_query(original: &str, landed: &str) -> bool {
 pub enum OpeningLink {
     #[default]
     Current,
-    QueryAdded,
+    QueryAdded([u8; 16]),
 }
 
 impl OpeningLink {
+    pub fn query_added(landed: &str) -> Self {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(link_page_key(landed).as_bytes());
+        let mut key = [0; 16];
+        key.copy_from_slice(&digest[..16]);
+        Self::QueryAdded(key)
+    }
+
     pub fn is_current(&self) -> bool {
         *self == Self::Current
     }
@@ -49,12 +59,16 @@ impl Tab {
     }
 
     pub fn matches_link_target(&self, url: &str, rewritten: bool) -> bool {
+        let current = self.live.navigation.as_deref().unwrap_or(&self.url);
+        if rewritten {
+            return current == url;
+        }
         let key = link_page_key(url);
-        let current = link_page_key(self.live.navigation.as_deref().unwrap_or(&self.url));
+        let current = link_page_key(current);
         current == key
-            || (!rewritten
-                && self.opening_link == OpeningLink::QueryAdded
-                && added_query(key, current))
+            || (!self.opening_link.is_current()
+                && added_query(key, current)
+                && self.opening_link == OpeningLink::query_added(current))
     }
 
     pub(crate) fn same_link_page(&self, url: &str) -> bool {
@@ -109,7 +123,7 @@ impl Tab {
                     && added_query(old, next)
             });
             self.opening_link = if added {
-                OpeningLink::QueryAdded
+                OpeningLink::query_added(next)
             } else {
                 OpeningLink::Current
             };
@@ -183,6 +197,30 @@ mod tests {
             ids.push(outcome.tab.expect("a new tab"));
         }
         (store, window, ids)
+    }
+
+    #[test]
+    fn opening_links_keep_their_fragment_route_and_rewrites_keep_the_exact_path() {
+        let url = "https://docs.test/p#/view";
+        let (store, _, ids) = store_with(&[url, "https://docs.test/p"]);
+        let mut tab = (*store.snapshot().tabs[&ids[0]]).clone();
+        let landed = "https://docs.test/p?mode=full#/view";
+        tab.note_link_navigation(
+            &PageUpdate {
+                url: Some(landed.into()),
+                ..Default::default()
+            },
+            tab.created_at + 100,
+        );
+        tab.url = landed.into();
+        assert!(tab.matches_open_link(url));
+        assert!(!tab.matches_open_link("https://docs.test/p#/settings"));
+        assert!(!tab.matches_open_link("https://docs.test/p"));
+        assert!(!added_query(url, "https://docs.test/p?mode=full#/settings"));
+        let state = store.snapshot();
+        let page = &state.tabs[&ids[1]];
+        assert!(page.matches_open_link("https://docs.test/p/"));
+        assert!(!page.matches_link_target("https://docs.test/p/", true));
     }
 
     #[test]
@@ -265,8 +303,12 @@ mod tests {
             .unwrap();
         assert!(matches(0, OPEN));
         let saved = serde_json::to_value(store.snapshot().tabs[&ids[0]].as_ref()).unwrap();
-        let restored: Tab = serde_json::from_value(saved).unwrap();
+        let restored: Tab = serde_json::from_value(saved.clone()).unwrap();
         assert!(restored.matches_open_link(OPEN));
+        let mut changed = saved;
+        changed["url"] = "https://a.test/other?sk=two".into();
+        let restored: Tab = serde_json::from_value(changed).unwrap();
+        assert!(!restored.matches_open_link("https://a.test/other"));
         let tab = ids[0].clone();
         for fragment in ["install", "next"] {
             let input = format!("{LANDED}#{fragment}");

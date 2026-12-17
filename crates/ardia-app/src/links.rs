@@ -206,6 +206,8 @@ pub(crate) struct LinkOptions {
 
 #[derive(Clone)]
 pub(crate) struct LinkTab {
+    profile: ProfileId,
+    container: Option<ardia_state::ContainerId>,
     rewritten: bool,
     pub opened: Option<BatchOpened>,
     pub batch: Option<Batch>,
@@ -220,7 +222,9 @@ pub(crate) struct LinkTab {
 
 impl LinkTab {
     pub fn matches(&self, page: &ardia_state::tabs::Tab) -> bool {
-        page.matches_link_target(self.url.as_str(), self.rewritten)
+        page.profile_id == self.profile
+            && page.container_id == self.container
+            && page.matches_link_target(self.url.as_str(), self.rewritten)
     }
 
     pub fn anchor(&self, page: &ardia_state::tabs::Tab) -> Option<String> {
@@ -302,6 +306,8 @@ pub(crate) fn existing_tab(
             )
         })?;
     Some(LinkTab {
+        profile: profile.clone(),
+        container: container.cloned(),
         opened: None,
         batch: None,
         page: page.id.clone(),

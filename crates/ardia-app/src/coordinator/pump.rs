@@ -192,6 +192,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_store_update(&self, update: &Update) {
+        if update.changes.topics.intersects(Topics::WINDOWS) {
+            self.bridge
+                .lock()
+                .pin_handoffs
+                .note_selections(&update.state);
+        }
         for &id in &update.changes.closed_cast_dialogs {
             if self.side.is_owner() {
                 self.close_cast_dialog(id);

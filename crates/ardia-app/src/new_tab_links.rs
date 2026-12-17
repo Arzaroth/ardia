@@ -489,11 +489,10 @@ impl AppCoordinator {
                     })
             })
         });
-        if matches!(
-            link.page_route,
-            Some(LinkRoute::Peek | LinkRoute::TryExisting)
-        ) && !opener_shown
-        {
+        if !opener_shown && link.page_route == Some(LinkRoute::TryExisting) {
+            link.page_route = None;
+        }
+        if !opener_shown && link.page_route == Some(LinkRoute::Peek) {
             link.disposition = "background_tab".to_owned();
             link.page_route = None;
             link.opener = None;
