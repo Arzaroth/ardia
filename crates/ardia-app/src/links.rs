@@ -196,7 +196,18 @@ pub fn front_incognito(state: &BrowserState) -> Option<FrontIncognito> {
         })
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct LinkOptions {
+    pub group: Option<GroupId>,
+    pub rewritten: bool,
+    pub fixed_window: bool,
+    pub skip_capture: bool,
+}
+
+#[derive(Clone)]
 pub(crate) struct LinkTab {
+    rewritten: bool,
+    pub opened: Option<BatchOpened>,
     pub batch: Option<Batch>,
     pub tab: TabId,
     pub window: WindowId,
@@ -208,6 +219,10 @@ pub(crate) struct LinkTab {
 }
 
 impl LinkTab {
+    pub fn matches(&self, page: &ardia_state::tabs::Tab) -> bool {
+        page.matches_link_target(self.url.as_str(), self.rewritten)
+    }
+
     pub fn anchor(&self, page: &ardia_state::tabs::Tab) -> Option<String> {
         let fragment = self.url.fragment()?;
         let current = page.live.navigation.as_deref().unwrap_or(&page.url);
@@ -223,7 +238,7 @@ pub(crate) fn existing_tab(
     url: &str,
     container: Option<&ardia_state::ContainerId>,
     opener: Option<&TabId>,
-    group: Option<&GroupId>,
+    options: LinkOptions,
 ) -> Option<LinkTab> {
     use ardia_state::settings::SwitchToExistingTab;
     let scope = state.settings.switch_to_existing_tab;
@@ -245,12 +260,15 @@ pub(crate) fn existing_tab(
                 && !tab.live.peek
                 && !ardia_state::pin_share::is_top_app(tab)
                 && (&tab.window_id == window
-                    || (scope == SwitchToExistingTab::Everywhere
+                    || (!options.fixed_window
+                        && scope == SwitchToExistingTab::Everywhere
                         && state
                             .windows
                             .get(&tab.window_id)
                             .is_some_and(|w| w.kind == destination.kind)))
-                && group
+                && options
+                    .group
+                    .as_ref()
                     .is_none_or(|id| state.group_of(tab.id.as_str()).is_some_and(|g| &g.id == id))
         })
         .filter_map(|tab| {
@@ -261,7 +279,7 @@ pub(crate) fn existing_tab(
             } else {
                 ardia_state::pin_share::holder_of(state, &tab.id).unwrap_or(tab)
             };
-            (Some(&page.id) != opener && page.matches_open_link(url.as_str()))
+            (Some(&page.id) != opener && page.matches_link_target(url.as_str(), options.rewritten))
                 .then_some((tab, page))
         })
         .max_by_key(|(tab, page)| {
@@ -284,6 +302,7 @@ pub(crate) fn existing_tab(
             )
         })?;
     Some(LinkTab {
+        opened: None,
         batch: None,
         page: page.id.clone(),
         tab: tab.id.clone(),
@@ -291,7 +310,8 @@ pub(crate) fn existing_tab(
         url,
         destination: window.clone(),
         opener: opener.cloned(),
-        group: group.cloned(),
+        group: options.group,
+        rewritten: options.rewritten,
     })
 }
 
@@ -694,8 +714,30 @@ mod tests {
             },
         );
         let container = &s.profiles[&profile].containers[1].id;
-        assert!(existing_tab(&s, &first, &profile, url, Some(container), None, None).is_none());
-        assert!(existing_tab(&s, &first, &profile, url, None, Some(&tab), None).is_none());
+        assert!(
+            existing_tab(
+                &s,
+                &first,
+                &profile,
+                url,
+                Some(container),
+                None,
+                Default::default()
+            )
+            .is_none()
+        );
+        assert!(
+            existing_tab(
+                &s,
+                &first,
+                &profile,
+                url,
+                None,
+                Some(&tab),
+                Default::default()
+            )
+            .is_none()
+        );
         assert!(
             existing_tab(
                 &s,
@@ -704,12 +746,21 @@ mod tests {
                 url,
                 None,
                 None,
-                Some(&GroupId::new("another"))
+                LinkOptions {
+                    group: Some(GroupId::new("another")),
+                    ..Default::default()
+                }
             )
             .is_none()
         );
         let link = format!("{url}#intro");
-        let local = existing_tab(&s, &second, &profile, &link, None, None, None).unwrap();
+        let rewritten = LinkOptions {
+            rewritten: true,
+            ..Default::default()
+        };
+        assert!(existing_tab(&s, &second, &profile, &link, None, None, rewritten).is_none());
+        let local =
+            existing_tab(&s, &second, &profile, &link, None, None, Default::default()).unwrap();
         assert_eq!(local.window, second);
         assert_ne!(local.tab, tab);
         let input = local.anchor(&s.tabs[&local.page]).unwrap();
@@ -1469,6 +1520,22 @@ mod tests {
                     .unwrap();
                 settle(&app);
                 app.take_effects();
+                let routed = crate::links::LinkOptions {
+                    fixed_window: true,
+                    ..Default::default()
+                };
+                assert!(
+                    crate::links::existing_tab(
+                        &app.store().snapshot(),
+                        &other,
+                        &original.profile_id,
+                        url,
+                        None,
+                        None,
+                        routed
+                    )
+                    .is_none()
+                );
                 let before = urls(&app).len();
                 app.open_url(url);
                 settle(&app);

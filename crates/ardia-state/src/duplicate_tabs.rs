@@ -45,10 +45,16 @@ impl OpeningLink {
 
 impl Tab {
     pub fn matches_open_link(&self, url: &str) -> bool {
+        self.matches_link_target(url, false)
+    }
+
+    pub fn matches_link_target(&self, url: &str, rewritten: bool) -> bool {
         let key = link_page_key(url);
         let current = link_page_key(self.live.navigation.as_deref().unwrap_or(&self.url));
         current == key
-            || (self.opening_link == OpeningLink::QueryAdded && added_query(key, current))
+            || (!rewritten
+                && self.opening_link == OpeningLink::QueryAdded
+                && added_query(key, current))
     }
 
     pub(crate) fn same_link_page(&self, url: &str) -> bool {
@@ -60,6 +66,7 @@ impl Tab {
             self.opening_link = OpeningLink::Current;
             self.live.opening_started_at = None;
         }
+        self.live.navigation = None;
         url.clone_into(&mut self.url);
     }
 

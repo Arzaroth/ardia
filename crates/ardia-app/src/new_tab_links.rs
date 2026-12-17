@@ -288,7 +288,10 @@ impl AppCoordinator {
                     rewrite.unwrap_or(url),
                     container,
                     Some(opener),
-                    None,
+                    crate::links::LinkOptions {
+                        rewritten: rewrite.is_some(),
+                        ..Default::default()
+                    },
                 ) else {
                     return false;
                 };

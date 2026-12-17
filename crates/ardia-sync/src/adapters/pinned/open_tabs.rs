@@ -1297,9 +1297,12 @@ mod link_tests {
             g: None,
             a: 2,
         };
-        let same = synced(&tab, &remote("https://a.test/old?q=1#section")).unwrap();
+        let mut same = synced(&tab, &remote("https://a.test/old?q=1#section")).unwrap();
         assert!(same.matches_open_link("https://a.test/old"));
+        same.live.navigation = Some("https://a.test/pending".into());
         let changed = synced(&same, &remote("https://a.test/new?q=2")).unwrap();
+        assert!(changed.matches_open_link("https://a.test/new?q=2"));
+        assert!(!changed.matches_open_link("https://a.test/pending"));
         assert!(!changed.matches_open_link("https://a.test/new"));
     }
 }

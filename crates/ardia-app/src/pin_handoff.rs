@@ -52,7 +52,9 @@ impl AppCoordinator {
             if bridge.pin_handoffs.is_committing(tab) || !Handoffs::needs_handoff(&state, tab) {
                 return false;
             }
-            bridge.pin_handoffs.begin(&state, tab)
+            bridge
+                .pin_handoffs
+                .begin(&state, tab, link.as_ref().map(|l| l.url.as_str()))
         };
         let Some(request) = request else {
             return false;
@@ -78,13 +80,6 @@ impl AppCoordinator {
         true
     }
 
-    fn handoff_target(&self, request: &HandoffRequest, begun: &BrowserState) -> Option<TabId> {
-        let now = self.store.snapshot();
-        let mut bridge = self.bridge.lock();
-        bridge.pin_handoffs.note_windows(&now, begun);
-        bridge.pin_handoffs.activation_target(request, &now)
-    }
-
     fn picture_taken(
         &self,
         request: HandoffRequest,
@@ -92,10 +87,16 @@ impl AppCoordinator {
         picture: Option<Arc<Image>>,
         link: Option<LinkTab>,
     ) {
+        let now = self.store.snapshot();
+        let current = self
+            .bridge
+            .lock()
+            .pin_handoffs
+            .activation_target(&request, &now)
+            .is_some();
         if let Some(picture) = picture
-            && self.handoff_target(&request, &begun).is_some()
+            && current
         {
-            let now = self.store.snapshot();
             let holder_stays = now
                 .tab(request.holder.as_str())
                 .is_some_and(|t| t.window_id == request.source);
@@ -110,13 +111,15 @@ impl AppCoordinator {
             }
             if request.on_screen && holder_stays {
                 self.signal.emit(HostTopics::PAGE);
-                self.later_under(
+                let delayed = (request.clone(), begun.clone(), link.clone());
+                if self.later_under(
                     "ardia-pin-handoff",
                     crate::counted::token(),
                     paint_wait(),
-                    move |me| me.commit_handoff(request, begun, link),
-                );
-                return;
+                    move |me| me.commit_handoff(delayed.0, delayed.1, delayed.2),
+                ) {
+                    return;
+                }
             }
         }
         self.commit_handoff(request, begun, link);
@@ -128,19 +131,19 @@ impl AppCoordinator {
         begun: Arc<BrowserState>,
         link: Option<LinkTab>,
     ) {
-        let target = self.handoff_target(&request, &begun);
         let batch = link.as_ref().and_then(|link| link.batch);
         let now = self.store.snapshot();
-        let background = {
+        let (target, background) = {
             let mut bridge = self.bridge.lock();
+            let target = bridge.pin_handoffs.activation_target(&request, &now);
             let cancelled = target.is_none() && !bridge.pin_handoffs.still_wanted(&request, &now);
             bridge.pin_handoffs.settle(&request);
-            cancelled
+            (target, cancelled)
         };
         let matches = link.as_ref().is_none_or(|link| {
-            now.tabs.get(&request.holder).is_some_and(|page| {
-                page.id == link.page && page.matches_open_link(link.url.as_str())
-            })
+            now.tabs
+                .get(&request.holder)
+                .is_some_and(|page| page.id == link.page && link.matches(page))
         });
         let mut activated = false;
         if let Some(tab) = target
@@ -160,10 +163,14 @@ impl AppCoordinator {
         if let Some(link) = link {
             let replaced = background
                 && matches
-                && (self.bridge.lock().pin_handoffs.has_replacement(&request)
+                && (self
+                    .bridge
+                    .lock()
+                    .pin_handoffs
+                    .has_replacement(&request, link.url.as_str())
                     || self.store.read(|s| {
                         s.active_tab(link.window.as_str())
-                            .is_some_and(|page| page.id == link.page)
+                            .is_some_and(|page| page.id == link.page && link.anchor(page).is_none())
                     }));
             if !(replaced || activated && self.finish_link_activation(&link)) {
                 self.open_interrupted_link(link, &begun, background);
@@ -202,13 +209,29 @@ impl AppCoordinator {
                     && !begun.tabs.contains_key(&tab.id)
                     && tab.pin.is_none()
                     && !tab.live.peek
-                    && tab.matches_open_link(link.url.as_str())
+                    && link.matches(tab)
                     && link.anchor(tab).is_none()
                     && link.group.as_ref().is_none_or(|id| {
                         state.group_of(tab.id.as_str()).is_some_and(|g| &g.id == id)
                     })
             })
         {
+            return;
+        }
+        if let Some(opened) = link.opened {
+            let private = original
+                .profile_id
+                .is_incognito()
+                .then(|| link.destination.clone());
+            let plan = crate::links::LinkPlan::NewTab {
+                window: link.destination.clone(),
+                profile: original.profile_id.clone(),
+                group: link.group,
+            };
+            if let Some(plan) = crate::links::revalidated(&state, plan, &opened) {
+                let background = background && state.windows.contains_key(&link.destination);
+                self.create_planned_link(link.url.into(), plan, &opened, private, None, background);
+            }
             return;
         }
         let tab = ardia_state::NewTab {
@@ -301,6 +324,8 @@ mod tests {
         Navigate,
         Repeat,
         CancelRepeated,
+        CloseDestination,
+        DifferentAnchors(bool),
     }
 
     fn interrupt_link_handoff(interruption: Interruption) {
@@ -354,24 +379,80 @@ mod tests {
         );
         let before = store.snapshot();
         let profile = &before.tabs[&page].profile_id;
-        let link =
-            crate::links::existing_tab(&before, &second, profile, url, None, None, None).unwrap();
+        let mut link = crate::links::existing_tab(
+            &before,
+            &second,
+            profile,
+            url,
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        let opened = crate::links::BatchOpened::default();
+        link.opened = Some(opened.clone());
         let request = app
             .bridge
             .lock()
             .pin_handoffs
-            .begin(&before, &link.tab)
+            .begin(&before, &link.tab, Some(url))
             .unwrap();
+        if matches!(interruption, Interruption::CloseDestination) {
+            store
+                .dispatch(Action::CloseWindow { window: second })
+                .unwrap();
+            app.picture_taken(request, before.clone(), None, Some(link));
+            let after = store.snapshot();
+            let destination = &after.tabs[&page].window_id;
+            let (id, count) = opened.last(destination, profile).unwrap();
+            assert_eq!(count, 1);
+            assert_eq!(after.tabs[&id].url, url);
+            assert_eq!(after.active_tab(destination.as_str()).unwrap().id, id);
+            return;
+        }
+        if let Interruption::DifferentAnchors(reverse) = interruption {
+            link.url.set_fragment(Some("one"));
+            let mut other = link.clone();
+            other.url.set_fragment(Some("two"));
+            let newer = app
+                .bridge
+                .lock()
+                .pin_handoffs
+                .begin(&before, &link.tab, Some(other.url.as_str()))
+                .unwrap();
+            let mut attempts = [(request, link), (newer, other)];
+            if reverse {
+                attempts.reverse();
+            }
+            for (request, link) in attempts {
+                app.picture_taken(request, before.clone(), None, Some(link));
+            }
+            let after = store.snapshot();
+            assert!(
+                after
+                    .tabs
+                    .values()
+                    .any(|t| t.window_id == second && t.pin.is_none() && t.url.ends_with("#one"))
+            );
+            assert_eq!(after.active_tab(second.as_str()).unwrap().id, page);
+            assert!(
+                after.tabs[&page]
+                    .live
+                    .navigation
+                    .as_deref()
+                    .unwrap()
+                    .ends_with("#two")
+            );
+            return;
+        }
         if matches!(interruption, Interruption::Repeat) {
             let newer = app
                 .bridge
                 .lock()
                 .pin_handoffs
-                .begin(&before, &link.tab)
+                .begin(&before, &link.tab, Some(url))
                 .unwrap();
-            let again =
-                crate::links::existing_tab(&before, &second, profile, url, None, None, None)
-                    .unwrap();
+            let again = link.clone();
             app.picture_taken(request, before.clone(), None, Some(link));
             app.picture_taken(newer, before.clone(), None, Some(again));
             let after = store.snapshot();
@@ -384,7 +465,7 @@ mod tests {
             app.bridge
                 .lock()
                 .pin_handoffs
-                .begin(&before, &link.tab)
+                .begin(&before, &link.tab, Some(url))
                 .unwrap()
         });
         let cancel = repeated || matches!(interruption, Interruption::SelectAnother);
@@ -413,13 +494,12 @@ mod tests {
             .id
             .clone();
         if let Some(newer) = newer {
-            let again =
-                crate::links::existing_tab(&before, &second, profile, url, None, None, None)
-                    .unwrap();
+            let again = link.clone();
             app.picture_taken(newer, before.clone(), None, Some(again));
         }
-        app.picture_taken(request, before, None, Some(link));
+        app.picture_taken(request, before.clone(), None, Some(link));
         let after = store.snapshot();
+        assert_eq!(opened.last(&second, profile).unwrap().1, 1);
         assert_ne!(after.tabs[&page].window_id, second);
         assert_eq!(
             after
@@ -452,6 +532,18 @@ mod tests {
     #[test]
     fn cancelled_repeated_links_open_once_when_captures_finish_in_reverse() {
         interrupt_link_handoff(Interruption::CancelRepeated);
+    }
+
+    #[test]
+    fn different_anchors_survive_either_capture_order() {
+        for reverse in [false, true] {
+            interrupt_link_handoff(Interruption::DifferentAnchors(reverse));
+        }
+    }
+
+    #[test]
+    fn external_links_replan_when_the_destination_closes() {
+        interrupt_link_handoff(Interruption::CloseDestination);
     }
 
     #[test]

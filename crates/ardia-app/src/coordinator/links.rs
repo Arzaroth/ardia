@@ -8,7 +8,7 @@ use ardia_state::windows::WindowKind;
 
 use super::{AppCoordinator, ShellEffect};
 use crate::links::{
-    AppLinkAction, Batch, LinkOrigin, LinkPlan, admit_incoming_url, app_link_action, plan_link,
+    AppLinkAction, Batch, LinkOptions, LinkOrigin, LinkPlan, admit_incoming_url, app_link_action, plan_link,
 };
 
 impl AppCoordinator {
@@ -186,6 +186,7 @@ impl AppCoordinator {
             profile: None,
         };
         self.decide_opening_then(ask, move |me, verdict| {
+            let rewritten = matches!(&verdict, Some(crate::control_decide::Opening::Url(target)) if target != &url);
             let url = match verdict {
                 Some(crate::control_decide::Opening::Cancel) => return me.settle_link(batch, None),
                 Some(crate::control_decide::Opening::Url(target)) if target != url => {
@@ -212,7 +213,7 @@ impl AppCoordinator {
                     })),
                 );
             }
-            me.route_external_link(url, source, batch, origin, front_incognito);
+            me.route_external_link(url, source, batch, origin, front_incognito, rewritten);
         });
         true
     }
@@ -224,7 +225,12 @@ impl AppCoordinator {
         batch: Batch,
         origin: LinkOrigin,
         front_incognito: Option<crate::links::FrontIncognito>,
+        rewritten: bool,
     ) {
+        let mut options = LinkOptions {
+            rewritten,
+            ..Default::default()
+        };
         let state = self.store.snapshot();
         let decision = state.route_link(&url, &source);
         if matches!(
@@ -232,13 +238,20 @@ impl AppCoordinator {
             Some(ardia_state::air_traffic::RoutedBy::Rule(_))
         ) {
             let plan = plan_link(&state, &url, &source, batch, None);
-            let windowed = decision.open == OpenAs::Window;
-            return self.settle_planned_link(url, plan, batch, origin, windowed);
+            options.skip_capture = decision.open == OpenAs::Window;
+            return self.settle_planned_link(url, plan, batch, origin, options);
         }
         let routed_source = source.clone();
         let link = url.clone();
         self.decide_link_then(link, routed_source, move |me, verdict| {
             let state = me.store.snapshot();
+            options.fixed_window = matches!(
+                &verdict,
+                Some(crate::control_decide::LinkVerdict::Route {
+                    window: Some(_),
+                    ..
+                })
+            );
             let (plan, windowed) = match verdict {
                 Some(crate::control_decide::LinkVerdict::Drop) => {
                     return me.settle_link(batch, None);
@@ -256,7 +269,8 @@ impl AppCoordinator {
                     state.route_link(&url, &source).open == OpenAs::Window,
                 ),
             };
-            me.settle_planned_link(url, plan, batch, origin, windowed);
+            options.skip_capture = windowed;
+            me.settle_planned_link(url, plan, batch, origin, options);
         });
     }
 
@@ -266,13 +280,13 @@ impl AppCoordinator {
         plan: LinkPlan,
         batch: Batch,
         origin: LinkOrigin,
-        windowed: bool,
+        options: LinkOptions,
     ) {
         self.settle_link(
             batch,
             Some(Box::new(
                 move |me: &AppCoordinator, opened: &crate::links::BatchOpened| {
-                    me.open_planned_link(url, plan, batch, origin, opened, windowed)
+                    me.open_planned_link(url, plan, batch, origin, opened, options)
                 },
             )),
         );
@@ -294,7 +308,7 @@ impl AppCoordinator {
         let state = self.store.snapshot();
         let Some(page) = state
             .active_tab(window.as_str())
-            .filter(|page| page.id == target.page && page.matches_open_link(target.url.as_str()))
+            .filter(|page| page.id == target.page && target.matches(page))
         else {
             return false;
         };
@@ -326,7 +340,7 @@ impl AppCoordinator {
         batch: Batch,
         origin: LinkOrigin,
         opened: &crate::links::BatchOpened,
-        skip_capture: bool,
+        options: LinkOptions,
     ) {
         let state = self.store.snapshot();
         let private_window = match &plan {
@@ -340,9 +354,47 @@ impl AppCoordinator {
             return;
         };
         let opened = opened.clone();
-        if !skip_capture && self.capture_external_link(&url, &plan, batch, &origin, &opened) {
+        if !options.skip_capture
+            && self.capture_external_link(&url, &plan, batch, &origin, &opened, &options)
+        {
             return;
         }
+        if let LinkPlan::NewTab {
+            window,
+            profile,
+            group,
+        } = &plan
+            && let Some(mut target) = crate::links::existing_tab(
+                &self.store.snapshot(),
+                window,
+                profile,
+                &url,
+                None,
+                None,
+                LinkOptions {
+                    group: group.clone(),
+                    ..options
+                },
+            )
+        {
+            target.batch = (batch.index + 1 < batch.len).then_some(batch);
+            target.opened = Some(opened.clone());
+            if self.activate_link_tab(target) {
+                return;
+            }
+        }
+        self.create_planned_link(url, plan, &opened, private_window, return_to, false);
+    }
+
+    pub(crate) fn create_planned_link(
+        &self,
+        url: String,
+        plan: LinkPlan,
+        opened: &crate::links::BatchOpened,
+        private_window: Option<ardia_state::WindowId>,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+        background: bool,
+    ) {
         let state = self.store.snapshot();
         match plan {
             LinkPlan::NewTab {
@@ -350,20 +402,6 @@ impl AppCoordinator {
                 profile,
                 group,
             } => {
-                if let Some(mut target) = crate::links::existing_tab(
-                    &state,
-                    &window,
-                    &profile,
-                    &url,
-                    None,
-                    None,
-                    group.as_ref(),
-                ) {
-                    target.batch = (batch.index + 1 < batch.len).then_some(batch);
-                    if self.activate_link_tab(target) {
-                        return;
-                    }
-                }
                 let previous = group
                     .is_none()
                     .then(|| opened.last(&window, &profile))
@@ -382,6 +420,7 @@ impl AppCoordinator {
                         profile: Some(profile.clone()),
                         index,
                         after,
+                        background,
                         ..ardia_state::NewTab::default()
                     },
                 });
