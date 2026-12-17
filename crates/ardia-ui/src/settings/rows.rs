@@ -953,7 +953,7 @@ pub const ROWS: &[Row] = &[
         .says("When you click a link that would open a new tab.")
         .keys("peek new tab target blank links preview open links open new-tab links in"),
     row("tabs.switchToExistingTab", Tabs, "Links", "Switch to existing tabs", Popup("switchToExistingTab", link_options::SWITCH_TO_EXISTING_TAB))
-        .says("Reuse tabs in this profile when a link would open a new tab. Peek and Little Ardia take priority.")
+        .explains("Reuse tabs in this profile when a link would open a new tab. Peek and Little Ardia take priority.")
         .keys("duplicate tabs duplicates dedupe reuse tab already open links from other apps same window all windows"),
     row("tabs.popupsOpenAsTabs", Tabs, "Links", "Open pop-ups as tabs", Toggle("popupsOpenAsTabs"))
         .says("Pop-up windows from pages open as tabs instead.")
