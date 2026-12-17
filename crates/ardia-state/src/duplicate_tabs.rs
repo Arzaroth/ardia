@@ -10,31 +10,21 @@ pub use ardia_browsing_core::duplicates::{PageKey, same_page_key};
 
 const OPENING_QUERY_WINDOW_MS: Millis = 10_000;
 
-fn link_page_key(url: &str) -> &str {
+fn link_page_key(url: &str) -> PageKey<'_> {
     let (document, fragment) = url.split_once('#').unwrap_or((url, ""));
     if fragment.starts_with('/') || fragment.starts_with("!/") {
-        return url.strip_suffix('/').unwrap_or(url);
+        same_page_key(url)
+    } else {
+        same_page_key(document)
     }
-    if document.contains('?') {
-        return document;
-    }
-    same_page_key(url).0
 }
 
-fn added_query(original: &str, landed: &str) -> bool {
-    fn parts(url: &str) -> (&str, Option<&str>) {
-        let (document, fragment) = url.split_once('#').unwrap_or((url, ""));
-        let route = (fragment.starts_with('/') || fragment.starts_with("!/"))
-            .then(|| fragment.strip_suffix('/').unwrap_or(fragment));
-        (document, route)
-    }
-    let (original, route) = parts(original);
-    let (landed, next_route) = parts(landed);
-    route == next_route
-        && !original.contains('?')
-        && landed.split_once('?').is_some_and(|(path, query)| {
-            !query.is_empty() && same_page_key(path).0 == same_page_key(original).0
-        })
+fn added_query(original: PageKey<'_>, landed: PageKey<'_>) -> bool {
+    let [path, "", route, params] = original.parts() else {
+        return false;
+    };
+    let [next_path, query, next_route, next_params] = landed.parts();
+    query.len() > 1 && (path, route, params) == (next_path, next_route, next_params)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -48,7 +38,12 @@ pub enum OpeningLink {
 impl OpeningLink {
     pub fn query_added(landed: &str) -> Self {
         use sha2::Digest;
-        let digest = sha2::Sha256::digest(link_page_key(landed).as_bytes());
+        let mut hash = sha2::Sha256::new();
+        for part in link_page_key(landed).parts() {
+            hash.update(part.as_bytes());
+            hash.update([0]);
+        }
+        let digest = hash.finalize();
         let mut key = [0; 16];
         key.copy_from_slice(&digest[..16]);
         Self::QueryAdded(key)
@@ -69,9 +64,11 @@ impl Tab {
         if rewritten {
             return current == url;
         }
-        link_page_key(current) == link_page_key(url)
+        let requested = link_page_key(url);
+        let shown = link_page_key(current);
+        shown == requested
             || (!self.opening_link.is_current()
-                && added_query(url, current)
+                && added_query(requested, shown)
                 && self.opening_link == OpeningLink::query_added(current))
     }
 
@@ -122,7 +119,7 @@ impl Tab {
         if !self.same_link_page(next) {
             let added = self.live.opening_started_at.take().is_some_and(|start| {
                 (0..=OPENING_QUERY_WINDOW_MS).contains(&now.saturating_sub(start))
-                    && added_query(&self.url, next)
+                    && added_query(link_page_key(&self.url), link_page_key(next))
             });
             self.opening_link = if added {
                 OpeningLink::query_added(next)
@@ -218,7 +215,10 @@ mod tests {
         assert!(tab.matches_open_link(url));
         assert!(!tab.matches_open_link("https://docs.test/p#/settings"));
         assert!(!tab.matches_open_link("https://docs.test/p"));
-        assert!(!added_query(url, "https://docs.test/p?mode=full#/settings"));
+        assert!(!added_query(
+            link_page_key(url),
+            link_page_key("https://docs.test/p?mode=full#/settings")
+        ));
         let state = store.snapshot();
         let page = &state.tabs[&ids[1]];
         assert!(page.matches_open_link("https://docs.test/p/"));
@@ -232,6 +232,20 @@ mod tests {
         let tab = &state.tabs[&ids[0]];
         assert!(tab.matches_open_link("https://a.test/page?next=/folder/#top"));
         assert!(!tab.matches_open_link("https://a.test/page?next=/folder"));
+        assert!(tab.matches_open_link("https://a.test/page/?next=/folder/"));
+        let route = link_page_key("https://a.test/page#/view?next=/folder/");
+        assert_ne!(
+            route,
+            link_page_key("https://a.test/page#/view?next=/folder")
+        );
+        assert!(added_query(
+            route,
+            link_page_key("https://a.test/page?sk=1#/view?next=/folder/")
+        ));
+        assert!(!added_query(
+            route,
+            link_page_key("https://a.test/page?sk=1#/view?next=/folder")
+        ));
     }
 
     #[test]
