@@ -576,6 +576,40 @@ fn peeked(f: &Fixture, link: EngineTabId) -> Option<bool> {
 }
 
 #[test]
+fn an_anchor_refused_by_the_engine_does_not_count_as_reuse() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let f = Fixture::new("refused-anchor");
+    let window = f.window_of(WindowKind::Main);
+    let page = page_opener(&f);
+    f.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("switchToExistingTab", "sameWindow"),
+            from_sync: false,
+        })
+        .unwrap();
+    f.pump();
+    let before = f.app.store().snapshot();
+    let tab = &before.tabs[&page];
+    let link = crate::links::existing_tab(
+        &before,
+        &window,
+        &tab.profile_id,
+        "https://a.example/page#two",
+        None,
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    f.engine
+        .remove_tab_losing_its_events(f.app.engine_tab(&page).unwrap());
+    assert!(!f.app.finish_link_activation(&link));
+    assert_eq!(
+        f.app.store().snapshot().tabs[&page].live.navigation,
+        tab.live.navigation
+    );
+}
+
+#[test]
 fn a_late_unmatched_click_keeps_its_opener_and_foreground_placement() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let f = Fixture::new("late-reuse");

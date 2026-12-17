@@ -107,28 +107,30 @@ impl AppCoordinator {
         Ok(Action::Navigate { tab, input: home })
     }
 
-    fn load_into_tab(&self, tab: &TabId, url: &str) {
+    fn load_into_tab(&self, tab: &TabId, url: &str) -> bool {
         if url.is_empty() {
-            return;
+            return true;
         }
         self.bridge.lock().leave_engine_new_tab(tab);
         if let Some(page) = ardia_ui::InternalPage::of(url) {
             self.show_internal_page(tab, &page);
-            return;
+            return true;
         }
         if self.leaves_internal_page_in_place(tab, url) {
-            return;
+            return true;
         }
         if self.webkit_load(tab, url) {
-            return;
+            return true;
         }
         let engine_tab = self.bridge.lock().tabs.by_left(tab).copied();
         if let (Some(engine_tab), Some(engine)) = (engine_tab, self.engine()) {
             let target = ardia_state::omnibox::url::to_engine_url(url);
             if let Err(problem) = engine.load_url(engine_tab, &target, true) {
                 log::warn!("{tab} couldn't load {url}: {problem}");
+                return false;
             }
         }
+        true
     }
 
     pub fn open_url(&self, url: &str) -> bool {
@@ -313,13 +315,21 @@ impl AppCoordinator {
             return false;
         };
         if let Some(input) = target.anchor(page) {
-            crate::control_decide::passing_gate(|| {
-                self.dispatch_action(Action::Navigate {
-                    tab: page.id.clone(),
-                    input,
-                })
-            })
-            .ok();
+            let navigate = Action::Navigate {
+                tab: page.id.clone(),
+                input: input.clone(),
+            };
+            let result = if self.engine_tab(&page.id).is_some() && self.engine().is_some() {
+                if !self.load_into_tab(&page.id, &input) {
+                    return false;
+                }
+                self.store.dispatch(navigate)
+            } else {
+                crate::control_decide::passing_gate(|| self.dispatch_action(navigate))
+            };
+            if result.is_err() {
+                return false;
+            }
         }
         self.focus_link_window(window);
         ardia_telemetry::counts::count("links_switched_to_existing_tab");

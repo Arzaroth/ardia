@@ -46,22 +46,34 @@ async fn capture_still(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Opti
 
 impl AppCoordinator {
     pub(crate) fn hands_off_pin(&self, tab: &TabId, link: Option<LinkTab>) -> bool {
-        let state = self.store.snapshot();
-        let request = {
+        let (request, state) = {
             let mut bridge = self.bridge.lock();
+            let (revision, state) = self.store.current();
             if bridge.pin_handoffs.is_committing(tab) || !Handoffs::needs_handoff(&state, tab) {
                 return false;
             }
-            bridge
-                .pin_handoffs
-                .begin(&state, tab, link.as_ref().map(|l| l.url.as_str()))
+            if let Some(link) = &link
+                && let Some(token) = bridge.pin_handoffs.pending_for(&link.window, &state)
+                && let Some((pending, batches)) = bridge.pin_links.get_mut(&token)
+                && pending.same_delivery(link)
+            {
+                if let Some(batch) = link.batch {
+                    self.hold_link_batch(batch);
+                    batches.push(batch);
+                }
+                return true;
+            }
+            let Some(request) = bridge.pin_handoffs.begin(&state, tab, revision) else {
+                return false;
+            };
+            if let Some(link) = link {
+                if let Some(batch) = link.batch {
+                    self.hold_link_batch(batch);
+                }
+                bridge.pin_links.insert(request.token, (link, Vec::new()));
+            }
+            (request, state)
         };
-        let Some(request) = request else {
-            return false;
-        };
-        if let Some(batch) = link.as_ref().and_then(|link| link.batch) {
-            self.hold_link_batch(batch);
-        }
         let capture = if request.on_screen {
             self.engine().zip(self.engine_tab(&request.holder))
         } else {
@@ -74,7 +86,7 @@ impl AppCoordinator {
                 None => None,
             };
             if let Some(me) = me.upgrade() {
-                me.picture_taken(request, state, picture, link);
+                me.picture_taken(request, state, picture);
             }
         });
         true
@@ -85,7 +97,6 @@ impl AppCoordinator {
         request: HandoffRequest,
         begun: Arc<BrowserState>,
         picture: Option<Arc<Image>>,
-        link: Option<LinkTab>,
     ) {
         let now = self.store.snapshot();
         let current = self
@@ -111,58 +122,37 @@ impl AppCoordinator {
             }
             if request.on_screen && holder_stays {
                 self.signal.emit(HostTopics::PAGE);
-                let delayed = (request.clone(), begun.clone(), link.clone());
+                let delayed = (request.clone(), begun.clone());
                 if self.later_under(
                     "ardia-pin-handoff",
                     crate::counted::token(),
                     paint_wait(),
-                    move |me| me.commit_handoff(delayed.0, delayed.1, delayed.2),
+                    move |me| me.commit_handoff(delayed.0, delayed.1),
                 ) {
                     return;
                 }
             }
         }
-        self.commit_handoff(request, begun, link);
+        self.commit_handoff(request, begun);
     }
 
-    fn commit_handoff(
-        &self,
-        request: HandoffRequest,
-        begun: Arc<BrowserState>,
-        link: Option<LinkTab>,
-    ) {
+    fn commit_handoff(&self, request: HandoffRequest, begun: Arc<BrowserState>) {
         let now = self.store.snapshot();
-        let matches = link.as_ref().is_none_or(|link| {
-            now.tabs
-                .get(&request.holder)
-                .is_some_and(|page| page.id == link.page && link.matches(page))
-        });
-        let (target, background, replaced, batches) = {
+        let (target, background, pending) = {
             let mut bridge = self.bridge.lock();
             let target = bridge.pin_handoffs.activation_target(&request, &now);
             let cancelled = target.is_none() && !bridge.pin_handoffs.still_wanted(&request, &now);
-            let mut batches = bridge
-                .pin_link_batches
-                .remove(&request.token)
-                .unwrap_or_default();
-            let mut replaced = false;
-            if let Some(link) = &link {
-                batches.extend(link.batch);
-                if cancelled
-                    && matches
-                    && let Some(next) = bridge.pin_handoffs.replacement(&request, link.url.as_str())
-                {
-                    bridge
-                        .pin_link_batches
-                        .entry(next)
-                        .or_default()
-                        .append(&mut batches);
-                    replaced = true;
-                }
-            }
             bridge.pin_handoffs.settle(&request);
-            (target, cancelled, replaced, batches)
+            (target, cancelled, bridge.pin_links.remove(&request.token))
         };
+        let matches = pending.as_ref().is_none_or(|(link, _)| {
+            now.tabs
+                .get(&request.holder)
+                .is_some_and(|page| page.id == link.page && link.matches(page))
+                && target
+                    .as_ref()
+                    .is_none_or(|id| now.tabs.get(id).is_some_and(|tab| link.eligible(tab)))
+        });
         let mut activated = false;
         if let Some(tab) = target
             && matches
@@ -178,13 +168,16 @@ impl AppCoordinator {
                 Err(problem) => log::debug!("the pinned page didn't move: {problem}"),
             }
         }
-        if let Some(link) = link {
+        let mut batches = Vec::new();
+        if let Some((link, joined)) = pending {
+            batches = joined;
+            batches.extend(link.batch);
             let already_shown = background
                 && matches
                 && now
                     .active_tab(link.window.as_str())
                     .is_some_and(|page| page.id == link.page && link.anchor(page).is_none());
-            if !(replaced || already_shown || activated && self.finish_link_activation(&link)) {
+            if !(already_shown || activated && self.finish_link_activation(&link)) {
                 self.open_interrupted_link(link, &begun, background);
             }
         }
@@ -198,7 +191,7 @@ impl AppCoordinator {
         }
     }
 
-    fn open_interrupted_link(&self, link: LinkTab, begun: &BrowserState, background: bool) {
+    fn open_interrupted_link(&self, mut link: LinkTab, begun: &BrowserState, background: bool) {
         let Some(original) = begun.tabs.get(&link.tab) else {
             return;
         };
@@ -212,6 +205,13 @@ impl AppCoordinator {
             .is_some_and(|id| profile.container(id).is_none())
         {
             return;
+        }
+        if !state.windows.contains_key(&link.destination)
+            && let Some(opener) = link.opener.as_ref().and_then(|id| state.tabs.get(id))
+            && opener.profile_id == original.profile_id
+            && opener.container_id == original.container_id
+        {
+            link.destination = opener.window_id.clone();
         }
         if background
             && state.tabs.values().any(|tab| {
@@ -334,6 +334,9 @@ mod tests {
     enum Interruption {
         SelectAnother,
         SelectAndReturn,
+        Popover,
+        TopApp,
+        MoveOpener,
         ChangeContainer,
         Navigate,
         Repeat,
@@ -432,17 +435,61 @@ mod tests {
             return;
         }
         link.opened = Some(opened.clone());
-        let request = app
-            .bridge
-            .lock()
-            .pin_handoffs
-            .begin(&before, &link.tab, Some(url))
-            .unwrap();
+        let tasks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = tasks.clone();
+        app.attach_spawner(move |task| sink.borrow_mut().push(task));
+        let finish = |reverse: bool| {
+            let mut pending = std::mem::take(&mut *tasks.borrow_mut());
+            if reverse {
+                pending.reverse();
+            }
+            for task in pending {
+                futures::executor::block_on(task);
+            }
+        };
+        if matches!(interruption, Interruption::DifferentAnchors(_)) {
+            link.url.set_fragment(Some("one"));
+        }
+        if matches!(interruption, Interruption::MoveOpener) {
+            let opener = before.active_tab(second.as_str()).unwrap().id.clone();
+            link.opened = None;
+            link.opener = Some(opener.clone());
+            assert!(app.activate_link_tab(link));
+            let destination = before.tabs[&page].window_id.clone();
+            store
+                .dispatch(Action::MoveTab {
+                    tab: opener,
+                    window: destination.clone(),
+                    index: 1,
+                })
+                .unwrap();
+            store
+                .dispatch(Action::CloseWindow { window: second })
+                .unwrap();
+            let selected = store
+                .snapshot()
+                .active_tab(destination.as_str())
+                .unwrap()
+                .id
+                .clone();
+            finish(false);
+            let after = store.snapshot();
+            assert_eq!(after.active_tab(destination.as_str()).unwrap().id, selected);
+            assert!(
+                after
+                    .tabs
+                    .values()
+                    .any(|t| t.window_id == destination && t.pin.is_none() && t.url == url)
+            );
+            return;
+        }
+        link.batch = Some(crate::links::Batch::SINGLE);
+        assert!(app.activate_link_tab(link.clone()));
         if matches!(interruption, Interruption::CloseDestination) {
             store
                 .dispatch(Action::CloseWindow { window: second })
                 .unwrap();
-            app.picture_taken(request, before.clone(), None, Some(link));
+            finish(false);
             let after = store.snapshot();
             let destination = &after.tabs[&page].window_id;
             let (id, count) = opened.last(destination, profile).unwrap();
@@ -452,22 +499,10 @@ mod tests {
             return;
         }
         if let Interruption::DifferentAnchors(reverse) = interruption {
-            link.url.set_fragment(Some("one"));
-            let mut other = link.clone();
-            other.url.set_fragment(Some("two"));
-            let newer = app
-                .bridge
-                .lock()
-                .pin_handoffs
-                .begin(&before, &link.tab, Some(other.url.as_str()))
-                .unwrap();
-            let mut attempts = [(request, link), (newer, other)];
-            if reverse {
-                attempts.reverse();
-            }
-            for (request, link) in attempts {
-                app.picture_taken(request, before.clone(), None, Some(link));
-            }
+            link.url.set_fragment(Some("two"));
+            assert!(app.activate_link_tab(link));
+            assert_eq!(tasks.borrow().len(), 2);
+            finish(reverse);
             let after = store.snapshot();
             assert!(
                 after
@@ -486,44 +521,50 @@ mod tests {
             );
             return;
         }
-        if matches!(interruption, Interruption::Repeat) {
-            let newer = app
-                .bridge
-                .lock()
-                .pin_handoffs
-                .begin(&before, &link.tab, Some(url))
-                .unwrap();
-            let again = link.clone();
-            let batch = crate::links::Batch {
+        let repeated = matches!(interruption, Interruption::CancelRepeated);
+        if repeated || matches!(interruption, Interruption::Repeat) {
+            link.batch = Some(crate::links::Batch {
                 id: 27,
                 index: 0,
                 len: 2,
-            };
-            app.hold_link_batch(batch);
-            link.batch = Some(batch);
-            app.picture_taken(request, before.clone(), None, Some(link));
+            });
+            assert!(app.activate_link_tab(link.clone()));
+            assert_eq!(tasks.borrow().len(), 1);
             assert!(app.links_wait_on_hooks());
-            app.picture_taken(newer, before.clone(), None, Some(again));
-            assert!(!app.links_wait_on_hooks());
-            let after = store.snapshot();
-            assert_eq!(after.tabs.len(), before.tabs.len());
-            assert_eq!(after.active_tab(second.as_str()).unwrap().id, page);
-            return;
+            if !repeated {
+                finish(false);
+                assert!(!app.links_wait_on_hooks());
+                let after = store.snapshot();
+                assert_eq!(after.tabs.len(), before.tabs.len());
+                assert_eq!(after.active_tab(second.as_str()).unwrap().id, page);
+                return;
+            }
         }
-        let repeated = matches!(interruption, Interruption::CancelRepeated);
-        let newer = repeated.then(|| {
-            app.bridge
-                .lock()
-                .pin_handoffs
-                .begin(&before, &link.tab, Some(url))
-                .unwrap()
-        });
         let cancel = repeated
             || matches!(
                 interruption,
-                Interruption::SelectAnother | Interruption::SelectAndReturn
+                Interruption::SelectAnother | Interruption::SelectAndReturn | Interruption::Popover
             );
-        if cancel {
+        if matches!(interruption, Interruption::Popover) {
+            for popover in [
+                Some(ardia_state::windows::Popover::Custom("menu".into())),
+                None,
+            ] {
+                store
+                    .dispatch(Action::SetPopover {
+                        window: second.clone(),
+                        popover,
+                    })
+                    .unwrap();
+            }
+        } else if matches!(interruption, Interruption::TopApp) {
+            store
+                .dispatch(Action::SetPin {
+                    tab: link.tab.clone(),
+                    pin: Some(TabPin::TILE),
+                })
+                .unwrap();
+        } else if cancel {
             store
                 .dispatch(Action::NewTab {
                     window: second.clone(),
@@ -562,11 +603,8 @@ mod tests {
             .unwrap()
             .id
             .clone();
-        if let Some(newer) = newer {
-            let again = link.clone();
-            app.picture_taken(newer, before.clone(), None, Some(again));
-        }
-        app.picture_taken(request, before.clone(), None, Some(link));
+        finish(false);
+        assert!(!app.links_wait_on_hooks());
         let after = store.snapshot();
         assert_eq!(opened.last(&second, profile).unwrap().1, 1);
         assert_ne!(after.tabs[&page].window_id, second);
@@ -595,6 +633,17 @@ mod tests {
     fn a_link_survives_a_cancelled_pin_handoff_in_the_background() {
         interrupt_link_handoff(Interruption::SelectAnother);
         interrupt_link_handoff(Interruption::SelectAndReturn);
+        interrupt_link_handoff(Interruption::Popover);
+    }
+
+    #[test]
+    fn a_link_does_not_follow_a_pin_into_top_apps() {
+        interrupt_link_handoff(Interruption::TopApp);
+    }
+
+    #[test]
+    fn an_interrupted_click_follows_the_surviving_opener() {
+        interrupt_link_handoff(Interruption::MoveOpener);
     }
 
     #[test]
@@ -613,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_repeated_links_open_once_when_captures_finish_in_reverse() {
+    fn cancelled_repeated_links_open_once() {
         interrupt_link_handoff(Interruption::CancelRepeated);
     }
 

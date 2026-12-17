@@ -4,6 +4,9 @@ use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 use ardia_ui::settings::SettingsDestination;
 
+mod existing;
+pub(crate) use existing::{LinkOptions, LinkTab, existing_tab};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkPlan {
     NewTab {
@@ -194,131 +197,6 @@ pub fn front_incognito(state: &BrowserState) -> Option<FrontIncognito> {
             window: w.id.clone(),
             profile: w.profile_id.clone(),
         })
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct LinkOptions {
-    pub group: Option<GroupId>,
-    pub rewritten: bool,
-    pub fixed_window: bool,
-    pub skip_capture: bool,
-}
-
-#[derive(Clone)]
-pub(crate) struct LinkTab {
-    profile: ProfileId,
-    container: Option<ardia_state::ContainerId>,
-    rewritten: bool,
-    pub opened: Option<BatchOpened>,
-    pub batch: Option<Batch>,
-    pub tab: TabId,
-    pub window: WindowId,
-    pub page: TabId,
-    pub url: url::Url,
-    pub destination: WindowId,
-    pub opener: Option<TabId>,
-    pub group: Option<GroupId>,
-}
-
-impl LinkTab {
-    pub fn matches(&self, page: &ardia_state::tabs::Tab) -> bool {
-        page.profile_id == self.profile
-            && page.container_id == self.container
-            && page.matches_link_target(self.url.as_str(), self.rewritten)
-    }
-
-    pub fn anchor(&self, page: &ardia_state::tabs::Tab) -> Option<String> {
-        let fragment = self.url.fragment()?;
-        let current = page.live.navigation.as_deref().unwrap_or(&page.url);
-        let (base, old) = current.split_once('#').unwrap_or((current, ""));
-        (fragment != old).then(|| format!("{base}#{fragment}"))
-    }
-}
-
-pub(crate) fn existing_tab(
-    state: &BrowserState,
-    window: &WindowId,
-    profile: &ProfileId,
-    url: &str,
-    container: Option<&ardia_state::ContainerId>,
-    opener: Option<&TabId>,
-    options: LinkOptions,
-) -> Option<LinkTab> {
-    use ardia_state::settings::SwitchToExistingTab;
-    let scope = state.settings.switch_to_existing_tab;
-    if scope == SwitchToExistingTab::Off || !is_web_link(url) {
-        return None;
-    }
-    let destination = state
-        .windows
-        .get(window)
-        .filter(|w| w.kind.shows_sidebar())?;
-    let url = url::Url::parse(url).ok()?;
-    let (tab, page) = state
-        .tabs
-        .values()
-        .filter(|tab| {
-            &tab.profile_id == profile
-                && tab.container_id.as_ref() == container
-                && Some(&tab.id) != opener
-                && !tab.live.peek
-                && !ardia_state::pin_share::is_top_app(tab)
-                && (&tab.window_id == window
-                    || (!options.fixed_window
-                        && scope == SwitchToExistingTab::Everywhere
-                        && state
-                            .windows
-                            .get(&tab.window_id)
-                            .is_some_and(|w| w.kind == destination.kind)))
-                && options
-                    .group
-                    .as_ref()
-                    .is_none_or(|id| state.group_of(tab.id.as_str()).is_some_and(|g| &g.id == id))
-        })
-        .filter_map(|tab| {
-            let page = if tab.page.has_page()
-                || ardia_state::pin_share::is_page_unloaded(state, &tab.id)
-            {
-                tab
-            } else {
-                ardia_state::pin_share::holder_of(state, &tab.id).unwrap_or(tab)
-            };
-            (Some(&page.id) != opener && page.matches_link_target(url.as_str(), options.rewritten))
-                .then_some((tab, page))
-        })
-        .max_by_key(|(tab, page)| {
-            let current = page.live.navigation.as_deref().unwrap_or(&page.url);
-            (
-                &tab.window_id == window,
-                current.split_once('#').map_or("", |(_, fragment)| fragment)
-                    == url.fragment().unwrap_or_default(),
-                tab.last_active_at,
-                state
-                    .active_tab(tab.window_id.as_str())
-                    .is_some_and(|active| active.id == tab.id),
-                std::cmp::Reverse(
-                    state
-                        .focus_order
-                        .iter()
-                        .position(|id| id == &tab.window_id)
-                        .unwrap_or(usize::MAX),
-                ),
-            )
-        })?;
-    Some(LinkTab {
-        profile: profile.clone(),
-        container: container.cloned(),
-        opened: None,
-        batch: None,
-        page: page.id.clone(),
-        tab: tab.id.clone(),
-        window: tab.window_id.clone(),
-        url,
-        destination: window.clone(),
-        opener: opener.cloned(),
-        group: options.group,
-        rewritten: options.rewritten,
-    })
 }
 
 fn is_web_link(url: &str) -> bool {
@@ -767,6 +645,33 @@ mod tests {
         assert!(existing_tab(&s, &second, &profile, &link, None, None, rewritten).is_none());
         let local =
             existing_tab(&s, &second, &profile, &link, None, None, Default::default()).unwrap();
+        let mut grouped = local.clone();
+        grouped.group = Some(GroupId::new("other"));
+        assert!(!local.same_delivery(&grouped));
+        let exact = existing_tab(
+            &s,
+            &second,
+            &profile,
+            &format!("{url}?sk=42"),
+            None,
+            None,
+            LinkOptions {
+                rewritten: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ordinary = existing_tab(
+            &s,
+            &second,
+            &profile,
+            exact.url.as_str(),
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        assert!(!exact.same_delivery(&ordinary));
         assert_eq!(local.window, second);
         assert_ne!(local.tab, tab);
         let input = local.anchor(&s.tabs[&local.page]).unwrap();

@@ -47,7 +47,7 @@ impl HandoffRequest {
 #[derive(Clone, Debug)]
 struct PendingSelection {
     request: HandoffRequest,
-    url: Option<String>,
+    revision: u64,
     moved_on: bool,
 }
 
@@ -92,18 +92,16 @@ impl<P: Clone> PinHandoffs<P> {
         family_key(s, tab).is_some_and(|family| self.pending.contains_key(&family))
     }
 
-    pub fn replacement(&self, request: &HandoffRequest, url: &str) -> Option<u64> {
-        let next = self.latest_in.get(&request.target)?;
-        let token = next.request.token;
-        (token != request.token
-            && self.pending.get(&request.family) == Some(&token)
-            && next.url.as_deref() == Some(url))
-        .then_some(token)
+    pub fn pending_for(&self, window: &WindowId, s: &BrowserState) -> Option<u64> {
+        let request = &self.latest_in.get(window)?.request;
+        self.still_wanted(request, s).then_some(request.token)
     }
 
-    pub fn note_selections(&mut self, s: &BrowserState) {
+    pub fn note_selections(&mut self, revision: u64, s: &BrowserState) {
         for selection in self.latest_in.values_mut() {
-            selection.moved_on |= !selection.request.selection_matches(s);
+            if revision > selection.revision {
+                selection.moved_on |= !selection.request.selection_matches(s);
+            }
         }
     }
 
@@ -119,7 +117,7 @@ impl<P: Clone> PinHandoffs<P> {
         &mut self,
         s: &BrowserState,
         copy: &TabId,
-        url: Option<&str>,
+        revision: u64,
     ) -> Option<HandoffRequest> {
         let tab = s.tabs.get(copy)?;
         let holder = holder_of(s, copy)?;
@@ -144,7 +142,7 @@ impl<P: Clone> PinHandoffs<P> {
             request.target.clone(),
             PendingSelection {
                 request: request.clone(),
-                url: url.map(str::to_owned),
+                revision,
                 moved_on: false,
             },
         );
@@ -277,7 +275,7 @@ mod tests {
             .unwrap();
         let before = store.snapshot();
         let mut handoffs = PinHandoffs::<u8>::default();
-        let request = handoffs.begin(&before, &copy, None).unwrap();
+        let request = handoffs.begin(&before, &copy, 1).unwrap();
         store
             .dispatch(crate::Action::CloseWindow {
                 window: request.source.clone(),
@@ -309,7 +307,7 @@ mod tests {
         let copy = TabId::new("b");
         assert!(PinHandoffs::<u8>::needs_handoff(&s, &copy));
         let mut handoffs = PinHandoffs::<u8>::default();
-        let request = handoffs.begin(&s, &copy, None).unwrap();
+        let request = handoffs.begin(&s, &copy, 1).unwrap();
         assert!(request.on_screen);
         assert_eq!(request.source.as_str(), "w1");
         assert!(handoffs.activation_target(&request, &s).is_some());
@@ -320,15 +318,13 @@ mod tests {
         w.chrome.popover = Some(crate::windows::Popover::Custom("x".into()));
         Arc::make_mut(&mut moved.windows).insert(w.id.clone(), Arc::new(w));
         assert!(handoffs.activation_target(&request, &moved).is_none());
-        handoffs.note_selections(&moved);
-        handoffs.note_selections(&s);
+        handoffs.note_selections(2, &moved);
+        handoffs.note_selections(3, &s);
         assert!(handoffs.activation_target(&request, &s).is_none());
-        let newer = handoffs
-            .begin(&moved, &copy, Some("https://a.test/#two"))
-            .unwrap();
-        assert_eq!(handoffs.replacement(&request, "https://a.test/#one"), None);
+        let newer = handoffs.begin(&moved, &copy, 4).unwrap();
+        handoffs.note_selections(3, &s);
         assert_eq!(
-            handoffs.replacement(&request, "https://a.test/#two"),
+            handoffs.pending_for(&newer.target, &moved),
             Some(newer.token)
         );
         assert!(handoffs.activation_target(&request, &s).is_none());
@@ -343,8 +339,8 @@ mod tests {
         let copy = TabId::new("b");
         let mut handoffs = PinHandoffs::<u8>::default();
         handoffs.keep_frame(&copy, 7);
-        let first = handoffs.begin(&s, &copy, None).unwrap();
-        let next = handoffs.begin(&s, &copy, None).unwrap();
+        let first = handoffs.begin(&s, &copy, 1).unwrap();
+        let next = handoffs.begin(&s, &copy, 1).unwrap();
         handoffs.bridge(&next, 7);
         assert!(!handoffs.unbridge(&first));
         assert_eq!(handoffs.picture_in(&s, &WindowId::new("w1")), Some(7));

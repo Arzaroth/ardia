@@ -22,12 +22,18 @@ fn link_page_key(url: &str) -> &str {
 }
 
 fn added_query(original: &str, landed: &str) -> bool {
-    let (original, route) = original.split_once('#').unwrap_or((original, ""));
-    let (landed, next_route) = landed.split_once('#').unwrap_or((landed, ""));
+    fn parts(url: &str) -> (&str, Option<&str>) {
+        let (document, fragment) = url.split_once('#').unwrap_or((url, ""));
+        let route = (fragment.starts_with('/') || fragment.starts_with("!/"))
+            .then(|| fragment.strip_suffix('/').unwrap_or(fragment));
+        (document, route)
+    }
+    let (original, route) = parts(original);
+    let (landed, next_route) = parts(landed);
     route == next_route
         && !original.contains('?')
         && landed.split_once('?').is_some_and(|(path, query)| {
-            !query.is_empty() && link_page_key(path) == link_page_key(original)
+            !query.is_empty() && same_page_key(path).0 == same_page_key(original).0
         })
 }
 
@@ -63,11 +69,9 @@ impl Tab {
         if rewritten {
             return current == url;
         }
-        let key = link_page_key(url);
-        let current = link_page_key(current);
-        current == key
+        link_page_key(current) == link_page_key(url)
             || (!self.opening_link.is_current()
-                && added_query(key, current)
+                && added_query(url, current)
                 && self.opening_link == OpeningLink::query_added(current))
     }
 
@@ -115,12 +119,10 @@ impl Tab {
         let Some(next) = update.url.as_deref().filter(|url| *url != self.url) else {
             return;
         };
-        let old = link_page_key(&self.url);
-        let next = link_page_key(next);
-        if old != next {
+        if !self.same_link_page(next) {
             let added = self.live.opening_started_at.take().is_some_and(|start| {
                 (0..=OPENING_QUERY_WINDOW_MS).contains(&now.saturating_sub(start))
-                    && added_query(old, next)
+                    && added_query(&self.url, next)
             });
             self.opening_link = if added {
                 OpeningLink::query_added(next)
@@ -296,6 +298,12 @@ mod tests {
         update(0, LANDED, 100, false);
         assert!(matches(0, OPEN));
         assert!(matches(0, LANDED));
+        assert!(matches(0, &format!("{OPEN}/")));
+        assert!(!matches(0, &format!("{OPEN}//")));
+        assert_ne!(
+            OpeningLink::query_added(&format!("{LANDED}#/inbox//")),
+            OpeningLink::query_added(&format!("{LANDED}#/inbox"))
+        );
         store
             .dispatch(Action::SleepTabs {
                 tabs: vec![ids[0].clone()],
