@@ -2655,6 +2655,7 @@ pub struct Window {
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
+    dispatch_fallback: Option<FocusId>,
     pub(crate) default_prevented: bool,
     pub(crate) mouse_position: Point<Pixels>,
     pub(crate) mouse_hit_test: HitTest,
@@ -4052,6 +4053,7 @@ impl Window {
             focus_listeners: SingleSubscriberSet::new(),
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
+            dispatch_fallback: None,
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
@@ -4722,6 +4724,11 @@ impl Window {
     /// by [`Window::native_window_state`]. A no-op on platforms without native state restoration.
     pub fn restore_native_window_state(&self, state: &[u8]) {
         self.platform_window.restore_native_window_state(state);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_dispatch_fallback(&mut self, handle: &FocusHandle) {
+        self.dispatch_fallback = Some(handle.id);
     }
 
     /// Dispatch the given action on the currently focused element.
@@ -11474,13 +11481,12 @@ impl Window {
     }
 
     fn focus_node_id_in_rendered_frame(&self, focus_id: Option<FocusId>) -> DispatchNodeId {
-        focus_id
-            .and_then(|focus_id| {
-                self.rendered_frame
-                    .dispatch_tree
-                    .focusable_node_id(focus_id)
-            })
-            .unwrap_or_else(|| self.rendered_frame.dispatch_tree.root_node_id())
+        let tree = &self.rendered_frame.dispatch_tree;
+        [focus_id, self.dispatch_fallback]
+            .into_iter()
+            .flatten()
+            .find_map(|id| tree.focusable_node_id(id))
+            .unwrap_or_else(|| tree.root_node_id())
     }
 
     fn dispatch_action_on_node(

@@ -992,3 +992,65 @@ fn page_full_screen_covers_draw_probes_and_private_windows(cx: &mut TestAppConte
     }
     assert!(window_full(&b, cx) && b.host.uncovered() == stale);
 }
+
+fn assert_browser_shortcuts(browser: &Browser, cx: &mut TestAppContext) {
+    browser.update(cx, |_, window, cx| {
+        let contexts = window.context_stack();
+        for context in ["ArdiaWindow", "BrowserWindow"] {
+            assert!(
+                contexts.iter().any(|entry| entry.contains(context)),
+                "missing {context} in {contexts:?}"
+            );
+        }
+        for (key, command) in [
+            ("ctrl-t", "newTab"),
+            ("ctrl-w", "closeTab"),
+            ("ctrl-tab", "tabSwitcher:forward"),
+        ] {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            assert_eq!(
+                crate::keybindings::reserved_command_for(&key, &contexts, cx).as_deref(),
+                Some(command)
+            );
+        }
+    });
+
+    let state = browser.state();
+    let zoom = state.active_tab(browser.window.as_str()).unwrap().zoom;
+    browser.run(cx, "zoomIn");
+    let state = browser.state();
+    assert!(state.active_tab(browser.window.as_str()).unwrap().zoom > zoom);
+}
+
+#[gpui::test]
+fn browser_shortcuts_survive_search_tabs_closing(cx: &mut TestAppContext) {
+    let browser = Browser::open_on(cx, ardia_state::platform::Platform::Windows);
+    browser.run(cx, "searchTabs");
+    assert!(crate::sidebar::search_tabs::is_open(
+        browser.window.as_str()
+    ));
+    browser.keys(cx, "escape");
+    assert!(!crate::sidebar::search_tabs::is_open(
+        browser.window.as_str()
+    ));
+    assert_browser_shortcuts(&browser, cx);
+}
+
+#[gpui::test]
+fn browser_shortcuts_survive_blur(cx: &mut TestAppContext) {
+    let browser = Browser::open_on(cx, ardia_state::platform::Platform::Windows);
+    browser.update(cx, |_, window, cx| window.blur(cx));
+    assert_browser_shortcuts(&browser, cx);
+}
+
+#[gpui::test]
+fn browser_shortcuts_survive_an_unmounted_focus_handle(cx: &mut TestAppContext) {
+    let browser = Browser::open_on(cx, ardia_state::platform::Platform::Windows);
+    let unmounted = browser.update(cx, |_, window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        focus
+    });
+    assert!(!browser.update(cx, |_, window, _| unmounted.is_rendered(window)));
+    assert_browser_shortcuts(&browser, cx);
+}

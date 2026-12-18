@@ -1042,6 +1042,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_switcher_keeps_the_keyboard_after_a_page_shortcut(cx: &mut gpui::TestAppContext) {
+        use ardia_ui::UiHost;
+        let host = ardia_ui::MockUiHost::fresh();
+        let id = host
+            .open_window(
+                ardia_state::windows::WindowKind::Main,
+                Some("https://one.test/"),
+            )
+            .unwrap();
+        host.dispatch(ardia_state::Action::NewTab {
+            window: id.clone(),
+            tab: ardia_state::NewTab {
+                url: Some("https://two.test/".into()),
+                ..Default::default()
+            },
+        });
+        let handle = cx.update(|cx| {
+            ardia_ui::bind_global_keybindings(cx);
+            ardia_ui::open_browser_window(
+                host,
+                ardia_ui::OpenWindowTarget {
+                    window_id: id.clone(),
+                    ..Default::default()
+                },
+                cx,
+            )
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+
+        let ardia = hosted();
+        unsafe { ShowWindow(ardia.page_window, SW_SHOWNOACTIVATE) };
+        unsafe { ShowWindow(ardia.page, SW_SHOWNOACTIVATE) };
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+        FAKE_FOCUS.set(ardia.page as isize);
+
+        let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_TAB, true), ardia.owner);
+        assert_eq!(FAKE_FOCUS.get(), ardia.owner as isize);
+        cx.simulate_keystrokes(handle, "ctrl-tab");
+        cx.run_until_parked();
+
+        assert!(ardia_ui::sidebar::tab_switcher::is_open(id.as_str()));
+        assert_eq!(FAKE_FOCUS.get(), ardia.owner as isize);
+        forget(handle);
+    }
+
+    #[gpui::test]
     fn the_page_gets_the_keyboard_back_unless_the_command_took_it(cx: &mut gpui::TestAppContext) {
         let handle = browser(cx);
         let ardia = hosted();
