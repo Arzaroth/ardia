@@ -34,9 +34,9 @@ nonisolated public struct ScrollDirectionTracker: Hashable, Sendable {
     return nil
   }
 
-  public mutating func reset() {
+  public mutating func reset(offset: Double = 0) {
     direction = .up
-    anchor = 0
+    anchor = offset.isFinite ? max(0, offset) : 0
   }
 
   private mutating func update(_ next: ScrollDirection) -> ScrollDirection? {

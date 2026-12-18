@@ -17,6 +17,16 @@ import Testing
     #expect(result5 == .up)
   }
 
+  @Test func `expanding mid-page keeps the bar open until the next downward scroll crosses the threshold`() {
+    var tracker = ScrollDirectionTracker()
+    #expect(tracker.offer(offset: 500, contentHeight: 3000, viewportHeight: 800) == .down)
+    tracker.reset(offset: 500)
+    #expect(tracker.offer(offset: 485, contentHeight: 3000, viewportHeight: 800, velocity: -100) == nil)
+    #expect(tracker.direction == .up)
+    #expect(tracker.offer(offset: 509, contentHeight: 3000, viewportHeight: 800) == nil)
+    #expect(tracker.offer(offset: 510, contentHeight: 3000, viewportHeight: 800) == .down)
+  }
+
   @Test func `velocity projects the travel so a flick folds early`() {
     var tracker = ScrollDirectionTracker()
     let result6 = tracker.offer(offset: 5, contentHeight: 3000, viewportHeight: 800, velocity: 400)
