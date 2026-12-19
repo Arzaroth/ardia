@@ -58,6 +58,28 @@ class WaylandHostTests(unittest.TestCase):
         output = compile_and_run(self, 'wayland-keys', [ROOT / 'tests/wayland_keys_test.cc'])
         self.assertEqual(output, 'ok\n')
 
+    def test_cli_held_hidden_pages_keep_a_live_compositor_and_veto_sleep(self):
+        source = (LINUX / "ac_linux_app_host.cc").read_text()
+        start = source[source.index("bool StartLibrary("):source.index("void StopLibrary(")]
+        stop = source[source.index("void StopLibrary("):source.index("void WatchPageShortcuts(")]
+        fail = source[source.index("void FailStart("):source.index("static bool PrepareX11Relaunch(")]
+        sync = source[source.index("void SyncCliHoldCompositor("):source.index("void HandleCliVisibleHoldChanged(")]
+        attached = source[source.index("void NoteAppAttachedPage("):source.index("Browser* HostedBrowserWithSurface(")]
+        hooks = source[source.index("TabCallHooks() {"):source.index("void DispatchTabCall(")]
+        self.assertIn("ardia::SetCliVisibleHoldObserver(&LinuxAppHost::OnCliVisibleHoldChanged);", start)
+        self.assertIn("ardia::SetCliVisibleHoldObserver(nullptr);", stop)
+        self.assertIn("ardia::SetCliVisibleHoldObserver(nullptr);", fail)
+        self.assertIn("if (PageAttachedToApp(browser)) {", sync)
+        self.assertIn("if (IsRunningOnWayland()) {", sync)
+        self.assertIn("hosted.shown_for_cli_hold = true;", sync)
+        self.assertIn("window->ShowInactive();", sync)
+        self.assertIn("compositor->SetVisible(true);", sync)
+        self.assertIn("compositor->ScheduleFullRedraw();", sync)
+        self.assertIn("window->Hide();", sync)
+        self.assertIn("SyncCliHoldCompositor(browser, hosted->second);", attached)
+        self.assertIn("ardia::HasOwnVisibleCapture(contents)", hooks)
+        self.assertIn("kLinuxKeptByCliSession", hooks)
+
     def test_the_engine_answers_every_call_the_app_makes_on_wayland(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         for verb in ('keyboard.claim', 'wayland.watchPages', 'wayland.dragTab', 'wayland.cancelTabDrag',

@@ -590,9 +590,25 @@ int main() {
     observed_others.push_back(content::ArdiaIsVisiblyCapturedByOthers(c));
   };
 
+  static std::vector<bool>* hold_events = nullptr;
+  std::vector<bool> observed_holds;
+  hold_events = &observed_holds;
+  ardia::SetCliVisibleHoldObserver([](content::WebContents*, bool held) {
+    if (hold_events) hold_events->push_back(held);
+  });
+
+  assert(!ardia::HasOwnVisibleCapture(&wc));
   auto hold1 = ardia::KeepTabVisible(&wc);
   assert(observed_others.size() == 2);
   assert(!observed_others[0] && !observed_others[1]);
+  assert(ardia::HasOwnVisibleCapture(&wc));
+  assert(observed_holds == (std::vector<bool>{true}));
+  {
+    auto nested = ardia::KeepTabVisible(&wc);
+    assert(observed_holds == (std::vector<bool>{true}));
+  }
+  assert(ardia::HasOwnVisibleCapture(&wc));
+  assert(observed_holds == (std::vector<bool>{true}));
   assert(wc.IsBeingVisiblyCaptured());
   assert(!content::ArdiaIsVisiblyCapturedByOthers(&wc));
 
@@ -651,13 +667,19 @@ int main() {
   hold1.RunAndReset();
   assert(observed_others.size() == 2 && !observed_others[0] && !observed_others[1]);
   assert(!wc.IsBeingVisiblyCaptured());
+  assert(!ardia::HasOwnVisibleCapture(&wc));
+  assert(observed_holds == (std::vector<bool>{true, false}));
 
+  observed_holds.clear();
   base::ScopedClosureRunner dangling;
   {
     content::WebContentsImpl doomed;
     dangling = ardia::KeepTabVisible(&doomed);
   }
   dangling.RunAndReset();
+  assert(observed_holds == (std::vector<bool>{true}));
+  ardia::SetCliVisibleHoldObserver(nullptr);
+  hold_events = nullptr;
 
   std::printf("fullscreen own capture ok\\n");
   return 0;

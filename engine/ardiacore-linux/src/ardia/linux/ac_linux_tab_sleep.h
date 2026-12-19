@@ -16,6 +16,7 @@ inline constexpr int kLinuxSleepUnavailable = ardia::desktop::kDesktopSleepUnava
 inline constexpr int kLinuxKeptByPostedDocument = 100;
 inline constexpr int kLinuxKeptByBeforeUnload = 101;
 inline constexpr int kLinuxKeptByDownload = 102;
+inline constexpr int kLinuxKeptByCliSession = 103;
 inline constexpr int kLinuxSleptPastSoftKeeps = ardia::desktop::kDesktopSleptPastSoftKeeps;
 inline constexpr double kLinuxSleepLongestHiddenSeconds = 7 * 24 * 60 * 60;
 
@@ -23,6 +24,7 @@ struct LinuxTabKeptAwake {
   bool posted_document = false;
   bool before_unload = false;
   bool download = false;
+  bool cli_session = false;
 };
 
 std::optional<double> ParseLinuxSleepSeconds(const base::ListValue& args);

@@ -40,11 +40,12 @@ class OwnVisibleHolds : public content::WebContentsUserData<OwnVisibleHolds> {
   ~OwnVisibleHolds() override = default;
 
   int count() const { return count_; }
-  void Add() { ++count_; }
-  void Drop() {
-    if (count_ > 0) {
-      --count_;
+  bool Add() { return ++count_ == 1; }
+  bool Drop() {
+    if (count_ == 0) {
+      return false;
     }
+    return --count_ == 0;
   }
 
  private:
@@ -58,14 +59,17 @@ class OwnVisibleHolds : public content::WebContentsUserData<OwnVisibleHolds> {
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(OwnVisibleHolds);
 
+void (*g_hold_observer)(content::WebContents* contents, bool held) = nullptr;
+
 void DropOwnHold(base::WeakPtr<content::WebContents> contents,
                  base::ScopedClosureRunner capture) {
   OwnVisibleHolds* holds =
       contents ? OwnVisibleHolds::FromWebContents(contents.get()) : nullptr;
-  if (holds) {
-    holds->Drop();
-  }
+  const bool released = holds && holds->Drop();
   capture.RunAndReset();
+  if (released && g_hold_observer && contents && !contents.get()->IsBeingDestroyed()) {
+    g_hold_observer(contents.get(), false);
+  }
 }
 
 int OwnVisibleCaptureCount(content::WebContents* contents) {
@@ -177,11 +181,24 @@ base::ScopedClosureRunner KeepTabVisible(content::WebContents* contents) {
     return {};
   }
   OwnVisibleHolds::CreateForWebContents(contents);
-  OwnVisibleHolds::FromWebContents(contents)->Add();
+  const bool acquired = OwnVisibleHolds::FromWebContents(contents)->Add();
+  base::WeakPtr<content::WebContents> weak = contents->GetWeakPtr();
   base::ScopedClosureRunner capture = contents->IncrementCapturerCount(
       gfx::Size(), kStayHidden, kStayAwake, kIsActivity);
-  return base::ScopedClosureRunner(base::BindOnce(
-      &DropOwnHold, contents->GetWeakPtr(), std::move(capture)));
+  if (acquired && g_hold_observer && weak && !weak.get()->IsBeingDestroyed()) {
+    g_hold_observer(weak.get(), true);
+  }
+  return base::ScopedClosureRunner(
+      base::BindOnce(&DropOwnHold, std::move(weak), std::move(capture)));
+}
+
+bool HasOwnVisibleCapture(content::WebContents* contents) {
+  return OwnVisibleCaptureCount(contents) > 0;
+}
+
+void SetCliVisibleHoldObserver(
+    void (*observer)(content::WebContents* contents, bool held)) {
+  g_hold_observer = observer;
 }
 
 void InstallCliVisibleTabs() {
