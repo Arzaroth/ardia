@@ -965,6 +965,7 @@ mod tests {
 
     #[test]
     fn return_to_pinned_url_refuses_a_blank_home() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("pin-blank-home"),
         ));
