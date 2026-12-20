@@ -36,7 +36,11 @@ import WebKit
     tab.webView(view, didStartProvisionalNavigation: nil)
     tab.updateSecurity(url: url, hasOnlySecureContent: false)
     #expect(tab.state.security == .none)
+    let httpURL = try #require(URL(string: "http://a.test"))
+    tab.updateSecurity(url: httpURL, hasOnlySecureContent: false)
+    #expect(tab.state.security == .notSecure)
     tab.webView(view, didCommit: nil)
+    #expect(tab.state.security == .none)
     tab.updateSecurity(url: url, hasOnlySecureContent: false)
     #expect(tab.state.security == .notSecure)
 
