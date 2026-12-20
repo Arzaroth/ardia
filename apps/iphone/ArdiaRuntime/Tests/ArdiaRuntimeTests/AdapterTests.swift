@@ -352,7 +352,13 @@ struct AdapterRuleTests {
     let scroll = view.scrollView
     scroll.delegate = nil
     scroll.contentInset.top = 60
-    scroll.contentSize = CGSize(width: 390, height: 3000)
+    scroll.contentSize = CGSize(width: 390, height: 8268)
+
+    func jumpTo(_ y: CGFloat) -> ArdiaWeb.ScrollDirection {
+      scroll.contentOffset.y = y
+      tab.scrollViewDidScroll(scroll)
+      return tab.state.scrollDirection
+    }
 
     func scrollTo(_ y: CGFloat) -> ArdiaWeb.ScrollDirection {
       scroll.contentOffset.y = y
@@ -368,17 +374,27 @@ struct AdapterRuleTests {
     #expect(scrollTo(520) == .down)
 
     try #require(!scroll.isTracking && !scroll.isDecelerating)
-    scroll.contentOffset.y = 10
-    tab.scrollViewDidScroll(scroll)
-    #expect(tab.state.scrollDirection == .down)
+    #expect(jumpTo(10) == .down)
     #expect(scrollTo(10 - 24) == .down)
     #expect(scrollTo(10 - 25) == .up)
 
-    scroll.contentOffset.y = 1200
-    tab.scrollViewDidScroll(scroll)
-    #expect(tab.state.scrollDirection == .up)
-    #expect(scrollTo(1200 + 24) == .up)
-    #expect(scrollTo(1200 + 25) == .down)
+    let saved: CGFloat = 2987
+    #expect(jumpTo(saved - 25) == .up)
+    #expect(scrollTo(saved - 1) == .up)
+    #expect(scrollTo(saved) == .down)
+    tab.expandBar()
+    #expect(jumpTo(1786) == .up)
+    #expect(scrollTo(1786 + 25) == .down)
+
+    tab.expandBar()
+    #expect(jumpTo(saved) == .up)
+    #expect(scrollTo(saved - 5) == .up)
+    let growth: CGFloat = 320
+    scroll.contentSize.height += growth
+    let compensated = saved - 5 + growth
+    #expect(jumpTo(compensated) == .up)
+    #expect(scrollTo(compensated - 5) == .up)
+    #expect(scrollTo(compensated - 5 + 25) == .down)
   }
 
   @Test("Copy Link from the page menu keeps a private page on this device and confirms only in the menu")
