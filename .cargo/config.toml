@@ -1,0 +1,2 @@
+[alias]
+test-fast = "test --profile dev-fast"

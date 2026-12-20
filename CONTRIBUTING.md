@@ -191,7 +191,8 @@ After that, every save rebuilds only what changed, swaps in the new `ArdiaApp.dl
 profile in `target\dev-profile`. A failed build leaves the running app alone. Save design token overrides (colors,
 spacing, radii, glass, motion) to `target\dev-profile\dev-tokens.json` and the running app restyles itself without a
 rebuild. Drop `-Watch` for a single build and launch, add `-Background` to keep it from taking focus, and see `-Help`
-for the rest.
+for the rest. Run tests with `cargo test-fast -p <crate>`: it builds with the same `dev-fast` profile, so it reuses
+dev-run's build instead of compiling a second debug tree.
 
 Windows Defender scanning every file the compiler writes is the biggest slowdown. Put the checkout on a
 [Dev Drive](https://learn.microsoft.com/windows/dev-drive/), or exclude it with

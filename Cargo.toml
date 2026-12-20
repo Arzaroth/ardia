@@ -190,7 +190,6 @@ debug = false
 inherits = "dev"
 opt-level = 0
 debug = 0
-split-debuginfo = "unpacked"
 
 [profile.dev-fast.package."*"]
 opt-level = 2

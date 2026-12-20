@@ -178,8 +178,7 @@ function Get-Engine {
 }
 
 function Invoke-Build {
-  $cargo = @("build", "-p", "ardia-app-host", "--profile", $CargoProfile, "--manifest-path", (Join-Path $repo "Cargo.toml"),
-    "--config", "profile.$CargoProfile.split-debuginfo='packed'")
+  $cargo = @("build", "-p", "ardia-app-host", "--profile", $CargoProfile, "--manifest-path", (Join-Path $repo "Cargo.toml"))
   $previousTarget = $env:CARGO_TARGET_DIR
   $env:CARGO_TARGET_DIR = $targetDir
   try {
