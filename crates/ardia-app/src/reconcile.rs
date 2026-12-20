@@ -120,6 +120,7 @@ fn is_still_opening(problem: &EngineError) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SlotTarget {
     pub(crate) frame: Rect,
+    pub(crate) radius: f64,
     pub(crate) holes: Vec<ardia_engine::PageHole>,
 }
 
@@ -127,6 +128,7 @@ impl From<Rect> for SlotTarget {
     fn from(frame: Rect) -> Self {
         Self {
             frame,
+            radius: 0.0,
             holes: Vec::new(),
         }
     }
@@ -1012,12 +1014,17 @@ impl AppCoordinator {
         engine: &dyn BrowserEngine,
     ) {
         let now = self.clock_now();
-        let (frames, mut placed, holes) = {
+        let (frames, mut placed, holes, radii) = {
             let bridge = self.bridge.lock();
             (
                 bridge.page_slots.get(window).cloned().unwrap_or_default(),
                 bridge.placed_slots.get(window).cloned().unwrap_or_default(),
                 bridge.page_holes.get(window).cloned().unwrap_or_default(),
+                bridge
+                    .page_slot_radii
+                    .get(window)
+                    .cloned()
+                    .unwrap_or_default(),
             )
         };
         let wanted: HashMap<_, _> = frames
@@ -1066,13 +1073,19 @@ impl AppCoordinator {
                 .filter(|(cut, _)| cut == state_tab)
                 .map(|(_, hole)| *hole)
                 .collect();
+            let radius = radii
+                .iter()
+                .find(|(rounded, _)| rounded == state_tab)
+                .map_or(0.0, |(_, radius)| *radius);
             let mut placement = placed.get(&tab).cloned().unwrap_or_default();
             let was_visible = placement.is_visible();
             let target = SlotTarget {
                 frame,
+                radius,
                 holes: tab_holes.clone(),
             };
             match placement.try_update(Some(target), now, |frame| {
+                engine.set_tab_slot_radius(engine_window, tab, radius);
                 engine.set_tab_slot(engine_window, tab, frame, &tab_holes)
             }) {
                 Some(Ok(())) => {
@@ -1210,6 +1223,7 @@ impl AppCoordinator {
                 bridge.shown.remove(&window);
                 bridge.page_slots.remove(&window);
                 bridge.page_holes.remove(&window);
+                bridge.page_slot_radii.remove(&window);
                 bridge.mounted_viewports.remove(&window);
                 bridge.chrome_recoverable.remove(&window);
                 bridge.placed_slots.remove(&window);
@@ -5056,18 +5070,27 @@ mod tests {
         let small = Rect::new(1.0, 2.0, 3.0, 4.0);
         let with_menu = SlotTarget {
             frame: small,
+            radius: 0.0,
             holes: vec![menu],
         };
         let with_square = SlotTarget {
             frame: small,
+            radius: 0.0,
             holes: vec![square],
+        };
+        let rounded = SlotTarget {
+            frame: small,
+            radius: 12.0,
+            holes: Vec::new(),
         };
         assert_ne!(SlotTarget::from(small), with_menu);
         assert_ne!(with_menu, with_square);
+        assert_ne!(SlotTarget::from(small), rounded);
         assert_eq!(
             SlotTarget::from(small),
             SlotTarget {
                 frame: small,
+                radius: 0.0,
                 holes: Vec::new(),
             }
         );

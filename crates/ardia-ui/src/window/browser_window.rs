@@ -6463,7 +6463,7 @@ impl BrowserWindowView {
                         .size_full()
                         .relative()
                         .child(live)
-                        .child(slots.measure(&tab.id))
+                        .child(slots.measure_rounded(&tab.id, peek_corners.every_corner()))
                         .into_any_element()
                 } else {
                     live

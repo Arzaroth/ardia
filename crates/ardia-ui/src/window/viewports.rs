@@ -438,7 +438,7 @@ impl TabViewport {
                         .into_any_element(),
                     (None, None) => shell
                         .when_some(PageSlots::current(window), |shell, slots| {
-                            shell.child(slots.measure(&self.tab))
+                            shell.child(slots.measure_rounded(&self.tab, self.radius))
                         })
                         .when_some(view, |shell, view| {
                             shell.child(div().size_full().child(view))

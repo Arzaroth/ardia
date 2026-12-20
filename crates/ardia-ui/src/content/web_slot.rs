@@ -21,6 +21,7 @@ use crate::window::chrome::{Chrome, tab_title};
 #[derive(Default)]
 struct Measured {
     frames: Vec<(TabId, Rect)>,
+    radii: Vec<(TabId, f64)>,
     holes: Vec<(usize, PageHole)>,
     shades: Vec<(usize, f32)>,
 }
@@ -59,11 +60,12 @@ impl PageSlots {
                     open.remove(&window_id);
                 }
             });
-            let measured = taken.0.take();
+            let mut measured = taken.0.take();
             let holes = holes_by_tab(&measured.frames, &measured.holes);
             if window.shades_foreign_windows() {
                 window.set_foreign_window_shades(page_shades(&measured));
             }
+            host.page_slot_radii(id.clone(), std::mem::take(&mut measured.radii));
             host.page_slots(id, measured.frames, holes);
         });
         Some(slots)
@@ -75,13 +77,22 @@ impl PageSlots {
     }
 
     pub(crate) fn measure(&self, tab: &TabId) -> impl IntoElement {
+        self.measure_rounded(tab, 0.0)
+    }
+
+    pub(crate) fn measure_rounded(&self, tab: &TabId, radius: f32) -> impl IntoElement {
         let measured = Rc::clone(&self.0);
         let tab = tab.clone();
         canvas(
             move |bounds, window, _| {
                 let bounds = window.visible_native_view_bounds(bounds);
-                if let Some(frame) = device_frame(bounds, window.scale_factor()) {
-                    measured.borrow_mut().frames.push((tab, frame));
+                let scale = window.scale_factor();
+                if let Some(frame) = device_frame(bounds, scale) {
+                    let mut measured = measured.borrow_mut();
+                    measured
+                        .radii
+                        .push((tab.clone(), f64::from(radius.max(0.0) * scale)));
+                    measured.frames.push((tab, frame));
                 }
             },
             |_, (), _, _| {},
@@ -816,6 +827,10 @@ impl SlotCorners {
             bottom_left: px(self.bottom),
         }
     }
+
+    pub fn every_corner(&self) -> f32 {
+        self.top.min(self.bottom)
+    }
 }
 
 pub fn placeholder(c: &Chrome, tab: &Tab, corners: SlotCorners) -> AnyElement {
@@ -942,7 +957,7 @@ pub(crate) fn web_slot(
                 .size_full()
                 .relative()
                 .child(page)
-                .child(slots.measure(&tab.id))
+                .child(slots.measure_rounded(&tab.id, corners.every_corner()))
                 .into_any_element()
         } else {
             page
@@ -995,7 +1010,14 @@ pub(crate) fn web_slot(
                 .min_w_0()
                 .h_full()
                 .relative()
-                .when_some(slots, |pane, slots| pane.child(slots.measure(&tab.id)))
+                .when_some(slots, |pane, slots| {
+                    let radius = if devtools.is_some() {
+                        0.0
+                    } else {
+                        corners.every_corner()
+                    };
+                    pane.child(slots.measure_rounded(&tab.id, radius))
+                })
                 .child(page),
         )
         .when_some(devtools, |this, devtools| {

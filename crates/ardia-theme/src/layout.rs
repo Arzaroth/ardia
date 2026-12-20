@@ -96,15 +96,21 @@ pub struct PageFrame {
 impl PageFrame {
     pub fn concentric(inset: f32, window_radius: f32) -> Self {
         let inset = inset.max(0.0);
-        let corner = (window_radius.max(0.0) - inset).max(0.0);
-        Self::with_corner(inset, concentric_radius(window_radius, inset), corner)
+        let window_radius = window_radius.max(0.0);
+        let peek_gap = inset.max(MIN_PEEK_GAP);
+        if inset > 0.0 && window_radius <= inset {
+            return Self::with_radii(inset, window_radius, window_radius);
+        }
+        let corner = (window_radius - inset).max(0.0);
+        let peek_radius = (corner + inset - peek_gap).max(0.0);
+        Self::with_radii(inset, concentric_radius(window_radius, inset), peek_radius)
     }
 
     pub fn default_window(inset: f32) -> Self {
         Self::concentric(inset, window_corner_radius())
     }
 
-    fn with_corner(inset: f32, radius: f32, corner: f32) -> Self {
+    fn with_radii(inset: f32, radius: f32, peek_radius: f32) -> Self {
         let peek_gap = inset.max(MIN_PEEK_GAP);
         PageFrame {
             inset,
@@ -115,7 +121,7 @@ impl PageFrame {
                 left: peek_gap,
                 top: peek_gap,
                 bottom: peek_gap,
-                radius: (corner + inset - peek_gap).max(0.0),
+                radius: peek_radius,
             },
         }
     }
@@ -748,7 +754,7 @@ mod tests {
         assert_eq!(radius(12.0, 16.0), 4.0);
         assert_eq!(radius(9.0, 26.0), 17.0);
         assert_eq!(radius(9.0, 0.0), 0.0);
-        assert_eq!(radius(20.0, 16.0), 0.0);
+        assert_eq!(radius(20.0, 16.0), 16.0);
         for frame in PAGE_FRAME_MIN..=PAGE_FRAME_MAX {
             let inset = f32::from(frame);
             let page = PageFrame::concentric(inset, 16.0);
@@ -760,6 +766,27 @@ mod tests {
         assert_eq!(PageFrame::default_window(9.0).radius, 7.0);
         assert_eq!(concentric_radius(16.0, 0.0), 0.0);
         assert_eq!(concentric_radius(16.0, -3.0), 0.0);
+    }
+
+    #[test]
+    fn a_frame_wider_than_the_window_corner_gives_the_page_that_corner() {
+        let windows_11 = 8.0;
+        for frame in PAGE_FRAME_MIN..=PAGE_FRAME_MAX {
+            let inset = f32::from(frame);
+            let page = PageFrame::concentric(inset, windows_11);
+            let (radius, peek) = match frame {
+                0 => (0.0, 7.0),
+                1..=7 => (windows_11 - inset, windows_11 - inset),
+                _ => (windows_11, windows_11),
+            };
+            assert_eq!(
+                (page.radius, page.peek.radius),
+                (radius, peek),
+                "frame {frame}"
+            );
+        }
+        let maximized = PageFrame::concentric(9.0, 0.0);
+        assert_eq!((maximized.radius, maximized.peek.radius), (0.0, 0.0));
     }
 
     #[test]

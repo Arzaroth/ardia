@@ -278,6 +278,24 @@ impl UiHost for AppCoordinator {
         self.mark_dirty();
     }
 
+    fn page_slot_radii(&self, window: WindowId, radii: Vec<(TabId, f64)>) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let mut bridge = self.bridge.lock();
+        let known = bridge.page_slot_radii.get(&window);
+        if known.map_or(radii.is_empty(), |known| *known == radii) {
+            return;
+        }
+        if radii.is_empty() {
+            bridge.page_slot_radii.remove(&window);
+        } else {
+            bridge.page_slot_radii.insert(window, radii);
+        }
+        drop(bridge);
+        self.mark_dirty();
+    }
+
     fn set_mounted_viewports(&self, window: WindowId, mut tabs: Vec<TabId>) {
         if self.is_shutting_down() {
             return;
