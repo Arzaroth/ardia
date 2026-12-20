@@ -40,6 +40,7 @@ pub fn copy(cx: &App) -> PlatformCopy {
 pub const fn chrome_background_for(platform: Platform) -> WindowBackgroundAppearance {
     match PlatformProfile::for_os(platform).chrome.chrome_background {
         ChromeBackground::LiquidGlass => WindowBackgroundAppearance::LiquidGlass,
+        ChromeBackground::Mica => WindowBackgroundAppearance::MicaBackdrop,
         ChromeBackground::Opaque => WindowBackgroundAppearance::Opaque,
     }
 }

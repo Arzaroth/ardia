@@ -7,6 +7,7 @@ impl Platform {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChromeBackground {
     LiquidGlass,
+    Mica,
     Opaque,
 }
 
@@ -115,7 +116,8 @@ impl ChromeProfile {
         Self {
             chrome_background: match platform {
                 Platform::Mac => ChromeBackground::LiquidGlass,
-                Platform::Windows | Platform::Linux => ChromeBackground::Opaque,
+                Platform::Windows => ChromeBackground::Mica,
+                Platform::Linux => ChromeBackground::Opaque,
             },
             floating_kind: match platform {
                 Platform::Linux => FloatingWindowKind::Floating,
@@ -188,7 +190,7 @@ mod tests {
         assert!(windows.capabilities.async_import_refresh());
         assert!(!windows.capabilities.updater_explains_not_set_up());
         assert!(windows.capabilities.app_saves_frames());
-        assert_eq!(windows.chrome.chrome_background, ChromeBackground::Opaque);
+        assert_eq!(windows.chrome.chrome_background, ChromeBackground::Mica);
         assert_eq!(windows.chrome.floating_kind, FloatingWindowKind::Normal);
         assert!(!windows.chrome.inline_delete_profile_dialog);
         assert!(!windows.chrome.alert_requires_display);
