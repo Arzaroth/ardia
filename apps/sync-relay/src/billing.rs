@@ -372,13 +372,9 @@ pub async fn process_stripe_webhook(
                 if let Some(s) = sub_obj.get("status").and_then(Value::as_str) {
                     status = s.to_owned();
                 }
-                if let Some(end_ms) = extract_period_end_ms(&sub_obj) {
-                    period_end_ms = end_ms;
-                }
-                cancel_at_period_end = sub_obj
-                    .get("cancel_at_period_end")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let (end_ms, cancel) = subscription_period(&sub_obj);
+                period_end_ms = end_ms.unwrap_or(period_end_ms);
+                cancel_at_period_end = cancel;
             }
             let record = BillingSubscription {
                 chain_tag,
@@ -420,12 +416,8 @@ pub async fn process_stripe_webhook(
                     .unwrap_or("active")
                     .to_owned()
             };
-            let period_end_ms = extract_period_end_ms(obj)
-                .unwrap_or_else(|| now.saturating_add(FALLBACK_PERIOD_MS));
-            let cancel_at_period_end = obj
-                .get("cancel_at_period_end")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let (end_ms, cancel_at_period_end) = subscription_period(obj);
+            let period_end_ms = end_ms.unwrap_or_else(|| now.saturating_add(FALLBACK_PERIOD_MS));
             let record = BillingSubscription {
                 chain_tag,
                 stripe_customer_id: customer_id,
@@ -487,13 +479,13 @@ pub async fn process_stripe_webhook(
                 if let Some(s) = sub_obj.get("status").and_then(Value::as_str) {
                     status = s.to_owned();
                 }
-                if let Some(end_ms) = extract_period_end_ms(&sub_obj) {
-                    period_end_ms = end_ms;
+                let (end_ms, cancel) = subscription_period(&sub_obj);
+                period_end_ms = end_ms.unwrap_or(period_end_ms);
+                if sub_obj.get("cancel_at").is_some()
+                    || sub_obj.get("cancel_at_period_end").is_some()
+                {
+                    cancel_at_period_end = cancel;
                 }
-                cancel_at_period_end = sub_obj
-                    .get("cancel_at_period_end")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(cancel_at_period_end);
             }
             let record = BillingSubscription {
                 chain_tag,
@@ -523,14 +515,22 @@ fn extract_chain_tag(obj: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn extract_period_end_ms(obj: &Value) -> Option<i64> {
-    obj.get("current_period_end")
+fn subscription_period(obj: &Value) -> (Option<i64>, bool) {
+    let end_secs = obj
+        .get("current_period_end")
         .and_then(Value::as_i64)
         .or_else(|| {
             obj.pointer("/items/data/0/current_period_end")
                 .and_then(Value::as_i64)
-        })
-        .map(|secs| secs.saturating_mul(1000))
+        });
+    let cancel_at = obj.get("cancel_at").and_then(Value::as_i64);
+    let cancel_at_period_end = obj.get("cancel_at_period_end").and_then(Value::as_bool)
+        == Some(true)
+        || cancel_at.is_some_and(|secs| secs > 0 && Some(secs) == end_secs);
+    (
+        end_secs.map(|secs| secs.saturating_mul(1000)),
+        cancel_at_period_end,
+    )
 }
 
 fn json_id(val: Option<&Value>) -> Option<String> {

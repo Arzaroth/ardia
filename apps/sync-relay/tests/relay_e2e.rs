@@ -1216,11 +1216,13 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
 
     let seen_checkout_forms = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_checkout_forms_ref = Arc::clone(&seen_checkout_forms);
-    let sub_status = Arc::new(Mutex::new((
-        "active".to_owned(),
-        (now_ms() / 1000) + 3600 * 24 * 30,
-    )));
-    let sub_status_ref = Arc::clone(&sub_status);
+    let end_secs = now_ms() / 1000 + 3600 * 24 * 30;
+    let subscription = Arc::new(Mutex::new(json!({
+        "current_period_end": end_secs,
+        "cancel_at_period_end": false,
+        "cancel_at": end_secs,
+    })));
+    let stripe_subscription = Arc::clone(&subscription);
 
     let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let stripe_addr = stripe_listener.local_addr().unwrap();
@@ -1258,17 +1260,11 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
         .route(
             "/v1/subscriptions/{sub_id}",
             axum_get(move |AxumPath(sub_id): AxumPath<String>| {
-                let st = Arc::clone(&sub_status_ref);
-                async move {
-                    let (status, end_secs) = st.lock().unwrap().clone();
-                    Json(json!({
-                        "id": sub_id,
-                        "customer": "cus_test_42",
-                        "status": status,
-                        "current_period_end": end_secs,
-                        "cancel_at_period_end": false,
-                    }))
-                }
+                let mut sub = stripe_subscription.lock().unwrap().clone();
+                sub["id"] = json!(sub_id);
+                sub["customer"] = json!("cus_test_42");
+                sub["status"] = json!("active");
+                async move { Json(sub) }
             }),
         );
     tokio::spawn(async move {
@@ -1405,6 +1401,8 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
         .unwrap();
     assert_eq!(after_pay["active"], true);
     assert_eq!(after_pay["status"], "active");
+    assert_eq!(after_pay["cancel_at_period_end"], true);
+    assert_eq!(after_pay["current_period_end_ms"], end_secs * 1000);
     let token = after_pay["token"].as_str().unwrap().to_owned();
 
     let other_boot = other_dev
@@ -1516,6 +1514,107 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
             .unwrap()
             .contains("/portal/bps_test_123")
     );
+
+    let item_period = json!({"data": [{"current_period_end": end_secs}]});
+    let updated = "customer.subscription.updated";
+    let cases = [
+        (updated, json!({}), false),
+        (updated, json!({"cancel_at_period_end": true}), true),
+        (updated, json!({"cancel_at": end_secs}), false),
+        (
+            updated,
+            json!({"current_period_end": end_secs, "cancel_at": end_secs - 1}),
+            false,
+        ),
+        (
+            updated,
+            json!({"items": item_period, "cancel_at": end_secs + 1}),
+            false,
+        ),
+        (
+            updated,
+            json!({"items": item_period, "cancel_at": end_secs, "cancel_at_period_end": false}),
+            true,
+        ),
+        (
+            updated,
+            json!({"items": item_period, "cancel_at": null, "cancel_at_period_end": false}),
+            false,
+        ),
+        (
+            "invoice.paid",
+            json!({"items": item_period, "cancel_at": end_secs}),
+            true,
+        ),
+        ("invoice.paid", json!({"items": item_period}), true),
+        (
+            "invoice.paid",
+            json!({"items": item_period, "cancel_at": null}),
+            false,
+        ),
+        (
+            "invoice.paid",
+            json!({"current_period_end": end_secs, "cancel_at": end_secs}),
+            true,
+        ),
+        (
+            "invoice.paid",
+            json!({"current_period_end": end_secs, "cancel_at_period_end": false}),
+            false,
+        ),
+    ];
+    for (index, (kind, mut sub, expected)) in cases.into_iter().enumerate() {
+        let has_period = sub.get("items").is_some() || sub.get("current_period_end").is_some();
+        let object = if kind == updated {
+            sub["id"] = json!("sub_test_42");
+            sub["status"] = json!("active");
+            sub
+        } else {
+            *subscription.lock().unwrap() = sub;
+            json!({"parent": {"subscription_details": {"subscription": "sub_test_42"}}})
+        };
+        let event = serde_json::to_vec(&json!({
+            "id": format!("evt_schedule_{index}"),
+            "type": kind,
+            "created": 1_700_000_201 + index,
+            "data": {"object": object},
+        }))
+        .unwrap();
+        let signature = sign_stripe_webhook_header(webhook_secret, now_secs, &event);
+        let reply: Value = client
+            .post(format!("{base}/v1/billing/stripe/webhook"))
+            .header("stripe-signature", signature)
+            .body(event)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["handled"], true, "{kind} case {index}");
+        let entitlement: Value = dev_a
+            .send(
+                &client,
+                &base,
+                Method::POST,
+                &ent_path,
+                "",
+                b"{}".to_vec(),
+                &[],
+            )
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(entitlement["active"], true, "{kind} case {index}");
+        assert_eq!(
+            entitlement["cancel_at_period_end"], expected,
+            "{kind} case {index}"
+        );
+        if has_period {
+            assert_eq!(entitlement["current_period_end_ms"], end_secs * 1000);
+        }
+    }
 
     let stale_cancel = serde_json::to_vec(&json!({
         "id": "evt_stale",
