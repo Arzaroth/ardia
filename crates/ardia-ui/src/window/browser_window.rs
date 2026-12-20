@@ -3483,9 +3483,14 @@ impl BrowserWindowView {
             return;
         }
         window.focus(&self.focus, cx);
-        if !is_new_tab_page(Some(&target)) {
-            self.wait_for_page_focus(tab, window, cx);
+        if is_new_tab_page(Some(&target)) {
+            return;
         }
+        if self.host.page_views_never_attach() {
+            self.focus_engine_page(tab, restore, window, cx);
+            return;
+        }
+        self.wait_for_page_focus(tab, window, cx);
     }
 
     fn wait_for_page_focus(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -3518,7 +3523,11 @@ impl BrowserWindowView {
 
     fn focus_engine_page(&self, tab: TabId, restore: FocusRestore, window: &mut Window, cx: &App) {
         let host = Arc::clone(&self.host);
-        let page_focus = self.natives.focus_handle(&tab, cx);
+        let page_focus = self.natives.focus_handle(&tab, cx).or_else(|| {
+            self.host
+                .page_views_never_attach()
+                .then(|| self.focus.clone())
+        });
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, _| {
                 if page_focus

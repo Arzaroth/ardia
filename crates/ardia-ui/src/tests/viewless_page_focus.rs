@@ -1,0 +1,62 @@
+use ardia_state::TabId;
+use gpui::TestAppContext;
+
+use super::support::{Browser, activate, advance_frames as frames, row_selector};
+
+fn two_viewless_pages(cx: &mut TestAppContext) -> (Browser, TabId, TabId) {
+    let browser = Browser::open_with(cx, |host| host.enable_viewless_page_slots());
+    activate(cx, browser.handle.into());
+    let first = browser.new_tab(cx, "https://first.example/");
+    let second = browser.new_tab(cx, "https://second.example/");
+    frames(&browser, cx, 4);
+    assert_eq!(browser.active(), second);
+    (browser, first, second)
+}
+
+fn asks_after(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    switch: impl FnOnce(&Browser, &mut TestAppContext),
+) -> Vec<TabId> {
+    let before = browser.host.page_focus_asks().len();
+    switch(browser, cx);
+    frames(browser, cx, 4);
+    browser.host.page_focus_asks().split_off(before)
+}
+
+#[gpui::test]
+fn a_tab_picked_in_the_sidebar_hands_its_viewless_page_the_keyboard(cx: &mut TestAppContext) {
+    let (browser, first, _) = two_viewless_pages(cx);
+    let asks = asks_after(&browser, cx, |browser, cx| {
+        browser.click(cx, row_selector(&first))
+    });
+    assert_eq!(browser.active(), first);
+    assert_eq!(
+        asks,
+        vec![first],
+        "an engine that serves no page views never attaches one, so the switch asks it for page focus at once"
+    );
+}
+
+#[gpui::test]
+fn every_switch_between_viewless_pages_hands_the_new_page_the_keyboard(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_viewless_pages(cx);
+    for tab in [&first, &second, &first] {
+        let asks = asks_after(&browser, cx, |browser, cx| browser.activate_tab(cx, tab));
+        assert_eq!(asks, vec![tab.clone()], "switching to {tab}");
+    }
+}
+
+#[gpui::test]
+fn a_slot_page_whose_view_is_still_coming_waits_for_it(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| host.enable_page_slots());
+    activate(cx, browser.handle.into());
+    let first = browser.new_tab(cx, "https://first.example/");
+    browser.new_tab(cx, "https://second.example/");
+    frames(&browser, cx, 4);
+    let asks = asks_after(&browser, cx, |browser, cx| browser.activate_tab(cx, &first));
+    assert!(
+        asks.is_empty(),
+        "an engine that serves page views focuses the page once its view attaches: {asks:?}"
+    );
+}
