@@ -5324,4 +5324,13 @@ test("a desktop engine serves page views exactly when its host answers the nativ
   const view = withoutComments(read("crates/ardia-ui/src/window/browser_window.rs"));
   assert.match(view, /page_views_never_attach\(\)\s*\{[\s\S]*?focus_engine_page/,
     "refocus_page asks a viewless engine for page focus instead of waiting for a native view");
+  const refocusers = files("crates/ardia-ui/src", (path) => path.endsWith(".rs") && !path.includes("/tests/"))
+    .filter((path) => /\bfn refocus_page\s*\(/.test(withoutComments(read(path))));
+  assert.ok(refocusers.includes("crates/ardia-ui/src/little_ardia/page_focus.rs"), "Little Ardia's refocus_page is scanned");
+  for (const path of refocusers) {
+    const bodies = withoutComments(read(path)).split(/\bfn (?=refocus_page\w*\s*\()/).slice(1)
+      .map((rest) => rest.split(/\n    (?:pub(?:\([^)]*\))?\s+)?fn /)[0]).join("\n");
+    assert.match(bodies, /page_views_never_attach\(\)/,
+      `${path}: refocus_page must ask a viewless engine for page focus instead of waiting for a native view that never comes`);
+  }
 });
