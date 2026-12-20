@@ -2,7 +2,24 @@ use super::*;
 use crate::sidebar::strip_drag::{self, Landing, Release};
 use ardia_state::WindowId;
 
-pub fn note_cross_move(
+pub fn track_cross_window<E: InteractiveElement>(root: E, c: &Chrome) -> E {
+    let source = c.window.id.clone();
+    let store = c.host.store().clone();
+    let emit = c.emit.clone();
+    let window = source.clone();
+    let landing_store = store.clone();
+    let landing_emit = emit.clone();
+    root.on_drag_move::<TabDrag>(move |event, win, cx| {
+        note_cross_move(&source, &store, &emit, event, win, cx);
+    })
+    .capture_any_mouse_up(move |event, win, cx| {
+        if event.button == gpui::MouseButton::Left {
+            land_cross(&window, &landing_store, &landing_emit, win, cx);
+        }
+    })
+}
+
+fn note_cross_move(
     window: &WindowId,
     store: &Arc<ardia_state::BrowserStore>,
     emit: &Emit,
@@ -57,7 +74,7 @@ pub fn note_cross_move(
     }
 }
 
-pub fn land_cross(
+fn land_cross(
     window: &WindowId,
     store: &Arc<ardia_state::BrowserStore>,
     emit: &Emit,
