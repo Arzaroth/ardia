@@ -5,7 +5,7 @@ nonisolated public enum PageSecurity: Hashable, Sendable {
   case secure
   case notSecure
 
-  public static func of(url: URL?, hasOnlySecureContent: Bool, hasCertificateException: Bool, beforeFirstCommit: Bool = false) -> PageSecurity {
+  public static func of(url: URL?, hasOnlySecureContent: Bool, hasCertificateException: Bool, beforeFirstCommit: Bool) -> PageSecurity {
     guard let scheme = url?.scheme?.lowercased() else { return .none }
     switch scheme {
     case "http": return .notSecure

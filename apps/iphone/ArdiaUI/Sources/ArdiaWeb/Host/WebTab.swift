@@ -578,11 +578,14 @@ public final class WebTab: NSObject {
 
   private func securityChanged() {
     guard let webView else { return }
-    let exception = session?.certificateExceptions.covers(webView.url, isPrivate: isPrivate) ?? false
+    updateSecurity(url: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent)
+  }
+
+  func updateSecurity(url: URL?, hasOnlySecureContent: Bool) {
     let security = PageSecurity.of(
-      url: webView.url,
-      hasOnlySecureContent: webView.hasOnlySecureContent,
-      hasCertificateException: exception,
+      url: url,
+      hasOnlySecureContent: hasOnlySecureContent,
+      hasCertificateException: session?.certificateExceptions.covers(url, isPrivate: isPrivate) ?? false,
       beforeFirstCommit: committedGeneration == 0
     )
     if state.security != security { state.security = security }

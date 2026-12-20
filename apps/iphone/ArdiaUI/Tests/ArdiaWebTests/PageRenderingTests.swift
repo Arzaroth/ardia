@@ -26,6 +26,28 @@ import WebKit
     #expect(!tab.state.isLoaded)
   }
 
+  @Test func freshHTTPSStaysNeutralUntilEachWebViewCommits() throws {
+    let session = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
+    let tab = WebTab(id: "test", isPrivate: true, url: nil, title: "", session: session)
+    defer { tab.discard() }
+    let url = try #require(URL(string: "https://a.test"))
+    tab.makeLive()
+    let view = try #require(tab.webView)
+    tab.webView(view, didStartProvisionalNavigation: nil)
+    tab.updateSecurity(url: url, hasOnlySecureContent: false)
+    #expect(tab.state.security == .none)
+    tab.webView(view, didCommit: nil)
+    tab.updateSecurity(url: url, hasOnlySecureContent: false)
+    #expect(tab.state.security == .notSecure)
+
+    tab.unload()
+    tab.makeLive()
+    let replacement = try #require(tab.webView)
+    tab.webView(replacement, didStartProvisionalNavigation: nil)
+    tab.updateSecurity(url: url, hasOnlySecureContent: false)
+    #expect(tab.state.security == .none)
+  }
+
   @Test(arguments: [false, true])
   func browsingPreservesAutomaticLinksAndJavaScript(isPrivate: Bool) throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
