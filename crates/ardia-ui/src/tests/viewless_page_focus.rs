@@ -70,13 +70,17 @@ fn the_switcher_holds_a_viewless_pages_keys_and_hands_the_picked_page_the_keyboa
     let (browser, first, _) = two_viewless_pages(cx);
     let gpui_window = browser.update(cx, |_, window, _| window.window_handle().window_id());
     browser.keys(cx, "ctrl-tab");
-    assert!(crate::sidebar::tab_switcher::is_open(browser.window.as_str()));
+    assert!(crate::sidebar::tab_switcher::is_open(
+        browser.window.as_str()
+    ));
     assert!(
         crate::sidebar::tab_switcher::holds_keys_in(gpui_window),
         "the Windows key hook must leave the keyboard with Ardia while the switcher waits for Ctrl to come up"
     );
     let asks = asks_after(&browser, cx, |browser, cx| browser.keys(cx, "enter"));
-    assert!(!crate::sidebar::tab_switcher::is_open(browser.window.as_str()));
+    assert!(!crate::sidebar::tab_switcher::is_open(
+        browser.window.as_str()
+    ));
     assert!(!crate::sidebar::tab_switcher::holds_keys_in(gpui_window));
     assert_eq!(browser.active(), first);
     assert_eq!(

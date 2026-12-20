@@ -78,6 +78,7 @@ mod quiet_bar_tests;
 mod store_draw;
 mod swipes;
 mod switch_redraw;
+mod switcher_focus;
 
 use frame_lists::ShownToasts;
 use store_draw::{StoreDiff, StoreDraw};
@@ -3804,37 +3805,6 @@ impl BrowserWindowView {
         };
         if self.page_may_take_window_focus(&source, cx) && !self.field_holds_focus(window, cx) {
             ardia_telemetry::counts::count("page_focus_returns_after_peek");
-            self.refocus_page(window, cx);
-        }
-    }
-
-    pub(crate) fn take_keyboard_for_switcher(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        crate::sidebar::tab_switcher::hold_keys_in(
-            window.window_handle().window_id(),
-            self.window_id.as_str(),
-        );
-        let viewless_page_had_keys =
-            self.host.page_views_never_attach() && self.focus.is_focused(window);
-        if !self.switcher_took_page_focus
-            && (self.natives.holds_focus(window, cx)
-                || viewless_page_had_keys
-                || (self.page_focus.is_some() && self.focus.is_focused(window)))
-        {
-            self.switcher_took_page_focus = true;
-            window.focus(&self.focus, cx);
-        }
-    }
-
-    fn give_focus_back_after_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
-            self.switcher_took_page_focus = true;
-            return;
-        }
-        if self.focus.is_focused(window) {
             self.refocus_page(window, cx);
         }
     }
