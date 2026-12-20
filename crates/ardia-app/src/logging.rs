@@ -1,10 +1,11 @@
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use anstream::ColorChoice;
 use env_logger::{Target, WriteStyle};
 use log::{Log, Metadata, Record};
 
@@ -25,11 +26,7 @@ pub fn init() {
             let _ = builder.try_init();
             return;
         };
-        let write_style = if io::stderr().is_terminal() {
-            WriteStyle::Always
-        } else {
-            WriteStyle::Never
-        };
+        let write_style = write_style(anstream::AutoStream::choice(&io::stderr()));
         let backlog = Arc::clone(&writer.backlog);
         let inner = builder
             .write_style(write_style)
@@ -40,6 +37,13 @@ pub fn init() {
             log::set_max_level(max_level);
         }
     });
+}
+
+fn write_style(choice: ColorChoice) -> WriteStyle {
+    match choice {
+        ColorChoice::Always | ColorChoice::AlwaysAnsi => WriteStyle::Always,
+        ColorChoice::Auto | ColorChoice::Never => WriteStyle::Never,
+    }
 }
 
 pub fn flush() {
@@ -147,14 +151,26 @@ impl Write for QueuedWriter {
             return Ok(());
         }
         let record = std::mem::take(&mut self.pending);
-        self.backlog.add();
-        if let Err(refused) = self.records.try_send(record) {
-            self.backlog.remove();
-            if let TrySendError::Full(_) = refused {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-            }
+        if let Err(TrySendError::Full(_)) = self.enqueue(record) {
+            self.record_drop();
         }
         Ok(())
+    }
+}
+
+impl QueuedWriter {
+    fn enqueue(&self, record: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        self.backlog.add();
+        let sent = self.records.try_send(record);
+        if sent.is_err() {
+            self.backlog.remove();
+        }
+        sent
+    }
+
+    fn record_drop(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        let _ = self.enqueue(Vec::new());
     }
 }
 
@@ -167,7 +183,9 @@ fn drain(queue: Receiver<Vec<u8>>, mut sink: impl Write, dropped: &AtomicU64, ba
                 "ardia: dropped {missed} log records while stderr was not being read"
             );
         }
-        let _ = sink.write_all(&record);
+        if !record.is_empty() {
+            let _ = sink.write_all(&record);
+        }
         let _ = sink.flush();
         backlog.remove();
     }
@@ -256,6 +274,44 @@ mod tests {
             String::from_utf8(written.lock().unwrap().clone()).unwrap(),
             "r1\nardia: dropped 7 log records while stderr was not being read\nr2\nr3\n"
         );
+    }
+
+    #[test]
+    fn a_drop_counted_after_the_writer_went_idle_is_still_reported_before_flush_returns() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let (entered, _) = channel();
+        let reader = StalledReader {
+            entered,
+            release: None,
+            written: Arc::clone(&written),
+        };
+        let (mut writer, handle) = QueuedWriter::spawn(reader, 4).unwrap();
+        log_record(&mut writer, "r1\n");
+        assert!(
+            writer
+                .backlog
+                .wait_until_written(Instant::now() + Duration::from_secs(60))
+        );
+        writer.record_drop();
+        assert!(
+            writer
+                .backlog
+                .wait_until_written(Instant::now() + Duration::from_secs(60))
+        );
+        assert_eq!(
+            String::from_utf8(written.lock().unwrap().clone()).unwrap(),
+            "r1\nardia: dropped 1 log records while stderr was not being read\n"
+        );
+        drop(writer);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn colors_follow_anstreams_choice_for_stderr() {
+        assert_eq!(write_style(ColorChoice::Always), WriteStyle::Always);
+        assert_eq!(write_style(ColorChoice::AlwaysAnsi), WriteStyle::Always);
+        assert_eq!(write_style(ColorChoice::Never), WriteStyle::Never);
+        assert_eq!(write_style(ColorChoice::Auto), WriteStyle::Never);
     }
 
     #[test]
