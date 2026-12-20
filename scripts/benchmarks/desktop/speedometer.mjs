@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { loadavg } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
@@ -18,7 +18,8 @@ export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and 
   --out <dir>            results: runs.jsonl (one line per finished run), load.log, each run's profile. Running again
                          with the same --out resumes it, and refuses when any saved run, passed or failed, was
                          measured with another app, build (executable, frameworks and bundled uBO), suite checkout
-                         (its files), --iterations, --suites, --settle, --env, --args, --preload, --front or --seed-tabs
+                         (its files), --iterations, --suites, --settle, --env, --args, --preload, --front, --seed-tabs
+                         or --profile
   --app <name>=<path>    repeatable. A name starting with "ardia" launches as Ardia (ARDIA_BACKGROUND=1,
                          ARDIA_DATA_DIR, ARDIA_REMOTE_DEBUGGING_PORT); any other as a Chromium browser with
                          --user-data-dir and --remote-debugging-port. Never a bundle in /Applications
@@ -32,6 +33,9 @@ export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and 
   --seed-tabs <name>=<n> repeatable, Ardia only: start every instance of this app from a lived-in profile (seed.mjs:
                          n tabs across two profiles with groups and pins, at least 72, plus history and bookmarks) whose
                          tabs restore lazily and point at the suite's own server, so nothing leaves the Mac
+  --profile <name>=<dir> repeatable: start every instance of this app from an APFS clone of <dir>, a scrubbed copy of a
+                         lived-in profile (an Ardia data dir, or a Chromium user data dir). Refuses a folder that still
+                         holds a live browser's Singleton lock, socket or cookie, or a live Ardia's lock or control socket
   --rounds <n>           rounds (default 5); every app runs once per round, the order rotated each round
   --iterations <n>       Speedometer iterationCount (default 10, the official setting)
   --suites <a,b>         run only these Speedometer suites (default: all, the official setting)
@@ -39,6 +43,10 @@ export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and 
   --port <n>             the instances' DevTools port (default 9471)
   --page-port <n>        the suite's local server port (default 9472)
   --timeout <mins>       give up on one run after this long (default 15)
+  --max-load <n>         before each run starts (after --settle), wait until the 1-minute load average is at most n;
+                         the run fails if it stays above n for --load-wait. Other work on the Mac moves the score by far
+                         more than any difference between browsers, so use it on any Mac other agents also use
+  --load-wait <secs>     how long one run waits for --max-load (default 600)
   --drain <secs>         after the browser closes, wait up to this long for its other processes to exit on their own
                          before killing them (default 0); an instrumented build needs time to write its profiles
 
@@ -103,6 +111,10 @@ export function launchArgs(name, { home, port, extra = [], userDataDir = join(ho
     `--window-size=${WINDOW.w},${WINDOW.h}`, `--window-position=${WINDOW.x},${WINDOW.y}`, ...extra, "about:blank"];
 }
 
+export function pageSocket(port, targetId) {
+  return `ws://127.0.0.1:${port}/devtools/page/${targetId}`;
+}
+
 export function openArgs({ front = false } = {}) {
   return front ? ["-n"] : ["-g", "-n"];
 }
@@ -114,6 +126,33 @@ export function seedTabs(name, value) {
   const tabs = positiveInteger("seed-tabs", value, 5000);
   if (tabs < MIN_SEED_TABS) throw new Error(`--seed-tabs must be at least ${MIN_SEED_TABS}, got ${tabs}`);
   return tabs;
+}
+
+export const LIVE_MARKERS = ["SingletonLock", "SingletonSocket", "SingletonCookie", "Chromium/SingletonLock", "Chromium/SingletonSocket",
+  "Chromium/SingletonCookie", "Chromium/ardia-profile-owner", "ardia.lock", "ArdiaControl.sock"];
+
+export function profileTemplate(name, dir, { env = [], tabs } = {}) {
+  const full = resolve(dir);
+  if (tabs) throw new Error(`--profile ${name} can't be combined with --seed-tabs ${name}`);
+  if (env.some((kv) => kv.startsWith("ARDIA_DATA_DIR="))) throw new Error(`--profile ${name} can't be combined with --env ${name}=ARDIA_DATA_DIR`);
+  if (!existsSync(full) || !statSync(full).isDirectory()) throw new Error(`--profile ${name}: ${full} isn't a folder`);
+  if (/\/Library\/Application Support\//.test(realpathSync(full))) throw new Error(`--profile ${name}: ${full} is a live profile location: copy and scrub it first`);
+  const live = LIVE_MARKERS.filter((marker) => {
+    try {
+      return Boolean(lstatSync(join(full, marker)));
+    } catch {
+      return false;
+    }
+  });
+  if (live.length) throw new Error(`--profile ${name}: ${full} still holds ${live.join(", ")}: delete them before cloning it`);
+  return realpathSync(full);
+}
+
+export function cloneProfile(template, target) {
+  rmSync(target, { recursive: true, force: true });
+  mkdirSync(dirname(target), { recursive: true });
+  const r = spawnSync("cp", ["-cR", template, target], { encoding: "utf8" });
+  if (!existsSync(target)) throw new Error(`couldn't clone ${template}: ${(r.stderr ?? "").trim()}`);
 }
 
 export function scratchDataDir(environment, home) {
@@ -207,6 +246,22 @@ export function suiteFingerprint(root, out) {
 
 export class RunAborted extends Error {}
 
+export async function waitForLoad(max, ms, read, state = {}, step = 1000) {
+  const start = Date.now();
+  let load = read();
+  while (load > max && Date.now() - start < ms && !state.failure) {
+    await sleep(Math.min(step, ms - (Date.now() - start)));
+    load = read();
+  }
+  if (state.failure) throw state.failure;
+  return { ok: load <= max, load, seconds: Math.round((Date.now() - start) / 100) / 10 };
+}
+
+export function positiveNumber(name, value) {
+  if (!/^\d+(\.\d+)?$/.test(String(value)) || Number(value) <= 0) throw new Error(`--${name} must be a number above 0, got ${value}`);
+  return Number(value);
+}
+
 export async function waitUnlessFailed(ms, state, step = 100) {
   for (const end = Date.now() + ms; Date.now() < end && !state.failure;) await sleep(Math.min(step, end - Date.now()));
   if (state.failure) throw state.failure;
@@ -257,6 +312,7 @@ export function report(runs) {
       best: Math.max(...mine.map((r) => r.score)),
       failed: new Set(runs.filter((r) => r.name === name && !r.ok && !mine.some((m) => m.round === r.round)).map((r) => r.round)).size,
       seconds: summarize(mine.map((r) => r.seconds)),
+      load: summarize(mine.map((r) => r.load?.[0])),
       cpu: Object.fromEntries([...new Set(mine.flatMap((r) => Object.keys(r.cpu ?? {})))].sort()
         .map((k) => [k, summarize(mine.map((r) => r.cpu?.[k] ?? 0)).median])),
       sync: summarize(mine.map((r) => r.sync)),
@@ -283,6 +339,7 @@ export function markdown({ browsers }) {
     `| Score, min–max | ${names.map((n) => `${f(browsers[n].score.min)}–${f(browsers[n].score.max)}`).join(" | ")} |`,
   ];
   lines.push(`| Run time, s (median) | ${names.map((n) => f(browsers[n].seconds?.median, 1)).join(" | ")} |`);
+  lines.push(`| 1-minute load at start, median (max) | ${names.map((n) => `${f(browsers[n].load?.median, 1)} (${f(browsers[n].load?.max, 1)})`).join(" | ")} |`);
   const kinds = [...new Set(names.flatMap((n) => Object.keys(browsers[n].cpu ?? {})))].sort();
   for (const k of kinds) lines.push(`| CPU s during the run, ${k} (median) | ${names.map((n) => f(browsers[n].cpu?.[k], 1)).join(" | ")} |`);
   const suites = [...new Set(names.flatMap((n) => Object.keys(browsers[n].suites)))];
@@ -497,6 +554,26 @@ export async function quit(pid, port, app, drainMs = 0) {
   return left.length;
 }
 
+export async function openTab(browser, port, attempts = 3) {
+  let last = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
+      await browser.send("Target.activateTarget", { targetId }).catch(() => {});
+      let target = null;
+      for (let end = Date.now() + 30000; !target && Date.now() < end; await sleep(200))
+        target = (await browser.send("Target.getTargets").catch(() => null))?.targetInfos?.find((t) => t.targetId === targetId);
+      if (!target) throw new Error("the Speedometer tab never showed up in Target.getTargets");
+      return await connect(pageSocket(port, targetId));
+    } catch (e) {
+      last = e;
+      log(`opening the Speedometer tab, attempt ${attempt + 1} of ${attempts}: ${e.message}`);
+      await sleep(2000);
+    }
+  }
+  throw last;
+}
+
 let current = null;
 
 export const QUIT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -509,7 +586,7 @@ export function quitOnSignal(signal) {
   });
 }
 
-async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, preload, front, tabs, identity }) {
+async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, preload, front, tabs, profile, identity }) {
   const { version, executable } = bundleVersion(app);
   if (mainPid(executable).length) throw new Error(`${name} is already running from ${app}`);
   if (await json(port, "/json/version")) throw new Error(`port ${port} is already taken`);
@@ -520,6 +597,7 @@ async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, 
   const environment = launchEnv(name, { home, port, extra: env, front });
   const seeded = tabs ? scratchDataDir(environment, home) : null;
   if (seeded) writeSeed(seeded, `http://127.0.0.1:${pagePort}`, version, { tabs });
+  if (profile) cloneProfile(profile, isArdia(name) ? scratchDataDir(environment, home) : join(home, "udd"));
   const argv = [...openArgs({ front }), ...Object.entries(environment).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", app, "--args", ...launchArgs(name, { home, port, extra: args })];
   const startedAt = Date.now();
   current = { pid: 0, port, app };
@@ -539,12 +617,7 @@ async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, 
     if (!browserUrl) throw new Error(`${name} didn't open DevTools on ${port}`);
     const browser = await connect(browserUrl);
     const url = `http://127.0.0.1:${pagePort}/?iterationCount=${opt.iterations}${opt.suites ? `&suites=${encodeURIComponent(opt.suites)}` : ""}`;
-    const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
-    await browser.send("Target.activateTarget", { targetId }).catch(() => {});
-    let target = null;
-    for (let end = Date.now() + 30000; !target && Date.now() < end; await sleep(200)) target = (await json(port, "/json/list"))?.find((t) => t.id === targetId);
-    if (!target) throw new Error("the Speedometer tab never showed up in /json/list");
-    const page = await connect(target.webSocketDebuggerUrl);
+    const page = await openTab(browser, port);
     page.on("Inspector.targetCrashed", () => page.failAll("the Speedometer tab's renderer crashed"));
     page.on("Inspector.detached", ({ reason }) => page.failAll(`DevTools detached from the Speedometer tab: ${reason}`));
     await page.send("Inspector.enable");
@@ -563,6 +636,11 @@ async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, 
     if (state.failure) throw state.failure;
     if (!ready) throw new Error(`Speedometer didn't load from ${url} within 30 s`);
     await waitUnlessFailed(opt.settle * 1000, state);
+    if (opt.maxLoad) {
+      const waited = await waitForLoad(opt.maxLoad, opt.loadWait * 1000, () => loadavg()[0], state);
+      result.loadWaited = waited.seconds;
+      if (!waited.ok) throw new Error(`the 1-minute load stayed above ${opt.maxLoad} for ${opt.loadWait} s (last ${waited.load.toFixed(2)})`);
+    }
     const view = await page.evaluate("({ visible: document.visibilityState, w: innerWidth, h: innerHeight, dpr: devicePixelRatio })");
     result.view = view;
     if (view.visible !== "visible") throw new Error(`the Speedometer tab is ${view.visible}`);
@@ -585,7 +663,7 @@ async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, 
     if (killed && opt.drain) log(`${name}: ${killed} processes outlived the ${opt.drain} s drain and were killed`);
     current = null;
   }
-  if (seeded) result.sessionTabs = savedTabCount(join(seeded, "session.json"));
+  if (seeded || (profile && isArdia(name))) result.sessionTabs = savedTabCount(join(environment.ARDIA_DATA_DIR, "session.json"));
   if (result.ok) rmSync(home, { recursive: true, force: true });
   return result;
 }
@@ -617,12 +695,18 @@ async function run(opt) {
     seedsOnlyFreshProfiles(name, env.get(name));
     return [name, seedTabs(name, values[0])];
   }));
+  const profiles = new Map([...pairs(opt.profile)].map(([name, values]) => {
+    if (!known.has(name)) throw new Error(`--profile names no --app: ${name}`);
+    if (values.length > 1) throw new Error(`--profile ${name} is given ${values.length} times`);
+    return [name, profileTemplate(name, values[0], { env: env.get(name), tabs: seeds.get(name) })];
+  }));
   if (realPathOf(out) === realpathSync(resolve(opt.suite))) throw new Error("--out can't be the --suite folder itself: put it in a folder of its own");
   const suite = suiteFingerprint(opt.suite, out);
   const identities = new Map(apps.map(({ name, app }) => [name, runIdentity({ app, version: bundleVersion(app).version, build: appFingerprint(app),
     suite, iterations: opt.iterations, suites: opt.suites ?? "", settle: opt.settle, env: env.get(name) ?? [], args: args.get(name) ?? [],
     preload: preloads.get(name).map((f) => createHash("sha256").update(readFileSync(f)).digest("hex")),
-    ...(front.has(name) ? { front: true } : {}), ...(seeds.has(name) ? { tabs: seeds.get(name) } : {}) })]));
+    ...(front.has(name) ? { front: true } : {}), ...(seeds.has(name) ? { tabs: seeds.get(name) } : {}),
+    ...(profiles.has(name) ? { profile: profiles.get(name) } : {}) })]));
   const saved = existsSync(runsFile) ? readFileSync(runsFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   const done = saved.filter((r) => r.ok);
   const stale = staleRuns(saved, identities);
@@ -638,7 +722,7 @@ async function run(opt) {
         const { app } = apps.find((a) => a.name === name);
         log(`round ${round + 1}/${opt.rounds}: ${name}`);
         const result = await runOnce({ name, app, round, out, port: opt.port, pagePort: opt.pagePort, opt, env: env.get(name) ?? [], args: args.get(name) ?? [],
-          preload: preloads.get(name), front: front.has(name), tabs: seeds.get(name), identity: identities.get(name) });
+          preload: preloads.get(name), front: front.has(name), tabs: seeds.get(name), profile: profiles.get(name), identity: identities.get(name) });
         appendFileSync(runsFile, JSON.stringify(result) + "\n");
         log(result.ok ? `${name}: ${result.score.toFixed(2)} ± ${result.delta.toFixed(2)} in ${result.seconds.toFixed(1)} s` : `${name} failed: ${result.error}`);
       }
@@ -667,6 +751,7 @@ async function main() {
       preload: { type: "string", multiple: true, default: [] },
       front: { type: "string", multiple: true, default: [] },
       "seed-tabs": { type: "string", multiple: true, default: [] },
+      profile: { type: "string", multiple: true, default: [] },
       rounds: { type: "string", default: "5" },
       iterations: { type: "string", default: "10" },
       suites: { type: "string" },
@@ -675,6 +760,8 @@ async function main() {
       "page-port": { type: "string", default: "9472" },
       timeout: { type: "string", default: "15" },
       drain: { type: "string", default: "0" },
+      "max-load": { type: "string" },
+      "load-wait": { type: "string", default: "600" },
       json: { type: "string" },
       md: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -689,11 +776,12 @@ async function main() {
   for (const key of ["rounds", "iterations", "timeout"]) positiveInteger(key, values[key]);
   for (const key of ["port", "page-port"]) positiveInteger(key, values[key], 65535);
   if (values.port === values["page-port"]) throw new Error("--port and --page-port must differ");
-  for (const key of ["settle", "drain"]) wholeSeconds(key, values[key], 3600);
+  for (const key of ["settle", "drain", "load-wait"]) wholeSeconds(key, values[key], 3600);
+  const maxLoad = values["max-load"] === undefined ? 0 : positiveNumber("max-load", values["max-load"]);
   if (command === "run") {
     if (!values.suite) throw new Error("--suite is required");
     await run({ ...values, suite: resolve(values.suite), rounds: +values.rounds, iterations: +values.iterations, settle: +values.settle,
-      port: +values.port, pagePort: +values["page-port"], timeout: +values.timeout, drain: +values.drain });
+      port: +values.port, pagePort: +values["page-port"], timeout: +values.timeout, drain: +values.drain, maxLoad, loadWait: +values["load-wait"] });
   }
   const summary = report(readRuns(values.out));
   const table = markdown(summary);

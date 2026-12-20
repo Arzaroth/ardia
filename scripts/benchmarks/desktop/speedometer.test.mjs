@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { quitOnSignal, QUIT_SIGNALS, appFingerprint, bundlePids, bundleVersion, plistStrings, readPlist, cpuDelta, RunAborted, suiteFingerprint, waitUnlessFailed, positiveInteger, RUN_TO_END, runIdentity, serve, staleRuns, suiteFile, cpuSeconds, launchArgs, launchEnv, markdown, pairs, processKind, report, rotation, scoreFromMetrics, summarize, openArgs, seedTabs, MIN_SEED_TABS, savedTabCount, scratchDataDir, seedsOnlyFreshProfiles } from "./speedometer.mjs";
+import { quitOnSignal, QUIT_SIGNALS, appFingerprint, bundlePids, bundleVersion, plistStrings, readPlist, cpuDelta, RunAborted, suiteFingerprint, waitUnlessFailed, positiveInteger, RUN_TO_END, runIdentity, serve, staleRuns, suiteFile, cpuSeconds, launchArgs, launchEnv, markdown, pairs, processKind, report, rotation, scoreFromMetrics, summarize, openArgs, seedTabs, MIN_SEED_TABS, savedTabCount, scratchDataDir, seedsOnlyFreshProfiles, profileTemplate, cloneProfile, pageSocket, LIVE_MARKERS, waitForLoad, positiveNumber } from "./speedometer.mjs";
 import { writeSeed } from "./seed.mjs";
 
 test("every app leads one round in turn", () => {
@@ -83,6 +83,59 @@ test("seeding never writes into a data dir other than the run's own fresh one", 
   assert.doesNotThrow(() => seedsOnlyFreshProfiles("ardia-tabs"));
 });
 
+test("a lived-in profile template is cloned only once it holds no live browser's locks", () => {
+  const root = mkdtempSync(join(tmpdir(), "sp-profile-"));
+  try {
+    const template = join(root, "template");
+    mkdirSync(join(template, "Chromium/Default"), { recursive: true });
+    writeFileSync(join(template, "session.json"), JSON.stringify({ tabs: [{}, {}] }));
+    assert.equal(profileTemplate("ardia-real", template), realpathSync(template));
+    for (const marker of LIVE_MARKERS) {
+      const path = join(template, marker);
+      mkdirSync(join(path, ".."), { recursive: true });
+      symlinkSync("live-host-1234", path);
+      assert.throws(() => profileTemplate("ardia-real", template), new RegExp(`still holds .*${marker.replace(/[/.]/g, "\\$&")}`));
+      rmSync(path);
+    }
+    assert.throws(() => profileTemplate("ardia-real", join(root, "missing")), /isn't a folder/);
+    assert.throws(() => profileTemplate("ardia-real", template, { tabs: 200 }), /can't be combined with --seed-tabs/);
+    assert.throws(() => profileTemplate("ardia-real", template, { env: ["ARDIA_DATA_DIR=/x"] }), /can't be combined with --env/);
+    const live = join(root, "Library/Application Support/com.ardia.browser");
+    mkdirSync(live, { recursive: true });
+    assert.throws(() => profileTemplate("ardia-real", live), /live profile location/);
+    const target = join(root, "runs/00-ardia-real/home/data");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "stale"), "x");
+    cloneProfile(template, target);
+    assert.equal(savedTabCount(join(target, "session.json")), 2);
+    assert.throws(() => readFileSync(join(target, "stale")), /ENOENT/);
+    writeFileSync(join(target, "session.json"), "{}");
+    assert.equal(savedTabCount(join(template, "session.json")), 2, "a run never writes back into its template");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a run waits for the Mac's load to fall to --max-load, and gives up after --load-wait", async () => {
+  const falling = [9, 7, 3];
+  const read = () => falling.shift() ?? 3;
+  const settled = await waitForLoad(4, 1000, read, {}, 1);
+  assert.equal(settled.ok, true);
+  assert.equal(settled.load, 3);
+  const busy = await waitForLoad(4, 20, () => 12, {}, 5);
+  assert.equal(busy.ok, false);
+  assert.equal(busy.load, 12);
+  const quiet = await waitForLoad(4, 0, () => 1);
+  assert.deepEqual([quiet.ok, quiet.seconds], [true, 0]);
+  await assert.rejects(waitForLoad(4, 1000, () => 12, { failure: new RunAborted("dialog") }, 1), /dialog/);
+  assert.equal(positiveNumber("max-load", "4.5"), 4.5);
+  for (const bad of ["0", "-1", "x", ""]) assert.throws(() => positiveNumber("max-load", bad), /above 0/);
+});
+
+test("the Speedometer tab's socket is named from its target id, not looked up in /json/list", () => {
+  assert.equal(pageSocket(9471, "ABC"), "ws://127.0.0.1:9471/devtools/page/ABC");
+});
+
 test("each suite's steps split into sync and async time, summed per suite and per run", () => {
   const metrics = {
     "TodoMVC-React": { mean: 20 },
@@ -121,8 +174,8 @@ test("CPU time parses ps's formats and splits by process kind", () => {
 
 test("the report keeps failed runs out of the numbers and counts them", () => {
   const runs = [
-    { name: "a", ok: true, round: 0, version: "1", score: 70, seconds: 20, cpu: { renderer: 10 }, suites: { S: { mean: 10 } } },
-    { name: "a", ok: true, round: 1, version: "1", score: 72, seconds: 22, cpu: { renderer: 12 }, suites: { S: { mean: 12 } } },
+    { name: "a", ok: true, round: 0, version: "1", score: 70, seconds: 20, load: [2, 3], cpu: { renderer: 10 }, suites: { S: { mean: 10 } } },
+    { name: "a", ok: true, round: 1, version: "1", score: 72, seconds: 22, load: [9, 8], cpu: { renderer: 12 }, suites: { S: { mean: 12 } } },
     { name: "a", ok: false, round: 2, error: "x" },
     { name: "a", ok: false, round: 0, error: "retried and passed" },
     { name: "b", ok: true, version: "2", score: 75, seconds: 19, cpu: { renderer: 9 }, suites: { S: { mean: 9 } } },
@@ -134,6 +187,7 @@ test("the report keeps failed runs out of the numbers and counts them", () => {
   assert.equal(r.browsers.a.suites.S.median, 11);
   assert.equal(r.browsers.a.cpu.renderer, 11);
   assert.match(markdown(r), /\| Score, median \(n\) \| 71\.00 \(2\) \| 75\.00 \(1\) \|/);
+  assert.match(markdown(r), /\| 1-minute load at start, median \(max\) \| 5\.5 \(9\.0\) \| – \(–\) \|/);
 });
 
 test("summaries use the sample standard deviation", () => {
