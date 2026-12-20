@@ -12,7 +12,7 @@ use crate::window::backdrop::sample_gradient;
 pub const RASTER_LONG_SIDE: f32 = 128.0;
 pub const RASTER_BORDER: u32 = 1;
 pub const MAX_GRAIN_PIXELS: f32 = 4096.0;
-pub const MATERIAL_WASH: f32 = 0.5;
+pub const MATERIAL_WASH: f32 = ardia_theme::tokens::opacity::HALF;
 const DEGENERATE_GRADIENT_LENGTH: f32 = 1e-9;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
