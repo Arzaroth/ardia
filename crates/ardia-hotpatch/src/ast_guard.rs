@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+#[cfg(any(unix, test))]
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,10 +30,23 @@ pub(crate) struct FileShape {
 }
 
 impl FileShape {
+    #[cfg(any(unix, test))]
     pub(crate) fn parse(source: &str) -> Result<Self, String> {
         let file = syn::parse_file(source).map_err(|error| error.to_string())?;
         let mut shape = Self::default();
         collect(&file.items, "", &mut shape.items);
+        Ok(shape)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn checked_body(source: &str) -> Result<Self, String> {
+        let mut file = syn::parse_file(source).map_err(|error| error.to_string())?;
+        let mut shape = Self::default();
+        collect(&file.items, "", &mut shape.items);
+        erase_bodies(&mut file.items);
+        shape
+            .items
+            .insert("item declarations".into(), Shape::Signature(tokens(&file)));
         Ok(shape)
     }
 
@@ -57,6 +72,31 @@ impl FileShape {
     }
 }
 
+#[cfg(windows)]
+fn erase_bodies(items: &mut [Item]) {
+    for item in items {
+        match item {
+            Item::Fn(f) if f.sig.constness.is_none() => f.block.stmts.clear(),
+            Item::Impl(block) => {
+                for member in &mut block.items {
+                    if let ImplItem::Fn(f) = member
+                        && f.sig.constness.is_none()
+                    {
+                        f.block.stmts.clear();
+                    }
+                }
+            }
+            Item::Mod(module) => {
+                if let Some((_, items)) = &mut module.content {
+                    erase_bodies(items);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(any(unix, test))]
 pub(crate) fn snapshot(roots: &[PathBuf]) -> HashMap<PathBuf, FileShape> {
     let mut files = Vec::new();
     for root in roots {

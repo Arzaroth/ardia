@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -42,7 +43,7 @@ impl Invocations {
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path).with_context(|| {
             format!(
-                "no captured rustc invocations at {}; build with scripts/dev-hot first",
+                "no captured rustc invocations at {}; build with the hotpatch launcher first",
                 path.display()
             )
         })?;
@@ -51,6 +52,7 @@ impl Invocations {
     }
 }
 
+#[cfg(any(unix, test))]
 impl Invocation {
     pub(crate) fn deployment_target(&self) -> &str {
         self.env
@@ -73,7 +75,13 @@ pub(crate) fn looks_like_rustc(program: &OsString) -> bool {
 }
 
 pub(crate) fn run(capture: Option<PathBuf>, rustc: OsString, args: Vec<OsString>) -> ExitCode {
-    let code = match Command::new(&rustc).args(&args).status() {
+    #[cfg(windows)]
+    let mut args = args;
+    #[cfg(windows)]
+    let result = super::compile(&rustc, &mut args, capture.as_deref());
+    #[cfg(unix)]
+    let result = Command::new(&rustc).args(&args).status();
+    let code = match result {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             eprintln!(
@@ -135,6 +143,14 @@ pub(crate) fn tracked_invocation(
     let env = env
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(name, _)| keeps_env(name))
+        .filter(|(name, _)| {
+            !cfg!(windows)
+                || (name.starts_with("CARGO_") && name != "CARGO_MAKEFLAGS")
+                || matches!(
+                    name.as_str(),
+                    "OUT_DIR" | "PATH" | "Path" | "SystemRoot" | "TEMP" | "TMP"
+                )
+        })
         .collect();
     Some(Invocation {
         crate_name,
@@ -174,11 +190,13 @@ fn record(path: &Path, invocation: Invocation) -> Result<()> {
         .crates
         .insert(invocation.crate_name.clone(), invocation);
     let staged = path.with_extension(format!("json.{}", std::process::id()));
-    let mut file = File::options()
+    let mut options = File::options();
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
         .create(true)
         .truncate(true)
         .write(true)
-        .mode(0o600)
         .open(&staged)?;
     file.write_all(serde_json::to_string_pretty(&cache)?.as_bytes())?;
     file.sync_all()?;
@@ -188,11 +206,15 @@ fn record(path: &Path, invocation: Invocation) -> Result<()> {
 
 pub(crate) fn replay(invocation: &Invocation) -> Result<Replay> {
     let started = Instant::now();
-    let output = Command::new(&invocation.rustc)
+    let mut command = Command::new(&invocation.rustc);
+    command
         .args(&invocation.args)
         .current_dir(&invocation.cwd)
         .env_clear()
-        .envs(&invocation.env)
+        .envs(&invocation.env);
+    #[cfg(windows)]
+    command.env("RUSTC_BOOTSTRAP", "ardia_ui");
+    let output = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

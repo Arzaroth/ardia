@@ -82,6 +82,7 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["s
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFCGTypes"] }
 
 [features]
+windows-hotpatch = ["dep:ardia-hotpatch-runtime", "ardia-ui/windows-hotpatch"]
 test-build = []
 attached-harness = ["gpui_platform/x11"]
 hot-reload = ["gpui/hot-reload"]
@@ -118,6 +119,7 @@ xkeysym = "0.2"
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+ardia-hotpatch-runtime = { path = "../ardia-dev-dylib/runtime", features = ["host"], optional = true }
 libloading = "0.8"
 windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }
 windows-core = "0.62"

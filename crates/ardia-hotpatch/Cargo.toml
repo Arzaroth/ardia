@@ -9,10 +9,11 @@ publish.workspace = true
 name = "ardia-hotpatch"
 path = "src/main.rs"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))'.dependencies]
+ardia-hotpatch-runtime = { path = "../ardia-dev-dylib/runtime" }
 anyhow = { workspace = true }
-blake3 = { version = "1", default-features = false, features = ["std"] }
 libc = "0.2"
+blake3 = { version = "1", default-features = false, features = ["std"] }
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 object = { version = "0.40", default-features = false, features = ["read_core", "macho", "std"] }
 proc-macro2 = "1"
@@ -20,9 +21,14 @@ quote = "1"
 rustc-demangle = "0.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
-syn = { version = "2", default-features = false, features = ["full", "parsing", "printing"] }
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit"] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+uuid.workspace = true
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+object = { version = "0.40", default-features = false, features = ["coff", "pe", "write_core"] }
+
+[target.'cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))'.dev-dependencies]
 object = { version = "0.40", default-features = false, features = ["read_core", "write_core", "macho", "std"] }
 
 [lints]

@@ -118,6 +118,26 @@ pub fn start(
     let app = app
         .with_quit_mode(gpui::QuitMode::Explicit)
         .run_embedded(move |cx| shell::install(cx, installing, wakes, ShellMode::Hosted));
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-hotpatch",
+        debug_assertions
+    ))]
+    if config.scratch {
+        app.update(|cx| {
+            cx.spawn(async move |cx| {
+                if let Err(error) = ardia_hotpatch_runtime::windows::connect(|| {
+                    cx.update(gpui::App::hot_reload_windows)
+                })
+                .await
+                {
+                    log::warn!("Windows hotpatch disconnected: {error:#}");
+                }
+            })
+            .detach();
+        });
+    }
     HOSTED.with_borrow_mut(|slot| {
         *slot = Some(Hosted {
             instance,

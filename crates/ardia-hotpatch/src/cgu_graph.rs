@@ -32,13 +32,28 @@ pub(crate) struct Cgu {
 }
 
 impl Cgu {
+    #[cfg(unix)]
     pub(crate) fn read(path: &Path) -> Result<Self> {
+        Self::read_changed(path, &HashMap::new())?.context("no object")
+    }
+
+    pub(super) fn read_changed(
+        path: &Path,
+        baseline: &HashMap<String, Hash>,
+    ) -> Result<Option<Self>> {
         let data = fs::read(path).with_context(|| format!("couldn't read {}", path.display()))?;
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if baseline
+            .get(&name)
+            .is_some_and(|hash| hash == blake3::hash(&data).as_bytes())
+        {
+            return Ok(None);
+        }
         Self::parse(name, path.to_path_buf(), &data)
+            .map(Some)
             .with_context(|| format!("couldn't index {}", path.display()))
     }
 
@@ -50,7 +65,11 @@ impl Cgu {
             let Ok(symbol_name) = symbol.name() else {
                 continue;
             };
-            if !symbol_name.starts_with('_') {
+            let external = match file.format() {
+                object::BinaryFormat::Coff => symbol.is_global(),
+                _ => symbol_name.starts_with('_'),
+            };
+            if !external {
                 continue;
             }
             if symbol.is_undefined() {
@@ -66,7 +85,7 @@ impl Cgu {
             size: data.len() as u64,
             defined,
             undefined,
-            funcs: crate::platform::func_graph::functions(&file),
+            funcs: super::object_functions(&file),
         })
     }
 }
@@ -99,6 +118,10 @@ pub(crate) fn session_dir(incremental: &Path, crate_name: &str) -> Option<PathBu
 }
 
 pub(crate) fn scan(session: &Path) -> Result<Vec<Cgu>> {
+    scan_changed(session, &HashMap::new())
+}
+
+pub(crate) fn scan_changed(session: &Path, baseline: &HashMap<String, Hash>) -> Result<Vec<Cgu>> {
     let mut paths: Vec<PathBuf> = fs::read_dir(session)
         .with_context(|| format!("couldn't list {}", session.display()))?
         .flatten()
@@ -117,7 +140,7 @@ pub(crate) fn scan(session: &Path) -> Result<Vec<Cgu>> {
                 scope.spawn(move || {
                     batch
                         .iter()
-                        .map(|path| Cgu::read(path))
+                        .filter_map(|path| Cgu::read_changed(path, baseline).transpose())
                         .collect::<Result<Vec<_>>>()
                 })
             })
@@ -189,6 +212,7 @@ impl CguGraph {
         self.boundary.iter().filter(|flag| **flag).count()
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn complete(
         &self,
         selection: &[usize],
@@ -329,7 +353,17 @@ mod tests {
             fs::create_dir_all(dir).expect("made");
             let stamp =
                 SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + seconds as u64);
-            fs::File::open(dir)
+            let mut options = fs::File::options();
+            options.write(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.custom_flags(0x0200_0000).access_mode(0x100);
+            }
+            #[cfg(unix)]
+            options.write(false).read(true);
+            options
+                .open(dir)
                 .and_then(|handle| handle.set_modified(stamp))
                 .expect("stamped");
         }
@@ -338,6 +372,7 @@ mod tests {
         fs::remove_dir_all(&root).expect("cleaned");
     }
 
+    #[cfg(unix)]
     #[test]
     fn object_files_index_their_defined_and_undefined_symbols() {
         use crate::platform::macho::fixture::{Place, macho};

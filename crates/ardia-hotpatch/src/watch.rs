@@ -8,9 +8,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use notify::{EventKind, RecursiveMode, Watcher};
+use notify::{RecursiveMode, Watcher};
 
 use crate::platform::ast_guard::{self, Change, FileShape};
+use crate::platform::changes::DEBOUNCE;
 use crate::platform::freshness;
 use crate::platform::patcher::{self, BuiltPatch, PatchError, Patcher};
 use crate::platform::socket;
@@ -18,7 +19,6 @@ use crate::platform::tty::{self, RawTty};
 use crate::platform::wire::{self, AppMessage};
 
 pub(crate) const RESTART_EXIT: u8 = 75;
-const DEBOUNCE: Duration = Duration::from_millis(25);
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const HOT_CRATES: [&str; 3] = ["ardia-ui", "ardia-theme", "ardia-app"];
 const ASLR_PAGE: u64 = 0x4000;
@@ -192,10 +192,7 @@ fn watch_files(
         let Ok(event) = result else {
             return;
         };
-        if !matches!(
-            event.kind,
-            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any
-        ) {
+        if !super::changes::is_edit(event.kind) {
             return;
         }
         let paths: Vec<PathBuf> = event

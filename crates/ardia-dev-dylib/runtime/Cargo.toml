@@ -1,0 +1,25 @@
+[package]
+name = "ardia-hotpatch-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[features]
+host = ["dep:anyhow", "dep:async-net", "dep:futures", "dep:windows-sys"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+anyhow = { workspace = true, optional = true }
+async-net = { version = "2", optional = true }
+futures = { workspace = true, optional = true }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading"] }
+
+[lints]
+workspace = true

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub(crate) enum AppMessage {
+pub enum AppMessage {
     Hello {
         pid: u32,
         anchor_addr: u64,
@@ -18,26 +18,26 @@ pub(crate) enum AppMessage {
     },
 }
 
-#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename = "patch")]
-pub(crate) struct PatchMessage {
-    pub(crate) lib: String,
-    pub(crate) aslr_reference: u64,
-    pub(crate) new_base_address: u64,
-    pub(crate) map: Vec<(u64, u64)>,
-    pub(crate) got_fixups: Vec<(u64, u64)>,
-    pub(crate) tlv_syncs: Vec<(u64, u64)>,
+pub struct PatchMessage {
+    pub lib: String,
+    pub aslr_reference: u64,
+    pub new_base_address: u64,
+    pub map: Vec<(u64, u64)>,
+    pub got_fixups: Vec<(u64, u64)>,
+    pub tlv_syncs: Vec<(u64, u64)>,
 }
 
 impl PatchMessage {
-    pub(crate) fn to_line(&self) -> String {
+    pub fn to_line(&self) -> String {
         let mut line = serde_json::to_string(self).unwrap_or_default();
         line.push('\n');
         line
     }
 }
 
-pub(crate) fn parse_line(line: &str) -> Result<AppMessage, String> {
+pub fn parse_line(line: &str) -> Result<AppMessage, String> {
     serde_json::from_str(line.trim())
         .map_err(|error| format!("unreadable message from Ardia: {error}"))
 }

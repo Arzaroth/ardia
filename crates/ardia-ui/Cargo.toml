@@ -9,6 +9,7 @@ publish.workspace = true
 doctest = false
 
 [features]
+windows-hotpatch = []
 preview = ["dep:gpui_platform"]
 dev-dylib = ["dep:ardia-dev-dylib"]
 

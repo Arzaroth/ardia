@@ -212,6 +212,22 @@ fn thread_local_types_with_associated_type_bindings_are_read_whole() {
     assert_eq!(base.diff(&body), Change::BodyOnly);
 }
 
+#[cfg(windows)]
+#[test]
+fn direct_entry_patches_require_unchanged_private_signatures_and_statics() {
+    let base = FileShape::checked_body(BASE).expect("baseline");
+    for (from, to) in [
+        ("fn label(text: &str)", "fn label(text: &str, count: usize)"),
+        ("AtomicUsize::new(0)", "AtomicUsize::new(1)"),
+        ("hovered: bool", "hovered: u32"),
+    ] {
+        let next = FileShape::checked_body(&BASE.replace(from, to)).expect("edit");
+        assert!(matches!(base.diff(&next), Change::Structural(_)));
+    }
+    let next = FileShape::checked_body(&BASE.replace("28.0", "32.0")).expect("edit");
+    assert_eq!(base.diff(&next), Change::BodyOnly);
+}
+
 #[test]
 fn syntax_errors_wait_for_the_next_save() {
     assert!(FileShape::parse("pub struct Broken { a: u8").is_err());

@@ -11,20 +11,7 @@ use object::{
 
 pub(crate) const ANCHOR: &str = "_ardia_hot_anchor";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SymKind {
-    Text,
-    Const,
-    Data,
-    Tlv,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BaseSym {
-    pub(crate) unslid_addr: u64,
-    pub(crate) kind: SymKind,
-    pub(crate) exported: bool,
-}
+pub(crate) use super::symbols::{BaseSym, SymKind};
 
 pub(crate) struct BaseIndex {
     pub(crate) syms: HashMap<String, BaseSym>,

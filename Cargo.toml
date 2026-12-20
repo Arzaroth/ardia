@@ -34,6 +34,7 @@ members = [
   "crates/ardia-hotpatch",
   "crates/ardia-test-features",
   "crates/ardia-dev-dylib",
+  "crates/ardia-dev-dylib/runtime",
   "third_party/gpui/gpui",
   "third_party/gpui/gpui_macos",
   "third_party/gpui/gpui_platform",
@@ -194,6 +195,9 @@ debug = 0
 [profile.dev-fast.package."*"]
 opt-level = 2
 debug = 0
+
+[profile.dev-fast.package.ardia-hotpatch]
+opt-level = 2
 
 [profile.dev-fast.package.gpui]
 opt-level = 2

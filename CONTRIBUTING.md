@@ -186,6 +186,20 @@ Chromium: the first run downloads the engine pinned in `scripts/windows/engine/p
 pwsh scripts/windows/dev-run.ps1 -Watch
 ```
 
+For live Rust edits on x64 Windows, use `pwsh scripts/windows/dev-run.ps1 -HotPatch`. Wait for
+the watcher to print the app PID and "ready", then save a function body in `crates/ardia-ui/src`.
+The watcher compiles just that crate, links the changed code into a small DLL and asks GPUI to redraw.
+For a single string argument with the same UTF-8 byte length and one unambiguous reference, it can
+reuse the compiled function and relink its read-only data. Other body edits run rustc again.
+It prints the time from the first filesystem event to the app's acknowledgement. With `-Background`,
+Windows shows the scratch window without activating it. It can still receive input if selected.
+Compilation errors keep the last good code running.
+
+This mode uses the pinned MSVC toolchain's experimental function padding for `ardia_ui` and the
+`dev-fast` profile. Changes to declarations, other crates, assets or code that needs unavailable host
+symbols go through a full rebuild and restart. Existing objects keep their state, so restart to rerun
+initializers or replace callbacks already stored by the app. Each patch stays loaded until process exit.
+
 The first run builds `ArdiaApp.dll`, fetches the engine and assembles a test build in `target\dev-app\Ardia` once.
 After that, every save rebuilds only what changed, swaps in the new `ArdiaApp.dll` and restarts Ardia on the scratch
 profile in `target\dev-profile`. A failed build leaves the running app alone. Save design token overrides (colors,

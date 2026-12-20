@@ -1,5 +1,6 @@
 param(
   [switch]$Watch,
+  [switch]$HotPatch,
   [switch]$SkipBuild,
   [switch]$Rebundle,
   [switch]$NoLaunch,
@@ -29,12 +30,14 @@ Dev builds start with ARDIA_HOT_RELOAD=1, so a dev-tokens.json saved in the prof
 app (colors, spacing, radii, glass, motion and layout tokens) without a rebuild.
 
 Options:
+  -HotPatch           Windows x64: watch and patch Rust function bodies in ardia-ui in the running app.
+                      Uses dev-fast and the pinned Rust toolchain. Other edits rebuild and relaunch.
   -Watch              Keep running: rebuild, swap and relaunch whenever a .rs, .toml or asset file under
                       crates\ or third_party\ is saved; a failed build leaves the running app alone
   -SkipBuild          Swap in the ArdiaApp.dll that's already built
   -Rebundle           Assemble the app folder again even when its key is current
   -NoLaunch           Stop once the app folder is current
-  -Background         Launch hidden, without taking focus (ARDIA_BACKGROUND=1)
+  -Background         Show the scratch window without activating it (ARDIA_BACKGROUND=1)
   -NoHotTokens        Don't set ARDIA_HOT_RELOAD=1
   -CargoProfile <p>   Cargo profile (default: dev-fast)
   -Out <dir>          Keep the app folder in <dir>\Ardia (default: <target>\dev-app)
@@ -75,6 +78,11 @@ switch ($arch) {
   "Arm64" { $cpu = "arm64" }
   default { throw "dev-run builds for x64 or ARM64 Windows, not $arch" }
 }
+if ($HotPatch -and ($cpu -ne "x64" -or $CargoProfile -ne "dev-fast" -or $NoLaunch -or $SkipBuild)) {
+  throw "-HotPatch requires x64 Windows, a dev-fast build and a launch"
+}
+$hotTool = Join-Path $targetDir "dev-fast\ardia-hotpatch.exe"
+$hotCache = Join-Path $targetDir "dev-fast\hotpatch\ui.json"
 $profileFolder = if ($CargoProfile -eq "dev") { "debug" } else { $CargoProfile }
 $builtDll = Join-Path $targetDir "$profileFolder\ardia_app_host.dll"
 
@@ -183,8 +191,24 @@ function Invoke-Build {
   $env:CARGO_TARGET_DIR = $targetDir
   try {
     $started = Get-Date
-    & cargo @cargo
-    $code = $LASTEXITCODE
+    if ($HotPatch) {
+      & cargo build -p ardia-hotpatch --profile dev-fast --manifest-path (Join-Path $repo "Cargo.toml")
+      if ($LASTEXITCODE -ne 0) { return $false }
+      $cargo[0] = "rustc"
+      $cargo += @("--features", "ardia-app/windows-hotpatch", "--", "-Clink-arg=/MAP:$([IO.Path]::ChangeExtension($hotCache, 'map'))", "-Clink-arg=/OPT:NOICF", "-Clink-arg=/INCREMENTAL:NO")
+      $wrapper, $capture = $env:RUSTC_WRAPPER, $env:ARDIA_HOTPATCH_CAPTURE
+      try {
+        $env:RUSTC_WRAPPER = $hotTool
+        $env:ARDIA_HOTPATCH_CAPTURE = $hotCache
+        & cargo @cargo
+        $code = $LASTEXITCODE
+      } finally {
+        $env:RUSTC_WRAPPER, $env:ARDIA_HOTPATCH_CAPTURE = $wrapper, $capture
+      }
+    } else {
+      & cargo @cargo
+      $code = $LASTEXITCODE
+    }
   } finally {
     $env:CARGO_TARGET_DIR = $previousTarget
   }
@@ -232,6 +256,11 @@ function Start-DevArdia {
     [Environment]::SetEnvironmentVariable("ARDIA_DATA_DIR", $DataDir, "Process")
     [Environment]::SetEnvironmentVariable("ARDIA_BACKGROUND", $(if ($Background) { "1" } else { $null }), "Process")
     [Environment]::SetEnvironmentVariable("ARDIA_HOT_RELOAD", $(if ($NoHotTokens) { $null } else { "1" }), "Process")
+    if ($HotPatch) {
+      & $hotTool watch $repo $hotCache $launcher
+      $script:hotExit = $LASTEXITCODE
+      return
+    }
     $process = Start-Process -FilePath $launcher -WorkingDirectory $app -PassThru
   } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], "Process") }
@@ -245,6 +274,23 @@ function Invoke-Cycle([bool]$build) {
   Update-App
   if (-not $NoLaunch) { Start-DevArdia }
   return $true
+}
+
+if ($HotPatch) {
+  while ($true) {
+    if (-not (Invoke-Cycle $true)) {
+      Say "build failed; the running app is unchanged, waiting for the next save"
+      $retry = [System.IO.FileSystemWatcher]::new((Join-Path $repo "crates"))
+      $retry.IncludeSubdirectories = $true
+      try {
+        $null = $retry.WaitForChanged([System.IO.WatcherChangeTypes]::All)
+      } finally {
+        $retry.Dispose()
+      }
+      continue
+    }
+    if ($hotExit -ne 75) { exit $hotExit }
+  }
 }
 
 if (-not $Watch) {
