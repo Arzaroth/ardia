@@ -219,6 +219,15 @@ class LinuxGpuiPackageTests(unittest.TestCase):
         self.assertLessEqual({'openssl', 'libssl.so=3-64', 'libcrypto.so=3-64'}, declared)
         self.assertNotIn('openssl-3', declared)
 
+    def test_arch_depends_name_versioned_libraries_by_their_64_bit_soname_provide(self):
+        for soname, depend in linux_formats.SONAME_ARCH_PACKAGES.items():
+            with self.subTest(soname):
+                if '.so=' in depend:
+                    stem, _, major = soname.rpartition('.so.')
+                    self.assertEqual(depend, f'{stem}.so={major}-64')
+                else:
+                    self.assertNotRegex(depend, r'-\d+$', 'a versioned split package such as openssl-3 only exists on some Arch snapshots')
+
     def test_a_pkgbuild_that_misses_a_library_the_build_needs_is_reported(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
