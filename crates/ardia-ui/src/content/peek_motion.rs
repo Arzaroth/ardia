@@ -1047,11 +1047,85 @@ mod tests {
         assert_eq!(m.phase(), PeekPhase::Open);
         let landed = m.frame(t);
         assert!(landed.mesh.is_none());
-        assert!(landed.chrome_alpha < 1.0);
-        assert!(m.animating(), "the chrome still fades in");
-        let t = run_until(&mut m, t, t + FADE_SECONDS + 0.02);
+        assert_eq!(
+            landed.chrome_alpha, 1.0,
+            "the chrome is whole as the Genie lands"
+        );
+        assert!(!m.animating(), "nothing fades in after the Genie");
+    }
+
+    #[test]
+    fn the_card_chrome_reveals_while_the_genie_unfolds_and_is_whole_when_it_looks_flat() {
+        let g = stage();
+        let rest = peek_genie::rest_grid(g.card);
+        let mut m = warping_motion();
+        let (mut previous, mut revealed_while_moving) = (0.0f32, false);
+        for step in 0..=120 {
+            let t = f64::from(step) / 240.0;
+            m.advance(t);
+            let f = m.frame(t);
+            let Some(mesh) = f.mesh else {
+                assert_eq!(f.chrome_alpha, 1.0, "landed at {t}");
+                break;
+            };
+            assert!(
+                f.chrome_alpha >= previous,
+                "the chrome never dims while opening ({t})"
+            );
+            previous = f.chrome_alpha;
+            let off = max_gap(&mesh, &rest);
+            if off > 10.0 && f.chrome_alpha > 0.05 {
+                revealed_while_moving = true;
+            }
+            if off < 2.0 {
+                assert!(
+                    f.chrome_alpha > 0.99,
+                    "a flat card shows its chrome ({t}, {})",
+                    f.chrome_alpha
+                );
+            }
+            if off > 0.75 * g.card.h {
+                assert!(
+                    f.chrome_alpha < 0.01,
+                    "no chrome floats over an empty card ({t})"
+                );
+            }
+        }
+        assert!(
+            revealed_while_moving,
+            "the chrome begins revealing while the page still moves"
+        );
+    }
+
+    #[test]
+    fn closing_fades_the_chrome_over_its_first_moments_instead_of_cutting_it() {
+        let mut m = warping_motion();
+        let t = run_until(&mut m, 0.0, 1.0);
         assert_eq!(m.frame(t).chrome_alpha, 1.0);
-        assert!(!m.animating());
+        assert!(m.close(t));
+        assert_eq!(
+            m.frame(t).chrome_alpha,
+            1.0,
+            "the close starts from the whole chrome"
+        );
+        let mid = m
+            .frame(t + peek_genie::CHROME_CLOSE_FADE / 2.0)
+            .chrome_alpha;
+        assert!(
+            mid > 0.2 && mid < 0.8,
+            "half way the chrome is half faded: {mid}"
+        );
+        assert_eq!(m.frame(t + peek_genie::CHROME_CLOSE_FADE).chrome_alpha, 0.0);
+    }
+
+    #[test]
+    fn landing_the_genie_early_keeps_the_chrome_where_it_was() {
+        let mut m = warping_motion();
+        let t = run_until(&mut m, 0.0, 0.12);
+        let shown = m.frame(t).chrome_alpha;
+        assert!(shown > 0.0 && shown < 1.0, "mid reveal: {shown}");
+        assert!(m.gesture_began(t));
+        assert!((m.frame(t).chrome_alpha - shown).abs() < 0.01);
     }
 
     #[test]

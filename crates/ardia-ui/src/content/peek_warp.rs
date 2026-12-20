@@ -249,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn side_buttons_stay_hidden_and_unpressable_while_the_page_warps() {
+    fn side_buttons_reveal_with_the_bar_but_stay_unpressable_while_the_page_warps() {
         use crate::content::peek_motion::{PeekMotion, PeekPhase, StageInput, Warp};
         use crate::content::peek_overlay::LEAST_SHOWN_OPACITY;
         for buttons in [PeekButtons::Left, PeekButtons::Right] {
@@ -270,25 +270,34 @@ mod tests {
                 0.0,
             );
             m.mark_ready(0.0);
-            let (mut warped, mut shown) = (0, 0);
+            let (mut warped, mut shown, mut revealed) = (0, 0, false);
             for step in 1..=240 {
                 let t = f64::from(step) / 120.0;
                 if step == 120 {
                     assert!(m.close(t));
                 }
                 m.advance(t);
-                let alpha = side_controls_alpha(&m.frame(t));
+                let frame = m.frame(t);
+                let alpha = side_controls_alpha(&frame);
                 if m.warping() {
                     warped += 1;
+                    revealed |= alpha >= LEAST_SHOWN_OPACITY;
                     assert!(
-                        alpha < LEAST_SHOWN_OPACITY,
-                        "{buttons:?} side buttons shown at {t}"
+                        input_shield(&frame, None).is_some(),
+                        "{buttons:?} side buttons pressable mid-warp at {t}"
+                    );
+                    assert!(
+                        alpha <= frame.chrome_alpha + 1e-6,
+                        "{buttons:?} side buttons lead the bar at {t}"
                     );
                 } else if m.phase() == PeekPhase::Open && alpha >= 1.0 {
                     shown += 1;
                 }
             }
-            assert!(warped > 40 && shown > 20, "{buttons:?} {warped} {shown}");
+            assert!(
+                warped > 40 && shown > 20 && revealed,
+                "{buttons:?} {warped} {shown} {revealed}"
+            );
         }
     }
 }

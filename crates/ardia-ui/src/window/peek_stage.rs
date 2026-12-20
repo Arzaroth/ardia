@@ -36,7 +36,13 @@ impl BrowserWindowView {
         let surface = crate::content::peek_warp::PageSurface {
             native: attached,
             internal: peek_tab
-                .is_some_and(|tab| crate::pages::InternalPage::of(&tab.url).is_some()),
+                .into_iter()
+                .chain(
+                    shown
+                        .and_then(|peek| peek.source_tab_id.as_ref())
+                        .and_then(|id| state.tab(id.as_str())),
+                )
+                .any(|tab| crate::pages::InternalPage::of(&tab.url).is_some()),
             retiring: peek_tab.is_some_and(|tab| self.host.retiring_page(tab.id.clone()).is_some()),
         };
         let stage = shown.map(|peek| {

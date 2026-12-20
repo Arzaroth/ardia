@@ -400,8 +400,7 @@ pub fn peek_overlay(
                 .border(px(0.5))
                 .border_color(color(frame.outer_rim)),
         );
-    let side_alpha = peek_warp::side_controls_alpha(&f);
-    let side = (placement != PeekButtons::Top && f.mesh.is_none()).then(|| {
+    let side = (placement != PeekButtons::Top).then(|| {
         let left = if placement == PeekButtons::Left {
             card.x - SIDE_GAP - SMALL_BAR_BUTTON
         } else {
@@ -416,7 +415,7 @@ pub fn peek_overlay(
             .flex()
             .flex_col()
             .gap(px(SIDE_GAP))
-            .opacity(side_alpha)
+            .opacity(peek_warp::side_controls_alpha(&f))
             .when(scrim_shown, |this| {
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
@@ -427,7 +426,9 @@ pub fn peek_overlay(
                         this.child(crate::content::web_slot::page_hole(SMALL_BAR_BUTTON / 2.0))
                     })
             }))
+            .children(peek_warp::input_shield(&f, shown.on_pinch.as_ref()))
     });
+    let chrome = chrome.children(peek_warp::input_shield(&f, shown.on_pinch.as_ref()));
     let chrome = pinchable(chrome, shown.on_pinch.as_ref());
     let page_layer = div()
         .id("peek-page")

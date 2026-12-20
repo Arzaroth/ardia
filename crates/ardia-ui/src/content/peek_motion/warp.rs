@@ -29,6 +29,7 @@ pub(super) struct CloseWarp {
     offsets: [[f32; 2]; GENIE_POINTS],
     alpha: f64,
     scrim: f64,
+    chrome: f64,
 }
 
 impl PeekMotion {
@@ -61,8 +62,12 @@ impl PeekMotion {
     pub(super) fn end_warp(&mut self, now: f64) {
         if self.phase == PeekPhase::Entering && self.entrance == PeekEntrance::Genie {
             ardia_telemetry::counts::count("peek_entrance_interrupts");
+            let shown = self.geometry.map_or(1.0, |g| {
+                let aways = peek_genie::row_aways(g.card, g.source, now - self.warp.start, true);
+                peek_genie::chrome_reveal(&aways)
+            });
             self.snap_open(now);
-            self.warp.chrome_in = Some(now);
+            self.warp.chrome_in = Some(now - shown * FADE_SECONDS);
         }
     }
 
@@ -84,6 +89,7 @@ impl PeekMotion {
             offsets,
             alpha: f64::from(shown.card_alpha),
             scrim: f64::from(shown.scrim_alpha),
+            chrome: f64::from(shown.chrome_alpha),
         });
         self.warp.chrome_in = None;
     }
@@ -114,7 +120,7 @@ impl PeekMotion {
         f.card_alpha =
             unit(w.alpha * peek_genie::smooth((1.0 - nearest) / peek_genie::CLOSE_FADE_SPAN))
                 as f32;
-        f.chrome_alpha = 0.0;
+        f.chrome_alpha = unit(peek_genie::chrome_close_fade(w.chrome, t)) as f32;
         f.scrim_alpha = unit(w.scrim * peek_genie::remaining(t, SCRIM_RESPONSE)) as f32;
         f
     }
@@ -126,7 +132,6 @@ impl PeekMotion {
             peek_genie::genie_settled(g.card, g.source, now - self.warp.start, true)
         }) {
             self.snap_open(now);
-            self.warp.chrome_in = Some(now);
         }
     }
 
@@ -163,7 +168,7 @@ impl PeekMotion {
         f.shown_page = g.rest;
         f.mesh = Some(peek_genie::genie_grid(g.card, g.source, &aways));
         f.card_alpha = 1.0;
-        f.chrome_alpha = 0.0;
+        f.chrome_alpha = peek_genie::chrome_reveal(&aways) as f32;
         f.scrim_alpha = (1.0 - peek_genie::remaining(t, SCRIM_RESPONSE)) as f32;
         Some(f)
     }

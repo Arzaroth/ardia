@@ -26,10 +26,18 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
   While the page warps, no press reaches the page or closes the Peek: the page's input stays at its resting
   rectangle while its pixels are drawn elsewhere, so a press there could land on a control nobody sees under the
   pointer, and the warped page reaches past that rectangle over the dim's button. Esc and a pinch still close it.
-  An engine switch's retiring page, which the mesh doesn't reach, keeps the zoom.
-- **The card's chrome lands after the page.** GPUI draws the bar, frame and shadow, which a Core Animation mesh can't
-  bend, so they are hidden while the page warps and fade in over 150 ms once it lands, and drop at once when a close
-  starts. This differs from the React Native card, which bent its bar with the page.
+  An engine switch's retiring page, which the mesh doesn't reach, keeps the zoom, and so does a Peek whose page or
+  source page GPUI draws itself (an internal page), since only a native view takes the mesh and GPUI's drawing sits
+  above it.
+- **The card's chrome is revealed by the Genie itself.** GPUI draws the bar, frame, rims, shadow and buttons (top or
+  beside the card), which a Core Animation mesh can't bend, so they stay at rest and fade in with the Genie's own
+  progress (`peek_genie::chrome_reveal`): nothing shows while the farthest row is more than 45 % of the way from the
+  card, then the chrome eases in and is whole by the time 97 % of the way is covered, so it is complete as the card
+  looks flat, with no bare card and no fade after the Genie. A close fades the chrome out over its first 80 ms
+  (`chrome_close_fade`) as the page starts folding. While the page warps the chrome and side buttons take no press
+  (the same shield as the page), though a pinch still reaches the Peek. A pinch or Open as Tab that lands the Genie
+  early keeps the chrome where it was and finishes its fade from there. This differs from the React Native card,
+  which bent its bar with the page.
 - **Linux and Windows** report no warp (`Window::supports_native_view_warp`), so they keep the zoom they always had.
 - **Not ported yet.** The `peekGenie` remote kill switch (GPUI has no remote switches), the `ARDIA_TEST` mesh keys,
   and the residual warp that let a pinch during the entrance keep every point where it was.

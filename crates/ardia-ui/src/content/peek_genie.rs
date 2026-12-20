@@ -9,6 +9,9 @@ pub const GENIE_REST_WITHIN: f64 = 1.0;
 pub const GENIE_NECK_WIDTH: f32 = 0.12;
 pub const BOTTOM_LINK_STAGGER: f64 = 0.75;
 pub const CLOSE_FADE_SPAN: f64 = 0.4;
+pub const CHROME_REVEAL_FROM: f64 = 0.55;
+pub const CHROME_REVEAL_TO: f64 = 0.97;
+pub const CHROME_CLOSE_FADE: f64 = 0.08;
 pub const PAGE_MESH_ROWS: usize = 36;
 pub const PAGE_MESH_COLUMNS: usize = 4;
 
@@ -40,6 +43,15 @@ pub fn remaining(t: f64, response: f64) -> f64 {
     let w = 2.0 * std::f64::consts::PI / ardia_theme::plugin_style::response(response);
     let wt = w * t;
     (1.0 + wt) * (-wt).exp()
+}
+
+pub fn chrome_reveal(aways: &RowAways) -> f64 {
+    let travelled = 1.0 - aways.iter().copied().fold(0.0, f64::max);
+    smooth((travelled - CHROME_REVEAL_FROM) / (CHROME_REVEAL_TO - CHROME_REVEAL_FROM))
+}
+
+pub fn chrome_close_fade(start: f64, t: f64) -> f64 {
+    start * (1.0 - smooth(t / CHROME_CLOSE_FADE))
 }
 
 pub fn rest_point(card: Rect, row: usize, column: usize) -> [f32; 2] {

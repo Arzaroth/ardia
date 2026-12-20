@@ -529,18 +529,6 @@ impl Element for NativeViewElement {
             self.0.0.hole_radii.get()
         };
         let hole_corner_radii = radii.map(|radius| ScaledPixels((radius.0 * hole_scale).max(0.)));
-        if let Some(stage) = self.0.0.warp.borrow().as_ref().map(|warp| warp.stage) {
-            let stage = window.cover_bounds(stage);
-            window
-                .next_frame
-                .scene
-                .insert_primitive(PaintNativeView::cutout(
-                    0,
-                    stage,
-                    ContentMask { bounds: stage },
-                    1.,
-                ));
-        }
         window.next_frame.scene.insert_primitive(PaintNativeView {
             order: 0,
             id,
