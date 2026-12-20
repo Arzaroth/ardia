@@ -295,4 +295,199 @@ mod tests {
                 .contains(PluginCapability::UiOverrides)
         );
     }
+
+    fn sample_value(field_type: FieldType) -> serde_json::Value {
+        match field_type {
+            FieldType::String => json!("sample"),
+            FieldType::Integer => json!(1),
+            FieldType::Boolean => json!(true),
+            FieldType::StringArray => json!(["a", "b"]),
+            FieldType::Object => json!({ "k": "v" }),
+        }
+    }
+
+    fn wrong_value(field_type: FieldType) -> serde_json::Value {
+        match field_type {
+            FieldType::String => json!(123),
+            FieldType::Integer => json!("not-an-int"),
+            FieldType::Boolean => json!("not-a-bool"),
+            FieldType::StringArray => json!([1, 2]),
+            FieldType::Object => json!(["not-an-object"]),
+        }
+    }
+
+    fn valid_params_for(spec: &CommandSpec) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        for param in spec.params {
+            map.insert(param.name.to_owned(), sample_value(param.field_type));
+        }
+        serde_json::Value::Object(map)
+    }
+
+    #[test]
+    fn every_capability_across_every_platform_is_well_formed() {
+        for capability in PluginCapability::ALL {
+            assert_eq!(
+                support_for(capability, Platform::Desktop),
+                CapabilitySupport::Supported
+            );
+            assert!(!support_for(capability, Platform::Desktop).is_unsupported());
+            let ios = support_for(capability, Platform::Ios);
+            let android = support_for(capability, Platform::Android);
+            assert_eq!(ios, android);
+            for support in [ios, android] {
+                assert_eq!(support.is_available(), !support.is_unsupported());
+                match support {
+                    CapabilitySupport::Supported => {}
+                    CapabilitySupport::Adapted { note } => assert_ne!(note, ""),
+                    CapabilitySupport::Unsupported { reason } => assert_ne!(reason, ""),
+                }
+            }
+            let manifest = ManifestCapabilities::new(PluginCapabilitySet::single(capability));
+            assert!(manifest.has(capability));
+            assert!(manifest.highest_blast_radius() >= capability.blast_radius());
+        }
+    }
+
+    #[test]
+    fn every_command_across_every_platform_and_grant_state() {
+        let always = PluginCapabilitySet::always_available();
+        for spec in COMMANDS {
+            let valid = valid_params_for(spec);
+            for platform in [Platform::Desktop, Platform::Ios, Platform::Android] {
+                let result = authorize_command(spec.id, spec.required_set(), platform, &valid);
+                if spec.is_available_on(platform) {
+                    assert_eq!(result, Ok(spec), "{} on {platform:?}", spec.id);
+                } else {
+                    assert!(
+                        matches!(result, Err(CommandError::UnsupportedOnPlatform { .. })),
+                        "{} on {platform:?}",
+                        spec.id
+                    );
+                }
+            }
+            for &cap in spec.required_capabilities {
+                if always.contains(cap) {
+                    continue;
+                }
+                let reduced = spec.required_set().without(cap);
+                let denied = authorize_command(spec.id, reduced, Platform::Desktop, &valid);
+                assert_eq!(
+                    denied,
+                    Err(CommandError::MissingCapabilities {
+                        command: spec.id,
+                        missing: PluginCapabilitySet::single(cap),
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_command_param_validation_rejects_bad_inputs() {
+        for spec in COMMANDS {
+            let grant = spec.required_set();
+            assert_eq!(
+                authorize_command(spec.id, grant, Platform::Desktop, &json!("bad")),
+                Err(CommandError::InvalidParamsType { command: spec.id })
+            );
+            assert_eq!(
+                authorize_command(spec.id, grant, Platform::Desktop, &json!({ "__extra": 1 })),
+                Err(CommandError::UnknownParam {
+                    command: spec.id,
+                    param: "__extra".to_owned(),
+                })
+            );
+            for param in spec.params {
+                let mut invalid = valid_params_for(spec);
+                if let Some(map) = invalid.as_object_mut() {
+                    map.insert(param.name.to_owned(), wrong_value(param.field_type));
+                }
+                assert_eq!(
+                    authorize_command(spec.id, grant, Platform::Desktop, &invalid),
+                    Err(CommandError::InvalidParamType {
+                        command: spec.id,
+                        param: param.name,
+                        expected: param.field_type,
+                    })
+                );
+                if param.required {
+                    let mut missing = valid_params_for(spec);
+                    if let Some(map) = missing.as_object_mut() {
+                        map.remove(param.name);
+                    }
+                    assert_eq!(
+                        authorize_command(spec.id, grant, Platform::Desktop, &missing),
+                        Err(CommandError::MissingParam {
+                            command: spec.id,
+                            param: param.name,
+                        })
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bitset_algebraic_laws_hold_across_sample_sets() {
+        let samples = [
+            PluginCapabilitySet::empty(),
+            PluginCapabilitySet::always_available(),
+            PluginCapabilitySet::all(),
+            PluginCapabilitySet::single(PluginCapability::Tabs),
+            PluginCapabilitySet::single(PluginCapability::Net).with(PluginCapability::Secrets),
+            PluginCapabilitySet::single(PluginCapability::Process).with(PluginCapability::Cdp),
+            PluginCapabilitySet::single(PluginCapability::FullAccess),
+        ];
+        for &a in &samples {
+            assert_eq!(a.union(a), a);
+            assert_eq!(a.intersection(a), a);
+            assert_eq!(a.union(PluginCapabilitySet::empty()), a);
+            assert_eq!(a.intersection(PluginCapabilitySet::all()), a);
+            assert!(a.difference(a).is_empty());
+            assert!(a.contains_all(a));
+            let rebuilt: PluginCapabilitySet = a.iter().collect();
+            assert_eq!(rebuilt, a);
+            assert_eq!(rebuilt.bits(), a.bits());
+            for &b in &samples {
+                assert_eq!(a.union(b), b.union(a));
+                assert_eq!(a.intersection(b), b.intersection(a));
+                assert!(a.union(b).contains_all(a));
+                assert!(a.union(b).contains_all(b));
+                assert!(a.contains_all(a.intersection(b)));
+                assert!(a.difference(b).intersection(b).is_empty());
+                for &c in &samples {
+                    assert_eq!(a.union(b).union(c), a.union(b.union(c)));
+                    assert_eq!(
+                        a.intersection(b).intersection(c),
+                        a.intersection(b.intersection(c))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn private_context_and_blast_radius_progression_hold() {
+        let full_only = PluginCapabilitySet::single(PluginCapability::FullAccess).expand_implied();
+        assert!(!full_only.contains_all(required_capabilities(PermissionScope::PrivateTabs)));
+        let full_with_private = full_only.with(PluginCapability::PrivateWindows);
+        assert!(
+            full_with_private.contains_all(required_capabilities(PermissionScope::PrivateTabs))
+        );
+
+        let tiers = [
+            (PluginCapability::Storage, BlastRadius::Minimal),
+            (PluginCapability::Tabs, BlastRadius::BrowserReadWrite),
+            (PluginCapability::Secrets, BlastRadius::SensitiveData),
+            (PluginCapability::Net, BlastRadius::PageAndNetwork),
+            (PluginCapability::Process, BlastRadius::SystemControl),
+        ];
+        let mut accumulated = PluginCapabilitySet::empty();
+        for (capability, expected) in tiers {
+            accumulated.insert(capability);
+            let manifest = ManifestCapabilities::new(accumulated);
+            assert_eq!(manifest.highest_blast_radius(), expected);
+        }
+    }
 }

@@ -219,4 +219,35 @@ mod tests {
         assert!(!bad_json.allowed);
         assert!(bad_json.error.is_some());
     }
+
+    #[test]
+    fn every_mobile_command_checks_consistently_across_ios_and_android() {
+        use ardia_browsing_core::capabilities::{FieldType, find_command};
+
+        for platform in [MobilePlatform::Ios, MobilePlatform::Android] {
+            for info in plugin_commands_for(platform) {
+                let spec = find_command(&info.id).unwrap();
+                let mut map = serde_json::Map::new();
+                for param in spec.params {
+                    let value = match param.field_type {
+                        FieldType::String => serde_json::json!("v"),
+                        FieldType::Integer => serde_json::json!(1),
+                        FieldType::Boolean => serde_json::json!(true),
+                        FieldType::StringArray => serde_json::json!(["x"]),
+                        FieldType::Object => serde_json::json!({}),
+                    };
+                    map.insert(param.name.to_owned(), value);
+                }
+                let params_json = serde_json::Value::Object(map).to_string();
+                let check = check_plugin_command(
+                    info.id.clone(),
+                    info.required_capabilities.clone(),
+                    platform,
+                    params_json,
+                );
+                assert_eq!(check.allowed, info.available, "{}", info.id);
+                assert_eq!(check.error.is_none(), info.available, "{}", info.id);
+            }
+        }
+    }
 }
