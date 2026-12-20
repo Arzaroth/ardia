@@ -8,6 +8,8 @@ fn two_viewless_pages(cx: &mut TestAppContext) -> (Browser, TabId, TabId) {
     activate(cx, browser.handle.into());
     let first = browser.new_tab(cx, "https://first.example/");
     let second = browser.new_tab(cx, "https://second.example/");
+    browser.redraw(cx);
+    browser.settle_rows(cx);
     frames(&browser, cx, 4);
     assert_eq!(browser.active(), second);
     (browser, first, second)
