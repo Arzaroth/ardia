@@ -33,6 +33,7 @@ std::optional<WaylandHostWindow> WaylandHostFromSurface(
     const ArdiaEngineWindowSurface* surface);
 void RememberWaylandHost(uint64_t handle, const WaylandHostWindow& host);
 void WaylandTabDrag(uint64_t handle,
+                    uint64_t origin,
                     uint32_t serial,
                     base::OnceCallback<void(uint64_t, float, float)> done);
 void ForgetWaylandHost(uint64_t handle);

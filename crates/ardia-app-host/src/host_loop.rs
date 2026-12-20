@@ -522,6 +522,7 @@ impl HostLoop for TableLoop {
     fn start_tab_drag(
         &self,
         window: u64,
+        origin: u64,
         serial: u32,
         drop: Box<dyn FnOnce(u64, f32, f32)>,
     ) -> bool {
@@ -535,7 +536,7 @@ impl HostLoop for TableLoop {
         REGISTRY.with_borrow_mut(|registry| registry.tab_drag = Some(TabDrag { window, drop }));
         self.call_host(
             "wayland.dragTab",
-            &json!({"serial":serial.to_string()}).to_string(),
+            &json!({"origin": origin.to_string(), "serial": serial.to_string()}).to_string(),
             window,
             tab_dropped,
         );

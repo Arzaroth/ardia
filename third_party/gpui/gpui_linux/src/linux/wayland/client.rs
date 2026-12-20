@@ -1115,9 +1115,11 @@ impl WaylandClientStatePtr {
         surface: &wl_surface::WlSurface,
     ) -> Option<oneshot::Receiver<Option<gpui::PointerTarget>>> {
         let client = self.get_client();
-        let state = client.borrow();
+        let mut state = client.borrow_mut();
+        let origin = state.fast_composition_input_surfaces.focused.clone()?;
         if state.button_pressed != Some(MouseButton::Left)
-            || state.fast_composition_input_surfaces.focused.as_ref() != Some(&surface.id())
+            || crate::fast::composition::wayland::get_pointer_window(&mut state, &origin)?.surface()
+                != *surface
         {
             return None;
         }
@@ -1141,8 +1143,13 @@ impl WaylandClientStatePtr {
                 let _ = send.send(window.pointer_target(position));
             }
         });
-        host.start_tab_drag(surface.id().as_ptr() as usize as u64, serial, finish)
-            .then_some(receive)
+        host.start_tab_drag(
+            surface.id().as_ptr() as usize as u64,
+            origin.as_ptr() as usize as u64,
+            serial,
+            finish,
+        )
+        .then_some(receive)
     }
 
     pub fn can_start_external_drag(&self) -> bool {

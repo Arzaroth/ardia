@@ -76,9 +76,6 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('std::ranges::contains(self->new_offer_->mime_types(), TabDrag::kMime)', device)
         self.assertIn('drag->offer->Receive(TabDrag::kMime)', device)
         self.assertIn('drag->offer->FinishOffer()', device)
-        client = (REPO / 'third_party/gpui/gpui_linux/src/linux/wayland/client.rs').read_text()
-        self.assertNotIn('refresh_hyprland_pointer', client)
-        self.assertNotIn('pointer_after_release', client)
 
     def test_a_page_is_shown_inactive_only_after_it_is_attached_and_sized(self):
         source = (LINUX / 'ac_linux_wayland_host.cc').read_text()

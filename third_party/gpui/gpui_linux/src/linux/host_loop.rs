@@ -39,6 +39,7 @@ pub trait HostLoop {
     fn start_tab_drag(
         &self,
         _window: u64,
+        _origin: u64,
         _serial: u32,
         _drop: Box<dyn FnOnce(u64, f32, f32)>,
     ) -> bool {

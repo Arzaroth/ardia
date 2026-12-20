@@ -32,8 +32,10 @@ pub fn note_cross_move(
         let emit = emit.clone();
         win.spawn(cx, async move |cx| {
             let Ok(target) = target.await else { return };
+            let Some(release) = surface_release(tab, at, target, cx) else {
+                return;
+            };
             let _ = cx.update(|win, cx| {
-                let release = surface_release(tab, at, target, cx);
                 let Some(message) = surface_drop(&source, &store.snapshot(), tabs, release) else {
                     return;
                 };
@@ -79,24 +81,23 @@ fn surface_release(
     tab: TabId,
     at: (f32, f32),
     target: Option<gpui::PointerTarget>,
-    cx: &App,
-) -> Release {
-    let Some((view, position)) = target.and_then(|(handle, position)| {
-        let view = handle
-            .downcast::<crate::BrowserWindowView>()?
-            .read(cx)
-            .ok()?;
-        Some((view, position))
-    }) else {
-        return Release::Outside { tab, at };
+    cx: &impl gpui::AppContext,
+) -> Option<Release> {
+    let Some((handle, position)) = target else {
+        return Some(Release::Outside { tab, at });
     };
-    let window = view.window_id();
-    let index = surface_index(view.state(), window, crate::scale::logical_point(position));
-    Release::Across(Landing {
-        tab,
-        window: window.clone(),
-        index,
-    })
+    handle
+        .read::<crate::BrowserWindowView, _, _>(cx, |view, cx| {
+            let view = view.read(cx);
+            let window = view.window_id();
+            let index = surface_index(view.state(), window, crate::scale::logical_point(position));
+            Release::Across(Landing {
+                tab,
+                window: window.clone(),
+                index,
+            })
+        })
+        .ok()
 }
 
 fn surface_index(
@@ -273,14 +274,14 @@ mod tests {
                     cx,
                 )
             });
-            let Release::Across(landing) = release else {
+            let Some(Release::Across(landing)) = release else {
                 panic!("the drop tore off")
             };
             assert_eq!(landing.window, target.window);
             assert_eq!(landing.index, Some(1));
         }
         assert!(
-            matches!(cx.update(|cx| surface_release(tab, outside, None, cx)), Release::Outside { at, .. } if at == outside)
+            matches!(cx.update(|cx| surface_release(tab, outside, None, cx)), Some(Release::Outside { at, .. }) if at == outside)
         );
         strip_drag::forget_window(&source);
     }
