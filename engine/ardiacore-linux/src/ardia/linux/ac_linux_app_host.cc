@@ -2932,6 +2932,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
           ardia::desktop::DesktopPrivateSessions::Get()->Release(
               std::string(profile), true);
         });
+    options.forget_profile = base::BindRepeating(
+        [](base::WeakPtr<LinuxAppHost> host, Profile* profile) {
+          if (host) {
+            host->ForgetProfile(profile);
+          }
+        },
+        weak_factory_.GetWeakPtr());
     options.is_shutting_down = base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host) {
           return !host || host->library_stopped_ || host->quit_committed_;

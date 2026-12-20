@@ -63,6 +63,7 @@ struct DesktopProfileOpOptions {
   ProfileDirectoryFn profile_directory;
   DesktopProfileServiceCall service_call;
   base::RepeatingCallback<void(std::string_view)> release_session;
+  base::RepeatingCallback<void(Profile*)> forget_profile;
   base::RepeatingCallback<bool()> is_shutting_down;
 };
 

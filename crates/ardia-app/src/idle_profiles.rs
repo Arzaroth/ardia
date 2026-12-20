@@ -668,28 +668,46 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn delete_engine_profile(&self, engine_profile: EngineProfileId) {
-        self.close_blocker_for_profile(engine_profile);
-        if let Some(engine) = self.engine() {
-            let reply = engine.delete_profile(engine_profile);
-            let consent = crate::counted::token();
-            self.spawn(async move {
-                let result = reply.await;
-                let removed = matches!(result, Ok(true));
-                ardia_telemetry::counts::add_for(
-                    consent.as_ref(),
-                    if removed {
-                        "profile_data_removed"
-                    } else {
-                        "profile_data_left"
-                    },
-                    1,
-                );
-                if let Err(problem) = result {
-                    log::warn!("the engine kept a deleted profile's data: {problem}");
-                }
-            });
+    pub(crate) fn delete_engine_profile(
+        &self,
+        engine_profile: Option<EngineProfileId>,
+        folder: &str,
+    ) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        if let Some(profile) = engine_profile {
+            self.close_blocker_for_profile(profile);
+            self.record_profile_deletion(engine.delete_profile(profile));
+        } else if engine.backend() == ardia_engine::EngineBackend::Windows && folder != "Default" {
+            let profile = engine.load_profile(folder);
+            self.record_profile_deletion(
+                async move { engine.delete_profile(profile.await?).await },
+            );
         }
+    }
+
+    fn record_profile_deletion(
+        &self,
+        deletion: impl Future<Output = ardia_engine::EngineResult<bool>> + 'static,
+    ) {
+        let consent = crate::counted::token();
+        self.spawn(async move {
+            let result = deletion.await;
+            let removed = matches!(result, Ok(true));
+            ardia_telemetry::counts::add_for(
+                consent.as_ref(),
+                if removed {
+                    "profile_data_removed"
+                } else {
+                    "profile_data_left"
+                },
+                1,
+            );
+            if let Err(problem) = result {
+                log::warn!("the engine kept a deleted profile's data: {problem}");
+            }
+        });
     }
 
     pub(crate) fn release_unused_profiles(&self, state: &BrowserState) {
@@ -1824,6 +1842,40 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(h.snap().tabs[&pending].live.new_tab_home.is_some());
+    }
+
+    #[test]
+    fn windows_deletes_an_unopened_isolated_profile_but_keeps_shared_data() {
+        let _scope = ControlScope::isolated();
+        let mut state = BrowserState::from_session(SessionData::fresh(Default::default()), 0);
+        Arc::make_mut(&mut state.settings).load_profiles_when_opened = true;
+        let cold = ProfileId::new("cold");
+        let alias = ProfileId::new("alias");
+        for id in [&cold, &alias] {
+            let mut profile = Profile::new(id.clone(), id.as_str(), ProfileColor::Blue, 0);
+            profile.data_id = Some("separate".into());
+            Arc::make_mut(&mut state.profiles).insert(id.clone(), Arc::new(profile));
+            Arc::make_mut(&mut state.profile_order).push(id.clone());
+        }
+        let store = Arc::new(BrowserStore::in_memory(
+            state,
+            IdGen::with_launch("cold-delete"),
+        ));
+        let engine =
+            Arc::new(MockBrowserEngine::started().reporting(ardia_engine::EngineBackend::Windows));
+        let disk = engine.load_profile("Profile separate").block().unwrap();
+        let app = AppCoordinator::new(store, engine.clone(), CoordinatorConfig::default());
+        app.start();
+        assert!(app.engine_profile(&cold).is_none());
+        assert!(app.engine_profile(&alias).is_none());
+
+        delete_profiles(&app, vec![alias]);
+        pump_parked(&app);
+        assert!(engine.profile_info(disk).is_ok());
+
+        delete_profiles(&app, vec![cold]);
+        pump_parked(&app);
+        assert!(engine.profile_info(disk).is_err());
     }
 
     #[test]
