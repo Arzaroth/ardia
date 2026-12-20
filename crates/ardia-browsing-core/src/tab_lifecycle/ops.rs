@@ -185,19 +185,17 @@ impl TabLifecycle {
             let overflow = self.undo.len().saturating_sub(self.policy.undo_limit);
             self.undo.drain(..overflow);
         }
-        let selected_index = self
-            .selected_id
-            .as_deref()
-            .and_then(|selected| self.space_tabs().position(|tab| tab.id == selected));
+        let surviving =
+            surviving_before_selected(self.space_tabs(), self.selected_id.as_deref(), &set);
         self.open.retain(|tab| !set.contains(tab.id.as_str()));
         for tab in &closing {
             transition.archived.push((tab.id.clone(), now));
             transition.ended_pages.push(tab.id.clone());
         }
         if self.selected_id.as_deref().is_some_and(|s| set.contains(s)) {
-            let neighbour = selected_index.and_then(|index| {
+            let neighbour = surviving.and_then(|gap| {
                 let remaining: Vec<&str> = self.space_tabs().map(|tab| tab.id.as_str()).collect();
-                after_close(&remaining, index, self.policy.close_side, |_| 0, |_| true)
+                after_close(&remaining, gap, self.policy.close_side, |_| 0, |_| true)
                     .copied()
                     .map(str::to_owned)
             });
@@ -218,10 +216,8 @@ impl TabLifecycle {
         {
             return;
         }
-        let selected_index = self
-            .selected_id
-            .as_deref()
-            .and_then(|selected| self.privates.iter().position(|tab| tab.id == selected));
+        let surviving =
+            surviving_before_selected(self.privates.iter(), self.selected_id.as_deref(), &set);
         let ended: Vec<String> = self
             .privates
             .iter()
@@ -230,15 +226,9 @@ impl TabLifecycle {
             .collect();
         self.privates.retain(|tab| !set.contains(tab.id.as_str()));
         if self.selected_id.as_deref().is_some_and(|s| set.contains(s)) {
-            self.selected_id = selected_index
-                .and_then(|index| {
-                    after_close(
-                        &self.privates,
-                        index,
-                        self.policy.close_side,
-                        |_| 0,
-                        |_| true,
-                    )
+            self.selected_id = surviving
+                .and_then(|gap| {
+                    after_close(&self.privates, gap, self.policy.close_side, |_| 0, |_| true)
                 })
                 .or_else(|| most_recent(self.space_tabs()))
                 .map(|tab| tab.id.clone());
@@ -532,6 +522,24 @@ fn renumber_and_insert(
         transition.repositioned.push((tab.id.clone(), tab.position));
     }
     transition.changed = true;
+}
+
+fn surviving_before_selected<'a>(
+    tabs: impl Iterator<Item = &'a TabEntry>,
+    selected: Option<&str>,
+    removed: &HashSet<&str>,
+) -> Option<usize> {
+    let selected = selected?;
+    let mut count = 0usize;
+    for tab in tabs {
+        if tab.id == selected {
+            return Some(count);
+        }
+        if !removed.contains(tab.id.as_str()) {
+            count += 1;
+        }
+    }
+    None
 }
 
 fn record_touch(touched: &mut Vec<(String, i64)>, id: &str, now: i64) {

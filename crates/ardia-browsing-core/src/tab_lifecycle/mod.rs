@@ -353,4 +353,142 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn batch_close_with_earlier_tabs_removed_uses_surviving_gap() {
+        for (policy, expected) in [
+            (LifecyclePolicy::desktop(), "b"),
+            (LifecyclePolicy::mobile(), "d"),
+        ] {
+            for scope in [TabScope::Regular, TabScope::Private] {
+                let mut lc = TabLifecycle::new(policy);
+                for (i, id) in [(0i64, "a"), (1, "b"), (2, "c"), (3, "d"), (4, "e")] {
+                    lc.apply(TabCommand::Open(OpenTab {
+                        id: id.into(),
+                        scope,
+                        after: None,
+                        space_id: None,
+                        selecting: true,
+                        now: i * 10,
+                    }));
+                }
+                lc.apply(TabCommand::Select {
+                    id: Some("c".into()),
+                    now: 100,
+                });
+                let closed = lc.apply(TabCommand::Close {
+                    ids: vec!["a".into(), "c".into()],
+                    scope,
+                    undoable: scope == TabScope::Regular,
+                    now: 110,
+                });
+                assert_eq!(closed.selected_id.as_deref(), Some(expected));
+                assert_invariants(&lc);
+            }
+        }
+    }
+
+    fn next_stress_command(
+        lc: &TabLifecycle,
+        next_u64: &mut impl FnMut() -> u64,
+        seq: &mut u64,
+        now: i64,
+    ) -> TabCommand {
+        let spaces = [None, Some("work".to_owned()), Some("play".to_owned())];
+        let pick = next_u64() % 11;
+        match pick {
+            0..=2 => {
+                *seq += 1;
+                let scope = if pick == 2 {
+                    TabScope::Private
+                } else {
+                    TabScope::Regular
+                };
+                let after = lc
+                    .open
+                    .get(usize::try_from(next_u64() % lc.open.len().max(1) as u64).unwrap_or(0))
+                    .map(|t| t.id.clone());
+                let space_id = spaces[usize::try_from(next_u64() % 3).unwrap_or(0)].clone();
+                TabCommand::Open(OpenTab {
+                    id: format!("tab-{seq}"),
+                    scope,
+                    after,
+                    space_id,
+                    selecting: next_u64().is_multiple_of(2),
+                    now,
+                })
+            }
+            3 => {
+                let target = lc
+                    .open
+                    .get(usize::try_from(next_u64() % lc.open.len().max(1) as u64).unwrap_or(0))
+                    .map(|t| t.id.clone());
+                TabCommand::Select { id: target, now }
+            }
+            4 => TabCommand::Close {
+                ids: lc
+                    .open
+                    .iter()
+                    .step_by(2)
+                    .take(2)
+                    .map(|t| t.id.clone())
+                    .collect(),
+                scope: TabScope::Regular,
+                undoable: true,
+                now,
+            },
+            5 => TabCommand::Close {
+                ids: lc
+                    .privates
+                    .iter()
+                    .step_by(2)
+                    .take(2)
+                    .map(|t| t.id.clone())
+                    .collect(),
+                scope: TabScope::Private,
+                undoable: false,
+                now,
+            },
+            6 => TabCommand::ReopenLast { now },
+            7 => TabCommand::MoveBefore {
+                id: lc.open.first().map_or_default(|t| t.id.clone()),
+                before: lc.open.last().map(|t| t.id.clone()),
+            },
+            8 => TabCommand::MoveToSpace {
+                ids: lc.open.iter().take(2).map(|t| t.id.clone()).collect(),
+                space_id: spaces[usize::try_from(next_u64() % 3).unwrap_or(0)].clone(),
+            },
+            9 => TabCommand::SetSpaceFilter {
+                filter: SpaceFilter {
+                    current: spaces[usize::try_from(next_u64() % 3).unwrap_or(0)].clone(),
+                    default_id: Some("work".to_owned()),
+                    known: vec!["work".to_owned(), "play".to_owned()],
+                },
+            },
+            _ => TabCommand::AutoArchive {
+                interval: AutoArchiveInterval::Day,
+                now: now + 100_000_000,
+            },
+        }
+    }
+
+    #[test]
+    fn deterministic_long_stress_run_preserves_every_invariant() {
+        for policy in [LifecyclePolicy::desktop(), LifecyclePolicy::mobile()] {
+            let mut lc = TabLifecycle::new(policy);
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut next_u64 = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut seq = 0u64;
+            for step in 0..1000i64 {
+                let cmd = next_stress_command(&lc, &mut next_u64, &mut seq, step * 1_000 + 1_000);
+                lc.apply(cmd);
+                assert_invariants(&lc);
+            }
+        }
+    }
 }

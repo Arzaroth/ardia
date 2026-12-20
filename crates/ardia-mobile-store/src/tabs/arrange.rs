@@ -166,6 +166,15 @@ impl TabsData {
         id: String,
         delta: &mut Delta,
     ) -> Tab {
+        let inherited_space = request
+            .after
+            .as_deref()
+            .and_then(|after| self.find(after))
+            .filter(|opener| !opener.is_private)
+            .map_or_else(
+                || request.space_id.clone(),
+                |opener| opener.space_id.clone(),
+            );
         let mut lifecycle = self.to_lifecycle();
         let transition = lifecycle.apply(TabCommand::Open(OpenTab {
             id: id.clone(),
@@ -175,7 +184,7 @@ impl TabsData {
                 TabScope::Regular
             },
             after: request.after.clone(),
-            space_id: request.space_id.clone(),
+            space_id: inherited_space,
             selecting: request.selecting,
             now,
         }));
