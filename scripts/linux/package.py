@@ -178,6 +178,8 @@ def check_update_verify(path, cpu=runtime_files.TARGET_CPU):
     problem = static_executable_problem(path.read_bytes(), cpu=cpu)
     if problem:
         raise ValueError(f'{path} {problem}')
+    if runtime_files.build_id(path) is None:
+        raise ValueError(f'{path} has no GNU build ID: build it with scripts/linux/update-verify.sh, which links it with --build-id=sha1')
     if not runs_here(cpu):
         return
     env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
@@ -228,6 +230,9 @@ def stage_runtime(output, app_lib, root, content_blocker=None, version=None, cli
         raise ValueError(f'no GPUI app library at {app_lib}')
     if not allow_host_glibc:
         glibc_baseline.check(app_lib)
+    if runtime_files.build_id(app_lib) is None:
+        raise ValueError(f'{app_lib} has no GNU build ID, so its frames in a Linux backtrace could never be symbolized: '
+                         'build it with scripts/linux/build-gpui.sh, which links it with -Wl,--build-id=sha1')
     for path in (app_lib, output / ENGINE_BROWSER_NAME):
         machine = runtime_files.elf_machine(path)
         if machine is not None and machine != runtime_files.ELF_MACHINES[cpu]:

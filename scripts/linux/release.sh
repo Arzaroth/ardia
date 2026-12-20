@@ -8,7 +8,9 @@ builds libardia_app.so from crates/ardia-app-host with ARDIA_RELEASE_VERSION,
 fetches the pinned ardia CLI,
 builds lib/ardia/ardia-update-verify (scripts/linux/update-verify.sh), prepares
 uBlock Origin via crates/ardia-app/resources/ubo.sh, packages
-Ardia-<version>-linux-<cpu>.tar.xz with lib/ardia/VERSION and the CLI, and the
+Ardia-<version>-linux-<cpu>.tar.xz with lib/ardia/VERSION and the CLI, with
+Ardia-<version>-linux-<cpu>-symbols.tar.xz (the app library'"'"'s symbols by build ID,
+scripts/linux/app_symbols.py, from the .debug file beside --app-lib), and the
 same build as Ardia-<version>-linux-<cpu>.deb and .AppImage and, from the
 tarball, Ardia-<version>-linux-<cpu>.rpm (unsigned: scripts/linux/rpm/sign-release.sh
 signs it and writes its dnf and zypper repository) and the Flatpak bundle
@@ -217,6 +219,7 @@ rpm_name="Ardia-$version-linux-${cpu}.rpm"
 flatpak_name="Ardia-$version-linux-${cpu}.flatpak"
 appimage_name="Ardia-$version-linux-${cpu}.AppImage"
 cli_name="ardia-cli-$version-linux-${cpu}.tar.gz"
+symbols_name="Ardia-$version-linux-${cpu}-symbols.tar.xz"
 srcpkg_name="ardia-bin-$version$suffix.src.tar.gz"
 update_name="Ardia-$version-linux${suffix}-update.txt"
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
@@ -409,6 +412,17 @@ fi
 rm -rf "$stage_dir"
 stage_dir=""
 [ ${#cli_args[@]} -eq 0 ] || built_names+=("$cli_name")
+symbols_dropped=""
+if builds_lane tar; then
+  if [ -f "$app_lib.debug" ]; then
+    python3 -I scripts/linux/app_symbols.py pack "$out/$symbols_name" "$app_lib.debug" >/dev/null \
+      || die "packing the app library's symbols into $symbols_name failed (above)"
+    built_names+=("$symbols_name")
+  else
+    symbols_dropped="no $app_lib.debug beside the app library (scripts/linux/build-gpui.sh writes it)"
+    warn "$symbols_name is left out: $symbols_dropped"
+  fi
+fi
 if builds_lane rpm-appimage && [ -z "$rpm_dropped" ]; then built_names+=("$rpm_name"); fi
 [ "$flatpak_built" = 0 ] || [ -n "$defer_flatpak_repo" ] || built_names+=("$flatpak_name")
 for built in "${built_names[@]}"; do
@@ -446,6 +460,11 @@ write_provenance() {
         echo "flatpak dropped: building it failed or tools unavailable (flatpak-build.log)"
       fi
       echo "arch $(cut -d' ' -f1 "$out/$srcpkg_name.sha256")  $srcpkg_name"
+      if [ -z "$symbols_dropped" ]; then
+        echo "symbols $(cut -d' ' -f1 "$out/$symbols_name.sha256")  $symbols_name"
+      else
+        echo "symbols dropped: $symbols_dropped"
+      fi
     fi
     if [ ${#cli_args[@]} -eq 0 ]; then
       echo "cli dropped: no pinned Linux arm64 command"
