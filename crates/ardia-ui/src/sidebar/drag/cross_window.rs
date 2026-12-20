@@ -6,17 +6,21 @@ pub fn track_cross_window<E: InteractiveElement>(root: E, c: &Chrome) -> E {
     let source = c.window.id.clone();
     let store = c.host.store().clone();
     let emit = c.emit.clone();
-    let window = source.clone();
-    let landing_store = store.clone();
-    let landing_emit = emit.clone();
+    let release = {
+        let window = source.clone();
+        let store = store.clone();
+        let emit = emit.clone();
+        move |event: &gpui::MouseUpEvent, win: &mut Window, cx: &mut App| {
+            if event.button == gpui::MouseButton::Left {
+                land_cross(&window, &store, &emit, win, cx);
+            }
+        }
+    };
     root.on_drag_move::<TabDrag>(move |event, win, cx| {
         note_cross_move(&source, &store, &emit, event, win, cx);
     })
-    .capture_any_mouse_up(move |event, win, cx| {
-        if event.button == gpui::MouseButton::Left {
-            land_cross(&window, &landing_store, &landing_emit, win, cx);
-        }
-    })
+    .capture_any_mouse_up(release.clone())
+    .on_mouse_up_out(gpui::MouseButton::Left, release)
 }
 
 fn note_cross_move(

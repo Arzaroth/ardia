@@ -128,10 +128,20 @@ fn once_the_floating_sidebar_closes_mid_drag_its_old_band_is_page_again(cx: &mut
     let outside = point(px(-80.), band.y);
     visual.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
     visual.run_until_parked();
-    assert!(matches!(
-        crate::sidebar::strip_drag::release(&browser.window, &browser.state().focus_order),
-        Some(crate::sidebar::strip_drag::Release::Outside { tab, .. }) if tab == tabs[0]
-    ));
+    visual.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let state = browser.state();
+    assert_eq!(state.windows.len(), 2);
+    let other = state
+        .window_order
+        .iter()
+        .find(|id| **id != browser.window)
+        .unwrap();
+    assert_eq!(
+        state.window(other.as_str()).unwrap().tab_ids,
+        [tabs[0].clone()]
+    );
+    assert!(!crate::sidebar::strip_drag::has_cross_for(&browser.window));
 }
 
 #[gpui::test]
