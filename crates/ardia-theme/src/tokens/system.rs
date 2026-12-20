@@ -11,6 +11,11 @@ pub const MASTERCARD_RED: RgbaColor = RgbaColor::hex(0xEB001B);
 pub const MASTERCARD_ORANGE: RgbaColor = RgbaColor::hex(0xF79E1B);
 pub const WINDOWS_CLOSE_HOVER: RgbaColor = RgbaColor::hex(0xC42B1C);
 pub const WINDOWS_CLOSE_PRESSED: RgbaColor = RgbaColor::hex(0xA8251A);
+pub const WINDOWS_CLOSE_INK: RgbaColor = RgbaColor::WHITE;
+pub const WINDOWS_CAPTION_HOVER_DARK: RgbaColor = RgbaColor::hexa(0xFFFF_FF0F);
+pub const WINDOWS_CAPTION_HOVER_LIGHT: RgbaColor = RgbaColor::hexa(0x0000_000A);
+pub const WINDOWS_CAPTION_PRESSED_DARK: RgbaColor = RgbaColor::hexa(0xFFFF_FF0A);
+pub const WINDOWS_CAPTION_PRESSED_LIGHT: RgbaColor = RgbaColor::hexa(0x0000_0006);
 pub const EXTENSION_BADGE_FALLBACK: RgbaColor = RgbaColor::hex(0x5F6368);
 
 pub const KNOB_OUTLINE: RgbaColor = RgbaColor::hexa(0x0000_0040);

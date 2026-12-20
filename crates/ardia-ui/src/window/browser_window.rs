@@ -1295,6 +1295,7 @@ impl BrowserWindowView {
         self.menu_overlay_active = false;
         crate::window::forget::forget_window(&self.window_id, cx);
         crate::window::viewports::forget(self.gpui_window);
+        crate::window::fluent_captions::forget(self.gpui_window);
         field_load::forget(self.gpui_window);
         crate::window::root_wake::forget(self.window_id.as_str());
         crate::chrome_slots::note_private_window(self.window_id.as_str(), false);
@@ -6257,6 +6258,15 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        let fluent_captions = if crate::window::fluent_captions::wanted(
+            control_platform,
+            crate::window::caption_buttons::Spot::of(&layout),
+            frame,
+        ) {
+            crate::window::fluent_captions::strip(&chrome, maximized, window, cx)
+        } else {
+            Vec::new()
+        };
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::strip_peek_window_controls(
                 &chrome,
@@ -6527,6 +6537,7 @@ impl BrowserWindowView {
                 ))
             })
             .children(corner_captions)
+            .children(fluent_captions)
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))

@@ -284,7 +284,7 @@ impl Spot {
         matches!(self, Spot::ArcSidebar | Spot::DiaSidebar)
     }
 
-    fn bare(self) -> bool {
+    pub(crate) fn bare(self) -> bool {
         matches!(self, Spot::Bare | Spot::BareToolbar)
     }
 }
@@ -303,17 +303,14 @@ pub fn placement(platform: Platform, spot: Spot, maximized: bool, frame: WindowF
     match platform {
         Platform::Mac => Placement::default(),
         Platform::Windows => {
-            let shown = sides.all();
-            let mut row = vec![Control::Menu];
-            row.extend(shown.iter().copied());
             if spot.bare() {
                 Placement {
-                    corner: shown,
+                    corner: sides.all(),
                     ..Placement::default()
                 }
             } else {
                 Placement {
-                    spot: row,
+                    spot: vec![Control::Menu],
                     ..Placement::default()
                 }
             }
@@ -810,7 +807,7 @@ pub fn caption_buttons(
         .collect()
 }
 
-fn closes_the_browser_window(c: &Chrome) -> CloseWith {
+pub(crate) fn closes_the_browser_window(c: &Chrome) -> CloseWith {
     let emit = c.emit.clone();
     std::rc::Rc::new(move |window, cx| {
         emit.send(
@@ -1968,7 +1965,7 @@ mod tests {
                     assert_eq!(windows.corner, vec![Minimize, Maximize, Close]);
                     assert!(windows.spot.is_empty());
                 } else {
-                    assert_eq!(windows.spot, menu_captions, "{style:?} {spot:?}");
+                    assert_eq!(windows.spot, vec![Menu], "{style:?} {spot:?}");
                     assert!(windows.corner.is_empty());
                 }
                 assert!(!windows.header_menu && !windows.caption_row);
@@ -2146,19 +2143,18 @@ mod tests {
     }
 
     #[test]
-    fn windows_draws_the_menu_and_caption_buttons_where_the_mac_has_traffic_lights() {
+    fn windows_keeps_the_menu_beside_the_sidebar_and_its_caption_buttons_in_the_corner_strip() {
         assert!(controls(Platform::Mac, false, WindowFrame::OWN).is_empty());
         assert_eq!(
             controls(Platform::Windows, false, WindowFrame::OWN),
-            vec![
-                Control::Menu,
-                Control::Minimize,
-                Control::Maximize,
-                Control::Close
-            ]
+            vec![Control::Menu]
         );
         assert_eq!(
-            controls(Platform::Windows, true, WindowFrame::OWN)[2],
+            crate::window::fluent_captions::controls(false),
+            [Control::Minimize, Control::Maximize, Control::Close]
+        );
+        assert_eq!(
+            crate::window::fluent_captions::controls(true)[1],
             Control::Restore
         );
         assert_eq!(
@@ -2167,8 +2163,9 @@ mod tests {
             "full screen keeps the menu and drops the caption buttons"
         );
         assert_eq!(
-            controls(Platform::Windows, false, WindowFrame::OWN)
+            [Control::Menu]
                 .into_iter()
+                .chain(crate::window::fluent_captions::controls(false))
                 .map(Control::area)
                 .collect::<Vec<_>>(),
             vec![
@@ -2954,11 +2951,20 @@ mod tests {
         let sharing = crate::tests::sharing::on("caption-buttons-no-drag");
         let browser = crate::tests::support::Browser::open_on(cx, Platform::Windows);
         browser.redraw(cx);
+        let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+        let width = visual.update(|window, _| f32::from(window.viewport_size().width));
+        visual.simulate_mouse_move(
+            gpui::point(gpui::px(width - 60.0), gpui::px(1.0)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        visual.run_until_parked();
+        browser.redraw(cx);
         let _ = sharing.taken("window_drags_native");
         for selector in [
-            "caption-minimize",
-            "caption-maximize",
-            "caption-close",
+            "fluent-caption-minimize",
+            "fluent-caption-maximize",
+            "fluent-caption-close",
             "app-menu",
         ] {
             let bounds = browser
