@@ -34,14 +34,14 @@ nonisolated public struct ScrollDirectionTracker: Hashable, Sendable {
     return nil
   }
 
-  public mutating func reset(offset: Double = 0) {
+  public mutating func reset(offset: Double) {
     direction = .up
     anchor = offset.isFinite ? max(0, offset) : 0
   }
 
-  mutating func reanchorIfExpanded(offset: Double) {
-    guard direction == .up, offset.isFinite else { return }
-    reset(offset: offset)
+  mutating func reanchor(offset: Double) {
+    guard offset.isFinite else { return }
+    anchor = max(0, offset)
   }
 
   private mutating func update(_ next: ScrollDirection) -> ScrollDirection? {

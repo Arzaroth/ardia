@@ -1060,7 +1060,7 @@ extension WebTab: UIScrollViewDelegate {
     guard scrollView === webView?.scrollView else { return }
     let metrics = scrollMetrics(for: scrollView)
     guard scrollView.isTracking || scrollView.isDecelerating else {
-      scrollTracker.reanchorIfExpanded(offset: metrics.offset)
+      scrollTracker.reanchor(offset: metrics.offset)
       return
     }
     let velocity = scrollView.isTracking ? -Double(scrollView.panGestureRecognizer.velocity(in: scrollView).y) : 0

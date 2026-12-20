@@ -27,13 +27,24 @@ import Testing
     #expect(tracker.offer(offset: 510, contentHeight: 3000, viewportHeight: 800) == .down)
   }
 
-  @Test func `a programmatic jump to the top reanchors only the expanded bar`() {
+  @Test func `programmatic jumps preserve the bar state and measure travel from the new offset`() {
     var tracker = ScrollDirectionTracker()
     tracker.reset(offset: 500)
-    tracker.reanchorIfExpanded(offset: 0)
-    #expect(tracker.offer(offset: 30, contentHeight: 3000, viewportHeight: 800) == .down)
-    tracker.reanchorIfExpanded(offset: 0)
-    #expect(tracker.offer(offset: 5, contentHeight: 3000, viewportHeight: 800) == .up)
+    tracker.reanchor(offset: -10)
+    #expect(tracker.direction == .up)
+    #expect(tracker.offer(offset: 24, contentHeight: 3000, viewportHeight: 800) == nil)
+    #expect(tracker.offer(offset: 25, contentHeight: 3000, viewportHeight: 800) == .down)
+
+    #expect(tracker.offer(offset: 2000, contentHeight: 3000, viewportHeight: 800) == nil)
+    tracker.reanchor(offset: 500)
+    #expect(tracker.direction == .down)
+    let afterJump = tracker
+    tracker.reanchor(offset: .nan)
+    tracker.reanchor(offset: .infinity)
+    #expect(tracker == afterJump)
+    #expect(tracker.offer(offset: 505, contentHeight: 3000, viewportHeight: 800) == nil)
+    #expect(tracker.offer(offset: 481, contentHeight: 3000, viewportHeight: 800) == nil)
+    #expect(tracker.offer(offset: 480, contentHeight: 3000, viewportHeight: 800) == .up)
   }
 
   @Test func `velocity projects the travel so a flick folds early`() {
