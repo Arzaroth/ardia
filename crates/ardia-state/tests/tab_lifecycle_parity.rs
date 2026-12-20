@@ -4,6 +4,7 @@ use ardia_mobile_store::tabs::{Delta, OpenRequest, TabOrigin, TabSpaces, TabsDat
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::{ProfileId, TabId, WindowId};
 use ardia_state::settings::AfterClosingTab;
+use ardia_state::windows::WindowKind;
 use common::{World, check_invariants};
 use std::collections::HashSet;
 
@@ -406,5 +407,222 @@ fn bounded_exhaustive_short_sequences_maintain_parity_and_invariants() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn batch_close_with_tabs_before_selected_matches_both_policies() {
+    let urls = [
+        "https://a.test/",
+        "https://b.test/",
+        "https://c.test/",
+        "https://d.test/",
+        "https://e.test/",
+    ];
+
+    let mut below = ParityHarness::new(AfterClosingTab::TabBelow, &urls);
+    below.select_url("https://c.test/");
+    below.close_urls(&["https://a.test/", "https://c.test/"]);
+    below.assert_parity();
+    assert_eq!(
+        below.desktop_active_url().as_deref(),
+        Some("https://d.test/")
+    );
+
+    let mut below_prefix = ParityHarness::new(AfterClosingTab::TabBelow, &urls);
+    below_prefix.select_url("https://c.test/");
+    below_prefix.close_urls(&["https://a.test/", "https://b.test/", "https://c.test/"]);
+    below_prefix.assert_parity();
+    assert_eq!(
+        below_prefix.desktop_active_url().as_deref(),
+        Some("https://d.test/")
+    );
+
+    let mut above = ParityHarness::new(AfterClosingTab::TabAbove, &urls);
+    above.select_url("https://c.test/");
+    above.close_urls(&["https://a.test/", "https://c.test/"]);
+    above.assert_invariants();
+    assert_eq!(above.desktop_urls(), above.mobile_urls());
+    assert_eq!(
+        above.desktop_active_url().as_deref(),
+        Some("https://b.test/")
+    );
+    assert_eq!(
+        above.mobile_active_url().as_deref(),
+        Some("https://d.test/")
+    );
+
+    let mut above_fallback = ParityHarness::new(AfterClosingTab::TabAbove, &urls);
+    above_fallback.select_url("https://c.test/");
+    above_fallback.close_urls(&["https://a.test/", "https://b.test/", "https://c.test/"]);
+    above_fallback.assert_parity();
+    assert_eq!(
+        above_fallback.desktop_active_url().as_deref(),
+        Some("https://d.test/")
+    );
+}
+
+#[test]
+fn private_window_and_mobile_private_tabs_match_close_selection() {
+    let mut world = World::new();
+    world.set_setting("afterClosingTab", AfterClosingTab::TabBelow);
+    let window = world
+        .act(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .window
+        .expect("incognito window");
+    let initial_blank = world.active(&window);
+
+    let mut mobile = TabsData::default();
+    let mut now = 2_000i64;
+    let urls = [
+        "https://p0.test/",
+        "https://p1.test/",
+        "https://p2.test/",
+        "https://p3.test/",
+    ];
+    for (idx, url) in urls.iter().enumerate() {
+        now += 100;
+        let at = world.state.windows[&window].tab_ids.len();
+        world.act(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some((*url).to_owned()),
+                index: Some(at),
+                ..NewTab::default()
+            },
+        });
+        let mut req = OpenRequest::new(*url, TabOrigin::Typed);
+        req.is_private = true;
+        let mut delta = Delta::default();
+        mobile.open_tab(&req, now, format!("mp-{idx}"), &mut delta);
+    }
+    world.close(&[&initial_blank]);
+
+    let assert_private_parity = |w: &World, m: &TabsData, expected_active: &str| {
+        check_invariants(&w.state);
+        let desktop_urls = w.urls(&window);
+        let mobile_urls: Vec<String> = m.privates.iter().map(|t| t.url.clone()).collect();
+        assert_eq!(desktop_urls, mobile_urls);
+        assert_eq!(
+            w.state.active_tab(window.as_str()).map(|t| t.url.as_str()),
+            Some(expected_active)
+        );
+        assert_eq!(m.selected().map(|t| t.url.as_str()), Some(expected_active));
+        assert!(m.undo.is_empty());
+    };
+
+    let p1_desktop = world
+        .state
+        .view_tabs(window.as_str(), None)
+        .into_iter()
+        .find(|t| t.url == "https://p1.test/")
+        .map(|t| t.id.clone())
+        .expect("p1");
+    world.act(Action::ActivateTab {
+        tab: p1_desktop.clone(),
+    });
+    let mut delta = Delta::default();
+    mobile.select(Some("mp-1"), now + 100, &mut delta);
+    assert_private_parity(&world, &mobile, "https://p1.test/");
+
+    world.close(&[&p1_desktop]);
+    mobile.close_private_tabs(&["mp-1".to_owned()], &mut delta);
+    assert_private_parity(&world, &mobile, "https://p2.test/");
+
+    let p3_desktop = world
+        .state
+        .view_tabs(window.as_str(), None)
+        .into_iter()
+        .find(|t| t.url == "https://p3.test/")
+        .map(|t| t.id.clone())
+        .expect("p3");
+    world.close(&[&p3_desktop]);
+    mobile.close_private_tabs(&["mp-3".to_owned()], &mut delta);
+    assert_private_parity(&world, &mobile, "https://p2.test/");
+
+    let p2_desktop = world
+        .state
+        .view_tabs(window.as_str(), None)
+        .into_iter()
+        .find(|t| t.url == "https://p2.test/")
+        .map(|t| t.id.clone())
+        .expect("p2");
+    world.close(&[&p2_desktop]);
+    mobile.close_private_tabs(&["mp-2".to_owned()], &mut delta);
+    assert_private_parity(&world, &mobile, "https://p0.test/");
+}
+
+#[test]
+fn deterministic_600_step_stress_sequence_preserves_parity_and_invariants() {
+    let mut h = ParityHarness::new(
+        AfterClosingTab::TabBelow,
+        &[
+            "https://s0-0.test/",
+            "https://s0-1.test/",
+            "https://s0-2.test/",
+        ],
+    );
+    let second = h.add_space("Work");
+    h.switch_space(second);
+    let initial_work_blank = h.world.active(&h.window);
+    h.open_tab("https://s1-0.test/", true);
+    h.open_tab("https://s1-1.test/", true);
+    h.open_tab("https://s1-2.test/", true);
+    h.world.close(&[&initial_work_blank]);
+    h.select_url("https://s1-1.test/");
+    h.switch_space(0);
+    h.assert_parity();
+
+    let mut rng: u64 = 0x5EED_CAFE_1266_7001;
+    let mut next_u64 = || -> u64 {
+        rng = rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        rng
+    };
+
+    let mut fresh = 0usize;
+    let mut can_reopen_single = false;
+
+    for _ in 0..600 {
+        let roll = (next_u64() >> 32) % 100;
+        let urls = h.desktop_urls();
+        if roll < 28 && urls.len() < 12 {
+            let url = format!("https://r-{}-{fresh}.test/", h.active_space_idx);
+            fresh += 1;
+            h.open_tab(&url, true);
+            can_reopen_single = false;
+        } else if roll < 48 {
+            let idx = usize::try_from((next_u64() >> 16) % (urls.len() as u64)).unwrap_or(0);
+            let target = urls[idx].clone();
+            h.select_url(&target);
+        } else if roll < 68 && urls.len() > 1 {
+            let idx = usize::try_from((next_u64() >> 16) % (urls.len() as u64)).unwrap_or(0);
+            let target = urls[idx].clone();
+            h.close_urls(&[target.as_str()]);
+            can_reopen_single = true;
+        } else if roll < 82 && urls.len() > 2 {
+            let first =
+                usize::try_from((next_u64() >> 16) % ((urls.len() - 1) as u64)).unwrap_or(0);
+            let span = urls.len() - first - 1;
+            let offset = usize::try_from((next_u64() >> 16) % (span as u64)).unwrap_or(0) + 1;
+            let second_idx = first + offset;
+            let targets = [urls[first].clone(), urls[second_idx].clone()];
+            h.close_urls(&[targets[0].as_str(), targets[1].as_str()]);
+            can_reopen_single = false;
+        } else if roll < 92 && can_reopen_single {
+            h.reopen_single();
+            can_reopen_single = false;
+        } else {
+            let next_space = usize::from(h.active_space_idx == 0);
+            h.switch_space(next_space);
+            can_reopen_single = false;
+        }
+        h.assert_parity();
     }
 }
