@@ -104,6 +104,8 @@ impl TabsData {
         }
         if !transition.repositioned.is_empty() {
             self.apply_repositioned(&transition.repositioned, delta);
+            reorder_by_entries(&mut self.open, &lifecycle.open);
+            reorder_by_entries(&mut self.privates, &lifecycle.privates);
         }
         if !transition.reassigned_space.is_empty() {
             self.apply_reassigned_space(&transition.reassigned_space, delta);
@@ -280,4 +282,13 @@ impl TabsData {
             self.privates.sort_by(by_position);
         }
     }
+}
+
+fn reorder_by_entries(tabs: &mut [Tab], entries: &[TabEntry]) {
+    let rank: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| (entry.id.as_str(), i))
+        .collect();
+    tabs.sort_by_key(|tab| rank.get(tab.id.as_str()).copied().unwrap_or(usize::MAX));
 }

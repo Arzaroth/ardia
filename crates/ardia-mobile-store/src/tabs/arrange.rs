@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use ardia_browsing_core::tab_lifecycle::{TabCommand, TabScope};
+use ardia_browsing_core::tab_lifecycle::{OpenTab, TabCommand, TabScope};
 
 use super::{
     Delta, IncomingTab, OpenRequest, Received, SharedTab, Tab, TabOrigin, TabPatch, TabSpaces,
@@ -167,7 +167,7 @@ impl TabsData {
         delta: &mut Delta,
     ) -> Tab {
         let mut lifecycle = self.to_lifecycle();
-        let transition = lifecycle.apply(TabCommand::Open {
+        let transition = lifecycle.apply(TabCommand::Open(OpenTab {
             id: id.clone(),
             scope: if request.is_private {
                 TabScope::Private
@@ -178,7 +178,7 @@ impl TabsData {
             space_id: request.space_id.clone(),
             selecting: request.selecting,
             now,
-        });
+        }));
         let opened = transition.opened.as_ref();
         let is_private = opened.is_some_and(|entry| entry.scope == TabScope::Private);
         let position = opened.map_or(0.0, |entry| entry.position);
