@@ -8,7 +8,8 @@ use ardia_state::windows::WindowKind;
 
 use super::{AppCoordinator, ShellEffect};
 use crate::links::{
-    AppLinkAction, Batch, LinkOptions, LinkOrigin, LinkPlan, admit_incoming_url, app_link_action, plan_link,
+    AppLinkAction, Batch, LinkOptions, LinkOrigin, LinkPlan, admit_incoming_url, app_link_action,
+    plan_link,
 };
 
 impl AppCoordinator {
@@ -331,16 +332,20 @@ impl AppCoordinator {
                 return false;
             }
         }
-        self.focus_link_window(window);
+        self.focus_existing_link_window(window, target.activation.clone());
         ardia_telemetry::counts::count("links_switched_to_existing_tab");
         true
     }
 
-    pub(crate) fn focus_link_window(&self, window: ardia_state::WindowId) {
+    pub(crate) fn focus_existing_link_window(
+        &self,
+        window: ardia_state::WindowId,
+        activation: LinkActivation,
+    ) {
         self.dispatch_quietly(Action::FocusWindow {
             window: window.clone(),
         });
-        self.effect(ShellEffect::FocusWindow { window });
+        self.focus_link_window(window, activation, false);
     }
 
     pub(crate) fn open_planned_link(
@@ -369,11 +374,12 @@ impl AppCoordinator {
         {
             return;
         }
-        if let LinkPlan::NewTab {
-            window,
-            profile,
-            group,
-        } = &plan
+        if origin.activation != LinkActivation::Background
+            && let LinkPlan::NewTab {
+                window,
+                profile,
+                group,
+            } = &plan
             && let Some(mut target) = crate::links::existing_tab(
                 &self.store.snapshot(),
                 window,
@@ -387,13 +393,14 @@ impl AppCoordinator {
                 },
             )
         {
+            target.activation = origin.activation.clone();
             target.batch = Some(batch);
             target.opened = Some(opened.clone());
             if self.activate_link_tab(target) {
                 return;
             }
         }
-        self.create_planned_link(url, plan, &opened, private_window, return_to, false);
+        self.create_planned_link(url, plan, &opened, private_window, origin);
     }
 
     pub(crate) fn create_planned_link(
@@ -402,8 +409,7 @@ impl AppCoordinator {
         plan: LinkPlan,
         opened: &crate::links::BatchOpened,
         private_window: Option<ardia_state::WindowId>,
-        return_to: Option<crate::little_handoff::LinkReturn>,
-        background: bool,
+        origin: LinkOrigin,
     ) {
         let state = self.store.snapshot();
         match plan {
@@ -430,7 +436,6 @@ impl AppCoordinator {
                         profile: Some(profile.clone()),
                         index,
                         after,
-                        background,
                         ..ardia_state::NewTab::default()
                     },
                 });
@@ -456,10 +461,7 @@ impl AppCoordinator {
                     ardia_telemetry::counts::count("air_traffic_group_links");
                 }
                 if opened_tab && origin.activation != LinkActivation::Background {
-                    self.dispatch_quietly(Action::FocusWindow {
-                        window: window.clone(),
-                    });
-                    self.focus_link_window(window, origin.activation, false);
+                    self.focus_existing_link_window(window, origin.activation);
                 }
             }
             LinkPlan::NewWindow { kind, profile } => {

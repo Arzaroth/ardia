@@ -15,6 +15,7 @@ pub(crate) struct LinkTab {
     profile: ProfileId,
     container: Option<ardia_state::ContainerId>,
     rewritten: bool,
+    pub activation: ardia_engine::LinkActivation,
     pub opened: Option<BatchOpened>,
     pub batch: Option<Batch>,
     pub tab: TabId,
@@ -132,6 +133,7 @@ pub(crate) fn existing_tab(
     Some(LinkTab {
         profile: profile.clone(),
         container: container.cloned(),
+        activation: Default::default(),
         opened: None,
         batch: None,
         page: page.id.clone(),

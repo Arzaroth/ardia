@@ -57,6 +57,9 @@ impl AppCoordinator {
                 && let Some((pending, batches)) = bridge.pin_links.get_mut(&token)
                 && pending.same_delivery(link)
             {
+                if matches!(link.activation, ardia_engine::LinkActivation::Token(_)) {
+                    pending.activation = link.activation.clone();
+                }
                 if let Some(batch) = link.batch {
                     self.hold_link_batch(batch);
                     batches.push(batch);
@@ -242,7 +245,15 @@ impl AppCoordinator {
             };
             if let Some(plan) = crate::links::revalidated(&state, plan, &opened) {
                 let background = background && state.windows.contains_key(&link.destination);
-                self.create_planned_link(link.url.into(), plan, &opened, private, None, background);
+                let origin = crate::links::LinkOrigin {
+                    return_to: None,
+                    activation: if background {
+                        ardia_engine::LinkActivation::Background
+                    } else {
+                        link.activation
+                    },
+                };
+                self.create_planned_link(link.url.into(), plan, &opened, private, origin);
             }
             return;
         }
@@ -266,7 +277,7 @@ impl AppCoordinator {
             tab,
         });
         if !background && opened.is_some() {
-            self.focus_link_window(link.destination);
+            self.focus_existing_link_window(link.destination, link.activation);
         }
         if let (Some(group), Some(tab)) = (link.group, opened.and_then(|o| o.tab)) {
             self.dispatch_quietly(Action::AddToGroup {
@@ -421,7 +432,7 @@ mod tests {
                     group: None,
                 },
                 crate::links::Batch::SINGLE,
-                None,
+                Default::default(),
                 &opened,
                 Default::default(),
             );

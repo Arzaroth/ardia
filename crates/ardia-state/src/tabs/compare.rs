@@ -104,7 +104,7 @@ fn perturb(tab: &mut Tab, field: u8, value: i64) {
         23 => tab.live.peek = value != 0,
         24 => tab.live.progress = f32::from_bits(value as u32),
         25 => tab.live.unread_count = value as u32,
-        26 => tab.opening_link = crate::duplicate_tabs::OpeningLink::QueryAdded,
+        26 => tab.opening_link = crate::duplicate_tabs::OpeningLink::QueryAdded([0; 16]),
         _ => {}
     }
 }

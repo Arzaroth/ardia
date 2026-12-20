@@ -37,7 +37,7 @@ impl LinkPlan {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct LinkOrigin {
     pub return_to: Option<crate::little_handoff::LinkReturn>,
     pub activation: ardia_engine::LinkActivation,
@@ -1371,6 +1371,50 @@ mod tests {
             let after = app.store().snapshot();
             assert_eq!(after.tabs.len(), before.tabs.len());
             assert_eq!(after.active_tab(tab.window_id.as_str()).unwrap().id, tab.id);
+        }
+
+        #[test]
+        fn incoming_link_reuse_respects_activation_requests() {
+            use ardia_engine::LinkActivation;
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows().set("switchToExistingTab", "sameWindow"));
+            let url = "https://docs.test/page";
+            app.open_url(url);
+            settle(&app);
+            app.open_url("https://other.test/");
+            settle(&app);
+            app.take_effects();
+            let before = app.store().snapshot();
+            let original = before.tabs.values().find(|t| t.url == url).unwrap();
+            let window = &original.window_id;
+            app.open_url_activated(
+                url,
+                crate::links::Batch::SINGLE,
+                LinkActivation::Token("xdg-link".into()),
+            );
+            settle(&app);
+            let reused = app.store().snapshot();
+            assert_eq!(reused.tabs.len(), before.tabs.len());
+            assert_eq!(reused.active_tab(window.as_str()).unwrap().id, original.id);
+            assert!(app.take_effects().iter().any(|effect| matches!(effect,
+                ShellEffect::FocusWindowWithToken { window: id, token } if id == window && token == "xdg-link"
+            )));
+            app.open_url_activated(
+                "https://other.test/",
+                crate::links::Batch::SINGLE,
+                LinkActivation::Background,
+            );
+            settle(&app);
+            let background = app.store().snapshot();
+            assert_eq!(
+                background.active_tab(window.as_str()).unwrap().id,
+                original.id
+            );
+            assert_eq!(background.tabs.len(), before.tabs.len() + 1);
+            assert!(!app.take_effects().iter().any(|effect| matches!(
+                effect,
+                ShellEffect::FocusWindow { .. } | ShellEffect::FocusWindowWithToken { .. }
+            )));
         }
 
         #[test]
