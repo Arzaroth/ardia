@@ -160,6 +160,7 @@ pub struct SyncEngine {
     companion: Companion,
     journal: RefCell<SyncJournal>,
     chain_seen: Cell<bool>,
+    relay_history: bool,
     loaded: bool,
     retired: bool,
     cancel: CancelToken,
@@ -218,12 +219,21 @@ impl SyncEngine {
             companion: Companion::new(),
             journal: RefCell::new(SyncJournal::default()),
             chain_seen: Cell::new(options.chain_seen),
+            relay_history: false,
             loaded: false,
             retired: false,
             cancel: CancelToken::new(),
             options,
             token,
         })
+    }
+
+    #[must_use]
+    pub fn with_relay_history(mut self) -> Self {
+        self.relay_history = true;
+        self.options.limits.max_file_bytes =
+            self.options.limits.max_file_bytes.min(8 * 1024 * 1024);
+        self
     }
 
     pub fn prepare_fresh(
@@ -304,6 +314,7 @@ impl SyncEngine {
             device: &self.device,
             journal: &self.journal,
             chain_seen: &self.chain_seen,
+            relay_history: self.relay_history,
             timed_out: Cell::new(false),
             file_ids: &self.options.file_ids,
             now: &self.options.now,
@@ -559,6 +570,13 @@ impl SyncEngine {
         if outcome.status == ChainStatus::Unavailable {
             self.retire();
             return Ok(false);
+        }
+        if self
+            .companion
+            .state()
+            .is_some_and(|state| state.pending_history().next().is_some())
+        {
+            return Err(SyncError::Sync("history is still waiting to send".into()));
         }
         self.forget();
         Ok(true)

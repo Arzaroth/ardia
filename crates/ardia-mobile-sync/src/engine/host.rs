@@ -53,6 +53,7 @@ pub(super) struct EngineHost<'a> {
     pub(super) device: &'a str,
     pub(super) journal: &'a RefCell<SyncJournal>,
     pub(super) chain_seen: &'a Cell<bool>,
+    pub(super) relay_history: bool,
     pub(super) timed_out: Cell<bool>,
     pub(super) file_ids: &'a IdSource,
     pub(super) now: &'a NowSource,
@@ -68,6 +69,10 @@ impl EngineHost<'_> {
 }
 
 impl Host for EngineHost<'_> {
+    fn split_history(&self) -> bool {
+        self.relay_history
+    }
+
     fn chain_status(&self) -> ChainStatus {
         let Ok(entries) = self.vault.folder.list("") else {
             self.timed_out.set(true);

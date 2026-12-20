@@ -7,7 +7,7 @@ use super::view::{View, build_view, default_profile_id, live_profiles, visible};
 use crate::clock;
 use crate::host::{ChainStatus, Host};
 use crate::js;
-use ardia_sync_merge::{IndexMap, IndexSet, Millis, js_json};
+use ardia_sync_merge::{IndexMap, IndexSet, Millis, ScopeState, js_json};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -74,6 +74,27 @@ pub struct CycleOutput {
 
 fn profile_scope(sync_id: &str) -> String {
     format!("p:{sync_id}")
+}
+
+pub(super) fn history_scope(sync_id: &str) -> String {
+    format!("p:{sync_id}:h")
+}
+
+fn is_history_scope(scope: &str) -> bool {
+    scope.starts_with("p:") && scope.ends_with(":h")
+}
+
+fn owes_outgoing(state: &ScopeState) -> bool {
+    !state.outbox.is_empty() || state.journal.as_ref().is_some_and(|j| !j.is_empty())
+}
+
+impl CompanionState {
+    pub(crate) fn pending_history(&self) -> impl Iterator<Item = &String> {
+        self.scopes
+            .iter()
+            .filter(|(scope, state)| is_history_scope(scope) && owes_outgoing(state))
+            .map(|(scope, _)| scope)
+    }
 }
 
 #[expect(

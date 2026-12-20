@@ -11,6 +11,10 @@ pub enum ChainStatus {
 }
 
 pub trait Host {
+    fn split_history(&self) -> bool {
+        false
+    }
+
     fn chain_status(&self) -> ChainStatus;
     fn read(&self, scope: &str, known: &[String]) -> Result<Listing, TransportError>;
     fn write(&self, scope: &str, payload: &str) -> Result<String, TransportError>;
@@ -41,6 +45,10 @@ pub(crate) struct HostTransport<'a> {
 }
 
 impl Transport for HostTransport<'_> {
+    fn max_payload_bytes(&self) -> Option<usize> {
+        self.host.split_history().then_some(4 * 1024 * 1024)
+    }
+
     fn write(&self, scope: &str, payload: &str) -> Result<String, TransportError> {
         self.host.write(scope, payload)
     }
@@ -59,6 +67,14 @@ impl Transport for HostTransport<'_> {
         payload: &str,
         not_after: Option<f64>,
     ) -> Result<Option<String>, TransportError> {
+        if self
+            .max_payload_bytes()
+            .is_some_and(|limit| payload.len() > limit)
+        {
+            return Err(TransportError::Failed(
+                "the relay payload is too large".into(),
+            ));
+        }
         self.host.write_before(scope, payload, not_after)
     }
 

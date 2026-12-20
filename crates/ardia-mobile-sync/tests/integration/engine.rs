@@ -184,6 +184,199 @@ fn a_fresh_phone_joins_publishes_and_sees_the_mac() {
         "an unchanged view isn't sent twice"
     );
     assert_eq!(again.published, 0, "nothing new to publish");
+    let keys = SyncKeys::from_entropy(&entropy).unwrap();
+    assert!(
+        typescript_style_merge(&*folder, &keys, "p:personalaaaaaaaaaaaaaaaa", START)
+            .contains_key("h:https://example.com/a")
+    );
+    let tag = keys.scope_tag("p:personalaaaaaaaaaaaaaaaa:h");
+    assert_eq!(
+        folder.list(&format!("{}/{tag}", keys.chain_tag())),
+        Err(FolderError::Missing)
+    );
+}
+
+#[test]
+fn relay_history_is_shared_by_owner_and_deletions_reach_each_profile() {
+    let (folder, entropy) = mac_world(41);
+    let keys = SyncKeys::from_entropy(&entropy).unwrap();
+    let owner = "personalaaaaaaaaaaaaaaaa";
+    let school = "schoolaaaaaaaaaaaaaaaaaaaa";
+    let scope = format!("p:{owner}:h");
+    let stamp = |n| ardia_sync_merge::format_hlc(START, n, MAC);
+    mac_log(
+        &keys,
+        &folder,
+        "app",
+        2,
+        &json!([
+            {"k": format!("prof:{school}"), "h": stamp(4), "v": {"n": "School"}},
+            {"k": format!("share:{school}"), "h": stamp(5), "v": {"o": owner}}
+        ]),
+        "maaaaaaaaaaaaaaaaaaaaaaaad",
+    );
+    mac_log(
+        &keys,
+        &folder,
+        &scope,
+        1,
+        &json!([
+            {"k": "h:https://relay.example/", "h": stamp(6), "v": {"t": "Relay", "n": 1, "vt": [START - 60_000]}}
+        ]),
+        "maaaaaaaaaaaaaaaaaaaaaaaae",
+    );
+    let mut engine = phone(
+        "relayaaaaaaaaaaaaaaaaaaaaa",
+        Arc::clone(&folder),
+        Arc::new(MemoryStore::new()),
+        &entropy,
+        'p',
+    )
+    .with_relay_history();
+    let mut local = browsing("Phone");
+    local.visits.as_mut().unwrap()[0].profile_sync_id = Some(school.into());
+    let view = engine
+        .cycle(&local, false, None)
+        .unwrap()
+        .snapshot
+        .unwrap()
+        .view;
+    assert_eq!(view.profiles.len(), 2);
+    for profile in view.profiles {
+        assert!(
+            profile
+                .history
+                .iter()
+                .any(|h| h.url == "https://relay.example/")
+        );
+        assert!(
+            profile
+                .history
+                .iter()
+                .all(|h| h.url != "https://mac.example/")
+        );
+    }
+    engine.cycle(&local, false, None).unwrap();
+    let published = "h:https://example.com/a";
+    assert!(typescript_style_merge(&*folder, &keys, &scope, START).contains_key(published));
+    for other in [
+        format!("p:{owner}"),
+        format!("p:{school}"),
+        format!("p:{school}:h"),
+    ] {
+        assert!(!typescript_style_merge(&*folder, &keys, &other, START).contains_key(published));
+    }
+    mac_log(
+        &keys,
+        &folder,
+        &scope,
+        2,
+        &json!([
+            {"k": "h:https://relay.example/", "h": stamp(7), "v": null}
+        ]),
+        "maaaaaaaaaaaaaaaaaaaaaaaaf",
+    );
+    let removed = engine.cycle(&local, false, None).unwrap();
+    assert_eq!(removed.history_removed.len(), 2);
+    for (removal, profile) in removed.history_removed.iter().zip([owner, school]) {
+        assert_eq!(removal.profile_sync_id.as_deref(), Some(profile));
+        assert_eq!(removal.includes_unassigned, profile == owner);
+        assert_eq!(removal.urls, ["https://relay.example/"]);
+    }
+    for profile in removed.snapshot.unwrap().view.profiles {
+        assert!(
+            profile
+                .history
+                .iter()
+                .all(|h| h.url != "https://relay.example/")
+        );
+    }
+}
+
+#[test]
+fn relay_retirement_resumes_a_split_history_journal_without_new_visits() {
+    let (folder, entropy) = mac_world(42);
+    let keys = SyncKeys::from_entropy(&entropy).unwrap();
+    let store = Arc::new(MemoryStore::new());
+    let device = "drainaaaaaaaaaaaaaaaaaaaaa";
+    let remaining = Arc::new(AtomicU64::new(u64::MAX));
+    let mut config = options(START, 'r');
+    let ids = config.file_ids;
+    let writes = Arc::clone(&remaining);
+    config.file_ids = Arc::new(move || {
+        writes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .map_err(|_| SyncError::CouldNotSave)?;
+        ids()
+    });
+    SyncEngine::prepare_fresh(&*store, device, &[]).unwrap();
+    let open = || {
+        SyncEngine::new(
+            device,
+            &entropy,
+            Arc::clone(&folder) as Arc<dyn SyncFolder>,
+            "relay:test",
+            Arc::clone(&store) as Arc<dyn LocalStore>,
+            config.clone(),
+        )
+        .unwrap()
+        .with_relay_history()
+    };
+    let mut engine = open();
+    let mut local = browsing("Phone");
+    local.visits = None;
+    engine.cycle(&local, false, None).unwrap();
+    local.visits = Some(
+        (0..3)
+            .map(|i| LocalVisitRecord {
+                url: format!("https://queued.example/{i}"),
+                title: "x".repeat(1_500_000),
+                visited_at_ms: vec![START - 1000],
+                profile_sync_id: None,
+            })
+            .collect(),
+    );
+    remaining.store(1, Ordering::SeqCst);
+    assert!(engine.cycle(&local, false, None).is_err());
+    drop(engine);
+    assert!(store.raw(LocalFile::Journal.name()).is_some());
+    let mut resumed = open();
+    assert!(resumed.stop(&browsing("Phone"), None).is_err());
+    assert!(store.raw(LocalFile::Journal.name()).is_some());
+    remaining.store(u64::MAX, Ordering::SeqCst);
+    assert!(resumed.stop(&browsing("Phone"), None).unwrap());
+    assert!(store.raw(LocalFile::Journal.name()).is_none());
+    let cancel = CancelToken::new();
+    let vault = Vault {
+        folder: &*folder,
+        keys: &keys,
+        cancel: &cancel,
+        limits: Limits::default(),
+        now: START,
+    };
+    let files = vault
+        .read("p:personalaaaaaaaaaaaaaaaa:h", &[])
+        .unwrap()
+        .listing
+        .files;
+    assert_eq!(files.len(), 2);
+    let mut sent = Vec::new();
+    for (_, payload) in files {
+        assert!(payload.len() <= 4 * 1024 * 1024);
+        let log: ardia_sync_merge::LogFile = serde_json::from_str(&payload).unwrap();
+        sent.extend(log.ops.into_iter().map(|op| op.k));
+    }
+    sent.sort();
+    assert_eq!(
+        sent,
+        [
+            "h:https://queued.example/0",
+            "h:https://queued.example/1",
+            "h:https://queued.example/2"
+        ]
+    );
 }
 
 #[test]

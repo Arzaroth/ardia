@@ -1,4 +1,5 @@
 use super::adapters::last_visit_of;
+use super::cycle::history_scope;
 use super::legacy::from_legacy;
 use super::logins::{ViewLoginOwner, view_logins};
 use super::pinned::{ViewPinned, pinned_area};
@@ -544,7 +545,7 @@ pub fn build_view(scopes: &IndexMap<String, ScopeState>, me: &str) -> View {
                 device_tabs: device_tabs(own, me, &by_id),
                 pinned: pinned_area(own),
                 bookmarks: bookmark_tree(data),
-                history: history_list(data),
+                history: history_list(scopes.get(&history_scope(&owner)).or(data)),
                 logins_owner: owner,
             }
         })

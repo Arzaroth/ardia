@@ -1,4 +1,6 @@
-use super::{APP, CycleInput, float, profile_scope};
+use super::{
+    APP, CycleInput, float, history_scope, is_history_scope, owes_outgoing, profile_scope,
+};
 use crate::companion::adapters::{
     BookmarksAdapter, DeviceAdapter, DeviceTabsAdapter, HISTORY_WINDOW_MS, HistoryAdapter,
     LocalTab, LoginsAdapter, ProfileVisit, SEND_LIFETIME_MS, SendsAdapter, Shared, Work,
@@ -57,12 +59,28 @@ impl Run<'_> {
         c: &mut CompanionState,
         scope: &str,
         mut adapters: Vec<Box<dyn Adapter + '_>>,
-        profile: bool,
     ) -> Result<(), TransportError> {
         let state = c.scopes.entry(scope.to_owned()).or_default();
-        let passes = if self.retiring && !state.joined { 2 } else { 1 };
+        let profile = scope != APP;
+        let draining = self.retiring && is_history_scope(scope);
+        let passes = if self.retiring && !draining && !state.joined {
+            2
+        } else {
+            1
+        };
         let transport = HostTransport { host: self.host };
         let now = self.now;
+        if is_history_scope(scope) && state.journal.is_some() {
+            self.recovered |= recover_removed_outgoing(
+                state,
+                &transport,
+                scope,
+                now,
+                &|key| key.starts_with("h:"),
+                false,
+                &mut |_| {},
+            )?;
+        }
         let now_fn = move || now;
         let expired = |key: &str, value: &Value, at: Millis| history_expired(key, value, at);
         let deadline = |key: &str, value: &Value| send_deadline(key, value);
@@ -109,10 +127,19 @@ impl Run<'_> {
         }
         if outcome.is_ok() {
             self.pending += remaining;
-            state
-                .unapplied
-                .retain(|k| adapters.iter().any(|a| k.starts_with(a.prefix())));
-            c.pulled.insert(scope.to_owned(), true);
+            if draining {
+                if owes_outgoing(state) {
+                    return Err(TransportError::Failed(
+                        "history is still waiting to send".into(),
+                    ));
+                }
+                self.recovered = true;
+            } else {
+                state
+                    .unapplied
+                    .retain(|k| adapters.iter().any(|a| k.starts_with(a.prefix())));
+                c.pulled.insert(scope.to_owned(), true);
+            }
         }
         note_recovered_sends(c, recovered.into_inner(), now);
         outcome
@@ -132,6 +159,7 @@ impl Run<'_> {
             .iter()
             .filter(|(scope, state)| {
                 state.journal.as_ref().is_some_and(|j| !j.is_empty())
+                    && !is_history_scope(scope)
                     && scope
                         .strip_prefix("p:")
                         .is_some_and(|id| !live.iter().any(|live| live == id))
@@ -202,14 +230,13 @@ pub(super) fn scopes_run(
             run.retiring,
             &ghosts,
         ))],
-        false,
     )?;
     prune_queued_logins(c, work, now);
     if run.retiring {
         let profile_scopes: Vec<String> = c
             .scopes
             .keys()
-            .filter(|s| s.starts_with("p:"))
+            .filter(|s| s.starts_with("p:") && !is_history_scope(s))
             .cloned()
             .collect();
         for scope in profile_scopes {
@@ -226,7 +253,11 @@ pub(super) fn scopes_run(
                     work: Arc::clone(work),
                 }),
             ];
-            run.scope(c, &scope, adapters, true)?;
+            run.scope(c, &scope, adapters)?;
+        }
+        let pending: Vec<_> = c.pending_history().cloned().collect();
+        for scope in pending {
+            run.scope(c, &scope, Vec::new())?;
         }
         return Ok(());
     }
@@ -301,6 +332,7 @@ pub(super) fn scopes_run(
                 work: Arc::clone(work),
             }),
         ];
+        let mut split = None;
         if owns_data {
             let mut sharing: Vec<String> = ids
                 .iter()
@@ -308,15 +340,25 @@ pub(super) fn scopes_run(
                 .cloned()
                 .collect();
             sharing.sort_by(|a, b| js::order(a, b));
-            adapters.push(Box::new(HistoryAdapter {
+            let history_in = run.host.split_history().then(|| history_scope(id));
+            let history = Box::new(HistoryAdapter {
                 scope: scope.clone(),
                 visits: visits_of.shift_remove(id).unwrap_or_default(),
                 profiles: sharing,
                 work: Arc::clone(work),
                 has_visits: input.visits.is_some(),
-                pulled: c.pulled.get(&scope).copied().unwrap_or(false),
+                pulled: c
+                    .pulled
+                    .get(history_in.as_ref().unwrap_or(&scope))
+                    .copied()
+                    .unwrap_or(false),
                 extracts: 0,
-            }));
+            });
+            if let Some(history_in) = history_in {
+                split = Some((history_in, history));
+            } else {
+                adapters.push(history);
+            }
             adapters.push(Box::new(BookmarksAdapter {
                 scope: scope.clone(),
                 work: Arc::clone(work),
@@ -326,7 +368,10 @@ pub(super) fn scopes_run(
                 work: Arc::clone(work),
             }));
         }
-        run.scope(c, &scope, adapters, true)?;
+        run.scope(c, &scope, adapters)?;
+        if let Some((history_in, history)) = split {
+            run.scope(c, &history_in, vec![history])?;
+        }
         let mut w = work.lock();
         if w.floors.get(&scope).is_some_and(IndexMap::is_empty) {
             w.floors.shift_remove(&scope);
