@@ -17,7 +17,7 @@ public final class WebTab: NSObject {
   weak var pageContainer: PageContainerView?
 
   private var observations: [NSKeyValueObservation] = []
-  private(set) var scrollTracker = ScrollDirectionTracker()
+  private var scrollTracker = ScrollDirectionTracker()
   private var recovery = PageProcessRecovery()
   private var refreshHold = PullRefreshHold()
   private var refreshTimeout: Task<Void, Never>?
@@ -1058,12 +1058,16 @@ extension WebTab: UIScrollViewDelegate {
 
   public func scrollViewDidScroll(_ scrollView: UIScrollView) {
     guard scrollView === webView?.scrollView else { return }
-    let metrics = scrollMetrics(for: scrollView)
     guard scrollView.isTracking || scrollView.isDecelerating else {
-      scrollTracker.reanchor(offset: metrics.offset)
+      scrollTracker.reanchor(offset: scrollMetrics(for: scrollView).offset)
       return
     }
     let velocity = scrollView.isTracking ? -Double(scrollView.panGestureRecognizer.velocity(in: scrollView).y) : 0
+    updateScrollDirection(in: scrollView, velocity: velocity)
+  }
+
+  func updateScrollDirection(in scrollView: UIScrollView, velocity: Double) {
+    let metrics = scrollMetrics(for: scrollView)
     if let direction = scrollTracker.offer(offset: metrics.offset, contentHeight: Double(scrollView.contentSize.height), viewportHeight: metrics.viewport, velocity: velocity) {
       state.scrollDirection = direction
     }

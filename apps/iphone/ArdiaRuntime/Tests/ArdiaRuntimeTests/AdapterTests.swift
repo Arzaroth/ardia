@@ -339,13 +339,13 @@ struct AdapterRuleTests {
     #expect(await written.states == [.running, .running, .finished])
   }
 
-  @Test("Expanding the bar and jumping mid-page both restart scroll travel at the inset-adjusted offset")
+  @Test("Expanding the bar resets travel and programmatic jumps preserve the folded or expanded state")
   func toolbarScrollAnchor() throws {
     let session = WebSession(
       snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
     let tab = WebTab(id: "toolbar", isPrivate: true, url: nil, title: "", session: session)
-    withExtendedLifetime(session) { tab.makeLive() }
-    defer { tab.discard() }
+    tab.makeLive()
+    defer { withExtendedLifetime(session) { tab.discard() } }
     let view = try #require(tab.webView)
     view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
     view.layoutIfNeeded()
@@ -354,22 +354,31 @@ struct AdapterRuleTests {
     scroll.contentInset.top = 60
     scroll.contentSize = CGSize(width: 390, height: 3000)
 
-    func expectFoldAfterThreshold(from offset: Double) {
-      var tracker = tab.scrollTracker
-      let height = Double(scroll.contentSize.height)
-      let viewport = Double(scroll.bounds.height - scroll.adjustedContentInset.top)
-      #expect(tracker.offer(offset: offset + 24, contentHeight: height, viewportHeight: viewport) == nil)
-      #expect(tracker.offer(offset: offset + 25, contentHeight: height, viewportHeight: viewport) == .down)
+    func scrollTo(_ y: CGFloat) -> ArdiaWeb.ScrollDirection {
+      scroll.contentOffset.y = y
+      tab.updateScrollDirection(in: scroll, velocity: 0)
+      return tab.state.scrollDirection
     }
 
-    scroll.contentOffset.y = 500
+    #expect(scrollTo(500) == .down)
     tab.expandBar()
-    expectFoldAfterThreshold(from: 500 + 60)
+    #expect(tab.state.scrollDirection == .up)
+    #expect(scrollTo(495) == .up)
+    #expect(scrollTo(519) == .up)
+    #expect(scrollTo(520) == .down)
+
+    try #require(!scroll.isTracking && !scroll.isDecelerating)
+    scroll.contentOffset.y = 10
+    tab.scrollViewDidScroll(scroll)
+    #expect(tab.state.scrollDirection == .down)
+    #expect(scrollTo(10 - 24) == .down)
+    #expect(scrollTo(10 - 25) == .up)
 
     scroll.contentOffset.y = 1200
-    try #require(!scroll.isTracking && !scroll.isDecelerating)
     tab.scrollViewDidScroll(scroll)
-    expectFoldAfterThreshold(from: 1200 + 60)
+    #expect(tab.state.scrollDirection == .up)
+    #expect(scrollTo(1200 + 24) == .up)
+    #expect(scrollTo(1200 + 25) == .down)
   }
 
   @Test("Copy Link from the page menu keeps a private page on this device and confirms only in the menu")
