@@ -61,6 +61,7 @@ use crate::window::profile_pager::{PagerOutcome, ProfilePager};
 use crate::window::retiring_page::{RETIRING_SUFFIX, retiring_slot, retiring_swap, shows_retiring};
 use crate::window::switch_hold::{SwitchHold, WaitingFor};
 
+mod engine_page_focus;
 pub(crate) mod field_load;
 #[cfg(test)]
 mod field_load_tests;
@@ -77,7 +78,6 @@ mod probes;
 mod quiet_bar_tests;
 mod store_draw;
 mod swipes;
-mod engine_page_focus;
 mod switch_redraw;
 mod switcher_focus;
 
