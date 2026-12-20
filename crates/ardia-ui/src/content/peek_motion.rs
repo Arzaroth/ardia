@@ -1116,6 +1116,21 @@ mod tests {
             "half way the chrome is half faded: {mid}"
         );
         assert_eq!(m.frame(t + peek_genie::CHROME_CLOSE_FADE).chrome_alpha, 0.0);
+        let rest = peek_genie::rest_grid(stage().card);
+        for held in [
+            0.0,
+            peek_genie::CHROME_CLOSE_FADE / 2.0,
+            peek_genie::CHROME_CLOSE_FADE,
+        ] {
+            let mesh = m.frame(t + held).mesh.expect("the close warps");
+            assert!(
+                max_gap(&mesh, &rest) < 0.01,
+                "the page holds flat until its chrome is gone ({held})"
+            );
+        }
+        let folding = m.frame(t + peek_genie::CHROME_CLOSE_FADE + 0.02);
+        assert!(max_gap(&folding.mesh.expect("folding"), &rest) > 1.0);
+        assert_eq!(folding.chrome_alpha, 0.0);
         assert_eq!(
             m.frame(t + 2.0 / 60.0).chrome_alpha,
             0.0,

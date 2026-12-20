@@ -32,6 +32,12 @@ pub(super) struct CloseWarp {
     chrome: f64,
 }
 
+impl CloseWarp {
+    fn fold_clock(&self, now: f64) -> f64 {
+        (now - self.start - peek_genie::CHROME_CLOSE_FADE * self.chrome).max(0.0)
+    }
+}
+
 impl PeekMotion {
     pub fn warping(&self) -> bool {
         (self.phase == PeekPhase::Entering && self.entrance == PeekEntrance::Genie)
@@ -103,7 +109,7 @@ impl PeekMotion {
     ) -> PeekFrame {
         let t = now - w.start;
         let shrink = w.card.apply(g.card);
-        let rows = peek_genie::row_aways(shrink, g.source, t, false);
+        let rows = peek_genie::row_aways(shrink, g.source, w.fold_clock(now), false);
         let mut mesh = peek_genie::genie_grid(shrink, g.source, &rows);
         for (i, p) in mesh.points.iter_mut().enumerate() {
             let keep = 1.0 - rows[i / (GENIE_COLUMNS + 1)] as f32;
@@ -143,7 +149,7 @@ impl PeekMotion {
             self.presence.aim(0.0, Some(CLOSE_RESPONSE));
             self.m.aim(self.m.value.min(0.0), Some(CLOSE_RESPONSE));
         } else if let (Some(g), Some(w)) = (self.geometry, self.warp.close)
-            && peek_genie::genie_settled(g.card, g.source, now - w.start, false)
+            && peek_genie::genie_settled(g.card, g.source, w.fold_clock(now), false)
         {
             self.finish(PeekOutcome::Closed);
         }
