@@ -1057,9 +1057,13 @@ extension WebTab: UIScrollViewDelegate {
   }
 
   public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    guard scrollView === webView?.scrollView, scrollView.isTracking || scrollView.isDecelerating else { return }
-    let velocity = scrollView.isTracking ? -Double(scrollView.panGestureRecognizer.velocity(in: scrollView).y) : 0
+    guard scrollView === webView?.scrollView else { return }
     let metrics = scrollMetrics(for: scrollView)
+    guard scrollView.isTracking || scrollView.isDecelerating else {
+      scrollTracker.reanchorIfExpanded(offset: metrics.offset)
+      return
+    }
+    let velocity = scrollView.isTracking ? -Double(scrollView.panGestureRecognizer.velocity(in: scrollView).y) : 0
     if let direction = scrollTracker.offer(offset: metrics.offset, contentHeight: Double(scrollView.contentSize.height), viewportHeight: metrics.viewport, velocity: velocity) {
       state.scrollDirection = direction
     }

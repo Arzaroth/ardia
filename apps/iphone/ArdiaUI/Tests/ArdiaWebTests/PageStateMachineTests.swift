@@ -27,6 +27,15 @@ import Testing
     #expect(tracker.offer(offset: 510, contentHeight: 3000, viewportHeight: 800) == .down)
   }
 
+  @Test func `a programmatic jump to the top reanchors only the expanded bar`() {
+    var tracker = ScrollDirectionTracker()
+    tracker.reset(offset: 500)
+    tracker.reanchorIfExpanded(offset: 0)
+    #expect(tracker.offer(offset: 30, contentHeight: 3000, viewportHeight: 800) == .down)
+    tracker.reanchorIfExpanded(offset: 0)
+    #expect(tracker.offer(offset: 5, contentHeight: 3000, viewportHeight: 800) == .up)
+  }
+
   @Test func `velocity projects the travel so a flick folds early`() {
     var tracker = ScrollDirectionTracker()
     let result6 = tracker.offer(offset: 5, contentHeight: 3000, viewportHeight: 800, velocity: 400)

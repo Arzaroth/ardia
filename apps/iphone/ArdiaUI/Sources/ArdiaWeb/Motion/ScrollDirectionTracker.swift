@@ -39,6 +39,11 @@ nonisolated public struct ScrollDirectionTracker: Hashable, Sendable {
     anchor = offset.isFinite ? max(0, offset) : 0
   }
 
+  mutating func reanchorIfExpanded(offset: Double) {
+    guard direction == .up, offset.isFinite else { return }
+    reset(offset: offset)
+  }
+
   private mutating func update(_ next: ScrollDirection) -> ScrollDirection? {
     guard next != direction else { return nil }
     direction = next
