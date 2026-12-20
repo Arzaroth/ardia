@@ -7,6 +7,7 @@ mod literal;
 #[cfg(test)]
 mod macho_functions;
 mod pe;
+mod slice;
 #[cfg(test)]
 mod symbols;
 mod windows_watch;
@@ -48,6 +49,16 @@ fn compile(
     }
     args.push("-Zpatchable-function-entry=16,8".into());
     args.push("-Zmin-function-alignment=16".into());
+    let metadata = slice::metadata_path(cache);
+    if metadata.is_file() {
+        fs::remove_file(&metadata)?;
+    }
+    let invocation = wrapper::tracked_invocation(
+        rustc,
+        args,
+        std::env::vars_os(),
+        std::env::current_dir().ok(),
+    );
     let mut child = command
         .env("RUSTC_BOOTSTRAP", "ardia_ui")
         .args(args)
@@ -57,7 +68,16 @@ fn compile(
         .stderr
         .take()
         .ok_or_else(|| io::Error::other("missing rustc diagnostics"))?;
-    let forwarded = forward_artifacts(BufReader::new(stream), &out, &cargo);
+    let forwarded = std::thread::scope(|scope| {
+        if let Some(invocation) = invocation {
+            scope.spawn(move || {
+                if let Err(error) = slice::prepare(&invocation, cache, &metadata) {
+                    eprintln!("ardia-hotpatch: using whole-crate replay: {error:#}");
+                }
+            });
+        }
+        forward_artifacts(BufReader::new(stream), &out, &cargo)
+    });
     let status = child.wait()?;
     forwarded?;
     Ok(status)

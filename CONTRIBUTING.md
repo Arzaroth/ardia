@@ -188,9 +188,14 @@ pwsh scripts/windows/dev-run.ps1 -Watch
 
 For live Rust edits on x64 Windows, use `pwsh scripts/windows/dev-run.ps1 -HotPatch`. Wait for
 the watcher to print the app PID and "ready", then save a function body in `crates/ardia-ui/src`.
-The watcher compiles just that crate, links the changed code into a small DLL and asks GPUI to redraw.
-For a single string argument with the same UTF-8 byte length and one unambiguous reference, it can
-reuse the compiled function and relink its read-only data. Other body edits run rustc again.
+The dev build prepares a separate Rust metadata cache alongside the UI build. On save, rustc can
+compile just the edited free functions and inherent methods, even across multiple files. The watcher
+links them into a small DLL and asks GPUI to redraw. For a single string argument with the same UTF-8
+byte length and one unambiguous reference, it can reuse the compiled function and relink its data.
+
+The cache exposes private UI items to the patch compiler without editing the source tree. Run the
+normal build to check visibility and lints before shipping. Generic, async, trait and opaque-return
+functions, and edits the patch compiler cannot resolve, fall back to compiling the whole UI crate.
 It prints the time from the first filesystem event to the app's acknowledgement. With `-Background`,
 Windows shows the scratch window without activating it. It can still receive input if selected.
 Compilation errors keep the last good code running.
@@ -201,7 +206,7 @@ symbols go through a full rebuild and restart. Existing objects keep their state
 initializers or replace callbacks already stored by the app. Each patch stays loaded until process exit.
 
 The first run builds `ArdiaApp.dll`, fetches the engine and assembles a test build in `target\dev-app\Ardia` once.
-After that, every save rebuilds only what changed, swaps in the new `ArdiaApp.dll` and restarts Ardia on the scratch
+In watch mode without hotpatching, each save rebuilds what changed, swaps in the new `ArdiaApp.dll` and restarts Ardia on the scratch
 profile in `target\dev-profile`. A failed build leaves the running app alone. Save design token overrides (colors,
 spacing, radii, glass, motion) to `target\dev-profile\dev-tokens.json` and the running app restyles itself without a
 rebuild. Drop `-Watch` for a single build and launch, add `-Background` to keep it from taking focus, and see `-Help`

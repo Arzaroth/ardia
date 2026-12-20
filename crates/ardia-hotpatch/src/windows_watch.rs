@@ -176,6 +176,15 @@ pub(super) fn watch(repo: &Path, cache: &Path, exe: &Path) -> Result<ExitCode> {
     )?;
     let baseline = CguGraph::build(cgu_graph::scan(&cache.with_extension("base"))?);
     ensure!(!baseline.cgus.is_empty(), "no hotpatch baseline");
+    let metadata = super::slice::metadata_path(cache);
+    let metadata = if !metadata.is_file()
+        && let Err(error) = super::slice::prepare(&invocation, cache, &metadata)
+    {
+        eprintln!("[hot] using whole-crate replay: {error:#}");
+        None
+    } else {
+        Some(metadata)
+    };
     let units = cgu_graph::hashes(&baseline.cgus);
     let funcs = func_graph::hashes(&baseline.cgus);
     let mib = baseline.cgus.iter().map(|cgu| cgu.size).sum::<u64>() >> 20;
@@ -240,53 +249,70 @@ pub(super) fn watch(repo: &Path, cache: &Path, exe: &Path) -> Result<ExitCode> {
         } else {
             None
         };
-        let (graph, build) = if edited.is_empty() {
-            (CguGraph::build(Vec::new()), "revert".to_owned())
-        } else if let Some(object) = literal {
-            (CguGraph::build(vec![object]), "COFF literal".to_owned())
-        } else {
-            let replay = wrapper::replay(&invocation)?;
-            for file in fs::read_dir(&out)? {
-                let path = file?.path();
-                if matches!(
-                    path.extension().and_then(|e| e.to_str()),
-                    Some("rlib" | "rmeta" | "d")
-                ) {
-                    fs::remove_file(path)?;
-                }
-            }
-            if !replay.ok {
-                eprintln!(
-                    "[hot] compile failed, running code unchanged\n{}",
-                    wrapper::rendered_errors(&replay.stderr)
-                );
-                continue;
-            }
-            let session = cgu_graph::session_dir(&cache.with_extension("incr"), "ardia_ui")
-                .context("no UI objects from rustc")?;
-            (
-                CguGraph::build(cgu_graph::scan_changed(&session, &units)?),
-                format!("rustc {:.0} ms", replay.ms),
-            )
-        };
-        let dirty = cgu_graph::dirty(&units, &graph.cgus);
-        let changes = func_graph::changed(&funcs, &graph.cgus, &dirty);
         sequence += 1;
-        let link = Instant::now();
-        let patch = host.link(
-            &graph,
-            &dirty,
-            &changes,
-            &work.join(format!("patch{sequence}")),
-        );
-        let link_ms = link.elapsed().as_millis();
-        match patch.and_then(|message| send(&mut reader, &message)) {
-            Ok((generation, apply)) => {
+        let stem = work.join(format!("patch{sequence}"));
+        let fast = metadata
+            .as_deref()
+            .filter(|_| literal.is_none() && !edited.is_empty())
+            .and_then(|metadata| {
+                super::slice::build(&invocation, &work, metadata, &edited, &originals, &baseline)
+                    .and_then(|(graph, names, ms)| {
+                        let link = Instant::now();
+                        let patch = host.link(&graph, &[0], &names, &stem)?;
+                        ensure!(patch.map.len() == names.len(), "missing live function");
+                        Ok((patch, ms, link.elapsed().as_millis()))
+                    })
+                    .inspect_err(|error| {
+                        eprintln!(
+                            "[hot] whole-crate replay: {}",
+                            error.to_string().lines().next().unwrap_or_default()
+                        )
+                    })
+                    .ok()
+            });
+        let (patch, build, link_ms) = if let Some((patch, ms, link)) = fast {
+            (Ok(patch), format!("function rustc {ms:.0} ms"), link)
+        } else {
+            let (graph, build) = if edited.is_empty() {
+                (CguGraph::build(Vec::new()), "revert".to_owned())
+            } else if let Some(object) = literal {
+                (CguGraph::build(vec![object]), "COFF literal".to_owned())
+            } else {
+                let replay = wrapper::replay(&invocation)?;
+                for file in fs::read_dir(&out)? {
+                    let path = file?.path();
+                    if matches!(
+                        path.extension().and_then(|e| e.to_str()),
+                        Some("rlib" | "rmeta" | "d")
+                    ) {
+                        fs::remove_file(path)?;
+                    }
+                }
+                if !replay.ok {
+                    eprintln!(
+                        "[hot] compile failed, running code unchanged\n{}",
+                        wrapper::rendered_errors(&replay.stderr)
+                    );
+                    continue;
+                }
+                let session = cgu_graph::session_dir(&cache.with_extension("incr"), "ardia_ui")
+                    .context("no UI objects from rustc")?;
+                (
+                    CguGraph::build(cgu_graph::scan_changed(&session, &units)?),
+                    format!("rustc {:.0} ms", replay.ms),
+                )
+            };
+            let dirty = cgu_graph::dirty(&units, &graph.cgus);
+            let changes = func_graph::changed(&funcs, &graph.cgus, &dirty);
+            let link = Instant::now();
+            let patch = host.link(&graph, &dirty, &changes, &stem);
+            (patch, build, link.elapsed().as_millis())
+        };
+        match patch.and_then(|message| Ok((send(&mut reader, &message)?, message.map.len()))) {
+            Ok(((generation, apply), count)) => {
                 eprintln!(
-                    "[hot] pid {} generation {generation}, {} changed functions in {} objects, {build}, link {link_ms} ms, apply {apply:.1} ms, save to ack {} ms",
+                    "[hot] pid {} generation {generation}, {count} functions, {build}, link {link_ms} ms, apply {apply:.1} ms, save to ack {} ms",
                     child.id(),
-                    changes.len(),
-                    dirty.len(),
                     started.elapsed().as_millis()
                 );
                 pending.clear();

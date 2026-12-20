@@ -123,7 +123,8 @@ function Test-DataDirSafe([string]$path) {
 function Get-DevProcesses {
   $prefix = "$app\"
   return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-    $_.Path -and $_.Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+    $path = $_.Path
+    $path -and $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
   })
 }
 
