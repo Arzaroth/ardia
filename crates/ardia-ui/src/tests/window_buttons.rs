@@ -2038,7 +2038,7 @@ fn linux_window_buttons_never_sit_on_the_page_on_any_desktop(cx: &mut TestAppCon
                 set(&browser, cx, "addressBar", address);
                 for side in ["left", "right"] {
                     set(&browser, cx, "sidebarSide", side);
-                    for compact in ["false", "true"] {
+                    for compact in [false, true] {
                         set(&browser, cx, "compactToolbar", compact);
                         for (hidden, dock) in SLIDING_DOCK
                             .into_iter()
