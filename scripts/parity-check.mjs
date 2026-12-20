@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -7,11 +7,42 @@ import { checkDesktopStubs } from "./desktop-stubs.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const VALID_SIMPLE_STATUSES = new Set(["shared", "implemented"]);
-const DESKTOP_ONLY_PATTERN = /^desktop-only:[a-z0-9][a-z0-9-]*$/;
+const DESKTOP_ONLY_PATTERN = /^desktop-only:([a-z0-9][a-z0-9-]*)$/;
 const TRACKED_PATTERN = /^tracked:#([1-9][0-9]*)$/;
 const MOBILE_BASIS_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+const CRATE_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
 const PLATFORMS = ["desktop", "iphone", "android"];
+const MOBILE_PLATFORMS = ["iphone", "android"];
 const DESKTOP_OSES = ["macos", "linux", "windows"];
+const WORKSPACE_CRATE_DIRS = ["crates", "packages/core-rs/crates"];
+
+export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
+  "control-socket",
+  "desktop-cli-and-automation",
+  "desktop-devtools-and-engine",
+  "desktop-dual-engine",
+  "desktop-extensions",
+  "desktop-extensions-and-plugins",
+  "desktop-little-ardia",
+  "desktop-pointer-and-keyboard-ux",
+  "desktop-session-and-resource-policy",
+  "desktop-sidebar-and-desktop-tabs",
+  "desktop-sidebar-and-toolbar-layout",
+  "desktop-specific-command",
+  "desktop-specific-preference",
+  "desktop-windowing",
+  "desktop-windowing-and-splits",
+  "desktop-workflow-command",
+  "liquid-glass-apple-only",
+  "macos-picture-in-picture-overlay",
+  "macos-standard-responder",
+]);
+
+export const DESKTOP_ONLY_CATCHALL_CEILINGS = {
+  "desktop-specific-command": 60,
+  "desktop-specific-preference": 8,
+  "desktop-workflow-command": 6,
+};
 
 export function extractDesktopSettings(source) {
   const start = source.indexOf("\nsettings! {");
@@ -66,6 +97,109 @@ export function extractMobileSettings(source) {
   return keys;
 }
 
+export function extractMobileActions(source) {
+  const header = source.match(/\bpub\s+enum\s+TabAction\s*\{/);
+  if (!header || header.index === undefined) {
+    throw new Error("Could not find pub enum TabAction block");
+  }
+  const rest = source.slice(header.index + header[0].length);
+  const actions = [];
+  let depth = 1;
+  for (const line of rest.split("\n")) {
+    if (depth === 1) {
+      const variant = line.match(/^\s*([A-Z][A-Za-z0-9_]*)\s*(?:[{(,]|$)/);
+      if (variant) {
+        actions.push(variant[1]);
+      }
+    }
+    for (const ch of line) {
+      if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          return actions;
+        }
+      }
+    }
+  }
+  throw new Error("Could not find end of pub enum TabAction block");
+}
+
+export function extractCargoDependencies(tomlSource) {
+  const deps = new Set();
+  let inDependencies = false;
+  for (const line of tomlSource.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) {
+      continue;
+    }
+    if (trimmed.startsWith("[")) {
+      inDependencies = /^\[(?:target\.[^\]]+\.)?dependencies\]$/.test(trimmed);
+      continue;
+    }
+    if (!inDependencies) {
+      continue;
+    }
+    const pkg = trimmed.match(/\bpackage\s*=\s*"([^"]+)"/);
+    if (pkg) {
+      deps.add(pkg[1]);
+      continue;
+    }
+    const dep = trimmed.match(/^([a-z0-9][a-z0-9_-]*)\s*(?:=|\.)/);
+    if (dep) {
+      deps.add(dep[1]);
+    }
+  }
+  return deps;
+}
+
+export function resolveWorkspaceCrates(repoRoot = REPO_ROOT) {
+  const directDepsByCrate = new Map();
+  for (const dir of WORKSPACE_CRATE_DIRS) {
+    const absDir = resolve(repoRoot, dir);
+    if (!existsSync(absDir)) {
+      continue;
+    }
+    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const cargoPath = resolve(absDir, entry.name, "Cargo.toml");
+      if (!existsSync(cargoPath)) {
+        continue;
+      }
+      directDepsByCrate.set(entry.name, extractCargoDependencies(readFileSync(cargoPath, "utf8")));
+    }
+  }
+
+  const workspaceCrates = new Set(directDepsByCrate.keys());
+  const collectTransitive = (rootCrate) => {
+    const visited = new Set();
+    if (!directDepsByCrate.has(rootCrate)) {
+      return visited;
+    }
+    const queue = [rootCrate];
+    visited.add(rootCrate);
+    while (queue.length > 0) {
+      const current = queue.shift();
+      for (const dep of directDepsByCrate.get(current) ?? []) {
+        if (workspaceCrates.has(dep) && !visited.has(dep)) {
+          visited.add(dep);
+          queue.push(dep);
+        }
+      }
+    }
+    return visited;
+  };
+
+  return {
+    workspaceCrates,
+    desktopCrateDeps: collectTransitive("ardia-app"),
+    mobileCrateDeps: collectTransitive("ardia-mobile"),
+  };
+}
+
 export function isValidStatus(status, platform, forbiddenTrackedIssue = null) {
   if (typeof status !== "string") {
     return false;
@@ -80,7 +214,8 @@ export function isValidStatus(status, platform, forbiddenTrackedIssue = null) {
     }
     return true;
   }
-  if (platform !== "desktop" && DESKTOP_ONLY_PATTERN.test(status)) {
+  const desktopOnly = platform !== "desktop" ? status.match(DESKTOP_ONLY_PATTERN) : null;
+  if (desktopOnly && ALLOWED_DESKTOP_ONLY_REASONS.has(desktopOnly[1])) {
     return true;
   }
   return false;
@@ -131,6 +266,12 @@ export function validateParity({
   desktopSettings,
   desktopCommands,
   mobileSettings,
+  mobileActions = [],
+  workspaceCrates = null,
+  desktopCrateDeps = null,
+  mobileCrateDeps = null,
+  catchallCeilings = DESKTOP_ONLY_CATCHALL_CEILINGS,
+  enforceTightRatchet = false,
 }) {
   const errors = [];
 
@@ -149,6 +290,18 @@ export function validateParity({
   const desktopSettingSet = new Set(desktopSettings);
   const desktopCommandSet = new Set(desktopCommands);
   const mobileSettingSet = new Set(mobileSettings);
+  const mobileActionSet = new Set(mobileActions);
+  const catchallCounts = new Map();
+
+  const recordCatchall = (status) => {
+    if (typeof status !== "string") {
+      return;
+    }
+    const match = status.match(DESKTOP_ONLY_PATTERN);
+    if (match && Object.hasOwn(catchallCeilings, match[1])) {
+      catchallCounts.set(match[1], (catchallCounts.get(match[1]) ?? 0) + 1);
+    }
+  };
 
   const settingsEntries = matrix.settings && typeof matrix.settings === "object" ? matrix.settings : {};
   const commandEntries = matrix.commands && typeof matrix.commands === "object" ? matrix.commands : {};
@@ -177,6 +330,9 @@ export function validateParity({
     for (const platform of PLATFORMS) {
       if (!isValidStatus(entry?.[platform], platform, forbiddenTrackedIssue)) {
         errors.push(`Invalid ${platform} status for setting "${key}": ${JSON.stringify(entry?.[platform])}`);
+      }
+      if (platform !== "desktop") {
+        recordCatchall(entry?.[platform]);
       }
     }
     const hasMobileKey = entry?.mobileKey !== undefined;
@@ -218,6 +374,29 @@ export function validateParity({
       if (!isValidStatus(entry?.[platform], platform, forbiddenTrackedIssue)) {
         errors.push(`Invalid ${platform} status for command "${id}": ${JSON.stringify(entry?.[platform])}`);
       }
+      if (platform !== "desktop") {
+        recordCatchall(entry?.[platform]);
+      }
+    }
+    const hasMobileAction = entry?.mobileAction !== undefined;
+    const hasMobileBasis = entry?.mobileBasis !== undefined;
+    if (hasMobileAction) {
+      if (typeof entry.mobileAction !== "string" || !mobileActionSet.has(entry.mobileAction)) {
+        errors.push(
+          `Command "${id}" references unknown mobileAction "${entry.mobileAction}" (not in crates/ardia-mobile-store/src/lib.rs TabAction)`,
+        );
+      }
+    }
+    if (hasMobileBasis) {
+      if (typeof entry.mobileBasis !== "string" || !MOBILE_BASIS_PATTERN.test(entry.mobileBasis)) {
+        errors.push(`Command "${id}" has invalid mobileBasis ${JSON.stringify(entry.mobileBasis)}`);
+      }
+    }
+    const mobileShared = entry?.iphone === "shared" || entry?.android === "shared";
+    if (mobileShared && !hasMobileAction && !hasMobileBasis) {
+      errors.push(
+        `Command "${id}" claims shared mobile parity without a verified mobileAction or explicit mobileBasis`,
+      );
     }
   }
 
@@ -229,15 +408,80 @@ export function validateParity({
     if (typeof entry?.title !== "string" || entry.title.trim().length === 0) {
       errors.push(`Feature "${id}" must have a non-empty title`);
     }
-    if (typeof entry?.core !== "string" || entry.core.trim().length === 0) {
+    const hasCore = typeof entry?.core === "string" && entry.core.trim().length > 0;
+    if (!hasCore) {
       errors.push(`Feature "${id}" must declare its core crate(s) or "platform-native"`);
     }
     for (const platform of PLATFORMS) {
       if (!isValidStatus(entry?.[platform], platform, forbiddenTrackedIssue)) {
         errors.push(`Invalid ${platform} status for feature "${id}": ${JSON.stringify(entry?.[platform])}`);
       }
+      if (platform !== "desktop") {
+        recordCatchall(entry?.[platform]);
+      }
+    }
+    if (hasCore) {
+      const core = entry.core.trim();
+      if (core === "platform-native") {
+        for (const platform of PLATFORMS) {
+          if (entry?.[platform] === "shared") {
+            errors.push(`Feature "${id}" declares core "platform-native" and cannot claim "shared" on ${platform}`);
+          }
+        }
+      } else {
+        const coreCrates = core.split(",").map((part) => part.trim());
+        const validCoreCrates = [];
+        for (const crateName of coreCrates) {
+          if (!CRATE_NAME_PATTERN.test(crateName)) {
+            errors.push(`Feature "${id}" has invalid core crate name ${JSON.stringify(crateName)}`);
+            continue;
+          }
+          validCoreCrates.push(crateName);
+          if (workspaceCrates !== null && !workspaceCrates.has(crateName)) {
+            errors.push(`Feature "${id}" references unknown core crate "${crateName}" (missing Cargo.toml)`);
+          }
+        }
+        if (core === "ardia-state") {
+          for (const platform of MOBILE_PLATFORMS) {
+            if (entry?.[platform] === "shared") {
+              errors.push(`Feature "${id}" uses desktop-only core "ardia-state" and cannot claim "shared" on ${platform}`);
+            }
+          }
+        }
+        if (desktopCrateDeps !== null && entry?.desktop === "shared" && validCoreCrates.length > 0) {
+          if (!validCoreCrates.some((crateName) => desktopCrateDeps.has(crateName))) {
+            errors.push(
+              `Feature "${id}" claims desktop "shared" without a Cargo.toml dependency on ${validCoreCrates.join(", ")}`,
+            );
+          }
+        }
+        if (
+          mobileCrateDeps !== null &&
+          (entry?.iphone === "shared" || entry?.android === "shared") &&
+          validCoreCrates.length > 0
+        ) {
+          if (!validCoreCrates.some((crateName) => mobileCrateDeps.has(crateName))) {
+            errors.push(
+              `Feature "${id}" claims mobile "shared" without a crates/ardia-mobile Cargo.toml dependency on ${validCoreCrates.join(", ")}`,
+            );
+          }
+        }
+      }
     }
     errors.push(...desktopGapErrors(id, entry, forbiddenTrackedIssue));
+  }
+
+  for (const [reason, ceiling] of Object.entries(catchallCeilings)) {
+    const count = catchallCounts.get(reason) ?? 0;
+    if (count > ceiling) {
+      errors.push(
+        `Generic catch-all "desktop-only:${reason}" used ${count} times, exceeding ratchet ceiling ${ceiling}`,
+      );
+    } else if (enforceTightRatchet && count < ceiling) {
+      errors.push(
+        `Generic catch-all "desktop-only:${reason}" shrank to ${count} (ceiling is ${ceiling}); lower DESKTOP_ONLY_CATCHALL_CEILINGS in scripts/parity-check.mjs`,
+      );
+    }
   }
 
   return errors;
@@ -248,11 +492,14 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
   const desktopSettingsPath = resolve(repoRoot, "crates/ardia-state/src/settings.rs");
   const desktopCommandsPath = resolve(repoRoot, "crates/ardia-state/src/commands.rs");
   const mobileSettingsPath = resolve(repoRoot, "crates/ardia-mobile-store/src/settings.rs");
+  const mobileStoreLibPath = resolve(repoRoot, "crates/ardia-mobile-store/src/lib.rs");
 
   const matrix = JSON.parse(readFileSync(matrixPath, "utf8"));
   const desktopSettings = extractDesktopSettings(readFileSync(desktopSettingsPath, "utf8"));
   const desktopCommands = extractDesktopCommands(readFileSync(desktopCommandsPath, "utf8"));
   const mobileSettings = extractMobileSettings(readFileSync(mobileSettingsPath, "utf8"));
+  const mobileActions = extractMobileActions(readFileSync(mobileStoreLibPath, "utf8"));
+  const { workspaceCrates, desktopCrateDeps, mobileCrateDeps } = resolveWorkspaceCrates(repoRoot);
   const desktopStubs = checkDesktopStubs(repoRoot);
 
   return {
@@ -262,6 +509,11 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
         desktopSettings,
         desktopCommands,
         mobileSettings,
+        mobileActions,
+        workspaceCrates,
+        desktopCrateDeps,
+        mobileCrateDeps,
+        enforceTightRatchet: true,
       }),
       ...desktopStubs.errors,
     ],
@@ -272,6 +524,7 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
       settings: desktopSettings.length,
       commands: desktopCommands.length,
       mobileSettings: mobileSettings.length,
+      mobileActions: mobileActions.length,
     },
   };
 }
@@ -289,6 +542,6 @@ if (
     process.exit(1);
   }
   console.log(
-    `parity-check: ok (${counts.features} features, ${counts.settings} desktop settings, ${counts.commands} desktop commands, ${counts.mobileSettings} mobile settings, ${counts.stubs} baselined non-macOS stubs in ${counts.stubModules} modules)`,
+    `parity-check: ok (${counts.features} features, ${counts.settings} desktop settings, ${counts.commands} desktop commands, ${counts.mobileSettings} mobile settings, ${counts.mobileActions} mobile actions, ${counts.stubs} baselined non-macOS stubs in ${counts.stubModules} modules)`,
   );
 }
