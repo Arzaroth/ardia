@@ -400,15 +400,22 @@ test("extractMobileActions ignores comments, nested block comments, and string o
     "        label: &'static str,",
     "        delim: char,",
     "    },",
+    "    OpenTuple(",
+    "        OpenRequest,",
+    "        Option<String>,",
+    "    ),",
+    "    #[cfg(",
+    "        feature = \"mobile\"",
+    "    )]",
     "    CloseAll, // trailing } {",
     "    /* outer /* nested {",
     "       NestedFake,",
     "    */ still_commented } */",
-    "    ReopenLastClosed,",
+    "    ReopenLastClosed = SOME_CONST,",
     "}",
   ].join("\n");
 
-  assert.deepEqual(extractMobileActions(source), ["Open", "CloseAll", "ReopenLastClosed"]);
+  assert.deepEqual(extractMobileActions(source), ["Open", "OpenTuple", "CloseAll", "ReopenLastClosed"]);
 });
 
 test("extractCargoDependencies handles inline comments, dependency subtables, and renamed packages", () => {
@@ -417,11 +424,15 @@ test("extractCargoDependencies handles inline comments, dependency subtables, an
     'name = "demo"',
     "[dependencies] # runtime dependencies",
     'ardia-omnibox = { path = "../dir#1" } # inline comment',
+    "inline-single = { package = 'ardia-content-rules', workspace = true }",
     "[dependencies.ardia-browsing-core] # subtable comment",
     "workspace = true",
     "[dependencies.crypto-alias] # renamed subtable",
     'package = "ardia-crypto" # keep real package name',
     'path = "../ardia-crypto"',
+    "[dependencies.single-quoted-alias] # single-quoted package",
+    "package = 'ardia-sync-protocol'",
+    "workspace = true",
     "[target.'cfg(target_os = \"macos\")'.dependencies] # target table",
     "ardia-theme.workspace = true",
     "[target.'cfg(unix)'.dependencies.ardia-sync-merge] # target subtable",
@@ -436,13 +447,21 @@ test("extractCargoDependencies handles inline comments, dependency subtables, an
 
   assert.deepEqual(
     [...extractCargoDependencies(toml)].sort(),
-    ["ardia-browsing-core", "ardia-crypto", "ardia-omnibox", "ardia-sync-merge", "ardia-theme"],
+    [
+      "ardia-browsing-core",
+      "ardia-content-rules",
+      "ardia-crypto",
+      "ardia-omnibox",
+      "ardia-sync-merge",
+      "ardia-sync-protocol",
+      "ardia-theme",
+    ],
   );
 });
 
 test("validateParity rejects multi-crate ardia-state on mobile and adversarial malformed inputs", () => {
-  const workspaceCrates = new Set(["ardia-browsing-core", "ardia-mobile-store", "ardia-state"]);
-  const desktopCrateDeps = new Set(["ardia-app", "ardia-browsing-core", "ardia-state"]);
+  const workspaceCrates = new Set(["ardia-browsing-core", "ardia-desktop-only", "ardia-mobile-store", "ardia-state"]);
+  const desktopCrateDeps = new Set(["ardia-app", "ardia-browsing-core", "ardia-desktop-only", "ardia-state"]);
   const mobileCrateDeps = new Set(["ardia-mobile", "ardia-browsing-core", "ardia-mobile-store"]);
 
   const errors = validateParity({
@@ -450,6 +469,13 @@ test("validateParity rejects multi-crate ardia-state on mobile and adversarial m
       version: 1,
       trackingIssue: 11724,
       features: {
+        disjointSharedCores: {
+          title: "Disjoint desktop and mobile cores",
+          core: "ardia-desktop-only, ardia-mobile-store",
+          desktop: "shared",
+          iphone: "shared",
+          android: "shared",
+        },
         emptyCore: {
           title: "Empty core",
           core: "   ",
@@ -514,6 +540,7 @@ test("validateParity rejects multi-crate ardia-state on mobile and adversarial m
     },
   });
 
+  assert.ok(errors.some((e) => e.includes('Feature "disjointSharedCores" claims desktop and mobile "shared" with disjoint core crates')));
   assert.ok(errors.some((e) => e.includes('Feature "emptyCore" must declare its core crate(s)')));
   assert.ok(errors.some((e) => e.includes('Feature "emptyListPart" has invalid core crate name ""')));
   assert.ok(errors.some((e) => e.includes('Feature "invalidCrateName" has invalid core crate name "../escape"')));

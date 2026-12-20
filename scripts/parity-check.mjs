@@ -205,23 +205,61 @@ export function extractMobileActions(source) {
   }
   const rest = masked.slice(header.index + header[0].length);
   const actions = [];
-  let depth = 1;
-  for (const line of rest.split("\n")) {
-    if (depth === 1) {
-      const variant = line.match(/^\s*([A-Z][A-Za-z0-9_]*)\s*(?:[{(,]|$)/);
-      if (variant) {
-        actions.push(variant[1]);
-      }
+  let braceDepth = 1;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let expectingVariant = true;
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i];
+    if (ch === "{") {
+      braceDepth += 1;
+      continue;
     }
-    for (const ch of line) {
-      if (ch === "{") {
-        depth += 1;
-      } else if (ch === "}") {
-        depth -= 1;
-        if (depth === 0) {
-          return actions;
-        }
+    if (ch === "}") {
+      braceDepth -= 1;
+      if (braceDepth === 0) {
+        return actions;
       }
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+      }
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth += 1;
+      continue;
+    }
+    if (ch === "]") {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1;
+      }
+      continue;
+    }
+    if (braceDepth !== 1 || parenDepth !== 0 || bracketDepth !== 0) {
+      continue;
+    }
+    if (ch === ",") {
+      expectingVariant = true;
+      continue;
+    }
+    if (expectingVariant && /[A-Za-z_]/.test(ch)) {
+      let end = i + 1;
+      while (end < rest.length && /[A-Za-z0-9_]/.test(rest[end])) {
+        end += 1;
+      }
+      const ident = rest.slice(i, end);
+      if (/^[A-Z]/.test(ident)) {
+        actions.push(ident);
+        expectingVariant = false;
+      }
+      i = end - 1;
     }
   }
   throw new Error("Could not find end of pub enum TabAction block");
@@ -288,9 +326,9 @@ export function extractCargoDependencies(tomlSource) {
       continue;
     }
     if (currentSubtable) {
-      const pkg = trimmed.match(/^package\s*=\s*"([^"]+)"/);
+      const pkg = trimmed.match(/^package\s*=\s*(?:"([^"]+)"|'([^']+)')/);
       if (pkg) {
-        deps.add(pkg[1]);
+        deps.add(pkg[1] ?? pkg[2]);
         currentSubtable.hasPackage = true;
       }
       continue;
@@ -298,9 +336,9 @@ export function extractCargoDependencies(tomlSource) {
     if (!inDependencies) {
       continue;
     }
-    const pkg = trimmed.match(/\bpackage\s*=\s*"([^"]+)"/);
+    const pkg = trimmed.match(/\bpackage\s*=\s*(?:"([^"]+)"|'([^']+)')/);
     if (pkg) {
-      deps.add(pkg[1]);
+      deps.add(pkg[1] ?? pkg[2]);
       continue;
     }
     const dep = trimmed.match(/^([a-z0-9][a-z0-9_-]*)\s*(?:=|\.)/);
@@ -606,23 +644,35 @@ export function validateParity({
             }
           }
         }
-        if (desktopCrateDeps !== null && entry?.desktop === "shared" && validCoreCrates.length > 0) {
-          if (!validCoreCrates.some((crateName) => desktopCrateDeps.has(crateName))) {
-            errors.push(
-              `Feature "${id}" claims desktop "shared" without a Cargo.toml dependency on ${validCoreCrates.join(", ")}`,
-            );
-          }
+        const desktopShared = entry?.desktop === "shared";
+        const mobileShared = entry?.iphone === "shared" || entry?.android === "shared";
+        const desktopHasCore =
+          desktopCrateDeps !== null && validCoreCrates.some((crateName) => desktopCrateDeps.has(crateName));
+        const mobileHasCore =
+          mobileCrateDeps !== null && validCoreCrates.some((crateName) => mobileCrateDeps.has(crateName));
+        if (desktopCrateDeps !== null && desktopShared && validCoreCrates.length > 0 && !desktopHasCore) {
+          errors.push(
+            `Feature "${id}" claims desktop "shared" without a Cargo.toml dependency on ${validCoreCrates.join(", ")}`,
+          );
+        }
+        if (mobileCrateDeps !== null && mobileShared && validCoreCrates.length > 0 && !mobileHasCore) {
+          errors.push(
+            `Feature "${id}" claims mobile "shared" without a crates/ardia-mobile Cargo.toml dependency on ${validCoreCrates.join(", ")}`,
+          );
         }
         if (
+          desktopCrateDeps !== null &&
           mobileCrateDeps !== null &&
-          (entry?.iphone === "shared" || entry?.android === "shared") &&
-          validCoreCrates.length > 0
+          desktopShared &&
+          mobileShared &&
+          desktopHasCore &&
+          mobileHasCore &&
+          validCoreCrates.length > 0 &&
+          !validCoreCrates.some((crateName) => desktopCrateDeps.has(crateName) && mobileCrateDeps.has(crateName))
         ) {
-          if (!validCoreCrates.some((crateName) => mobileCrateDeps.has(crateName))) {
-            errors.push(
-              `Feature "${id}" claims mobile "shared" without a crates/ardia-mobile Cargo.toml dependency on ${validCoreCrates.join(", ")}`,
-            );
-          }
+          errors.push(
+            `Feature "${id}" claims desktop and mobile "shared" with disjoint core crates (${validCoreCrates.join(", ")}) and no common dependency`,
+          );
         }
       }
     }
