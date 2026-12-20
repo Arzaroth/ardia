@@ -35,7 +35,8 @@ export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and 
                          tabs restore lazily and point at the suite's own server, so nothing leaves the Mac
   --profile <name>=<dir> repeatable: start every instance of this app from an APFS clone of <dir>, a scrubbed copy of a
                          lived-in profile (an Ardia data dir, or a Chromium user data dir). Refuses a folder that still
-                         holds a live browser's Singleton lock, socket or cookie, or a live Ardia's lock or control socket
+                         holds a live browser's Singleton lock, socket or cookie, or a live Ardia's lock or control socket.
+                         A resumed --out refuses runs measured on the template before any of its files changed
   --rounds <n>           rounds (default 5); every app runs once per round, the order rotated each round
   --iterations <n>       Speedometer iterationCount (default 10, the official setting)
   --suites <a,b>         run only these Speedometer suites (default: all, the official setting)
@@ -148,11 +149,29 @@ export function profileTemplate(name, dir, { env = [], tabs } = {}) {
   return realpathSync(full);
 }
 
-export function cloneProfile(template, target) {
+export function cloneArgs(template, target, platform = process.platform) {
+  return [platform === "darwin" ? "-cR" : "-R", template, target];
+}
+
+export function cloneProfile(template, target, { platform = process.platform, copy = spawnSync } = {}) {
   rmSync(target, { recursive: true, force: true });
   mkdirSync(dirname(target), { recursive: true });
-  const r = spawnSync("cp", ["-cR", template, target], { encoding: "utf8" });
-  if (!existsSync(target)) throw new Error(`couldn't clone ${template}: ${(r.stderr ?? "").trim()}`);
+  const r = copy("cp", cloneArgs(template, target, platform), { encoding: "utf8" });
+  if (r.error || r.status !== 0 || !existsSync(target)) {
+    rmSync(target, { recursive: true, force: true });
+    const why = r.error?.message ?? ((r.stderr ?? "").trim() || `cp exited with ${r.status ?? r.signal}`);
+    throw new Error(`couldn't clone ${template}: ${why}`);
+  }
+}
+
+export function profileFingerprint(dir) {
+  const base = realpathSync(dir);
+  const hash = createHash("sha256");
+  for (const file of filesUnder(base)) {
+    const { size, mtimeMs } = statSync(file);
+    hash.update(`${file.slice(base.length)}\0${size}\0${mtimeMs}\0`);
+  }
+  return hash.digest("hex");
 }
 
 export function scratchDataDir(environment, home) {
@@ -706,7 +725,7 @@ async function run(opt) {
     suite, iterations: opt.iterations, suites: opt.suites ?? "", settle: opt.settle, env: env.get(name) ?? [], args: args.get(name) ?? [],
     preload: preloads.get(name).map((f) => createHash("sha256").update(readFileSync(f)).digest("hex")),
     ...(front.has(name) ? { front: true } : {}), ...(seeds.has(name) ? { tabs: seeds.get(name) } : {}),
-    ...(profiles.has(name) ? { profile: profiles.get(name) } : {}) })]));
+    ...(profiles.has(name) ? { profile: profiles.get(name), profileFiles: profileFingerprint(profiles.get(name)) } : {}) })]));
   const saved = existsSync(runsFile) ? readFileSync(runsFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   const done = saved.filter((r) => r.ok);
   const stale = staleRuns(saved, identities);

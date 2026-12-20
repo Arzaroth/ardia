@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { quitOnSignal, QUIT_SIGNALS, appFingerprint, bundlePids, bundleVersion, plistStrings, readPlist, cpuDelta, RunAborted, suiteFingerprint, waitUnlessFailed, positiveInteger, RUN_TO_END, runIdentity, serve, staleRuns, suiteFile, cpuSeconds, launchArgs, launchEnv, markdown, pairs, processKind, report, rotation, scoreFromMetrics, summarize, openArgs, seedTabs, MIN_SEED_TABS, savedTabCount, scratchDataDir, seedsOnlyFreshProfiles, profileTemplate, cloneProfile, pageSocket, LIVE_MARKERS, waitForLoad, positiveNumber } from "./speedometer.mjs";
+import { quitOnSignal, QUIT_SIGNALS, appFingerprint, bundlePids, bundleVersion, plistStrings, readPlist, cpuDelta, RunAborted, suiteFingerprint, waitUnlessFailed, positiveInteger, RUN_TO_END, runIdentity, serve, staleRuns, suiteFile, cpuSeconds, launchArgs, launchEnv, markdown, pairs, processKind, report, rotation, scoreFromMetrics, summarize, openArgs, seedTabs, MIN_SEED_TABS, savedTabCount, scratchDataDir, seedsOnlyFreshProfiles, profileTemplate, cloneProfile, pageSocket, LIVE_MARKERS, waitForLoad, positiveNumber, cloneArgs, profileFingerprint } from "./speedometer.mjs";
 import { writeSeed } from "./seed.mjs";
 
 test("every app leads one round in turn", () => {
@@ -130,6 +130,49 @@ test("a run waits for the Mac's load to fall to --max-load, and gives up after -
   await assert.rejects(waitForLoad(4, 1000, () => 12, { failure: new RunAborted("dialog") }, 1), /dialog/);
   assert.equal(positiveNumber("max-load", "4.5"), 4.5);
   for (const bad of ["0", "-1", "x", ""]) assert.throws(() => positiveNumber("max-load", bad), /above 0/);
+});
+
+test("a profile clones copy-on-write on macOS and as a plain copy elsewhere", () => {
+  assert.deepEqual(cloneArgs("/t", "/d", "darwin"), ["-cR", "/t", "/d"]);
+  assert.deepEqual(cloneArgs("/t", "/d", "linux"), ["-R", "/t", "/d"]);
+});
+
+test("a clone that cp didn't finish is removed and stops the run", () => {
+  const root = mkdtempSync(join(tmpdir(), "sp-clone-"));
+  try {
+    const target = join(root, "home/data");
+    const partial = (_, [, , to]) => {
+      mkdirSync(to, { recursive: true });
+      writeFileSync(join(to, "half"), "x");
+      return { status: 1, stderr: "cp: No space left on device\n" };
+    };
+    assert.throws(() => cloneProfile(join(root, "t"), target, { copy: partial }), /No space left on device/);
+    assert.throws(() => readFileSync(join(target, "half")), /ENOENT/);
+    const missing = () => ({ error: new Error("spawnSync cp ENOENT"), status: null });
+    assert.throws(() => cloneProfile(join(root, "t"), target, { copy: missing }), /spawnSync cp ENOENT/);
+    const killed = (_, [, , to]) => (mkdirSync(to, { recursive: true }), { status: null, signal: "SIGKILL", stderr: "" });
+    assert.throws(() => cloneProfile(join(root, "t"), target, { copy: killed }), /cp exited with SIGKILL/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a profile template's fingerprint changes when any of its files does", () => {
+  const root = mkdtempSync(join(tmpdir(), "sp-print-"));
+  try {
+    mkdirSync(join(root, "Chromium/Default"), { recursive: true });
+    writeFileSync(join(root, "session.json"), '{"lastProfileId":"p-2"}');
+    writeFileSync(join(root, "Chromium/Default/Secure Preferences"), "{}");
+    const before = profileFingerprint(root);
+    assert.equal(profileFingerprint(root), before);
+    writeFileSync(join(root, "session.json"), '{"lastProfileId":"default"}');
+    const edited = profileFingerprint(root);
+    assert.notEqual(edited, before);
+    rmSync(join(root, "Chromium/Default/Secure Preferences"));
+    assert.notEqual(profileFingerprint(root), edited);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the Speedometer tab's socket is named from its target id, not looked up in /json/list", () => {
