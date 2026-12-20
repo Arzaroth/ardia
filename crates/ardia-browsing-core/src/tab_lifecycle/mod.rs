@@ -491,4 +491,33 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn selecting_nonexistent_id_is_rejected_and_private_touch_marks_changed() {
+        let mut lc = TabLifecycle::new(LifecyclePolicy::mobile());
+        lc.apply(TabCommand::Open(OpenTab {
+            id: "p1".into(),
+            scope: TabScope::Private,
+            after: None,
+            space_id: None,
+            selecting: true,
+            now: 10,
+        }));
+        let invalid = lc.apply(TabCommand::Select {
+            id: Some("missing".into()),
+            now: 20,
+        });
+        assert!(!invalid.changed);
+        assert_eq!(invalid.selected_id.as_deref(), Some("p1"));
+        assert_eq!(invalid.touched.as_slice(), []);
+        assert_invariants(&lc);
+
+        let same = lc.apply(TabCommand::Select {
+            id: Some("p1".into()),
+            now: 30,
+        });
+        assert!(same.changed);
+        assert_eq!(same.touched, vec![("p1".into(), 30)]);
+        assert_invariants(&lc);
+    }
 }

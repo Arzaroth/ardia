@@ -126,6 +126,11 @@ impl TabLifecycle {
     }
 
     fn apply_select(&mut self, id: Option<&str>, now: i64, transition: &mut TabTransition) {
+        if let Some(target) = id
+            && self.find(target).is_none()
+        {
+            return;
+        }
         if let Some(current) = self.selected_id.clone()
             && Some(current.as_str()) != id
         {
@@ -148,6 +153,7 @@ impl TabLifecycle {
         } else if let Some(tab) = self.privates.iter_mut().find(|tab| tab.id == id) {
             tab.last_active_ms = now;
             record_touch(&mut transition.touched, id, now);
+            transition.changed = true;
         }
     }
 

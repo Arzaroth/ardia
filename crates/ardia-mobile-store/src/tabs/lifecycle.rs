@@ -9,6 +9,10 @@ use super::{ClosedTab, Delta, Tab, TabsData, by_position, insert_sorted};
 
 impl TabsData {
     pub(super) fn to_lifecycle(&self) -> TabLifecycle {
+        self.to_lifecycle_with_undo(false)
+    }
+
+    fn to_lifecycle_with_undo(&self, include_undo: bool) -> TabLifecycle {
         TabLifecycle {
             open: self
                 .open
@@ -33,22 +37,25 @@ impl TabsData {
                 })
                 .collect(),
             selected_id: self.selected_id.clone(),
-            undo: self
-                .undo
-                .iter()
-                .map(|group| {
-                    group
-                        .iter()
-                        .map(|closed| UndoEntry {
-                            id: closed.tab.id.clone(),
-                            position: closed.tab.position,
-                            last_active_ms: closed.tab.last_active_ms,
-                            space_id: closed.tab.space_id.clone(),
-                            was_selected: closed.was_selected,
-                        })
-                        .collect()
-                })
-                .collect(),
+            undo: if include_undo {
+                self.undo
+                    .iter()
+                    .map(|group| {
+                        group
+                            .iter()
+                            .map(|closed| UndoEntry {
+                                id: closed.tab.id.clone(),
+                                position: closed.tab.position,
+                                last_active_ms: closed.tab.last_active_ms,
+                                space_id: closed.tab.space_id.clone(),
+                                was_selected: closed.was_selected,
+                            })
+                            .collect()
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             space_filter: self.spaces.clone(),
             policy: LifecyclePolicy::mobile(),
         }
@@ -68,9 +75,10 @@ impl TabsData {
         restored: Option<Tab>,
         delta: &mut Delta,
     ) -> TabTransition {
-        let mut lifecycle = self.to_lifecycle();
+        let uses_undo = command_uses_undo(&command);
+        let mut lifecycle = self.to_lifecycle_with_undo(uses_undo);
         let transition = lifecycle.apply(command);
-        self.apply_transition(&lifecycle, &transition, restored, delta);
+        self.apply_transition(&lifecycle, &transition, restored, uses_undo, delta);
         transition
     }
 
@@ -79,6 +87,7 @@ impl TabsData {
         lifecycle: &TabLifecycle,
         transition: &TabTransition,
         restored: Option<Tab>,
+        uses_undo: bool,
         delta: &mut Delta,
     ) {
         if transition.clear_archived {
@@ -86,9 +95,14 @@ impl TabsData {
             return;
         }
 
-        let mut undo_lookup = self.build_undo_lookup();
+        let mut undo_lookup = if uses_undo {
+            Some(self.build_undo_lookup())
+        } else {
+            None
+        };
         if !transition.archived.is_empty() {
-            self.apply_archived(&transition.archived, &mut undo_lookup, delta);
+            let lookup = undo_lookup.get_or_insert_with(HashMap::new);
+            self.apply_archived(&transition.archived, lookup, delta);
         }
         if !transition.ended_pages.is_empty() {
             let ended_set: HashSet<&str> =
@@ -100,7 +114,9 @@ impl TabsData {
                 .extend(transition.ended_pages.iter().cloned());
         }
         if !transition.reopened.is_empty() {
-            self.apply_reopened(&transition.reopened, restored, &undo_lookup, delta);
+            let empty = HashMap::new();
+            let lookup = undo_lookup.as_ref().unwrap_or(&empty);
+            self.apply_reopened(&transition.reopened, restored, lookup, delta);
         }
         if !transition.repositioned.is_empty() {
             self.apply_repositioned(&transition.repositioned, delta);
@@ -112,7 +128,9 @@ impl TabsData {
         }
 
         self.spaces = lifecycle.space_filter.clone();
-        self.sync_undo(&lifecycle.undo, &undo_lookup);
+        if let Some(lookup) = &undo_lookup {
+            self.sync_undo(&lifecycle.undo, lookup);
+        }
         for (id, ts) in &transition.touched {
             self.touch(id, *ts, delta);
         }
@@ -282,6 +300,18 @@ impl TabsData {
             self.privates.sort_by(by_position);
         }
     }
+}
+
+fn command_uses_undo(command: &TabCommand) -> bool {
+    matches!(
+        command,
+        TabCommand::Close { .. }
+            | TabCommand::ReopenLast { .. }
+            | TabCommand::ReopenById { .. }
+            | TabCommand::RestoreArchived { .. }
+            | TabCommand::AutoArchive { .. }
+            | TabCommand::ForgetAll
+    )
 }
 
 fn reorder_by_entries(tabs: &mut [Tab], entries: &[TabEntry]) {
