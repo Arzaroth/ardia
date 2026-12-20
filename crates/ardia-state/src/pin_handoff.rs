@@ -244,6 +244,60 @@ impl<P: Clone> PinHandoffs<P> {
     }
 }
 
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(8)]
+#[kani::stub(std::hash::RandomState::new, crate::proofs::hash_seed)]
+#[kani::stub(<std::hash::RandomState as std::hash::BuildHasher>::build_hasher, crate::proofs::hasher)]
+fn finishing_a_capture_only_clears_its_own_handoff() {
+    use crate::windows::{BrowserWindow, WindowKind};
+    let target = WindowId::new("t");
+    let request = HandoffRequest {
+        token: kani::any(),
+        family: "f".into(),
+        copy: TabId::new("b"),
+        target: target.clone(),
+        source: WindowId::new("s"),
+        holder: TabId::new("a"),
+        on_screen: true,
+        before: BrowserWindow::new(
+            target.clone(),
+            WindowKind::Main,
+            crate::ProfileId::new("p"),
+            0,
+        )
+        .into(),
+    };
+    let mut handoffs = PinHandoffs::<u8>::default();
+    let pending = kani::any();
+    handoffs.pending.insert(request.family.clone(), pending);
+    let current = kani::any();
+    handoffs.latest_in.insert(
+        target.clone(),
+        PendingSelection {
+            request: HandoffRequest {
+                token: current,
+                ..request.clone()
+            },
+            revision: 0,
+            moved_on: kani::any(),
+        },
+    );
+    let bridged = kani::any();
+    handoffs.bridge(
+        &HandoffRequest {
+            token: bridged,
+            ..request.clone()
+        },
+        1,
+    );
+    handoffs.settle(&request);
+    assert_eq!(handoffs.pending.is_empty(), pending == request.token);
+    assert_eq!(handoffs.latest_in.is_empty(), current == request.token);
+    assert_eq!(handoffs.unbridge(&request), bridged == request.token);
+    assert_eq!(handoffs.bridged(&request.source), bridged != request.token);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +306,76 @@ mod tests {
 
     fn shared() -> BrowserState {
         crate::pin_share::tests::two_windows()
+    }
+
+    #[test]
+    fn every_interleaving_of_two_captures_and_a_selection_round_trip() {
+        let initial = shared();
+        let copy = TabId::new("b");
+        let target = WindowId::new("w2");
+        let mut moved = initial.clone();
+        Arc::make_mut(Arc::make_mut(&mut moved.windows).get_mut(&target).unwrap())
+            .active_tab_ids
+            .insert(crate::ProfileId::default_profile(), TabId::new("c"));
+        let states = [&initial, &moved, &initial];
+        let mut checked = 0;
+        for mut order in 0..3usize.pow(8) {
+            let mut handoffs = PinHandoffs::<u64>::default();
+            let mut requests = [None, None];
+            let mut steps = [0; 3];
+            let mut wanted = None;
+            let mut bridge = None;
+            for revision in 1..=8 {
+                let actor = order % 3;
+                order /= 3;
+                let step = steps[actor];
+                if step == [3, 3, 2][actor] {
+                    break;
+                }
+                steps[actor] += 1;
+                let state = states[steps[2]];
+                if actor == 2 {
+                    handoffs.note_selections(revision, state);
+                    wanted = None;
+                } else if step == 0 {
+                    let request = handoffs.begin(state, &copy, revision).unwrap();
+                    wanted = Some(request.token);
+                    requests[actor] = Some(request);
+                    let stale = if steps[2] == 1 { &initial } else { &moved };
+                    handoffs.note_selections(revision - 1, stale);
+                } else {
+                    let request = requests[actor].as_ref().unwrap();
+                    let current = wanted == Some(request.token);
+                    assert_eq!(
+                        handoffs.activation_target(request, state),
+                        current.then(|| copy.clone())
+                    );
+                    if step == 1 && current {
+                        handoffs.bridge(request, request.token);
+                        bridge = Some(request.token);
+                    } else if step == 2 {
+                        handoffs.settle(request);
+                        if current {
+                            wanted = None;
+                        }
+                        let owns_bridge = bridge == Some(request.token);
+                        assert_eq!(handoffs.unbridge(request), owns_bridge);
+                        if owns_bridge {
+                            bridge = None;
+                        }
+                    }
+                }
+                assert_eq!(handoffs.pending_for(&target, state), wanted);
+                assert_eq!(handoffs.picture_in(state, &WindowId::new("w1")), bridge);
+            }
+            if steps == [3, 3, 2] {
+                assert!(handoffs.pending.is_empty());
+                assert!(handoffs.latest_in.is_empty());
+                assert!(handoffs.bridges.is_empty());
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 560);
     }
 
     #[test]
