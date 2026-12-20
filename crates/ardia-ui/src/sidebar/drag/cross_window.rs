@@ -4,6 +4,8 @@ use ardia_state::WindowId;
 
 pub fn note_cross_move(
     window: &WindowId,
+    store: &Arc<ardia_state::BrowserStore>,
+    emit: &Emit,
     event: &DragMoveEvent<TabDrag>,
     win: &mut Window,
     cx: &mut App,
@@ -12,7 +14,34 @@ pub fn note_cross_move(
         return;
     }
     if cx.compositor_name() == crate::window::WAYLAND_COMPOSITOR {
-        moved_on_surface(window, &event.drag(cx).tab);
+        let position = event.event.position;
+        if Bounds::new(Point::default(), win.viewport_size()).contains(&position) {
+            return;
+        }
+        let Some(target) = win.start_tab_drag() else {
+            return;
+        };
+        let tab = event.drag(cx).tab.clone();
+        let tabs = carried_tabs(window.as_str(), &tab);
+        end(window.as_str());
+        let at = crate::scale::logical_point(position);
+        strip_drag::cancel_local(window);
+        cx.stop_active_drag(win);
+        let source = window.clone();
+        let store = Arc::clone(store);
+        let emit = emit.clone();
+        win.spawn(cx, async move |cx| {
+            let Ok(target) = target.await else { return };
+            let _ = cx.update(|win, cx| {
+                let release = surface_release(tab, at, target, cx);
+                let Some(message) = surface_drop(&source, &store.snapshot(), tabs, release) else {
+                    return;
+                };
+                emit.send(message, win, cx);
+                cx.refresh_windows();
+            });
+        })
+        .detach();
         return;
     }
     let b = win.bounds();
@@ -33,34 +62,6 @@ pub fn land_cross(
     win: &mut Window,
     cx: &mut App,
 ) {
-    if let Some(tab) = take_surface_drag(window) {
-        let position = win.mouse_position();
-        if Bounds::new(Point::default(), win.viewport_size()).contains(&position) {
-            return;
-        }
-        let tabs = carried_tabs(window.as_str(), &tab);
-        end(window.as_str());
-        let at = crate::scale::logical_point(position);
-        let Some(target) = win.pointer_after_release() else {
-            return;
-        };
-        let source = window.clone();
-        let store = Arc::clone(store);
-        let emit = emit.clone();
-        win.spawn(cx, async move |cx| {
-            let Ok(target) = target.await else { return };
-            let _ = cx.update(|win, cx| {
-                let release = surface_release(tab, at, target, cx);
-                let Some(message) = surface_drop(&source, &store.snapshot(), tabs, release) else {
-                    return;
-                };
-                emit.send(message, win, cx);
-                cx.refresh_windows();
-            });
-        })
-        .detach();
-        return;
-    }
     let Some(release) = strip_drag::release(window, &store.snapshot().focus_order) else {
         return;
     };
@@ -125,6 +126,17 @@ fn surface_drop(
     tabs: Vec<TabId>,
     release: Release,
 ) -> Option<Msg> {
+    if let Release::Across(landing) = &release {
+        let destination = state.window(landing.window.as_str())?;
+        if &landing.window == source
+            && landing
+                .index
+                .and_then(|i| destination.tab_ids.get(i))
+                .is_some_and(|id| tabs.contains(id))
+        {
+            return None;
+        }
+    }
     tabs.iter()
         .all(|id| {
             state
@@ -156,25 +168,6 @@ fn cross_message(state: &ardia_state::BrowserState, release: Release, tabs: Vec<
     }
 }
 
-fn moved_on_surface(window: &WindowId, tab: &TabId) {
-    strip_drag::with(|c| {
-        c.tab = Some(tab.clone());
-        c.from = Some(window.clone());
-        c.point = None;
-    });
-}
-
-fn take_surface_drag(window: &WindowId) -> Option<TabId> {
-    strip_drag::with(|c| {
-        if c.from.as_ref() != Some(window) || c.point.is_some() {
-            return None;
-        }
-        c.from = None;
-        c.inserts.clear();
-        c.tab.take()
-    })
-}
-
 fn strip_target(
     window: &WindowId,
     (x, y): (f32, f32),
@@ -196,6 +189,30 @@ fn strip_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn returning_to_a_carried_tab_preserves_the_source_order(cx: &mut gpui::TestAppContext) {
+        use crate::tests::support::Browser;
+
+        let source = Browser::open(cx);
+        let first = source.active();
+        let second = source.new_tab(cx, "https://second.test/");
+        source.new_tab(cx, "https://third.test/");
+        for index in 0..3 {
+            let release = Release::Across(Landing {
+                window: source.window.clone(),
+                tab: first.clone(),
+                index: Some(index),
+            });
+            let message = surface_drop(
+                &source.window,
+                &source.state(),
+                vec![first.clone(), second.clone()],
+                release,
+            );
+            assert_eq!(message.is_some(), index == 2);
+        }
+    }
 
     #[gpui::test]
     fn wayland_drop_cancels_when_a_carried_tab_changes_windows(cx: &mut gpui::TestAppContext) {
@@ -247,18 +264,20 @@ mod tests {
             let position = row.origin + point(px(4.), px(4.));
             let rect = strip_drag::with(|c| c.windows[&target.window]);
             strip_drag::note_bounds(&source, rect);
-            moved_on_surface(&source, &tab);
             assert!(strip_drag::incoming(&target.window, &[]).is_none());
-            let dragged = take_surface_drag(&source).unwrap();
             let release = cx.update(|cx| {
-                surface_release(dragged, outside, Some((target.handle.into(), position)), cx)
+                surface_release(
+                    tab.clone(),
+                    outside,
+                    Some((target.handle.into(), position)),
+                    cx,
+                )
             });
             let Release::Across(landing) = release else {
                 panic!("the drop tore off")
             };
             assert_eq!(landing.window, target.window);
             assert_eq!(landing.index, Some(1));
-            assert!(take_surface_drag(&source).is_none());
         }
         assert!(
             matches!(cx.update(|cx| surface_release(tab, outside, None, cx)), Release::Outside { at, .. } if at == outside)

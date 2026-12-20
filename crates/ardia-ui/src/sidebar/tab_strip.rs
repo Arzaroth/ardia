@@ -4033,6 +4033,8 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let end_out_emit = c.emit.clone();
     let end_store = c.host.store().clone();
     let end_out_store = end_store.clone();
+    let move_store = end_store.clone();
+    let move_emit = c.emit.clone();
     let p = *c.p;
     let ring = (left - 4.0, frame.right - 4.0);
     let index = super::paging_index(c);
@@ -4121,7 +4123,14 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             if let Some(after) = hold {
                 retarget_local_later(move_window.clone(), after, w, cx);
             }
-            crate::sidebar::drag::note_cross_move(&move_window, event, w, cx);
+            crate::sidebar::drag::note_cross_move(
+                &move_window,
+                &move_store,
+                &move_emit,
+                event,
+                w,
+                cx,
+            );
         })
         .on_drop({
             let drop_window = c.window.id.clone();
