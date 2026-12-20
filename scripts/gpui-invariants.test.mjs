@@ -5333,4 +5333,11 @@ test("a desktop engine serves page views exactly when its host answers the nativ
     assert.match(bodies, /page_views_never_attach\(\)/,
       `${path}: refocus_page must ask a viewless engine for page focus instead of waiting for a native view that never comes`);
   }
+  const findOpeners = files("crates/ardia-ui/src", (path) => path.endsWith(".rs") && !path.includes("/tests/"))
+    .filter((path) => /focus_input\(&self\.find(?:_input|\.input)\b/.test(withoutComments(read(path))));
+  assert.ok(findOpeners.includes("crates/ardia-ui/src/little_ardia/find.rs"), "Little Ardia's find bar is scanned");
+  for (const path of findOpeners) {
+    assert.match(withoutComments(read(path)), /take_keyboard_from_page\(/,
+      `${path}: a find bar must take the keyboard from a page that holds it before focusing its field, or typing goes to the page`);
+  }
 });
