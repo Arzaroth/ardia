@@ -188,10 +188,10 @@ pub struct Relay {
 }
 
 impl Relay {
-    pub fn load_or_create_device_key(
+    pub(super) fn load_device_key(
         key_store: &dyn KeyStore,
         device_id: &str,
-    ) -> Result<SigningKey, RelayError> {
+    ) -> Result<Option<SigningKey>, RelayError> {
         let account = format!("{DEVICE_KEY_PREFIX}{device_id}");
         let saved = key_store
             .load_checked(&account)
@@ -200,8 +200,19 @@ impl Relay {
             let seed = Zeroizing::new(
                 <[u8; 32]>::try_from(&saved[..]).map_err(|_| RelayError::Credentials)?,
             );
-            return Ok(SigningKey::from_bytes(&seed));
+            return Ok(Some(SigningKey::from_bytes(&seed)));
         }
+        Ok(None)
+    }
+
+    pub fn load_or_create_device_key(
+        key_store: &dyn KeyStore,
+        device_id: &str,
+    ) -> Result<SigningKey, RelayError> {
+        if let Some(key) = Self::load_device_key(key_store, device_id)? {
+            return Ok(key);
+        }
+        let account = format!("{DEVICE_KEY_PREFIX}{device_id}");
         let seed = Zeroizing::new(random_seed()?);
         if !key_store.save(&seed[..], &account) {
             return Err(RelayError::Credentials);

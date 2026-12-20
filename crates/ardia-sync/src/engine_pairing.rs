@@ -200,6 +200,10 @@ impl SyncEngine {
             .confirm_bundle
             .as_deref()
             .ok_or_else(|| "Missing key bundle from pairing confirmation.".to_owned())?;
+        let _setup = self
+            .setup
+            .try_lock()
+            .ok_or("Sync setup is already in progress.")?;
         let (sync_root, new_device_id, device_key_seed) = {
             let mut pending = self.pending_join.lock();
             if session.upgrade().is_none() || self.enabled() {

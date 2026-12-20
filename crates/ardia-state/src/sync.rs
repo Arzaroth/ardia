@@ -37,6 +37,12 @@ pub struct SyncDoc {
     pub folder: Option<String>,
     #[serde(default, deserialize_with = "json::lenient")]
     pub device_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "IndexMap::is_empty",
+        deserialize_with = "json::lenient"
+    )]
+    pub pending_relay_devices: IndexMap<String, String>,
     #[serde(default, deserialize_with = "json::lenient")]
     pub clock: Option<String>,
     #[serde(default, deserialize_with = "json::lenient")]
@@ -59,6 +65,7 @@ impl Default for SyncDoc {
             enabled: false,
             folder: None,
             device_id: None,
+            pending_relay_devices: IndexMap::new(),
             clock: None,
             types: DATA_TYPES.iter().map(|t| ((*t).to_owned(), true)).collect(),
             profiles: IndexMap::new(),

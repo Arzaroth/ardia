@@ -94,6 +94,7 @@ pub enum SyncAction {
 #[derive(Clone, Debug)]
 pub enum SyncAnswer {
     Done,
+    PaymentRequired,
     Failed(String),
     Phrase(Result<(), PhraseProblem>),
     Path(Option<String>),

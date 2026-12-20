@@ -67,10 +67,11 @@ impl ActionContext {
 
 pub fn run(engine: &ActionContext, action: SyncAction) -> SyncAnswer {
     match action {
-        SyncAction::TurnOn { folder } => engine.turn_on(&folder).map_or_else(
-            |problem| SyncAnswer::Failed(problem.text()),
-            |()| SyncAnswer::Done,
-        ),
+        SyncAction::TurnOn { folder } => match engine.turn_on(&folder) {
+            Ok(()) => SyncAnswer::Done,
+            Err(super::TurnOnError::PaymentRequired) => SyncAnswer::PaymentRequired,
+            Err(problem) => SyncAnswer::Failed(problem.text()),
+        },
         SyncAction::EnterPhrase { folder, phrase } => {
             SyncAnswer::Phrase(engine.enter_phrase(&folder, &zeroize::Zeroizing::new(phrase.0)))
         }

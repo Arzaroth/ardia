@@ -173,9 +173,17 @@ impl PhraseAvailability {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncSetup {
+    #[default]
+    Idle,
+    PendingSubscription,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncEngineView {
     pub state: SyncState,
+    pub setup: SyncSetup,
     pub error: Option<String>,
     pub pending: u64,
     pub data_missing: bool,
@@ -500,6 +508,10 @@ pub fn status_line(
 }
 
 impl SyncEngineView {
+    pub fn pending_subscription(&self) -> bool {
+        self.setup == SyncSetup::PendingSubscription
+    }
+
     pub fn status_line(
         &self,
         last_synced_at: Option<Millis>,

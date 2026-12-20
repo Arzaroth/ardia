@@ -173,6 +173,7 @@ pub fn write_choices_each(
             SyncChoice::Stop => {
                 let mut off = ardia_state::sync::SyncDoc {
                     folder: doc.folder.take(),
+                    pending_relay_devices: std::mem::take(&mut doc.pending_relay_devices),
                     types: std::mem::take(&mut doc.types),
                     ..ardia_state::sync::SyncDoc::default()
                 };

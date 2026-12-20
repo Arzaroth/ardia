@@ -13,7 +13,7 @@ use crate::msg::Msg;
 use crate::settings::SettingsWindowView;
 use crate::sync_api::{
     DeviceKind, FolderInfo, PhraseProblem, RemoteProfile, SyncAction, SyncAnswer, SyncEngineView,
-    SyncState, SyncedDevice,
+    SyncSetup, SyncState, SyncedDevice,
 };
 use crate::{UiHost, bind_global_keybindings};
 
@@ -1144,5 +1144,63 @@ fn a_long_stall_reason_wraps_inside_the_section_instead_of_running_off_the_windo
     assert!(
         text.size.height > gpui::px(crate::primitives::tokens::line_height::caption() * 1.5),
         "the reason wraps onto more lines: {text:?}"
+    );
+}
+
+#[gpui::test]
+fn paid_relay_setup_waits_for_bootstrap_before_showing_the_kit(cx: &mut TestAppContext) {
+    use crate::sync_api::{BillingState, BillingView, DEFAULT_RELAY_URL, relay_location};
+
+    let host = MockUiHost::fresh();
+    let mut status = on(SyncState::Off);
+    status.enabled = false;
+    let location = relay_location(DEFAULT_RELAY_URL);
+    status.folder = Some(location.clone());
+    status.engine.folder_info.as_mut().unwrap().path = location.clone();
+    host.set_sync_status(status.clone());
+    let handle = open(cx, &host);
+    host.queue_sync_answer(SyncAnswer::PaymentRequired);
+    run(cx, handle, "turnOn");
+    assert_eq!(sheet(cx, handle), None);
+    let billing = |state| {
+        SyncAnswer::Billing(BillingView {
+            state,
+            ..BillingView::default()
+        })
+    };
+    status.engine.setup = SyncSetup::PendingSubscription;
+    host.queue_sync_answer(billing(BillingState::Required));
+    host.set_sync_status(status);
+    cx.run_until_parked();
+    assert!(shown(cx, handle, "sync-billing-checkout"));
+    run(cx, handle, "billingCheckout");
+    assert!(matches!(
+        host.sync_actions().last(),
+        Some(SyncAction::OpenBillingCheckout)
+    ));
+    run(cx, handle, "billingCancel");
+    assert!(shown(cx, handle, "sync-turn-on"));
+    assert!(!shown(cx, handle, "sync-billing-checkout"));
+    host.queue_sync_answer(SyncAnswer::PaymentRequired);
+    run(cx, handle, "turnOn");
+    host.queue_sync_answer(billing(BillingState::Required));
+    run(cx, handle, "billingRefresh");
+    assert_eq!(sheet(cx, handle), None);
+    assert!(matches!(
+        host.sync_actions().last(),
+        Some(SyncAction::CheckBilling)
+    ));
+    host.queue_sync_answer(billing(BillingState::Active));
+    host.queue_sync_answer(SyncAnswer::Failed("Couldn’t save setup.".into()));
+    run(cx, handle, "billingRefresh");
+    assert_eq!(sheet(cx, handle), None);
+    assert!(!shown(cx, handle, "sync-billing-checkout"));
+    assert!(shown(cx, handle, "sync-billing-refresh"));
+    host.queue_sync_answer(billing(BillingState::Active));
+    host.queue_sync_answer(SyncAnswer::Done);
+    run(cx, handle, "billingRefresh");
+    assert_eq!(sheet(cx, handle), Some("recoveryKit"));
+    assert!(
+        matches!(host.sync_actions().as_slice(), [.., SyncAction::CheckBilling, SyncAction::TurnOn { folder }, SyncAction::RecoveryKitPreview { .. }] if folder == &location)
     );
 }

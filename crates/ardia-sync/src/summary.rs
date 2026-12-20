@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use ardia_state::sync::SyncDoc;
 use ardia_state::sync_api::{
     DeviceKind, RemoteProfile, RemoteTab, RemoteTabs, SendTarget, SharesWith, SyncEngineView,
-    SyncState, SyncedDevice,
+    SyncSetup, SyncState, SyncedDevice,
 };
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
@@ -173,6 +173,14 @@ impl Published {
             view.skipped_oversized = oversized_by_kind(doc, scopes);
         } else {
             view.pending = 0;
+            if doc
+                .folder
+                .as_deref()
+                .and_then(ardia_state::sync_api::relay_url)
+                .is_some_and(|url| doc.pending_relay_devices.contains_key(url))
+            {
+                view.setup = SyncSetup::PendingSubscription;
+            }
         }
         Published {
             status: status.clone(),

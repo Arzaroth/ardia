@@ -160,6 +160,7 @@ pub struct SyncEngine {
     schedule: Arc<Mutex<Schedule>>,
     wake: Arc<Condvar>,
     stopping: AtomicBool,
+    setup: Mutex<()>,
     remote_edits: Mutex<()>,
     folder_op: AtomicBool,
     drive_sign_in: AtomicBool,
@@ -227,6 +228,8 @@ enum Unlock {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOnError {
+    PaymentRequired,
+    Relay(String),
     Unavailable,
     Keychain(String),
     Folder(String),
@@ -272,6 +275,8 @@ impl Drop for CycleTimer {
 impl TurnOnError {
     pub fn text(&self) -> String {
         match self {
+            TurnOnError::PaymentRequired => "Subscribe to finish setting up Ardia Sync.".to_owned(),
+            TurnOnError::Relay(problem) => problem.clone(),
             TurnOnError::Unavailable => "Sync isn’t available in this build.".to_owned(),
             TurnOnError::Keychain(store) => format!("Couldn’t save the sync key in {store}."),
             TurnOnError::Folder(problem) => format!("Couldn’t use that folder: {problem}"),
@@ -427,6 +432,7 @@ impl SyncEngine {
             schedule: Arc::new(Mutex::new(Schedule::default())),
             wake: Arc::new(Condvar::new()),
             stopping: AtomicBool::new(false),
+            setup: Mutex::new(()),
             remote_edits: Mutex::new(()),
             folder_op: AtomicBool::new(false),
             drive_sign_in: AtomicBool::new(false),
@@ -625,6 +631,18 @@ impl SyncEngine {
         keys: &ardia_state::sync_engine::sync_core::SyncKeys,
         device_id: &str,
     ) -> Result<Arc<relay::Relay>, relay::RelayError> {
+        self.relay_with_key(url, keys, device_id, || {
+            relay::Relay::load_or_create_device_key(self.key_store.as_ref(), device_id)
+        })
+    }
+
+    fn relay_with_key(
+        &self,
+        url: &str,
+        keys: &ardia_state::sync_engine::sync_core::SyncKeys,
+        device_id: &str,
+        signing_key: impl FnOnce() -> Result<ed25519_dalek::SigningKey, relay::RelayError>,
+    ) -> Result<Arc<relay::Relay>, relay::RelayError> {
         let key = (
             url.trim_end_matches('/').to_owned(),
             keys.chain_tag().to_owned(),
@@ -633,8 +651,7 @@ impl SyncEngine {
         if let Some(existing) = self.relay_clients.lock().get(&key) {
             return Ok(Arc::clone(existing));
         }
-        let signing_key =
-            relay::Relay::load_or_create_device_key(self.key_store.as_ref(), device_id)?;
+        let signing_key = signing_key()?;
         let client = Arc::new(relay::Relay::new(
             key.0.clone(),
             key.1.clone(),
@@ -2151,6 +2168,15 @@ impl SyncEngine {
             };
             if let Some(head) = writer.head() {
                 commits::carry_legacy_markers(&head.doc, &mut fresh);
+                fresh.pending_relay_devices = head.doc.pending_relay_devices.clone();
+            }
+            if let Some(url) = relay_url(folder)
+                && fresh
+                    .pending_relay_devices
+                    .get(url)
+                    .is_some_and(|id| id == device)
+            {
+                fresh.pending_relay_devices.shift_remove(url);
             }
             writer.consent_from(ardia_telemetry::counts::consent_in_scope());
             let here = self.host.state();
@@ -2210,61 +2236,46 @@ impl SyncEngine {
         } else {
             folder
         };
-        let is_relay = relay_url(folder).is_some();
-        if !is_relay
-            && !self.policy().folder_sync_supported
-            && google_drive_account(folder).is_none()
-        {
+        let _setup = self
+            .setup
+            .try_lock()
+            .ok_or_else(|| TurnOnError::Relay("Sync setup is already in progress.".to_owned()))?;
+        if let Some(url) = relay_url(folder) {
+            return self.turn_on_relay(url);
+        }
+        if !self.policy().folder_sync_supported && google_drive_account(folder).is_none() {
             return Err(TurnOnError::Folder(SYNC_FOLDERS_UNSUPPORTED.to_owned()));
         }
         let device = ardia_state::sync_engine::sync_core::new_file_id()
             .map_err(|_| TurnOnError::Unavailable)?;
         let entropy = ardia_state::sync_engine::sync_core::phrase::generate_entropy()
             .map_err(|_| TurnOnError::Unavailable)?;
-        let secret = keys::phrase_secret(&entropy, is_relay).encode();
+        let secret = keys::phrase_secret(&entropy, false).encode();
         if !self.key_store.save(&secret, &device) {
             return Err(TurnOnError::Keychain(SECRET_STORE.to_owned()));
         }
         self.keys.set(Some(&secret));
-        let created = if let Some(url) = relay_url(folder) {
-            self.keys
-                .keys()
-                .ok_or_else(|| "locked".to_owned())
-                .and_then(|keys| {
-                    self.relay_for(url, &keys, &device)
-                        .and_then(|client| client.bootstrap(&entropy[..]))
-                        .map_err(|e| e.to_string())
-                })
+        let ready = if google_drive_account(folder).is_some() {
+            Ok(())
         } else {
-            let ready = if google_drive_account(folder).is_some() {
-                Ok(())
-            } else {
-                std::fs::create_dir_all(folder).map_err(|e| e.to_string())
-            };
-            ready.and_then(|_| {
-                self.vault(folder)
-                    .ok_or_else(|| "locked".to_owned())?
-                    .create_chain()
-                    .map_err(|e| e.to_string())
-            })
+            std::fs::create_dir_all(folder).map_err(|e| e.to_string())
         };
+        let created = ready.and_then(|_| {
+            self.vault(folder)
+                .ok_or_else(|| "locked".to_owned())?
+                .create_chain()
+                .map_err(|e| e.to_string())
+        });
         if let Err(problem) = created {
             self.forget(&device);
             return Err(TurnOnError::Folder(problem));
         }
         if let Err(problem) = self.begin(folder, &device, false) {
-            let removed = match (relay_url(folder), self.keys.keys()) {
-                (Some(url), Some(keys)) => self
-                    .relay_for(url, &keys, &device)
-                    .and_then(|client| client.leave())
-                    .map_err(|e| e.to_string()),
-                (None, Some(keys)) => self
+            if let Some(keys) = self.keys.keys()
+                && let Err(left) = self
                     .vault_with_keys_and_device(folder, keys, Some(&device))
                     .delete_chain()
-                    .map_err(|e| e.to_string()),
-                (_, None) => Ok(()),
-            };
-            if let Err(left) = removed {
+            {
                 log::warn!("[sync] the new sync data couldn't be removed: {left}");
             }
             self.forget(&device);
@@ -2274,6 +2285,7 @@ impl SyncEngine {
     }
 
     pub fn enter_phrase(&self, folder: &str, text: &str) -> Result<(), PhraseProblem> {
+        let _setup = self.setup.try_lock().ok_or(PhraseProblem::Unavailable)?;
         let locked = {
             let inner = self.inner.lock();
             let doc = inner.doc.lock();
@@ -2456,6 +2468,7 @@ impl SyncEngine {
             };
             if let Some(head) = writer.head() {
                 commits::carry_legacy_markers(&head.doc, &mut fresh);
+                fresh.pending_relay_devices = head.doc.pending_relay_devices.clone();
             }
             let consent = ardia_telemetry::counts::consent_in_scope();
             writer.consent_from(consent.clone());
@@ -2557,6 +2570,10 @@ impl SyncEngine {
     }
 
     pub fn set_folder(&self, path: &str) -> Result<(), String> {
+        let _setup = self
+            .setup
+            .try_lock()
+            .ok_or("Sync setup is already in progress.")?;
         let mut previous = None;
         let mut enabled = false;
         let saved = self.edit_doc_saved(|doc, _| {

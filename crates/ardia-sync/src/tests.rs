@@ -2409,3 +2409,196 @@ fn relay_billing_endpoints_and_auto_refresh_on_402() {
     assert_eq!(bootstrap_calls.load(Ordering::SeqCst), 2);
     let _ = server.join();
 }
+
+#[test]
+fn paid_relay_setup_survives_cancel_restart_and_failed_local_activation() {
+    use super::crash_tests::FaultFs;
+    use super::relay::stub::{Reply, StubRelay};
+    use ardia_state::sync_api::{BillingState, relay_location};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let paid = Arc::new(AtomicBool::new(false));
+    let active = paid.clone();
+    let created = Arc::new(AtomicBool::new(false));
+    let enrolled = created.clone();
+    let stub = StubRelay::scripted(move |request| {
+        let active = active.load(Ordering::Acquire);
+        if request.is("POST", "/billing/entitlement") {
+            return Some(Reply::Json(
+                200,
+                json!({
+                    "active": active,
+                    "in_grace": false,
+                    "status": if active { "active" } else { "none" },
+                    "cancel_at_period_end": false,
+                    "token": active.then_some("paid"),
+                }),
+            ));
+        }
+        if request.is("POST", "/billing/checkout") {
+            return Some(Reply::Json(
+                200,
+                json!({
+                    "session_id": "cs_setup",
+                    "url": "https://checkout.stripe.com/c/pay/cs_setup",
+                }),
+            ));
+        }
+        if request.is("POST", "/bootstrap") {
+            if !active
+                || request
+                    .headers
+                    .get("x-ardia-entitlement")
+                    .map(String::as_str)
+                    != Some("paid")
+            {
+                return Some(Reply::Json(402, json!({"error": "entitlement_required"})));
+            }
+            let first = !enrolled.swap(true, Ordering::AcqRel);
+            return Some(Reply::Json(
+                if first { 201 } else { 200 },
+                json!({"created": first}),
+            ));
+        }
+        None
+    });
+    let location = relay_location(&stub.url);
+    let disk = Arc::new(FaultFs::default());
+    let mut machine = mac_with_fs("Desktop", disk.clone());
+    let restart = |machine: &mut Mac| {
+        assert!(machine.engine.shutdown());
+        machine.engine = engine_fs(
+            machine.data.path(),
+            machine.store.clone(),
+            disk.clone(),
+            &machine.name,
+        );
+    };
+    let off = |engine: &SyncEngine| {
+        let published = engine.published();
+        assert!(published.view.pending_subscription());
+        assert_eq!(published.folder.as_deref(), Some(location.as_str()));
+        assert_eq!(published.status.state, SyncState::Off);
+        assert!(!published.enabled && !engine.enabled() && !engine.sync_now());
+        assert!(published.device_id.is_none() && engine.recovery_words().is_none());
+        assert!(engine.keys.keys().is_none());
+        assert!(engine.inner.lock().writer.head().unwrap().setup.is_none());
+        engine.run_cycle_now(false, false);
+        assert!(stub.seen("GET", "/hello").is_empty());
+        assert!(stub.seen("DELETE", "").is_empty());
+    };
+
+    assert_eq!(
+        machine.engine.turn_on(&location),
+        Err(TurnOnError::PaymentRequired)
+    );
+    off(&machine.engine);
+    let first = stub.seen("POST", "/bootstrap").remove(0);
+    let identity: Value = serde_json::from_slice(&first.body).unwrap();
+    let device = identity["device_id"].as_str().unwrap();
+    let opened = std::cell::Cell::new(false);
+    machine
+        .engine
+        .open_billing_checkout(|url| {
+            assert_eq!(url, "https://checkout.stripe.com/c/pay/cs_setup");
+            opened.set(true);
+        })
+        .unwrap();
+    assert!(opened.get());
+    machine.engine.stop_checked(false).unwrap();
+    assert_eq!(
+        machine.engine.billing_status().unwrap().state,
+        BillingState::Required
+    );
+    assert_eq!(
+        machine.engine.turn_on(&location),
+        Err(TurnOnError::PaymentRequired)
+    );
+    off(&machine.engine);
+    restart(&mut machine);
+    off(&machine.engine);
+    paid.store(true, Ordering::Release);
+    assert!(
+        machine
+            .engine
+            .open_billing_checkout(|_| panic!("duplicate checkout"))
+            .is_err()
+    );
+    assert_eq!(stub.seen("POST", "/billing/checkout").len(), 1);
+    assert_eq!(
+        machine.engine.billing_status().unwrap().state,
+        BillingState::Active
+    );
+    off(&machine.engine);
+
+    disk.fail(true);
+    assert!(matches!(
+        machine.engine.turn_on(&location),
+        Err(TurnOnError::Relay(_))
+    ));
+    assert!(created.load(Ordering::Acquire));
+    disk.fail(false);
+    off(&machine.engine);
+    restart(&mut machine);
+    off(&machine.engine);
+    machine.engine.turn_on(&location).unwrap();
+    assert!(machine.engine.enabled());
+    assert!(!machine.engine.published().view.pending_subscription());
+    assert!(machine.engine.doc.lock().pending_relay_devices.is_empty());
+    assert_eq!(machine.dev_id(), device);
+    let words = machine.words();
+    assert_eq!(words.split_whitespace().count(), 24);
+    for request in stub.seen("POST", "") {
+        assert_eq!(request.headers["x-ardia-device"], device);
+        assert_eq!(request.path.split('/').nth(3), first.path.split('/').nth(3));
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["ed25519_pub"], identity["ed25519_pub"]);
+        if request.path.ends_with("/bootstrap") {
+            assert_eq!(body, identity);
+        }
+    }
+    restart(&mut machine);
+    assert_eq!(machine.words(), words);
+    machine.cycles(1);
+    assert_eq!(machine.state(), SyncState::Updated);
+}
+
+#[test]
+fn canceled_relay_setup_is_scoped_to_its_relay_and_never_replaces_missing_keys() {
+    use super::relay::stub::{Reply, StubRelay};
+    use ardia_state::sync_api::relay_location;
+    let paid = StubRelay::scripted(|request| {
+        request
+            .is("POST", "/bootstrap")
+            .then(|| Reply::Json(402, serde_json::json!({})))
+    });
+    let free = StubRelay::start();
+    let machine = mac("Desktop");
+    let location = relay_location(&paid.url);
+    assert_eq!(
+        machine.engine.turn_on(&location),
+        Err(TurnOnError::PaymentRequired)
+    );
+    let device = machine.engine.doc.lock().pending_relay_devices[&paid.url].clone();
+    machine.engine.stop_checked(false).unwrap();
+    machine.engine.turn_on(&relay_location(&free.url)).unwrap();
+    assert_ne!(machine.dev_id(), device);
+    assert!(!machine.engine.published().view.pending_subscription());
+    machine.engine.stop_checked(false).unwrap();
+    machine.engine.set_folder(&location).unwrap();
+    assert!(machine.engine.published().view.pending_subscription());
+    assert!(super::relay::Relay::device_key_gone(
+        machine.engine.key_store.as_ref(),
+        &device
+    ));
+    assert!(machine.engine.billing_status().is_err());
+    assert!(machine.engine.turn_on(&location).is_err());
+    assert!(!machine.engine.enabled());
+    assert_eq!(paid.seen("POST", "/bootstrap").len(), 1);
+    assert!(
+        super::relay::Relay::load_device_key(machine.engine.key_store.as_ref(), &device)
+            .unwrap()
+            .is_none()
+    );
+}

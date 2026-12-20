@@ -25,8 +25,8 @@ use crate::primitives::text_input::{InputEvent, TextInput};
 use crate::primitives::tokens::{SheetSize, line_height, radius, space, type_size};
 use crate::settings::SettingsWindowView;
 use crate::sync_api::{
-    FolderInfo, PhraseText, RemoteProfile, SyncAction, SyncAnswer, SyncState, SyncedDevice,
-    device_detail, looking_for_profiles,
+    FolderInfo, PhraseText, RemoteProfile, SyncAction, SyncAnswer, SyncSetup, SyncState,
+    SyncedDevice, device_detail, looking_for_profiles,
 };
 
 mod phrase;
@@ -149,7 +149,7 @@ pub struct SyncUi {
     pub failure: Option<String>,
     pub recreating: bool,
     pub recreated: Option<(String, bool)>,
-    seen: Option<(bool, SyncState, Option<String>)>,
+    seen: Option<(bool, SyncState, Option<String>, SyncSetup)>,
     tick: Option<gpui::Task<()>>,
     phrase_watch: Option<gpui::Subscription>,
     pairing: pairing::PairingUi,
@@ -213,7 +213,12 @@ pub fn start(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>
 
 pub fn refresh(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) -> bool {
     let status = &view.sync_status;
-    let key = (status.enabled, status.engine.state, status.folder.clone());
+    let key = (
+        status.enabled,
+        status.engine.state,
+        status.folder.clone(),
+        status.engine.setup,
+    );
     if view.sync.seen.as_ref() == Some(&key) {
         return false;
     }
@@ -451,17 +456,25 @@ fn turn_on(
     }) else {
         return;
     };
+    let retry = view.sync_status.engine.pending_subscription() && !view.sync.billing.dismissed;
     view.sync.turning_on = true;
+    view.sync.billing.dismissed = false;
+    view.sync.billing.error = None;
     view.sync.failure = None;
     ask(
         view,
         SyncAction::TurnOn { folder },
         cx,
-        |view, answer, cx| {
+        move |view, answer, cx| {
             view.sync.turning_on = false;
             match answer {
                 SyncAnswer::Failed(problem) => view.sync.failure = Some(problem),
-                _ => {
+                SyncAnswer::PaymentRequired if retry => {
+                    view.sync.failure = Some(
+                        "Sync couldn’t confirm your subscription. Try again in a moment.".into(),
+                    );
+                }
+                SyncAnswer::Done => {
                     view.sync.sheet = Some(SyncSheet::recovery_kit());
                     ask(
                         view,
@@ -480,6 +493,7 @@ fn turn_on(
                         },
                     );
                 }
+                _ => (),
             }
         },
     );
@@ -1772,6 +1786,19 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             .into_any_element();
     }
     if !status.enabled {
+        if engine.pending_subscription() && !view.sync.billing.dismissed {
+            let rows = vec![billing::setup_row(view, &p)];
+            out = out.child(crate::primitives::list::group(&p, lit(view, rows)));
+            if let Some(problem) = view
+                .sync
+                .failure
+                .clone()
+                .or_else(|| view.sync.billing.error.clone())
+            {
+                out = out.child(caption(&p, problem, true));
+            }
+            return out.into_any_element();
+        }
         let has_data = info.as_ref().is_some_and(|i| i.has_sync_data);
         let no_icloud = no_icloud(info.as_ref());
         let using_relay = info
