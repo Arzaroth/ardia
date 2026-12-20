@@ -1,5 +1,5 @@
 use ardia_state::model::EffectiveLayout;
-use ardia_theme::layout::{concentric_radius, lights, tab_strip};
+use ardia_theme::layout::{lights, page_corner_radius, peek_corner_radius, tab_strip};
 
 use crate::window::layout::{
     ChromeLayout, LayoutInput, PEEK_OVERRUN, Rect, STRIP_PEEK_HEIGHT, WINDOW_CORNER_RADIUS,
@@ -106,9 +106,9 @@ fn hidden_chrome_leaves_one_even_concentric_bezel_on_all_four_sides() {
         assert!(
             near(
                 laid.frame.radius,
-                concentric_radius(input.window_radius, inset)
+                page_corner_radius(input.window_radius, inset)
             ),
-            "{case}: the page corner {} is not concentric with the window corner",
+            "{case}: the page corner {} doesn't follow the window corner",
             laid.frame.radius
         );
         assert!(laid.sidebar.is_none() && laid.strip.is_none(), "{case}");
@@ -130,7 +130,7 @@ fn every_floating_card_rests_one_even_inset_from_the_window_with_a_concentric_co
             near(gap.left, gap.top) && near(gap.top, gap.bottom),
             "{case}: {gap:?}"
         );
-        let want_radius = (input.window_radius.max(laid.frame.inset) - gap.left).max(0.0);
+        let want_radius = peek_corner_radius(input.window_radius, laid.frame.inset);
         assert!(
             near(gap.radius, want_radius),
             "{case}: the floating corner {} is not concentric (want {want_radius})",

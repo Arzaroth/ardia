@@ -96,14 +96,11 @@ pub struct PageFrame {
 impl PageFrame {
     pub fn concentric(inset: f32, window_radius: f32) -> Self {
         let inset = inset.max(0.0);
-        let window_radius = window_radius.max(0.0);
-        let peek_gap = inset.max(MIN_PEEK_GAP);
-        if inset > 0.0 && window_radius <= inset {
-            return Self::with_radii(inset, window_radius, window_radius);
-        }
-        let corner = (window_radius - inset).max(0.0);
-        let peek_radius = (corner + inset - peek_gap).max(0.0);
-        Self::with_radii(inset, concentric_radius(window_radius, inset), peek_radius)
+        Self::with_radii(
+            inset,
+            page_corner_radius(window_radius, inset),
+            peek_corner_radius(window_radius, inset),
+        )
     }
 
     pub fn default_window(inset: f32) -> Self {
@@ -142,6 +139,27 @@ impl PageFrame {
     pub fn peek_hold_width(&self, sidebar_width: f32) -> f32 {
         self.peek.left + sidebar_width + PEEK_HOLD_SLACK
     }
+}
+
+fn swallows_the_window_corner(window_radius: f32, inset: f32) -> bool {
+    inset > 0.0 && window_radius.max(0.0) <= inset
+}
+
+pub fn page_corner_radius(window_radius: f32, inset: f32) -> f32 {
+    if swallows_the_window_corner(window_radius, inset) {
+        window_radius.max(0.0)
+    } else {
+        concentric_radius(window_radius, inset)
+    }
+}
+
+pub fn peek_corner_radius(window_radius: f32, inset: f32) -> f32 {
+    let inset = inset.max(0.0);
+    let window_radius = window_radius.max(0.0);
+    if swallows_the_window_corner(window_radius, inset) {
+        return window_radius;
+    }
+    (window_radius - inset.max(MIN_PEEK_GAP)).max(0.0)
 }
 
 pub fn concentric_radius(outer_radius: f32, gap: f32) -> f32 {
