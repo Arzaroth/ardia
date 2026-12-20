@@ -3198,6 +3198,30 @@ class LinuxAppHost : public BrowserCollectionObserver,
       reply.SendDict(OkDict());
       return;
     }
+    if (verb == "wayland.dragTab") {
+      uint32_t serial = 0;
+      if (!base::StringToUint(StringArg(args, "serial"), &serial)) {
+        reply.SendError("invalid pointer serial");
+        return;
+      }
+      linux_app::WaylandTabDrag(
+          window_handle, serial,
+          base::BindOnce(
+              [](AppReply reply, uint64_t surface, float x, float y) {
+                base::DictValue result = OkDict();
+                result.Set("surface", FormatDecimalUint64(surface));
+                result.Set("x", x);
+                result.Set("y", y);
+                reply.SendDict(std::move(result));
+              },
+              std::move(reply)));
+      return;
+    }
+    if (verb == "wayland.cancelTabDrag") {
+      linux_app::WaylandTabDrag(window_handle, 0, {});
+      reply.SendDict(OkDict());
+      return;
+    }
     if (verb == "wayland.watchPages") {
       WatchPages(std::move(reply));
       return;

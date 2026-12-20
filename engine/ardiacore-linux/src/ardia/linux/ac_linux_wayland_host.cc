@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <string_view>
+#include <utility>
 
 #include "base/no_destructor.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -30,6 +31,9 @@ extern bool (*g_ardia_wayland_hosted_key_claimed)(uint32_t time, uint32_t key);
 
 namespace ui {
 void* ArdiaWaylandDisplay();
+void ArdiaWaylandTabDrag(void* origin,
+                         uint32_t serial,
+                         base::OnceCallback<void(uint64_t, float, float)> done);
 void* ArdiaWaylandHostedSurface(gfx::AcceleratedWidget widget);
 void* ArdiaWaylandHostedHostSurface(gfx::AcceleratedWidget widget);
 bool ArdiaWaylandHostedAttach(gfx::AcceleratedWidget widget,
@@ -138,6 +142,16 @@ void RememberWaylandHost(uint64_t handle, const WaylandHostWindow& host) {
   Hosts()[handle] = host;
 }
 
+void WaylandTabDrag(uint64_t handle,
+                    uint32_t serial,
+                    base::OnceCallback<void(uint64_t, float, float)> done) {
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+  if (auto host = WaylandHostOf(handle)) {
+    ui::ArdiaWaylandTabDrag(host->surface, serial, std::move(done));
+  }
+#endif
+}
+
 void ForgetWaylandHost(uint64_t handle) {
   auto found = Hosts().find(handle);
   if (found == Hosts().end()) {
@@ -146,6 +160,7 @@ void ForgetWaylandHost(uint64_t handle) {
   const WaylandHostWindow host = found->second;
   Hosts().erase(found);
 #if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+  ui::ArdiaWaylandTabDrag(host.surface, 0, {});
   ui::ArdiaWaylandHostGone(host.surface);
 #endif
 }
