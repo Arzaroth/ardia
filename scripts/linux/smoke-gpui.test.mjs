@@ -992,12 +992,22 @@ test("every X11 helper checks that XOpenDisplay opened the display before using 
   assert.ok(sources.length >= 4, sources.map(([name]) => name).join(", "));
   for (const [name, source] of sources) {
     const lines = source.split("\n");
+    const calls = lines.filter((line) => line.includes("XOpenDisplay(")).length;
     const opens = lines.flatMap((line, index) => {
       const opened = line.match(/^\s*([\w.]+) = \w+\.XOpenDisplay\(/);
-      return opened ? [[opened[1], lines[index + 1] ?? ""]] : [];
+      return opened ? [[opened[1], index]] : [];
     });
     assert.ok(opens.length > 0, `${name} no longer opens a display; drop it from this check`);
-    for (const [handle, next] of opens) assert.match(next, new RegExp(`^\\s*if not ${handle.replace(".", "\\.")}:`), `${name} uses ${handle} without checking XOpenDisplay returned one`);
+    assert.equal(opens.length, calls, `${name} calls XOpenDisplay in a form this check can't follow; assign it to a handle on its own line`);
+    for (const [handle, index] of opens) {
+      const guard = lines[index + 1] ?? "";
+      assert.match(guard, new RegExp(`^\\s*if not ${handle.replace(".", "\\.")}:`), `${name} uses ${handle} without checking XOpenDisplay returned one`);
+      const depth = guard.match(/^\s*/)[0].length;
+      const rest = lines.slice(index + 2).filter((line) => line.trim());
+      const end = rest.findIndex((line) => line.match(/^\s*/)[0].length <= depth);
+      const branch = end === -1 ? rest : rest.slice(0, end);
+      assert.ok(branch.some((line) => /^\s*(raise\b|return\b|sys\.exit\()/.test(line)), `${name} goes on using ${handle} after XOpenDisplay failed; raise, return or exit in that branch`);
+    }
   }
 });
 
