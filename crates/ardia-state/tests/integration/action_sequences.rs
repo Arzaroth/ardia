@@ -487,18 +487,19 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             profile: pick(&p.profiles, *pr)?,
         },
         Op::Settings(k) => Action::UpdateSettings {
-            patch: match k % 6 {
+            patch: match k % 7 {
                 0 => SettingsPatch::new().set(
                     "newTabPosition",
-                    NewTabPosition::ALL[usize::from(*k) / 6 % 3],
+                    NewTabPosition::ALL[usize::from(*k) / 7 % 3],
                 ),
                 1 => SettingsPatch::new().set(
                     "afterClosingTab",
-                    AfterClosingTab::ALL[usize::from(*k) / 6 % 3],
+                    AfterClosingTab::ALL[usize::from(*k) / 7 % 3],
                 ),
                 2 => SettingsPatch::new().set("autoHideTabs", k % 10 < 5),
                 3 => SettingsPatch::new().set("pinnedTabsReopenAtPinnedUrl", k % 10 < 5),
                 4 => SettingsPatch::new().set("shareTabsAcrossWindows", k % 10 < 5),
+                5 => SettingsPatch::new().set("cmdClickCreatesTabGroup", k % 10 < 5),
                 _ => SettingsPatch::new().set("restoreSession", k % 10 < 5),
             },
             from_sync: k % 7 == 0,
@@ -861,6 +862,58 @@ fn moving_a_split_group_to_another_profile_keeps_its_panes_unpinned() {
         .split_of(panes[0].as_str())
         .expect("the moved split");
     assert_eq!(&split.tab_ids(), panes);
+}
+
+#[test]
+fn forgetting_a_tab_after_duplicating_a_pinned_automatic_group_keeps_pins_on_top() {
+    use Op::*;
+    replay(&[
+        Settings(5),
+        Close(vec![0], true),
+        OpenWindow(0, false),
+        NewTab(0, false, Some(0), true),
+        OpenWindow(1, false),
+        MoveGroup(0, None, true, None),
+        DuplicateGroup(0),
+        ForgetTabs(vec![5]),
+    ]);
+}
+
+#[test]
+fn a_moved_top_app_merged_with_its_blank_mirror_keeps_its_page_as_home() {
+    use Op::*;
+    for asleep in [false, true] {
+        let mut ops = vec![
+            OpenWindow(0, false),
+            Pin(151, 1),
+            Move(121, 188, 1),
+            Commit(187, false),
+        ];
+        if asleep {
+            ops.extend([Activate(0), Sleep(1)]);
+        }
+        ops.extend([Pin(0, 2), Group(vec![16, 189])]);
+        let mut w = World::new();
+        w.open();
+        for op in &ops {
+            if let Some(action) = action(&w.state, op) {
+                w.act(action);
+            }
+        }
+        let tiles: Vec<_> = w
+            .state
+            .tabs
+            .values()
+            .filter(|t| t.pin.is_some())
+            .map(|t| (t.url.as_str(), t.pinned_url.as_deref()))
+            .collect();
+        assert_eq!(
+            tiles,
+            [("https://commit2.com/", Some("https://commit2.com/"))],
+            "asleep: {asleep}"
+        );
+        restores_each_window_unchanged(&ops).unwrap();
+    }
 }
 
 #[test]
