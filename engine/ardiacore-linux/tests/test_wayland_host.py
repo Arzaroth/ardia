@@ -77,6 +77,15 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('drag->offer->Receive(TabDrag::kMime)', device)
         self.assertIn('drag->offer->FinishOffer()', device)
 
+    def test_only_unhandled_drags_can_become_desktop_drops(self):
+        patch = PATCH.with_name('chromium-linux-wayland-tab-drag.patch').read_text()
+        device = added_lines(patch, 'ui/ozone/platform/wayland/host/wayland_data_device.cc')
+        self.assertIn('OnDataSourceDropPerformed', device)
+        self.assertIn('drop_performed = true;', device)
+        self.assertIn('drag->received_drop = true;', device)
+        self.assertRegex(device, r'if \(completed && received_drop\) \{\s*std::move\(done\).Run\(surface,')
+        self.assertRegex(device, r'if \(!completed && !drop_performed && !offer\) \{\s*std::move\(done\).Run\(0, 0, 0\)')
+
     def test_a_page_is_shown_inactive_only_after_it_is_attached_and_sized(self):
         source = (LINUX / 'ac_linux_wayland_host.cc').read_text()
         body = source[source.index('bool ShowWaylandPageInParent('):]

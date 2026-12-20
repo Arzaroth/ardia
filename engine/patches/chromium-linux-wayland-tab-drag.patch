@@ -47,7 +47,7 @@
  #include "ui/ozone/platform/wayland/host/wayland_data_drag_controller.h"
  #include "ui/ozone/platform/wayland/host/wayland_data_offer.h"
  #include "ui/ozone/platform/wayland/host/wayland_data_source.h"
-@@ -23,6 +26,61 @@
+@@ -23,6 +26,70 @@
  #include "ui/ozone/platform/wayland/host/wayland_window.h"
  
  namespace ui {
@@ -61,10 +61,18 @@
 +    std::move(send).Run({});
 +  }
 +
-+  void OnDataSourceFinish(WaylandDataSource*, base::TimeTicks, bool) override {
++  void OnDataSourceDropPerformed(WaylandDataSource*, base::TimeTicks) override {
++    drop_performed = true;
++  }
++
++  void OnDataSourceFinish(WaylandDataSource*,
++                          base::TimeTicks,
++                          bool completed) override {
 +    auto drag = std::move(device->tab_drag_);
-+    if (dropped || !offer) {
++    if (completed && received_drop) {
 +      std::move(done).Run(surface, position.x(), position.y());
++    } else if (!completed && !drop_performed && !offer) {
++      std::move(done).Run(0, 0, 0);
 +    }
 +  }
 +
@@ -75,7 +83,8 @@
 +  std::unique_ptr<WaylandDataOffer> offer;
 +  uint64_t surface = 0;
 +  gfx::PointF position;
-+  bool dropped = false;
++  bool received_drop = false;
++  bool drop_performed = false;
 +};
 +
 +void WaylandDataDevice::StartTabDrag(
@@ -109,7 +118,7 @@
  
  WaylandDataDevice::WaylandDataDevice(WaylandConnection* connection,
                                       wl_data_device* data_device)
-@@ -79,7 +137,7 @@
+@@ -79,7 +146,7 @@
    // Starting wayland drag sessions require clients to provide a drag delegate.
    // The delegate is explicitly reset by the client when the wayland drag
    // session has ended.
@@ -118,7 +127,7 @@
  }
  
  // static
-@@ -100,6 +158,20 @@
+@@ -100,6 +167,20 @@
                                  wl_fixed_t y,
                                  wl_data_offer* offer) {
    auto* self = static_cast<WaylandDataDevice*>(data);
@@ -139,7 +148,7 @@
    WaylandWindow* window = wl::RootWindowFromWlSurface(surface);
  
    // During Chrome's tab dragging, when a browser window is quickly snapped in
-@@ -136,6 +208,10 @@
+@@ -136,6 +217,10 @@
                                   wl_fixed_t x,
                                   wl_fixed_t y) {
    auto* self = static_cast<WaylandDataDevice*>(data);
@@ -150,13 +159,13 @@
    if (self->drag_delegate_) {
      self->drag_delegate_->OnDragMotion(
          gfx::PointF(wl_fixed_to_double(x), wl_fixed_to_double(y)),
-@@ -147,6 +223,15 @@
+@@ -147,6 +232,15 @@
    // drop event doesn't have timestamp. Use EventTimeForNow().
    const auto timestamp = EventTimeForNow();
    auto* self = static_cast<WaylandDataDevice*>(data);
 +  if (auto* drag = self->tab_drag_.get()) {
 +    if (drag->offer) {
-+      drag->dropped = true;
++      drag->received_drop = true;
 +      drag->offer->Receive(TabDrag::kMime);
 +      drag->offer->FinishOffer();
 +      self->connection()->Flush();
@@ -166,12 +175,12 @@
    if (self->drag_delegate_) {
      self->drag_delegate_->OnDragDrop(timestamp);
      self->connection()->Flush();
-@@ -157,6 +242,13 @@
+@@ -157,6 +251,13 @@
    // leave event doesn't have timestamp. Use EventTimeForNow().
    const auto timestamp = EventTimeForNow();
    auto* self = static_cast<WaylandDataDevice*>(data);
 +  if (auto* drag = self->tab_drag_.get()) {
-+    if (!drag->dropped) {
++    if (!drag->received_drop) {
 +      drag->surface = 0;
 +      drag->offer.reset();
 +    }
