@@ -894,6 +894,46 @@ impl Tx<'_> {
         }
     }
 
+    pub(super) fn restore_index(&self, window: &WindowId, entry: &ClosedTab) -> Option<usize> {
+        let earlier = |same_profile: bool, index: usize| {
+            entry.close_batch.as_deref().map_or(0, |batch| {
+                self.s
+                    .closed
+                    .tabs
+                    .iter()
+                    .chain(self.s.closed.cleaned_tabs.iter())
+                    .chain(
+                        self.s
+                            .closed
+                            .private_cleaned
+                            .get(window)
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .filter(|other| {
+                        other.id != entry.id
+                            && other.close_batch.as_deref() == Some(batch)
+                            && other.window_id == entry.window_id
+                            && (!same_profile || other.tab.profile_id == entry.tab.profile_id)
+                            && if same_profile {
+                                other.profile_index.is_some_and(|opi| opi < index)
+                            } else {
+                                other.index < index
+                            }
+                    })
+                    .count()
+            })
+        };
+        match entry.profile_index {
+            Some(pi) => self.index_for_profile_index(
+                window,
+                &entry.tab.profile_id,
+                pi.saturating_sub(earlier(true, pi)),
+            ),
+            None => Some(entry.index.saturating_sub(earlier(false, entry.index))),
+        }
+    }
+
     pub(super) fn is_tile(&self, id: &TabId) -> bool {
         self.s
             .tabs

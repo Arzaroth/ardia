@@ -319,27 +319,17 @@ fn batch_close_and_reopen_preserve_order_and_selection() {
     h.world.act(Action::ReopenClosed {
         window: Some(h.window.clone()),
     });
-    h.assert_invariants();
-    assert_eq!(
-        h.mobile_urls(),
-        vec![
-            "https://a.test/".to_owned(),
-            "https://b.test/".to_owned(),
-            "https://c.test/".to_owned(),
-            "https://d.test/".to_owned(),
-        ]
-    );
+    h.assert_parity();
     assert_eq!(
         h.desktop_urls(),
         vec![
             "https://a.test/".to_owned(),
             "https://b.test/".to_owned(),
-            "https://d.test/".to_owned(),
             "https://c.test/".to_owned(),
+            "https://d.test/".to_owned(),
         ]
     );
     assert_eq!(h.desktop_active_url().as_deref(), Some("https://b.test/"));
-    assert_eq!(h.mobile_active_url().as_deref(), Some("https://b.test/"));
 }
 
 #[test]

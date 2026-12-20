@@ -434,13 +434,9 @@ impl Tx<'_> {
         };
         let profile_ok = entry.tab.profile_id.is_incognito()
             || self.s.profiles.contains_key(&entry.tab.profile_id);
-        let index = if window == entry.window_id && profile_ok {
-            entry.profile_index.map_or(Some(entry.index), |pi| {
-                self.index_for_profile_index(&window, &entry.tab.profile_id, pi)
-            })
-        } else {
-            None
-        };
+        let index = (window == entry.window_id && profile_ok)
+            .then(|| self.restore_index(&window, entry))
+            .flatten();
         let mut snapshot = TabSnapshot {
             pin: None,
             ..entry.tab.clone()
