@@ -190,6 +190,7 @@ release_output_entry() {
     Ardia-*-linux-${cpu}.rpm|Ardia-*-linux-${cpu}.rpm.sha256|Ardia-*-linux-${cpu}.flatpak|Ardia-*-linux-${cpu}.flatpak.sha256) return 0 ;;
     ardia-bin-*.src.tar.gz|ardia-bin-*.src.tar.gz.sha256) return 0 ;;
     ardia-cli-*-linux-${cpu}.tar.gz|ardia-cli-*-linux-${cpu}.tar.gz.sha256) return 0 ;;
+    Ardia-*-linux-${cpu}-symbols.tar.xz|Ardia-*-linux-${cpu}-symbols.tar.xz.sha256|.Ardia-*-linux-${cpu}-symbols.tar.xz.partial) return 0 ;;
     Ardia-*-linux${suffix}-update.txt|Ardia-*-linux${suffix}-update.txt.sig) return 0 ;;
     ardia-rpm${suffix}-repodata-*) return 0 ;;
   esac
@@ -415,7 +416,7 @@ stage_dir=""
 symbols_dropped=""
 if builds_lane tar; then
   if [ -f "$app_lib.debug" ]; then
-    python3 -I scripts/linux/app_symbols.py pack "$out/$symbols_name" "$app_lib.debug" >/dev/null \
+    python3 -I scripts/linux/app_symbols.py pack "$out/$symbols_name" "$app_lib" >/dev/null \
       || die "packing the app library's symbols into $symbols_name failed (above)"
     built_names+=("$symbols_name")
   else

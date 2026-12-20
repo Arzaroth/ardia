@@ -178,10 +178,13 @@ def check_update_verify(path, cpu=runtime_files.TARGET_CPU):
     problem = static_executable_problem(path.read_bytes(), cpu=cpu)
     if problem:
         raise ValueError(f'{path} {problem}')
+    if runs_here(cpu):
+        check_verifier_runs(path)
     if runtime_files.build_id(path) is None:
         raise ValueError(f'{path} has no GNU build ID: build it with scripts/linux/update-verify.sh, which links it with --build-id=sha1')
-    if not runs_here(cpu):
-        return
+
+
+def check_verifier_runs(path):
     env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
     for args, status, line in [(['version', '0.2.0'], 0, 'ok\n'), (['version', 'v0.2.0'], 1, 'failed version\n')]:
         try:

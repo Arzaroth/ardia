@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""usage: scripts/linux/app_symbols.py split LIBRARY OUT_DIR | pack ARCHIVE DEBUG_FILE...
+"""usage: scripts/linux/app_symbols.py split LIBRARY OUT_DIR | pack ARCHIVE LIBRARY...
 
 split refuses a LIBRARY linked without a GNU build ID (-Wl,--build-id=sha1),
 then writes OUT_DIR/<name>, LIBRARY stripped of its symbol table, and
@@ -7,8 +7,9 @@ OUT_DIR/<name>.debug, the symbols objcopy --only-keep-debug kept, so the
 <name>+0x... frames of a Linux backtrace can be named. It prints the
 stripped path. Needs objcopy (binutils), or the one OBJCOPY names.
 
-pack writes ARCHIVE (.tar.xz) holding each DEBUG_FILE as
-.build-id/<xx>/<rest>.debug, the layout of the engine's symbols archive,
+pack writes ARCHIVE (.tar.xz) holding the <LIBRARY>.debug split wrote
+beside each LIBRARY, refusing a symlink or one whose build ID differs from
+the library's, as .build-id/<xx>/<rest>.debug, the layout of the engine's symbols archive,
 which eu-stack --debuginfo-path, gdb and scripts/linux/symbolize.py read,
 plus symbols.json naming each file's build ID.
 """
@@ -41,20 +42,29 @@ def split(library, out_dir):
     return shipped
 
 
-def pack(archive, debug_files):
+def pack(archive, libraries):
     kept = []
     partial = archive.with_name(f'.{archive.name}.partial')
-    with tarfile.open(partial, 'w:xz') as packed:
-        for debug in debug_files:
-            found = runtime_files.build_id(debug)
-            if found is None:
-                raise ValueError(f'{debug} has no GNU build ID, so no backtrace could find it')
-            packed.add(debug, arcname=f'.build-id/{found[:2]}/{found[2:]}.debug', filter=_owned_by_root)
-            kept.append({'file': debug.name.removesuffix('.debug'), 'build_id': found})
-        listing = (json.dumps(sorted(kept, key=lambda entry: entry['file']), indent=2) + '\n').encode()
-        info = _owned_by_root(tarfile.TarInfo('symbols.json'))
-        info.size = len(listing)
-        packed.addfile(info, io.BytesIO(listing))
+    try:
+        with tarfile.open(partial, 'w:xz') as packed:
+            for library in libraries:
+                debug = library.with_name(f'{library.name}.debug')
+                if debug.is_symlink() or not debug.is_file():
+                    raise ValueError(f'{debug} is not a regular file beside {library}: split it with app_symbols.py split')
+                found = runtime_files.build_id(library)
+                if found is None:
+                    raise ValueError(f'{library} has no GNU build ID, so no backtrace could find its symbols')
+                if runtime_files.build_id(debug) != found:
+                    raise ValueError(f'{debug} is not the symbols of {library} (build ID {found}): split that library again')
+                packed.add(debug, arcname=f'.build-id/{found[:2]}/{found[2:]}.debug', filter=_owned_by_root)
+                kept.append({'file': library.name, 'build_id': found})
+            listing = (json.dumps(sorted(kept, key=lambda entry: entry['file']), indent=2) + '\n').encode()
+            info = _owned_by_root(tarfile.TarInfo('symbols.json'))
+            info.size = len(listing)
+            packed.addfile(info, io.BytesIO(listing))
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     os.replace(partial, archive)
     return kept
 

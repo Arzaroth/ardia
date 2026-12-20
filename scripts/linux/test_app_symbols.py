@@ -68,15 +68,36 @@ class BuildIdTests(unittest.TestCase):
         self.assertFalse((self.root / 'shipped').exists())
 
     def test_pack_lays_debug_files_out_by_build_id(self):
-        debug = self.elf('libardia_app_host.so.debug', elf_fixture.elf_needing('GLIBC_2.28'))
+        library = self.elf('libardia_app_host.so', elf_fixture.elf_needing('GLIBC_2.28'))
+        self.elf('libardia_app_host.so.debug', elf_fixture.elf_needing('GLIBC_2.28'))
         archive = self.root / 'Ardia-1.0.0-linux-x64-symbols.tar.xz'
-        app_symbols.pack(archive, [debug])
+        app_symbols.pack(archive, [library])
         found = elf_fixture.BUILD_ID.hex()
         with tarfile.open(archive) as packed:
             self.assertEqual(sorted(packed.getnames()), sorted([f'.build-id/{found[:2]}/{found[2:]}.debug', 'symbols.json']))
             self.assertEqual(json.loads(packed.extractfile('symbols.json').read()), [{'file': 'libardia_app_host.so', 'build_id': found}])
             self.assertEqual({(member.uid, member.mtime) for member in packed.getmembers()}, {(0, 0)})
         self.assertEqual(list(self.root.glob('.*.partial')), [])
+
+    def test_pack_refuses_symbols_that_are_not_the_shipped_librarys(self):
+        library = self.elf('libardia_app_host.so', elf_fixture.elf_needing('GLIBC_2.28'))
+        archive = self.root / 'Ardia-1.0.0-linux-x64-symbols.tar.xz'
+        other = elf_fixture.elf_needing('GLIBC_2.28', notes=elf_fixture.gnu_note(bytes(range(20))))
+        stale = self.elf('elsewhere.debug', other)
+        cases = {
+            'missing': (lambda debug: None, 'is not a regular file'),
+            'stale': (lambda debug: debug.write_bytes(other), 'is not the symbols of'),
+            'symlink': (lambda debug: debug.symlink_to(stale), 'is not a regular file'),
+        }
+        for name, (place, problem) in cases.items():
+            with self.subTest(name):
+                debug = library.with_name('libardia_app_host.so.debug')
+                debug.unlink(missing_ok=True)
+                place(debug)
+                with self.assertRaisesRegex(ValueError, problem):
+                    app_symbols.pack(archive, [library])
+                self.assertFalse(archive.exists())
+                self.assertEqual(list(self.root.glob('.*.partial')), [])
 
 
 @unittest.skipIf(MISSING_LINK_TOOLS and not LINK_TOOLS_REQUIRED, f'needs Linux with {", ".join(LINK_TOOLS)}')
@@ -109,6 +130,8 @@ class RealSplitTests(unittest.TestCase):
         symbols = subprocess.run(['readelf', '-s', '-W', str(debug)], capture_output=True, text=True, check=True).stdout
         self.assertIn('ardia_named_frame', symbols)
         self.assertEqual(runtime_files.build_id(debug), found)
+        archive = self.root / 'symbols.tar.xz'
+        self.assertEqual(app_symbols.pack(archive, [shipped]), [{'file': shipped.name, 'build_id': found}])
 
     def test_a_library_linked_without_a_build_id_is_refused(self):
         library = self.link('-Wl,--build-id=none')
