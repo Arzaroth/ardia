@@ -89,3 +89,26 @@ fn the_switcher_holds_a_viewless_pages_keys_and_hands_the_picked_page_the_keyboa
         "the page the switcher picked gets the keyboard back: {asks:?}"
     );
 }
+
+#[gpui::test]
+fn a_page_focus_request_still_pending_when_the_switcher_opens_leaves_the_keyboard_with_it(
+    cx: &mut TestAppContext,
+) {
+    let (browser, first, second) = two_viewless_pages(cx);
+    let before = browser.host.page_focus_asks().len();
+    browser.activate_tab(cx, &first);
+    browser.keys(cx, "ctrl-tab");
+    assert!(crate::sidebar::tab_switcher::is_open(
+        browser.window.as_str()
+    ));
+    frames(&browser, cx, 4);
+    let while_open = browser.host.page_focus_asks().split_off(before);
+    assert!(
+        while_open.is_empty(),
+        "a request queued before the switcher opened would hand the page the keyboard and cancel the switcher: {while_open:?}"
+    );
+    let asks = asks_after(&browser, cx, |browser, cx| browser.keys(cx, "enter"));
+    let picked = browser.active();
+    assert_eq!(picked, second);
+    assert_eq!(asks.last(), Some(&picked), "{asks:?}");
+}

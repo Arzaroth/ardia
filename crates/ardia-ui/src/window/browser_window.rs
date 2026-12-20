@@ -3529,11 +3529,13 @@ impl BrowserWindowView {
                 .page_views_never_attach()
                 .then(|| self.focus.clone())
         });
+        let switcher = self.window_id.clone();
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, _| {
-                if page_focus
-                    .as_ref()
-                    .is_some_and(|handle| !handle.is_focused(window))
+                if crate::sidebar::tab_switcher::is_open(switcher.as_str())
+                    || page_focus
+                        .as_ref()
+                        .is_some_and(|handle| !handle.is_focused(window))
                 {
                     ardia_telemetry::counts::count("page_focus_requests_dropped_for_chrome");
                     return;
