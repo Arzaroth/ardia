@@ -1,3 +1,5 @@
+use ardia_browsing_core::tab_lifecycle::{LifecyclePolicy, after_reopen};
+
 use super::*;
 
 pub const CLEAR_SELECTED_TAB_CLOSES: &str = "clear_selected_tab_closes";
@@ -736,9 +738,8 @@ impl Tx<'_> {
                 })
                 .cloned()
         });
-        let shown = pin
-            .or_else(|| w.active_tab().cloned())
-            .or_else(|| w.tab_ids.first().cloned());
+        let fallback = LifecyclePolicy::desktop().reopen_fallback;
+        let shown = after_reopen(&w.tab_ids, pin.as_ref(), w.active_tab(), fallback).cloned();
         if let Some(shown) = shown {
             self.activate(&shown);
         } else {
