@@ -10,7 +10,8 @@ pub use commands::{
     commands_for_platform, find_command, validate_command_catalog, validate_params,
 };
 pub use matrix::{
-    CapabilitySupport, CompatibilityReport, check_manifest_for_platform, support_for,
+    CapabilitySupport, CompatibilityReport, check_manifest_for_platform,
+    effective_grants_for_platform, support_for,
 };
 pub use scopes::{
     BlastRadius, CapabilityKind, ManifestCapabilities, PermissionScope, PluginCapability,
@@ -488,6 +489,102 @@ mod tests {
             accumulated.insert(capability);
             let manifest = ManifestCapabilities::new(accumulated);
             assert_eq!(manifest.highest_blast_radius(), expected);
+        }
+    }
+
+    #[test]
+    fn unsupported_grants_and_full_access_stay_consistent_across_platforms() {
+        let full = PluginCapabilitySet::single(PluginCapability::FullAccess);
+        let full_manifest = ManifestCapabilities::new(full);
+        assert!(check_manifest_for_platform(&full_manifest, Platform::Desktop).is_compatible());
+        assert!(
+            authorize_command(
+                "tabs.open",
+                full,
+                Platform::Desktop,
+                &json!({ "url": "https://example.com" })
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_command(
+                "cdp.attach",
+                full,
+                Platform::Desktop,
+                &json!({ "tabId": "t1" })
+            )
+            .is_ok()
+        );
+
+        let mixed = PluginCapabilitySet::single(PluginCapability::Tabs)
+            .with(PluginCapability::FullAccess)
+            .with(PluginCapability::Process)
+            .with(PluginCapability::Cdp);
+        let mixed_manifest = ManifestCapabilities::new(mixed);
+
+        for mobile in [Platform::Ios, Platform::Android] {
+            let full_report = check_manifest_for_platform(&full_manifest, mobile);
+            assert!(!full_report.is_compatible());
+            assert!(
+                full_report
+                    .unsupported
+                    .iter()
+                    .any(|(cap, _)| *cap == PluginCapability::FullAccess)
+            );
+            assert_eq!(
+                effective_grants_for_platform(full, mobile),
+                PluginCapabilitySet::always_available()
+            );
+            assert_eq!(
+                authorize_command(
+                    "tabs.open",
+                    full,
+                    mobile,
+                    &json!({ "url": "https://example.com" })
+                ),
+                Err(CommandError::MissingCapabilities {
+                    command: "tabs.open",
+                    missing: PluginCapabilitySet::single(PluginCapability::Tabs),
+                })
+            );
+            assert!(authorize_command("storage.get", full, mobile, &json!({ "key": "k" })).is_ok());
+
+            let mixed_report = check_manifest_for_platform(&mixed_manifest, mobile);
+            assert!(!mixed_report.is_compatible());
+            let effective_mixed = effective_grants_for_platform(mixed, mobile);
+            assert!(effective_mixed.contains(PluginCapability::Tabs));
+            assert!(!effective_mixed.contains(PluginCapability::Net));
+            for (unsupported_cap, _) in &mixed_report.unsupported {
+                assert!(!effective_mixed.contains(*unsupported_cap));
+            }
+            assert!(
+                authorize_command(
+                    "tabs.open",
+                    mixed,
+                    mobile,
+                    &json!({ "url": "https://example.com" })
+                )
+                .is_ok()
+            );
+            assert_eq!(
+                authorize_command(
+                    "net.fetch",
+                    mixed,
+                    mobile,
+                    &json!({ "url": "https://example.com" })
+                ),
+                Err(CommandError::MissingCapabilities {
+                    command: "net.fetch",
+                    missing: PluginCapabilitySet::single(PluginCapability::Net),
+                })
+            );
+            assert!(matches!(
+                authorize_command("process.spawn", mixed, mobile, &json!({ "command": "ls" })),
+                Err(CommandError::UnsupportedOnPlatform {
+                    command: "process.spawn",
+                    ..
+                })
+            ));
         }
     }
 }

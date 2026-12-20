@@ -248,6 +248,15 @@ mod tests {
                 assert_eq!(check.allowed, info.available, "{}", info.id);
                 assert_eq!(check.error.is_none(), info.available, "{}", info.id);
             }
+
+            let full_access_tabs = check_plugin_command(
+                "tabs.open".to_owned(),
+                vec!["fullAccess".to_owned()],
+                platform,
+                r#"{"url":"https://example.com"}"#.to_owned(),
+            );
+            assert!(!full_access_tabs.allowed);
+            assert!(full_access_tabs.error.is_some());
         }
     }
 }

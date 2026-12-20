@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::features::Platform;
 
 pub use super::catalog::COMMANDS;
-use super::matrix::{CapabilitySupport, support_for};
+use super::matrix::{CapabilitySupport, effective_grants_for_platform, support_for};
 use super::scopes::{
     PermissionScope, PluginCapability, PluginCapabilitySet, required_capabilities,
 };
@@ -320,7 +320,7 @@ pub fn authorize_command(
         });
     }
 
-    let effective = granted.expand_implied();
+    let effective = effective_grants_for_platform(granted, platform);
     let missing = spec.required_set().difference(effective);
     if !missing.is_empty() {
         return Err(CommandError::MissingCapabilities {

@@ -105,6 +105,22 @@ impl CompatibilityReport {
 }
 
 #[must_use]
+pub fn effective_grants_for_platform(
+    granted: PluginCapabilitySet,
+    platform: Platform,
+) -> PluginCapabilitySet {
+    let available_grants: PluginCapabilitySet = granted
+        .iter()
+        .filter(|&capability| support_for(capability, platform).is_available())
+        .collect();
+    available_grants
+        .expand_implied()
+        .iter()
+        .filter(|&capability| support_for(capability, platform).is_available())
+        .collect()
+}
+
+#[must_use]
 pub fn check_manifest_for_platform(
     manifest: &ManifestCapabilities,
     platform: Platform,
