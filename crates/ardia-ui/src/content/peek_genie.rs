@@ -9,9 +9,9 @@ pub const GENIE_REST_WITHIN: f64 = 1.0;
 pub const GENIE_NECK_WIDTH: f32 = 0.12;
 pub const BOTTOM_LINK_STAGGER: f64 = 0.75;
 pub const CLOSE_FADE_SPAN: f64 = 0.4;
-pub const CHROME_REVEAL_FROM: f64 = 0.55;
-pub const CHROME_REVEAL_TO: f64 = 0.97;
-pub const CHROME_CLOSE_FADE: f64 = 0.08;
+pub const CHROME_REVEAL_PX: f32 = 40.0;
+pub const CHROME_FLUSH_PX: f32 = 2.0;
+pub const CHROME_CLOSE_FADE: f64 = 0.032;
 pub const PAGE_MESH_ROWS: usize = 36;
 pub const PAGE_MESH_COLUMNS: usize = 4;
 
@@ -45,9 +45,17 @@ pub fn remaining(t: f64, response: f64) -> f64 {
     (1.0 + wt) * (-wt).exp()
 }
 
-pub fn chrome_reveal(aways: &RowAways) -> f64 {
-    let travelled = 1.0 - aways.iter().copied().fold(0.0, f64::max);
-    smooth((travelled - CHROME_REVEAL_FROM) / (CHROME_REVEAL_TO - CHROME_REVEAL_FROM))
+pub fn chrome_reveal(mesh: &GenieMesh) -> f64 {
+    let rest = rest_grid(mesh.card);
+    let off = mesh
+        .points
+        .iter()
+        .zip(rest.points.iter())
+        .map(|(p, r)| (p[0] - r[0]).abs().max((p[1] - r[1]).abs()))
+        .fold(0.0f32, f32::max);
+    1.0 - smooth(f64::from(
+        (off - CHROME_FLUSH_PX) / (CHROME_REVEAL_PX - CHROME_FLUSH_PX),
+    ))
 }
 
 pub fn chrome_close_fade(start: f64, t: f64) -> f64 {

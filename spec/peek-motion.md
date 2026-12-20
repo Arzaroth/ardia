@@ -31,10 +31,11 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
   above it.
 - **The card's chrome is revealed by the Genie itself.** GPUI draws the bar, frame, rims, shadow and buttons (top or
   beside the card), which a Core Animation mesh can't bend, so they stay at rest and fade in with the Genie's own
-  progress (`peek_genie::chrome_reveal`): nothing shows while the farthest row is more than 45 % of the way from the
-  card, then the chrome eases in and is whole by the time 97 % of the way is covered, so it is complete as the card
-  looks flat, with no bare card and no fade after the Genie. A close fades the chrome out over its first 80 ms
-  (`chrome_close_fade`) as the page starts folding. While the page warps the chrome and side buttons take no press
+  progress (`peek_genie::chrome_reveal`), measured in points on screen: nothing shows while any point of the warped
+  page is 40 pt or more from where it rests, so no frame or bar ever outlines a page that hasn't reached it, then the
+  chrome eases in and is whole once every point is within 2 pt, so it is complete as the card looks flat, with no
+  bare card and no fade after the Genie. A close fades the chrome out over its first 32 ms, two frames at 60 Hz
+  (`chrome_close_fade`), before the folding page has left the frame behind. While the page warps the chrome and side buttons take no press
   (the same shield as the page), though a pinch still reaches the Peek. A pinch or Open as Tab that lands the Genie
   early keeps the chrome where it was and finishes its fade from there. This differs from the React Native card,
   which bent its bar with the page.

@@ -1074,20 +1074,20 @@ mod tests {
             );
             previous = f.chrome_alpha;
             let off = max_gap(&mesh, &rest);
-            if off > 10.0 && f.chrome_alpha > 0.05 {
+            if off > 5.0 && f.chrome_alpha > 0.05 {
                 revealed_while_moving = true;
             }
-            if off < 2.0 {
+            if off <= peek_genie::CHROME_FLUSH_PX {
                 assert!(
                     f.chrome_alpha > 0.99,
                     "a flat card shows its chrome ({t}, {})",
                     f.chrome_alpha
                 );
             }
-            if off > 0.75 * g.card.h {
-                assert!(
-                    f.chrome_alpha < 0.01,
-                    "no chrome floats over an empty card ({t})"
+            if off >= peek_genie::CHROME_REVEAL_PX {
+                assert_eq!(
+                    f.chrome_alpha, 0.0,
+                    "no card frame floats around a page {off} px away ({t})"
                 );
             }
         }
@@ -1116,12 +1116,21 @@ mod tests {
             "half way the chrome is half faded: {mid}"
         );
         assert_eq!(m.frame(t + peek_genie::CHROME_CLOSE_FADE).chrome_alpha, 0.0);
+        assert_eq!(
+            m.frame(t + 2.0 / 60.0).chrome_alpha,
+            0.0,
+            "gone within two frames"
+        );
     }
 
     #[test]
     fn landing_the_genie_early_keeps_the_chrome_where_it_was() {
         let mut m = warping_motion();
-        let t = run_until(&mut m, 0.0, 0.12);
+        let mut t = 0.0;
+        while m.frame(t).chrome_alpha < 0.3 && t < 1.0 {
+            t += 1.0 / 240.0;
+            m.advance(t);
+        }
         let shown = m.frame(t).chrome_alpha;
         assert!(shown > 0.0 && shown < 1.0, "mid reveal: {shown}");
         assert!(m.gesture_began(t));

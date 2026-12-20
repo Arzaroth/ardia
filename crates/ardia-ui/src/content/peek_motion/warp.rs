@@ -64,7 +64,7 @@ impl PeekMotion {
             ardia_telemetry::counts::count("peek_entrance_interrupts");
             let shown = self.geometry.map_or(1.0, |g| {
                 let aways = peek_genie::row_aways(g.card, g.source, now - self.warp.start, true);
-                peek_genie::chrome_reveal(&aways)
+                peek_genie::chrome_reveal(&peek_genie::genie_grid(g.card, g.source, &aways))
             });
             self.snap_open(now);
             self.warp.chrome_in = Some(now - shown * FADE_SECONDS);
@@ -166,9 +166,10 @@ impl PeekMotion {
         let aways = peek_genie::row_aways(g.card, g.source, t, true);
         f.page = base;
         f.shown_page = g.rest;
-        f.mesh = Some(peek_genie::genie_grid(g.card, g.source, &aways));
+        let mesh = peek_genie::genie_grid(g.card, g.source, &aways);
+        f.mesh = Some(mesh);
         f.card_alpha = 1.0;
-        f.chrome_alpha = peek_genie::chrome_reveal(&aways) as f32;
+        f.chrome_alpha = peek_genie::chrome_reveal(&mesh) as f32;
         f.scrim_alpha = (1.0 - peek_genie::remaining(t, SCRIM_RESPONSE)) as f32;
         Some(f)
     }
