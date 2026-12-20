@@ -97,12 +97,113 @@ export function extractMobileSettings(source) {
   return keys;
 }
 
+function maskRustSource(source) {
+  let out = "";
+  let i = 0;
+  const len = source.length;
+  while (i < len) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "/" && next === "/") {
+      out += "  ";
+      i += 2;
+      while (i < len && source[i] !== "\n") {
+        out += " ";
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      let depth = 1;
+      out += "  ";
+      i += 2;
+      while (i < len && depth > 0) {
+        if (source[i] === "/" && source[i + 1] === "*") {
+          depth += 1;
+          out += "  ";
+          i += 2;
+        } else if (source[i] === "*" && source[i + 1] === "/") {
+          depth -= 1;
+          out += "  ";
+          i += 2;
+        } else {
+          out += source[i] === "\n" ? "\n" : " ";
+          i += 1;
+        }
+      }
+      continue;
+    }
+    const prev = i > 0 ? source[i - 1] : "";
+    if (!/[A-Za-z0-9_]/.test(prev) && (ch === "r" || (ch === "b" && next === "r"))) {
+      const start = ch === "b" ? i + 2 : i + 1;
+      let hashes = 0;
+      while (start + hashes < len && source[start + hashes] === "#") {
+        hashes += 1;
+      }
+      if (source[start + hashes] === '"') {
+        const prefixLen = start + hashes + 1 - i;
+        out += " ".repeat(prefixLen);
+        i = start + hashes + 1;
+        const closing = '"' + "#".repeat(hashes);
+        while (i < len && !source.startsWith(closing, i)) {
+          out += source[i] === "\n" ? "\n" : " ";
+          i += 1;
+        }
+        if (i < len) {
+          out += " ".repeat(closing.length);
+          i += closing.length;
+        }
+        continue;
+      }
+    }
+    if (ch === '"') {
+      out += " ";
+      i += 1;
+      while (i < len && source[i] !== '"') {
+        if (source[i] === "\\" && i + 1 < len) {
+          out += source[i + 1] === "\n" ? " \n" : "  ";
+          i += 2;
+        } else {
+          out += source[i] === "\n" ? "\n" : " ";
+          i += 1;
+        }
+      }
+      if (i < len) {
+        out += " ";
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      if (next === "\\" && i + 2 < len) {
+        let j = i + 2;
+        while (j < len && source[j] !== "'" && source[j] !== "\n") {
+          j += 1;
+        }
+        if (source[j] === "'") {
+          out += " ".repeat(j - i + 1);
+          i = j + 1;
+          continue;
+        }
+      } else if (i + 2 < len && next !== "\n" && next !== "'" && source[i + 2] === "'") {
+        out += "   ";
+        i += 3;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 export function extractMobileActions(source) {
-  const header = source.match(/\bpub\s+enum\s+TabAction\s*\{/);
+  const masked = maskRustSource(source);
+  const header = masked.match(/\bpub\s+enum\s+TabAction\s*\{/);
   if (!header || header.index === undefined) {
     throw new Error("Could not find pub enum TabAction block");
   }
-  const rest = source.slice(header.index + header[0].length);
+  const rest = masked.slice(header.index + header[0].length);
   const actions = [];
   let depth = 1;
   for (const line of rest.split("\n")) {
@@ -126,16 +227,72 @@ export function extractMobileActions(source) {
   throw new Error("Could not find end of pub enum TabAction block");
 }
 
+function stripTomlComment(line) {
+  let inDouble = false;
+  let inSingle = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inDouble) {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
 export function extractCargoDependencies(tomlSource) {
   const deps = new Set();
   let inDependencies = false;
-  for (const line of tomlSource.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0 || trimmed.startsWith("#")) {
+  let currentSubtable = null;
+
+  const flushSubtable = () => {
+    if (currentSubtable && !currentSubtable.hasPackage) {
+      deps.add(currentSubtable.alias);
+    }
+    currentSubtable = null;
+  };
+
+  for (const rawLine of tomlSource.split("\n")) {
+    const trimmed = stripTomlComment(rawLine).trim();
+    if (trimmed.length === 0) {
       continue;
     }
     if (trimmed.startsWith("[")) {
-      inDependencies = /^\[(?:target\.[^\]]+\.)?dependencies\]$/.test(trimmed);
+      flushSubtable();
+      const subtable = trimmed.match(
+        /^\[(?:target\.(?:'[^']*'|"[^"]*"|[^\].]+)\.)?dependencies\.(?:"([^"]+)"|'([^']+)'|([a-z0-9][a-z0-9_-]*))\]$/,
+      );
+      if (subtable) {
+        inDependencies = false;
+        currentSubtable = { alias: subtable[1] ?? subtable[2] ?? subtable[3], hasPackage: false };
+        continue;
+      }
+      inDependencies = /^\[(?:target\.(?:'[^']*'|"[^"]*"|[^\].]+)\.)?dependencies\]$/.test(trimmed);
+      continue;
+    }
+    if (currentSubtable) {
+      const pkg = trimmed.match(/^package\s*=\s*"([^"]+)"/);
+      if (pkg) {
+        deps.add(pkg[1]);
+        currentSubtable.hasPackage = true;
+      }
       continue;
     }
     if (!inDependencies) {
@@ -151,6 +308,7 @@ export function extractCargoDependencies(tomlSource) {
       deps.add(dep[1]);
     }
   }
+  flushSubtable();
   return deps;
 }
 
@@ -441,7 +599,7 @@ export function validateParity({
             errors.push(`Feature "${id}" references unknown core crate "${crateName}" (missing Cargo.toml)`);
           }
         }
-        if (core === "ardia-state") {
+        if (validCoreCrates.includes("ardia-state")) {
           for (const platform of MOBILE_PLATFORMS) {
             if (entry?.[platform] === "shared") {
               errors.push(`Feature "${id}" uses desktop-only core "ardia-state" and cannot claim "shared" on ${platform}`);

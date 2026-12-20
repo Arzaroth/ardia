@@ -383,6 +383,149 @@ test("validateParity enforces desktop-only allowlist and shrinking catch-all rat
   assert.ok(shrinkErrors.some((e) => e.includes('Generic catch-all "desktop-only:desktop-specific-command" shrank to 2 (ceiling is 4)')));
 });
 
+test("extractMobileActions ignores comments, nested block comments, and string or char literals", () => {
+  const source = [
+    "// pub enum TabAction { CommentedOut }",
+    "/* pub enum TabAction { /* nested } { */ NestedCommentedOut } */",
+    'const FAKE: &str = "pub enum TabAction { StringInjected }";',
+    'const RAW: &str = r#"pub enum TabAction { RawInjected }"#;',
+    "const BRACE: char = '{';",
+    "const CLOSE: char = '}';",
+    "pub enum TabAction {",
+    "    // FakeLineVariant,",
+    "    /* FakeBlockVariant { /* inner } */ } */",
+    '    #[doc = "FakeDocVariant { }"]',
+    '    #[cfg_attr(test, doc = r#"FakeRawVariant }"#)]',
+    "    Open {",
+    "        label: &'static str,",
+    "        delim: char,",
+    "    },",
+    "    CloseAll, // trailing } {",
+    "    /* outer /* nested {",
+    "       NestedFake,",
+    "    */ still_commented } */",
+    "    ReopenLastClosed,",
+    "}",
+  ].join("\n");
+
+  assert.deepEqual(extractMobileActions(source), ["Open", "CloseAll", "ReopenLastClosed"]);
+});
+
+test("extractCargoDependencies handles inline comments, dependency subtables, and renamed packages", () => {
+  const toml = [
+    "[package] # header comment",
+    'name = "demo"',
+    "[dependencies] # runtime dependencies",
+    'ardia-omnibox = { path = "../dir#1" } # inline comment',
+    "[dependencies.ardia-browsing-core] # subtable comment",
+    "workspace = true",
+    "[dependencies.crypto-alias] # renamed subtable",
+    'package = "ardia-crypto" # keep real package name',
+    'path = "../ardia-crypto"',
+    "[target.'cfg(target_os = \"macos\")'.dependencies] # target table",
+    "ardia-theme.workspace = true",
+    "[target.'cfg(unix)'.dependencies.ardia-sync-merge] # target subtable",
+    "workspace = true",
+    "[dev-dependencies] # ignored",
+    "ardia-dev-only.workspace = true",
+    "[dev-dependencies.ardia-dev-subtable] # ignored",
+    "workspace = true",
+    "[build-dependencies.ardia-build-subtable] # ignored",
+    "workspace = true",
+  ].join("\n");
+
+  assert.deepEqual(
+    [...extractCargoDependencies(toml)].sort(),
+    ["ardia-browsing-core", "ardia-crypto", "ardia-omnibox", "ardia-sync-merge", "ardia-theme"],
+  );
+});
+
+test("validateParity rejects multi-crate ardia-state on mobile and adversarial malformed inputs", () => {
+  const workspaceCrates = new Set(["ardia-browsing-core", "ardia-mobile-store", "ardia-state"]);
+  const desktopCrateDeps = new Set(["ardia-app", "ardia-browsing-core", "ardia-state"]);
+  const mobileCrateDeps = new Set(["ardia-mobile", "ardia-browsing-core", "ardia-mobile-store"]);
+
+  const errors = validateParity({
+    matrix: {
+      version: 1,
+      trackingIssue: 11724,
+      features: {
+        emptyCore: {
+          title: "Empty core",
+          core: "   ",
+          desktop: "implemented",
+          iphone: "implemented",
+          android: "implemented",
+        },
+        emptyListPart: {
+          title: "Empty list part",
+          core: "ardia-browsing-core, , ardia-mobile-store",
+          desktop: "shared",
+          iphone: "shared",
+          android: "shared",
+        },
+        invalidCrateName: {
+          title: "Bad crate syntax",
+          core: "../escape, BadUpper",
+          desktop: "implemented",
+          iphone: "implemented",
+          android: "implemented",
+        },
+        multiCrateState: {
+          title: "Multi-crate ardia-state bypass attempt",
+          core: "ardia-state, ardia-mobile-store",
+          desktop: "shared",
+          iphone: "shared",
+          android: "shared",
+        },
+        unknownFeatureReason: {
+          title: "Unknown reason",
+          core: "platform-native",
+          desktop: "implemented",
+          iphone: "desktop-only:made-up-reason",
+          android: "desktop-only:desktop-workflow-command",
+        },
+      },
+      settings: {
+        prefOne: {
+          desktop: "implemented",
+          iphone: "desktop-only:desktop-specific-preference",
+          android: "desktop-only:desktop-specific-preference",
+        },
+      },
+      commands: {
+        cmdOne: {
+          desktop: "implemented",
+          iphone: "desktop-only:desktop-specific-command",
+          android: "desktop-only:desktop-workflow-command",
+        },
+      },
+    },
+    desktopSettings: ["prefOne"],
+    desktopCommands: ["cmdOne"],
+    mobileSettings: [],
+    workspaceCrates,
+    desktopCrateDeps,
+    mobileCrateDeps,
+    catchallCeilings: {
+      "desktop-specific-command": 0,
+      "desktop-specific-preference": 1,
+      "desktop-workflow-command": 1,
+    },
+  });
+
+  assert.ok(errors.some((e) => e.includes('Feature "emptyCore" must declare its core crate(s)')));
+  assert.ok(errors.some((e) => e.includes('Feature "emptyListPart" has invalid core crate name ""')));
+  assert.ok(errors.some((e) => e.includes('Feature "invalidCrateName" has invalid core crate name "../escape"')));
+  assert.ok(errors.some((e) => e.includes('Feature "invalidCrateName" has invalid core crate name "BadUpper"')));
+  assert.ok(errors.some((e) => e.includes('Feature "multiCrateState" uses desktop-only core "ardia-state" and cannot claim "shared" on iphone')));
+  assert.ok(errors.some((e) => e.includes('Feature "multiCrateState" uses desktop-only core "ardia-state" and cannot claim "shared" on android')));
+  assert.ok(errors.some((e) => e.includes('Invalid iphone status for feature "unknownFeatureReason"')));
+  assert.ok(errors.some((e) => e.includes('Generic catch-all "desktop-only:desktop-specific-command" used 1 times, exceeding ratchet ceiling 0')));
+  assert.ok(errors.some((e) => e.includes('Generic catch-all "desktop-only:desktop-specific-preference" used 2 times, exceeding ratchet ceiling 1')));
+  assert.ok(errors.some((e) => e.includes('Generic catch-all "desktop-only:desktop-workflow-command" used 2 times, exceeding ratchet ceiling 1')));
+});
+
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 function stubFixture(files) {
