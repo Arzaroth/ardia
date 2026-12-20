@@ -4,7 +4,9 @@ use crate::companion::{
     SendInput, SendState,
 };
 use crate::error::SyncError;
+use crate::folder::SyncFolder;
 use ardia_sync_merge::Millis;
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 fn mutated(result: Result<Mutation, CompanionError>) -> Result<Mutation, SyncError> {
@@ -18,7 +20,7 @@ fn mutated(result: Result<Mutation, CompanionError>) -> Result<Mutation, SyncErr
     Ok(mutation)
 }
 
-pub(super) fn saved(result: Result<Saved, CompanionError>) -> Result<(), SyncError> {
+fn saved(result: Result<Saved, CompanionError>) -> Result<(), SyncError> {
     if result.map_err(|e| SyncError::Sync(e.to_string()))?.saved {
         Ok(())
     } else {
@@ -27,6 +29,23 @@ pub(super) fn saved(result: Result<Saved, CompanionError>) -> Result<(), SyncErr
 }
 
 impl SyncEngine {
+    pub fn change_folder(
+        &mut self,
+        folder: Arc<dyn SyncFolder>,
+        folder_identity: &str,
+    ) -> Result<(), SyncError> {
+        self.check_live()?;
+        self.load()?;
+        let identity = folder_identity.to_owned();
+        let (result, _) = self
+            .with_host(|companion, host, now| companion.change_folder(Some(identity), host, now));
+        saved(result)?;
+        self.folder = folder;
+        folder_identity.clone_into(&mut self.folder_identity);
+        self.chain_seen.set(false);
+        Ok(())
+    }
+
     pub fn send(
         &mut self,
         url: &str,
