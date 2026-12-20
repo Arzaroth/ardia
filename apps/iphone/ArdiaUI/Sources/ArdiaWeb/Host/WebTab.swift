@@ -17,7 +17,7 @@ public final class WebTab: NSObject {
   weak var pageContainer: PageContainerView?
 
   private var observations: [NSKeyValueObservation] = []
-  private var scrollTracker = ScrollDirectionTracker()
+  private(set) var scrollTracker = ScrollDirectionTracker()
   private var recovery = PageProcessRecovery()
   private var refreshHold = PullRefreshHold()
   private var refreshTimeout: Task<Void, Never>?
