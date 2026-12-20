@@ -1,7 +1,10 @@
 use ardia_state::TabId;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, point, px};
 
-use super::support::{Browser, activate, advance_frames as frames, row_selector};
+use super::support::{
+    Browser, activate, advance_frames as frames, row_selector, send_and_park as send,
+};
+use crate::msg::{MenuTarget, Msg};
 
 fn two_viewless_pages(cx: &mut TestAppContext) -> (Browser, TabId, TabId) {
     let browser = Browser::open_with(cx, |host| host.enable_viewless_page_slots());
@@ -111,4 +114,26 @@ fn a_page_focus_request_still_pending_when_the_switcher_opens_leaves_the_keyboar
     let picked = browser.active();
     assert_eq!(picked, second);
     assert_eq!(asks.last(), Some(&picked), "{asks:?}");
+}
+
+#[gpui::test]
+fn a_menu_opened_while_a_viewless_page_focus_request_waits_keeps_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let (browser, first, _) = two_viewless_pages(cx);
+    let asks = asks_after(&browser, cx, |browser, cx| {
+        browser.activate_tab(cx, &first);
+        send(
+            browser,
+            cx,
+            Msg::Menu(Some((
+                MenuTarget::Tab(first.clone()),
+                point(px(60.), px(80.)),
+            ))),
+        );
+    });
+    assert!(
+        asks.is_empty(),
+        "a tab menu opened during the delay owns the keys, so the request is dropped: {asks:?}"
+    );
 }
