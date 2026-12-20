@@ -484,6 +484,7 @@ public final class WebTab: NSObject {
     session?.blocker.forget(view.configuration.userContentController)
     view.removeFromSuperview()
     loadedView = nil
+    committedGeneration = 0
     state.hasPainted = false
     hasInstalledZap = false
   }
@@ -578,7 +579,12 @@ public final class WebTab: NSObject {
   private func securityChanged() {
     guard let webView else { return }
     let exception = session?.certificateExceptions.covers(webView.url, isPrivate: isPrivate) ?? false
-    let security = PageSecurity.of(url: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent, hasCertificateException: exception)
+    let security = PageSecurity.of(
+      url: webView.url,
+      hasOnlySecureContent: webView.hasOnlySecureContent,
+      hasCertificateException: exception,
+      beforeFirstCommit: committedGeneration == 0
+    )
     if state.security != security { state.security = security }
   }
 

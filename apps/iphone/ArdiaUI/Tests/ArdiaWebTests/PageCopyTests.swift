@@ -54,6 +54,9 @@ import Testing
 
 @Suite struct PageSecurityTests {
   @Test func `http, mixed content and certificate exceptions are all Not Secure`() {
+    #expect(PageSecurity.of(url: URL(string: "http://a.test"), hasOnlySecureContent: false, hasCertificateException: false, beforeFirstCommit: true) == .notSecure)
+    #expect(PageSecurity.of(url: URL(string: "https://a.test"), hasOnlySecureContent: false, hasCertificateException: false, beforeFirstCommit: true) == .none)
+    #expect(PageSecurity.of(url: URL(string: "https://a.test"), hasOnlySecureContent: false, hasCertificateException: true, beforeFirstCommit: true) == .notSecure)
     #expect(PageSecurity.of(url: URL(string: "http://a.test"), hasOnlySecureContent: false, hasCertificateException: false) == .notSecure)
     #expect(PageSecurity.of(url: URL(string: "https://a.test"), hasOnlySecureContent: false, hasCertificateException: false) == .notSecure)
     #expect(PageSecurity.of(url: URL(string: "https://a.test"), hasOnlySecureContent: true, hasCertificateException: true) == .notSecure)
