@@ -3,11 +3,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::*;
-use crate::freeze::cause::{Found, WaitKind, cause_names, classify};
+use crate::freeze::cause::{Found, WaitKind, classify};
 use crate::freeze::load::Machine;
 use crate::report::{Telemetry, freeze_event};
-
-const FIELD_NOTES: &str = include_str!("../../../../../ardia-telemetry/port-fields.json");
 
 fn found(names: &[&'static str]) -> Found {
     let frames: Vec<Frame> = names
@@ -159,22 +157,6 @@ fn a_stack_nothing_can_name_claims_no_cause() {
     assert_eq!(found(&[]), Found::default());
     assert_eq!(found(&["", "", "Ardia"]), Found::default());
     assert_eq!(found(&["other", "Chromium"]), Found::default());
-}
-
-#[test]
-fn every_value_a_freeze_can_send_is_a_plain_word_the_field_notes_list() {
-    let notes: Value = serde_json::from_str(FIELD_NOTES).expect("field notes");
-    let listed = |field: &str, value: &str| {
-        let note = notes["port_only"][field].as_str().expect(field);
-        note.split([' ', ',', ';', ':']).any(|word| word == value)
-    };
-    for wait in WaitKind::ALL {
-        assert!(listed("app_freeze.wait", wait.name()), "{}", wait.name());
-    }
-    for cause in cause_names() {
-        assert!(cause.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
-        assert!(listed("app_freeze.cause", cause), "{cause}");
-    }
 }
 
 #[test]

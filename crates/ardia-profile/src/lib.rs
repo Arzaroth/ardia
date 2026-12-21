@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-pub use freeze::cause::WaitKind;
+pub use freeze::cause::{WaitKind, cause_names};
 pub use freeze::load::Load;
 pub use freeze::{
     Frame, Image, MAX_FRAMES, RAW_FIELDS as FREEZE_RAW_FIELDS, Stack, set_app_active,

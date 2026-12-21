@@ -317,8 +317,7 @@ pub fn classify<'a>(stack: &Stack, name: impl Fn(u64) -> Option<&'a str>) -> Fou
     }
 }
 
-#[cfg(test)]
-pub(super) fn cause_names() -> Vec<&'static str> {
+pub fn cause_names() -> Vec<&'static str> {
     CAUSES
         .iter()
         .map(|(cause, _)| *cause)

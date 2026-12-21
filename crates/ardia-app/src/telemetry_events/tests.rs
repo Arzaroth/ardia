@@ -360,6 +360,23 @@ fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
 }
 
 #[test]
+fn every_wait_and_cause_a_freeze_can_send_is_a_plain_word_the_field_notes_list() {
+    let notes = &ardia_telemetry::schema::port_fields().port_only;
+    let listed = |field: &str, value: &str| {
+        value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            && notes[field]
+                .split([' ', ',', ';', ':'])
+                .any(|word| word == value)
+    };
+    for wait in ardia_profile::WaitKind::ALL {
+        assert!(listed("app_freeze.wait", wait.name()), "{}", wait.name());
+    }
+    for cause in ardia_profile::cause_names() {
+        assert!(listed("app_freeze.cause", cause), "{cause}");
+    }
+}
+
+#[test]
 fn an_ended_freeze_ahead_of_a_live_one_never_holds_it_behind_the_main_threads_lock() {
     let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch("live-freeze-context"),
