@@ -379,13 +379,10 @@
     },
     "blockAutoplayEverywhere": {
       "macos": "implemented",
-      "windows": "tracked:#13138",
-      "linux": "tracked:#13138",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "tracked:#11987",
-      "android": "tracked:#11987",
-      "needs": [
-        "op:tab.callPage"
-      ]
+      "android": "tracked:#11987"
     },
     "blockNotificationRequests": {
       "macos": "implemented",
@@ -509,10 +506,7 @@
       "windows": "tracked:#12394",
       "linux": "tracked:#12394",
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",
-      "android": "desktop-only:desktop-pointer-and-keyboard-ux",
-      "needs": [
-        "op:tab.callPage"
-      ]
+      "android": "desktop-only:desktop-pointer-and-keyboard-ux"
     },
     "compactToolbar": {
       "macos": "implemented",
@@ -689,14 +683,11 @@
     },
     "hideToolbarWhileScrolling": {
       "macos": "implemented",
-      "windows": "tracked:#13138",
-      "linux": "tracked:#13138",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "implemented",
       "android": "implemented",
-      "mobileKey": "settings.collapseBottomBar",
-      "needs": [
-        "op:tab.callPage"
-      ]
+      "mobileKey": "settings.collapseBottomBar"
     },
     "interfaceScale": {
       "macos": "implemented",
@@ -1214,8 +1205,8 @@
     },
     "showSelectionSearch": {
       "macos": "implemented",
-      "windows": "tracked:#13138",
-      "linux": "tracked:#13138",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "tracked:#11986",
       "android": "tracked:#11986"
     },
