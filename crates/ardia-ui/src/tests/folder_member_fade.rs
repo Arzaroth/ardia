@@ -4,9 +4,9 @@ use std::time::Duration;
 use ardia_state::model::{TabLayout, TabPin, TileFolder};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, PageUpdate, TabId};
-use gpui::{AppContext as _, TestAppContext};
+use gpui::TestAppContext;
 
-use super::support::Browser;
+use super::support::{Browser, InWindow};
 use crate::sidebar::{folders, motion_clock, row_look};
 
 const FOLDER: &str = "fade-folder";
@@ -54,14 +54,11 @@ fn folder_drawing(
     icon: Arc<gpui::RenderImage>,
 ) -> (Browser, Members) {
     let browser = Browser::open(cx);
-    browser.act(
+    browser.patch(
         cx,
-        Action::UpdateSettings {
-            patch: SettingsPatch::new()
-                .set("appearance", appearance)
-                .set("fadeUnloadedTabs", true),
-            from_sync: false,
-        },
+        SettingsPatch::new()
+            .set("appearance", appearance)
+            .set("fadeUnloadedTabs", true),
     );
     browser.host.set_favicon_image(ICON, icon);
     let outside = browser.active();
@@ -74,29 +71,25 @@ fn folder_drawing(
     .map(|url| browser.new_tab(cx, url))
     .collect();
     for tab in &tabs {
-        browser.act(
+        browser.update_page(
             cx,
-            Action::UpdatePage {
-                tab: tab.clone(),
-                update: PageUpdate {
-                    favicon: Some(Some(ICON.to_owned())),
-                    ..Default::default()
-                },
+            tab,
+            PageUpdate {
+                favicon: Some(Some(ICON.to_owned())),
+                ..Default::default()
             },
         );
     }
-    browser.act(
+    browser.pin_tabs(
         cx,
-        Action::PinTabs {
-            tabs: tabs.clone(),
-            pin: Some(TabPin::Tile {
-                folder: Some(TileFolder {
-                    id: FOLDER.into(),
-                    name: "Fade".into(),
-                    renamed_at: None,
-                }),
+        tabs.clone(),
+        Some(TabPin::Tile {
+            folder: Some(TileFolder {
+                id: FOLDER.into(),
+                name: "Fade".into(),
+                renamed_at: None,
             }),
-        },
+        }),
     );
     let members = Members {
         live: tabs[0].clone(),
@@ -104,18 +97,8 @@ fn folder_drawing(
         closed: tabs[2].clone(),
         outside,
     };
-    browser.act(
-        cx,
-        Action::ActivateTab {
-            tab: members.outside.clone(),
-        },
-    );
-    browser.act(
-        cx,
-        Action::SleepTabs {
-            tabs: vec![members.asleep.clone()],
-        },
-    );
+    browser.activate_tab(cx, &members.outside);
+    browser.sleep_tabs(cx, vec![members.asleep.clone()]);
     browser.act(
         cx,
         Action::UnloadTopApp {
@@ -153,7 +136,7 @@ fn icon_opacity(browser: &Browser, cx: &mut TestAppContext, selector: String) ->
     let bounds = browser
         .bounds(cx, Box::leak(selector.clone().into_boxed_str()))
         .unwrap_or_else(|| panic!("{selector} is on screen"));
-    cx.update_window(browser.handle.into(), |_, window, cx| {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
@@ -168,7 +151,6 @@ fn icon_opacity(browser: &Browser, cx: &mut TestAppContext, selector: String) ->
             .next_back()
             .unwrap_or_else(|| panic!("{selector} paints its favicon"))
     })
-    .expect("the window is open")
 }
 
 fn assert_quiet_members_fade(
@@ -247,14 +229,11 @@ fn closed_and_sleeping_top_apps_fade_in_a_horizontal_folder_cell(cx: &mut TestAp
 fn a_closed_top_app_fades_in_the_horizontal_dock(cx: &mut TestAppContext) {
     for appearance in ["light", "dark"] {
         let browser = Browser::open(cx);
-        browser.act(
+        browser.patch(
             cx,
-            Action::UpdateSettings {
-                patch: SettingsPatch::new()
-                    .set("appearance", appearance)
-                    .set("fadeUnloadedTabs", true),
-                from_sync: false,
-            },
+            SettingsPatch::new()
+                .set("appearance", appearance)
+                .set("fadeUnloadedTabs", true),
         );
         browser.host.set_favicon_image(ICON, red_icon());
         let outside = browser.active();
@@ -263,38 +242,24 @@ fn a_closed_top_app_fades_in_the_horizontal_dock(cx: &mut TestAppContext) {
             .map(|url| browser.new_tab(cx, url))
             .collect();
         for tab in &tiles {
-            browser.act(
+            browser.update_page(
                 cx,
-                Action::UpdatePage {
-                    tab: tab.clone(),
-                    update: PageUpdate {
-                        favicon: Some(Some(ICON.to_owned())),
-                        ..Default::default()
-                    },
+                tab,
+                PageUpdate {
+                    favicon: Some(Some(ICON.to_owned())),
+                    ..Default::default()
                 },
             );
         }
-        browser.act(
-            cx,
-            Action::PinTabs {
-                tabs: tiles.clone(),
-                pin: Some(TabPin::TILE),
-            },
-        );
-        browser.act(cx, Action::ActivateTab { tab: outside });
+        browser.pin_tabs(cx, tiles.clone(), Some(TabPin::TILE));
+        browser.activate_tab(cx, &outside);
         browser.act(
             cx,
             Action::UnloadTopApp {
                 tab: tiles[1].clone(),
             },
         );
-        browser.act(
-            cx,
-            Action::SetTabLayout {
-                window: Some(browser.window.clone()),
-                layout: TabLayout::Top,
-            },
-        );
+        browser.set_tab_layout(cx, TabLayout::Top);
         browser.settle_rows(cx);
         browser.redraw(cx);
         let live = icon_opacity(&browser, cx, format!("strip-pin-icon:{}", tiles[0]));
@@ -309,10 +274,9 @@ fn a_closed_top_app_fades_in_the_horizontal_dock(cx: &mut TestAppContext) {
 
 fn chips_drawn(browser: &Browser, cx: &mut TestAppContext) -> usize {
     browser.redraw(cx);
-    cx.update_window(browser.handle.into(), |_, window, _| {
+    cx.in_window(browser.handle.into(), |_, window, _| {
         window.debug_bounds_count("favicon-chip")
     })
-    .expect("the window is open")
 }
 
 fn blending_glyphs() -> [(&'static str, Arc<gpui::RenderImage>); 2] {
@@ -362,42 +326,22 @@ fn horizontal_folder_members_that_blend_into_the_strip_sit_on_contrast_chips(
 fn a_sleeping_top_app_letter_face_fades_in_the_horizontal_dock(cx: &mut TestAppContext) {
     for appearance in ["light", "dark"] {
         let browser = Browser::open(cx);
-        browser.act(
+        browser.patch(
             cx,
-            Action::UpdateSettings {
-                patch: SettingsPatch::new()
-                    .set("appearance", appearance)
-                    .set("minimalismMode", true)
-                    .set("minimalismPinnedIcons", "letters"),
-                from_sync: false,
-            },
+            SettingsPatch::new()
+                .set("appearance", appearance)
+                .set("minimalismMode", true)
+                .set("minimalismPinnedIcons", "letters"),
         );
         let outside = browser.active();
         let tiles: Vec<TabId> = ["https://live.example/", "https://asleep.example/"]
             .iter()
             .map(|url| browser.new_tab(cx, url))
             .collect();
-        browser.act(
-            cx,
-            Action::PinTabs {
-                tabs: tiles.clone(),
-                pin: Some(TabPin::TILE),
-            },
-        );
-        browser.act(cx, Action::ActivateTab { tab: outside });
-        browser.act(
-            cx,
-            Action::SleepTabs {
-                tabs: vec![tiles[1].clone()],
-            },
-        );
-        browser.act(
-            cx,
-            Action::SetTabLayout {
-                window: Some(browser.window.clone()),
-                layout: TabLayout::Top,
-            },
-        );
+        browser.pin_tabs(cx, tiles.clone(), Some(TabPin::TILE));
+        browser.activate_tab(cx, &outside);
+        browser.sleep_tabs(cx, vec![tiles[1].clone()]);
+        browser.set_tab_layout(cx, TabLayout::Top);
         browser.settle_rows(cx);
         browser.redraw(cx);
         let state = browser.state();
@@ -423,5 +367,61 @@ fn a_sleeping_top_app_letter_face_fades_in_the_horizontal_dock(cx: &mut TestAppC
             shown(cx, &tiles[1], "-asleep") && !shown(cx, &tiles[0], "-asleep"),
             "{appearance}: only the sleeping dock letter face fades, like the sidebar's letter tiles"
         );
+    }
+}
+
+#[gpui::test]
+fn horizontal_folder_members_stay_in_two_rows_at_fractional_scale(cx: &mut TestAppContext) {
+    let (browser, members) = folder_with_quiet_members(cx, "light", TabLayout::Top);
+    browser.visual(cx).simulate_scale_factor_change(2.0);
+    browser.patch(
+        cx,
+        SettingsPatch::new().set("interfaceScale", serde_json::json!(1.2)),
+    );
+    browser.redraw(cx);
+    let mut cells = [&members.live, &members.asleep, &members.closed]
+        .map(|tab| browser.drawn(cx, super::support::tab_selector("strip-mosaic-icon", tab)));
+    cells.sort_by_key(|cell| cell.top());
+    assert_eq!(cells[0].top(), cells[1].top());
+    assert_ne!(cells[0].left(), cells[1].left());
+    assert!(cells[1].bottom() <= cells[2].top());
+}
+
+#[gpui::test]
+fn horizontal_dock_uses_drag_pitch_through_the_last_tile(cx: &mut TestAppContext) {
+    use crate::sidebar::strip_layout::DOCK_PITCH;
+
+    let browser = Browser::open(cx);
+    let tiles: Vec<_> = (0..5)
+        .map(|i| browser.new_tab(cx, &format!("https://dock-{i}.example/")))
+        .collect();
+    browser.pin_tabs(cx, tiles.clone(), Some(TabPin::TILE));
+    browser.set_tab_layout(cx, TabLayout::Top);
+    browser.settle_rows(cx);
+    for style in ["classic", "glass"] {
+        for scale in [1.0_f32, 1.25, 1.5] {
+            browser.patch(
+                cx,
+                SettingsPatch::new()
+                    .set("interfaceScale", scale as f64)
+                    .set("interfaceStyle", style),
+            );
+            browser.redraw(cx);
+            let left = |tab| {
+                browser
+                    .drawn(cx, super::support::tab_selector("strip-pin", tab))
+                    .left()
+            };
+            let mut positions = tiles.iter().map(left);
+            let first = positions.next().unwrap();
+            for (i, at) in positions.enumerate() {
+                let actual = f32::from(at - first);
+                let expected = (i + 1) as f32 * scale * DOCK_PITCH;
+                assert!(
+                    (actual - expected).abs() <= 1.,
+                    "{style} at {scale}: {actual} vs {expected}"
+                );
+            }
+        }
     }
 }

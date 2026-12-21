@@ -1,15 +1,19 @@
 use std::time::Duration;
 
+use ardia_state::model::TabLayout;
 use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::Popover;
 use ardia_state::{Action, TabId};
 use ardia_theme::layout::panel;
 use gpui::{
     AppContext as _, Bounds, Corners, Hsla, NativeViewId, Pixels, Rgba, ScaledPixels,
-    TestAppContext, point, px,
+    TestAppContext, point, px, size,
 };
 
-use super::support::{Browser, handle_of};
+use super::support::{Browser, InWindow, MacGlass, OpenWindow, SteppedClock, handle_of};
+use crate::host::UiHost as _;
 use crate::host_data::{ExtensionPopupView, SidePanelView};
+use crate::mock::HostCall;
 use crate::sidebar::motion_clock;
 
 fn settle(browser: &Browser, cx: &mut TestAppContext) {
@@ -26,6 +30,7 @@ fn popup(size: (f32, f32)) -> ExtensionPopupView {
         name: "Alpha".into(),
         view: Some(handle_of(0x5000)),
         size,
+        content_scale: None,
         sized: true,
     }
 }
@@ -35,12 +40,11 @@ fn hosted(browser: &Browser, cx: &mut TestAppContext, slot: &str) -> NativeViewI
     let owner = browser.handle.window_id();
     browser
         .handle
-        .read_with(cx, |view, cx| {
+        .read_view(cx, |view, cx| {
             view.popup_natives
                 .view_of(&slot, owner, cx)
                 .map(|native| native.id())
         })
-        .expect("open")
         .expect("the extension view is attached")
 }
 
@@ -92,7 +96,7 @@ fn painted_hole(
     cx: &mut TestAppContext,
     view: NativeViewId,
 ) -> (bool, Corners<ScaledPixels>, f32) {
-    cx.update_window(browser.handle.into(), |_, window, cx| {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let painted = window
@@ -103,18 +107,254 @@ fn painted_hole(
             .expect("the extension view is painted");
         (painted.0, painted.1, window.scale_factor())
     })
-    .expect("open")
 }
 
 fn popup_body(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
-    let card = browser
-        .bounds(cx, "extension-popup")
-        .expect("the popup shows");
+    let card = browser.drawn(cx, "extension-popup");
     let border = px(0.5);
     Bounds::from_corners(
         point(card.left() + border, card.top() + border),
         point(card.right() - border, card.bottom() - border),
     )
+}
+
+#[gpui::test]
+fn the_extension_popup_receives_clicks_over_the_new_tab_search_box(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for layout in [TabLayout::Sidebar, TabLayout::Top] {
+        let browser = Browser::open(cx);
+        browser.act(
+            cx,
+            Action::SetTabLayout {
+                window: Some(browser.window.clone()),
+                layout,
+            },
+        );
+        browser.keys(cx, "cmd-t");
+        browser
+            .host
+            .set_extension_popup(browser.window.clone(), Some(popup((480.0, 500.0))));
+        settle(&browser, cx);
+        assert!(browser.view(cx, |view| view.panel.is_hero()));
+        let search = browser.drawn(cx, "command-panel");
+        let body = popup_body(&browser, cx);
+        assert!(body.intersects(&search));
+        let overlap = body.intersect(&search).center();
+        let view = hosted(&browser, cx, "extension-popup");
+        assert_eq!(reaches(&browser, cx, overlap), Some(view));
+        let exposed = point(search.left() + px(24.0), search.center().y);
+        assert!(!body.contains(&exposed));
+        browser.click_at(cx, exposed);
+        settle(&browser, cx);
+        assert!(browser.bounds(cx, "extension-popup").is_none());
+        assert!(browser.bounds(cx, "command-panel").is_some());
+    }
+}
+
+#[gpui::test]
+fn the_extension_popup_stays_above_liquid_glass_new_tab_search(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for layout in [TabLayout::Sidebar, TabLayout::Top] {
+        let browser = Browser::open(cx);
+        let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.composite_mac_glass(true);
+        browser.act(
+            &mut visual,
+            Action::SetTabLayout {
+                window: Some(browser.window.clone()),
+                layout,
+            },
+        );
+        browser.keys(&mut visual, "cmd-t");
+        browser
+            .host
+            .set_extension_popup(browser.window.clone(), Some(popup((480.0, 500.0))));
+        for _ in 0..4 {
+            motion_clock::advance(Duration::from_millis(400));
+            visual.executor().advance_clock(Duration::from_millis(400));
+            browser.redraw(&mut visual);
+        }
+        assert!(browser.view(&mut visual, |view| view.panel.is_hero()));
+        let search = browser.drawn(&mut visual, "command-panel");
+        let body = popup_body(&browser, &mut visual);
+        assert!(body.intersects(&search));
+        let overlap = body.intersect(&search).center();
+        let view = hosted(&browser, &mut visual, "extension-popup");
+        assert_eq!(reaches(&browser, &mut visual, overlap), Some(view));
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scene = window.rendered_scene();
+            let scale = window.scale_factor();
+            let view_order = scene
+                .attached_native_views()
+                .find(|painted| painted.id == view)
+                .map(|painted| painted.order)
+                .expect("extension popup native view painted");
+            let overlap_scaled = Bounds {
+                origin: point(
+                    ScaledPixels(f32::from(overlap.x) * scale),
+                    ScaledPixels(f32::from(overlap.y) * scale),
+                ),
+                size: size(ScaledPixels(1.0), ScaledPixels(1.0)),
+            };
+            assert!(
+                !scene.paints_above(view_order, overlap_scaled),
+                "no GPUI layer paints above the extension popup"
+            );
+            assert!(
+                scene
+                    .liquid_glass_regions
+                    .iter()
+                    .filter(|region| region.bounds.intersects(&overlap_scaled))
+                    .all(|region| region.order < view_order),
+                "command-panel liquid glass stays below the extension popup"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn browser_popovers_render_above_new_tab_search_and_dismiss_on_search_click(
+    cx: &mut TestAppContext,
+) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_resize(size(px(860.0), px(320.0)));
+    browser.act(
+        &mut visual,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: TabLayout::Top,
+        },
+    );
+    browser.keys(&mut visual, "cmd-t");
+    browser.set_popover(&mut visual, Some(Popover::Downloads));
+    for _ in 0..4 {
+        motion_clock::advance(Duration::from_millis(400));
+        visual.executor().advance_clock(Duration::from_millis(400));
+        browser.redraw(&mut visual);
+    }
+    assert!(browser.view(&mut visual, |view| view.panel.is_hero()));
+    let search = browser.drawn(&mut visual, "command-panel");
+    let downloads = browser.drawn(&mut visual, "downloads-popover");
+    assert!(downloads.intersects(&search));
+    let overlap = downloads.intersect(&search);
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let probe = point(
+            ScaledPixels(f32::from(overlap.center().x) * scale),
+            ScaledPixels(f32::from(overlap.center().y) * scale),
+        );
+        let quads = window.painted_quads();
+        let search_max = quads
+            .iter()
+            .filter(|q| {
+                q.bounds.contains(&probe)
+                    && q.content_mask.bounds.contains(&probe)
+                    && (q.bounds.origin.x.0 / scale - f32::from(search.origin.x)).abs() <= 4.0
+                    && (q.bounds.size.width.0 / scale - f32::from(search.size.width)).abs() <= 4.0
+            })
+            .map(|q| q.order)
+            .max()
+            .expect("search bar painted in overlap");
+        let downloads_min = quads
+            .iter()
+            .filter(|q| {
+                q.bounds.contains(&probe)
+                    && q.content_mask.bounds.contains(&probe)
+                    && (q.bounds.origin.x.0 / scale - f32::from(downloads.origin.x)).abs() <= 4.0
+                    && (q.bounds.size.width.0 / scale - f32::from(downloads.size.width)).abs()
+                        <= 4.0
+            })
+            .map(|q| q.order)
+            .min()
+            .expect("downloads popover painted in overlap");
+        assert!(
+            downloads_min > search_max,
+            "downloads popover ({downloads_min}) must paint above New Tab search ({search_max})"
+        );
+    });
+    let exposed = point(search.left() + px(24.0), search.center().y);
+    assert!(!downloads.contains(&exposed));
+    browser.click_at(&mut visual, exposed);
+    for _ in 0..4 {
+        motion_clock::advance(Duration::from_millis(400));
+        visual.executor().advance_clock(Duration::from_millis(400));
+        browser.redraw(&mut visual);
+    }
+    let popover = browser.host.store().read(|state| {
+        state
+            .window(browser.window.as_str())
+            .and_then(|w| w.chrome.popover.clone())
+    });
+    assert_eq!(
+        popover, None,
+        "clicking exposed New Tab search dismisses Downloads"
+    );
+}
+
+#[gpui::test]
+fn cmd_l_on_new_tab_closes_an_open_extension_popup(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    browser.keys(cx, "cmd-t");
+    browser
+        .host
+        .set_extension_popup(browser.window.clone(), Some(popup((480.0, 500.0))));
+    settle(&browser, cx);
+    assert!(browser.view(cx, |view| view.panel.is_hero()));
+    assert!(
+        !browser
+            .host
+            .calls()
+            .contains(&HostCall::CloseExtensionPopup(browser.window.clone()))
+    );
+    browser.keys(cx, "cmd-l");
+    settle(&browser, cx);
+    assert!(
+        browser
+            .host
+            .calls()
+            .contains(&HostCall::CloseExtensionPopup(browser.window.clone()))
+    );
+}
+
+#[gpui::test]
+fn closing_command_bar_ghost_stays_below_extension_popup(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: TabLayout::Top,
+        },
+    );
+    browser.keys(cx, "cmd-l");
+    motion_clock::advance(Duration::from_millis(200));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    browser.redraw(cx);
+    assert!(browser.view(cx, |view| view.panel.is_open() && !view.panel.is_hero()));
+    browser.keys(cx, "escape");
+    browser
+        .host
+        .set_extension_popup(browser.window.clone(), Some(popup((480.0, 500.0))));
+    motion_clock::advance(Duration::from_millis(30));
+    cx.executor().advance_clock(Duration::from_millis(30));
+    browser.redraw(cx);
+    let body = popup_body(&browser, cx);
+    let view = hosted(&browser, cx, "extension-popup");
+    if let Some(ghost) = browser.bounds(cx, "command-panel")
+        && body.intersects(&ghost)
+    {
+        let overlap = body.intersect(&ghost).center();
+        assert_eq!(reaches(&browser, cx, overlap), Some(view));
+    }
+    assert_eq!(reaches(&browser, cx, body.center()), Some(view));
 }
 
 #[gpui::test]
@@ -154,16 +394,11 @@ fn an_extension_side_panel_clips_its_page_to_the_card_bottom_corners(cx: &mut Te
         }),
     );
     settle(&browser, cx);
-    let radius = browser
-        .handle
-        .read_with(cx, |view, _| {
-            view.chrome_layout().expect("laid out").frame.radius
-        })
-        .expect("open");
+    let radius = browser.view(cx, |view| {
+        view.chrome_layout().expect("laid out").frame.radius
+    });
     assert!(radius > 2.0, "the default page frame rounds its card");
-    let card = browser
-        .bounds(cx, "extension-side-panel")
-        .expect("the side panel shows");
+    let card = browser.drawn(cx, "extension-side-panel");
     let header = px(crate::popovers::side_panel::HEADER + 0.5);
     let body = Bounds::from_corners(
         point(card.left(), card.top() + header),
@@ -233,13 +468,7 @@ fn side_panel_layers(browser: &Browser, cx: &mut TestAppContext) -> Option<SideP
 }
 
 fn set_appearance(browser: &Browser, cx: &mut TestAppContext, appearance: &str) -> Hsla {
-    browser.act(
-        cx,
-        Action::UpdateSettings {
-            patch: SettingsPatch::new().set("appearance", appearance),
-            from_sync: false,
-        },
-    );
+    browser.patch(cx, SettingsPatch::new().set("appearance", appearance));
     settle(browser, cx);
     browser.view(cx, |view| view.look.p.card)
 }
@@ -256,19 +485,24 @@ fn open_side_panel(browser: &Browser, raw: usize) {
     );
 }
 
-fn page_background(browser: &Browser, cx: &mut TestAppContext, slot: &str) -> Hsla {
+fn assert_page_background(browser: &Browser, cx: &mut TestAppContext, slot: &str) {
     let page = hosted(browser, cx, slot);
-    cx.update_window(browser.handle.into(), |_, window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-        window
-            .rendered_scene()
-            .attached_native_views()
-            .find(|painted| painted.id == page)
-            .map(|painted| painted.background)
-    })
-    .expect("open")
-    .expect("the extension's page is painted")
+    let painted = cx
+        .update_window(browser.handle.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window
+                .rendered_scene()
+                .attached_native_views()
+                .find(|painted| painted.id == page)
+                .map(|painted| painted.background)
+        })
+        .expect("open")
+        .expect("the extension's page is painted");
+    assert_eq!(painted.a, 1.0);
+    let (expected, dark) = browser.view(cx, |view| (view.look.page_background(), view.look.p.dark));
+    assert_eq!(painted, expected);
+    assert_eq!(painted.l < 0.5, dark);
 }
 
 #[gpui::test]
@@ -304,11 +538,7 @@ fn a_dark_side_panel_never_shows_white_behind_its_page_as_it_slides(cx: &mut Tes
         "the body has the same single card layer as the header, so it is never darker or white"
     );
     settle(&browser, cx);
-    let behind_page = page_background(&browser, cx, "extension-side-panel");
-    assert_eq!(
-        behind_page, card,
-        "the colour shown where the page lags is the card colour"
-    );
+    assert_page_background(&browser, cx, "extension-side-panel");
     motion_clock::run_freely();
 }
 
@@ -324,11 +554,7 @@ fn an_open_side_panel_follows_the_appearance_behind_its_page(cx: &mut TestAppCon
         !same_colour_whatever_the_fade(light, dark),
         "the light and dark cards differ"
     );
-    let behind_page = page_background(&browser, cx, "extension-side-panel");
-    assert_eq!(
-        behind_page, light,
-        "after switching to light with the panel open, the colour where its page lags is the light card"
-    );
+    assert_page_background(&browser, cx, "extension-side-panel");
     motion_clock::run_freely();
 }
 
@@ -336,11 +562,9 @@ fn popup_body_fills(
     browser: &Browser,
     cx: &mut TestAppContext,
 ) -> Vec<(Hsla, Bounds<ScaledPixels>)> {
-    let card = browser
-        .bounds(cx, "extension-popup")
-        .expect("the popup shows");
+    let card = browser.drawn(cx, "extension-popup");
     let body = popup_body(browser, cx);
-    cx.update_window(browser.handle.into(), |_, window, cx| {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
@@ -367,7 +591,6 @@ fn popup_body_fills(
             })
             .collect()
     })
-    .expect("open")
 }
 
 fn open_popup(browser: &Browser, raw: usize) {
@@ -421,11 +644,7 @@ fn a_dark_extension_popup_never_shows_white_behind_its_page(cx: &mut TestAppCont
         fills.iter().all(|(fill, _)| *fill == card),
         "once shown, the popup paints the card itself, not {fills:?}"
     );
-    assert_eq!(
-        page_background(&browser, cx, "extension-popup"),
-        card,
-        "the colour shown where the popup's page lags is the card colour"
-    );
+    assert_page_background(&browser, cx, "extension-popup");
     motion_clock::run_freely();
 }
 
@@ -436,25 +655,61 @@ fn an_open_extension_popup_follows_the_appearance_behind_its_page(cx: &mut TestA
     let dark = set_appearance(&browser, cx, "dark");
     open_popup(&browser, 0xa000);
     settle(&browser, cx);
-    assert_eq!(page_background(&browser, cx, "extension-popup"), dark);
+    assert_page_background(&browser, cx, "extension-popup");
     let light = set_appearance(&browser, cx, "light");
     assert!(
         !same_colour_whatever_the_fade(light, dark),
         "the light and dark cards differ"
     );
     assert_one_card_layer(&popup_body_fills(&browser, cx), light, "light");
-    assert_eq!(
-        page_background(&browser, cx, "extension-popup"),
-        light,
-        "after switching to light with the popup open, the colour where its page lags is the light card"
-    );
+    assert_page_background(&browser, cx, "extension-popup");
     let dark_again = set_appearance(&browser, cx, "dark");
     assert_eq!(dark_again, dark);
     assert_one_card_layer(&popup_body_fills(&browser, cx), dark, "dark again");
-    assert_eq!(
-        page_background(&browser, cx, "extension-popup"),
-        dark,
-        "switching back to dark with the popup open brings the dark card back behind its page"
-    );
+    assert_page_background(&browser, cx, "extension-popup");
     motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_popup_the_engine_draws_at_a_larger_scale_gets_a_card_that_holds_all_of_it(
+    cx: &mut TestAppContext,
+) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let window_scale = cx.in_window(browser.handle.into(), |_, window, _| window.scale_factor());
+    for (content_scale, grows) in [
+        (None, 1.0),
+        (Some(window_scale), 1.0),
+        (Some(window_scale * 1.25), 1.25),
+    ] {
+        browser.host.set_extension_popup(
+            browser.window.clone(),
+            Some(ExtensionPopupView {
+                content_scale,
+                ..popup((240.0, 300.0))
+            }),
+        );
+        assert_eq!(
+            browser
+                .host
+                .extension_popup(&browser.window)
+                .and_then(|popup| popup.content_scale),
+            content_scale,
+            "the host hands back the scale the engine reported"
+        );
+        settle(&browser, cx);
+        let body = popup_body(&browser, cx);
+        for (drawn, page) in [(body.size.width, 240.0), (body.size.height, 300.0)] {
+            let drawn = f32::from(drawn);
+            let needed = page * grows;
+            assert!(
+                drawn >= needed - 1e-3,
+                "{content_scale:?}: card body {drawn} is smaller than the page's {needed} points"
+            );
+            assert!(
+                drawn <= needed + 1.0,
+                "{content_scale:?}: card body {drawn} is more than a point larger than the page's {needed}"
+            );
+        }
+    }
 }

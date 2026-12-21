@@ -1,15 +1,5 @@
-import pathlib
 import unittest
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-REPO = ROOT.parents[1]
-LINUX = ROOT / 'src/ardia/linux'
-DESKTOP = REPO / 'engine/ardiacore-desktop/src/ardia/desktop'
-
-
-def body(source, signature):
-    start = source.index(signature)
-    return source[start:source.index('\n  }\n', start)]
+from support import LINUX, DESKTOP, inline_body as body
 
 
 class SharedDesktopOpsWiringTests(unittest.TestCase):
@@ -30,6 +20,7 @@ class SharedDesktopOpsWiringTests(unittest.TestCase):
             engine_op.index('ardia::desktop::DispatchDesktopEngineOp('),
             engine_op.index('reply.SendError("unsupported")'),
         )
+        self.assertIn('DispatchDesktopEngineOp(op, args, EngineOpHooks())', engine_op)
         engine_hooks = body(self.host, 'ardia::desktop::DesktopEngineOpHooks EngineOpHooks(')
         self.assertIn('g_ardia_pip_close_pauses_video = pauses;', engine_hooks)
         window_hooks = body(self.host, 'ardia::desktop::DesktopWindowOpHooks WindowOpHooks(')

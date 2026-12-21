@@ -6,7 +6,7 @@ use ardia_state::model::LiveItem as TabLiveItem;
 use ardia_state::tabs::Tab;
 
 pub const PAGE_SIZE: usize = 8;
-pub const COMPLETION_MS: u64 = 2600;
+pub const COMPLETION_WINDOW: std::time::Duration = std::time::Duration::from_millis(2600);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LiveSource {
@@ -185,7 +185,7 @@ pub struct FolderData {
     pub items: Vec<Item>,
     pub unread: HashSet<String>,
     pub hidden: HashSet<String>,
-    pub show_all: HashSet<Section>,
+    pub show_all: HashSet<(String, Section)>,
     pub collapsed_stacks: HashSet<String>,
     pub completing: HashMap<String, Completion>,
     pub completed_shown: usize,

@@ -1,8 +1,8 @@
 # Ardia on Linux
 
-The Linux port runs the same browser UI as the Mac app on the same Chromium (158.0.8127.88) and Helium (0.22.4, with
-helium-linux 0.22.4.1) pins. It targets x86-64 and arm64 Linux on Wayland, with Hyprland and Omarchy as the main desktop; X11
-also works. It answers upstream issue #1, "Linux Support".
+The Linux port runs the same browser UI as the Mac app on the same Chromium and Helium pins
+(`engine/patches/build/env.sh`, `engine/patches/build/helium-pins.ini`). It targets x86-64 and arm64 Linux on Wayland,
+with Hyprland and Omarchy as the main desktop; X11 also works. It answers upstream issue #1, "Linux Support".
 
 On the Mac, ArdiaCore is a framework that the React Native app hosts. On Linux there is no React Native: Chromium's own
 `chrome` executable is the app. It serves Ardia's UI from `chrome://ardia/` inside each browser window and hands the
@@ -31,7 +31,8 @@ The web UI kept everything in Chromium's own folder, the earlier profile `$XDG_C
 (`~/.config/ardia` when `XDG_CONFIG_HOME` isn't an absolute path, as the launcher and `cli::linux_webui_profile` both
 read it): `Local State` and the `Default`/`Profile <id>` folders at its root, and the app's documents in `Default/Ardia/` (`linux-session.json` and the
 shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`
-(`session.json` and the rest) and its config in `~/.config/ardia/config.json`.
+(`session.json` and the rest) and its config in `$XDG_CONFIG_HOME/ardia/config.json` (`~/.config/ardia` when
+`XDG_CONFIG_HOME` isn't an absolute path; a Flatpak sets it to `~/.var/app/dev.ardia.Ardia/config`).
 
 - **The Chromium profile stays where it is.** An installed launch (no `ARDIA_DATA_DIR`, no `--data-dir` other than the
   installed folder, no `--user-data-dir` or `-user-data-dir`) on a machine where `$XDG_CONFIG_HOME/ardia/Local State`
@@ -802,14 +803,23 @@ python3 scripts/linux/package.py \
   in place points at `sudo install.sh` or the `.deb`; an AppImage points at the `.deb` (the sandbox helper and the
   AppArmor profile) or at the `sysctl` that allows user namespaces for the reason it found. Only a user who passes
   `--no-sandbox` runs without it: the launcher adds `--ardia-sandbox-decision=Ardia was started with --no-sandbox`, and
-  the shell says so once per launch and counts `launches_without_sandbox`.
+  the shell says so once per launch and counts `launches_without_sandbox`. Before any of that, a first argument that
+  is a command word goes to the `ardia` command: `$ARDIA_CLI_HOME/current/bin/ardia` when set, then
+  `$ARDIA_DATA_DIR/ProgramsV3/cli/current/bin/ardia` when set, then the old install's
+  `${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/current/bin/ardia` (when `ARDIA_CLI_HOME` is unset), or else the
+  Command Line plugin's copy at `${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui/ProgramsV3/cli/current/bin/ardia`. Where this
+  launcher is the system `ardia`, Ardia links `~/.local/bin/ardia` to the same launcher (`spec/cli.md`), so both
+  PATH orders reach the launcher and the browser still opens bare, for URLs, files, `--incognito` and `--new-window`.
 - **`.deb`.** Installs under `/usr` (`/usr/bin/ardia` links the launcher), with `chrome-sandbox` setuid root, the
   polkit policy and the AppArmor profile; details under Debian package below.
 - **`.rpm`.** The `.deb`'s `/usr` tree with rpm's dependency generator; details under RPM package below.
 - **Flatpak.** `dev.ardia.Ardia`, whose launcher hands Chromium to cobalt and zypak; details under Flatpak below.
 - **AppImage.** AppImage's static type 2 runtime and `mksquashfs` (zstd) from a toolset pinned by SHA-256, cached in
-  `~/.cache/ardia-appimage`. It carries no setuid helper and no polkit policy, so reauth falls back to the login
-  password, and it needs user namespaces: where they're restricted (Ubuntu 24.04 and later) it refuses to start.
+  `~/.cache/ardia-appimage`. It carries no setuid helper and needs user namespaces. Where they're restricted
+  (Ubuntu 24.04 and later) it refuses to start. Its `share/polkit-1/actions/dev.ardia.linux.policy` contains only
+  the reauthentication action. The AppImage never installs it. On polkit 126 or later an administrator can
+  [install it under `/etc`](../../apps/docs/docs/linux.mdx#use-polkit-for-appimage-password-prompts) when
+  the login-password fallback is unavailable.
 
 That makes a dev package. A release adds `--version <version>` and `--cli <ardia-cli-<version>-linux-x64.tar.gz>`, the
 pinned `linux-x64-standalone` command renamed for this version (`scripts/release/official-plugins.py linux-cli <version>
@@ -858,6 +868,9 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - `install.sh`.
 - **Running it.** Run the extracted `bin/ardia`. `node scripts/linux/smoke-gpui.mjs --package <tarball> --out <dir>`
   checks the layout, starts it under Xvfb and drives it over `ArdiaControl.sock`.
+  On X11 and on Wayland it also loads a probe extension (`--load-extension`, with
+  `--disable-features=DisableLoadExtensionCommandLineSwitch`), opens it from the page menu through Site Controls, and
+  requires its popup over the page, a click inside it, its own `window.close()` and Ardia still running afterwards.
   With `--wayland` it runs on a headless sway instead (`WLR_BACKENDS=headless`, `WLR_HEADLESS_OUTPUTS=1`, pixman, a private
   `XDG_RUNTIME_DIR`, one 1280x1024 output, no Xwayland and no `DISPLAY`) and also proves the page reached the screen
   and takes input: `grim` must find the smoke page's magenta fill covering exactly the viewport the page reports, with
@@ -891,9 +904,8 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     old tree, so a running Ardia keeps the files it has open and a failed copy
     leaves the old install whole. A failure between the renames puts the old tree back; leftovers of a run that died
     are removed by the next one.
-  - It always installs the polkit policy at `<destdir>/usr/share/polkit-1/actions` (mode 0644), whatever the prefix,
-    because polkit reads actions only from there. Without the policy Ardia can't ask for the system password, so saved
-    passwords and card numbers stay hidden. The update action's `org.freedesktop.policykit.exec.path` names
+  - It always installs the polkit policy at `<destdir>/usr/share/polkit-1/actions` (mode 0644), whatever the prefix.
+    Without the policy Ardia tries the login-password fallback. The update action's `org.freedesktop.policykit.exec.path` names
     `/usr/lib/ardia/ardia-update`; for another prefix `install.sh` rewrites it to `<prefix>/lib/ardia/ardia-update`.
     Because that action runs the helper as root without a password, `install.sh` keeps it only when every folder from
     `/` down to `<prefix>/lib/ardia` is owned by root and writable by no one else and the helper is root's, mode 0755
@@ -1243,8 +1255,10 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
 
 ### Updates and kill switches
 
-- **GPUI app (#7143, #4078).** The GPUI app's updater (`crates/ardia-app/src/updater.rs`) runs on Linux through the shared
-  desktop shell (`updater_desktop.rs`, backed by `linux_update_kind.rs` and `linux_updates.rs`) in place of Sparkle, shared with Windows,
+- **GPUI app (#7143, #4078).** The GPUI app's updater (`crates/ardia-app/src/updater/mod.rs`) runs on Linux through the shared
+  desktop shell (`updater/desktop/mod.rs`, backed by `linux_update_kind.rs` and `linux_updates.rs`) in place of Sparkle, shared with Windows.
+  Both run one session lifecycle (`updater/desktop/lifecycle.rs`: check, plan, stage with monotonic progress, staged slot
+  per channel, worker gate), and `linux_updates.rs` only supplies its `UpdateInstaller` adapter,
   so the Mac's schedule (`update_cadence.rs`), the Update button, Check Now, the channel switch and the Settings status
   lines all apply. It is set up in a release build (`ARDIA_RELEASE_VERSION`) with a data folder, and in an isolated
   instance (`--data-dir <folder>` or `ARDIA_DATA_DIR`) only with `ARDIA_UPDATE_FEED=http://127.0.0.1:<port>/`, which
@@ -1261,10 +1275,9 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
   - **Install kind.** It runs `<lib dir>/ardia-update kind` itself, the way the engine's `installKind` does (clean
     environment with `PATH`, `LC_ALL`, an absolute `APPIMAGE`/`APPDIR` and `FLATPAK_ID`, 10 s, cached unless it
     fails). For `managed` it reads `<lib dir>/package-manager`, a one-line marker beside `libardia_app.so` that the
-    `.rpm` build (`rpm`), the release's Flatpak bundle (`flatpak`) and the Arch `PKGBUILD` (`pacman`) write; the
-    tarball, `.deb`, AppImage and the Flathub manifest ship none, and the `.rpm` and bundle builds fail without
-    `libardia_app.so` rather than ship unmarked. Only those three exact names count; anything else, or no file, reads
-    as another package manager.
+    `.rpm` build (`rpm`), the release's Flatpak bundle (`flatpak`), the Arch `PKGBUILD` (`pacman`) and the Nix flake
+    (`nix`) write. The tarball, `.deb`, AppImage and the Flathub manifest ship none. The `.rpm` and bundle builds fail
+    without `libardia_app.so`. An unknown or missing marker gets generic package manager instructions.
   - **`.deb`, tarball and AppImage: like the Mac.** With "Download updates automatically" on (the default), a
     scheduled check downloads the package the manifest names for this kind into `<data folder>/Updates/<V>/` beside
     the manifest and its signature (a 0700 folder, files streamed to a `.partial` with create_new and mode 0600,
@@ -1286,7 +1299,10 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
     failed newer download leaves the ready one installable. Nothing installs on
     quit: the password prompt needs the click.
   - **Package-manager installs.** A newer release lights the Update button; clicking it opens the alert with that
-    install's steps and Later. Arch gets View Update Instructions. Other packages get Open Release Page.
+    install's steps and Later. Arch and Nix get View Update Instructions. Other packages get Open Release Page.
+    - The [Nix flake](../../nix/README.md#updates-and-checks) packages Stable by default and Nightly through
+      `#nightly`. The alert names the output for the offered version. The helper reports
+      `managed` for `kind` and refuses installation. Update the flake input and rebuild once the pin advances.
     - Arch opens the [pacman guide](https://ardia.dev/docs/linux#arch-linux). Both repository and manual
       `ardia-bin` installs have the same marker, so the guide covers setup, system updates and manual builds.
       On aarch64 the alert points straight to manual builds because the repositories serve only x86_64.
@@ -1300,8 +1316,9 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
   - **Telemetry.** `linux_update_checks`, `linux_update_check_failures`, `linux_update_downloads`,
     `linux_update_download_failures`, `linux_update_installs`, `linux_update_install_failures`,
     `linux_update_install_password_failures`, `linux_update_install_cancels`, `linux_update_relaunches`,
-    `linux_update_offers_<pacman|rpm|flatpak|package>` (counted once the alert with that install's steps has opened,
-    under the consent its check began with), `linux_update_arch_instructions_opens`, `linux_update_release_page_opens`
+    `linux_update_offers_<pacman|rpm|flatpak|nix|package>` (counted once the alert with that install's steps has opened,
+    under the consent its check began with), `linux_update_arch_instructions_opens`,
+    `linux_update_nix_instructions_opens`, `linux_update_release_page_opens`
     and `linux_update_notices_dismissed`,
     plus the Mac's `update_checks_scheduled_*`, `update_button_shown` and `update_button_clicks`. Watch installs against
     downloads, the password failures, and `linux_update_offers_package` for managed installs with no marker.
@@ -1384,6 +1401,37 @@ longer reached from the GPUI app.
 
 ## Platform notes
 
+### Desktop integration in the GPUI app
+
+- The default UI font follows GNOME, Cinnamon or MATE's `font-name` setting, or KDE's `[General]` font in
+  `kdeglobals`. Ardia also checks GTK 4 and GTK 3 `settings.ini` for `gtk-font-name`. Restart Ardia to pick
+  up a new desktop font. Fontconfig resolves aliases, substitutes missing families and handles generic names
+  such as `monospace`. If lookup fails, Ardia tries `system-ui`, then IBM Plex Sans if installed. A theme
+  can still select a specific family.
+- When the chosen face has a variable weight axis, GPUI matches missing glyphs to the closest available
+  weight in the script's preferred families. It keeps joining letters together so the shaper can select
+  their connected forms. With a static primary face, cosmic-text selects the automatic script fallback.
+  For either kind of primary face, GPUI matches explicitly configured fallback families at the requested
+  weight and draws glyphs at the weight used for shaping. The `gpui_linux` desktop font tests cover both.
+- Email Page Location opens a draft through `xdg-open`. The shared desktop opener accepts normalized
+  `mailto`, `https` and `http` URLs and skips the handoff in background mode. The sync callback uses the
+  same opener, but Google Drive sign-in is still limited to configured macOS builds.
+- On Linux and Windows, Ctrl+H opens History, Ctrl+U shows page source, Ctrl+Shift+Delete opens the Clear
+  Browsing Data dialog, and Ctrl+Shift+O opens Bookmarks. F3 and Ctrl+G find the next match. Add Shift for
+  the previous match. Ctrl+Y is free for redo. These defaults apply in browser controls. A focused
+  Linux page gets the first chance to handle them. On Windows, these keys stay with the focused web
+  page so editors can use shortcuts such as Ctrl+U for underline.
+- Right-click empty space in the top toolbar or docked sidebar header to request the window manager's menu
+  when Ardia draws the titlebar. The floating sidebar keeps its New Tab menu.
+  The New Tab menu stays available in the docked header in full screen, with a desktop titlebar, or when the window
+  manager reports no menu support.
+- File reveal actions say **Show in Files** on Linux. Shortcut hints use the desktop's key names. The tab
+  reorder haptics setting requires a haptic feedback provider. The Linux onboarding preview shows traffic
+  lights only if that button style is selected.
+- Ardia reads `contrast` and `reduced-motion` from the settings portal's `org.freedesktop.appearance`
+  namespace. Older portals can expose GNOME's `enable-animations` or KDE's `AnimationDurationFactor`.
+  Ardia follows portal change signals. Desktops that omit a signal may require a restart.
+
 ### Windows, focus and input
 
 - **Window controls.** Linux uses the Windows build's caption buttons, by default on the right: `…`, minimize, maximize
@@ -1416,20 +1464,30 @@ longer reached from the GPUI app.
     With the address bar in a left sidebar and both groups, the right group sits at the sidebar's right end of the row
     atop it (`windowControlsInset`). A change wakes every window-settings hook (`onWindowChromeChange`). Traffic
     lights and Hidden ignore the layout.
-  - **Who draws the title bar.** In the GPUI app the browser, Settings and Little Ardia windows ask for client-side
-    decorations while Settings › Appearance › Window buttons is Native or Traffic lights, so Ardia draws the whole
-    frame, and server-side while it is From the desktop (`hidden`), so the desktop's own title bar and buttons take
-    over (`crates/ardia-ui/src/window/client_frame.rs`, `wanted_decorations`). A change of the setting asks again for
-    every open window (`follow_decorations`). The desktop has the last word, and each window follows its answer
-    (`WindowFrame` in `crates/ardia-ui/src/window/caption_buttons.rs`, from GPUI's `window_decorations()`): where it
-    decorates the window anyway (GPUI reports `Decorations::Server`: Hyprland, a tiled Sway window or a KWin
-    "no titlebar" rule, which draw no buttons, and on X11 a session with no compositor), Ardia draws no minimize,
-    maximize or close, as with Hidden, and the `…` stays where Hidden puts it, so a window never shows two rows of
-    controls (#8768, #7352). GNOME on Wayland has no xdg-decoration, so Ardia always draws the frame there, and From
-    the desktop shows no buttons at all. There is no list of desktop names: the old web UI's `XDG_CURRENT_DESKTOP`
-    tiling list and its `window_buttons_tiling_desktop` snapshot field are gone. Each window redraws when the
-    compositor's answer changes (the decoration configure fires GPUI's appearance callback). On Wayland, GPUI reports
-    the requested mode until the compositor's first answer arrives.
+  - **Never on the page.** In the GPUI app no window button or `…` ever sits on the web page, on any desktop,
+    button layout, style or title-bar owner. With the address bar in a hidden sidebar there is no row to hold them, so
+    they leave with the sidebar and come back in its peek (as Traffic lights and Hidden always did); in the toolbar
+    they fit inside its row (a compact or developer bar lifts them) and fade out with a toolbar that hides while
+    scrolling, returning in its peek; a hidden top strip's peek then carries them. While the sidebar or top strip
+    slides, its buttons are clipped to the chrome the page card leaves uncovered, measured before an extension side
+    panel or a plugin dock rail takes its room (`ChromeLayout::unreserved_card`), so the sliding page, side panel and
+    rails all pass over them. The toolbar's corner buttons move with the card when a right or top rail takes room.
+    No plate cuts a hole in the page for them. Three tests in
+    `crates/ardia-ui/src/tests/window_buttons.rs` check every combination:
+    `linux_window_buttons_never_sit_on_the_page_on_any_desktop`,
+    `linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar` and
+    `linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail`.
+  - **Who draws the title bar.** The browser, Settings and Little Ardia ask for client decorations for Native and
+    Traffic lights and server decorations for From the desktop (`hidden`). A setting change updates every open window
+    (`wanted_decorations` and `follow_decorations` in `crates/ardia-ui/src/window/client_frame.rs`). From the desktop
+    leaves the buttons entirely to the desktop. KDE Plasma can then draw one title bar, while GNOME on Wayland
+    without xdg-decoration shows no buttons (#8768, #7352).
+    On Wayland, xdg-decoration reports who owns the frame. Hyprland can answer `Server` without drawing any buttons.
+    Ardia keeps Native or Traffic lights in that case (#11507). A compositor that forces its own visible title bar
+    despite a client request can show two sets. Choose From the desktop there. On X11 without a compositor, GPUI
+    falls back to a window manager frame and Ardia suppresses its own buttons. `WindowFrame` in
+    `crates/ardia-ui/src/window/caption_buttons.rs` keeps layout and drawing in agreement. Resize edges and corner
+    radii always follow the actual decorations. A decoration configure fires GPUI's appearance callback to redraw.
   - **Resize edges.** A window that draws its own frame, isn't maximized or full screen and can be resized gets
     resize edges: 5 pt along each side and 10 pt squares at the corners, inside the window, skipping any edge the
     compositor reports as tiled (`resize_edges`). A press starts the compositor's own resize
@@ -1788,6 +1846,11 @@ longer reached from the GPUI app.
   - Dismissing it uses up the departure; another visit and departure are needed to open it again.
   - Private windows never enter it.
   - Chromium keeps audio focus, URL safety, permissions and the single PiP owner.
+  - The GPUI app gives every tab its own hidden `Browser`, so Chromium's tab strip never sees a switch. The app host
+    (`ac_linux_app_host.cc`) answers `g_ardia_linux_tab_shown` from what it last showed (`ShownByHost`), departs a
+    tab it hides or replaces once its page is hidden (`DepartWhenLinuxPageHidden`), and returns it when shown
+    again. Closing or detaching a window never departs. With no in-window player in the GPUI app, the video opens in
+    Chromium's real, Dia-styled PiP window.
 - **Automatic PiP plays inside the window.** When a playing tab goes to the background (a tab switch, Ctrl+T, a new
   tab), its video keeps playing in a floating player drawn inside Ardia's window, over the content card. It never
   maps a toplevel: a Wayland compositor focuses every new toplevel and gives clients no portable way to refuse, so
@@ -1879,6 +1942,12 @@ longer reached from the GPUI app.
   so they never keep Ardia running.
 - `engine.cliTabTargets` answers each regular tab's DevTools target id (`DevToolsAgentHost::GetOrCreateFor`) and a
   page generation that rises when the id changes, as the Mac does; a tab without a committed page answers null.
+- **Showing a background tab.** `ardia browse tab <id> --show` sends CDP `Target.activateTarget`, which reaches
+  `BrowserView::Activate` on the hosted page's browser. While the GPUI app runs, `LinuxAppHost` answers that and
+  `Show()` through `g_ardia_linux_present_companion`: it sends the app the `activation` bridge event for the active
+  tab, the event macOS sends from `ActivateContents`, and never maps or activates the parked page window itself.
+  The app selects the tab, raises its window and attaches the page at the window's page size. Calls that don't
+  activate (`ShowInactive`, bounds, minimize, fullscreen) keep Chromium's behaviour.
 - **Unverified.** None of it has run in a built engine. Whether a page in a never-mapped window paints for
   screenshots is unknown.
 
@@ -2036,15 +2105,17 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   `chromium-linux-settings-overrides.patch` adds Linux, so an extension's `search_provider` reaches `search.engines`
   and can become the default, as on macOS. The key's `homepage` and `startup_pages` stay off on Linux.
 - **The page menu's search item.** Chrome's own page menu searches with Chrome's default engine, so
-  `search.setEngineName` carries Ardia's default engine (`name`, `keyword`, `url`; macOS reads only `name`) and
-  `ac_linux_search_engines.cc` makes it Chrome's default in every regular profile, including ones loaded later.
+  GPUI sends `setDefaultSearchEngine` through `engine.op` at startup and when the search settings change.
+  It carries the same `name`, `keyword` and `url` as the legacy shell's `search.setEngineName` and
+  `ac_desktop_search_engines.cc` (shared with Windows) makes it Chrome's default in every regular profile, including ones loaded later.
   "Search … for" then names and uses the same engine as the command bar, custom engines included.
   - A Chrome search engine (one with a search-terms placeholder) with the same name and host is selected as is.
     Otherwise one Ardia-owned engine is added or updated, with `%s` turned into `{searchTerms}`, and it's removed
     once another engine is the default. It has a fixed sync GUID and a fixed keyword,
     `ardia-default-search-engine`: Chrome resolves the default engine's searches by keyword, so Ardia's own shortcut
     could otherwise send them to another engine that shares it, an extension's say.
-  - A default set by policy or by an extension is left alone. The request is checked first (name up to 256
+  - GPUI sends the user's choice. Chromium preserves policy and extension overrides in each affected profile
+    without copying them into other profiles. The request is checked first (name up to 256
     characters, keyword up to 256, an http or https URL up to 2048 with `%s`, no control characters).
 - **Suggestions from extension engines.** A provider's `suggest_url` gets suggestions, as on macOS. Besides the
   built-in engines' endpoints, `CanFetchSuggestions` (`ac_linux_suggest.cc`) accepts the suggestions endpoint (https
@@ -2081,6 +2152,20 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   - A window Chrome makes (`chrome.windows.create`) is marked `chromeMade` in its bootstrap and lists its tabs in
     `adoptTabs`. `initialHostSession` seeds the window with them instead of a blank tab, and the window is saved like
     any other instead of waiting for an opener to save it.
+- **Windows as extensions see them (GPUI app).** The GPUI app gives every tab its own hidden `Browser`, so without
+  help `chrome.windows` and `chrome.tabs` would show one window per tab. `chromium-extension-app-windows.patch`
+  adds a registry (`ardia_app_windows`) that `ac_linux_extension_windows.cc` turns on at start.
+  - Extensions see one window per Ardia window and engine profile. Its tabs are listed in sidebar order, pinned
+    first, and the active tab is the one on screen.
+  - The app sends each changed window's tabs, focus and state as `window.op` `extensionWindow` and calls
+    `extensionWindowClosing` before a whole window closes. The registry turns the differences into Chrome's tab and
+    window events in Firefox's order.
+  - `tabs.move`, `windows.create`, `windows.update` (`focused`, `state`) and `windows.remove` come back to the app
+    as request events. Each call answers once a snapshot lists its id in `done`, except `windows.remove`, which is
+    never listed there and answers once its window leaves the registry. A request the app refuses fails with the
+    app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
+  - Bounds requests are refused. `tabs.update({active: true})` doesn't yet switch the app's tab.
+  - A host without the `ArdiaShell.extensionWindows` capability gets no new traffic. Protocol: `spec/engine/api.md`.
 - **Install prompts.** These are never auto-accepted. They show in the window of the tab that asked and end with that
   tab. Nothing installs without Add Extension. Popups size between 25×25 and 800×600, within the window.
 - **Native messaging hosts.** Ardia looks for `<name>.json` in this order:
@@ -2147,13 +2232,20 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   - A newer request cancels the older one.
   - `ProbeReauth()` reports why authentication is unavailable without prompting: `notPermitted`, `policyMissing`,
     `noPolkit` or `background`.
+  - Showing, copying or saving the sync recovery phrase asks through the same reauth, login-password fallback included:
+    the app calls `ac_sync_owner_confirm` (`ac_sync_owner.cc`) for the last active profile, with no grant window
+    of its own (the app keeps a 60 s one). Only an engine without that service makes the app ask polkit itself.
 - **Login password when polkit can't ask.** Where `dev.ardia.linux.reauthenticate` isn't installed (an AppImage, an
   extracted tarball) or polkit isn't running, reauth asks for the login password instead (from #1998): a native
   window-modal dialog over the profile's last active window (`ac_linux_password_prompt.cc`) whose password goes to
   the system's `unix_chkpwd` on stdin, never on a command line and never through a renderer
-  (`ac_linux_password_check.cc`).
+  (`ac_linux_password_check.cc`). Under the GPUI app the dialog is its own top-level window instead: the profile's
+  Chromium browser windows are parked page hosts there, never the window the user sees.
   - The helper must be a root-owned executable no one else can write, in root-owned folders no one else can write,
     at `/usr/sbin`, `/sbin`, `/usr/bin` or NixOS's `/run/wrappers/bin`; without one, reauth stays unavailable.
+  - As in PAM, the helper reads one NUL-terminated password from an anonymous pipe. Fedora's SELinux policy
+    lets the helper read the inherited pipe but can deny access to a Unix socket, making even a correct password
+    fail. Ardia writes the bounded password and closes the writer before starting the helper.
   - The helper runs with an empty environment and is killed after 15 s.
   - The password field isn't a Views `Textfield` (its model, edit history and `RenderText` keep copies that are freed
     without being overwritten). `PasswordField` (`ac_linux_password_field.cc`) keeps the typed text and any IME
@@ -2163,7 +2255,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     exposes no value to accessibility. On Confirm the text is encoded straight into another such page, which the
     helper's stdin write reads from; submit, cancel, closing the window, a superseding request and teardown all zero
     it. What it can't cover: each keystroke's own event, the IME's commit buffer for that keystroke, and the kernel's
-    socket buffer.
+    pipe buffer.
   - Text an input method commits or composes passes through Chromium's IME layer first.
     `chromium-linux-ime-password-copies.patch` zeroes that layer's copies before their memory is freed or reused: the
     text-input-v3 event strings, the Wayland and GTK contexts' conversions, and `InputMethodAuraLinux`'s composition
@@ -2172,18 +2264,9 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     `SurroundingTextTracker` sees a password client's text only as a same-length mask, which keeps delete-surrounding
     offsets right. Outside Chromium, libwayland's message buffers, the compositor and the input method itself still
     hold their own copies.
-  - `scripts/linux/password-heap-check.mjs` types random passwords into the real dialog of a package under Xvfb and
-    scans the browser process's memory, as UTF-8 and UTF-16: while typed the password must exist exactly once, text
-    typed over or erased must be gone while the dialog is still open, and nothing may be left once it closes. With
-    `--wayland` it runs under sway and also acts as the seat's input method (`wayland-input-method.mjs`, the
-    zwp_input_method_v2 wire protocol in Node). It commits one password whole, composes one and commits it, and
-    composes one it then abandons; all three mix ASCII with accented and CJK letters. While that composition is open,
-    the scan must find each of the three somewhere in the browser process's memory as UTF-16. That shows each reached
-    the browser, not which allocation holds it: a committed string could match an earlier preedit copy. Missing
-    evidence gives `ime-not-delivered` once the flow checks pass (a wrong answer or a non-password field purpose gives
-    `flows-wrong` first). The abandoned one must be gone once it's dropped. A run that can't seed its profile, bind
-    the input method or start Ardia reports `setup-failed`, an error after setup reports `run-failed`, and every
-    failure to finish exits 2, never 1.
+  - `scripts/linux/reauth-check.mjs` drives this dialog in CI's tarball and AppImage under the GPUI app
+    ([linux-ci.md](linux-ci.md) › Reauth check). No check scans the browser's memory for copies of a typed password:
+    `password-heap-check.mjs` drove the engine-hosted shell and was retired with it in #6112.
   - Wrong passwords back off 2 s, 5 s, 30 s, then 60 s. The grant window and supersession are polkit's.
   - `ProbeReauth` reports such a system as available (`loginPassword`), and `reauth.requested` says which method ran.
 - **Secret routes.**
@@ -2468,7 +2551,7 @@ thread. The reply shapes are the Mac's (`packages/shell/ios/SystemModule.swift`,
   its resolver (`omarchy-cmd-default-browser`) must name `ardia.desktop` too, since Omarchy's router also follows
   entries listed after it. Anything else answers false. Each of these calls has the 5 s bound, so a check takes up to
   20 s and a set up to 35 s. Without `env` or `xdg-mime` in `PATH` the engine runs the plain call. The GPUI app's
-  onboarding (`crates/ardia-app/src/system_setup.rs`) clears the variables itself, waits up to 10 s per call, and
+  onboarding (`crates/ardia-app/src/system_setup/linux.rs`) clears the variables itself, waits up to 10 s per call, and
   answers false when `xdg-mime` can't be run; `test_desktop_core.py` keeps the two desktop and router lists equal.
 - **`ArdiaSystem.launchAtLoginStatus`** answers `enabled`, `notRegistered` or `notFound` (never the Mac's
   `requiresApproval`). `notFound` means this copy has no launcher to start (a raw build tree) or there is no home
@@ -2498,15 +2581,29 @@ Mac leaves `source` out too when it doesn't know.
   two places Chromium turns command-line arguments into tabs: `StartupBrowserCreator::Start` (the launch that starts
   Ardia) and `ProcessCommandLineWithProfile` (a second launch, handed to the running process through the process
   singleton). The URLs are the ones Chromium itself would open (`StartupTabProviderImpl::GetCommandLineTabs`).
+- **Wayland activation for external links.** Chromium forwards `XDG_ACTIVATION_TOKEN` or the fallback
+  `DESKTOP_STARTUP_ID` on its singleton command line. Keep the token with that launch through the inbox and
+  `openUrls` event. The fallback socket captures it before Chromium consumes the environment and carries it in
+  the request envelope so older builds can still read the same URL parameters. Only the first link receives
+  the token. Use the routed window’s surface for activation. A token minted by the unfocused browser may
+  convey no permission to switch workspaces. Background launches request no activation.
 - **What the shell takes** (`ShellTakesLaunch` in `ac_linux_open_urls.cc`, no Chromium in it): 1 to 64 valid `http`,
   `https` or `file` URLs of at most 32 KiB each. Anything else stays with Chromium, which opens it as before and the
-  window adopts the tab (`unclaimedTabs.ts`): another scheme, a launch with `--incognito`, `--new-window`, `--app`,
-  `--app-id`, `--kiosk`, `--guest`, `--headless`, `--no-startup-window`, `--silent-launch`, `--profile-directory` or
+  window adopts the tab (`unclaimedTabs.ts`): another scheme, a launch with `--app`, `--app-id`, `--kiosk`, `--guest`, `--headless`, `--no-startup-window`, `--silent-launch`, `--profile-directory` or
   `--profile-email`, a background instance (`ARDIA_BACKGROUND`), and a running Ardia with no regular browser window
   (only private or utility windows).
 - **At launch.** The URLs are taken off the command line Chromium starts from (`LinuxLaunchWithoutUrls` keeps the
   program and every switch), so Ardia starts as it does without a link and restores its windows, then gets the links,
   as on the Mac.
+- **`--incognito` and `--new-window` (GPUI app).** The app library adds `--no-startup-window`, so Chromium opens no
+  window of its own for either switch. At launch the app reads them from its launch arguments (`take_launch` in
+  `crates/ardia-app/src/launch_open.rs`): once the restored windows are up, `--incognito` opens an Ardia private window
+  holding all the launch's links, which never reach a regular window or Little Ardia, and `--new-window` with links
+  opens them all in a new window after `tab.opening` decides its first link, as for a link from another app. A second
+  launch with either switch reaches a running Ardia through Chromium's singleton. `ShellWindowFor`
+  (`ac_linux_open_urls.cc`) turns it into a window request with `private` set for `--incognito` and the launch's links
+  (the same 1 to 64 links the shell takes), and the app opens that window the same way. Windows passes the switches on
+  in its `relaunch` event (`private`, `newWindow`).
 - **Delivery.** Links wait natively (at most 256) until a regular browser window says it listens
   (`ArdiaShell.listenForOpenURLs`, which `openUrls.ts` sends once the shared listener is registered). They go as one
   event to the listening window that was active most recently; private and utility windows are never chosen and
@@ -2739,12 +2836,23 @@ prerequisite for naming the Linux executable `ardia`.
   belongs to another user or another process, it refused, it sent an invalid reply, it didn't answer or open in time, it
   quit, a switch needs a launch of its own, or the links were more than 64 or not ones it takes from another app) and
   exits `PROFILE_IN_USE` (21); it never opens the profile.
-- **A bare launch through Chromium's singleton.** The app library adds `--no-startup-window` to every launch, and the
-  singleton hands that command line to the running browser, so stock Chromium would open nothing. A launch with no
-  links and no switch that keeps Chromium's own path (`ShellOpensWindowFor` in `ac_linux_open_urls.cc`) instead becomes
-  a window request: the app host emits the `openWindow` bridge event, and the app brings back the last window it kept
-  when no main window is open, or opens a new one when one is. A hidden (`ARDIA_BACKGROUND`) instance keeps Chromium's
-  path.
+- **A window launch through Chromium's singleton.** The app library adds `--no-startup-window` to every launch, and the
+  singleton hands that command line to the running browser, so stock Chromium would open nothing. Ardia marks the
+  switch it adds with `--ardia-added-no-startup-window`. `ProcessCmdLineImpl` (`chromium-linux-open-urls.patch`) drops
+  the marked switch for a launch that names a web app (`ChromiumOpensWebApp`: a nonempty `--app-id`, or an `--app` URL
+  accepted by Chromium's app URL policy), unless the instance or the launch is hidden. An installed app's desktop
+  entry opens the app whether Ardia is already running or starts with the launch. Chromium can replay the marked
+  command line on restart to reopen the app. For web app launches, Chromium keeps an explicit
+  `--no-startup-window` without the marker. Wrappers that reuse Chromium's arguments must remove
+  `--ardia-added-no-startup-window` when requesting explicit suppression.
+
+  A bare launch, or one with `--incognito` or `--new-window` and links the shell takes, forwarded to a running
+  app-library instance takes a separate path. `TakeLinuxLaunchUrls` ignores `--no-startup-window` with or without the
+  marker when checking for a shell window request. If `ShellWindowFor` (`ac_linux_open_urls.cc`) accepts the launch,
+  the app host emits the `openWindow` bridge event with `private` and `urls` (at most 16 requests wait). A bare one
+  brings back the last window the app kept when no main window is open, or opens a new one when one is; one with a
+  switch opens a private or new window holding its links, the way a launch with that switch does at start. A hidden
+  (`ARDIA_BACKGROUND`) instance keeps Chromium's path.
 - **The last window.** Linux has no Dock to bring a windowless Ardia back from, so when the last GPUI window closes
   (browser windows and Settings or Import alike) and the session holds no window, Ardia quits through its own quit,
   keeping the closed window to reopen at the next launch. The shell checks GPUI's windows when it handles the check,
@@ -3098,13 +3206,20 @@ These were open at the time of the PR.
   - a shell renderer may send a strip command for another window's strip, which that window's host refuses
     (`The strip is not owned by this window`); the owning window's renderer keeps its own strips in order;
   - that a companion never maps a second toplevel has been confirmed on X11 only, not on Wayland.
-- **Tab drags across windows.** There is no floating drag preview; in-window drags show the ghost row. On Wayland,
-  where windows have no global coordinates, tearing a tab off or dropping it on another window does nothing. On X11 a
-  tab dropped on another window is appended rather than placed at the pointer's row.
+- **Tab drags across windows.** The sidebar and top strip keep reordering local until the pointer leaves the
+  source window. On native Wayland the app then starts a drag on Chromium's shared data device. The compositor
+  supplies the destination surface and local coordinates, including over a hosted page. Dropping outside Ardia
+  tears the tab off. The drag offers an empty private format and leaves the clipboard alone. Wayland reports
+  both an unaccepted drop and cancellation as `cancelled`. GPUI waits for pending keyboard input so an Escape
+  delivered with that event cancels the drag. A compositor that consumes Escape can make it indistinguishable
+  from an empty desktop drop.
 - **Wayland focus.** A keyboard switch right after a window maps can be undone. A quit within about 200 ms of moving
   a fullscreen window to another output can save the old output.
 - **Closing the last window during a download** shows Chromium's own download dialog, not an Ardia dialog.
 - **Window menu.** It has no Arrange in Front, Keep on Top or Profiles submenu.
+- **GPUI app on Linux.** The sidebar is opaque and lacks compositor blur. The About item and a full
+  app menu are missing, the portal's accent color isn't followed, and Alt+1 to 9 switch profiles where Chrome
+  jumps to a tab.
 - **Window corner radius.** `ArdiaAppWindows.windowCornerRadius` answers a fixed 19 (`shellMethods.ts`), the Mac's
   default, so the page card keeps its 10 pt radius at the default inset. Linux doesn't measure the compositor's
   rounding.

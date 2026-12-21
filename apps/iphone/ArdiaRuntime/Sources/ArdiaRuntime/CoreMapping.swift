@@ -70,7 +70,8 @@ nonisolated enum CoreMapping {
     switch code {
     case .wrongPhrase, .badKeys: .wrongPhrase
     case .damaged, .stateUnreadable: .damaged
-    case .folderMissing, .folderUnavailable: .folderUnreadable
+    case .folderMissing: .folderUnreadable
+    case .folderUnavailable: .notConnected
     case .folderTimedOut: .deadline
     case .retired, .refused, .alreadyRunning, .stateUnavailable, .couldNotSave, .noRandom, .folderTooLarge, .failed: .notConnected
     }
@@ -145,7 +146,7 @@ nonisolated enum CoreMapping {
 
   static func event(_ event: MobileEvent) -> ArdiaShell.CoreEvent? {
     switch event {
-    case .tabsChanged(let revision): .tabsChanged(revision: revision)
+    case .tabsChanged(let revision, _): .tabsChanged(revision: revision)
     case .historyChanged: .historyChanged
     case .bookmarksChanged: .bookmarksChanged
     case .downloadsChanged: .downloadsChanged

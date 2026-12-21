@@ -7,10 +7,12 @@ use gpui::{
 
 use crate::HostCommand;
 use crate::site::controls::{
-    hidden_elements_panel, site_button_place, site_controls_panel, zoom_panel,
+    PanelPlace, hidden_elements_panel, site_button_place, site_controls_panel, zoom_panel,
 };
 use crate::site::model::SitePage;
-use crate::site::parts::{HIDDEN_ELEMENTS_WIDTH, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_WIDTH};
+use crate::site::parts::{
+    HIDDEN_ELEMENTS_WIDTH, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_BAR, ZOOM_WIDTH,
+};
 use crate::site::prompts::{PromptPlace, blocked_popups_prompt, page_prompts};
 use crate::site::selection::selection_popover;
 use crate::site::{PAGE_MARGIN, PageAnchor, SiteUi};
@@ -24,8 +26,9 @@ pub fn page_anchor(c: &Chrome, sidebar_toggle: bool) -> PageAnchor {
     let page = c.layout.page();
     PageAnchor {
         url_left: has_toolbar.then(|| {
-            c.layout.card.x + crate::content::toolbar::breadcrumb_x(sidebar_toggle)
-                - crate::content::toolbar::FIELD_TEXT_LEFT
+            c.layout.card.x
+                + ardia_theme::layout::toolbar::row(c.state.settings.compact_toolbar)
+                    .field_left(sidebar_toggle)
                 - page.x
         }),
         sidebar_right: c.layout.trailing,
@@ -187,6 +190,22 @@ pub fn native_site_wanted(
     crate::native_popover::site_wanted(c, &spec, native_site_anchor(c, page, sidebar_toggle))
 }
 
+pub fn zoom_rect(c: &Chrome, page: Rect, sidebar_toggle: bool) -> Rect {
+    let place = popover_place(c, page, &Popover::Zoom, sidebar_toggle);
+    let at = site_button_place(&place, ZOOM_WIDTH);
+    Rect::new(
+        at.left,
+        at.top,
+        ZOOM_WIDTH,
+        ZOOM_BAR + 2.0 * crate::primitives::controls::POPOVER_BORDER,
+    )
+}
+
+pub struct PopoverMotion {
+    pub exit: f32,
+    pub zoom_shift: f32,
+}
+
 pub fn popover_layer(
     c: &Chrome,
     ui: &SiteUi,
@@ -194,10 +213,21 @@ pub fn popover_layer(
     tab: &Tab,
     popover: &Popover,
     sidebar_toggle: bool,
-    exit: f32,
+    PopoverMotion { exit, zoom_shift }: PopoverMotion,
 ) -> Option<AnyElement> {
     let place = popover_place(c, page, popover, sidebar_toggle);
-    let at = |width: f32| site_button_place(&place, width);
+    let shift = if *popover == Popover::Zoom {
+        zoom_shift
+    } else {
+        0.0
+    };
+    let at = |width: f32| {
+        let placed = site_button_place(&place, width);
+        PanelPlace {
+            top: placed.top + shift,
+            ..placed
+        }
+    };
     let origin = |width: f32| {
         let placed = at(width);
         (
@@ -222,7 +252,14 @@ pub fn popover_layer(
                 c.host.send(HostCommand::RefreshSitePanel(tab.id.clone()));
             }
             let data = c.host.site_panel(&tab.id);
-            site_controls_panel(c, ui, tab, &data, at(SITE_PANEL_WIDTH))
+            let place = at(SITE_PANEL_WIDTH);
+            let height = c.layout.height - place.top - ardia_theme::layout::panel::POPOVER_MARGIN;
+            div()
+                .absolute()
+                .left(crate::scale::px(place.left))
+                .top(crate::scale::px(place.top))
+                .child(site_controls_panel(c, ui, tab, &data, height))
+                .into_any_element()
         }
         Popover::Zoom => {
             let tab = ui

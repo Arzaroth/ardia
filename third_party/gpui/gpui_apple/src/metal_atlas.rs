@@ -258,6 +258,19 @@ impl MetalAtlas {
         self.flags.poly_textures.load(Ordering::Acquire) > 0
     }
 
+    pub fn trim(&self) -> usize {
+        let mut atlas = self.state.lock();
+        let before = atlas.backend.retired_tiles.len();
+        atlas.backend.reclaim_finished_tiles();
+        let reclaimed = before.saturating_sub(atlas.backend.retired_tiles.len());
+        let compacted = atlas.backend.compact_empty_slots();
+        let keep = atlas.backend.retired_tiles.len().max(16) * 2;
+        if atlas.backend.retired_tiles.capacity() > keep * 2 {
+            atlas.backend.retired_tiles.shrink_to(keep);
+        }
+        reclaimed + compacted
+    }
+
     pub(crate) fn reclaim_finished_tiles(&self) {
         self.state.lock().backend.reclaim_finished_tiles();
     }
@@ -534,6 +547,28 @@ impl MetalAtlasTextures {
                 *texture_slot = Some(texture);
             }
         }
+    }
+
+    fn compact_empty_slots(&mut self) -> usize {
+        fn compact_list(list: &mut AtlasTextureList<MetalAtlasTexture>) -> usize {
+            let before = list.textures.len();
+            while list.textures.last().is_some_and(Option::is_none) {
+                list.textures.pop();
+            }
+            let new_len = list.textures.len();
+            let dropped = before.saturating_sub(new_len);
+            if dropped > 0 {
+                list.free_list.retain(|&idx| idx < new_len);
+                if list.textures.capacity() > new_len.max(8) * 4 {
+                    list.textures.shrink_to(new_len.max(8) * 2);
+                }
+                if list.free_list.capacity() > list.free_list.len().max(8) * 4 {
+                    list.free_list.shrink_to(list.free_list.len().max(8) * 2);
+                }
+            }
+            dropped
+        }
+        compact_list(&mut self.monochrome_textures) + compact_list(&mut self.polychrome_textures)
     }
 }
 
@@ -944,6 +979,53 @@ mod tests {
         // texture up must report the gap instead of panicking.
         atlas.remove(&key);
         assert!(atlas.metal_texture(tile.texture_id).is_none());
+    }
+
+    #[test]
+    fn emptying_a_page_releases_its_metal_texture() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let small = size(DevicePixels(64), DevicePixels(64));
+        let first_key = make_image_key(1, 0);
+        let second_key = make_image_key(2, 0);
+        let first = insert_tile(&atlas, first_key.clone(), small);
+        let second = insert_tile(&atlas, second_key.clone(), small);
+        assert_eq!(first.texture_id, second.texture_id);
+        assert_eq!(atlas.flags.poly_textures.load(Ordering::Acquire), 1);
+        let page = objc2::rc::autoreleasepool(|_| {
+            objc2::rc::Weak::from_retained(&atlas.metal_texture(first.texture_id).unwrap())
+        });
+
+        atlas.remove(&first_key);
+        assert!(objc2::rc::autoreleasepool(|_| page.load().is_some()));
+        assert!(atlas.has_polychrome_textures());
+
+        atlas.remove(&second_key);
+        assert!(objc2::rc::autoreleasepool(|_| page.load().is_none()));
+        assert_eq!(atlas.flags.poly_textures.load(Ordering::Acquire), 0);
+        assert!(!atlas.has_polychrome_textures());
+
+        let big_key = make_image_key(3, 0);
+        let big = insert_tile(
+            &atlas,
+            big_key.clone(),
+            size(DevicePixels(350), DevicePixels(350)),
+        );
+        let dedicated = objc2::rc::autoreleasepool(|_| {
+            objc2::rc::Weak::from_retained(&atlas.metal_texture(big.texture_id).unwrap())
+        });
+        let gpu_reads = atlas.gpu_reads();
+        let in_flight = gpu_reads.begin();
+        atlas.remove(&big_key);
+        assert!(objc2::rc::autoreleasepool(|_| dedicated.load().is_some()));
+        assert_eq!(atlas.flags.poly_textures.load(Ordering::Acquire), 1);
+
+        gpu_reads.finish(in_flight);
+        atlas.reclaim_finished_tiles();
+        assert_eq!(atlas.retired_tile_count(), 0);
+        assert!(objc2::rc::autoreleasepool(|_| dedicated.load().is_none()));
+        assert_eq!(atlas.flags.poly_textures.load(Ordering::Acquire), 0);
     }
 
     #[test]
@@ -1483,6 +1565,40 @@ mod tests {
             .expect("an eight-bit tile");
         let texture = atlas.metal_texture(tile.texture_id).expect("a texture");
         assert_eq!(texture.pixelFormat(), MTLPixelFormat::BGRA8Unorm);
+    }
+
+    #[test]
+    fn trim_reclaims_retired_tiles_and_compacts_empty_slots_without_evicting_live_tiles() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let tile_size = size(DevicePixels(4), DevicePixels(4));
+        let pixels = vec![255u8; 4 * 4 * 4];
+        let live_key = make_image_key(9001, 0);
+        let dead_key = make_image_key(9002, 0);
+        let live_tile = atlas
+            .get_or_insert_with(live_key.clone(), &mut || {
+                Ok(Some((tile_size, Cow::Borrowed(&pixels))))
+            })
+            .expect("live insert")
+            .expect("live tile");
+        let _dead_tile = atlas
+            .get_or_insert_with(dead_key.clone(), &mut || {
+                Ok(Some((tile_size, Cow::Borrowed(&pixels))))
+            })
+            .expect("dead insert")
+            .expect("dead tile");
+        let read = atlas.gpu_reads().read();
+        atlas.remove(&dead_key);
+        drop(read);
+        let reclaimed = atlas.trim();
+        assert!(reclaimed >= 1);
+        let still_live = atlas
+            .get_or_insert_with(live_key, &mut || panic!("live tile was evicted"))
+            .expect("live lookup")
+            .expect("live tile present");
+        assert_eq!(still_live.tile_id, live_tile.tile_id);
+        assert_eq!(still_live.texture_id, live_tile.texture_id);
     }
 
     fn create_atlas() -> Option<MetalAtlas> {

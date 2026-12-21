@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn mac_timer_alignment_preserves_freezing_and_allows_independent_overrides() {
+    let mut options = LaunchOptions::new("/tmp/x");
+    let defaults = options.to_args();
+    let enabled = enabled_features(&defaults);
+    for feature in ["AlignWakeUps", "TimerSlackMac"] {
+        assert_eq!(enabled.iter().any(|entry| entry == feature), MACOS);
+    }
+    assert!(enabled.iter().any(|entry| {
+        entry == "CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/0s"
+    }));
+    options.extra_switches = strings(&["--disable-features=TimerSlackMac"]);
+    let args = options.to_args();
+    assert!(disabled_features(&args).contains(&"TimerSlackMac".to_owned()));
+    assert!(!enabled_features(&args).contains(&"TimerSlackMac".to_owned()));
+    assert_eq!(
+        enabled_features(&args).contains(&"AlignWakeUps".to_owned()),
+        MACOS
+    );
+}
+
+#[test]
 fn the_frozen_tab_memory_poll_stays_off_unless_a_forwarded_switch_turns_it_on() {
     for tab_freezing in [true, false] {
         let mut options = LaunchOptions::new("/tmp/x");
@@ -102,14 +123,47 @@ fn web_pages_keep_v8s_memory_reducer_unless_a_switch_asks() {
             .cloned()
             .collect()
     };
-    let defaults = "--js-flags=--memory-reducer-gc-count=2 --no-memory-reducer-for-small-heaps";
+    let defaults = "--js-flags=--no-memory-reducer-limit-based --gc-memory-reducer-start-delay-ms=4000 --memory-reducer-delay-ms=4000";
     for options in [LaunchOptions::new("/tmp/x"), hidden_test_launch()] {
         assert_eq!(js_flags(&options.to_args()), strings(&[defaults]));
     }
     let mut asked = LaunchOptions::new("/tmp/x");
     asked.extra_switches = strings(&["--js-flags=--no-memory-reducer"]);
-    assert_eq!(
-        js_flags(&asked.to_args()),
-        vec![format!("{defaults} --no-memory-reducer")]
+    assert_eq!(js_flags(&asked.to_args()), asked.extra_switches);
+}
+
+const HANG_WATCHERS: [&str; 2] = ["EnableHangWatcher", "EnableHangWatcherOnGpuProcess"];
+
+#[test]
+fn every_process_starts_without_chromium_hang_watcher_unless_a_forwarded_switch_asks() {
+    for options in [LaunchOptions::new("/tmp/x"), hidden_test_launch()] {
+        let args = options.to_args();
+        for watcher in HANG_WATCHERS {
+            assert!(
+                disabled_features(&args).contains(&watcher.to_owned()),
+                "{args:?}"
+            );
+            assert!(
+                !enabled_features(&args)
+                    .iter()
+                    .any(|entry| feature_name(entry) == watcher),
+                "{args:?}"
+            );
+        }
+    }
+    let mut asked = hidden_test_launch();
+    asked.passthrough = strings(&[&format!("--enable-features={}", HANG_WATCHERS[0])]);
+    let args = asked.to_args();
+    assert!(
+        enabled_features(&args).contains(&HANG_WATCHERS[0].to_owned()),
+        "{args:?}"
+    );
+    assert!(
+        !disabled_features(&args).contains(&HANG_WATCHERS[0].to_owned()),
+        "{args:?}"
+    );
+    assert!(
+        disabled_features(&args).contains(&HANG_WATCHERS[1].to_owned()),
+        "{args:?}"
     );
 }

@@ -25,7 +25,7 @@ public struct DeckRoot: View {
       let bottom = containerBottom ?? proxy.safeAreaInsets.bottom
       let geometry = DeckGeometry(
         screen: screen, safeTop: proxy.safeAreaInsets.top, safeSide: safeSide, safeBottom: bottom,
-        keyboardBottom: proxy.safeAreaInsets.bottom > bottom ? proxy.safeAreaInsets.bottom : 0
+        keyboardBottom: app.shell.search == nil && proxy.safeAreaInsets.bottom > bottom ? proxy.safeAreaInsets.bottom : 0
       )
       DeckSurface(
         deck: controller.deck,
@@ -95,6 +95,9 @@ public struct DeckRoot: View {
       withAnimation(Motion.layout.animation(reduceMotion: reduceMotion)) { deck?.moveToSpace(tab, to: space) }
     }
     actions.beginDrag = { [weak deck] tab in deck?.beginDrag(tab.id) }
+    actions.group = { [weak deck] tab, command in
+      withAnimation(Motion.layout.animation(reduceMotion: reduceMotion)) { deck?.perform(command, for: tab) }
+    }
   }
 
   private func open(_ tab: DeckTab, from frame: CGRect, geometry: DeckGeometry) {

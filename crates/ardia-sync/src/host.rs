@@ -7,6 +7,15 @@ use ardia_state::actions::{Action, ActionError, Outcome};
 use ardia_state::{BrowserState, BrowserStore, ProfileId};
 use serde_json::Value;
 
+use super::COMPUTER_TITLE;
+
+mod platform;
+pub(crate) use platform::*;
+
+pub fn device_name() -> String {
+    platform::computer_name().unwrap_or_else(|| format!("This {COMPUTER_TITLE}"))
+}
+
 pub type MainJob = Box<dyn FnOnce(&dyn MainThread) + Send>;
 
 pub trait MainThread: Send + Sync {
@@ -101,6 +110,15 @@ impl SyncHost {
 
     pub fn state(&self) -> Arc<BrowserState> {
         self.store.snapshot()
+    }
+
+    pub fn store_revision(&self) -> u64 {
+        self.store.revision()
+    }
+
+    pub fn snapshot_with_revision(&self) -> (Arc<BrowserState>, u64) {
+        let (revision, state) = self.store.current();
+        (state, revision)
     }
 
     pub fn quitting(&self) -> bool {

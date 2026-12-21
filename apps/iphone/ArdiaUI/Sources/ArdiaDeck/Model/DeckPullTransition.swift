@@ -25,9 +25,10 @@ public final class DeckPullTransition: DeckTransition {
   @ObservationIgnored var spacesInBar: () -> Bool = { false }
 
   public init(now: @escaping () -> Double = { MediaClock.now() }) {
-    animator = SpringAnimator(0, scale: 0.01, now: now)
-    rise = SpringAnimator(0, scale: 1, now: now)
-    reveal = SpringAnimator(1, scale: 0.01, now: now)
+    let progressScale = 0.0003 / SpringValue.restDistance
+    animator = SpringAnimator(0, scale: progressScale, now: now)
+    rise = SpringAnimator(0, scale: SpringAnimator.pointScale, now: now)
+    reveal = SpringAnimator(1, scale: progressScale, now: now)
     animator.onValue = { [weak self] _ in self?.refreshBar() }
     rise.onValue = { [weak self] _ in self?.refreshBar() }
   }
@@ -80,6 +81,7 @@ public final class DeckPullTransition: DeckTransition {
   }
 
   public func beginPull(tabID: String, pageFrame: CGRect, pageCorner: CGFloat) {
+    if case .openingCard = phase { return }
     let caught = self.tabID == tabID && basePose != nil
     let held = caught ? animator.stop() : 0
     let lifted = caught ? rise.stop() : 0
@@ -195,13 +197,8 @@ public final class DeckPullTransition: DeckTransition {
       completion?()
       self?.finish()
     }
-    if reduceMotion {
-      rise.ease(to: 0, duration: Motion.fadeDuration)
-      animator.ease(to: 0, duration: Motion.fadeDuration, completion: done)
-    } else {
-      rise.animate(to: 0, velocity: liftSpeed, token: Motion.layout)
-      animator.animate(to: 0, velocity: Motion.layout.landingVelocity(carried, from: start, to: 0), token: Motion.layout, completion: done)
-    }
+    rise.land(to: 0, velocity: liftSpeed, token: Motion.snap, reduceMotion: reduceMotion)
+    animator.land(to: 0, velocity: carried, token: Motion.snap, reduceMotion: reduceMotion, completion: done)
   }
 
   public func finish() {

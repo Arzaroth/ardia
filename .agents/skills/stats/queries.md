@@ -116,6 +116,8 @@ FROM exposures GROUP BY variant;
 
 ## App and installs
 
+GPUI builds 0.2.50, 0.2.51 and their nightlies sent an empty channel. To include those nightlies in daily counts, count rows with `channel = 'nightly'` or a version ending in `-nightly.N`.
+
 ```sql
 -- Active users from the daily count. No ID: each copy sends one row per UTC day, flagged `first` (first ever),
 -- `weekly` (first in its ISO week) and `monthly` (first in its calendar month), so counting rows gives
@@ -153,6 +155,22 @@ FROM telemetry.events WHERE APP AND timestamp > now() - INTERVAL 7 DAY GROUP BY 
 ```
 
 ## Errors
+
+Android reports historical process exits on return. Group by environment, reason and visibility before
+counting crashes. Older builds send every exit as `app_crashed`, including background low-memory kills
+(`reason=low_memory`, `foreground=no`). Native builds separate those as `app_background_evicted`. The timestamp
+is when the phone reported the exit. Only `ago` describes its age. Expo reports the Android API level in
+`$os_version` and native builds use the Android release string. These events contain no stack trace.
+
+```sql
+SELECT app_version, properties['$environment'] AS environment, properties['$os_version'] AS android_version,
+       properties['kind'] AS kind, properties['reason'] AS reason, properties['foreground'] AS foreground,
+       properties['ago'] AS age, count() AS reports, uniqExact(distinct_id) AS installs
+FROM telemetry.events
+WHERE source = 'ardia-phone' AND os = 'Android' AND event IN ('app_crashed', 'app_background_evicted')
+  AND timestamp >= now() - INTERVAL 6 HOUR
+GROUP BY ALL ORDER BY reports DESC;
+```
 
 ```sql
 -- New exceptions, site and app (last 24 h), grouped by type and message

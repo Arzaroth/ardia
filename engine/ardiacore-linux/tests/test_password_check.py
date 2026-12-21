@@ -1,15 +1,10 @@
-import os
 import pathlib
 import shutil
 import subprocess
 import tempfile
 import unittest
+from support import SOURCE, LINUX, DESKTOP_SOURCE
 
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src'
-DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
-LINUX = SOURCE / 'ardia' / 'linux'
 
 SCENARIOS = r'''#include <cassert>
 #include <cstdio>
@@ -83,6 +78,9 @@ int main(int, char** argv) {
   std::unique_ptr<SecretBytes> right = typed.Utf8();
   assert(right && right->view() == "correct horse");
   assert(RunHelper(helper, "me", right->view()) == Verdict::kMatch);
+  assert(RunHelper(helper, "me", std::string(kMaxPasswordBytes, 'a')) == Verdict::kMismatch);
+  assert(RunHelper(helper, "me", std::string(kMaxPasswordBytes + 1, 'a')) == Verdict::kFailed);
+  assert(RunHelper(helper, "me", std::string("correct horse\0extra", 19)) == Verdict::kFailed);
   assert(RunHelper(helper, "me", "wrong horse") == Verdict::kMismatch);
   assert(RunHelper(helper, "me", "correct") == Verdict::kMismatch);
   assert(RunHelper(helper, "someone", right->view()) == Verdict::kFailed);
@@ -97,14 +95,16 @@ FAKE_HELPER = '''#!/bin/bash
 [ "$#" = 2 ] && [ "$2" = nonull ] || exit 3
 [ -z "${HOME:-}${USER:-}${LD_PRELOAD:-}" ] || exit 4
 [ "$1" = me ] || exit 9
-IFS= read -r -d '' typed
+[ -p /dev/stdin ] || exit 7
+IFS= read -r -d '' typed || exit 5
+if IFS= read -r -d '' -n 1 extra; then exit 6; fi
 [ "$typed" = "correct horse" ] && exit 0
 exit 7
 '''
 
 
 class PasswordCheckTests(unittest.TestCase):
-    def test_the_login_password_is_checked_by_a_trusted_root_helper_on_stdin_and_never_on_the_command_line(self):
+    def test_the_trusted_login_helper_receives_one_terminated_password_only_through_a_stdin_pipe(self):
         compiler = shutil.which('clang++') or shutil.which('c++')
         if compiler is None:
             self.skipTest('C++ compiler is unavailable')
@@ -130,7 +130,7 @@ class PasswordCheckTests(unittest.TestCase):
         prompt = (LINUX / 'ac_linux_password_prompt.cc').read_text()
         for needle in ['PasswordField>(u"Login password")', 'ModalType::kWindow', 'ForEachCurrentBrowserWindowInterfaceOrderedByActivation(',
                        'ardia::SetReauthFallback(', 'base::MayBlock()', 'field_->TakeUtf8()', 'std::unique_ptr<SecretBytes> password',
-                       'TheThrottle().WaitMs(NowMs())']:
+                       'TheThrottle().WaitMs(NowMs())', 'ardiacore::LinuxAppHostActive()', 'ModalType::kNone']:
             self.assertIn(needle, prompt)
         for needle in ['LOG(', 'Textfield', 'SetPromptField', 'GetText(', 'UTF16ToUTF8(', 'std::string password']:
             self.assertNotIn(needle, prompt)

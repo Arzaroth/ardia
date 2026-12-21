@@ -44,8 +44,6 @@
 #include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
 #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
-#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -54,7 +52,6 @@
 #include "chrome/common/content_restriction.h"
 #include "chrome/common/pref_names.h"
 #include "components/blocked_content/popup_blocker_tab_helper.h"
-#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/performance_manager/public/graph/graph.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
@@ -241,6 +238,11 @@ void MediaCommand(content::WebContents* contents,
     std::move(reply).Run(Ok());
     return;
   }
+  if (action == "rate") {
+    ardia::desktop::RunDesktopMediaCommand(contents, action, seconds);
+    std::move(reply).Run(Ok());
+    return;
+  }
   base::DictValue command;
   command.Set("action", action);
   command.Set("seconds", seconds && std::isfinite(*seconds) ? *seconds : 0.0);
@@ -314,29 +316,6 @@ void PageCookies(content::WebContents* contents,
   CallDevTools(contents, "Network.getCookies", std::move(params),
                base::Seconds(1),
                base::BindOnce(&CookiesRead, std::move(reply)));
-}
-
-void Discard(content::WebContents* contents,
-             const base::DictValue& args,
-             Reply reply) {
-  const char* outcome = "refused";
-  if (args.FindBool("unload").value_or(false)) {
-    outcome = "unsupported";
-  } else if (contents->WasDiscarded()) {
-    outcome = "already";
-  } else {
-    auto* unit =
-        resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
-            contents);
-    if (unit &&
-        unit->DiscardTab(::mojom::LifecycleUnitDiscardReason::EXTERNAL) &&
-        contents->WasDiscarded()) {
-      outcome = "discarded";
-    }
-  }
-  base::DictValue result;
-  result.Set("outcome", outcome);
-  std::move(reply).Run(std::move(result));
 }
 
 class TestDevToolsClient
@@ -728,11 +707,6 @@ ardia::desktop::DesktopTabCallHooks BuildTabCallHooks(
          ardia::desktop::DesktopTabCallReply callback) {
         SetFrozen(tab, call_args, DictReplyFor(std::move(callback)));
       });
-  hooks.discard = base::BindRepeating(
-      [](content::WebContents* tab, const base::DictValue& call_args,
-         ardia::desktop::DesktopTabCallReply callback) {
-        Discard(tab, call_args, DictReplyFor(std::move(callback)));
-      });
   hooks.media_command = base::BindRepeating(
       [](content::WebContents* tab, const base::DictValue& call_args,
          ardia::desktop::DesktopTabCallReply callback) {
@@ -802,11 +776,6 @@ constexpr NamedMethod kMethods[] = {
     {"externalAppForget", &ExternalAppForgetCall},
 };
 
-}
-
-void UnmarkEngineDevTools(content::WebContents* contents) {
-  performance_manager::PageLiveStateDecorator::SetIsDevToolsOpen(contents,
-                                                                 false);
 }
 
 const content::DevToolsAgentHostClient* EngineDevToolsClient(

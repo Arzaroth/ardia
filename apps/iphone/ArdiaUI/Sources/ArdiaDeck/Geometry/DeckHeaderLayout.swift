@@ -1,19 +1,20 @@
+import ArdiaDesign
 import CoreGraphics
 
 nonisolated public struct DeckHeaderLayout: Hashable, Sendable {
-  public static let inset: CGFloat = 16
-  public static let trailing: CGFloat = 8
+  public static let inset = Spacing.page
+  public static let trailing = Spacing.tight
   public static let titleHidden: CGFloat = 36
   public static let titleShown: CGFloat = 48
   public static let iconFade: CGFloat = 12
   public static let closeSize: CGFloat = 22
-  public static let closeHit: CGFloat = 44
+  public static let closeHit = HitTarget.minimum
   public static let closeGap: CGFloat = 6
   public static let closeShownFrom: CGFloat = 112
   public static let icon: CGFloat = 16
   public static let iconSpacing: CGFloat = 6
   public static let height: CGFloat = 20
-  public static let maxFontScale: CGFloat = 1.35
+  public static let maxFontScale = DynamicTypeCap.chrome
   public static let trailingFade: CGFloat = 14
 
   public let left: CGFloat
@@ -53,6 +54,12 @@ extension DeckGeometry {
   public func header(_ relative: CGFloat, isLast: Bool) -> DeckHeaderLayout {
     let frame = cardFrame(relative)
     return DeckHeaderLayout(cardLeft: frame.minX, visible: visibleWidth(relative, isLast: isLast))
+  }
+
+  func closeIndex(at point: CGPoint, count: Int, scroll: CGFloat) -> Int? {
+    guard count > 0 else { return nil }
+    let index = Self.focusedIndex(scroll: scroll, count: count)
+    return closeHit(CGFloat(index) - scroll, isLast: index == count - 1, at: point) ? index : nil
   }
 
   public func closeHit(_ relative: CGFloat, isLast: Bool, at point: CGPoint, lift: CGFloat = 0) -> Bool {

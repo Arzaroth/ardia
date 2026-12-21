@@ -593,6 +593,7 @@ base::DictValue DesktopHostCore::BuildHostInfo(
     wanted.Append(key);
   }
   result.Set("keyboardWanted", std::move(wanted));
+  result.Set("tabContainers", true);
   return result;
 }
 
@@ -728,11 +729,8 @@ void DesktopHostCore::HandleTabRemoved(
     if (hide_if_shown) {
       hide_if_shown.Run(browser, key);
     }
-    if (!closed_by_host) {
-      observer->Send("windowClose", base::DictValue());
-    }
     observer->set_closed_by_host();
-    observer->ReleaseKey();
+    observer->ReleaseKey(!closed_by_host);
     auto tab = tabs_.find(key);
     if (tab != tabs_.end() && tab->second == removed.contents) {
       tabs_.erase(tab);

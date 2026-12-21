@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::primitives::controls::hover_fill_tween;
-use crate::primitives::tokens::{SNAPPY, Tween};
+use crate::primitives::tokens::{Tween, snappy};
 
 thread_local! {
     static OVERLAY_CLOSED: RefCell<HashMap<gpui::WindowId, u64>> = RefCell::new(HashMap::new());
@@ -104,7 +104,7 @@ impl ScaleSpring {
             to: value,
             velocity: 0.0,
             started: None,
-            spring: SNAPPY.snapshot(),
+            spring: snappy().snapshot(),
             rest: press_motion::STILL_REST,
         }
     }
@@ -119,6 +119,9 @@ impl ScaleSpring {
     }
 
     fn elapsed(&self, now: Instant) -> Option<f64> {
+        if crate::sidebar::motion_clock::still() {
+            return None;
+        }
         self.started
             .map(|started| now.saturating_duration_since(started).as_secs_f64())
     }
@@ -561,6 +564,28 @@ mod tests {
                 .scale,
             1.0
         );
+    }
+
+    #[test]
+    fn reduced_motion_lands_press_springs_on_their_first_frame() {
+        let start = Instant::now();
+        crate::sidebar::motion_clock::note_still(true);
+        let mut spring = ScaleSpring::at(1.0);
+        spring.start(
+            0.9,
+            press_motion::RELEASE,
+            press_motion::BOUNCE_REST,
+            false,
+            start,
+        );
+        let frame = (
+            spring.value(start),
+            spring.velocity(start),
+            spring.running(start),
+        );
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(frame, (0.9, 0.0, false));
+        assert!(spring.running(start + Duration::from_millis(10)));
     }
 
     #[test]

@@ -22,6 +22,25 @@ ACCEPTED = ('accepted-patches.txt', 'accepted-layer-sources.txt')
 
 
 class AcceptTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._template_scratch = tempfile.mkdtemp(prefix='check-inputs-template-')
+        cls.addClassCleanup(shutil.rmtree, cls._template_scratch, True)
+        cls._template_root = os.path.join(cls._template_scratch, 'repo')
+        shutil.copytree(os.path.join(REPO, 'engine'), os.path.join(cls._template_root, 'engine'), symlinks=True)
+        shutil.copytree(HERE, os.path.join(cls._template_root, 'scripts', 'windows', 'engine'), symlinks=True,
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        for game in ('offline-game', 'offline-game-pipeline'):
+            shutil.copytree(os.path.join(REPO, 'apps', 'browser', 'assets', game),
+                            os.path.join(cls._template_root, 'apps', 'browser', 'assets', game))
+
+    def _copy_writable(self, rel):
+        src = os.path.join(self._template_root, rel)
+        dst = os.path.join(self.root, rel)
+        if os.path.exists(dst):
+            os.unlink(dst)
+            shutil.copy2(src, dst)
+
     def setUp(self):
         self.unclosed = []
         caught = warnings.catch_warnings()
@@ -32,12 +51,15 @@ class AcceptTest(unittest.TestCase):
         sys.unraisablehook = lambda unraisable: self.unclosed.append(repr(unraisable.exc_value))
         self.scratch = tempfile.mkdtemp(prefix='check-inputs-')
         self.root = os.path.join(self.scratch, 'repo')
-        shutil.copytree(os.path.join(REPO, 'engine'), os.path.join(self.root, 'engine'), symlinks=True)
-        shutil.copytree(HERE, os.path.join(self.root, 'scripts', 'windows', 'engine'), symlinks=True,
-                        ignore=shutil.ignore_patterns('__pycache__'))
-        for game in ('offline-game', 'offline-game-pipeline'):
-            shutil.copytree(os.path.join(REPO, 'apps', 'browser', 'assets', game),
-                            os.path.join(self.root, 'apps', 'browser', 'assets', game))
+        shutil.copytree(self._template_root, self.root, symlinks=True, copy_function=os.link)
+        for rel in (
+            'engine/engine-key.test-paths',
+            'scripts/windows/engine/accepted-patches.txt',
+            'scripts/windows/engine/accepted-layer-sources.txt',
+            'scripts/windows/engine/accepted-linux-sources.txt',
+            'scripts/windows/engine/key-inputs.json',
+        ):
+            self._copy_writable(rel)
         self.engine = os.path.join(self.root, 'scripts', 'windows', 'engine')
 
     def tearDown(self):
@@ -64,6 +86,7 @@ class AcceptTest(unittest.TestCase):
         with open(path, encoding='utf-8') as f:
             text = f.read()
         self.assertIn(old, text, rel)
+        os.unlink(path)
         with open(path, 'w', encoding='utf-8') as f:
             f.write(text.replace(old, new, 1))
 
@@ -113,6 +136,7 @@ class AcceptTest(unittest.TestCase):
         with open(path) as f:
             declared = json.load(f)
         edit(declared)
+        os.unlink(path)
         with open(path, 'w') as f:
             json.dump(declared, f)
 
@@ -135,6 +159,28 @@ class AcceptTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('the Windows build reads engine/chromium/src/chrome/browser/ardia/BUILD.gn, which the Windows key does not hash',
                       result.stdout)
+
+    def test_key_inputs_that_hash_the_accepted_lists_or_this_check_are_refused(self):
+        lists = [f'scripts/windows/engine/{name}' for name in
+                 ('accepted-layer-sources.txt', 'accepted-linux-sources.txt', 'accepted-patches.txt')]
+        self.declare(lambda declared: declared.update(
+            excluded=[path for path in declared['excluded'] if path != 'scripts/windows/engine/check_inputs.py'],
+            excluded_patterns=[pattern for pattern in declared['excluded_patterns'] if 'accepted' not in pattern]))
+        result = self.accept()
+        self.assertNotEqual(result.returncode, 0)
+        for path in ['scripts/windows/engine/check_inputs.py', *lists]:
+            self.assertIn(f'the Windows key hashes {path}, which only this check reads', result.stdout)
+        self.assertIn('nothing accepted', result.stdout)
+
+    def test_the_accepted_lists_stay_out_of_the_windows_key(self):
+        paths = subprocess.run([os.path.join(self.root, 'engine', 'engine-key.sh'), '--platform', 'win', '--paths'],
+                               capture_output=True, text=True, cwd=self.root)
+        self.assertEqual(paths.returncode, 0, paths.stderr)
+        for name in ('accepted-layer-sources.txt', 'accepted-linux-sources.txt', 'accepted-patches.txt'):
+            self.assertIn(f':(exclude)scripts/windows/engine/{name}', paths.stdout.split('\n'))
+        result = self.accept()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('which only this check reads', result.stdout)
 
     def test_the_test_trees_a_layer_copy_carries_stay_out_of_the_windows_key(self):
         paths = subprocess.run([os.path.join(self.root, 'engine', 'engine-key.sh'), '--platform', 'win', '--paths'],
@@ -175,6 +221,60 @@ class AcceptTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('runs or sources engine/patches/build/game-resource.sh', result.stdout)
         self.assertIn('runs or sources scripts/windows/engine/gn_defines.sh', result.stdout)
+
+    def test_a_build_step_cannot_hide_a_script_outside_the_sparse_checkout(self):
+        self.edit('scripts/windows/engine/04-series.sh', 'set -euo pipefail', 'set -euo pipefail\nsource "$AC_REPO/extra.sh"')
+        path = os.path.join(self.root, 'extra.sh')
+        with open(path, 'w') as f:
+            f.write('true\n')
+        for args in (('init', '-q'), ('add', 'extra.sh'), ('update-index', '--skip-worktree', 'extra.sh')):
+            subprocess.run(['git', *args], cwd=self.root, check=True)
+        os.unlink(path)
+        result = self.accept()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('runs or sources extra.sh', result.stdout)
+
+    def test_a_skipped_script_in_a_keyed_tree_still_exposes_transitive_unkeyed_scripts(self):
+        self.edit(
+            'scripts/windows/engine/04-series.sh',
+            'set -euo pipefail',
+            'set -euo pipefail\nsource "$AC_REPO/engine/patches/build/outer.sh"',
+        )
+        outer = os.path.join(self.root, 'engine/patches/build/outer.sh')
+        hidden = os.path.join(self.root, 'hidden.sh')
+        with open(outer, 'w') as f:
+            f.write('source "$AC_REPO/hidden.sh"\n')
+        with open(hidden, 'w') as f:
+            f.write('true\n')
+        for args in (
+            ('init', '-q'),
+            ('add', 'engine/patches/build/outer.sh', 'hidden.sh'),
+            ('update-index', '--skip-worktree', 'engine/patches/build/outer.sh', 'hidden.sh'),
+        ):
+            subprocess.run(['git', *args], cwd=self.root, check=True)
+        os.unlink(outer)
+        os.unlink(hidden)
+        result = self.accept()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('runs or sources hidden.sh', result.stdout)
+
+    def test_a_build_step_cannot_hide_an_unkeyed_directory_outside_the_sparse_checkout(self):
+        self.edit('scripts/windows/engine/04-series.sh', 'set -euo pipefail', 'set -euo pipefail\nls "$AC_REPO/unkeyed_dir"')
+        folder = os.path.join(self.root, 'unkeyed_dir', 'nested')
+        os.makedirs(folder, exist_ok=True)
+        leaf = os.path.join(folder, 'item.txt')
+        with open(leaf, 'w') as f:
+            f.write('data\n')
+        for args in (
+            ('init', '-q'),
+            ('add', 'unkeyed_dir/nested/item.txt'),
+            ('update-index', '--skip-worktree', 'unkeyed_dir/nested/item.txt'),
+        ):
+            subprocess.run(['git', *args], cwd=self.root, check=True)
+        shutil.rmtree(os.path.join(self.root, 'unkeyed_dir'))
+        result = self.accept()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('runs or sources unkeyed_dir', result.stdout)
 
     def test_a_new_file_series_win_reads_must_be_in_the_key(self):
         self.edit('scripts/windows/engine/series_win.py', 'def launch_switches_source():\n',
@@ -417,7 +517,10 @@ class SelectorTest(unittest.TestCase):
             'ardia_sources = []\nardia_sources = [\n  "ac_zoom.cc",\n  "pip/ac_pip_mac.mm",\n  "ac_shared.cc",\n]\n\n'
             'source_set("ardia") {\n', 1)
         generated = self.build.ardia_build_file()
-        self.assertEqual(self.build.windows_sources(generated), ['ac_zoom.cc', 'ac_shared.cc', 'ac_reauth.cc'])
+        self.assertEqual(
+            self.build.windows_sources(generated),
+            ['ac_zoom.cc', 'ac_shared.cc', 'ac_reauth.cc', 'ac_cli_control_file_policy.h'],
+        )
         self.build.build_text = lambda: real().replace('ardia_sources = [\n', 'shared_sources = [\n', 1)
         with self.assertRaisesRegex(self.build.InputError, 'needs the shared source list'):
             self.build.ardia_build_file()
@@ -434,7 +537,7 @@ class SelectorTest(unittest.TestCase):
 
 
 class GnDefinesTest(unittest.TestCase):
-    def eval_gn_defines(self, script, extra_env=None, extra_args=()):
+    def eval_gn_defines(self, script, extra_env=None, extra_args=(), config_dir=HERE):
         with tempfile.TemporaryDirectory(prefix='win-gn-defines-') as cb:
             env = {k: v for k, v in os.environ.items()
                    if k not in (
@@ -445,18 +548,24 @@ class GnDefinesTest(unittest.TestCase):
             env['AC_CHROMIUM_BUILD'] = cb
             if extra_env:
                 env.update(extra_env)
-            return subprocess.run(['bash', '-c', script, 'bash', HERE, *extra_args], env=env, text=True, capture_output=True)
+            return subprocess.run(['bash', '-c', script, 'bash', config_dir, *extra_args], env=env, text=True, capture_output=True)
 
-    def test_windows_gn_defines_enables_official_pgo_and_thin_lto_for_each_cpu(self):
-        for win_cpu, expected_cpu in ((None, 'x64'), ('x64', 'x64'), ('arm64', 'arm64')):
-            with self.subTest(win_cpu=win_cpu):
-                extra = {} if win_cpu is None else {'WIN_CPU': win_cpu}
+    def test_desktop_gn_defines_enable_official_pgo_and_thin_lto(self):
+        targets = [(platform, cpu) for platform in ('mac', 'linux', 'win') for cpu in ('x64', 'arm64')]
+        for platform, cpu in [*targets, ('win', None)]:
+            with self.subTest(platform=platform, cpu=cpu):
+                if platform == 'win':
+                    config_dir = HERE
+                    extra = {'WIN_CPU': cpu} if cpu else {}
+                else:
+                    config_dir = os.path.join(REPO, 'engine', 'patches', 'build')
+                    extra = {'AC_TARGET_OS': platform, 'AC_TARGET_CPU': cpu}
                 result = self.eval_gn_defines(
                     'set -euo pipefail; source "$1/env.sh"; source "$1/gn_defines.sh"; '
                     'printf "%s\\n" "${_gn_args[@]}"; '
                     '"$2" -c \'import os; print("EXPORTED_GN_DEFINES=" + os.environ["GN_DEFINES"])\'',
                     extra,
-                    extra_args=(sys.executable,),
+                    extra_args=(sys.executable,), config_dir=config_dir,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lines = result.stdout.splitlines()
@@ -468,13 +577,9 @@ class GnDefinesTest(unittest.TestCase):
                 for expected in (
                     'is_official_build=true',
                     'chrome_pgo_phase=2',
-                    'target_os="win"',
-                    f'target_cpu="{expected_cpu}"',
-                    'enable_cdm_host_verification=false',
-                    'enable_cdm_storage_id=true',
-                    'enable_rlz=true',
+                    f'target_os="{platform}"',
+                    f'target_cpu="{cpu or "x64"}"',
                     'enable_widevine=true',
-                    'enable_swiftshader=false',
                     'proprietary_codecs=true',
                     'ffmpeg_branding="Chrome"',
                     'is_debug=false',
@@ -486,9 +591,13 @@ class GnDefinesTest(unittest.TestCase):
                     'enable_resource_allowlist_generation=false',
                 ):
                     self.assertIn(expected, args)
-                self.assertNotIn('use_thin_lto=false', args)
-                self.assertNotIn('is_official_build=false', args)
-                self.assertNotIn('chrome_pgo_phase=0', args)
+                if platform == 'win':
+                    for expected in ('enable_cdm_host_verification=false', 'enable_cdm_storage_id=true',
+                                     'enable_rlz=true', 'enable_swiftshader=false'):
+                        self.assertIn(expected, args)
+                flags = dict(arg.split('=', 1) for arg in args)
+                for key in ('is_clang', 'use_lld', 'use_thin_lto', 'thin_lto_enable_optimizations'):
+                    self.assertEqual(flags.get(key, 'true'), 'true', f'{platform} overrides {key}')
 
     def test_windows_gn_defines_preserves_pgo_phase_overrides_and_propagates_errors(self):
         phase1 = self.eval_gn_defines(

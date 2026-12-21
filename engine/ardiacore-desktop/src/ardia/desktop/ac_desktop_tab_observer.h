@@ -110,7 +110,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   static double ZoomFactor(content::WebContents* contents);
 
   const std::string& key() const { return key_; }
-  void ReleaseKey() { key_.clear(); }
+  void ReleaseKey(bool notify_close = false);
   const std::string& profile_name() const { return profile_name_; }
   void set_profile_name(std::string profile_name) {
     profile_name_ = std::move(profile_name);
@@ -220,6 +220,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   DesktopTabObserver(content::WebContents* contents,
                      std::string key,
                      DesktopTabObserverDelegate delegate);
+  void SetDevToolsOpen(bool open);
   void ObserveHelpers();
   void ObserveMediaSession(content::MediaSession* session);
   void UpdateNowPlaying();
@@ -248,8 +249,10 @@ class DesktopTabObserver : public content::WebContentsObserver,
   bool navigation_pending_ = false;
   bool left_by_download_ = false;
   bool discarded_ = false;
+  bool devtools_open_ = false;
   bool fullscreen_ = false;
   bool frozen_ = false;
+  int document_count_ = 0;
   int http_status_ = 0;
   ardia::LoadSignals load_signals_;
   int64_t opening_navigation_id_ = 0;
@@ -272,6 +275,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   desktop_media::DesktopMediaSessionSample media_session_sample_;
   std::optional<media_session::MediaPosition> media_position_;
   std::optional<desktop_media::DesktopNowPlaying> last_now_playing_;
+  std::string last_visible_url_;
   std::string last_security_json_;
   std::optional<std::pair<int, int>> unresponsive_;
   base::RepeatingClosure hang_monitor_restarter_;
