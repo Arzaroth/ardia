@@ -11,6 +11,7 @@ struct DeckGridView: View {
   let openingID: String?
   let morph: Namespace.ID?
   let actions: DeckCardActions
+  let onBackgroundTap: () -> Void
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var position = ScrollPosition(idType: String.self)
@@ -42,6 +43,11 @@ struct DeckGridView: View {
       .padding(.top, DeckGridLayout.topPadding)
       .padding(.bottom, slack)
       .scrollTargetLayout()
+      .frame(minHeight: max(geometry.height - layout.top - layout.bottom, 0), alignment: .top)
+      .contentShape(.rect)
+      .gesture(SpatialTapGesture().onEnded { tap in
+        if layout.isBackground(tap.location, count: deck.tabs.count, width: geometry.width) { onBackgroundTap() }
+      })
     }
     .scrollPosition($position, anchor: .center)
     .contentMargins(.top, layout.top, for: .scrollContent)

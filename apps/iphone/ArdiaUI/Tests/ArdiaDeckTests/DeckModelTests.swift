@@ -1153,6 +1153,37 @@ struct DeckModelTests {
     #expect(!app.spaceScope.contains(try! #require(app.tabs.tabs.first { $0.id == "t1" })))
   }
 
+  @Test func `Spaces that load after the deck reach the tab count without opening the deck`() throws {
+    let t2 = try #require(app.tabs.tabs.first { $0.id == "t2" })
+    let t4 = try #require(app.tabs.tabs.first { $0.id == "t4" })
+    source.assign("t2", to: "work")
+    app.handle(.resync)
+    #expect(!app.spaceScope.contains(t2))
+    #expect(app.spaceScope.contains(t4))
+    source.assign("t4", to: "work")
+    app.handle(.spacesChanged)
+    #expect(!app.spaceScope.contains(t4))
+  }
+
+  @Test func `the background returns to the selected card, and cards, headers and searches do not`() throws {
+    let geometry = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
+    let current = try #require(deck.currentCard(geometry: geometry))
+    #expect(current.tab.id == "t3")
+    let scroll = CGFloat(deck.scroll.value)
+    let count = deck.tabs.count
+    #expect(geometry.isBackground(CGPoint(x: 201, y: 90), count: count, scroll: scroll))
+    #expect(!geometry.isBackground(CGPoint(x: current.frame.midX, y: current.frame.midY), count: count, scroll: scroll))
+    #expect(!geometry.isBackground(CGPoint(x: current.frame.midX, y: current.frame.minY - 14), count: count, scroll: scroll))
+    #expect(!geometry.isBackground(CGPoint(x: 201, y: geometry.barCenterY), count: count, scroll: scroll))
+    let grid = DeckGridLayout(geometry: geometry)
+    let face = grid.faceFrame(at: 0, contentTop: 0, width: 402)
+    #expect(!grid.isBackground(CGPoint(x: face.midX, y: face.midY), count: count, width: 402))
+    #expect(!grid.isBackground(CGPoint(x: face.midX, y: face.minY - 20), count: count, width: 402))
+    #expect(grid.isBackground(CGPoint(x: 201, y: face.midY), count: count, width: 402))
+    deck.setQuery("Tab")
+    #expect(deck.currentCard(geometry: geometry) == nil)
+  }
+
   @Test func `one Space or none leaves every tab in scope`() {
     let solo = AppModel(core: PreviewCoreServices(tabs: [], selectedId: nil), haptics: Haptics(recordsPlayed: true))
     _ = DeckModel(source: ShellDeckSource(model: solo, spaces: [Self.home]), app: solo)
