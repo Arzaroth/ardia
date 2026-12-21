@@ -642,3 +642,31 @@ fn an_inline_flush_stops_at_its_deadline_between_saves() {
     );
     assert!(writer.flush(Duration::from_secs(10)));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_reader_holding_the_file_never_fails_its_replacement() {
+    use std::io::Read;
+    for options in [
+        Options::PLAIN,
+        Options::keeping_backup(|bytes: &[u8]| !bytes.is_empty()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("kv.json");
+        replace(&target, b"old", options).unwrap();
+        replace(&target, b"older", options).unwrap();
+        let mut reader = File::open(&target).unwrap();
+        let backup = backup_path(&target).unwrap();
+        let backup_reader = File::open(&backup).ok();
+        replace_durably(&target, b"new", options)
+            .expect("a reader holding the file never fails the write");
+        let mut held = String::new();
+        reader.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "older", "the reader keeps the bytes it opened");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        drop(backup_reader);
+        drop(reader);
+        replace_durably(&target, b"newest", options).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"newest");
+    }
+}
