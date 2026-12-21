@@ -113,6 +113,7 @@ pub enum ExtensionCommand {
         pinned: bool,
     },
     ClosePopup(WindowId),
+    FocusExtensionView(WindowId, ardia_engine::ViewToken),
     Remove {
         window: WindowId,
         extension_id: String,

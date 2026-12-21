@@ -227,3 +227,42 @@ test("triggersOn accepts any ungated disjunctive paths-filter branch and rejects
     ["changes filter rust"],
   );
 });
+
+test("rust.yml disables dev and test debuginfo and incremental bloat and prunes transient artifacts before saving core-rs target caches", () => {
+  const workflow = YAML.parse(read(".github/workflows/rust.yml"));
+  assert.equal(workflow.env?.CARGO_INCREMENTAL, "0");
+  assert.equal(workflow.env?.CARGO_PROFILE_DEV_DEBUG, "0");
+  assert.equal(workflow.env?.CARGO_PROFILE_TEST_DEBUG, "0");
+  for (const id of ["core-linux", "core-linux-exports", "core-macos", "core-windows"]) {
+    const step = workflow.jobs[id].steps.find((item) => item.name === "Record cached source timestamps");
+    assert.ok(step?.run, `${id} records source timestamps before cache save`);
+    assert.match(step.run, /rm -rf packages\/core-rs\/target\/debug\/incremental/, `${id} prunes incremental dirs`);
+    assert.match(step.run, /packages\/core-rs\/target\/doc/, `${id} prunes doc dirs`);
+    const save = workflow.jobs[id].steps.find((item) => item.uses?.startsWith("actions/cache/save@") && item.with?.path?.includes("packages/core-rs/target"));
+    assert.ok(save, `${id} saves packages/core-rs/target`);
+    const restore = workflow.jobs[id].steps.find((item) => item.uses?.startsWith("actions/cache/restore@") && item.with?.path?.includes("packages/core-rs/target"));
+    assert.match(restore.with.key, /-v3-/, `${id} restores bumped v3 target cache`);
+    assert.match(save.with.key, /-v3-|cache-primary-key/, `${id} saves bumped v3 target cache`);
+    if (id === "core-windows") {
+      assert.match(step.run, /-name '\*\.pdb'/, "core-windows prunes pdb sidecars before cache save");
+      assert.match(step.run, /-name '\*\.ilk'/, "core-windows prunes ilk sidecars before cache save");
+      assert.match(step.run, /-name '\*\.exp'/, "core-windows prunes exp sidecars before cache save");
+      assert.match(step.run, /-delete\b/, "core-windows deletes matched sidecars before cache save");
+    }
+  }
+});
+
+test("rust.yml checks the Windows workspace without linking unused test binaries and probes Node 24 on macOS", () => {
+  const { jobs } = YAML.parse(read(".github/workflows/rust.yml"));
+  const winRun = jobs["core-windows"].steps.find((item) => item.name === "Test and release static libraries")?.run ?? "";
+  assert.match(winRun, /cargo check --locked --workspace --all-targets --all-features/);
+  assert.doesNotMatch(winRun, /cargo nextest run[^\n]*--no-run/);
+  assert.match(winRun, /cargo nextest run --locked --all-features -p ardia-shell-migration -p ardia-update-verify --config-file \.\.\/\.\.\/\.config\/nextest\.toml --profile ci/);
+  const macSteps = jobs["core-macos"].steps;
+  const probeIndex = macSteps.findIndex((item) => item.id === "node");
+  const setupIndex = macSteps.findIndex((item) => item.uses?.startsWith("actions/setup-node@"));
+  assert.ok(probeIndex >= 0 && setupIndex === probeIndex + 1, "core-macos probes preinstalled Node 24 before setup-node");
+  assert.match(macSteps[probeIndex].run, /v24\.\*/);
+  assert.equal(macSteps[setupIndex].if, "steps.node.outputs.ready != 'true'");
+  assert.equal(macSteps[setupIndex].with["package-manager-cache"], false);
+});
