@@ -3,6 +3,7 @@ use crate::error::SyncError;
 use crate::folder::FolderError;
 use crate::host::{ChainStatus, Host};
 use crate::keys::{LOCAL_SCOPE_TAG, SyncKeys};
+use crate::relay::RelayRefusal;
 use crate::store::{LocalFile, LocalStore};
 use crate::vault::{Vault, VaultError};
 use ardia_sync_merge::scope::as_float;
@@ -55,11 +56,18 @@ pub(super) struct EngineHost<'a> {
     pub(super) chain_seen: &'a Cell<bool>,
     pub(super) relay_history: bool,
     pub(super) timed_out: Cell<bool>,
+    pub(super) relay_refusal: Cell<Option<RelayRefusal>>,
     pub(super) file_ids: &'a IdSource,
     pub(super) now: &'a NowSource,
 }
 
 impl EngineHost<'_> {
+    fn note_refusal(&self, error: &FolderError) {
+        if let FolderError::Relay(reason) = error {
+            self.relay_refusal.set(Some(*reason));
+        }
+    }
+
     fn timed_out<T>(&self) -> Result<T, TransportError> {
         self.timed_out.set(true);
         Err(TransportError::Unreadable(
@@ -74,7 +82,12 @@ impl Host for EngineHost<'_> {
     }
 
     fn chain_status(&self) -> ChainStatus {
-        let Ok(entries) = self.vault.folder.list("") else {
+        let Ok(entries) = self
+            .vault
+            .folder
+            .list("")
+            .inspect_err(|e| self.note_refusal(e))
+        else {
             self.timed_out.set(true);
             return ChainStatus::Unavailable;
         };
@@ -90,7 +103,11 @@ impl Host for EngineHost<'_> {
     }
 
     fn read(&self, scope: &str, known: &[String]) -> Result<Listing, TransportError> {
-        match self.vault.read(scope, known) {
+        match self
+            .vault
+            .read(scope, known)
+            .inspect_err(|e| self.note_refusal(e))
+        {
             Ok(listing) if listing.timed_out => self.timed_out(),
             Ok(listing) => Ok(listing.listing),
             Err(FolderError::TimedOut) => self.timed_out(),
@@ -121,6 +138,10 @@ impl Host for EngineHost<'_> {
             Err(VaultError::Cancelled | VaultError::Folder(FolderError::TimedOut)) => {
                 self.timed_out()
             }
+            Err(VaultError::Folder(e)) => {
+                self.note_refusal(&e);
+                Err(TransportError::Failed(e.to_string()))
+            }
             Err(e) => Err(TransportError::Failed(e.to_string())),
         }
     }
@@ -130,7 +151,10 @@ impl Host for EngineHost<'_> {
         scope: &str,
         known: &[String],
     ) -> Result<RecoveryRead, TransportError> {
-        let read = self.vault.read(scope, known);
+        let read = self
+            .vault
+            .read(scope, known)
+            .inspect_err(|e| self.note_refusal(e));
         if self.vault.cancel.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
@@ -145,6 +169,7 @@ impl Host for EngineHost<'_> {
     fn remove(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
         self.vault
             .remove(scope, ids)
+            .inspect_err(|e| self.note_refusal(e))
             .map_err(|e| TransportError::Failed(e.to_string()))
     }
 

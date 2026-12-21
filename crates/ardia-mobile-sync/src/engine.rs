@@ -321,6 +321,7 @@ impl SyncEngine {
             chain_seen: &self.chain_seen,
             relay_history: self.relay_history,
             timed_out: Cell::new(false),
+            relay_refusal: Cell::new(None),
             file_ids: &self.options.file_ids,
             now: &self.options.now,
         };
@@ -473,9 +474,13 @@ impl SyncEngine {
                 due
             },
         };
-        let (result, timed_out) = self.with_host(|companion, host, now| {
-            companion.cycle(&input, host, now).map(|out| (out, now))
+        let ((result, refusal), timed_out) = self.with_host(|companion, host, now| {
+            let outcome = companion.cycle(&input, host, now).map(|out| (out, now));
+            (outcome, host.relay_refusal.get())
         });
+        if retiring && let Some(reason) = refusal {
+            return Err(SyncError::Folder(reason.into()));
+        }
         let (output, now) = match result {
             Ok(out) => out,
             Err(CompanionError::Sync(TransportError::Cancelled)) => {

@@ -11,10 +11,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use super::{MAX_BLOB, invalid};
+use super::{MAX_BLOB, RelayRefusal, invalid};
 use crate::{FolderError, SyncError};
-
-const PAYMENT_REQUIRED: &str = "An active Ardia Sync subscription is required to upload changes.";
 
 pub fn checked_origin(origin: &str) -> Result<String, SyncError> {
     let bad = || SyncError::Sync("Invalid sync relay origin.".into());
@@ -52,6 +50,7 @@ struct Failure {
 
 #[derive(Deserialize)]
 struct Entitlement {
+    active: Option<bool>,
     token: Option<String>,
 }
 
@@ -67,10 +66,16 @@ impl Reply {
     pub fn bytes(self) -> Result<Vec<u8>, FolderError> {
         let message = match self.status {
             StatusCode::OK | StatusCode::CREATED => return Ok(self.body),
+            StatusCode::UNAUTHORIZED if self.error_is("unauthorized") => {
+                return Err(RelayRefusal::Revoked.into());
+            }
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 "This device could not authenticate with the sync relay."
             }
-            StatusCode::PAYMENT_REQUIRED => PAYMENT_REQUIRED,
+            StatusCode::PAYMENT_REQUIRED if self.error_is("payment_required") => {
+                return Err(RelayRefusal::PaymentRequired.into());
+            }
+            StatusCode::PAYMENT_REQUIRED => "Could not verify the Ardia Sync subscription.",
             StatusCode::NOT_FOUND if self.error_is("chain_not_found") => {
                 "This sync chain was not found on the relay."
             }
@@ -136,7 +141,7 @@ impl Http {
         limit: u64,
     ) -> Result<Reply, FolderError> {
         let first = self.send(method, path, body, headers, limit)?;
-        if first.status != StatusCode::PAYMENT_REQUIRED {
+        if first.status != StatusCode::PAYMENT_REQUIRED || first.error_is("payment_required") {
             return Ok(first);
         }
         let public = URL_SAFE_NO_PAD.encode(self.signing_key.verifying_key().to_bytes());
@@ -148,7 +153,10 @@ impl Http {
             &[],
             64 * 1024,
         )?;
-        let Entitlement { token } = reply.decode()?;
+        let Entitlement { active, token } = reply.decode()?;
+        if active == Some(false) && token.is_none() {
+            return Err(RelayRefusal::PaymentRequired.into());
+        }
         let Some(token) = token.filter(|s| !s.is_empty()) else {
             return Ok(first);
         };

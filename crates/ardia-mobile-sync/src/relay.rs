@@ -21,6 +21,14 @@ const MAX_METADATA: u64 = 256 * 1024;
 const MAX_FILES: usize = 100_000;
 const MAX_INLINE_CACHE: usize = 8 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RelayRefusal {
+    #[error("This device is no longer enrolled with the sync relay.")]
+    Revoked,
+    #[error("An active Ardia Sync subscription is required to upload changes.")]
+    PaymentRequired,
+}
+
 pub struct RelayFolder {
     chain: String,
     session: Mutex<Session>,

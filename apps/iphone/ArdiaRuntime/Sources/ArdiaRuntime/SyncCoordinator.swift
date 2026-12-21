@@ -905,7 +905,6 @@ public final class SyncCoordinator {
       let stopped = await SyncRelay.stop(
         pairing, store: pairingStore, files: relayStore, saved: { self.pairing = $0 },
         leave: {
-          guard await self.legacyInboxAllowsSync() else { return false }
           if self.session == nil {
             guard await self.beginRelay(pairing: pairing) else { return false }
           }

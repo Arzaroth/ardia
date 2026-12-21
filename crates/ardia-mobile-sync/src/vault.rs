@@ -184,7 +184,9 @@ impl Vault<'_> {
     }
 
     fn missing_or(&self, error: FolderError) -> VaultError {
-        if error != FolderError::TimedOut && !self.chain_exists().unwrap_or(true) {
+        if !matches!(error, FolderError::TimedOut | FolderError::Relay(_))
+            && !self.chain_exists().unwrap_or(true)
+        {
             VaultError::ChainMissing
         } else {
             VaultError::Folder(error)

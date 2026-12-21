@@ -1,5 +1,6 @@
 use super::{LocalBrowsing, SyncEngine, SyncJournal};
-use crate::{ChainStatus, LocalFile, SyncError};
+use crate::relay::RelayRefusal;
+use crate::{ChainStatus, FolderError, LocalFile, SyncError};
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,9 +17,11 @@ impl SyncEngine {
             .is_some_and(|state| state.relay_leave_pending)
     }
 
-    fn prepare_leave(&mut self) -> Result<(), SyncError> {
+    fn prepare_leave(&mut self, refusal: Option<RelayRefusal>) -> Result<(), SyncError> {
         let state = self.companion.state().ok_or(SyncError::StateUnavailable)?;
-        if state.has_pending_edits() || !self.journal.borrow().entries.is_empty() {
+        if refusal.is_none()
+            && (state.has_pending_edits() || !self.journal.borrow().entries.is_empty())
+        {
             return Err(SyncError::Sync("Changes are still waiting to send.".into()));
         }
         let (saved, _) = self.with_host(|companion, host, _| {
@@ -72,6 +75,12 @@ impl SyncEngine {
                     }
                     return Ok(false);
                 }
+                Err(SyncError::Folder(FolderError::Relay(reason))) if relay => {
+                    if self.cancel.is_cancelled() {
+                        return Ok(false);
+                    }
+                    return self.finish_stop(Some(reason)).map_err(E::from);
+                }
                 other => other?,
             };
             if relay {
@@ -82,7 +91,6 @@ impl SyncEngine {
                 {
                     return Ok(false);
                 }
-                self.prepare_leave()?;
             } else {
                 if outcome.status == ChainStatus::Unavailable {
                     self.retire();
@@ -97,9 +105,18 @@ impl SyncEngine {
                 }
             }
         }
+        self.finish_stop(None).map_err(E::from)
+    }
+
+    fn finish_stop(&mut self, refusal: Option<RelayRefusal>) -> Result<bool, SyncError> {
+        if self.folder.relay().is_some() && !self.leave_pending() {
+            self.prepare_leave(refusal)?;
+        }
         if self.leave_pending() {
             let folder = self.folder.relay().ok_or(SyncError::StateUnavailable)?;
-            folder.leave().map_err(SyncError::from)?;
+            if refusal != Some(RelayRefusal::Revoked) {
+                folder.leave()?;
+            }
             self.retire();
         } else {
             self.forget();

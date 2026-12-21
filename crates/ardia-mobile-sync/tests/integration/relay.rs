@@ -11,8 +11,8 @@ use crate::common::START;
 use ardia_mobile_sync::relay::{RelayFolder, checked_origin};
 use ardia_mobile_sync::vault::Vault;
 use ardia_mobile_sync::{
-    CancelToken, EngineOptions, FolderError, Limits, LocalBrowsing, LocalFile, MemoryStore,
-    SyncEngine, SyncError, SyncFolder, SyncKeys,
+    CancelToken, ChainStatus, EngineOptions, FolderError, Limits, LocalBrowsing, LocalFile,
+    MemoryStore, SyncEngine, SyncError, SyncFolder, SyncKeys,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -31,7 +31,7 @@ struct Request {
     body: Vec<u8>,
 }
 
-fn signed_request(socket: &TcpStream) -> Request {
+fn signed_request(socket: &TcpStream, device: &str) -> Request {
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -56,7 +56,7 @@ fn signed_request(socket: &TcpStream) -> Request {
             .map_or(0, |v| v.parse().unwrap())
     ];
     input.read_exact(&mut body).unwrap();
-    assert_eq!(headers["x-ardia-device"], "test-phone");
+    assert_eq!(headers["x-ardia-device"], device);
     let path = target.split('?').next().unwrap();
     let timestamp = &headers["x-ardia-timestamp"];
     let hash = format!("{:x}", Sha256::digest(&body));
@@ -80,10 +80,13 @@ fn signed_request(socket: &TcpStream) -> Request {
 
 fn relay(responses: Vec<(u16, Vec<u8>)>) -> (RelayFolder, Receiver<Request>) {
     let mut responses = responses.into_iter();
-    serve(move |_| (responses.next().unwrap(), responses.len() == 0))
+    serve("test-phone", move |_| {
+        (responses.next().unwrap(), responses.len() == 0)
+    })
 }
 
 fn serve(
+    device: &'static str,
     mut respond: impl FnMut(&Request) -> ((u16, Vec<u8>), bool) + Send + 'static,
 ) -> (RelayFolder, Receiver<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -92,7 +95,7 @@ fn serve(
     std::thread::spawn(move || {
         loop {
             let (mut stream, _) = listener.accept().unwrap();
-            let request = signed_request(&stream);
+            let request = signed_request(&stream, device);
             let ((status, bytes), last) = respond(&request);
             send.send(request).unwrap();
             write!(
@@ -108,7 +111,7 @@ fn serve(
         }
     });
     (
-        RelayFolder::new(&origin, "test-phone", &ROOT, &SEED).unwrap(),
+        RelayFolder::new(&origin, device, &ROOT, &SEED).unwrap(),
         received,
     )
 }
@@ -328,7 +331,10 @@ fn catch_up_never_retries_without_a_cursor_and_only_a_complete_pull_advances_it(
 
 const PROFILE: &str = "personalaaaaaaaaaaaaaaaa";
 
-fn retirement_relay() -> (RelayFolder, Receiver<Request>) {
+fn retirement_relay(
+    device: &'static str,
+    mut intercept: impl FnMut(&Request) -> Option<((u16, Vec<u8>), bool)> + Send + 'static,
+) -> (RelayFolder, Receiver<Request>) {
     let keys = SyncKeys::from_entropy(&ROOT).unwrap();
     let app = keys.scope_tag("app");
     let profile = keys.scope_tag(&format!("p:{PROFILE}"));
@@ -347,7 +353,10 @@ fn retirement_relay() -> (RelayFolder, Receiver<Request>) {
     ]
     .into_iter();
     let mut conflict = true;
-    serve(move |request| {
+    serve(device, move |request| {
+        if let Some(reply) = intercept(request) {
+            return reply;
+        }
         if request.target.ends_with("/hello") {
             return (hello(&app), false);
         }
@@ -377,19 +386,18 @@ fn retirement_relay() -> (RelayFolder, Receiver<Request>) {
     })
 }
 
-#[test]
-fn stop_publishes_edits_and_retirement_then_retries_only_signed_leave_after_restart() {
-    let (folder, received) = retirement_relay();
+fn open_phone(device: &str, folder: RelayFolder) -> (impl Fn() -> SyncEngine, Arc<MemoryStore>) {
     let folder = Arc::new(folder);
     let store = Arc::new(MemoryStore::new());
-    SyncEngine::prepare_fresh(&*store, "test-phone", &[]).unwrap();
-    let open = || {
+    SyncEngine::prepare_fresh(&*store, device, &[]).unwrap();
+    let files = store.clone();
+    let open = move || {
         SyncEngine::new(
-            "test-phone",
+            device,
             &ROOT,
             folder.clone(),
             "relay:test",
-            store.clone(),
+            files.clone(),
             EngineOptions {
                 now: Arc::new(|| START),
                 ..EngineOptions::default()
@@ -397,6 +405,104 @@ fn stop_publishes_edits_and_retirement_then_retries_only_signed_leave_after_rest
         )
         .unwrap()
     };
+    (open, store)
+}
+
+#[test]
+fn stop_treats_only_confirmed_revocation_as_already_gone() {
+    let device = "revoked-phone";
+    let (deny, denials) = channel();
+    let (folder, received) = retirement_relay(device, move |_| {
+        let (code, last) = denials.try_recv().ok()?;
+        Some((json_reply(401, &json!({"error":code})), last))
+    });
+    let (open, store) = open_phone(device, folder);
+    let local = LocalBrowsing::default();
+    let mut engine = open();
+    engine.cycle(&local, false, None).unwrap();
+    engine
+        .add_bookmark("https://queued.example/", "Saved", PROFILE)
+        .unwrap();
+    let snapshot = store.raw(LocalFile::Snapshot.name()).unwrap();
+    deny.send(("unauthorized", false)).unwrap();
+    assert_eq!(
+        engine.cycle(&local, false, None).unwrap().status,
+        ChainStatus::Unavailable
+    );
+    deny.send(("invalid_signature", false)).unwrap();
+    assert!(!engine.stop(&local, None).unwrap());
+    deny.send(("unauthorized", true)).unwrap();
+    assert!(engine.stop(&local, None).unwrap());
+    assert!(engine.stop(&local, None).unwrap());
+    assert_eq!(store.raw(LocalFile::Snapshot.name()), Some(snapshot));
+    assert!(store.raw(LocalFile::State.name()).is_some());
+    assert!(
+        received
+            .try_iter()
+            .all(|r| !r.target.starts_with("DELETE "))
+    );
+}
+
+#[test]
+fn stop_after_refused_upload_retries_only_the_signed_delete() {
+    for code in ["payment_required", "entitlement_required"] {
+        let device = "expired-phone";
+        let (deny, denials) = channel();
+        let mut leaves = 0;
+        let (folder, received) = retirement_relay(device, move |request| {
+            if request.target.ends_with("/billing/entitlement") {
+                return Some((
+                    json_reply(200, &json!({"active":false,"token":null})),
+                    false,
+                ));
+            }
+            if request.target.starts_with("DELETE ") {
+                leaves += 1;
+                return Some(if leaves == 1 {
+                    (json_reply(503, &json!({"error":"unavailable"})), false)
+                } else {
+                    (json_reply(200, &json!({"ok":true})), true)
+                });
+            }
+            if request.target.starts_with("POST ") && denials.try_recv().is_ok() {
+                return Some((json_reply(402, &json!({"error":code})), false));
+            }
+            None
+        });
+        let (open, store) = open_phone(device, folder);
+        let local = LocalBrowsing::default();
+        let mut engine = open();
+        engine.cycle(&local, false, None).unwrap();
+        engine
+            .add_bookmark("https://queued.example/", "Saved", PROFILE)
+            .unwrap();
+        let snapshot = store.raw(LocalFile::Snapshot.name()).unwrap();
+        deny.send(()).unwrap();
+        assert!(engine.stop(&local, None).is_err());
+        assert_eq!(
+            engine.cycle(&local, false, None).unwrap_err(),
+            SyncError::Retired
+        );
+        drop(engine);
+        assert!(open().stop(&local, None).unwrap());
+        assert_eq!(store.raw(LocalFile::Snapshot.name()), Some(snapshot));
+        assert!(store.raw(LocalFile::State.name()).is_some());
+        let keys = SyncKeys::from_entropy(&ROOT).unwrap();
+        let leave = format!("DELETE /v1/chains/{}/devices/{device}", keys.chain_tag());
+        let requests: Vec<_> = received.try_iter().map(|r| r.target).collect();
+        let (sync, deletes) = requests.split_at(requests.len() - 2);
+        assert_eq!(deletes, [leave.clone(), leave]);
+        assert_eq!(
+            sync.last().unwrap().ends_with("/billing/entitlement"),
+            code == "entitlement_required"
+        );
+    }
+}
+
+#[test]
+fn stop_publishes_edits_and_retirement_then_retries_only_signed_leave_after_restart() {
+    let (folder, received) = retirement_relay("test-phone", |_| None);
+    let (open, store) = open_phone("test-phone", folder);
     let local = LocalBrowsing::default();
     let mut engine = open();
     engine.cycle(&local, false, None).unwrap();

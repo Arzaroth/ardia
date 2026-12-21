@@ -22,6 +22,8 @@ pub enum FolderError {
     TooLarge,
     #[error("that item is already in the sync folder")]
     Exists,
+    #[error(transparent)]
+    Relay(#[from] crate::relay::RelayRefusal),
     #[error("the sync folder can't be used: {0}")]
     Io(String),
 }
