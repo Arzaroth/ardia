@@ -2925,7 +2925,14 @@ fn an_extension_uninstall_confirmed_after_its_deadline_removes_nothing() {
     r.advance(Duration::from_secs(600));
     r.app.answer_held_confirmations(true);
     let reply = staying.reply_while_pumping(&r);
-    assert_eq!(error(&reply).0, "failed", "{reply}");
+    assert_eq!(
+        error(&reply),
+        (
+            "failed".into(),
+            ardia_app::control_protocol::NO_ANSWER_IN_TIME.into()
+        ),
+        "{reply}"
+    );
     assert_eq!(
         uninstalls(&r),
         0,
