@@ -50,52 +50,77 @@ fn spawn_pg_notify_listener(
     hub: Arc<Hub>,
     pubkey_cache: Arc<PubKeyCache>,
 ) {
+    hub.set_listening(false);
+    pubkey_cache.set_listening(false);
     tokio::spawn(async move {
         loop {
-            match tokio_postgres::connect(&database_url, tokio_postgres::NoTls).await {
-                Ok((client, mut conn)) => {
-                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                    tokio::spawn(async move {
-                        let mut stream = futures::stream::poll_fn(move |cx| conn.poll_message(cx));
-                        while let Some(item) = stream.next().await {
-                            match item {
-                                Ok(AsyncMessage::Notification(n)) => {
-                                    let _ =
-                                        tx.send((n.channel().to_owned(), n.payload().to_owned()));
-                                }
-                                Ok(_) => {}
-                                Err(_) => break,
-                            }
-                        }
-                    });
-                    if client
-                        .batch_execute("LISTEN ardia_sync_op; LISTEN ardia_sync_ctrl;")
-                        .await
-                        .is_ok()
-                    {
-                        while let Some((channel, payload)) = rx.recv().await {
-                            let Ok(val) = serde_json::from_str::<serde_json::Value>(&payload)
-                            else {
-                                continue;
-                            };
-                            if val.get("o").and_then(|v| v.as_str()) == Some(replica_id.as_str()) {
-                                continue;
-                            }
-                            if channel == "ardia_sync_op" {
-                                dispatch_op_notify(&hub, &val);
-                            } else if channel == "ardia_sync_ctrl" {
-                                dispatch_ctrl_notify(&hub, &pubkey_cache, &val);
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!("postgres notify listener reconnect: {err}");
-                }
+            if let Err(err) = listen_once(&database_url, &replica_id, &hub, &pubkey_cache).await {
+                tracing::warn!("postgres notify listener reconnect: {err}");
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
     });
+}
+
+struct Subscription<'a> {
+    hub: &'a Hub,
+    keys: &'a PubKeyCache,
+}
+
+impl<'a> Subscription<'a> {
+    fn active(hub: &'a Hub, keys: &'a PubKeyCache) -> Self {
+        keys.set_listening(true);
+        hub.set_listening(true);
+        Self { hub, keys }
+    }
+}
+
+impl Drop for Subscription<'_> {
+    fn drop(&mut self) {
+        self.keys.set_listening(false);
+        self.hub.set_listening(false);
+    }
+}
+
+async fn listen_once(
+    database_url: &str,
+    replica_id: &str,
+    hub: &Hub,
+    pubkey_cache: &PubKeyCache,
+) -> Result<(), tokio_postgres::Error> {
+    let (client, mut connection) =
+        tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
+    let listen = client.batch_execute("LISTEN ardia_sync_op; LISTEN ardia_sync_ctrl;");
+    tokio::pin!(listen);
+    let mut stream = futures::stream::poll_fn(move |cx| connection.poll_message(cx));
+    let mut subscription = None;
+    loop {
+        let message = tokio::select! {
+            result = &mut listen, if subscription.is_none() => {
+                result?;
+                subscription = Some(Subscription::active(hub, pubkey_cache));
+                continue;
+            }
+            event = stream.next() => match event {
+                Some(message) => message?,
+                None => return Ok(()),
+            },
+        };
+        let AsyncMessage::Notification(notification) = message else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(notification.payload()) else {
+            continue;
+        };
+        if val.get("o").and_then(|v| v.as_str()) == Some(replica_id) {
+            continue;
+        }
+        match notification.channel() {
+            "ardia_sync_op" => dispatch_op_notify(hub, &val),
+            "ardia_sync_ctrl" => dispatch_ctrl_notify(hub, pubkey_cache, &val),
+            _ => {}
+        }
+    }
 }
 
 fn dispatch_op_notify(hub: &Hub, val: &serde_json::Value) {
@@ -189,4 +214,57 @@ pub async fn bind_and_serve(
         .await;
     });
     Ok((addr, handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::RegisterError;
+    use ed25519_dalek::SigningKey;
+
+    #[tokio::test]
+    async fn notification_gap_invalidates_sessions_and_pending_key_reads() {
+        let hub = Hub::new();
+        let keys = PubKeyCache::default();
+        let key = SigningKey::from_bytes(&[1; 32]).verifying_key();
+        let listener = Subscription::active(&hub, &keys);
+        let (_, before) = keys.lookup("chain", "phone");
+        keys.insert_if_current("chain", "phone", key, before);
+        assert_eq!(keys.lookup("chain", "phone").0, Some(key));
+        let (id, mut old) = hub.register("chain", "phone", "session", false).unwrap();
+        hub.broadcast_except("chain", None, ServerFrame::KeyRotated { key_epoch: 2 });
+        drop(listener);
+        assert!(matches!(
+            *old.recv().await.unwrap(),
+            ServerFrame::Goaway { .. }
+        ));
+        assert!(keys.is_empty());
+        assert_eq!(hub.stats(), (0, 0));
+        assert!(matches!(
+            hub.register("chain", "phone", "session", false),
+            Err(RegisterError::ListenerUnavailable)
+        ));
+        let (_, during) = keys.lookup("chain", "phone");
+        keys.insert_if_current("chain", "phone", key, during);
+        assert!(keys.is_empty());
+
+        let _resumed = Subscription::active(&hub, &keys);
+        for generation in [before, during] {
+            keys.insert_if_current("chain", "phone", key, generation);
+            assert!(keys.is_empty());
+        }
+        let (_, current) = keys.lookup("chain", "phone");
+        keys.insert_if_current("chain", "phone", key, current);
+        let (_, mut fresh) = hub.register("chain", "phone", "next", false).unwrap();
+        hub.unregister("chain", "phone", id);
+        assert_eq!(hub.stats(), (1, 1));
+        dispatch_ctrl_notify(
+            &hub,
+            &keys,
+            &serde_json::json!({"t":"revoke","c":"chain","d":"phone"}),
+        );
+        assert!(matches!(*fresh.recv().await.unwrap(), ServerFrame::Revoked));
+        keys.insert_if_current("chain", "phone", key, current);
+        assert!(keys.is_empty());
+    }
 }

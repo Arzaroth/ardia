@@ -241,7 +241,7 @@ public final class RelaySyncClient: @unchecked Sendable {
     var since: Int64 = initial.0
     var epoch = initial.1
     var working = initial.2
-    var items: [PulledItem] = []
+    var inline: [String: Data] = [:]
     let path = "/v1/chains/\(chainTag)/scopes/\(scopeTag)/ops"
 
     var restarted = false
@@ -265,18 +265,13 @@ public final class RelaySyncClient: @unchecked Sendable {
           epoch = next
           since = 0
           working = ScopeMirror()
-          items.removeAll()
+          inline.removeAll()
           continue
         case .catchUpRequired(let floorSeq, let snapID):
           guard floorSeq > since else { throw err }
           working.floorSeq = floorSeq
           working.files = working.files.filter { $0.key > floorSeq }
           working.snapshotID = snapID
-          if let snapID, !skipIDs.contains(snapID) {
-            let bytes = try await getBlob(scopeTag: scopeTag, fileID: snapID)
-            try progress()
-            items.append(PulledItem(fileID: snapID, data: bytes))
-          }
           since = floorSeq
           continue
         default:
@@ -296,11 +291,6 @@ public final class RelaySyncClient: @unchecked Sendable {
       }
       let snapID = (json["snapshot_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
       working.snapshotID = snapID
-      if let snapID, !skipIDs.contains(snapID), !items.contains(where: { $0.fileID == snapID }) {
-        let bytes = try await getBlob(scopeTag: scopeTag, fileID: snapID)
-        try progress()
-        items.append(PulledItem(fileID: snapID, data: bytes))
-      }
       if let ops = json["ops"] as? [[String: Any]] {
         for op in ops {
           guard let fid = op["file_id"] as? String else { continue }
@@ -308,27 +298,34 @@ public final class RelaySyncClient: @unchecked Sendable {
           working.files[seq] = fid
           since = max(since, seq)
           if skipIDs.contains(fid) { continue }
-          let cached = lock.withLock { inlineCache.removeValue(forKey: "\(scopeTag)/\(fid)") }
-          let bytes: Data
-          if let cached {
-            bytes = cached
-          } else if let b64 = op["inline_b64"] as? String, let decoded = Data(base64Encoded: b64) {
-            bytes = decoded
-          } else {
-            bytes = try await getBlob(scopeTag: scopeTag, fileID: fid)
-            try progress()
+          if let b64 = op["inline_b64"] as? String {
+            inline[fid] = Data(base64Encoded: b64)
           }
-          items.append(PulledItem(fileID: fid, data: bytes))
         }
       }
       if !(json["has_more"] as? Bool ?? false) {
         let headSeq = (json["head_seq"] as? NSNumber)?.int64Value ?? since
+        let present = working.presentIDs()
+        var items: [PulledItem] = []
+        var delivered = skipIDs
+        for id in present where delivered.insert(id).inserted {
+          try Task.checkCancellation()
+          let cached = lock.withLock { inlineCache.removeValue(forKey: "\(scopeTag)/\(id)") }
+          let bytes: Data
+          if let available = inline[id] ?? cached {
+            bytes = available
+          } else {
+            bytes = try await getBlob(scopeTag: scopeTag, fileID: id)
+            try progress()
+          }
+          items.append(PulledItem(fileID: id, data: bytes))
+        }
         let finalMirror = working
         lock.withLock {
           scopeCursors[scopeTag] = max(headSeq, since)
           scopeMirrors[scopeTag] = finalMirror
         }
-        return PullResult(items: items, present: finalMirror.presentIDs())
+        return PullResult(items: items, present: present)
       }
       guard since > previous else { throw RelaySyncError.invalidResponse }
     }
@@ -338,6 +335,12 @@ public final class RelaySyncClient: @unchecked Sendable {
     let path = "/v1/chains/\(chainTag)/scopes/\(scopeTag)/blobs/\(fileID)"
     let (status, data, retry) = try await signedRequest(method: "GET", path: path, query: "", body: Data())
     guard (200...299).contains(status) else {
+      if status == 404 {
+        lock.withLock {
+          scopeCursors.removeValue(forKey: scopeTag)
+          scopeMirrors.removeValue(forKey: scopeTag)
+        }
+      }
       throw classifyError(status: status, data: data, retryAfter: retry)
     }
     return data

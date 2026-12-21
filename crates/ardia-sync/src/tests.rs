@@ -1761,8 +1761,56 @@ fn stopping_relay_sync_drops_its_stream_and_keys_and_queues_no_chain_delete() {
         matches!(listed.effect, super::store::Effect::DeleteChain { .. })
     };
     assert!(!head.effects.iter().any(deletes_a_chain));
-    let revoked = stub.seen("DELETE", "");
-    assert!(!revoked.iter().any(|seen| seen.path.contains("/devices/")));
+    let revoked = stub.seen("DELETE", &format!("/devices/{device}"));
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(revoked[0].headers["x-ardia-device"], device);
+    assert!(!revoked[0].headers["x-ardia-signature"].is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_relay_sync_retries_failed_leave_with_the_original_key_after_restart() {
+    use super::relay::stub::{Reply, StubRelay};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let unavailable = Arc::new(AtomicBool::new(true));
+    let offline = unavailable.clone();
+    let stub = StubRelay::scripted(move |request| {
+        if request.method == "DELETE" && request.path.contains("/devices/") {
+            let status = if offline.load(Ordering::Acquire) {
+                503
+            } else {
+                401
+            };
+            return Some(Reply::Json(
+                status,
+                serde_json::json!({"error": "unauthorized"}),
+            ));
+        }
+        None
+    });
+    let (a, _) = relay_mac("Desktop");
+    a.engine
+        .turn_on(&ardia_state::sync_api::relay_location(&stub.url))
+        .unwrap();
+    a.cycles(1);
+    let device = a.dev_id();
+    let signing = format!("relay-ed25519-{device}");
+    let seed = stored_key(&a, &signing);
+    let route = format!("/devices/{device}");
+    a.engine.stop_checked(false).unwrap();
+    assert!(!a.engine.enabled());
+    assert!(!stub.seen("DELETE", &route).is_empty());
+    assert!(a.engine.recovery_words().is_none());
+    assert_eq!(stored_key(&a, &signing), seed);
+    a.engine.shutdown();
+    let attempts = stub.seen("DELETE", &route).len();
+    unavailable.store(false, Ordering::Release);
+    let again = open_engine(a.data.path(), a.store.clone(), "Desktop");
+    assert!(!again.enabled());
+    assert_eq!(stub.seen("DELETE", &route).len(), attempts + 1);
+    assert!(stored_keys(&a).is_empty());
+    again.shutdown();
 }
 
 #[cfg(unix)]
@@ -2227,7 +2275,11 @@ fn relay_six_char_pairing_enrolls_cdk_only_device_without_phrase() {
         .recover_with_entropy(&owner_entropy[..])
         .unwrap();
     paired_client.hello().unwrap();
-    b.engine.stop(false);
+    b.engine.stop_checked(false).unwrap();
+    assert!(matches!(
+        paired_client.hello(),
+        Err(super::relay::RelayError::Unauthorized)
+    ));
     a.engine.stop(false);
 }
 

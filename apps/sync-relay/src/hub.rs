@@ -2,7 +2,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{mpsc, oneshot};
 
 const NOTIFICATION_LIMIT: usize = 8;
@@ -72,15 +72,26 @@ impl Notifications {
 #[derive(Default)]
 pub struct Hub {
     next_conn_id: AtomicU64,
+    suspended: AtomicBool,
     chains: Mutex<HashMap<String, Vec<SessionHandle>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeviceCloned;
+pub enum RegisterError {
+    DeviceCloned,
+    ListenerUnavailable,
+}
 
 impl Hub {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn set_listening(&self, listening: bool) {
+        self.suspended.store(!listening, Ordering::Release);
+        if !listening {
+            self.broadcast_goaway();
+        }
     }
 
     pub fn register(
@@ -89,13 +100,16 @@ impl Hub {
         device_id: &str,
         session_id: &str,
         replace_same_session: bool,
-    ) -> Result<(u64, Notifications), DeviceCloned> {
+    ) -> Result<(u64, Notifications), RegisterError> {
         let mut chains = self.chains.lock();
+        if self.suspended.load(Ordering::Acquire) {
+            return Err(RegisterError::ListenerUnavailable);
+        }
         let list = chains.entry(chain_tag.to_owned()).or_default();
         list.retain(|s| !s.tx.is_closed());
         if let Some(existing) = list.iter().find(|s| s.device_id == device_id) {
             if existing.session_id != session_id && !replace_same_session {
-                return Err(DeviceCloned);
+                return Err(RegisterError::DeviceCloned);
             }
             list.retain(|s| s.device_id != device_id);
         }

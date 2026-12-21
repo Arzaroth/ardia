@@ -20,6 +20,7 @@ pub fn survives_new_setup(effect: &Effect) -> bool {
         effect,
         Effect::ForgetKey { .. }
             | Effect::DeleteChain { .. }
+            | Effect::LeaveRelay { .. }
             | Effect::ForgetRetired { .. }
             | Effect::ForgetDrive { .. }
     )
@@ -32,8 +33,11 @@ fn chain_left(
     done: &[String],
 ) -> bool {
     listed.iter().any(|item| {
-        matches!(&item.effect, Effect::DeleteChain { device: chain, .. } if chain == device)
-            && !skip(&item.id)
+        matches!(
+            &item.effect,
+            Effect::DeleteChain { device: owner, .. } | Effect::LeaveRelay { device: owner, .. }
+                if owner == device
+        ) && !skip(&item.id)
             && !done.contains(&item.id)
     })
 }

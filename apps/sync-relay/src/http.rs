@@ -6,7 +6,7 @@ use crate::auth::{
 use crate::billing::{PortalReply, StripeClient, evaluate_entitlement, process_stripe_webhook};
 use crate::cache::PubKeyCache;
 use crate::config::RelayConfig;
-use crate::hub::{Hub, Notifications, ServerFrame};
+use crate::hub::{Hub, Notifications, RegisterError, ServerFrame};
 use crate::rate::RateLimiter;
 use crate::store::{CompactInput, PairConfirmInput, PushInput, RelayStore, StoreError};
 use axum::body::Bytes;
@@ -266,7 +266,8 @@ async fn authenticate_device(
     let Some(auth) = parse_auth_headers(headers) else {
         return Err(error_json(StatusCode::UNAUTHORIZED, "missing_auth"));
     };
-    let verifying_key = if let Some(cached) = state.pubkey_cache.get(chain_tag, &auth.device_id) {
+    let (cached, generation) = state.pubkey_cache.lookup(chain_tag, &auth.device_id);
+    let verifying_key = if let Some(cached) = cached {
         cached
     } else {
         let pub_key = state
@@ -279,7 +280,7 @@ async fn authenticate_device(
         };
         state
             .pubkey_cache
-            .insert(chain_tag, &auth.device_id, decoded);
+            .insert_if_current(chain_tag, &auth.device_id, decoded, generation);
         decoded
     };
     let body_hash = sha256_hex(body);
@@ -381,11 +382,6 @@ async fn bootstrap_chain(
         .await
     {
         Ok(created) => {
-            if let Some(decoded) = decode_verifying_key(&req.ed25519_pub) {
-                state
-                    .pubkey_cache
-                    .insert(&chain_tag, &req.device_id, decoded);
-            }
             let status = if created {
                 StatusCode::CREATED
             } else {
@@ -966,7 +962,12 @@ async fn stream_ws(
         .register(&chain_tag, &device_id, &session_id, replace)
     {
         Ok(reg) => reg,
-        Err(_) => return error_json(StatusCode::CONFLICT, "device_cloned"),
+        Err(RegisterError::DeviceCloned) => {
+            return error_json(StatusCode::CONFLICT, "device_cloned");
+        }
+        Err(RegisterError::ListenerUnavailable) => {
+            return error_json(StatusCode::SERVICE_UNAVAILABLE, "stream_unavailable");
+        }
     };
     if let Err(err) = state.store.device_public_key(&chain_tag, &device_id).await {
         state.hub.unregister(&chain_tag, &device_id, conn_id);

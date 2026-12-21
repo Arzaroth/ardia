@@ -1394,13 +1394,24 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
         "data": {"object": {"subscription": "sub_test_42", "metadata": {"chain_tag": chain}}}
     }))
     .unwrap();
+    let created = "customer.subscription.created";
+    let updated = "customer.subscription.updated";
+    let delayed = [created, updated].map(|kind| {
+        let event = serde_json::to_vec(&json!({
+            "id": format!("evt_delayed_{kind}"), "type": kind, "created": 1_700_000_200,
+            "data": {"object": {"id": "sub_test_42", "metadata": {"chain_tag": chain},
+                "status": "incomplete", "current_period_end": end_secs - 1, "cancel_at_period_end": false}}
+        }))
+        .unwrap();
+        (kind, event)
+    });
     for response in [
         Value::Null,
         json!({"current_period_end": end_secs}),
         json!({"status": "active"}),
     ] {
         *subscription.lock().unwrap() = response;
-        for event in [&webhook_event, &invoice_event] {
+        for event in [&webhook_event, &invoice_event, &delayed[0].1, &delayed[1].1] {
             assert!(
                 deliver(event.clone())
                     .await
@@ -1409,30 +1420,6 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
                     .is_server_error()
             );
         }
-        assert!(
-            state
-                .store
-                .get_billing_subscription(chain)
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-    for kind in [
-        "customer.subscription.created",
-        "customer.subscription.updated",
-    ] {
-        let missing_status = serde_json::to_vec(&json!({
-            "id": format!("evt_missing_{kind}"), "type": kind, "created": 1_700_000_250,
-            "data": {"object": {"id": "sub_test_42", "metadata": {"chain_tag": chain}, "current_period_end": end_secs}}
-        })).unwrap();
-        assert!(
-            deliver(missing_status)
-                .await
-                .unwrap()
-                .status()
-                .is_server_error()
-        );
         assert!(
             state
                 .store
@@ -1452,6 +1439,23 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
         deliver(webhook_event).await.unwrap().status(),
         StatusCode::OK
     );
+    assert_eq!(
+        deliver(invoice_event).await.unwrap().status(),
+        StatusCode::OK
+    );
+    for (kind, event) in delayed {
+        let reply: Value = deliver(event).await.unwrap().json().await.unwrap();
+        assert_eq!(reply["handled"], true);
+        let stored = state
+            .store
+            .get_billing_subscription(chain)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.status, "active", "{kind} after payment");
+        assert_eq!(stored.current_period_end_ms, end_secs * 1000);
+        assert!(stored.cancel_at_period_end);
+    }
 
     let after_pay: Value = dev_a
         .send(
@@ -1584,7 +1588,6 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
     );
 
     let item_period = json!({"data": [{"current_period_end": end_secs}]});
-    let updated = "customer.subscription.updated";
     let cases = [
         (updated, json!({}), false),
         (updated, json!({"cancel_at_period_end": true}), true),
@@ -1633,11 +1636,10 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
     ];
     for (index, (kind, mut sub, expected)) in cases.into_iter().enumerate() {
         sub["status"] = json!("active");
+        *subscription.lock().unwrap() = sub;
         let object = if kind == updated {
-            sub["id"] = json!("sub_test_42");
-            sub
+            json!({"id": "sub_test_42"})
         } else {
-            *subscription.lock().unwrap() = sub;
             json!({"parent": {"subscription_details": {"subscription": "sub_test_42"}}})
         };
         let event = serde_json::to_vec(&json!({
@@ -1755,7 +1757,6 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
     let (replacement_key, replacement_form) = seen_checkout_forms.lock().unwrap()[2].clone();
     assert_ne!(first_key, replacement_key);
     assert!(replacement_form.contains("customer=cus_test_42"));
-    let created = "customer.subscription.created";
     let expired = now_secs - 3600;
     let renewals = [
         ("trialing", end_secs, false),
@@ -1769,12 +1770,12 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
         ("past_due", end_secs, false),
     ];
     for (index, (status, period_end, expect_portal)) in renewals.into_iter().enumerate() {
+        *subscription.lock().unwrap() = json!({"status": status, "current_period_end": period_end});
         let event = serde_json::to_vec(&json!({
             "id": format!("evt_replacement_{index}"),
             "type": if index == 0 { created } else { updated },
             "created": 1_700_000_301 + index,
-            "data": {"object": {"id": "sub_replacement", "customer": "cus_test_42",
-                "metadata": {"chain_tag": chain}, "status": status, "current_period_end": period_end}}
+            "data": {"object": {"id": "sub_replacement", "metadata": {"chain_tag": chain}}}
         }))
         .unwrap();
         let reply: Value = deliver(event).await.unwrap().json().await.unwrap();
@@ -1835,6 +1836,7 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
         }
     }
 
+    *subscription.lock().unwrap() = json!({"status": "incomplete_expired"});
     let ended = serde_json::to_vec(&json!({
         "id": "evt_incomplete_expired",
         "type": updated,

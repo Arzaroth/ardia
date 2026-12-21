@@ -175,6 +175,10 @@ pub enum Effect {
         folder: String,
         device: String,
     },
+    LeaveRelay {
+        folder: String,
+        device: String,
+    },
     ForgetDrive {
         account: String,
     },
@@ -184,6 +188,26 @@ pub enum Effect {
 }
 
 impl Effect {
+    pub(super) fn queue_chain_cleanup(
+        effects: &mut Vec<Self>,
+        device: &str,
+        folder: Option<&str>,
+        delete_chain: Option<String>,
+    ) {
+        if let Some(folder) = folder.filter(|path| ardia_state::sync_api::relay_url(path).is_some())
+        {
+            effects.push(Self::LeaveRelay {
+                folder: folder.to_owned(),
+                device: device.to_owned(),
+            });
+        } else if let Some(folder) = delete_chain {
+            effects.push(Self::DeleteChain {
+                folder,
+                device: device.to_owned(),
+            });
+        }
+    }
+
     pub fn runs_again_at_launch(&self) -> bool {
         !matches!(self, Effect::StoreMark { .. })
     }

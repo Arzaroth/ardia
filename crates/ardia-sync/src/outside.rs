@@ -87,6 +87,43 @@ impl EngineOutside {
         Some(same_folder(&mine, chain))
     }
 
+    fn leave_relay(&self, folder: &str, device: &str) -> EffectOutcome {
+        use super::relay::{Relay, RelayError};
+        let Some(url) = ardia_state::sync_api::relay_url(folder) else {
+            return EffectOutcome::Done;
+        };
+        let secret = match self.key_store.load_checked(device) {
+            Ok(secret) => secret,
+            Err(_) => return EffectOutcome::Later,
+        };
+        let Some(keys) = secret
+            .as_ref()
+            .and_then(|bytes| decode_sync_keys(bytes, true))
+        else {
+            return EffectOutcome::Done;
+        };
+        let signing_key = match Relay::load_device_key(self.key_store.as_ref(), device) {
+            Ok(Some(key)) => key,
+            Ok(None) => return EffectOutcome::Done,
+            Err(_) => return EffectOutcome::Later,
+        };
+        let relay = Relay::new(
+            url.to_owned(),
+            keys.chain_tag().to_owned(),
+            device.to_owned(),
+            signing_key,
+        );
+        match relay.leave() {
+            Ok(()) | Err(RelayError::ChainMissing | RelayError::PaymentRequired) => {
+                EffectOutcome::Done
+            }
+            Err(problem) => {
+                log::warn!("[sync] removing this device from the relay is pending: {problem}");
+                EffectOutcome::Later
+            }
+        }
+    }
+
     fn delete_chain(&self, folder: &str, device: &str) -> EffectOutcome {
         if ardia_state::sync_api::relay_url(folder).is_some() {
             log::warn!("[sync] the sync relay keeps its data, so nothing is deleted there");
@@ -186,6 +223,7 @@ impl Outside for EngineOutside {
                 profile, details, ..
             } => self.create_profile(profile, details),
             Effect::DeleteChain { folder, device } => self.delete_chain(folder, device),
+            Effect::LeaveRelay { folder, device } => self.leave_relay(folder, device),
             Effect::ForgetDrive { account } => {
                 let in_use = self
                     .active

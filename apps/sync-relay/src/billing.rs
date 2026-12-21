@@ -413,8 +413,11 @@ pub async fn process_stripe_webhook(
     let current = existing
         .as_ref()
         .filter(|s| s.stripe_subscription_id.as_deref() == Some(subscription_id.as_str()));
+    let deleted = event_type == "customer.subscription.deleted";
     let fetched;
-    let sub = if invoice || event_type == "checkout.session.completed" {
+    let sub = if deleted {
+        obj
+    } else {
         fetched = stripe.fetch_subscription(&subscription_id).await?;
         if fetched.get("id").and_then(Value::as_str) != Some(subscription_id.as_str()) {
             return Err(BillingError::Upstream(
@@ -422,10 +425,8 @@ pub async fn process_stripe_webhook(
             ));
         }
         &fetched
-    } else {
-        obj
     };
-    let status = if event_type == "customer.subscription.deleted" {
+    let status = if deleted {
         "canceled"
     } else {
         sub.get("status")
@@ -451,7 +452,7 @@ pub async fn process_stripe_webhook(
     }
     let record = BillingSubscription {
         chain_tag,
-        stripe_customer_id: json_id(obj.get("customer")).or_else(|| json_id(sub.get("customer"))),
+        stripe_customer_id: json_id(sub.get("customer")).or_else(|| json_id(obj.get("customer"))),
         stripe_subscription_id: Some(subscription_id),
         status: status.to_owned(),
         tier: stripe.config().tier.clone(),

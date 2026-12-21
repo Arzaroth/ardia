@@ -1120,12 +1120,12 @@ impl SyncStore {
         let mut effects = Vec::new();
         let mut held = false;
         if let Some(device) = self.head.device.clone() {
-            if let Some(folder) = delete_chain {
-                effects.push(Effect::DeleteChain {
-                    folder,
-                    device: device.clone(),
-                });
-            }
+            Effect::queue_chain_cleanup(
+                &mut effects,
+                &device,
+                self.head.doc.folder.as_deref(),
+                delete_chain,
+            );
             if let Some(account) = self
                 .head
                 .doc

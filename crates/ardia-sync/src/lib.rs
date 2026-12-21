@@ -2509,6 +2509,8 @@ impl SyncEngine {
                         .map(|head| (*head.doc).clone())
                         .unwrap_or(fresh);
                     *doc.lock() = committed;
+                    self.keys.set(None);
+                    owner_check::revoke();
                     scopes.clear();
                     *clock = None;
                     *status = EngineStatus::default();

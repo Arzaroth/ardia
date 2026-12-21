@@ -1956,12 +1956,7 @@ pub fn stop_unmigrated(
     let stopped = legacy.device_id.clone();
     if let Some(device) = &stopped {
         hold_key(fs, data_dir, device).map_err(|problem| io_failed(problem.to_string()))?;
-        if let Some(folder) = delete_chain {
-            effects.push(Effect::DeleteChain {
-                folder,
-                device: device.clone(),
-            });
-        }
+        Effect::queue_chain_cleanup(&mut effects, device, legacy.folder.as_deref(), delete_chain);
     }
     let input = match bytes.as_deref() {
         Some(doc) => Some(
