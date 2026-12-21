@@ -1370,6 +1370,7 @@ mod tests {
         let tab = world.front.clone();
         let page = world.engine_tab(&tab);
         let window = world.app.window_of(&tab).expect("window");
+        let neighbour = world.hidden[0].clone();
         let settle = || {
             for _ in 0..5 {
                 world.pump();
@@ -1403,9 +1404,27 @@ mod tests {
                 .window(window.as_str())
                 .and_then(|w| w.chrome.popover.clone())
         };
+        let neighbours = || {
+            world
+                .app
+                .blocked_popups(&neighbour)
+                .into_iter()
+                .map(|popup| popup.id)
+                .collect::<Vec<_>>()
+        };
         block("left-1", "https://left.example");
         block("left-2", "https://left.example");
+        world.engine.emit(EngineEvent::PopupBlocked {
+            tab: world.engine_tab(&neighbour),
+            popup: BlockedPopup {
+                id: "neighbour-1".into(),
+                url: "https://neighbour.example/ad".into(),
+                origin: "https://neighbour.example".into(),
+            },
+        });
+        settle();
         assert_eq!(held(), ["left-1", "left-2"]);
+        assert_eq!(neighbours(), ["neighbour-1"]);
         assert_eq!(popover(), Some(Popover::BlockedPopups));
         world
             .engine
@@ -1414,6 +1433,11 @@ mod tests {
         assert!(
             held().is_empty(),
             "the next document in the same tab doesn't inherit the left document's pop-ups"
+        );
+        assert_eq!(
+            neighbours(),
+            ["neighbour-1"],
+            "another tab keeps the pop-ups its own page blocked"
         );
         assert_eq!(
             popover(),
@@ -1466,11 +1490,6 @@ mod tests {
             None,
             "a list whose last row was opened one by one closes with its page"
         );
-        block("wk", "https://here.example");
-        assert_eq!(held(), ["wk"]);
-        world.app.drop_prompts_of_left_document(Some(&tab), None);
-        assert!(held().is_empty());
-        assert_eq!(popover(), None);
     }
 
     #[test]

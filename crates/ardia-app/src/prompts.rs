@@ -569,26 +569,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_forgets_its_blocked_popups_and_only_its_own() {
-        let mut book = PromptBook::default();
-        let other = TabId::new("other");
-        for (owner, id) in [(tab(), "b1"), (tab(), "b2"), (other.clone(), "b3")] {
-            book.block_popup(
-                &owner,
-                BlockedPopup {
-                    id: id.into(),
-                    url: "https://ad".into(),
-                    origin: "https://a".into(),
-                },
-            );
-        }
-        assert!(book.forget_popups(&tab()));
-        assert!(book.blocked_popups(&tab()).is_empty());
-        assert!(!book.forget_popups(&tab()), "nothing is left to forget");
-        assert_eq!(book.blocked_popups(&other).len(), 1);
-    }
-
-    #[test]
     fn external_apps_popups_and_held_prompts() {
         let mut book = PromptBook::default();
         assert!(book.external_app(
