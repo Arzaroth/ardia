@@ -59,23 +59,45 @@ import UniformTypeIdentifiers
     #expect(web.asked.withLock { $0.isEmpty })
   }
 
-  @Test func hugeImagesAreRefusedAndLargeOnesShrink() async throws {
-    #expect(await FaviconLoader.decode(try Self.picture(side: 4097)) == nil)
-    #expect(await FaviconLoader.decode(Data(count: FaviconLoader.largestFile + 1)) == nil)
-    #expect(await FaviconLoader.decode(Data("not an image".utf8)) == nil)
-    #expect(await FaviconLoader.decode(try Self.picture(side: 512))?.width == FaviconLoader.shownSide)
+  static func decode(_ data: Data) async -> CGImage? {
+    await WebImage.decode(data, shownSide: FaviconLoader.shownSide, largestSide: FaviconLoader.largestSide)
   }
 
-  @Test func nothingUsesTheSharedSession() throws {
+  @Test func nothingIsAskedUntilTheAppGivesItACheckedFetch() async {
+    #expect(await FaviconLoader().load(for: "https://news.example/", isPrivate: false) == nil)
+  }
+
+  @Test func aStoredIconIsNotAskedForAgain() async throws {
+    let store = URLCache(memoryCapacity: 1024 * 1024, diskCapacity: 0)
+    let address = "https://news.example/apple-touch-icon.png"
+    let web = Web([address: try Self.picture(side: 32)])
+    #expect(await FaviconLoader(store: store, fetch: web.fetch).load(for: "https://news.example/", isPrivate: false) != nil)
+    #expect(await FaviconLoader(store: store, fetch: web.fetch).load(for: "https://news.example/", isPrivate: false) != nil)
+    #expect(web.asked.withLock { $0 } == [address])
+  }
+
+  @Test func hugeImagesAreRefusedAndLargeOnesShrink() async throws {
+    #expect(await Self.decode(try Self.picture(side: 4097)) == nil)
+    #expect(await Self.decode(Data("not an image".utf8)) == nil)
+    #expect(await Self.decode(try Self.picture(side: 512))?.width == FaviconLoader.shownSide)
+  }
+
+  static let sessionOwners: Set<String> = [
+    "ChatGPTAccount.swift", "CustomFilterLists.swift", "ResearchPageFetcher.swift", "SearchSystem.swift", "VoiceDownload.swift",
+  ]
+
+  @Test func onlyKnownFilesOpenTheirOwnConnections() throws {
     let iphone = URL(filePath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    var found: [String] = []
+    var owners = Set<String>()
     for folder in ["App", "Extensions", "ArdiaRuntime/Sources", "ArdiaUI/Sources"] {
       let files = try #require(FileManager.default.enumerator(at: iphone.appending(path: folder), includingPropertiesForKeys: nil))
       for case let file as URL in files where file.pathExtension == "swift" {
-        if try String(contentsOf: file, encoding: .utf8).contains("URLSession.shared") { found.append(file.lastPathComponent) }
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(!text.contains("URLSession.shared") && !text.contains("AsyncImage("), "\(file.lastPathComponent): load web images with PageImageFetcher")
+        if text.contains("URLSession(configuration:") { owners.insert(file.lastPathComponent) }
       }
     }
-    #expect(found.isEmpty, "The shared session keeps cookies and an on-disk cache for the whole app; use an ephemeral one")
+    #expect(owners == Self.sessionOwners, "An address a page chose must load through PageImageFetcher")
   }
 }

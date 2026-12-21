@@ -1,24 +1,25 @@
 import CoreGraphics
 import Foundation
-import ImageIO
 
 public final class FaviconLoader {
   public typealias Fetch = @Sendable (URL) async -> Data?
 
-  public static let shared = FaviconLoader(fetch: FaviconLoader.fetch(from: FaviconLoader.session()))
+  public static let shared = FaviconLoader(store: FaviconLoader.diskStore())
 
-  nonisolated static let largestFile = 512 * 1024
+  public nonisolated static let largestFile = 1024 * 1024
   nonisolated static let largestSide = 4096
   nonisolated static let shownSide = 192
   nonisolated static let mostImages = 256
 
-  private let fetch: Fetch
+  public var fetch: Fetch
+  private let store: URLCache?
   private var images: [String: CGImage] = [:]
   private var order: [String] = []
   private var failed = Set<String>()
   private var loading: [String: Task<CGImage?, Never>] = [:]
 
-  init(fetch: @escaping Fetch) {
+  init(store: URLCache? = nil, fetch: @escaping Fetch = { _ in nil }) {
+    self.store = store
     self.fetch = fetch
   }
 
@@ -31,10 +32,11 @@ public final class FaviconLoader {
     if let image = images[host] { return image }
     guard !isPrivate, !failed.contains(host) else { return nil }
     if let running = loading[host] { return await running.value }
-    let fetch = fetch
     let task = Task { () -> CGImage? in
       for address in Self.addresses(for: host) {
-        if let data = await fetch(address), let image = await Self.decode(data) { return image }
+        if let data = await stored(at: address),
+          let image = await WebImage.decode(data, shownSide: Self.shownSide, largestSide: Self.largestSide)
+        { return image }
       }
       return nil
     }
@@ -69,45 +71,19 @@ public final class FaviconLoader {
     }
   }
 
-  @concurrent
-  nonisolated static func decode(_ data: Data) async -> CGImage? {
-    let options = [kCGImageSourceShouldCache: false] as CFDictionary
-    guard data.count <= largestFile, let source = CGImageSourceCreateWithData(data as CFData, options) else { return nil }
-    let sizes = (0..<min(CGImageSourceGetCount(source), 32)).compactMap { index -> (index: Int, side: Int)? in
-      guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, options) as? [CFString: Any],
-        let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
-        min(width, height) > 1, max(width, height) <= largestSide
-      else { return nil }
-      return (index, max(width, height))
+  private func stored(at address: URL) async -> Data? {
+    let request = URLRequest(url: address)
+    if let kept = store?.cachedResponse(for: request)?.data { return kept }
+    guard let data = await fetch(address) else { return nil }
+    if let answer = HTTPURLResponse(url: address, statusCode: 200, httpVersion: nil, headerFields: nil) {
+      store?.storeCachedResponse(CachedURLResponse(response: answer, data: data), for: request)
     }
-    guard let largest = sizes.max(by: { $0.side < $1.side }) else { return nil }
-    let shown = [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceThumbnailMaxPixelSize: min(largest.side, shownSide),
-    ] as CFDictionary
-    return CGImageSourceCreateThumbnailAtIndex(source, largest.index, shown)
+    return data
   }
 
-  static func session() -> URLSession {
+  static func diskStore() -> URLCache {
     URLCache.shared.removeAllCachedResponses()
     let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appending(path: "SiteIcons", directoryHint: .isDirectory)
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.urlCache = URLCache(memoryCapacity: 0, diskCapacity: 8 * 1024 * 1024, directory: folder)
-    configuration.requestCachePolicy = .returnCacheDataElseLoad
-    configuration.timeoutIntervalForRequest = 6
-    configuration.httpCookieStorage = nil
-    configuration.httpShouldSetCookies = false
-    configuration.urlCredentialStorage = nil
-    return URLSession(configuration: configuration)
-  }
-
-  nonisolated static func fetch(from session: URLSession) -> Fetch {
-    { address in
-      guard let (data, response) = try? await session.data(from: address),
-        let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status), data.count <= largestFile
-      else { return nil }
-      return data
-    }
+    return URLCache(memoryCapacity: 0, diskCapacity: 8 * 1024 * 1024, directory: folder)
   }
 }
