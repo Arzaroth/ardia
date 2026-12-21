@@ -39,9 +39,10 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
   but never grows past its resting size (`GenieMesh::sample`), so a fold can't turn it inside out or smear the shadow
   across the window. The live chrome stays hidden while the mesh is on and takes over, whole, on the frame the mesh
   settles; a close hands the chrome to the sheet on its first frame and folds at once. The entrance waits for the
-  first snapshot, one frame. A warp keeps the sheet it started with: the image is never redrawn while the mesh is on,
-  and at rest it is redrawn once the tab's title, address, icon, security, the theme or the card's size have held
-  still for 250 ms (`SHOT_SETTLE`), so a loading page costs one redraw, not one per change. A close that starts
+  first snapshot that matches what the live chrome would show, redrawing at once while it waits, so a page that
+  finishes loading just before the open still opens on its loaded bar. A warp keeps the sheet it started with: the image is never redrawn while the mesh is on,
+  and at rest it is redrawn once the tab's title, address, icon, security, the theme or the card's place and size (the
+  crop it is drawn from, which follows the toolbar's height) have held still for 250 ms (`SHOT_SETTLE`), so a loading page costs one redraw, not one per change. A close that starts
   before then folds the page alone with the fade below. While the page warps, GPUI leaves out the source page's own
   overlays (link status, loading glow), which would otherwise sit undimmed above the native dim, and the chrome and
   side buttons take no press (the same shield as the page), though a pinch still reaches the Peek.

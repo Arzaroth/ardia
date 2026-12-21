@@ -172,6 +172,7 @@ impl StageGeometry {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct StageInput {
     pub width: f32,
     pub height: f32,
@@ -1475,5 +1476,98 @@ mod tests {
         assert!(d.close(start + ms(2110)));
         d.drive(input(&peek, WarpReach::Page), start + ms(2130));
         assert!(d.motion().warping() && d.motion().warp.chrome_rides);
+    }
+
+    #[test]
+    fn the_first_warp_frame_carries_a_fresh_chrome_sheet_light_or_dark_even_as_the_page_loads() {
+        use crate::content::peek_card::{ChromeShot, ShotNeed, shot_key};
+        use crate::content::peek_warp::peek_warp;
+        use ardia_state::{ProfileId, WindowId};
+        let card = crate::window::layout::Rect::new(0.0, 0.0, 1200.0, 800.0);
+        for dark in [false, true] {
+            let mut tab = ardia_state::tabs::Tab::new(
+                TabId::new("p"),
+                WindowId::new("w"),
+                ProfileId::default_profile(),
+                "https://example.org/",
+                0,
+            );
+            tab.live.loading = true;
+            let mut d = PeekDriver::default();
+            let start = d.epoch;
+            let mut sink = ChromeShot::default();
+            let mut first_warp = None;
+            for frame in 0..40u64 {
+                if frame == 1 {
+                    tab.live.loading = false;
+                    tab.title = "Example Domain".into();
+                }
+                let key = shot_key(&tab, card, dark, PeekButtons::Top, 2.0);
+                let need = ShotNeed {
+                    key: Some(key),
+                    shot: sink.key,
+                    has_image: sink.rides_for(&tab),
+                    warping: d.motion().warping(),
+                    opening: d.motion().phase() == PeekPhase::Waiting,
+                    steady_for: 0.0,
+                };
+                let now = start + std::time::Duration::from_millis(frame * 16);
+                d.drive(
+                    DriveInput {
+                        peek: Some(&tab.id),
+                        hidden_peek: None,
+                        ready: need.ready(),
+                        reduce: false,
+                        warp: WarpReach::of(true, need.rides()),
+                        stage: Some(StageInput {
+                            width: 1200.0,
+                            height: 800.0,
+                            page_top: 40.0,
+                            inset: 9.0,
+                            radius: 10.0,
+                            buttons: PeekButtons::Top,
+                            from: Some([900.0, 640.0]),
+                            at_tab_size: false,
+                        }),
+                    },
+                    now,
+                );
+                if first_warp.is_none() && d.motion().warping() {
+                    first_warp = Some((
+                        frame,
+                        key,
+                        d.motion().warp.chrome_rides,
+                        d.frame().expect("a warp frame"),
+                    ));
+                }
+                if let Some(wanted) = need.wanted() {
+                    sink = ChromeShot {
+                        key: wanted,
+                        tab: tab.id.as_str().to_owned(),
+                        image: Some(std::sync::Arc::new(image::RgbaImage::new(2, 2))),
+                        bounds: card,
+                    };
+                }
+            }
+            let (frame, key, rides, warped) = first_warp.expect("the Peek opens");
+            assert!(
+                frame >= 2,
+                "dark {dark}: opened before the loaded chrome was drawn"
+            );
+            assert_eq!(
+                sink.key, key,
+                "dark {dark}: the sheet is the chrome on screen"
+            );
+            assert!(rides, "dark {dark}: the first warp frame rides the sheet");
+            assert_eq!(
+                warped.chrome_alpha, 0.0,
+                "dark {dark}: no live chrome over the sheet"
+            );
+            let warp = peek_warp(&warped, card, 40.0, dark, Some(&sink)).expect("frame one warps");
+            assert!(
+                warp.underlay.is_some(),
+                "dark {dark}: frame one carries the chrome sheet"
+            );
+        }
     }
 }

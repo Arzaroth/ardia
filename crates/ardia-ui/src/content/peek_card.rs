@@ -245,6 +245,7 @@ pub struct ShotNeed {
     pub shot: u64,
     pub has_image: bool,
     pub warping: bool,
+    pub opening: bool,
     pub steady_for: f64,
 }
 
@@ -258,12 +259,15 @@ impl ShotNeed {
     }
 
     pub fn ready(&self) -> bool {
-        self.key.is_none() || self.fresh() || self.has_image
+        self.key.is_none() || self.fresh()
     }
 
     pub fn wanted(&self) -> Option<u64> {
         self.key.filter(|_| {
-            !self.fresh() && (!self.has_image || (!self.warping && self.steady_for >= SHOT_SETTLE))
+            !self.fresh()
+                && (!self.has_image
+                    || self.opening
+                    || (!self.warping && self.steady_for >= SHOT_SETTLE))
         })
     }
 
@@ -272,7 +276,7 @@ impl ShotNeed {
     }
 }
 
-pub fn shot_key(tab: &Tab, card: Rect, dark: bool, buttons: PeekButtons, scale: f32) -> u64 {
+pub fn shot_key(tab: &Tab, crop: Rect, dark: bool, buttons: PeekButtons, scale: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     tab.id.as_str().hash(&mut hasher);
@@ -282,7 +286,7 @@ pub fn shot_key(tab: &Tab, card: Rect, dark: bool, buttons: PeekButtons, scale: 
     tab.live.loading.hash(&mut hasher);
     format!("{:?}{buttons:?}", tab.live.security).hash(&mut hasher);
     dark.hash(&mut hasher);
-    [card.x, card.y, card.w, card.h, scale]
+    [crop.x, crop.y, crop.w, crop.h, scale]
         .map(f32::to_bits)
         .hash(&mut hasher);
     hasher.finish()
@@ -447,6 +451,7 @@ mod tests {
             shot,
             has_image,
             warping,
+            opening: false,
             steady_for,
         }
     }
@@ -465,6 +470,20 @@ mod tests {
             "a shot that can't draw opens without it"
         );
         assert!(need(None, 0, false, false, 0.0).ready());
+        let loaded_before_open = ShotNeed {
+            opening: true,
+            ..need(Some(8), 7, true, false, 0.0)
+        };
+        assert!(
+            !loaded_before_open.ready(),
+            "a stale sheet never opens a Peek"
+        );
+        assert!(!loaded_before_open.rides());
+        assert_eq!(
+            loaded_before_open.wanted(),
+            Some(8),
+            "an opening Peek redraws at once"
+        );
     }
 
     #[test]
@@ -481,5 +500,59 @@ mod tests {
         let settled = need(Some(8), 7, true, false, SHOT_SETTLE);
         assert_eq!(settled.wanted(), Some(8));
         assert!(!settled.settling());
+    }
+
+    #[test]
+    fn a_toolbar_that_changes_height_redraws_the_sheet_for_the_new_card() {
+        use crate::content::peek_motion::{StageInput, stage_geometry};
+        use ardia_state::{ProfileId, TabId, WindowId};
+        let tab = Tab::new(
+            TabId::new("p"),
+            WindowId::new("w"),
+            ProfileId::default_profile(),
+            "https://example.org/",
+            0,
+        );
+        let area = Rect::new(240.0, 0.0, 1200.0, 800.0);
+        let key = |page_top: f32| {
+            let card = stage_geometry(StageInput {
+                width: area.w,
+                height: area.h,
+                page_top,
+                inset: 9.0,
+                radius: 10.0,
+                buttons: PeekButtons::Top,
+                from: None,
+                at_tab_size: false,
+            })
+            .card;
+            (
+                card,
+                shot_key(
+                    &tab,
+                    snapshot_crop(area, card),
+                    false,
+                    PeekButtons::Top,
+                    2.0,
+                ),
+            )
+        };
+        let (with_toolbar, shot) = key(40.0);
+        let (without_toolbar, now) = key(0.0);
+        assert_ne!(
+            with_toolbar, without_toolbar,
+            "the card follows the toolbar"
+        );
+        assert_ne!(shot, now, "the sheet is keyed by the card it draws");
+        let stale = ShotNeed {
+            key: Some(now),
+            shot,
+            has_image: true,
+            warping: false,
+            opening: false,
+            steady_for: SHOT_SETTLE,
+        };
+        assert!(!stale.rides(), "an old-sized sheet never rides a close");
+        assert_eq!(stale.wanted(), Some(now));
     }
 }

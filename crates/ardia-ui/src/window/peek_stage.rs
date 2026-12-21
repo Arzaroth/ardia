@@ -47,15 +47,31 @@ impl BrowserWindowView {
         };
         let can_warp = surface.warps(window.supports_native_view_warp());
         let scale = window.scale_factor();
-        let key = peek_tab.filter(|_| can_warp).map(|tab| {
-            crate::content::peek_card::shot_key(
-                tab,
+        let stage = shown.map(|peek| {
+            stage_input(
                 layout.card,
-                self.look.p.dark,
+                page,
+                layout.frame.inset,
+                layout.frame.radius,
                 state.settings.peek_buttons,
-                scale,
+                peek_click_point(peek, page, window.scale_factor()),
             )
         });
+        let key = peek_tab
+            .filter(|_| can_warp)
+            .zip(stage)
+            .map(|(tab, stage)| {
+                crate::content::peek_card::shot_key(
+                    tab,
+                    crate::content::peek_card::snapshot_crop(
+                        layout.card,
+                        crate::content::peek_motion::stage_geometry(stage).card,
+                    ),
+                    self.look.p.dark,
+                    state.settings.peek_buttons,
+                    scale,
+                )
+            });
         let now = motion_clock::now();
         let steady_for = match (key, self.peek_motion.shot_seen) {
             (Some(key), Some((seen, since))) if seen == key => {
@@ -73,6 +89,7 @@ impl BrowserWindowView {
                 shot: shot.key,
                 has_image: peek_tab.is_some_and(|tab| shot.rides_for(tab)),
                 warping: self.peek_motion.motion().warping(),
+                opening: self.peek_motion.motion().phase() == PeekPhase::Waiting,
                 steady_for,
             }
         };
@@ -80,16 +97,6 @@ impl BrowserWindowView {
         if need.settling() {
             window.request_animation_frame();
         }
-        let stage = shown.map(|peek| {
-            stage_input(
-                layout.card,
-                page,
-                layout.frame.inset,
-                layout.frame.radius,
-                state.settings.peek_buttons,
-                peek_click_point(peek, page, window.scale_factor()),
-            )
-        });
         let outcome = self.peek_motion.drive(
             DriveInput {
                 peek: shown.map(|peek| &peek.tab_id),
