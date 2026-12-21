@@ -18,8 +18,11 @@ mod proofs {
         }
         let len: usize = kani::any();
         kani::assume(len <= bytes.len());
-        let path = std::str::from_utf8(&bytes[..len]).unwrap();
-        let slugged = len >= 2 && bytes[0] == b'/' && bytes[1] != b'/';
+        let prefix = bytes.get(..len).unwrap_or_default();
+        let path = std::str::from_utf8(prefix).unwrap_or_default();
+        assert_eq!(path.len(), len);
+        let [first, second, _] = bytes;
+        let slugged = len >= 2 && first == b'/' && second != b'/';
         assert_eq!(super::is_go_link("go", path), slugged);
         assert!(!super::is_go_link("og", path));
         assert!(!super::is_go_link("", path));
