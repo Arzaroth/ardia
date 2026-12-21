@@ -2374,6 +2374,7 @@ jobs:
               grep -Fxq "gpui port $PORT_SHA" "$dist/provenance.txt" || { echo "::error::promoted Intel provenance.txt does not match gpui port $PORT_SHA"; exit 1; }
               grep -Fq "Signed with Developer ID and notarized by Apple:" "$dist/release-notes.md" || { echo "::error::promoted Intel dry run was not notarized"; exit 1; }
             fi
+            [ -f "$dist/Ardia-$VERSION-x86_64.dmg" ] && [ -s "$dist/Ardia-$VERSION-x86_64.dmg" ] || { echo "::error::the assembled Intel release has no Ardia-$VERSION-x86_64.dmg"; exit 1; }
             for file in "dist/$VERSION-x86_64/Ardia-$VERSION-x86_64-symbols.tar.xz" "dist/$VERSION-x86_64/Ardia-$VERSION-x86_64-uuids.txt"; do
               [ -f "$file" ] && [ -s "$file" ] || { echo "::error::the intel-release artifact has no $(basename "$file"), so the Intel app would ship without its symbols"; exit 1; }
             done

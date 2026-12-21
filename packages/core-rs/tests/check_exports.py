@@ -49,6 +49,8 @@ def c_exports(library):
 
 
 def check(library, want, prefix):
+    if not library.exists():
+        return [f'{library} is missing']
     problems = []
     got = c_exports(library)
     if any(not name.startswith(prefix) for name in want):
