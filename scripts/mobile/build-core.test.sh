@@ -5,14 +5,19 @@ root="$(mktemp -d "${TMPDIR:-/tmp}/mobile build.XXXXXX")"
 trap 'rm -rf "$root"' EXIT
 export HOME="$root/home" TMPDIR="$root/temp files/" CARGO_TARGET_DIR="$root/target"
 export PATH="$root/bin:$PATH"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
 package="$root/packages/mobile-core"
 framework="$package/ArdiaMobileFFI.xcframework"
 build="$root/scripts/mobile/build-core.sh"
-mkdir -p "$root/bin" "$root/scripts/mobile" "$TMPDIR" "$package" "$CARGO_TARGET_DIR/debug"
-cp "$(dirname "$0")/build-core.sh" "$build"
+mkdir -p "$root/bin" "$root/scripts/mobile" "$root/scripts/lib" "$TMPDIR" "$package" "$CARGO_TARGET_DIR/debug"
+cp "$script_dir/build-core.sh" "$build"
+cp "$script_dir/../lib/cargo-path.sh" "$root/scripts/lib/cargo-path.sh"
 git init -q "$root"
 ln -s /usr/bin/true "$root/bin/cargo"
-ln -s /usr/bin/true "$root/bin/rustc"
+cat > "$root/bin/rustc" <<'RUSTC'
+#!/bin/bash
+printf 'rustc 1.90.0 (stub)\n'
+RUSTC
 for target in aarch64-apple-ios aarch64-apple-ios-sim; do
   mkdir -p "$CARGO_TARGET_DIR/$target/mobile"
   touch "$CARGO_TARGET_DIR/$target/mobile/libardia_mobile.a"
@@ -36,7 +41,7 @@ else
   touch "$out/device-only"
 fi
 XCODE
-chmod +x "$CARGO_TARGET_DIR/debug/uniffi-bindgen-swift" "$root/bin/xcodebuild"
+chmod +x "$root/bin/rustc" "$CARGO_TARGET_DIR/debug/uniffi-bindgen-swift" "$root/bin/xcodebuild"
 "$build" --force
 failed=0
 FAIL_BUILD=1 "$build" --force --device-only && exit 1
