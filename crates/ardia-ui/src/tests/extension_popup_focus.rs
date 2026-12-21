@@ -21,6 +21,7 @@ fn popup_of(view: usize, sized: bool) -> ExtensionPopupView {
         name: "iCloud Passwords".into(),
         view: Some(handle_of(view)),
         size: (320.0, 180.0),
+        content_scale: None,
         sized,
     }
 }

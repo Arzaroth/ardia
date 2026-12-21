@@ -12,6 +12,7 @@ use crate::coordinator::AppCoordinator;
 
 mod actions;
 mod changes;
+mod commands;
 mod icons;
 mod popup_focus;
 
