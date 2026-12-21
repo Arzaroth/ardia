@@ -13,8 +13,10 @@ use gpui::{AnyWindowHandle, App, ExternalWindowHandle, Image, Window};
 pub use crate::onboarding::OnboardingRecord;
 use crate::pages::reader::ReaderStatus;
 pub use dispatched_new_tab::DispatchedNewTab;
+pub use window_corner::WindowCorner;
 
 mod dispatched_new_tab;
+mod window_corner;
 
 pub type PipTabs = smallvec::SmallVec<[TabId; 1]>;
 
@@ -29,21 +31,6 @@ pub struct HostTabView {
     pub tab_id: TabId,
     pub page_view: Option<NativeViewHandle>,
     pub devtools_view: Option<NativeViewHandle>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WindowCorner {
-    pub current: f32,
-    pub windowed: f32,
-}
-
-impl WindowCorner {
-    pub const fn same(radius: f32) -> Self {
-        WindowCorner {
-            current: radius,
-            windowed: radius,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -273,9 +260,16 @@ pub enum HostCommand {
     ToggleReader(TabId),
 }
 
+pub type ConditionalDispatch =
+    Box<dyn FnOnce(Action, Box<dyn FnOnce(&ardia_state::BrowserState) -> bool>) -> bool>;
+
 pub trait UiHost: Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
+    fn conditional_dispatch(&self) -> ConditionalDispatch {
+        let store = Arc::clone(self.store());
+        Box::new(move |action, commits| matches!(store.dispatch_if(action, commits), Ok(Some(_))))
+    }
     fn dispatch_new_tab(
         &self,
         window: WindowId,
@@ -299,6 +293,9 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
     fn tracks_page_slots(&self) -> bool {
+        false
+    }
+    fn page_views_never_attach(&self) -> bool {
         false
     }
     fn set_mounted_viewports(&self, _window: WindowId, _tabs: Vec<TabId>) {}
@@ -330,9 +327,8 @@ pub trait UiHost: Send + Sync + 'static {
     fn extension_command(&self, _command: ExtensionCommand) {}
     fn open_little_ardia_in_main(&self, window_id: WindowId);
     fn open_utility_window(&self, kind: UtilityWindowKind);
-    fn open_onboarding_picker(&self) {
-        self.open_utility_window(UtilityWindowKind::Onboarding);
-    }
+    fn open_onboarding_picker(&self);
+    fn intro_closed(&self, was_active: bool);
     fn request_window_close(&self, window_id: WindowId);
     fn note_usable_window(&self) {}
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
@@ -1085,12 +1081,13 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn answer_handoff(&self, tab: TabId, id: String, done: bool);
 
-    fn take_over_handoff(&self, tab: TabId, id: String) {
-        let _ = (tab, id);
+    fn take_over_handoff(&self, _tab: TabId, _id: String) {}
+
+    fn agent_holds_in(&self, _state: &ardia_state::BrowserState, tab_id: &TabId) -> bool {
+        self.agent_holds(tab_id)
     }
 
-    fn agent_holds(&self, tab_id: &TabId) -> bool {
-        let _ = tab_id;
+    fn agent_holds(&self, _tab_id: &TabId) -> bool {
         false
     }
 

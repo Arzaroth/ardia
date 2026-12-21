@@ -15,7 +15,8 @@ HOST_TOOLS = ('awk', 'bash', 'cat', 'chmod', 'dirname', 'find', 'mkdir', 'mktemp
 CONTAINER_ENGINE = '''#!{bash}
 set -u
 case "$1" in
-  pull|network|rm|logs) exit 0 ;;
+  pull|network|rm|logs|image) exit 0 ;;
+  commit) exit "${{COMMIT_RESULT:-0}}" ;;
   run) shift ;;
   *) exit 64 ;;
 esac
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
       rest=${{spec#*:}}
       guest=${{rest%%:*}}
       mounts[$guest]=$host
-      if [ "$guest" = /install-test-deps.sh ]; then bash -n "$host" || exit 2; fi
+      if [ "$guest" = /install-test-deps.sh ] || [ "$guest" = /quit-hang-report.sh ]; then bash -n "$host" || exit 2; fi
       [ -z "${{MOUNTS_SEEN:-}}" ] || echo "$guest" >> "$MOUNTS_SEEN"
       if [ "$guest" = /work ]; then work_dir=$host; fi
       shift 2 ;;
@@ -65,6 +66,7 @@ while [ $# -gt 0 ]; do
         fi
         exit 0
       fi
+      if [ "$2" = /install-check.sh ]; then echo "$image" > "$HOME/test-image"; fi
       host_script=${{mounts[$2]:-}}
       [ -n "$host_script" ] || exit 64
       bash -n "$host_script" || exit 2
@@ -85,7 +87,7 @@ SCRIPTS = {
 }
 
 
-def run_with_stub_engine(script, package, root, repo=False, **env):
+def run_with_stub_engine(script, package, root, repo=False, images=(), **env):
     tools = root / 'bin'
     tools.mkdir()
     for name in HOST_TOOLS:
@@ -105,7 +107,7 @@ def run_with_stub_engine(script, package, root, repo=False, **env):
     mounts = root / 'mounts'
     mounts.write_text('')
     result = subprocess.run(
-        ['/usr/bin/env', 'bash', str(script), str(root / package)],
+        ['/usr/bin/env', 'bash', str(script), str(root / package), *images],
         cwd=root,
         env={'PATH': str(tools), 'HOME': str(root), 'SCRIPTS_SEEN': str(seen), 'MOUNTS_SEEN': str(mounts), **env},
         capture_output=True,
@@ -113,6 +115,39 @@ def run_with_stub_engine(script, package, root, repo=False, **env):
         timeout=60,
     )
     return result, seen.read_text().split('\n')[:-1], mounts.read_text().split('\n')[:-1]
+
+
+def deb_check_function(name):
+    with tempfile.TemporaryDirectory() as scratch:
+        root = pathlib.Path(scratch)
+        result, _, _ = run_with_stub_engine(HERE / 'deb-install-test.sh', 'ardia.deb', root)
+        assert result.returncode == 0, result.stdout + result.stderr
+        lines = (root / 'ubuntu:24.04.check').read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(f'{name}() {{'))
+    if lines[start].endswith('}'):
+        return lines[start]
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == '}')
+    return '\n'.join(lines[start:end + 1])
+
+
+def deb_alive(stat, vanish_on_read=False):
+    with tempfile.TemporaryDirectory() as scratch:
+        proc = pathlib.Path(scratch) / 'proc'
+        if stat is not None:
+            (proc / '2517').mkdir(parents=True)
+            (proc / '2517/stat').write_text(stat)
+        vanish = 'rm -f "$VANISH"; ' if vanish_on_read else ''
+        script = '\n'.join([
+            'set -euo pipefail',
+            deb_check_function('alive').replace('/proc/', f'{proc}/'),
+            f'cat() {{ {vanish}command cat "$@"; }}',
+            f'cut() {{ {vanish}command cut "$@"; }}',
+            'if alive 2517; then echo alive; else echo dead; fi',
+        ])
+        result = subprocess.run([shutil.which('bash'), '-c', script], env={'PATH': os.environ['PATH'], 'VANISH': str(proc / '2517/stat')},
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout.strip()
 
 
 MISSING_TOOLS = [name for name in HOST_TOOLS if shutil.which(name) is None]
@@ -184,6 +219,22 @@ install 'libgtk-3.so.0()(64bit)' '(curl or curl-minimal)'
                 else:
                     self.assertIn('/install-test-deps.sh', mounts)
 
+    def test_rpm_preparation_reuses_tools_or_falls_back_to_the_same_image(self):
+        for status in ('0', '1'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as scratch:
+                root = pathlib.Path(scratch)
+                result, seen, _ = run_with_stub_engine(
+                    HERE / 'rpm-install-test.sh', 'ardia.rpm', root, images=['fedora:43'],
+                    ARDIA_RPM_PREPARE_TOOLS='1', ARDIA_RPM_CACHE_MOUNT='cache:/var/cache/libdnf5', COMMIT_RESULT=status)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('bash /deps.sh', seen)
+                self.assertEqual(seen.count('bash /install-check.sh'), 1)
+                image = (root / 'test-image').read_text().strip()
+                if status == '0':
+                    self.assertRegex(image, r'^ardia-rpm-test-[0-9]+-tools$')
+                else:
+                    self.assertEqual(image, 'fedora:43')
+
     def test_deb_apt_archives_are_kept_separately_for_each_image(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
@@ -202,6 +253,68 @@ install 'libgtk-3.so.0()(64bit)' '(curl or curl-minimal)'
                 self.assertIn('Binary::apt::APT::Keep-Downloaded-Packages "true";', setup.splitlines())
                 self.assertLess(install.index('apt-get satisfy'), install.index('snapshot >/tmp/before'))
                 self.assertIn('diff -u /tmp/before /tmp/after', install)
+
+    def test_the_deb_browser_counts_as_alive_only_while_its_stat_reads_a_live_state(self):
+        self.assertEqual(deb_alive('2517 (ardia) S 1 2517 2517 0 -1\n'), 'alive')
+        self.assertEqual(deb_alive('2517 (ardia) Z 1 2517 2517 0 -1\n'), 'dead')
+        self.assertEqual(deb_alive(None), 'dead')
+        self.assertEqual(deb_alive('2517 (Web (Content) x) R 1 2517\n'), 'alive')
+        self.assertEqual(deb_alive('2517 (Web (Content) x) Z 1 2517\n'), 'dead')
+
+    def test_a_deb_browser_reaped_while_its_stat_is_read_counts_as_stopped(self):
+        self.assertEqual(deb_alive('2517 (ardia) S 1 2517 2517 0 -1\n', vanish_on_read=True), 'dead')
+
+    def test_the_deb_suite_trusts_the_first_sigterm_exit_it_sees(self):
+        script = '\n'.join([
+            'set -euo pipefail',
+            'fail() { echo "FAIL $*"; exit 1; }',
+            deb_check_function('stop_browser'),
+            'checks=0',
+            'alive() { checks=$((checks + 1)); [ "$checks" -gt 1 ]; }',
+            'kill() { :; }',
+            'wait() { :; }',
+            'sleep() { :; }',
+            'stop_browser 2517 /dev/null',
+            'echo "stopped after $checks check"',
+        ])
+        result = subprocess.run([shutil.which('bash'), '-c', script], capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, 'stopped after 1 check'), result.stdout + result.stderr)
+
+    def test_no_shell_script_checks_a_process_proc_file_before_reading_it(self):
+        repo = HERE.parent.parent
+        listed = subprocess.run(['git', '-C', str(repo), 'ls-files', '-z', 'scripts', '.github', 'apps', 'packages', 'engine/patches'],
+                                capture_output=True, check=True).stdout.decode().split('\0')
+        racy = re.compile(r'\[\[? +-[a-z] +"?/proc/\$')
+        found = []
+        for name in filter(None, listed):
+            path = repo / name
+            if path.suffix not in ('.sh', '.bash', '.yml', '.yaml', '') or not path.is_file():
+                continue
+            text = path.read_bytes()
+            if b'\0' in text[:1024]:
+                continue
+            for number, line in enumerate(text.decode(errors='replace').splitlines(), 1):
+                if racy.search(line):
+                    found.append(f'{name}:{number}: {line.strip()}')
+        self.assertEqual(found, [], 'read /proc/<pid>/ files once and treat a failed read as a gone process')
+
+    @unittest.skipUnless(pathlib.Path('/proc/self/stat').exists(), 'needs /proc')
+    def test_the_deb_suite_stops_a_browser_that_exits_on_sigterm(self):
+        script = '\n'.join([
+            'set -euo pipefail',
+            'fail() { echo "FAIL $*"; exit 1; }',
+            deb_check_function('alive'),
+            deb_check_function('stop_browser'),
+            'log=$(mktemp)',
+            'bash -c "trap \'exit 0\' TERM; while :; do sleep 0.05; done" >"$log" 2>&1 &',
+            'child=$!',
+            'sleep 0.2',
+            'stop_browser "$child" "$log"',
+            'alive "$child" && fail "still alive"',
+            'echo stopped',
+        ])
+        result = subprocess.run([shutil.which('bash'), '-c', script], capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, 'stopped'), result.stdout + result.stderr)
 
     @unittest.skipIf([name for name in ('sha256sum', 'timeout') if shutil.which(name) is None] and not TOOLS_REQUIRED,
                      'needs sha256sum and timeout')
@@ -255,7 +368,13 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
                 scripts.mkdir(parents=True)
                 (scripts / 'linux_formats.py').symlink_to(HERE / 'linux_formats.py')
                 env = dict(os.environ, CPU=cpu, VERSION='0.3.0', GITHUB_RUN_ID='42', GITHUB_STEP_SUMMARY=str(root / 'summary'))
-                subprocess.run([HERE / 'bundle-release.sh', repo, root], cwd=root, env=env, check=True, timeout=30)
+                parallel = all(shutil.which(tool) for tool in ('cc', 'ostree')) and pathlib.Path('/usr/include/lzma.h').is_file()
+                if parallel:
+                    env['ARDIA_FLATPAK_PARALLEL_XZ'] = '1'
+                result = subprocess.run([HERE / 'bundle-release.sh', repo, root], cwd=root, env=env, check=True, timeout=30,
+                                        text=True, capture_output=True)
+                if parallel:
+                    self.assertIn(f'Verified parallel XZ bundle for app/dev.ardia.Ardia/{arch}/stable', result.stderr)
                 package = root / f'Ardia-0.3.0-linux-{cpu}.flatpak'
                 self.assertGreater(package.stat().st_size, 0)
                 subprocess.run(['sha256sum', '--check', package.name + '.sha256'], cwd=root, check=True)
@@ -273,6 +392,52 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(guest, mounts)
                 self.assertNotIn(absent, mounts)
+
+    def test_the_flatpak_test_names_what_keeps_ardia_running_after_quit(self):
+        script = (HERE / 'flatpak-install-test.sh').read_text()
+        with tempfile.TemporaryDirectory() as scratch:
+            _, _, mounts = run_with_stub_engine(HERE / 'flatpak-install-test.sh', 'ardia.flatpak', pathlib.Path(scratch))
+        self.assertIn('/quit-hang-report.sh', mounts)
+        hangs = [line for line in script.splitlines() if 'was still running 30 seconds after' in line]
+        self.assertEqual(len(hangs), 2, 'the first run and each Widevine run check their quit')
+        for line in hangs:
+            self.assertRegex(line, r'quit_hung "\$(box|drm)/[^"]*exited"; fail ')
+        for hang, exit_check in (('still running 30 seconds after quit', 'Ardia exited with $exited after quit'),
+                                 ('still running 30 seconds after the Widevine', 'Ardia exited with $exited after the Widevine')):
+            self.assertLess(script.index(hang), script.index(exit_check),
+                            'a run that keeps going after quit writes no exit marker, so the hang report must come before the exit check')
+        self.assertIn('flatpak ps --columns=instance,pid,child-pid,application', script)
+        self.assertIn('bash /quit-hang-report.sh', script)
+
+    def test_the_quit_hang_report_names_each_stuck_process_and_thread(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            proc = pathlib.Path(scratch)
+
+            def process(pid, ppid, args, threads):
+                folder = proc / str(pid)
+                (folder / 'task').mkdir(parents=True)
+                (folder / 'cmdline').write_bytes(b'\0'.join(arg.encode() for arg in args) + b'\0')
+                (folder / 'stat').write_text(f'{pid} ({args[0].rsplit("/", 1)[-1][:15]}) S {ppid} 1 1 0 -1\n')
+                for tid, name, state, wchan in threads:
+                    task = folder / 'task' / str(tid)
+                    task.mkdir()
+                    (task / 'comm').write_text(name + '\n')
+                    (task / 'stat').write_text(f'{tid} ({name}) {state} {ppid} 1 1 0 -1\n')
+                    (task / 'wchan').write_text(wchan)
+
+            process(40, 1, ['/app/lib/ardia/ardia', '--ozone-platform=x11'], [(40, 'ardia', 'S', 'futex_wait_queue'), (52, 'Chrome_IOThread', 'D', 'do_epoll_wait')])
+            process(61, 40, ['/app/bin/zypak-helper', 'child', '/app/lib/ardia/ardia', '--type=zygote'], [(61, 'zypak-helper', 'S', 'do_wait')])
+            process(77, 1, ['/usr/bin/Xvfb', ':99'], [(77, 'Xvfb', 'S', 'ep_poll')])
+            result = subprocess.run(['bash', str(HERE / 'quit-hang-report.sh')], env={**os.environ, 'PROC_ROOT': str(proc)}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('process 40 parent 1 state S threads 2: /app/lib/ardia/ardia --ozone-platform=x11', result.stdout)
+            self.assertIn('  thread 52 Chrome_IOThread state D waits in do_epoll_wait', result.stdout)
+            self.assertIn('process 61 parent 40 state S threads 1: /app/bin/zypak-helper child', result.stdout)
+            self.assertNotIn('Xvfb', result.stdout)
+            for folder in (40, 61):
+                shutil.rmtree(proc / str(folder))
+            result = subprocess.run(['bash', str(HERE / 'quit-hang-report.sh')], env={**os.environ, 'PROC_ROOT': str(proc)}, capture_output=True, text=True, timeout=30)
+            self.assertIn('no process matches', result.stdout)
 
     def test_the_flatpak_test_refuses_a_folder_without_the_stable_app_ref(self):
         with tempfile.TemporaryDirectory() as scratch:

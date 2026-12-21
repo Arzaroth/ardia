@@ -127,7 +127,7 @@ impl AppCoordinator {
             }
             "closed.restore" => self.control_closed_restore(params),
             "methods" => Ok(crate::control_protocol::catalog()),
-            "profile" => Ok(ardia_profile::snapshot_json()),
+            "profile" => Ok(ardia_profile::trace::flight::profile()),
             "status" => Ok(self.control_status()),
             "input" => {
                 if !crate::synthetic_input::enabled() {
@@ -366,13 +366,6 @@ impl AppCoordinator {
             ));
         }
         Ok(json!({ "opened": opened }))
-    }
-
-    pub(crate) fn control_wait(&self, wait: std::time::Duration) -> std::time::Duration {
-        self.bridge
-            .lock()
-            .control_wait_cap
-            .map_or(wait, |cap| wait.min(cap))
     }
 
     pub(crate) fn control_admits(&self, connection: u64, method: &str) -> Result<(), ControlError> {
@@ -619,6 +612,7 @@ mod profile_tests {
         assert_eq!(answer["id"], 7);
         let result = &answer["result"];
         assert_eq!(result["enabled"], ardia_profile::ENABLED);
+        assert!(result["flight"].is_array());
         for key in [
             "spans",
             "frames",

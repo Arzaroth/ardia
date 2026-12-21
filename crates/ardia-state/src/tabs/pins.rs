@@ -70,12 +70,107 @@ impl Tab {
     }
 
     pub fn pin_home(&self) -> &str {
-        self.pinned_url
-            .as_deref()
-            .filter(|u| !u.is_empty())
-            .unwrap_or(&self.url)
+        first_pin_address(self.pinned_url.as_deref(), &self.url).unwrap_or_default()
     }
 
+    pub fn blank_would_drop_pin_home(&self, url: &str) -> bool {
+        self.is_pinned() && super::is_blank_address(url) && !self.pin_home().is_empty()
+    }
+
+    pub(crate) fn settle_pin_address(&mut self) {
+        if self.pin.is_none() {
+            return;
+        }
+        if self.pinned_url.is_none() {
+            self.pinned_url = pin_address(&self.url);
+        }
+        if let Some(home) = blank_pin_home(true, &self.url, self.pinned_url.as_deref()) {
+            self.url = home;
+        }
+    }
+}
+
+pub fn pin_address(url: &str) -> Option<String> {
+    Some(url.to_owned()).filter(|u| !super::is_blank_address(u))
+}
+
+pub fn pin_home_address(pinned_url: Option<&str>, url: &str) -> Option<String> {
+    first_pin_address(pinned_url, url).map(str::to_owned)
+}
+
+fn first_pin_address<'a>(pinned_url: Option<&'a str>, url: &'a str) -> Option<&'a str> {
+    [pinned_url.unwrap_or_default(), url]
+        .into_iter()
+        .find(|u| !super::is_blank_address(u))
+}
+
+pub(crate) fn blank_pin_home(pinned: bool, url: &str, home: Option<&str>) -> Option<String> {
+    pin_home_over_blank(pinned, url, home).map(str::to_owned)
+}
+
+fn pin_home_over_blank<'a>(pinned: bool, url: &str, home: Option<&'a str>) -> Option<&'a str> {
+    let home = home.filter(|home| !super::is_blank_address(home))?;
+    (pinned && super::is_blank_address(url)).then_some(home)
+}
+
+fn saved_address<'a>(pinned: bool, url: &'a str, home: Option<&'a str>) -> &'a str {
+    pin_home_over_blank(pinned, url, home).unwrap_or(url)
+}
+
+impl Tab {
+    pub fn saved_url(&self) -> &str {
+        saved_address(self.is_pinned(), &self.url, self.pinned_url.as_deref())
+    }
+
+    pub(crate) fn saved(&self) -> SavedTab<'_> {
+        SavedTab(self)
+    }
+
+    pub fn live_snapshot(&self) -> super::TabSnapshot {
+        super::TabSnapshot {
+            url: self.url.clone(),
+            ..self.snapshot()
+        }
+    }
+}
+
+impl super::TabSnapshot {
+    pub fn saved_url(&self) -> &str {
+        saved_address(self.pin.is_some(), &self.url, self.pinned_url.as_deref())
+    }
+}
+
+pub(crate) struct SavedTab<'a>(&'a Tab);
+
+impl Serialize for SavedTab<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let tab = self.0;
+        let url = tab.saved_url();
+        if url == tab.url {
+            return tab.serialize(serializer);
+        }
+        Tab {
+            url: url.to_owned(),
+            ..tab.clone()
+        }
+        .serialize(serializer)
+    }
+}
+
+impl crate::closed::ParkedPins {
+    pub(crate) fn with_pin_homes(mut self) -> Self {
+        for pin in &mut self.tabs {
+            let snapshot = &mut pin.snapshot;
+            let home = snapshot.pinned_url.as_deref();
+            if let Some(home) = blank_pin_home(snapshot.pin.is_some(), &snapshot.url, home) {
+                snapshot.url = home;
+            }
+        }
+        self
+    }
+}
+
+impl Tab {
     pub(crate) fn fallback_pinned_favicon(
         &self,
         copies: &[Arc<Tab>],

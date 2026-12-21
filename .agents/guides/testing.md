@@ -26,6 +26,8 @@ holds the rest.
 | Engine patches | `python3 engine/patches/series.py check` | The patch series reproduces the Chromium tree (`spec/engine/build.md`) |
 | Native perf | `node scripts/benchmarks/desktop/native-bench.mjs --app <Release app> --out <dir>` | Launch, idle, memory, tab and window latency; the release perf gate (`scripts/benchmarks/perf/README.md`) |
 
+For plugin restore measurements, add `--control <baseline app> --only launch --seed big --seed-plugin-journal` to the native benchmark. Both sides start each launch with an identical synthetic journal of 10,000 tab changes. Measure the regular one-tab template separately with `--only launch,idle --idle-one-tab --idle 15`. Run `--only launch --sample-startup --trace-startup startup,toplevel,loading,benchmark` separately to capture the first two seconds of native stacks from process discovery alongside the Chromium startup trace. Exclude instrumented launches from timing comparisons.
+
 ## CI
 
 - `checks.yml` starts only on the paths one of its jobs reads. The `which checks run` job uses a local Git diff
@@ -63,7 +65,8 @@ holds the rest.
 - CI runs on GitHub's free hosted runners; the [runner allowlist](ci-runners.md) names the Blacksmith exceptions.
   On fresh Mac releases, `gpui-smoke` and `gpui-invariants` consume the signed ZIP while `appcast-deltas` builds
   Sparkle updates on `macos-26`. Both `gpui-update-smoke` and `publish` require that feed.
-  `intel-launch` stays on `blacksmith-6vcpu-macos-27` for Rosetta 2 (#10622).
+  `intel-launch` stays on `blacksmith-6vcpu-macos-27` for Rosetta 2 (#10622). `engine-ci.yml` `main-mac` runs on
+  `blacksmith-6vcpu-macos-27` and overlaps `publish.sh` (using `AC_LOCK_ROOT=$dest/.locks`) with `mac_tree.sh pack`.
   Linux x64 uses 8 vCPUs for all `ci-package` builds, including full CI, and 16 vCPUs for versioned releases.
   Each non-release Linux display smoke runs on its own free runner.
   Versioned Linux builds fan out to three free native packaging jobs per CPU. The tar lane runs X11 and

@@ -15,10 +15,10 @@ use gpui::{
     DevicePixels, ExternalDragPayload, FileDropEvent, ForegroundExecutor, FrameRequestSource,
     InputLatencySample, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, ScrollPhase, SharedString, Size, SystemWindowTab,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind,
-    WindowParams, WindowVisibility, point, px, size,
+    PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PresentationHealth, PromptButton, PromptLevel, RequestFrameOptions, ScrollPhase, SharedString,
+    Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
 };
 
 use core_foundation::base::{CFRelease, CFTypeRef};
@@ -2296,10 +2296,15 @@ impl MacWindow {
             && metal_frames
                 .as_ref()
                 .is_some_and(|frames| frames.is_attached());
+        let supports_gesture_present = metal_frames
+            .as_ref()
+            .is_some_and(|frames| frames.supports_gesture_present());
         let chrome_transaction = material_changes
             && presentation == first_frame::Presentation::Normal
+            && (!link_callback || this.deferred_present_delivery.is_some())
             && (scene.traffic_lights.is_some()
-                || (!link_callback && native_view_layout.changes_composited_groups(&this)));
+                || native_view_layout.changes_composited_groups(&this)
+                || (link_callback && !supports_gesture_present));
         this.renderer.set_chrome_transaction(chrome_transaction);
         if this.in_commit_frame
             && !material_changes
@@ -2321,11 +2326,7 @@ impl MacWindow {
         let onset = presents_material_changes && this.in_frame_callback;
         let mut restart_link = false;
         if presents_material_changes {
-            if onset
-                && !metal_frames
-                    .as_ref()
-                    .is_some_and(|frames| frames.supports_gesture_present())
-            {
+            if onset && !supports_gesture_present {
                 this.renderer.set_frame_drawable(None);
                 this.frame_drawable_discarded = true;
                 this.unpresented_frames = this.unpresented_frames.saturating_add(1);
@@ -2362,7 +2363,7 @@ impl MacWindow {
         let draws_into_link_drawable =
             link_callback && matches!(drawable, frame_drawable::FrameDrawable::Supplied);
         if draws_into_link_drawable
-            && !chrome_transaction
+            && !this.renderer.uses_chrome_surfaces()
             && composited_groups::moves_groups(
                 &this.composited_groups.placed_keys(),
                 &composited.groups,
@@ -2370,9 +2371,7 @@ impl MacWindow {
         {
             this.renderer.set_frame_drawable(None);
             this.frame_drawable_discarded = true;
-            this.pending_material_motion = metal_frames
-                .as_ref()
-                .is_some_and(|frames| frames.supports_gesture_present());
+            this.pending_material_motion = supports_gesture_present;
             this.unpresented_frames = this.unpresented_frames.saturating_add(1);
             this.link_frames_deferred_for_groups += 1;
             return false;
@@ -2597,6 +2596,46 @@ impl MacWindow {
             }
 
             window_handles
+        }
+    }
+
+    pub fn trim_memory_all() {
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if app.is_null() {
+                return;
+            }
+            let windows: *mut AnyObject = msg_send![app, windows];
+            if windows.is_null() {
+                return;
+            }
+            let count: NSUInteger = msg_send![windows, count];
+            let mut states = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let window: *mut AnyObject = msg_send![windows, objectAtIndex:i];
+                if let Some(window_state) = normal_window_state(window) {
+                    states.push(window_state);
+                }
+            }
+            for window_state in states {
+                let Some(mut lock) = window_state.try_lock() else {
+                    continue;
+                };
+                if lock.closed.load(Ordering::Acquire)
+                    || lock.in_frame_callback
+                    || lock.in_commit_frame
+                    || lock.in_link_step
+                {
+                    continue;
+                }
+                let hidden = !lock.is_occlusion_visible()
+                    || lock.native_window().isMiniaturized()
+                    || !lock.native_window().isVisible();
+                if hidden {
+                    lock.park_drawables();
+                }
+                lock.renderer.trim_unused_memory();
+            }
         }
     }
 
@@ -3219,6 +3258,21 @@ impl PlatformWindow for MacWindow {
         visibility(&self.0.lock())
     }
 
+    fn presentation_health(&self) -> PresentationHealth {
+        let state = self.0.lock();
+        let window = state.native_window();
+        PresentationHealth {
+            key: window.isKeyWindow(),
+            main: window.isMainWindow(),
+            on_screen: window.isVisible() && visibility(&state).is_visible(),
+            display_link_attached: state.frame_source_attached(),
+            drawables_parked: state.drawable_parking.is_parked(),
+            pending_presents: state
+                .unpresented_frames
+                .saturating_add(u32::try_from(state.deferred_presents.len()).unwrap_or(u32::MAX)),
+        }
+    }
+
     // is_hovered is unused on macOS. See Window::is_window_hovered.
     fn is_hovered(&self) -> bool {
         false
@@ -3546,12 +3600,7 @@ impl PlatformWindow for MacWindow {
         }
         let presentation =
             first_frame::Presentation::first(lock.host.is_some(), lock.native_window().isVisible());
-        let attached = match &lock.frame_source {
-            FrameSource::Metal(frames) => frames.is_attached(),
-            FrameSource::DisplayLink(source) => {
-                source.as_ref().is_some_and(WindowFrameSource::is_attached)
-            }
-        };
+        let attached = lock.frame_source_attached();
         if attached {
             lock.stop_display_link();
         }
@@ -4910,17 +4959,6 @@ unsafe fn holds_keyboard_input(view: &AnyObject) -> bool {
     }
 }
 
-fn should_send_printable_key_to_ime(keystroke: &gpui::Keystroke) -> bool {
-    keystroke
-        .key_char
-        .as_ref()
-        .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
-        && !keystroke.modifiers.control
-        && !keystroke.modifiers.alt
-        && !keystroke.modifiers.function
-        && !keystroke.modifiers.platform
-}
-
 extern "C" fn handle_key_event(
     this: &AnyObject,
     native_event: *mut AnyObject,
@@ -5019,7 +5057,15 @@ extern "C" fn handle_key_event(
             // (e.g. typing 'ji' should produce 'じ', not 'jい'). If the IME doesn't handle the key,
             // it calls `doCommandBySelector:` which routes it back to keybinding matching.
             let is_ime_printable_key = !is_composing
-                && should_send_printable_key_to_ime(&key_down_event.keystroke)
+                && key_down_event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
+                && !key_down_event.keystroke.modifiers.control
+                && !key_down_event.keystroke.modifiers.function
+                && !key_down_event.keystroke.modifiers.platform
+                && crate::fast::ime_key::ime_sees_key_first(&key_down_event.keystroke)
                 && unsafe { is_ime_input_source_active() }
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
@@ -5275,6 +5321,17 @@ pub(crate) extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_even
         }
 
         gesture_present::dispatch_event(&window_state, lock, native_event, event, gesture_phase);
+    }
+}
+
+impl MacWindowState {
+    fn frame_source_attached(&self) -> bool {
+        match &self.frame_source {
+            FrameSource::Metal(frames) => frames.is_attached(),
+            FrameSource::DisplayLink(source) => {
+                source.as_ref().is_some_and(WindowFrameSource::is_attached)
+            }
+        }
     }
 }
 
@@ -7283,43 +7340,6 @@ mod tests {
             assert_eq!(utf8.to_string(), text);
             let _: () = unsafe { msg_send![&*pasteboard, releaseGlobally] };
         });
-    }
-
-    #[test]
-    fn ime_printable_key_excludes_option_shortcuts() {
-        let plain = gpui::Keystroke {
-            modifiers: Modifiers::none(),
-            key: "a".into(),
-            key_char: Some("a".into()),
-            shift_consumed: false,
-        };
-        let shifted = gpui::Keystroke {
-            modifiers: Modifiers::shift(),
-            key: "a".into(),
-            key_char: Some("A".into()),
-            shift_consumed: false,
-        };
-        let option_g = gpui::Keystroke {
-            modifiers: Modifiers::alt(),
-            key: "g".into(),
-            key_char: Some("©".into()),
-            shift_consumed: false,
-        };
-        let shift_option_o = gpui::Keystroke {
-            modifiers: Modifiers {
-                shift: true,
-                alt: true,
-                ..Modifiers::none()
-            },
-            key: "o".into(),
-            key_char: Some("Ø".into()),
-            shift_consumed: false,
-        };
-
-        assert!(should_send_printable_key_to_ime(&plain));
-        assert!(should_send_printable_key_to_ime(&shifted));
-        assert!(!should_send_printable_key_to_ime(&option_g));
-        assert!(!should_send_printable_key_to_ime(&shift_option_o));
     }
 
     fn key_down(key: &'static str) -> KeyDownEvent {

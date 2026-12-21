@@ -290,12 +290,13 @@ test("the gate re-runs when any pull request workflow finishes", () => {
   const listed = [.../workflow_run:\n[\s\S]*?workflows:\n((?:\s+- .+\n)+)/.exec(land)[1].matchAll(/- (.+)/g)].map(([, name]) => name.trim()).sort();
   const expected = fs
     .readdirSync(WORKFLOWS)
-    .filter((name) => name.endsWith(".yml") && name !== "land.yml")
+    .filter((name) => name.endsWith(".yml") && name !== "land.yml" && name !== "stale.yml")
     .map((name) => fs.readFileSync(path.join(WORKFLOWS, name), "utf8"))
     .filter((text) => /^ {2}(pull_request|pull_request_target):/m.test(text))
     .map(workflowName)
     .sort();
   assert.deepEqual(listed, expected);
+  assert.ok(!listed.includes("Stale pull requests"));
   assert.ok(expected.includes(gate.ANCHOR_WORKFLOW));
 });
 
@@ -322,10 +323,14 @@ test("the Land workflow never checks out or runs pull request code", () => {
   assert.equal(workflowName(land), gate.GATE_WORKFLOW);
 });
 
-test("the gate runs on workflow requests, external check starts and restarts, and completions", () => {
+test("the gate runs on workflow reruns and completions, and on non-advisory external check restarts and completions", () => {
   const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const doc = YAML.parse(land);
   assert.match(land, /workflow_run:\n {4}types: \[in_progress, completed\]/);
-  assert.match(land, /check_run:\n {4}types: \[created, rerequested, completed\]/);
+  assert.match(land, /check_run:\n {4}types: \[rerequested, completed\]/);
+  const condition = doc.jobs.evaluate.if;
+  assert.match(condition, /\(github\.event\.action != 'in_progress' \|\| github\.event\.workflow_run\.run_attempt > 1\)/);
+  assert.match(condition, /!contains\(fromJSON\('\["github-actions","coderabbitai","greptile-apps","blacksmith-sh"\]'\), github\.event\.check_run\.app\.slug\)/);
 });
 
 test("Codex creating or editing its review summary re-runs the gate, and no one else's PR comment does", () => {
@@ -337,7 +342,7 @@ test("Codex creating or editing its review summary re-runs the gate, and no one 
   assert.ok(`${gate.CODEX_APP}[bot]` === "chatgpt-codex-connector[bot]");
   assert.match(doc.jobs.evaluate.concurrency.group, /format\('pr-\{0\}', github\.event\.issue\.number\)/);
   assert.doesNotMatch(String(doc.jobs.sweep.if), /issue_comment/);
-  assert.equal(doc.jobs.nudge.if, "github.event_name == 'pull_request_target'");
+  assert.equal(doc.jobs.nudge.if, "github.event_name == 'pull_request_target' && contains(fromJSON('[\"opened\",\"synchronize\",\"reopened\",\"ready_for_review\"]'), github.event.action)");
 });
 
 test("the labels the gate reads are the ones that re-run it", () => {
@@ -908,7 +913,7 @@ const isPrivileged = (doc) => triggersOf(doc).some((trigger) => PRIVILEGED_TRIGG
 const ACTION_PINS = {
   "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
   "actions/github-script": "3a2844b7e9c422d3c10d287c895573f7108da1b3",
-  "actions/create-github-app-token": "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+  "actions/create-github-app-token": "acaece7d8da19e4b5d04e168913c70a76932682e",
   "mitchellh/vouch/action/manage-by-issue": "d66fa29a64600490892131ad87597c30c91fcac4",
 };
 const DEFAULT_BRANCH_REF = "${{ github.event.repository.default_branch }}";
