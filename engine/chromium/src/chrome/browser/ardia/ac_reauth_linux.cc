@@ -11,6 +11,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
@@ -188,6 +189,8 @@ class ReauthState : public ProfileState {
         ScopedProfileKeepAlive::TryAcquire(
             profile(), ProfileKeepAliveOrigin::kChromeViewsDelegate);
     if (!loaded) {
+      LOG(WARNING) << "Ardia reauth: couldn't hold the profile, so nobody was "
+                      "asked";
       Report(purpose, Outcome::kUnavailable, false);
       return std::move(done).Run(false);
     }
