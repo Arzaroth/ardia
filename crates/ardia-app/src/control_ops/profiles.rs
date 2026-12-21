@@ -7,7 +7,7 @@ use ardia_theme::profile_theme::ProfileTheme;
 use serde_json::{Value, json};
 
 use super::kit::{
-    act, ask_for_caller, bad, didnt, expect, failed, later, now, or_done, profile_arg, refused,
+    act, ask_for_caller, bad, didnt, expect, later, now, or_done, profile_arg, refused,
 };
 use super::schema;
 use super::table::{Done, SocketMethod, method};
