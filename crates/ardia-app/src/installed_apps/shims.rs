@@ -95,11 +95,7 @@ impl ShimsCache {
     }
 }
 
-pub(super) fn covered(folder: &ShimsFolder) -> bool {
-    CACHE.with(|cache| cache.covers(folder))
-}
-
-pub(super) fn give_up_reading() {
+pub(super) fn finish_reading() {
     CACHE.with(|cache| cache.reading = false);
 }
 
@@ -107,10 +103,17 @@ pub(super) fn claim_reading() -> bool {
     CACHE.with(|cache| !std::mem::replace(&mut cache.reading, true))
 }
 
-pub(super) fn read(folder: &ShimsFolder, now: Instant) -> bool {
+pub(super) fn read(folder: &ShimsFolder, began: Instant) -> bool {
     let seen = CACHE.with(|cache| cache.covers(folder).then_some(cache.seen));
-    let reading = Reading::of(folder, seen);
+    commit(folder, Reading::of(folder, seen), began)
+}
+
+fn commit(folder: &ShimsFolder, reading: Reading, began: Instant) -> bool {
     CACHE.with(|cache| {
+        let newer = cache.checked.as_ref().is_some_and(|(_, _, at)| *at > began);
+        if newer {
+            return false;
+        }
         let changed = reading
             .apps
             .as_ref()
@@ -126,8 +129,7 @@ pub(super) fn read(folder: &ShimsFolder, now: Instant) -> bool {
             cache.shim_profiles = profiles;
         }
         cache.seen = reading.seen;
-        cache.checked = Some((folder.dir.clone(), folder.chromium_dir.clone(), now));
-        cache.reading = false;
+        cache.checked = Some((folder.dir.clone(), folder.chromium_dir.clone(), began));
         changed
     })
 }
@@ -664,6 +666,7 @@ mod tests {
             "a stale answer still shows while the folder is read again"
         );
         assert_eq!(shown("https://second.test/", later), (None, true));
+        finish_reading();
         assert!(claim_reading(), "a finished read lets the next one start");
         read(&f, later);
         assert_eq!(
@@ -671,6 +674,55 @@ mod tests {
             (Some("Second".into()), false)
         );
         assert!(!read(&f, later), "nothing changed, so nothing redraws");
+        clear_injected_shims();
+    }
+
+    #[test]
+    fn a_slow_scan_never_replaces_a_newer_one() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let scratch = tempfile::tempdir().unwrap();
+        let f = folder(scratch.path(), "Default");
+        clear_injected_shims();
+        let began = Instant::now();
+        let slow = Reading::of(&f, None);
+        write_shim(
+            scratch.path(),
+            "Notes",
+            "https://notes.test/",
+            &web_app_dir("Default", "_crx_1"),
+        );
+        let later = began + Duration::from_millis(1);
+        assert!(read(&f, later));
+        assert!(!commit(&f, slow, began), "the older scan is dropped");
+        let shown = installed_app_matching(&f, "https://notes.test/", later).0;
+        assert_eq!(shown.map(|app| app.name).as_deref(), Some("Notes"));
+        clear_injected_shims();
+    }
+
+    #[test]
+    fn an_app_taken_out_of_a_profile_is_not_opened_from_a_remembered_answer() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let scratch = tempfile::tempdir().unwrap();
+        write_shim(
+            scratch.path(),
+            "Notes",
+            "https://notes.test/",
+            &web_app_dir("Default", "_crx_1"),
+        );
+        let f = folder(scratch.path(), "Default");
+        clear_injected_shims();
+        let start = Instant::now();
+        read(&f, start);
+        std::fs::remove_dir_all(scratch.path().join("Notes.app")).unwrap();
+        let acted = start + Duration::from_millis(1);
+        let shown = installed_app_matching(&f, "https://notes.test/", acted).0;
+        assert!(shown.is_some(), "the button may still show it");
+        read(&f, acted);
+        assert!(
+            installed_app_matching(&f, "https://notes.test/", acted)
+                .0
+                .is_none()
+        );
         clear_injected_shims();
     }
 

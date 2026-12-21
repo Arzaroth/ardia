@@ -30,7 +30,7 @@ impl AppCoordinator {
         let state = self.store.snapshot();
         let page = state.tab(tab.as_str())?;
         if Self::SUPPORTS_APP_SHIMS && !page.profile_id.is_incognito() {
-            self.read_shims_once(&state, &page.profile_id);
+            self.refresh_shims(&state, &page.profile_id);
         }
         self.shown_installed_app(tab)
     }
@@ -67,7 +67,7 @@ impl AppCoordinator {
         if profile.is_incognito() {
             return None;
         }
-        self.read_shims_once(&state, profile);
+        self.refresh_shims(&state, profile);
         self.match_app_shim(&state, profile, url)
     }
 
@@ -87,10 +87,8 @@ impl AppCoordinator {
         })
     }
 
-    fn read_shims_once(&self, state: &ardia_state::BrowserState, profile: &ardia_state::ProfileId) {
-        if let Some(folder) = self.shims_folder(state, profile)
-            && !shims::covered(&folder)
-        {
+    fn refresh_shims(&self, state: &ardia_state::BrowserState, profile: &ardia_state::ProfileId) {
+        if let Some(folder) = self.shims_folder(state, profile) {
             shims::read(&folder, Instant::now());
         }
     }
@@ -117,15 +115,21 @@ impl AppCoordinator {
         let scope = crate::control_scope::ControlScope::current();
         let spawned =
             crate::counted::utility_under("installed-apps", crate::counted::token(), move || {
-                if scope.run(|| shims::read(&folder, Instant::now()))
-                    && let Some(me) = me.upgrade()
-                {
-                    me.post(|c| c.signal.emit(ardia_ui::host_data::HostTopics::PAGE));
+                let changed = scope.run(|| {
+                    let changed = shims::read(&folder, Instant::now());
+                    shims::finish_reading();
+                    changed
+                });
+                if changed && let Some(me) = me.upgrade() {
+                    me.post(|c| {
+                        c.note_menu_change();
+                        c.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
+                    });
                 }
             });
         if let Err(problem) = spawned {
             log::warn!("couldn't look for installed apps: {problem}");
-            shims::give_up_reading();
+            shims::finish_reading();
         }
     }
 
@@ -182,7 +186,10 @@ impl AppCoordinator {
     ) -> bool {
         let state = self.store.snapshot();
         let opens_new_page = matches!(link.disposition.as_str(), "foreground_tab" | "window");
-        if !opens_new_page || !self.opened_by_plain_mouse_click(tab) {
+        if !state.settings.open_links_in_apps
+            || !opens_new_page
+            || !self.opened_by_plain_mouse_click(tab)
+        {
             return false;
         }
         let Some(listed) = state.tab(pending.opener.as_str()) else {

@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ardia_state::DataDir;
 use ardia_state::air_traffic::{LinkSource, SourceApp};
@@ -7,14 +7,10 @@ use ardia_state::link_routing::source_app_key;
 use ardia_state::persistence::documents::{MAX_RECENT_APPS, load_recent_apps, save_recent_apps};
 use parking_lot::Mutex;
 
-use crate::control_scope::{ControlScope, PerScope};
-
 pub use crate::platform::link_sources::current_sender;
 
 const REMEMBERED: usize = 64;
 
-static UNSAVED: PerScope<VecDeque<(PathBuf, LinkSource)>> = PerScope::new();
-static SAVING: PerScope<()> = PerScope::new();
 static SENDERS: Mutex<VecDeque<(String, LinkSource)>> = Mutex::new(VecDeque::new());
 
 pub fn remember(urls: &[String], source: &LinkSource) {
@@ -74,29 +70,6 @@ pub fn with_recent_app(recent: &[SourceApp], source: &LinkSource) -> Option<Vec<
 }
 
 pub fn note(data_dir: &Path, source: &LinkSource) {
-    if source_app_of(source).is_none() {
-        return;
-    }
-    UNSAVED.with(|unsaved| unsaved.push_back((data_dir.to_path_buf(), source.clone())));
-    let scope = ControlScope::current();
-    let spawned =
-        crate::counted::utility_under("link-sources", crate::counted::token(), move || {
-            scope.run(save_noted)
-        });
-    if let Err(problem) = spawned {
-        log::warn!("[airTraffic] couldn't start saving link-sources.json: {problem}");
-    }
-}
-
-fn save_noted() {
-    SAVING.with(|()| {
-        while let Some((data_dir, source)) = UNSAVED.with(VecDeque::pop_front) {
-            save(&data_dir, &source);
-        }
-    });
-}
-
-fn save(data_dir: &Path, source: &LinkSource) {
     let dir = DataDir::new(data_dir.to_path_buf());
     let recent = load_recent_apps(&dir);
     if let Some(next) = with_recent_app(&recent, source)
@@ -143,16 +116,12 @@ mod tests {
     #[test]
     fn noting_a_source_writes_link_sources_json() {
         let dir = tempfile::tempdir().expect("dir");
-        let _scope = ControlScope::isolated();
-        let saved = || load_recent_apps(&DataDir::new(dir.path().to_path_buf()));
-        SAVING.with(|()| {
-            for (bundle, name) in [("com.hnc.Discord", "Discord"), ("com.apple.mail", "Mail")] {
-                note(dir.path(), &source(Some(bundle), Some(name)));
-            }
-            assert!(saved().is_empty(), "a link never waits for the save");
-        });
-        save_noted();
-        let names: Vec<String> = saved().into_iter().map(|app| app.name).collect();
-        assert_eq!(names, ["Mail", "Discord"], "the newest source comes first");
+        note(
+            dir.path(),
+            &source(Some("com.hnc.Discord"), Some("Discord")),
+        );
+        let saved = load_recent_apps(&DataDir::new(dir.path().to_path_buf()));
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].bundle_id.as_deref(), Some("com.hnc.Discord"));
     }
 }
