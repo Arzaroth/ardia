@@ -2029,10 +2029,10 @@ impl Edges<DefiniteLength> {
         }
     }
 
-    /// Resolves horizontal edges against the supplied width and vertical edges against the height.
+    /// Converts the `DefiniteLength` to `Pixels` based on the parent size and the REM size.
     ///
-    /// This is appropriate for positional insets. For padding, all four percentages
-    /// use the containing block's width instead.
+    /// This method allows for a `DefiniteLength` value to be converted into pixels, taking into account
+    /// the size of the parent element (for percentage-based lengths) and the size of a rem unit (for rem-based lengths).
     ///
     /// # Arguments
     ///
@@ -2666,7 +2666,7 @@ impl From<Pixels> for Corners<Pixels> {
     }
 }
 
-/// An angle in radians. See [`radians`], [`degrees`], [`gradians`] and [`turns`].
+/// Represents an angle in Radians
 #[derive(
     Clone,
     Copy,
@@ -2687,22 +2687,22 @@ impl From<Pixels> for Corners<Pixels> {
 #[repr(transparent)]
 pub struct Radians(pub f32);
 
-/// Creates an angle in radians. One turn is 2π radians.
+/// Create a `Radian` from a raw value
 pub const fn radians(value: f32) -> Radians {
     Radians(value)
 }
 
-/// Creates an angle in degrees. One turn is 360 degrees.
+#[allow(missing_docs)]
 pub const fn degrees(value: f32) -> Radians {
     radians(value.to_radians())
 }
 
-/// Creates an angle in gradians. One turn is 400 gradians.
+#[allow(missing_docs)]
 pub const fn gradians(value: f32) -> Radians {
     turns(value / 400.)
 }
 
-/// Creates an angle in turns, preserving negative and multiple revolutions.
+#[allow(missing_docs)]
 pub const fn turns(value: f32) -> Radians {
     radians(value * std::f32::consts::TAU)
 }
@@ -2713,7 +2713,7 @@ pub(crate) mod legacy_angles {
     use derive_more::{Add, AddAssign, Div, DivAssign, Neg, Sub, SubAssign};
     use serde::{Deserialize, Serialize};
 
-    /// A fraction of a full turn.
+    /// A type representing a percentage value.
     #[deprecated(since = "0.4.0", note = "use Radians and turns(value) instead")]
     #[derive(
         Clone,
@@ -2734,7 +2734,7 @@ pub(crate) mod legacy_angles {
     #[repr(transparent)]
     pub struct Percentage(pub f32);
 
-    /// Creates a fraction of a full turn between zero and one.
+    /// Generate a `Radian` from a percentage of a full circle.
     #[deprecated(since = "0.4.0", note = "use turns(value) instead")]
     pub fn percentage(value: f32) -> Percentage {
         debug_assert!(

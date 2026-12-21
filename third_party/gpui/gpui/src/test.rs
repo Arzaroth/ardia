@@ -141,7 +141,7 @@ pub fn run_test(
     }
 }
 
-/// A stream that unsubscribes from its entity when dropped.
+/// A test struct for converting an observation callback into a stream.
 pub struct Observation<T> {
     rx: Pin<Box<async_channel::Receiver<T>>>,
     _subscription: Subscription,
@@ -173,7 +173,7 @@ impl<T: 'static> futures::stream::FusedStream for Observation<T> {
     }
 }
 
-/// Observes entity notifications until the entity is released or the stream is dropped.
+/// observe returns a stream of the change events from the given `Entity`
 pub fn observe<T: 'static>(entity: &Entity<T>, cx: &mut TestAppContext) -> Observation<()> {
     let (tx, rx) = async_channel::unbounded();
     let subscription = cx.update(|cx| {

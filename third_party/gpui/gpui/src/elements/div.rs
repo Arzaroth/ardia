@@ -2960,6 +2960,7 @@ impl Div {
     fn prepaint_inline_div(child: &mut InlineDivChild, window: &mut Window, cx: &mut App) {
         let bounds = window.layout_bounds(child.layout_id);
         child.bounds = bounds;
+        let parent_layout_id = window.replace_prepaint_layout_id(Some(child.layout_id));
         if child.div.extra.0.is_none() && !window.is_inspector_picking(cx) {
             if matches!(
                 child.div.children,
@@ -2972,9 +2973,10 @@ impl Div {
                 child.div.prepaint_plain_no_extra(bounds, window, cx);
                 crate::fast::layout_key::exit_prepaint_scope(window, scope);
             }
-            return;
+        } else {
+            Self::prepaint_inline_div_general(child, bounds, window, cx);
         }
-        Self::prepaint_inline_div_general(child, bounds, window, cx);
+        window.replace_prepaint_layout_id(parent_layout_id);
     }
 
     fn prepaint_inline_div_general(

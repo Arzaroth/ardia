@@ -754,14 +754,12 @@ impl TestAppContext {
         self.test_window(window).set_shades_foreign_windows(shades);
     }
 
-    /// Returns a stream of notifications whenever the entity calls [`Context::notify`].
-    /// The stream drains and ends when the entity is released. Dropping it unsubscribes.
+    /// Returns a stream of notifications whenever the Entity is updated.
     pub fn notifications<T: 'static>(&mut self, entity: &Entity<T>) -> Observation<()> {
         crate::observe(entity, self)
     }
 
-    /// Returns a stream of events emitted by the given entity.
-    /// The stream drains and ends when the entity is released. Dropping it unsubscribes.
+    /// Returns a stream of events emitted by the given Entity.
     pub fn events<Evt, T: 'static + EventEmitter<Evt>>(
         &mut self,
         entity: &Entity<T>,

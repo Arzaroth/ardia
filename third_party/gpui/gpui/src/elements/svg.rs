@@ -283,7 +283,7 @@ impl Transformation {
         }
     }
 
-    /// Creates a rotation, for example `Transformation::rotate(turns(0.25))`.
+    /// Create a new Transformation with the specified rotation in radians.
     pub fn rotate(rotate: impl Into<Radians>) -> Self {
         let rotate = rotate.into();
         Self {

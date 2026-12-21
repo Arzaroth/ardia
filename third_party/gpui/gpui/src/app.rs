@@ -2854,7 +2854,7 @@ impl App {
         window: Option<WindowId>,
     ) {
         if let Some(id) = window.filter(|id| self.windows.contains_key(*id)) {
-            self.current_window_by_entity.insert(entity.entity_id(), id);
+            self.ensure_window(entity.entity_id(), id);
         }
 
         if !self.has_new_entity_observers.get() {
@@ -3215,8 +3215,8 @@ impl App {
         *self.frame_demand_listener.borrow_mut() = Some(Rc::new(listener));
     }
 
-    /// Observes entities of the specified type created with `new` or `insert_entity`.
-    /// The insertion window is `None` for app-scoped creation or if it closed before delivery.
+    /// Arrange for the given function to be invoked whenever a view of the specified type is created.
+    /// The function will be passed a mutable reference to the view along with an appropriate context.
     pub fn observe_new<T: 'static>(
         &self,
         on_new: impl 'static + Fn(&mut T, Option<&mut Window>, &mut Context<T>),
