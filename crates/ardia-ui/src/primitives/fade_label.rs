@@ -131,6 +131,25 @@ pub fn fade_length(room: f32, fade: f32) -> f32 {
     fade.min(room).max(0.0)
 }
 
+pub fn starts_right_to_left(text: &str) -> bool {
+    use unicode_bidi::BidiClass;
+    text.chars()
+        .find_map(|character| match unicode_bidi::bidi_class(character) {
+            BidiClass::R | BidiClass::AL => Some(true),
+            BidiClass::L => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+pub fn overflow_side(text: &str) -> (TextAlign, FadeEdge) {
+    if starts_right_to_left(text) {
+        (TextAlign::Right, FadeEdge::Leading)
+    } else {
+        (TextAlign::Left, FadeEdge::Trailing)
+    }
+}
+
 impl Element for FadeLabel {
     type RequestLayoutState = Option<ShapedLine>;
     type PrepaintState = bool;
@@ -193,13 +212,19 @@ impl Element for FadeLabel {
         PAINTED_LABELS.with(|labels| labels.borrow_mut().push((bounds, self.color)));
         let line_height = self.line_height;
         let text_inset = self.text_inset;
+        let (align, edge) = if *fades {
+            overflow_side(&self.text)
+        } else {
+            (TextAlign::Left, FadeEdge::Trailing)
+        };
+        let room = bounds.size.width - text_inset * 2.;
         let draw = |window: &mut Window, cx: &mut App| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let painted = line.paint(
                     bounds.origin + gpui::point(text_inset, gpui::px(0.)),
                     line_height,
-                    TextAlign::Left,
-                    None,
+                    align,
+                    Some(room),
                     window,
                     cx,
                 );
@@ -211,7 +236,7 @@ impl Element for FadeLabel {
         if *fades {
             let mask = FadeMask {
                 bounds,
-                edge: FadeEdge::Trailing,
+                edge,
                 length: px(fade_length(
                     f32::from(bounds.size.width),
                     f32::from(self.fade),
@@ -317,6 +342,31 @@ mod tests {
         );
         assert_eq!(without_orphan("Two words"), "Two words");
         assert_eq!(without_orphan("使用此项"), "使用此项");
+    }
+
+    #[test]
+    fn an_overflowing_right_to_left_title_keeps_its_start_and_fades_its_end() {
+        assert_eq!(
+            overflow_side("گوشی موبایل سامسونگ | Digikala"),
+            (TextAlign::Right, FadeEdge::Leading)
+        );
+        assert_eq!(
+            overflow_side("«שלום» world"),
+            (TextAlign::Right, FadeEdge::Leading)
+        );
+        assert_eq!(
+            overflow_side("12 دیجی‌کالا"),
+            (TextAlign::Right, FadeEdge::Leading)
+        );
+        assert_eq!(
+            overflow_side("Digikala | دیجی‌کالا"),
+            (TextAlign::Left, FadeEdge::Trailing)
+        );
+        assert_eq!(
+            overflow_side("123 - …"),
+            (TextAlign::Left, FadeEdge::Trailing)
+        );
+        assert_eq!(overflow_side(""), (TextAlign::Left, FadeEdge::Trailing));
     }
 
     #[test]

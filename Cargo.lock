@@ -922,6 +922,7 @@ dependencies = [
  "smallvec",
  "sys-locale",
  "tempfile",
+ "unicode-bidi",
  "unicode-normalization",
  "unicode-segmentation",
  "usvg",

@@ -1188,6 +1188,34 @@ struct RendererContext<'t, 'a, 'b> {
 }
 
 #[derive(Debug)]
+struct RunPen {
+    right_to_left: bool,
+    x: f32,
+    end: f32,
+}
+
+impl RunPen {
+    fn new(start: f32, advances: &[f32], right_to_left: bool) -> Self {
+        let end = advances.iter().fold(start, |x, advance| x + advance);
+        Self {
+            right_to_left,
+            x: if right_to_left { end } else { start },
+            end,
+        }
+    }
+
+    fn place(&mut self, advance: f32, advance_offset: f32) -> f32 {
+        if self.right_to_left {
+            self.x -= advance;
+            self.x - advance_offset
+        } else {
+            let x = self.x + advance_offset;
+            self.x += advance;
+            x
+        }
+    }
+}
+
 struct ClusterAnalyzer<'t> {
     utf16_idx: usize,
     glyph_idx: usize,
@@ -1413,6 +1441,11 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 )?
             };
 
+            let mut pen = RunPen::new(
+                context.width,
+                glyph_advances,
+                glyphrun.bidiLevel % 2 == 1,
+            );
             let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
             let mut utf16_idx = desc.textPosition as usize;
             let mut glyph_idx = 0;
@@ -1429,19 +1462,23 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                     let is_emoji =
                         color_font && is_color_glyph(font_face, id, &context.components.factory);
                     let this_glyph_idx = glyph_idx + cluster_glyph_idx;
+                    let offset = &glyph_offsets[this_glyph_idx];
                     glyphs.push(ShapedGlyph {
                         id,
                         position: point(
-                            px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
-                            px(-glyph_offsets[this_glyph_idx].ascenderOffset),
+                            px(pen.place(glyph_advances[this_glyph_idx], offset.advanceOffset)),
+                            px(-offset.ascenderOffset),
                         ),
                         index: context.index_converter.utf8_ix,
                         is_emoji,
                     });
-                    context.width += glyph_advances[this_glyph_idx];
                 }
                 glyph_idx += cluster_glyph_count;
             }
+            if pen.right_to_left {
+                glyphs.reverse();
+            }
+            context.width = pen.end;
             context.runs.push(ShapedRun { font_id, glyphs });
         }
         Ok(())
@@ -1888,9 +1925,6 @@ mod tests {
                     "a\tb\tc",
                     "é\t𐐀\tz",
                     "a \tb  ",
-                    "אב",
-                    "aאבb",
-                    "a\tאב\tb",
                 ] {
                     let mut native_metrics = DWRITE_TEXT_METRICS::default();
                     unsafe {
@@ -2076,6 +2110,112 @@ mod tests {
                         assert_eq!(piece.width, px(0.0));
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_right_to_left_run_is_placed_from_its_end() {
+        use super::RunPen;
+        let mut pen = RunPen::new(10.0, &[3.0, 4.0, 5.0], true);
+        let placed: Vec<f32> = [(3.0, 0.0), (4.0, 1.0), (5.0, 0.0)]
+            .into_iter()
+            .map(|(advance, offset)| pen.place(advance, offset))
+            .collect();
+        assert_eq!(placed, vec![19.0, 14.0, 10.0]);
+        assert_eq!(pen.end, 22.0);
+        let mut pen = RunPen::new(10.0, &[3.0, 4.0], false);
+        assert_eq!(pen.place(3.0, 1.0), 11.0);
+        assert_eq!(pen.place(4.0, 0.0), 13.0);
+        assert_eq!(pen.end, 17.0);
+    }
+
+    #[test]
+    fn right_to_left_titles_land_where_directwrite_draws_them() -> Result<()> {
+        use gpui::FontRun;
+        use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
+        let system = Arc::new(DirectWriteTextSystem::new()?);
+        let font_id = system.font_id(&gpui::font("Segoe UI"))?;
+        let font_size = px(14.0);
+        let format = {
+            let state = system.state.read();
+            let font = &state.fonts[font_id.0];
+            unsafe {
+                system.components.factory.CreateTextFormat(
+                    &font.font_family_h,
+                    &font.font_collection,
+                    font.font_face.GetWeight(),
+                    font.font_face.GetStyle(),
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    font_size.as_f32(),
+                    &system.components.locale,
+                )?
+            }
+        };
+        for (text, right_to_left) in [
+            ("سلام", true),
+            ("دیجی‌کالا", true),
+            ("گوشی موبایل سامسونگ", true),
+            ("שלום", true),
+            ("a سلام b", false),
+            ("دیجی‌کالا | Digikala", false),
+            ("a\tאב\tb", false),
+        ] {
+            let layout = system.layout_line(
+                text,
+                font_size,
+                &[FontRun {
+                    len: text.len(),
+                    font_id,
+                }],
+            );
+            let native = unsafe {
+                system.components.factory.CreateTextLayout(
+                    &text.encode_utf16().collect::<Vec<_>>(),
+                    &format,
+                    f32::INFINITY,
+                    f32::INFINITY,
+                )?
+            };
+            let mut native_metrics = DWRITE_TEXT_METRICS::default();
+            unsafe { native.GetMetrics(&mut native_metrics)? };
+            assert!(
+                (layout.width - px(native_metrics.widthIncludingTrailingWhitespace)).abs()
+                    < px(0.001),
+                "{text:?}"
+            );
+            let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| &run.glyphs).collect();
+            assert!(
+                glyphs
+                    .windows(2)
+                    .all(|pair| pair[0].position.x <= pair[1].position.x),
+                "{text:?} glyphs come out in visual order"
+            );
+            let mut seen = std::collections::HashSet::new();
+            for glyph in &glyphs {
+                if !seen.insert(glyph.index) {
+                    continue;
+                }
+                let position = text[..glyph.index].encode_utf16().count() as u32;
+                let (mut x, mut y) = (0.0, 0.0);
+                let mut metrics = DWRITE_HIT_TEST_METRICS::default();
+                unsafe { native.HitTestTextPosition(position, false, &mut x, &mut y, &mut metrics)? };
+                assert!(
+                    (glyph.position.x - px(metrics.left)).abs() < px(0.01),
+                    "{text:?} byte {}: drawn at {:?}, DirectWrite puts it at {}",
+                    glyph.index,
+                    glyph.position.x,
+                    metrics.left
+                );
+            }
+            if right_to_left {
+                let first = glyphs.iter().find(|glyph| glyph.index == 0);
+                assert_eq!(
+                    first.map(|glyph| glyph.position.x),
+                    glyphs.iter().map(|glyph| glyph.position.x).max(),
+                    "{text:?} starts at the right"
+                );
             }
         }
         Ok(())
