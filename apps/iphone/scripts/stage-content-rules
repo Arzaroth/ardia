@@ -64,7 +64,12 @@ for id in $ids; do
 done
 mkdir -p "$dest"
 for id in $ids; do
-  cmp -s "$rules/$id.rules" "$dest/$id.rules" || cp "$rules/$id.rules" "$dest/$id.rules"
+  cmp -s "$rules/$id.rules" "$dest/$id.rules" && continue
+  part="$dest/$id.rules.part"
+  if ! cp "$rules/$id.rules" "$part" || ! mv -f "$part" "$dest/$id.rules"; then
+    rm -f "$part"
+    die "$id.rules could not be copied into $dest"
+  fi
 done
 for file in "$dest"/*; do
   [ -e "$file" ] || continue

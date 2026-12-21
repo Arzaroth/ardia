@@ -356,6 +356,33 @@ test("staging fails on a missing or empty list and a Debug build only warns", (t
   }
 });
 
+test("a copy that fails midway leaves no half-written list in the bundle", (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "ardia-bin-"));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, "cp"), '#!/bin/sh\nfor last; do :; done\nprintf half > "$last"\nexit 1\n', { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  for (const args of [[], ["--optional"]]) {
+    const dest = join(mkdtempSync(join(tmpdir(), "ardia-stage-")), "ContentRules");
+    t.after(() => rmSync(dirname(dest), { recursive: true, force: true }));
+    const result = spawnSync(STAGE, [...args, dest], { encoding: "utf8", env: { ...env, UBOL_VENDOR_DIR: seededVendor(t) } });
+    assert.deepEqual(existsSync(dest) ? readdirSync(dest) : [], [], `${args.join(" ") || "a Release build"} left a half-written file in the bundle`);
+    assert.equal(result.status === 0, args.length > 0, result.stderr);
+    assert.match(result.stdout + result.stderr, args.length ? /^warning: /m : /^error: .*could not be copied/m);
+  }
+});
+
+test("staging replaces a list the bundle already holds with the new one", (t) => {
+  const dest = join(mkdtempSync(join(tmpdir(), "ardia-stage-")), "ContentRules");
+  t.after(() => rmSync(dirname(dest), { recursive: true, force: true }));
+  mkdirSync(dest);
+  writeFileSync(join(dest, "easylist.rules"), "an older easylist");
+  writeFileSync(join(dest, "easylist.rules.part"), "half");
+  const result = stage(seededVendor(t), dest);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readdirSync(dest).sort(), SHIPPED_LISTS.map((id) => `${id}.rules`));
+  assert.equal(readFileSync(join(dest, "easylist.rules"), "utf8"), "deflated easylist");
+});
+
 test("the archive check wants the lists that stand for ads, trackers and cookie banners", (t) => {
   const lists = Object.fromEntries(["ublock-filters", "easylist", "easyprivacy", "annoyances-cookies"].map((id) => [`${id}.rules`, "deflated"]));
   assert.equal(spawnSync(CHECK, [fakeApp(t, lists)], { encoding: "utf8" }).status, 0);
