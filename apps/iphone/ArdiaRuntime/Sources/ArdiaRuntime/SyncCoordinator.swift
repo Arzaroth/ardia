@@ -119,6 +119,13 @@ public final class SyncCoordinator {
     }
     self.pairing = pairing
     health = .connecting
+    if pairing.relayStop != nil {
+      guard !isStopping else { return }
+      isStopping = true
+      defer { isStopping = false }
+      _ = await finishStop(pairing)
+      return
+    }
     if pairing.relayOrigin != nil {
       _ = await beginRelay(pairing: pairing)
       return
@@ -340,6 +347,10 @@ public final class SyncCoordinator {
     do {
       let started = try await client.core.startRelaySync(start: start, origin: SyncRelay.origin, signingSeed: keys.signingSeed, store: relayStore)
       let relay = SyncClient(session: started.session)
+      if isStopping {
+        session = relay
+        return true
+      }
       await activate(relay, cached: started.cached, folder: nil)
       return session === relay && !isStopping
     } catch {
@@ -693,7 +704,7 @@ public final class SyncCoordinator {
   }
 
   private func handle(_ event: MobileEvent) {
-    guard pairing != nil, !isStopping else { return }
+    guard pairing != nil, pairing?.relayStop == nil, !isStopping else { return }
     switch event {
     case .syncNeedsAttention(.stateUnreadable): health = .needsReset
     case .syncNeedsAttention(.chainMissing): health = isRelay ? .offline : .chainMissing
@@ -871,7 +882,7 @@ public final class SyncCoordinator {
 
   public func setDeviceName(_ name: String) {
     let clean = SyncPairing.cleanDeviceName(name)
-    guard !isStopping, !clean.isEmpty, var pairing else { return }
+    guard !isStopping, !clean.isEmpty, var pairing, pairing.relayStop == nil else { return }
     pairing.deviceName = clean
     try? pairingStore.save(pairing)
     self.pairing = pairing
@@ -886,25 +897,42 @@ public final class SyncCoordinator {
     await starting?.value
     await cycleTask?.value
     guard let pairing else { return true }
-    if let origin = pairing.relayOrigin {
-      guard KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: origin).delete() else { return false }
+    return await finishStop(pairing)
+  }
+
+  private func finishStop(_ pairing: SyncPairing) async -> Bool {
+    if pairing.relayOrigin != nil {
+      let stopped = await SyncRelay.stop(
+        pairing, store: pairingStore, files: relayStore, saved: { self.pairing = $0 },
+        leave: {
+          guard await self.legacyInboxAllowsSync() else { return false }
+          if self.session == nil {
+            guard await self.beginRelay(pairing: pairing) else { return false }
+          }
+          guard let session = self.session else { return false }
+          return try await session.stop(LocalBrowsing(deviceName: pairing.deviceName, tabs: nil, visits: nil, fetchedDue: []))
+        },
+        deleteKeys: { KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin).delete() })
+      guard stopped else {
+        if self.pairing?.relayStop != nil { session = nil }
+        health = pairing.relayOrigin == SyncRelay.origin ? .offline : .needsReset
+        return false
+      }
     } else {
       do { try SyncStopping.record(pairing, directory: paths.sync) } catch { return false }
-    }
-    var landed = false
-    if let session, let client = runtime.client {
-      if await legacyInboxAllowsSync() {
-        let local = await LocalBrowsingBuilder.build(client: client, deviceName: deviceName, fetchedDue: [])
-        landed = (try? await session.stop(local)) == true
+      var landed = false
+      if let session, let client = runtime.client {
+        if await legacyInboxAllowsSync() {
+          let local = await LocalBrowsingBuilder.build(client: client, deviceName: deviceName, fetchedDue: [])
+          landed = (try? await session.stop(local)) == true
+        }
+        if !landed { try? await session.retire() }
       }
-      if !landed { try? await session.retire() }
-    }
-    pairingStore.remove()
-    if pairing.relayOrigin != nil {
-      for file in [LocalFile.state, .journal, .snapshot, .fresh] { try? relayStore.remove(file: file) }
-    } else if landed {
-      try? SyncStopping.landed(pairing.deviceId, directory: paths.sync)
-      deleteSyncEntropy(deviceId: pairing.deviceId)
+      pairingStore.remove()
+      if landed {
+        try? SyncStopping.landed(pairing.deviceId, directory: paths.sync)
+        deleteSyncEntropy(deviceId: pairing.deviceId)
+      }
     }
     session = nil
     use(nil)

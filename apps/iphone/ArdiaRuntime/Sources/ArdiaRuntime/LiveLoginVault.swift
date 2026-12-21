@@ -98,7 +98,7 @@ public final class LiveLoginVault: LoginVault {
     sync.view?.logins.reduce(0) { $0 + $1.logins.count } ?? 0
   }
 
-  public var offersToSave: Bool { enabled && offerToSave && sync.session != nil }
+  public var offersToSave: Bool { enabled && offerToSave && !sync.isStopping && sync.session != nil }
 
   private func profile() -> ViewProfile? {
     sync.view.flatMap { Self.profile(in: $0, space: currentSpace()) }

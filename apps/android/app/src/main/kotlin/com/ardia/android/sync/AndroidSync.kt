@@ -435,7 +435,7 @@ class AndroidSync(
     fun setDeviceName(name: String) {
         val clean = SyncPairing.cleanDeviceName(name)
         val pairing = stateFlow.value.pairing ?: return
-        if (clean.isEmpty() || clean == pairing.deviceName || stateFlow.value.stopping || renaming?.isActive == true) return
+        if (clean.isEmpty() || clean == pairing.deviceName || pairing.relayStop != null || stateFlow.value.stopping || renaming?.isActive == true) return
         val updated = pairing.copy(deviceName = clean)
         renaming = scope.launch {
             if (io { pairingStore.save(updated) }) {
@@ -447,9 +447,10 @@ class AndroidSync(
         }
     }
 
-    val canSend: Boolean get() = session != null
+    val canSend: Boolean get() = session != null && !stateFlow.value.stopping
 
     suspend fun send(url: String, title: String, toDeviceId: String, profileSyncId: String, key: String = UUID.randomUUID().toString().lowercase()): Boolean {
+        if (!canSend) return false
         val current = session ?: return false
         return try {
             current.send(url, title, toDeviceId, profileSyncId, key)
@@ -482,18 +483,29 @@ class AndroidSync(
 
     fun stop() {
         val state = stateFlow.value
-        val pairing = state.pairing ?: return
-        if (state.stopping || state.connecting || state.health == SyncHealth.Connecting) return
+        if (state.pairing == null || state.stopping || state.connecting || state.health == SyncHealth.Connecting) return
         stateFlow.update { it.copy(stopping = true) }
-        scope.launch { stop(pairing) }
+        scope.launch {
+            try {
+                cancelCycle()
+                cycleJob?.join()
+                renaming?.join()
+                starting?.join()
+                stateFlow.value.pairing?.let { finishStop(it) }
+            } finally {
+                stateFlow.update { it.copy(stopping = false) }
+            }
+        }
     }
 
-    private suspend fun stop(pairing: SyncPairing) {
-        try {
-            cancelCycle()
-            cycleJob?.join()
-            renaming?.join()
-            starting?.join()
+    private suspend fun finishStop(pairing: SyncPairing) {
+        if (pairing.usesRelay) {
+            if (!stopRelay(pairing)) {
+                stateFlow.update { it.copy(health = SyncHealth.Offline) }
+                return
+            }
+            disconnectLogins()
+        } else {
             disconnectLogins()
             val current = session
             var landed = false
@@ -506,35 +518,43 @@ class AndroidSync(
                     Log.w(TAG, "sync.stop ${describe(error)}")
                     false
                 }
-                if (!landed) runCatching {
-                    if (pairing.usesRelay) current.forget() else current.retire()
-                }
+                if (!landed) runCatching { current.retire() }
             }
-            val removed = io {
-                if (pairing.usesRelay) {
-                    val seedDeleted = relaySeeds.delete(pairing.deviceId)
-                    val rootDeleted = relayRoots.delete(pairing.deviceId)
-                    return@io seedDeleted && rootDeleted && pairingStore.remove()
-                }
+            io {
                 val pendingKept = !landed && !pairing.usesDrive && SyncStopping.record(pairing, directory)
                 if (!pendingKept) vault.delete(pairing.deviceId)
                 if (landed) SyncStopping.ghost(pairing.ghosts, directory)
                 pairingStore.remove()
                 if (!pendingKept) release(pairing.treeUri)
                 pairing.driveAccount?.let(drive::disconnect)
-                true
             }
-            closeSession()
-            if (!removed) {
-                stateFlow.update { it.copy(health = SyncHealth.NeedsReset, problem = "Ardia couldn’t remove this phone’s sync keys. Try stopping sync again.") }
-                return
-            }
-            starting = null
-            fetchedDue = emptyList()
-            stateFlow.value = SyncState(phraseAdded = pendingEntropy != null)
-            SyncJobs.update(app, wanted = io { wantsBackground() }, flush = false)
+        }
+        closeSession()
+        fetchedDue = emptyList()
+        stateFlow.value = SyncState(phraseAdded = pendingEntropy != null)
+        SyncJobs.update(app, wanted = io { wantsBackground() }, flush = false)
+    }
+
+    private suspend fun stopRelay(pairing: SyncPairing): Boolean {
+        return try {
+            pairingStore.stopRelay(
+                pairing,
+                saved = { saved -> stateFlow.update { it.copy(pairing = saved) } },
+                leave = {
+                    suspendLogins()
+                    if (session == null) openSession(pairing)
+                    session?.stop(LocalBrowsingBuilder.bare(pairing.deviceName)) == true
+                },
+                files = { stateStore(relay = true) },
+                deleteKeys = { relaySeeds.delete(pairing.deviceId) && relayRoots.delete(pairing.deviceId) },
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "sync.stop ${error.javaClass.simpleName}")
+            false
         } finally {
-            stateFlow.update { it.copy(stopping = false) }
+            if (stateFlow.value.pairing?.relayStop != null) closeSession()
         }
     }
 
@@ -561,6 +581,20 @@ class AndroidSync(
         }
         stateFlow.update { it.copy(pairing = pairing, health = SyncHealth.Connecting, legacySyncProblem = null) }
         SyncJobs.update(app, wanted = true, flush = false)
+        if (pairing.relayStop != null) {
+            if (stateFlow.value.stopping) return
+            stateFlow.update { it.copy(stopping = true) }
+            try {
+                finishStop(pairing)
+            } finally {
+                stateFlow.update { it.copy(stopping = false) }
+            }
+            return
+        }
+        openSession(pairing)
+    }
+
+    private suspend fun openSession(pairing: SyncPairing) {
         val location = pairing.location
         if (location == SyncLocation.Relay && pairing.folderIdentity != location.identity) {
             showHealth(SyncHealth.NeedsReset)
@@ -652,6 +686,7 @@ class AndroidSync(
         if (events != null) return
         events = scope.launch {
             store.core.events().asFlow().collect { event ->
+                if (stateFlow.value.stopping || stateFlow.value.pairing?.relayStop != null) return@collect
                 when (event) {
                     is CoreEvent.SyncNeedsAttention -> when (event.reason) {
                         SyncAttention.STATE_UNREADABLE -> showHealth(SyncHealth.NeedsReset)
@@ -703,6 +738,7 @@ class AndroidSync(
             began = started.session
             session = started.session
             folder = opened
+            if (stateFlow.value.stopping) return
             val cached = started.cached
             cachedView = (cached as? CachedSyncView.Read)?.snapshot?.view
             if (cached is CachedSyncView.Read) showView(cached.snapshot.view, cached.snapshot.syncedAtMs)
@@ -791,7 +827,7 @@ class AndroidSync(
 
     private fun showHealth(health: SyncHealth) {
         stateFlow.update { it.copy(health = health) }
-        if (health == SyncHealth.NeedsReset) disconnectLogins()
+        if (health == SyncHealth.NeedsReset && !stateFlow.value.stopping) disconnectLogins()
     }
 
     private suspend fun runCycle(deadlineMs: UInt?) {

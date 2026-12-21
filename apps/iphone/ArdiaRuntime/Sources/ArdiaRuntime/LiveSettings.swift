@@ -133,7 +133,9 @@ public final class LiveSettings: SettingsServices {
       isEnabled: coordinator.isEnabled,
       isRelay: coordinator.isRelay,
       attention: Self.attention(coordinator.health),
-      statusText: coordinator.isHeldByLegacyInbox && coordinator.isEnabled
+      statusText: coordinator.pairing?.relayStop != nil
+        ? String(localized: "Waiting to finish disconnecting. Ardia will retry automatically.")
+        : coordinator.isHeldByLegacyInbox && coordinator.isEnabled
         ? String(localized: "Sync paused. Ardia will retry pending history changes from before the update.")
         : Self.status(coordinator.health, pending: coordinator.pending, isRelay: coordinator.isRelay, hasSession: coordinator.session != nil),
       hasOversized: false,

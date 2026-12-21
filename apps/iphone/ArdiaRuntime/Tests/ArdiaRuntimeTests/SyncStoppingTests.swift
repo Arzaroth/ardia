@@ -1,3 +1,4 @@
+import ArdiaCoreKit
 import Foundation
 import Testing
 @testable import ArdiaRuntime
@@ -52,6 +53,72 @@ struct SyncStoppingTests {
     #expect(await coordinator.cycleNow() == false)
     #expect(coordinator.pairing == relay)
     #expect(coordinator.health == .offline)
+  }
+
+  @Test func offlineRelayStopKeepsHistoryAndRetriesOnRestart() async throws {
+    defer { scratch.remove() }
+    let store = SyncPairingStore(directory: sync)
+    let relay = SyncPairing(deviceId: String(repeating: "a", count: 128), deviceName: "iPhone", relayOrigin: SyncRelay.origin)
+    try store.save(relay)
+    let folder = pairing("folder")
+    try SyncStopping.record(folder, directory: sync)
+    let local = ProtectedLocalStore(directory: sync.appending(path: "Relay"))
+    let history = Data("pending history".utf8)
+    try local.write(file: .state, bytes: history)
+    try local.write(file: .journal, bytes: history)
+    let runtime = CoreRuntime(rulesCacheFile: scratch.rulesCache)
+    await runtime.close()
+    let first = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
+    await first.start()
+    #expect(await first.stop() == false)
+    let stopped = try #require(store.load())
+    #expect(stopped.deviceId == relay.deviceId)
+    #expect(stopped.relayStop == .pending)
+    let restarted = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
+    await restarted.start()
+    restarted.setDeviceName("Ignored")
+    #expect(restarted.pairing == stopped)
+    #expect(restarted.health == .offline)
+    #expect(restarted.session == nil)
+    #expect(store.load() == stopped)
+    #expect(try local.read(file: .state) == history)
+    #expect(try local.read(file: .journal) == history)
+    #expect(SyncStopping.load(directory: sync)?.pending == folder)
+  }
+
+  @Test func relayCleanupRequiresConfirmedLeaveAndResumesWithoutKeys() async throws {
+    defer { scratch.remove() }
+    let store = SyncPairingStore(directory: sync)
+    let relay = SyncPairing(deviceId: "phone", deviceName: "iPhone", relayOrigin: SyncRelay.origin)
+    try store.save(relay)
+    let files = ProtectedLocalStore(directory: sync.appending(path: "Relay"))
+    let history = Data("pending history".utf8)
+    try files.write(file: .journal, bytes: history)
+    var leaves = 0
+    var deletions = 0
+    for attempt in 1...4 {
+      let restarted = SyncPairingStore(directory: sync)
+      let current = try #require(restarted.load())
+      let finished = await SyncRelay.stop(
+        current, store: restarted, files: files, saved: { saved in #expect(store.load() == saved) },
+        leave: {
+          #expect(store.load()?.relayStop == .pending)
+          leaves += 1
+          if attempt == 2 { throw KeychainProblem.unavailable }
+          return attempt >= 3
+        },
+        deleteKeys: {
+          #expect(store.load()?.relayStop == .cleanup)
+          deletions += 1
+          return attempt == 4
+        })
+      let journal = try files.read(file: .journal)
+      #expect(journal == (attempt < 3 ? history : nil))
+      #expect(finished == (attempt == 4))
+      #expect(leaves == min(attempt, 3))
+      #expect(deletions == max(0, attempt - 2))
+    }
+    #expect(store.load() == nil)
   }
 
   @Test("A second stop keeps the first device as a ghost")

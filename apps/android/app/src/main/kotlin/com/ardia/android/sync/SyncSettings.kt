@@ -83,6 +83,7 @@ fun syncStatusWords(state: SyncState, now: Long = System.currentTimeMillis()): S
         else -> "Synced ${DateUtils.getRelativeTimeSpanString(health.syncedAtMs, now, DateUtils.MINUTE_IN_MILLIS)}"
     }
     SyncHealth.Offline -> when {
+        state.pairing?.relayStop != null -> "Waiting to finish disconnecting"
         state.usesRelay -> "Can’t reach Ardia Sync right now"
         state.usesDrive -> "Can’t reach Google Drive right now"
         else -> "Can’t reach the sync folder right now"
@@ -617,7 +618,7 @@ private fun PairedPage(sync: AndroidSync, state: SyncState, choose: () -> Unit, 
             SettingsNavRow(
                 title = pairing.deviceName.ifEmpty { sync.deviceName },
                 detail = "Name other devices see",
-                enabled = !state.stopping,
+                enabled = !state.stopping && pairing.relayStop == null,
                 leading = { SettingsIconBadge(ArdiaSymbols.iphone, SettingsBadgeTints.blue) },
                 onClick = { naming = true },
             )
