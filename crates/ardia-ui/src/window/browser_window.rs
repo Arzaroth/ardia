@@ -1556,10 +1556,13 @@ impl BrowserWindowView {
                 if self.state.split_of(tab.as_str()).is_some() {
                     ardia_telemetry::counts::count("split_pane_closes");
                 }
+                let last_closes_window = self
+                    .state
+                    .pointer_close_closes_window(std::slice::from_ref(&tab));
                 self.dispatch(
                     Action::CloseTabs {
                         tabs: vec![tab],
-                        last_closes_window: false,
+                        last_closes_window,
                     },
                     window,
                     cx,
@@ -6174,7 +6177,7 @@ impl BrowserWindowView {
                         this.child(gpui::hot_call!(
                             crate::content::toolbar::toolbar,
                             &chrome,
-                            card,
+                            tab_strip::peeked_card(card, strip_cover),
                             Some(height),
                         ))
                     })
