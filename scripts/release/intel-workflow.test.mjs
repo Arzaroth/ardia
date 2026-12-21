@@ -26,12 +26,14 @@ test("the Intel engine is fetched with the release checkout's bundler from the t
   const build = job("intel-build");
   const check = step(build, "Intel engine");
   assert.match(check, /echo "ARDIACORE_ENGINE_TABLE=\$table" >> "\$GITHUB_ENV"/);
+  assert.match(check, /echo "key=\$key" >> "\$GITHUB_OUTPUT"/);
   assert.match(check, /\$GITHUB_WORKSPACE\/packages\/ardiacore\/prebuilt-engines-mac-x64\.tsv/);
   assert.match(check, /git -C "\$tree" rev-parse HEAD\)" = "\$PORT_SHA"/);
   const fetch = step(build, "Start Intel engine download");
+  assert.match(fetch, /ENGINE_KEY: \$\{\{ steps\.engine\.outputs\.key \}\}/);
   assert.ok(fetch.indexOf('git fetch') < fetch.indexOf('release_key='));
   assert.ok(fetch.indexOf('[ "$release_key" = "$key" ]') < fetch.indexOf("start_bg engine"));
-  assert.match(fetch, /key=\$\("\$GPUI_TREE\/engine\/engine-key.sh" --platform macos\)/);
+  assert.match(fetch, /key="\$\{ENGINE_KEY:-\$\("\$GPUI_TREE\/engine\/engine-key\.sh" --platform macos\)\}"/);
   assert.match(step(build, "Start Rust toolchain setup"), /start_rustup x86_64-apple-darwin/);
   const finish = step(build, "Fetch the Intel engine");
   assert.match(finish, /wait_bg engine\s+framework=\$\(cat "\$prep\/engine.out"\)/);
@@ -270,7 +272,14 @@ test("release Cargo caches scope on main, fall back to main read-only, and hash 
     const locked = "${{ steps.cargo-inputs.outputs.hash }}-";
     assert.equal(restore.with.key, scoped + locked + "${{ needs.preflight.outputs.port_sha }}");
     assert.equal(save.with.key, restore.with.key);
-    assert.deepEqual(restore.with["restore-keys"].trim().split("\n"), [scoped + locked, main + locked, scoped, main]);
+    assert.deepEqual(restore.with["restore-keys"].trim().split("\n"), [
+      scoped + locked,
+      main + locked,
+      scoped,
+      main,
+      prefix + "-${{ needs.preflight.outputs.cache_scope }}-",
+      prefix + "-true-",
+    ]);
   }
 });
 
@@ -285,9 +294,13 @@ test("publish requires every primary gate or promotion, folds Intel in without b
   assert.equal(download.env.SOURCE_RUN_ID, "${{ needs.preflight.outputs.source_run_id || github.run_id }}");
   const intelStep = runStep("publish", "Publish the Intel app");
   assert.equal(intelStep.if, "${{ (needs.intel-sign-package.result == 'success' && needs.intel-appcast-deltas.result == 'success' && needs.intel-launch.result == 'success') || (needs.preflight.outputs.promoted == 'true' && needs.preflight.outputs.source_has_intel == 'true') }}");
-  assert.equal(runStep("publish", "Check Intel release artifacts").if, intelStep.if);
+  const gate = publish.steps.find((step) => step.id === "linux-assets");
+  assert.equal(gate.env.HAS_INTEL, intelStep.if);
+  assert.ok(publish.steps.indexOf(gate) < publish.steps.indexOf(runStep("publish", "Tag")));
+  assert.equal(runStep("publish", "Publish").env.HAS_INTEL, intelStep.if);
+  assert.equal(intelStep.env.INTEL_OUTCOME, "${{ steps.publish-arm64.outputs.intel_outcome }}");
   assert.equal(download.env.HAS_INTEL, intelStep.if);
-  for (const key of ["HAS_INTEL_ZIP", "HAS_INTEL_SYMBOLS"]) assert.match(download.env[key], /needs.intel-appcast-deltas.result == 'success'/);
+  for (const key of ["HAS_INTEL_ZIP", "HAS_INTEL_DMG", "HAS_INTEL_SYMBOLS"]) assert.match(download.env[key], /needs.intel-appcast-deltas.result == 'success'/);
   assert.equal(jobs["intel-appcast-deltas"].if, jobs["intel-launch"].if);
   assert.equal(intelStep.env.ARDIA_ARCH, "x86_64");
   assert.match(intelStep.run, /--dry-run/);
@@ -463,5 +476,61 @@ echo compiled > "$2"
     assert.doesNotMatch(compile("-Onone"), /Reused/);
     writeFileSync(source, "changed");
     assert.doesNotMatch(compile("-O"), /Reused/);
+  }
+});
+
+test("pre-tag validation joins failures from each platform and Intel outcomes gate only its own summary", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "release-join-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const version = "1.2.3";
+  const dist = join(dir, "dist", version);
+  const intel = dist + "-x86_64";
+  const windows = join(dist, "windows");
+  for (const folder of [intel, windows, join(dir, "scripts/linux"), join(dist, "linux")]) mkdirSync(folder, { recursive: true });
+  const summary = join(dir, "summary");
+  const execute = (step, env) => spawnSync("bash", ["-ec", step.run], {
+    cwd: dir, encoding: "utf8",
+    env: { PATH: process.env.PATH, VERSION: version, GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: join(dir, "outputs"), ...env },
+  });
+  const gate = jobs.publish.steps.find((step) => step.id === "linux-assets");
+  writeFileSync(join(dir, "scripts/linux/release-assets.sh"), '#!/bin/bash\nexit "$LINUX_STATUS"\n', { mode: 0o755 });
+  writeFileSync(join(dist, "linux/Ardia-1.2.3-linux-x64.tar.xz.sha256"), "a".repeat(64));
+  writeFileSync(join(intel, "provenance.txt"), "version 1.2.3, build 1\ncommit source\ngpui port port\n");
+  writeFileSync(join(intel, "release-notes.md"), "Signed with Developer ID and notarized by Apple:");
+  for (const file of ["symbols.tar.xz", "uuids.txt"]) writeFileSync(join(intel, "Ardia-1.2.3-x86_64-" + file), "x");
+  writeFileSync(join(windows, "Ardia.build.json"), JSON.stringify({ version }));
+  for (const suffix of ["x64-setup.exe", "arm64-setup.exe", "source.tar.xz", "x64-symbols.zip", "arm64-symbols.zip"]) {
+    const name = "Ardia-1.2.3-windows-" + suffix;
+    writeFileSync(join(windows, name), "x");
+    writeFileSync(join(windows, name + ".sha256"), createHash("sha256").update("x").digest("hex") + "  " + name + "\n");
+  }
+  const validate = (extra) => execute(gate, {
+    HAS_X64: "true", HAS_ARM64: "false", LINUX_STATUS: "0", WINDOWS_REQUESTED: "true", WINDOWS_RESULT: "success",
+    WINDOWS_BUILT_HERE: "true", HAS_INTEL: "true", PROMOTED: "true", TAG_SHA: "source", PORT_SHA: "port", ...extra,
+  });
+  const missingDmg = validate();
+  assert.equal(missingDmg.status, 1);
+  assert.match(missingDmg.stdout, /the assembled Intel release has no Ardia-1\.2\.3-x86_64\.dmg/);
+  const dmgPath = join(intel, "Ardia-1.2.3-x86_64.dmg");
+  writeFileSync(dmgPath, "");
+  const emptyDmg = validate();
+  assert.equal(emptyDmg.status, 1);
+  assert.match(emptyDmg.stdout, /the assembled Intel release has no Ardia-1\.2\.3-x86_64\.dmg/);
+  writeFileSync(dmgPath, "x");
+  const good = validate();
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  const freshGood = validate({ PROMOTED: "false" });
+  assert.equal(freshGood.status, 0, freshGood.stdout + freshGood.stderr);
+  assert.equal(validate({ LINUX_STATUS: "1" }).status, 1);
+  writeFileSync(join(windows, "Ardia-1.2.3-windows-source.tar.xz"), "changed");
+  const failed = validate({ TAG_SHA: "other" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /promoted Intel provenance.txt does not match commit other/);
+  assert.match(failed.stdout, /Windows files don't match their .sha256 files/);
+  for (const outcome of ["", "failure", "success"]) {
+    writeFileSync(summary, "");
+    const result = execute(runStep("publish", "Publish the Intel app"), { INTEL_OUTCOME: outcome, DRY_RUN: "false" });
+    assert.equal(result.status, outcome === "success" ? 0 : 1);
+    assert.equal(readFileSync(summary, "utf8").includes("Intel Mac published"), outcome === "success");
   }
 });

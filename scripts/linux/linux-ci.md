@@ -52,7 +52,7 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 
 | Piece | What it does |
 | --- | --- |
-| [`.github/workflows/linux-engine-fixtures.yml`](../.github/workflows/linux-engine-fixtures.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then one free `ubuntu-24.04` job for scoped pull requests or six for the full suite |
+| [`.github/workflows/linux-engine-fixtures.yml`](../.github/workflows/linux-engine-fixtures.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then one free `ubuntu-24.04` job for scoped pull requests or five for the full suite |
 | [`.github/actions/linux-setup`](../.github/actions/linux-setup/action.yml) | Ubuntu packages for the fixtures (clang, dbus, NSS tools, gnome-keyring, PyGObject), Node 24, pnpm and `pnpm install --frozen-lockfile`. Packages go through [`scripts/linux/apt-install.sh`](apt-install.sh): no Recommends, and the package lists and `.deb`s a run fetched are kept in the actions cache (one entry per job and package list, renewed weekly), so a run installs them without the Ubuntu mirror and updates the lists only when they no longer suffice. Node and pnpm setup overlap apt on the sync shard. Workspace installation and sandbox setup wait for apt. Pull requests and exact cache hits skip repacking the cache |
 | [`scripts/engine/linux-fixtures.sh`](../engine/linux-fixtures.sh) | Runs the bootstrap test and the Python engine suites. `--shard I/N` selects a subset, and the suites and fixture modules share one `--jobs` pool, longest estimated task first. Split import tests by class because each class compiles a private binary. Keep the single Zen class intact. Shared desktop operations and the CLI sanitizer scenarios use a private directory per method, so each method can run separately. When updating weights, use the task timings in the fixture logs from a full matrix run. A Chromium-side test that compiles C++ scenarios under ASan/UBSan builds them through [`sanitized_scenarios.py`](../../engine/chromium/src/chrome/browser/ardia/tests/sanitized_scenarios.py): one object per source in parallel, each with its own 180 s budget, at `-O0` unless the scenario binary's runtime needs `-O1`, so no single serial `-O2` compile of many sources outruns its budget while it shares the runner with every other fixture module |
 | [`scripts/linux/publish-engine.sh`](publish-engine.sh) | Builder side: stages, strips and archives an engine from a Chromium out dir; `--upload` publishes it and adds its table row |
@@ -69,6 +69,7 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 | [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle, or CI's exported OSTree repository, in Ubuntu 24.04 and Fedora 43 containers; `--drm` also plays Widevine video in the first |
 | [`scripts/linux/drm-check.mjs`](drm-check.mjs) | Proves a package plays Widevine video: the component updater installs the CDM, and after a restart [`widevine-check.html`](widevine-check.html) plays Shaka's "Angel One" stream |
 | [`scripts/linux/reauth-check.mjs`](reauth-check.mjs) | Proves a package without the polkit policy asks for the login password before it shows the sync recovery phrase ([Reauth check](#reauth-check)) |
+| [`scripts/linux/keyring-session`](keyring-session) | Runs a command in its own D-Bus session with a login keyring already unlocked by a throwaway password, as a desktop login leaves it. Both the X11 and Wayland smokes and the reauth check launch Ardia through it: in a bare `dbus-run-session`, gnome-keyring asks `gcr-prompter` to create the keyring, which can't open a display and holds Chromium's Secret Service lookup for 9 to 17 s (#12876) |
 | [`scripts/linux/arch/`](arch) | The Arch package `ardia-bin`: PKGBUILD and `.SRCINFO`, `update-pkgbuild.sh` to point them at a release, `publish-aur.sh` to push them to the AUR |
 
 ## Engine archives
@@ -203,8 +204,9 @@ package job red after almost every merge.
      `xz -6`, `dpkg-deb -Zxz`, zstd 19 squashfs and `w9T.zstdio`. package.py prints how long each format took.
   3. For unversioned CI, separate X11 and Wayland jobs package the same compiled binaries and run
      `scripts/linux/smoke-gpui.mjs` under Xvfb and headless sway (`--wayland`) respectively. Only X11 builds
-     the AppImage, runs `scripts/linux/reauth-check.mjs` on the tarball and the AppImage once the engine loads `libardia_app.so` (see
-     [Reauth check](#reauth-check))
+     the AppImage, runs `scripts/linux/reauth-check.mjs` on the tarball and then the AppImage, one at a time beside the smoke, once the engine loads `libardia_app.so` (see
+     [Reauth check](#reauth-check)). Each launch compiles uBlock Origin's lists on a fresh profile, and the smoke's first page waits for that, so three
+     Chromiums at once pushed it past its 30 s load wait (#12876)
      and runs optional DRM verification. Each job checks the layout, then `hello`, `status`, a loaded tab,
      that tab's solid-colour page on the X screen (`scripts/linux/screen_color.py` reads the root window; a tab can
      finish loading while its page never draws) and `quit` over `ArdiaControl.sock` (layout only while the engine
@@ -233,7 +235,10 @@ package job red after almost every merge.
      the 4.0 ABI is, `apt purge` leaves nothing); a failure blocks CI or drops the release .deb.
   6. Upload the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report,
      videos and recorder logs for 14 days. Unversioned CI keeps X11 results in `smoke-gpui-linux-<cpu>` and
-     Wayland results in `smoke-gpui-linux-<cpu>-wayland` so both survive a failure.
+     Wayland results in `smoke-gpui-linux-<cpu>-wayland` so both survive a failure. A re-run attempt uploads under
+     the same name plus `-attempt-<n>`, so a passing re-run never replaces the failed attempt's logs, `sway.log` and
+     video. A failed Wayland full-screen stage says whether sway still holds Ardia's window in full screen and lists
+     the page's full-screen changes and viewports in order, with page-clock times.
 - **Distribution packages.** On full non-release runs, the six `gpui-install` jobs start host apt after restoring
   its cache. Only that step passes eatmydata through sudo. Artifact downloads, other cache restores and container
   preparation overlap apt, and packaging waits for apt and the engine. The sparse checkout includes the files
@@ -328,7 +333,7 @@ A headless smoke can't cover focus, GPU, keyring or desktop dialogs; the [reauth
 can't install `dev.ardia.linux.reauthenticate` (an AppImage, an extracted tarball) still asks before it shows the
 sync recovery phrase, through the engine's login-password dialog ([linux-port.md](linux-port.md) › Passwords, cards
 and system authentication). It launches Ardia in the foreground (a background instance never asks) under Xvfb, in its
-own D-Bus session with an unlocked gnome-keyring (Sync's key store) and `DBUS_SYSTEM_BUS_ADDRESS` pointing at a
+own D-Bus session with an unlocked gnome-keyring (Sync's key store, from [`keyring-session`](keyring-session)) and `DBUS_SYSTEM_BUS_ADDRESS` pointing at a
 missing socket, turns Sync on through Settings search and opens Connect Another Device. Then Show Code must open
 "Confirm It's You" (`xwininfo -name`) three times: its Cancel button must log the engine's `Denied` and leave the
 code's box dark; a wrong password must make it ask again in a new window, then Escape must log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the

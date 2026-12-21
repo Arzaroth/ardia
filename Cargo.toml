@@ -50,7 +50,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(feature, values("boringssl"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(feature, values("boringssl"))', 'cfg(verus_only)', 'cfg(verus_keep_ghost)', 'cfg(pdd_refute, values(any()))'] }
 clashing_extern_declarations = "deny"
 
 [workspace.lints.clippy]
@@ -232,7 +232,12 @@ debug = 0
 opt-level = 2
 
 [profile.mobile-ci]
-inherits = "mobile"
-opt-level = 1
+inherits = "release"
+opt-level = 0
 lto = false
-codegen-units = 16
+codegen-units = 64
+debug = 0
+panic = "unwind"
+
+[profile.mobile-ci.package."*"]
+opt-level = 1

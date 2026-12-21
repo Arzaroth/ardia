@@ -29,6 +29,7 @@ const SIZE_CAP = { js: 400, native: 600 };
 const GENERATED = new Set([
   "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-core.js",
   "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-sync.js",
+  ".github/pdd-kit/trust-gate.mjs",
 ]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
 const FROZEN_SPECS = new Set(["packages/core/src/suggest.reference.ts"]);
@@ -69,7 +70,7 @@ const ANDROID_SOURCE = /^packages\/[^/]+\/android\/.*\.(?:kt|java)$/;
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$|(?:^|\/)(?:test-native|fixtures|tests|Tests)\/|(?:^|\/)test-(?:loader|hooks)\.mjs$/;
 
 const TOOL_DIRECTIVE =
-  /^(?:\/\/+|\/\*+)\s*(?:@ts-(?:expect-error|ignore|nocheck|check)|eslint-(?:disable|enable|env)|swiftlint:|swift-format-ignore|swift-tools-version:|prettier-ignore|clang-format (?:on|off)|NOLINT|nogncheck|IWYU pragma|[#@]__PURE__|# sourceURL=|# sourceMappingURL=|<reference\s|@jsxImportSource\s|@vite-ignore|webpack\w+:|stylelint-(?:disable|enable)|ktlint-(?:disable|enable)|@formatter:(?:on|off)|noinspection\s|biome-ignore|(?:c8|v8|istanbul) ignore\b)|^\/\*\*\s*@(?:type|satisfies)\s*\{.*\}\s*\*\/$|^\/\*\s*globals?\s+[\w$,\s]+\*\/$/;
+  /^(?:\/\/+|\/\*+)\s*(?:@ts-(?:expect-error|ignore|nocheck|check)|eslint-(?:disable|enable|env)|swiftlint:|swift-format-ignore|swift-tools-version:|prettier-ignore|clang-format (?:on|off)|NOLINT|nogncheck|IWYU pragma|[#@]__PURE__|# sourceURL=|# sourceMappingURL=|<reference\s|@jsxImportSource\s|@vite-ignore|webpack\w+:|stylelint-(?:disable|enable)|ktlint-(?:disable|enable)|@formatter:(?:on|off)|noinspection\s|biome-ignore|TRUSTED(?:\([^)\n]*\))?:\s|pdd_spot:\s|(?:c8|v8|istanbul) ignore\b)|^\/\*\*\s*@(?:type|satisfies)\s*\{.*\}\s*\*\/$|^\/\*\s*globals?\s+[\w$,\s]+\*\/$/;
 const HASH_DIRECTIVE =
   /^#\s*(?:shellcheck\s|noqa\b|type:\s|pyright:|mypy:|pylint:|ruff:|fmt:\s*(?:on|off|skip)|isort:|nosec\b|pragma:?\s|yaml-language-server:|zizmor:|actionlint\b|syntax=|escape=|check=|requires\s+-|frozen_string_literal:|-\*-|vim?:|coding[:=]|rubocop:|cspell:|codespell:)/i;
 const MARKUP_DIRECTIVE = /^<!--\s*(?:prettier-ignore|htmlhint\s|eslint-|markdownlint-)/;
@@ -580,14 +581,35 @@ function docRepoPaths(src) {
   return found;
 }
 
+function gitTrackedIndex(repoRoot) {
+  const listed = spawnSync("git", ["-C", repoRoot, "ls-files", "-z"], { maxBuffer: 1 << 30 });
+  if (listed.status !== 0) return { files: new Set(), dirs: new Set() };
+  const deletedResult = spawnSync("git", ["-C", repoRoot, "ls-files", "-d", "-z"], { maxBuffer: 1 << 30 });
+  const deleted = new Set(deletedResult.status === 0 ? deletedResult.stdout.toString().split("\0").filter(Boolean) : []);
+  const files = new Set();
+  const dirs = new Set();
+  for (const file of listed.stdout.toString().split("\0")) {
+    if (!file || deleted.has(file)) continue;
+    files.add(file);
+    let parent = posix.dirname(file);
+    while (parent !== "." && !dirs.has(parent)) {
+      dirs.add(parent);
+      parent = posix.dirname(parent);
+    }
+  }
+  return { files, dirs };
+}
+
 function deadAgentDocPaths(repoRoot, docs) {
+  const { files, dirs } = gitTrackedIndex(repoRoot);
+  const existsInRepo = (candidate) => files.has(candidate) || dirs.has(candidate) || existsSync(repoRoot + candidate);
   const dead = [];
   for (const [docPath, src] of docs) {
     const dir = posix.dirname(docPath);
     for (const { line, path } of docRepoPaths(src)) {
       if (UNTRACKED_DOC_PATHS.has(path)) continue;
-      const existsAtRoot = existsSync(repoRoot + path);
-      const existsRelative = dir !== "." && !docPath.startsWith(".agents/") && existsSync(repoRoot + posix.join(dir, path));
+      const existsAtRoot = existsInRepo(path);
+      const existsRelative = dir !== "." && !docPath.startsWith(".agents/") && existsInRepo(posix.join(dir, path));
       if (!existsAtRoot && !existsRelative) dead.push(`${docPath}:${line} -> ${path}`);
     }
   }
@@ -800,6 +822,10 @@ if (ARGS.includes("--expired")) {
     });
     return found;
   };
+  test("PDD Kit's Verus trust reasons and proof test markers are tool-read directives", () => {
+    assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED: the build applies it\nimpl Clone for A {}\n// TRUSTED(From<u8>): widening\nimpl From<u8> for A {}\n/// pdd_spot: one plus one is two.\nfn spot() {}\n"), {});
+    assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED\n// trusted: lower case\n/// pdd_spotted\nfn f() {}\n"), { comments: 3 });
+  });
   test("a Swift package manifest's tools version line is a compiler directive", () => {
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\nimport PackageDescription\n"), {});
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\n// a note\nimport PackageDescription\n"), { comments: 1 });
@@ -1343,6 +1369,36 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(deadAgentDocPaths(REPO, [["apps/iphone/AGENTS.md", "Run `scripts/asc.mjs` or `scripts/missing.mjs`."]]), [
       "apps/iphone/AGENTS.md:1 -> scripts/missing.mjs",
     ]);
+    const sparse = mkdtempSync(posix.join(tmpdir(), "conventions-sparse-"));
+    try {
+      const gitIn = (...args) => spawnSync("git", ["-C", sparse, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+      assert.equal(gitIn("init", "-q").status, 0);
+      mkdirSync(posix.join(sparse, "apps/site/public/release-videos"), { recursive: true });
+      writeFileSync(posix.join(sparse, "apps/site/public/release-videos/kept.mp4"), "x");
+      writeFileSync(posix.join(sparse, "apps/site/public/release-videos/deleted.mp4"), "y");
+      assert.equal(gitIn("add", "-A").status, 0);
+      assert.equal(gitIn("commit", "-q", "-m", "init").status, 0);
+      assert.equal(gitIn("update-index", "--skip-worktree", "apps/site/public/release-videos/kept.mp4").status, 0);
+      rmSync(posix.join(sparse, "apps/site/public/release-videos/kept.mp4"));
+      rmSync(posix.join(sparse, "apps/site/public/release-videos/deleted.mp4"));
+      assert.deepEqual(
+        deadAgentDocPaths(`${sparse}/`, [[".agents/guides/media.md", "Kept: `apps/site/public/release-videos/kept.mp4`, dir `apps/site/public/release-videos`. Deleted: `apps/site/public/release-videos/deleted.mp4`."]]),
+        [".agents/guides/media.md:1 -> apps/site/public/release-videos/deleted.mp4"],
+      );
+    } finally {
+      rmSync(sparse, { recursive: true, force: true });
+    }
+  });
+  test("the flags spec/cli.md says the Linux ardia launcher hands to the CLI are the ones it hands over", () => {
+    const spec = readFileSync(REPO + "spec/cli.md", "utf8").replace(/\s+/g, " ");
+    const sentence = spec.match(/The command answers its own flags (.*?), alone or after shared options/);
+    assert.ok(sentence, "spec/cli.md names the flags the CLI answers on Linux");
+    const documented = [...sentence[1].matchAll(/`ardia (-[^`]+)`/g)].map((match) => match[1]).sort();
+    const launcher = readFileSync(REPO + "scripts/linux/ardia-launch", "utf8");
+    const arm = launcher.match(/^\s*((?:-[-a-z]+ \| )*-[-a-z]+)\) return 0 ;;$/m);
+    assert.ok(arm, "scripts/linux/ardia-launch has one case arm that hands flags to the CLI");
+    const handed = arm[1].split(" | ").filter((flag) => flag !== "--skill").sort();
+    assert.deepEqual(handed, documented);
   });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());

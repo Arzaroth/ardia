@@ -1,4 +1,4 @@
-use ardia_ui::window::swipe_overlay::{PageSwipe, SwipeHaptic, SwipeList};
+use ardia_ui::window::swipe_overlay::{DetentWeight, PageSwipe, SwipeHaptic, SwipeList};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -32,6 +32,10 @@ impl UiHost for AppCoordinator {
 
     fn dispatch(&self, action: Action) {
         super::new_tab::dispatch(self, action);
+    }
+
+    fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
+        self.conditional_dispatcher()
     }
 
     fn dispatch_new_tab(
@@ -303,12 +307,9 @@ impl UiHost for AppCoordinator {
         if self.is_shutting_down() {
             return;
         }
-        let mut bridge = self.bridge.lock();
-        if recoverable {
-            bridge.chrome_recoverable.insert(window);
-        } else {
-            bridge.chrome_recoverable.remove(&window);
-        }
+        self.bridge
+            .lock()
+            .mark_chrome_recoverable(window, recoverable);
     }
 
     fn devtools_layout(
@@ -1030,7 +1031,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
-        let engine_tab = self.engine_tab(tab_id)?;
+        let engine_tab = self.engine_tabs.left(tab_id)?;
         let engine = self.engine()?;
         let side = self.side()?.borrow();
         let view = side.views.get(&engine_tab)?;
@@ -1457,6 +1458,7 @@ impl UiHost for AppCoordinator {
             let mut bridge = self.bridge.lock();
             bridge.gpui_requested.remove(&window_id);
             bridge.gpui.insert(window_id.clone(), handle);
+            bridge.mirror_escape_facts(&window_id);
         }
         let kind = self
             .store
@@ -1817,6 +1819,10 @@ impl UiHost for AppCoordinator {
 
     fn swipe_haptic(&self, haptic: SwipeHaptic) {
         crate::page_swipe::haptic(haptic);
+    }
+
+    fn detent_haptic(&self, fallback: SwipeHaptic, weight: DetentWeight) {
+        crate::page_swipe::detent(fallback, weight);
     }
 
     fn page_scroll(

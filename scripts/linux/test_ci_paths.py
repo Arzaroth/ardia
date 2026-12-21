@@ -159,9 +159,30 @@ exit "$RESULT"
         packages = step('Runtime and packaging tools (release)')
         flatpak = step('Start Flatpak release tools')
         wait = step('Wait for release tools')
-        self.assertIn('linux-release-${{ matrix.lane }}-', workflow)
+        apt_meta = workflow.split('      - id: apt-meta\n        run: |\n', 1)[1].split('\n      - ', 1)[0]
+        self.assertIn("linux-release-${{ matrix.lane == 'appimage' && 'deb' || matrix.lane }}-", workflow)
         self.assertIn('linux-release-flatpak-', workflow)
         self.assertNotIn('steps.apt-meta.outputs.lane', workflow)
+        keys = {}
+        for lane in ('tar', 'deb', 'appimage', 'rpm'):
+            with tempfile.TemporaryDirectory() as scratch:
+                out = pathlib.Path(scratch) / 'out'
+                env_file = pathlib.Path(scratch) / 'env'
+                resolved = 'deb' if lane == 'appimage' else lane
+                script = (
+                    textwrap.dedent(apt_meta)
+                    .replace("${{ matrix.lane == 'appimage' && 'deb' || matrix.lane }}", resolved)
+                    .replace('${{ env.MACHINE }}', 'x86_64')
+                )
+                subprocess.run(
+                    ['bash', '-ec', script],
+                    env=dict(os.environ, GITHUB_OUTPUT=str(out), GITHUB_ENV=str(env_file)),
+                    check=True,
+                )
+                keys[lane] = dict(line.split('=', 1) for line in out.read_text().splitlines())['key']
+        self.assertEqual(keys['appimage'], keys['deb'])
+        self.assertIn('-linux-release-tar-', keys['tar'])
+        self.assertIn('-linux-release-rpm-', keys['rpm'])
         for lane, cpu, missing, expected in (
             ('tar', 'x64', '', 0),
             ('tar', 'arm64', '', 0),
@@ -242,8 +263,9 @@ case " $* " in *" $MISSING "*) exit 42 ;; esac
                            CARGO_INCREMENTAL='0', STICKY_ROOT='/sticky')
                 subprocess.run(['bash', '-euc', command], cwd=root, env=env, check=True)
                 profile = ' --profile ci-package' if release == 'false' else ''
+                target_dir = '/sticky/target' if fast == '1' else '/sticky/target-zigbuild'
                 self.assertEqual((root / 'app-lib.path').read_text().strip(),
-                                 f'{fast} {int(release == "false")} app-lib --cpu x64{profile} --target-dir /sticky/target')
+                                 f'{fast} {int(release == "false")} app-lib --cpu x64{profile} --target-dir {target_dir}')
 
     def test_native_lanes_partition_the_default_release_formats_and_provenance(self):
         script = (REPO / 'scripts/linux/release.sh').read_text()

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import com.ardia.design.Radius
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -156,7 +157,7 @@ data class DeckGeometry(
     }
 
     companion object {
-        private const val CARD_WIDTH = 306f / 440f
+        private const val CARD_WIDTH = 326f / 440f
         private const val STEP = 218f / 440f
 
         private fun reach(peek: Float, spacing: Float): Float {
@@ -168,7 +169,7 @@ data class DeckGeometry(
 
         fun of(width: Float, height: Float, bandTop: Float, bandBottom: Float, statusHeight: Float, density: Float): DeckGeometry {
             val viewportAspect = (height - statusHeight).coerceAtLeast(1f) / width.coerceAtLeast(1f)
-            val inset = min(24f * density, (bandBottom - bandTop).coerceAtLeast(0f) * 0.08f)
+            val inset = min(8f * density, (bandBottom - bandTop).coerceAtLeast(0f) * 0.04f)
             val band = max(bandBottom - bandTop - 2f * inset, 120f)
             val cardWidth = min(width * CARD_WIDTH, band / viewportAspect)
             val focusLeading = (width - cardWidth) / 2f
@@ -293,7 +294,7 @@ fun TabDeck(
         BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { alpha = cardsAlpha }) {
             val width = with(density) { maxWidth.toPx() }
             val height = with(density) { maxHeight.toPx() }
-            val bandTop = with(density) { (status + Bar.topAppBar + 8.dp + 20.dp).toPx() }
+            val bandTop = with(density) { (status + Bar.touchTarget + 8.dp + 20.dp).toPx() }
             val bandBottom = height - with(density) { (navigation + Bar.inset + Bar.height + 16.dp).toPx() }
             val geometry = remember(width, height, bandTop, bandBottom, status, density.density) {
                 DeckGeometry.of(width, height, bandTop, bandBottom, with(density) { status.toPx() }, density.density)
@@ -319,7 +320,7 @@ fun TabDeck(
                     onOpenTab = onOpenTab,
                     pictureRevision = pictureRevision,
                     incognito = incognito,
-                    top = status + Bar.topAppBar + (TabGridGeometry.BELOW_HEADER - TabGridGeometry.TOP_FADE).dp,
+                    top = status + Bar.touchTarget + (TabGridGeometry.BELOW_HEADER - TabGridGeometry.TOP_FADE).dp,
                     groups = groups,
                     groupNames = groupNames,
                     onNewGroup = onNewGroup,
@@ -893,7 +894,7 @@ private fun DeckHeader(tab: Tab, title: String, visible: () -> Float, width: Dp,
     val closeFrom = with(density) { (Bar.touchTarget + 24.dp).toPx() }
     val titleReach = with(density) { 60.dp.toPx() }
     val closeShown by remember(closeFrom) { derivedStateOf { visible() >= closeFrom } }
-    Box(Modifier.width(width).height(height)) {
+    Box(Modifier.width(width).height(height).zIndex(1f)) {
         Row(
             modifier = Modifier.layoutWidth { visible() }.height(height).padding(start = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -919,8 +920,9 @@ private fun DeckHeader(tab: Tab, title: String, visible: () -> Float, width: Dp,
         if (closeShown) {
             Box(
                 Modifier
-                    .offset { IntOffset((visible() - touch).roundToInt(), ((height - Bar.touchTarget) / 2).roundToPx()) }
-                    .size(Bar.touchTarget)
+                    .align(Alignment.CenterStart)
+                    .offset { IntOffset((visible() - touch).roundToInt(), 0) }
+                    .requiredSize(Bar.touchTarget)
                     .clip(CircleShape)
                     .pointerInput(tab.id) { detectTapGestures(onTap = { onClose() }) }
                     .semantics { contentDescription = "Close Tab" },

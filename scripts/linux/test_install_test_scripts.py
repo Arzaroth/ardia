@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do
       rest=${{spec#*:}}
       guest=${{rest%%:*}}
       mounts[$guest]=$host
-      if [ "$guest" = /install-test-deps.sh ]; then bash -n "$host" || exit 2; fi
+      if [ "$guest" = /install-test-deps.sh ] || [ "$guest" = /quit-hang-report.sh ]; then bash -n "$host" || exit 2; fi
       [ -z "${{MOUNTS_SEEN:-}}" ] || echo "$guest" >> "$MOUNTS_SEEN"
       if [ "$guest" = /work ]; then work_dir=$host; fi
       shift 2 ;;
@@ -235,6 +235,143 @@ install 'libgtk-3.so.0()(64bit)' '(curl or curl-minimal)'
                 else:
                     self.assertEqual(image, 'fedora:43')
 
+    def test_rpm_prepared_wait_file_joins_and_propagates_failure(self):
+        for status in ('0', '1'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as scratch:
+                root = pathlib.Path(scratch)
+                wait_file = root / 'distro.status'
+                log_file = root / 'distro.log'
+                log_file.write_text('prepared container log\n', encoding='utf-8')
+                wait_file.write_text(f'{status}\n', encoding='utf-8')
+                result, seen, _ = run_with_stub_engine(
+                    HERE / 'rpm-install-test.sh', 'ardia.rpm', root, images=['ardia-install-rpm-alma'],
+                    ARDIA_PREFETCHED_IMAGES='ardia-install-rpm-alma python:3.13-alpine',
+                    ARDIA_RPM_PREPARED_WAIT_FILE=str(wait_file),
+                    ARDIA_RPM_PREPARED_LOG=str(log_file))
+                self.assertIn('prepared container log', result.stdout)
+                if status == '0':
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(seen.count('bash /install-check.sh'), 1)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(seen.count('bash /install-check.sh'), 0)
+
+    def test_repo_build_waits_for_older_status_and_fails_if_older_build_failed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            stub_bin = root / 'bin'
+            stub_bin.mkdir()
+            calls = root / 'calls.log'
+            for name, body in {
+                'rpm': '#!/usr/bin/env bash\nif [ "$3" = "%{ARCH}" ]; then echo x86_64; else echo 0.2.53~nightly.2; fi\n',
+            }.items():
+                p = stub_bin / name
+                p.write_text(body, encoding='utf-8')
+                p.chmod(0o755)
+            rpm_dir = root / 'rpm'
+            rpm_dir.mkdir()
+            shutil.copy2(HERE / 'rpm/test-repo-build.sh', rpm_dir / 'test-repo-build.sh')
+            for name in ('ardia.repo', 'ardia-zypper.repo'):
+                (rpm_dir / name).write_text('[ardia]\n', encoding='utf-8')
+            for name, body in {
+                'new-signing-key.sh': f'#!/usr/bin/env bash\necho "keygen $*" >> "{calls}"\ntouch "$2" "$4"\n',
+                'sign-release.sh': f'#!/usr/bin/env bash\necho "sign $*" >> "{calls}"\n',
+            }.items():
+                p = rpm_dir / name
+                p.write_text(body, encoding='utf-8')
+                p.chmod(0o755)
+            older_status = root / 'older.status'
+            older_status.write_text('1\n', encoding='utf-8')
+            (root / 'new.rpm').write_text('rpm', encoding='utf-8')
+            env = {**os.environ, 'PATH': f'{stub_bin}:{os.environ["PATH"]}', 'ARDIA_RPM_OLDER_STATUS': str(older_status)}
+            result = subprocess.run(
+                [shutil.which('bash'), str(rpm_dir / 'test-repo-build.sh'), str(root / 'new.rpm'), str(root / 'older.rpm'), str(root / 'out')],
+                capture_output=True, text=True, env=env, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('older build failed before signing', result.stderr)
+            recorded = calls.read_text(encoding='utf-8')
+            self.assertEqual(recorded.count('keygen '), 2)
+            self.assertIn('/out/good/v0.2.53-nightly.2', recorded)
+            self.assertIn('/out/foreign/v0.2.53-nightly.2', recorded)
+            self.assertNotIn('/out/older', recorded)
+
+    def test_linux_workflow_distro_prep_aborts_before_commit_on_run_failure(self):
+        workflow = (HERE.parent.parent / '.github/workflows/linux.yml').read_text(encoding='utf-8')
+        match = re.search(
+            r'            prepared="ardia-install-\$SUITE"\n'
+            r'([\s\S]*?)'
+            r'            distro_pid=\$!',
+            workflow,
+        )
+        self.assertIsNotNone(match, 'missing distro_pid block in linux.yml')
+        block = '\n'.join(line[10:] if line.startswith('          ') else line for line in match.group(0).splitlines())
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            stub_bin = root / 'bin'
+            stub_bin.mkdir()
+            calls = root / 'docker.log'
+            docker = stub_bin / 'docker'
+            docker.write_text(
+                f'#!/usr/bin/env bash\necho "$1" >> "{calls}"\n'
+                'if [ "$1" = "run" ]; then exit 42; fi\nexit 0\n',
+                encoding='utf-8',
+            )
+            docker.chmod(0o755)
+            logs = root / 'logs'
+            logs.mkdir()
+            script = (
+                'set -euo pipefail\n'
+                f'logs="{logs}"\nSUITE=rpm-alma\nFAMILY=rpm\nimage=almalinux:9\nmount=/tmp:/tmp\nARDIA_DNF_CACHE_HIT=false\n'
+                f'{block}\n'
+                'wait "$distro_pid" || true\n'
+            )
+            env = {**os.environ, 'PATH': f'{stub_bin}:{os.environ["PATH"]}'}
+            result = subprocess.run([shutil.which('bash'), '-c', script], capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((logs / 'distro.status').read_text(encoding='utf-8').strip(), '42')
+            docker_calls = calls.read_text(encoding='utf-8').splitlines()
+            self.assertIn('run', docker_calls)
+            self.assertNotIn('commit', docker_calls)
+
+    def test_host_older_rpm_helper_aborts_under_or_list_when_rpm2cpio_fails(self):
+        source = (HERE / 'rpm-install-test.sh').read_text(encoding='utf-8')
+        match = re.search(r'    build_older_on_host\(\) \{\n([\s\S]*?)\n    \}', source)
+        self.assertIsNotNone(match, 'missing build_older_on_host in rpm-install-test.sh')
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            stub_bin = root / 'bin'
+            stub_bin.mkdir()
+            packaged = root / 'packaged'
+            for name, body in {
+                'rpm': '#!/usr/bin/env bash\necho 0.2.53~nightly.2\n',
+                'rpm2cpio': '#!/usr/bin/env bash\nexit 42\n',
+                'cpio': (
+                    '#!/usr/bin/env bash\n'
+                    'mkdir -p usr/lib/ardia usr/share/ardia/apparmor\n'
+                    'printf bin > usr/lib/ardia/ardia\n'
+                    'printf "profile ardia /usr/lib/ardia/ardia {}\\n" > usr/share/ardia/apparmor/ardia\n'
+                ),
+                'python3': f'#!/usr/bin/env bash\ntouch "{packaged}"\n',
+            }.items():
+                p = stub_bin / name
+                p.write_text(body, encoding='utf-8')
+                p.chmod(0o755)
+            work = root / 'work'
+            work.mkdir()
+            script = (
+                'set -euo pipefail\n'
+                f'rpm_file="{root}/new.rpm"\nwork="{work}"\nhere="{root}"\ncpu=x64\n'
+                f'{match.group(0)}\n'
+                'rc=0\n'
+                'build_older_on_host || rc=$?\n'
+                'echo "$rc"\n'
+            )
+            env = {**os.environ, 'PATH': f'{stub_bin}:{os.environ["PATH"]}'}
+            result = subprocess.run([shutil.which('bash'), '-c', script], capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.strip().splitlines()[-1], '42', result.stdout + result.stderr)
+            self.assertFalse(packaged.exists())
+
     def test_deb_apt_archives_are_kept_separately_for_each_image(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
@@ -392,6 +529,52 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(guest, mounts)
                 self.assertNotIn(absent, mounts)
+
+    def test_the_flatpak_test_names_what_keeps_ardia_running_after_quit(self):
+        script = (HERE / 'flatpak-install-test.sh').read_text()
+        with tempfile.TemporaryDirectory() as scratch:
+            _, _, mounts = run_with_stub_engine(HERE / 'flatpak-install-test.sh', 'ardia.flatpak', pathlib.Path(scratch))
+        self.assertIn('/quit-hang-report.sh', mounts)
+        hangs = [line for line in script.splitlines() if 'was still running 30 seconds after' in line]
+        self.assertEqual(len(hangs), 2, 'the first run and each Widevine run check their quit')
+        for line in hangs:
+            self.assertRegex(line, r'quit_hung "\$(box|drm)/[^"]*exited"; fail ')
+        for hang, exit_check in (('still running 30 seconds after quit', 'Ardia exited with $exited after quit'),
+                                 ('still running 30 seconds after the Widevine', 'Ardia exited with $exited after the Widevine')):
+            self.assertLess(script.index(hang), script.index(exit_check),
+                            'a run that keeps going after quit writes no exit marker, so the hang report must come before the exit check')
+        self.assertIn('flatpak ps --columns=instance,pid,child-pid,application', script)
+        self.assertIn('bash /quit-hang-report.sh', script)
+
+    def test_the_quit_hang_report_names_each_stuck_process_and_thread(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            proc = pathlib.Path(scratch)
+
+            def process(pid, ppid, args, threads):
+                folder = proc / str(pid)
+                (folder / 'task').mkdir(parents=True)
+                (folder / 'cmdline').write_bytes(b'\0'.join(arg.encode() for arg in args) + b'\0')
+                (folder / 'stat').write_text(f'{pid} ({args[0].rsplit("/", 1)[-1][:15]}) S {ppid} 1 1 0 -1\n')
+                for tid, name, state, wchan in threads:
+                    task = folder / 'task' / str(tid)
+                    task.mkdir()
+                    (task / 'comm').write_text(name + '\n')
+                    (task / 'stat').write_text(f'{tid} ({name}) {state} {ppid} 1 1 0 -1\n')
+                    (task / 'wchan').write_text(wchan)
+
+            process(40, 1, ['/app/lib/ardia/ardia', '--ozone-platform=x11'], [(40, 'ardia', 'S', 'futex_wait_queue'), (52, 'Chrome_IOThread', 'D', 'do_epoll_wait')])
+            process(61, 40, ['/app/bin/zypak-helper', 'child', '/app/lib/ardia/ardia', '--type=zygote'], [(61, 'zypak-helper', 'S', 'do_wait')])
+            process(77, 1, ['/usr/bin/Xvfb', ':99'], [(77, 'Xvfb', 'S', 'ep_poll')])
+            result = subprocess.run(['bash', str(HERE / 'quit-hang-report.sh')], env={**os.environ, 'PROC_ROOT': str(proc)}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('process 40 parent 1 state S threads 2: /app/lib/ardia/ardia --ozone-platform=x11', result.stdout)
+            self.assertIn('  thread 52 Chrome_IOThread state D waits in do_epoll_wait', result.stdout)
+            self.assertIn('process 61 parent 40 state S threads 1: /app/bin/zypak-helper child', result.stdout)
+            self.assertNotIn('Xvfb', result.stdout)
+            for folder in (40, 61):
+                shutil.rmtree(proc / str(folder))
+            result = subprocess.run(['bash', str(HERE / 'quit-hang-report.sh')], env={**os.environ, 'PROC_ROOT': str(proc)}, capture_output=True, text=True, timeout=30)
+            self.assertIn('no process matches', result.stdout)
 
     def test_the_flatpak_test_refuses_a_folder_without_the_stable_app_ref(self):
         with tempfile.TemporaryDirectory() as scratch:

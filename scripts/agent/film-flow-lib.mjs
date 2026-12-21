@@ -44,6 +44,7 @@ const holdSwipeBack = (label) => [
 ];
 
 const MEDIA_PAGE = new URL("./film-flow-media.html", import.meta.url).href;
+const PEEK_PAGE = new URL("./film-flow-peek.html", import.meta.url).href;
 const FORK_PAGE = new URL("./film-flow-fork.html", import.meta.url).href;
 const tabListAt = { x: 130, y: 360 };
 const listStep = (phase, dy) => ({ type: "scroll", native: true, ...tabListAt, dx: 0, dy, phase });
@@ -55,6 +56,62 @@ const scrollTabList = (label) => [
   ]).flat(),
   { type: "rpc", method: "input", params: { actions: [listStep("ended", 0)] }, label: `${label}-lift` },
 ];
+
+const inSettings = (actions) => ({ window: "settings", actions });
+const lastRowAt = { x: 100, y: 133 };
+const lastRowCloseAt = { x: 168, y: 133 };
+const pressLastRowClose = (label) => [
+  { type: "rpc", method: "input", params: { actions: [{ type: "move", ...lastRowAt }, { type: "move", ...lastRowCloseAt }] }, label: `${label}-hover`, windowMayClose: true },
+  { type: "wait", ms: 350, label: `${label}-hovered` },
+  { type: "rpc", method: "input", params: { actions: [{ type: "click", ...lastRowCloseAt }] }, label, windowMayClose: true },
+  { type: "wait", ms: 1500, label: `${label}-settle`, capture: label },
+];
+const alongPath = (path, t) => {
+  const legs = path.length - 1;
+  const at = Math.min(legs - 1, Math.floor(t * legs));
+  const local = t * legs - at;
+  const [from, to] = [path[at], path[at + 1]];
+  return { x: Math.round(from.x + (to.x - from.x) * local), y: Math.round(from.y + (to.y - from.y) * local) };
+};
+const stroke = (label, after, before, { moves = 16, ms = 35 } = {}) => [
+  {
+    type: "rpc",
+    method: "input",
+    params: inSettings([{ type: "move", ...after[0] }, { type: "down", ...after[0] }]),
+    beforeParams: inSettings([{ type: "move", ...before[0] }, { type: "down", ...before[0] }]),
+    label: `${label}-press`,
+  },
+  ...Array.from({ length: moves }, (_, n) => [
+    { type: "wait", ms, label: `${label}-hold-${n}` },
+    {
+      type: "rpc",
+      method: "input",
+      params: inSettings([{ type: "drag", ...alongPath(after, (n + 1) / moves) }]),
+      beforeParams: inSettings([{ type: "drag", ...alongPath(before, (n + 1) / moves) }]),
+      label: `${label}-move-${n}`,
+    },
+  ]).flat(),
+  { type: "wait", ms: 80, label: `${label}-rest` },
+  {
+    type: "rpc",
+    method: "input",
+    params: inSettings([{ type: "up", ...after.at(-1) }]),
+    beforeParams: inSettings([{ type: "up", ...before.at(-1) }]),
+    label: `${label}-release`,
+  },
+];
+const press = (label, after, before) => ({
+  type: "rpc",
+  method: "input",
+  params: inSettings([{ type: "click", ...after }]),
+  beforeParams: inSettings(before ? [{ type: "click", ...before }] : [{ type: "move", x: 600, y: 600 }]),
+  label,
+});
+const grainDial = { x: 659, y: 448, radius: 19 };
+const grainArc = Array.from({ length: 11 }, (_, n) => {
+  const turn = (n * 20 * Math.PI) / 180;
+  return { x: grainDial.x + grainDial.radius * Math.sin(turn), y: grainDial.y - grainDial.radius * Math.cos(turn) };
+});
 
 export const SCENARIOS = Object.freeze({
   omnibox: {
@@ -134,6 +191,54 @@ export const SCENARIOS = Object.freeze({
       { label: "hidden", atSec: 0.3 },
       { label: "revealed", atSec: 1.0 },
       { label: "hidden-again", atSec: 1.9 },
+    ],
+  },
+  "sidebar-peek-corners": {
+    name: "sidebar-peek-corners",
+    description: "Peek the hidden sidebar over a white page at a 5 pt page frame with Liquid Glass on, holding it so its corners can be compared with the page's",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: false,
+      settings: { tabLayout: "sidebar", addressBar: "sidebar", pageFrame: 5, interfaceStyle: "glass" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 600, y: 320 }] }, label: "rest-pointer" },
+      { type: "wait", ms: 600, label: "settle-hidden" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 1, y: 320 }] }, label: "reveal" },
+      { type: "wait", ms: 1600, label: "hold-revealed" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 600, y: 320 }] }, label: "hide" },
+      { type: "wait", ms: 900, label: "settle-hidden-again" },
+    ],
+    keyframes: [
+      { label: "hidden", atSec: 0.4 },
+      { label: "revealed", atSec: 1.9 },
+    ],
+  },
+  "sidebar-peek-corners-classic": {
+    name: "sidebar-peek-corners-classic",
+    description: "Peek the hidden sidebar over a white page at a 5 pt page frame with Liquid Glass off (classic), holding it so its corners can be compared with the page's",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: false,
+      settings: { tabLayout: "sidebar", addressBar: "sidebar", pageFrame: 5, interfaceStyle: "classic" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 600, y: 320 }] }, label: "rest-pointer" },
+      { type: "wait", ms: 600, label: "settle-hidden" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 1, y: 320 }] }, label: "reveal" },
+      { type: "wait", ms: 1600, label: "hold-revealed" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 600, y: 320 }] }, label: "hide" },
+      { type: "wait", ms: 900, label: "settle-hidden-again" },
+    ],
+    keyframes: [
+      { label: "hidden", atSec: 0.4 },
+      { label: "revealed", atSec: 1.9 },
     ],
   },
   "sidebar-outer-edge": {
@@ -277,6 +382,54 @@ export const SCENARIOS = Object.freeze({
       { label: "scrolled", atSec: 0.85 },
     ],
   },
+  "settings-profile-theme": {
+    name: "settings-profile-theme",
+    description: "Edit the profile theme in Settings > Profiles: move the main color, add a color, raise intensity, turn up grain, remove the color, pick a preset and open the precise editor",
+    route: "ardia://settings/profiles",
+    fps: DEFAULT_FPS,
+    holdSec: 2,
+    window: "settings",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "open_url", params: { url: "ardia://settings/profiles" }, label: "open-settings-profiles" },
+      { type: "wait", ms: 1200, label: "settle-profiles" },
+      {
+        type: "rpc",
+        method: "input",
+        params: inSettings([{ type: "scroll", x: 520, y: 360, dx: 0, dy: -400, phase: "changed" }]),
+        label: "scroll-to-theme",
+      },
+      { type: "wait", ms: 900, label: "settle-theme" },
+      ...stroke("move-main-color", [{ x: 580, y: 226 }, { x: 540, y: 190 }, { x: 485, y: 172 }], [{ x: 364, y: 212 }, { x: 330, y: 200 }, { x: 292, y: 206 }]),
+      { type: "wait", ms: 700, label: "settle-color" },
+      press("add-color", { x: 571, y: 352 }, { x: 406, y: 416 }),
+      { type: "wait", ms: 1100, label: "settle-added" },
+      ...stroke("raise-intensity", [{ x: 541, y: 448 }, { x: 612, y: 448 }], [{ x: 739, y: 245 }, { x: 830, y: 245 }]),
+      { type: "wait", ms: 700, label: "settle-intensity" },
+      ...stroke("turn-grain", grainArc, [{ x: 563, y: 313 }, { x: 690, y: 313 }], { moves: 20 }),
+      { type: "wait", ms: 700, label: "settle-grain" },
+      press("remove-color", { x: 538, y: 352 }, { x: 378, y: 416 }),
+      { type: "wait", ms: 1100, label: "settle-removed" },
+      press("pick-blue", { x: 603, y: 402 }, { x: 657, y: 128 }),
+      { type: "wait", ms: 1200, label: "settle-preset" },
+      press("open-precise-editor", { x: 516, y: 221, clicks: 2 }),
+      { type: "wait", ms: 1800, label: "hold-precise-editor" },
+    ],
+    keyframes: [
+      { label: "start", atSec: 2.0 },
+      { label: "moved", atSec: 3.3 },
+      { label: "added", atSec: 4.5 },
+      { label: "intensity", atSec: 5.9 },
+      { label: "grain", atSec: 7.5 },
+      { label: "removed", atSec: 8.8 },
+      { label: "preset", atSec: 9.9 },
+      { label: "precise", atSec: 11.2 },
+    ],
+  },
   "settings-filter-lists": {
     name: "settings-filter-lists",
     description: "Open Settings Filter lists at launch and hold it past the 20 s blocker call while uBlock Origin's start stalls",
@@ -351,6 +504,35 @@ export const SCENARIOS = Object.freeze({
     keyframes: [
       { label: "alone", atSec: 0.4 },
       { label: "merged", atSec: 4.0 },
+    ],
+  },
+  peek: {
+    name: "peek",
+    description: "Shift-click a link near the top left to Peek it, close it, then Peek and close a link near the bottom right, so the card grows out of and folds back into each link",
+    route: "ardia://newtab",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", peekModifier: "shift" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "new_tab", params: { url: PEEK_PAGE }, saveAs: "source", label: "open-source" },
+      { type: "wait", ms: 1500, label: "settle-source" },
+      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 120, y: 70, modifiers: 8, force: true }, label: "peek-top-left", motionMs: 300 },
+      { type: "wait", ms: 1600, label: "settle-top-left" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "key", key: "escape" }] }, label: "close-top-left", motionMs: 200 },
+      { type: "wait", ms: 1000, label: "settle-closed" },
+      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 900, y: 640, modifiers: 8, force: true }, label: "peek-bottom-right", motionMs: 300 },
+      { type: "wait", ms: 1600, label: "settle-bottom-right" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "key", key: "escape" }] }, label: "close-bottom-right", motionMs: 200 },
+      { type: "wait", ms: 1000, label: "settle-final" },
+    ],
+    keyframes: [
+      { label: "source", atSec: 1.2 },
+      { label: "top-left-open", atSec: 3.2 },
+      { label: "bottom-right-open", atSec: 6.0 },
     ],
   },
   "split-view": {
@@ -609,6 +791,43 @@ export const SCENARIOS = Object.freeze({
       { label: "forked", atSec: 5.8 },
       { label: "acted", atSec: 7.3 },
       { label: "revealed", atSec: 8.8 },
+    ],
+  },
+  "close-last-tab-home": {
+    name: "close-last-tab-home",
+    description: "With a custom New Tab address and a sleeping Top App, press the last tab's close button again and again: the first press lands on the New Tab home, the next closes the window the way Cmd-W does instead of reopening the same home forever",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar" },
+      env: {},
+    },
+    holdSec: 9,
+    actions: [
+      { type: "wait", ms: 1200, label: "settle-start" },
+      {
+        type: "rpc",
+        method: "settings.set",
+        params: { values: { newTabOpens: "page", newTabUrl: "https://example.org/", warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } },
+        label: "custom-new-tab-address",
+      },
+      { type: "rpc", method: "new_tab", params: { url: "https://example.net/", background: true }, saveAs: "app", label: "open-top-app" },
+      { type: "wait", ms: 600, label: "settle-top-app" },
+      { type: "rpc", method: "apply", params: { ops: [{ op: "tab.pin", tabs: ["$app.tab"], as: "tile" }] }, label: "pin-top-app" },
+      { type: "rpc", method: "apply", params: { ops: [{ op: "tab.sleep", tabs: ["$app.tab"] }] }, label: "sleep-top-app" },
+      { type: "wait", ms: 1200, label: "settle-sleeping", capture: "start" },
+      ...pressLastRowClose("press-1"),
+      ...pressLastRowClose("press-2"),
+      ...pressLastRowClose("press-3"),
+      ...pressLastRowClose("press-4"),
+    ],
+    keyframes: [
+      { label: "start", atSec: 4.0 },
+      { label: "press-1", atSec: 6.2 },
+      { label: "press-2", atSec: 8.1 },
+      { label: "press-4", atSec: 12.0 },
     ],
   },
 });
@@ -1417,6 +1636,10 @@ export function makeBadgePng(text, { bg = [20, 20, 24, 224], fg = [255, 255, 255
   ]);
 }
 
+export function paramsForSide(action, side) {
+  return (side === "before" && action.beforeParams) || action.params || {};
+}
+
 export function actionForSide(action, side) {
   if (side !== "after" || !action.fallback) return action;
   const { fallback: _dropped, ...strict } = action;
@@ -1431,6 +1654,15 @@ export async function requestWithFallback(client, nextId, action, params, saved)
     const answer = await client.request(nextId(), action.fallback.method, resolveActionParams(action.fallback.params ?? {}, saved));
     const aliased = Object.entries(action.fallback.alias ?? {}).map(([to, from]) => [to, answer?.[from]]);
     return { ...answer, ...Object.fromEntries(aliased), fellBackTo: action.fallback.method };
+  }
+}
+
+export async function requestOrSkipClosedWindow(client, nextId, action, params, saved) {
+  try {
+    return await requestWithFallback(client, nextId, action, params, saved);
+  } catch (error) {
+    if (!action.windowMayClose || !/^no_window\b/.test(String(error?.message ?? ""))) throw error;
+    return { skipped: "no_window" };
   }
 }
 
@@ -1803,11 +2035,11 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
         await deps.waitMs(action.ms);
         if (action.capture) captures.set(action.capture, { start, end: deps.now() - anchorWallMs });
       } else if (action.type === "rpc") {
-        const params = resolveActionParams(action.params ?? {}, saved);
+        const params = resolveActionParams(paramsForSide(action, side.side), saved);
         if (checkMotion && action.motionMs) {
           motions.push({ label: action.label, startMs: deps.now(), durationMs: action.motionMs });
         }
-        const result = await requestWithFallback(client, () => seq++, actionForSide(action, side.side), params, saved);
+        const result = await requestOrSkipClosedWindow(client, () => seq++, actionForSide(action, side.side), params, saved);
         if (action.saveAs) saved[action.saveAs] = result;
       }
     }
