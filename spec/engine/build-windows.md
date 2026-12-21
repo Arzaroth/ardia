@@ -267,8 +267,8 @@ remade Windows patch, a line newly naming `win` that moves the ones after it) is
 `series_win.py rewind` reverses the recorded copies back to that entry, and apply goes on from there. A ledger from
 before the copies (names only) is kept when it is a prefix of the plan the tree still carries, and otherwise needs
 the files the series touches restored from a fresh `03-helium.py` run. `03-helium.py` doesn't touch the ledger, so
-remove `.series-win-applied` and `.series-win-applied.d` beside `src` too before applying again. `series_win_test.py` covers it. Today Windows applies 127 shared lines (94 for every platform, 29 `linux,win`, 4
-`mac,win`) and the 21 Windows-only patches of `series-win` ([Windows-only patches](#windows-only-patches)): 148, the
+remove `.series-win-applied` and `.series-win-applied.d` beside `src` too before applying again. `series_win_test.py` covers it. Today Windows applies 129 shared lines (96 for every platform, 29 `linux,win`, 4
+`mac,win`) and the 21 Windows-only patches of `series-win` ([Windows-only patches](#windows-only-patches)): 150, the
 list `accepted-patches.txt` keeps.
 A shared `chromium` line names the platforms it is for when it isn't for all of them: `mac`, `linux` and `win` joined by
 commas (`linux,win`, `mac,win`, `mac,linux`). Windows applies a line for every platform or one naming `win`; a line
