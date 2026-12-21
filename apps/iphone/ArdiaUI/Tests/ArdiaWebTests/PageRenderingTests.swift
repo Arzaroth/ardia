@@ -53,6 +53,37 @@ import WebKit
     #expect(tab.state.security == .none)
   }
 
+  @Test(arguments: [("b.test", PageSecurity.secure), ("a.test:8443", .secure), ("a.test:443", .notSecure)])
+  func certificateRetryKeepsSecurityWithTheDisplayedAddress(host: String, expected: PageSecurity) throws {
+    let session = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
+    let tab = WebTab(id: "retry", isPrivate: true, url: nil, title: "", session: session)
+    defer { tab.discard() }
+    tab.makeLive()
+    let view = try #require(tab.webView)
+    let current = try #require(URL(string: "https://a.test/current"))
+    tab.webView(view, didStartProvisionalNavigation: nil)
+    tab.webView(view, didCommit: nil)
+    tab.state.url = current
+    tab.updateSecurity(url: current, hasOnlySecureContent: true)
+    #expect(tab.state.shownSecurity == .secure)
+
+    let failed = try #require(URL(string: "https://\(host)/failed"))
+    let failure = try #require(PageFailure.from(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted, failingURL: failed, hasCertificate: true))
+    tab.showFailure(failure, certificate: Data([1, 2, 3]))
+    #expect(tab.state.shownSecurity == .notSecure)
+    #expect(tab.acceptCertificateException() == failed)
+    #expect(tab.state.failure == nil)
+    #expect(tab.state.barHost == "a.test")
+    #expect(tab.state.shownSecurity == expected)
+
+    tab.webView(view, didStartProvisionalNavigation: nil)
+    tab.webView(view, didFailProvisionalNavigation: nil, withError: URLError(.cancelled))
+    #expect(tab.state.url == current)
+    #expect(tab.state.shownSecurity == expected)
+    #expect(tab.state.spokenAddress == PageHost.spoken(host: "a.test", incognito: true, notSecure: expected.isNotSecure))
+    #expect(session.certificateExceptions.covers(failed, isPrivate: true))
+  }
+
   @Test func visitingDespiteCertificateWarnsOnlyMatchingPendingPages() throws {
     let session = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
     func pending(_ id: String, _ url: String, isPrivate: Bool = true) -> WebTab {

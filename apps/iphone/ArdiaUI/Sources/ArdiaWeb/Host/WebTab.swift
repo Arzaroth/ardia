@@ -167,12 +167,18 @@ public final class WebTab: NSObject {
   }
 
   public func visitDespiteCertificate() {
-    guard let refusedSite, let url = state.failure?.failingURL else { return }
+    if let url = acceptCertificateException() { load(url) }
+  }
+
+  func acceptCertificateException() -> URL? {
+    guard let refusedSite, let url = state.failure?.failingURL else { return nil }
     session?.allowCertificate(refusedSite, isPrivate: isPrivate)
-    updateSecurity(url: url, hasOnlySecureContent: false)
+    if session?.certificateExceptions.covers(state.url, isPrivate: isPrivate) == true {
+      state.security = .notSecure
+    }
     self.refusedSite = nil
     state.failure = nil
-    load(url)
+    return url
   }
 
   public func presentFind(query: String? = nil) {
