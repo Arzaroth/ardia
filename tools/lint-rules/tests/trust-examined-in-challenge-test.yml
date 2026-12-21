@@ -1,0 +1,7 @@
+id: trust-examined-in-challenge
+valid:
+  - "fn answer_challenge() { check_challenge_off_main(answer, trust, |trust| security::evaluate(trust.address()), allows, spawn, on_main); }"
+  - "fn trust_page(trust: HeldTrust) { let print = security::fingerprint(trust.address()); }"
+invalid:
+  - "unsafe fn exception_check(trust: usize) -> Option<ExceptionCheck> { let print = security::fingerprint(trust)?; None }"
+  - "fn answer_challenge(trust: usize) { let errors = security::evaluate(trust); }"
