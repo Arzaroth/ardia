@@ -1,8 +1,10 @@
 pub mod cast;
 pub mod closing;
 pub mod context_menu;
+pub mod copy_url_feedback;
 pub mod downloads;
 mod downloads_native;
+pub mod drawn_anchor;
 pub use downloads_native::native_wanted as native_downloads_wanted;
 pub mod extension_dialogs;
 pub mod extension_menus;

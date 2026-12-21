@@ -190,7 +190,7 @@ impl PaintTransform {
     }
 
     /// `bounds` scaled about where its center moves to, without turning.
-    fn upright_bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+    pub(crate) fn upright_bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
         let center = self.point(bounds.center());
         let size = self.size(bounds.size);
         Bounds {
@@ -1098,7 +1098,7 @@ impl TileSlicer {
 }
 
 impl Primitive {
-    fn content_mask_mut(&mut self) -> &mut ContentMask<ScaledPixels> {
+    pub(super) fn content_mask_mut(&mut self) -> &mut ContentMask<ScaledPixels> {
         match self {
             Primitive::Shadow(shadow) => &mut shadow.content_mask,
             Primitive::Quad(quad) => &mut quad.content_mask,

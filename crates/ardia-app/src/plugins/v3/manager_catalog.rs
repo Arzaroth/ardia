@@ -202,10 +202,7 @@ impl Manager {
             .into_iter()
             .filter(|entry| entry.v3)
             .map(|entry| entry.name)
-            .filter(|name| {
-                self.awaiting_v3_upgrade(name)
-                    && migrate::legacy_enabled(&self.config.data_dir, name)
-            })
+            .filter(|name| self.awaiting_v3_upgrade(name))
             .collect()
     }
 
@@ -442,9 +439,7 @@ impl Manager {
             ignores_user_folder: false,
             active: running,
             enabled,
-            needs_review: manifest
-                .as_ref()
-                .is_some_and(|m| super::super::grants::needs_review(m, self.book.lock().get(name))),
+            needs_review: false,
             status: running.then(|| "Running".to_owned()),
             program: None,
             programs: manifest
@@ -515,8 +510,7 @@ impl Manager {
             ignores_user_folder: false,
             active: running,
             enabled,
-            needs_review: manifest
-                .is_some_and(|m| super::super::grants::needs_review(m, grants.as_ref())),
+            needs_review: false,
             status: running.then(|| "Running".to_owned()),
             program: None,
             programs: manifest
@@ -528,7 +522,10 @@ impl Manager {
                         .collect()
                 })
                 .unwrap_or_default(),
-            full_control: manifest.is_some_and(|m| m.capabilities.full_access),
+            full_control: manifest.is_some_and(|m| {
+                m.capabilities
+                    .has(super::super::capabilities::Capability::FullAccess)
+            }),
             consent: manifest
                 .map(|m| super::super::grants::what_it_gets(m, false))
                 .unwrap_or_default(),

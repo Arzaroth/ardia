@@ -28,6 +28,7 @@ nonisolated public struct DeckGridLayout: Hashable, Sendable {
   public let columnWidth: CGFloat
   public let faceHeight: CGFloat
   public let corner: CGFloat
+  public let closeCenterInset: CGFloat
   public let side: CGFloat
   public let top: CGFloat
   public let bottom: CGFloat
@@ -37,17 +38,18 @@ nonisolated public struct DeckGridLayout: Hashable, Sendable {
     columns = max(1, Int(((available + Self.columnSpacing) / (Self.columnMin + Self.columnSpacing)).rounded(.down)))
     columnWidth = min(Self.columnMax, max(0, (available - Self.columnSpacing * CGFloat(columns - 1)) / CGFloat(columns)))
     faceHeight = columnWidth * g.height / g.width
-    corner = max(g.screenCorner - Self.edge, 0)
+    corner = g.cardCorner
+    closeCenterInset = max(g.screenCorner - Self.edge, Self.closeInsetLeast)
     side = g.safeSide + Self.edge
     top = g.safeTop + Self.topInset
     bottom = g.height - g.barCenterY + Self.bottomAboveBar
   }
 
-  public var closeCenterInset: CGFloat { max(corner, Self.closeInsetLeast) }
-
   public var cellHeight: CGFloat { Self.headerRow + Self.belowHeader + faceHeight }
 
   public func row(of index: Int) -> Int { max(index, 0) / max(columns, 1) }
+
+  public func rows(count: Int) -> Int { count > 0 ? row(of: count - 1) + 1 : 0 }
 
   public func slot(at point: CGPoint, count: Int) -> Int? {
     guard count > 0, point.y >= 0 else { return nil }
@@ -59,11 +61,40 @@ nonisolated public struct DeckGridLayout: Hashable, Sendable {
     return min(max(row, 0) * columns + column, count - 1)
   }
 
+  public struct Slot: Hashable, Sendable {
+    public let index: Int
+    public let center: CGPoint
+  }
+
+  public func visibleSlots(count: Int, contentTop: CGFloat, height: CGFloat, width: CGFloat) -> [Slot] {
+    guard count > 0, columns > 0 else { return [] }
+    let rowHeight = cellHeight + Self.rowSpacing
+    let origin = contentTop + Self.topPadding
+    let firstRow = max(Int(((-origin) / rowHeight).rounded(.down)), 0)
+    let lastRow = min(Int(((height - origin) / rowHeight).rounded(.down)), (count - 1) / columns)
+    guard firstRow <= lastRow else { return [] }
+    let total = CGFloat(columns) * columnWidth + CGFloat(columns - 1) * Self.columnSpacing
+    let left = (width - total) / 2
+    return (firstRow...lastRow).flatMap { row in
+      (0..<columns).compactMap { column -> Slot? in
+        let index = row * columns + column
+        guard index < count else { return nil }
+        return Slot(
+          index: index,
+          center: CGPoint(
+            x: left + CGFloat(column) * (columnWidth + Self.columnSpacing) + columnWidth / 2,
+            y: origin + CGFloat(row) * rowHeight + cellHeight / 2
+          )
+        )
+      }
+    }
+  }
+
   public static func swipeCloses(dx: CGFloat, velocity: CGFloat, width: CGFloat) -> Bool {
     let along = dx >= 0 ? velocity : -velocity
     if along >= swipeCloseVelocity { return true }
     if along <= swipeKeepVelocity { return false }
-    return abs(dx) > width / 2
+    return abs(dx) + along * DeckGeometry.Paging.releaseProjection > width * 0.4
   }
 
   public static func swipeOpacity(dx: CGFloat, width: CGFloat) -> CGFloat {

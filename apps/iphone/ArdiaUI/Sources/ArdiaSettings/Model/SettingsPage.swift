@@ -2,10 +2,12 @@ import Foundation
 
 nonisolated public enum SettingsPage: Hashable, Sendable {
   case general
+  case privacy
   case tabs
   case pictureInPicture
   case search
   case searchEngine
+  case siteSearches
   case experimental
   case appearance
   case appIcon
@@ -27,43 +29,73 @@ nonisolated public enum SettingsPage: Hashable, Sendable {
   case notifications
   case airTraffic
 
+  private static let named: [String: SettingsPage] = [
+    "general": .general,
+    "privacy": .privacy,
+    "tabs": .tabs,
+    "pictureInPicture": .pictureInPicture,
+    "search": .search,
+    "searchEngine": .searchEngine,
+    "siteSearches": .siteSearches,
+    "experimental": .experimental,
+    "appearance": .appearance,
+    "appIcon": .appIcon,
+    "theme": .theme,
+    "siteSettings": .siteSettings,
+    "filterLists": .filterLists,
+    "trustedSites": .trustedSites,
+    "myFilters": .myFilters,
+    "clearData": .clearData,
+    "sync": .sync,
+    "syncConnect": .syncConnect,
+    "syncWords": .syncWords,
+    "defaultBrowser": .defaultBrowser,
+    "passwords": .passwords,
+    "about": .about,
+    "licenses": .licenses,
+    "whatsSent": .whatsSent,
+    "notifications": .notifications,
+    "airTraffic": .airTraffic,
+  ]
+
   public init?(name: String) {
-    switch name {
-    case "general": self = .general
-    case "tabs": self = .tabs
-    case "pictureInPicture": self = .pictureInPicture
-    case "search": self = .search
-    case "searchEngine": self = .searchEngine
-    case "experimental": self = .experimental
-    case "appearance": self = .appearance
-    case "appIcon": self = .appIcon
-    case "theme": self = .theme
-    case "siteSettings": self = .siteSettings
-    case "filterLists": self = .filterLists
-    case "trustedSites": self = .trustedSites
-    case "myFilters": self = .myFilters
-    case "clearData": self = .clearData
-    case "sync": self = .sync
-    case "syncConnect": self = .syncConnect
-    case "syncWords": self = .syncWords
-    case "defaultBrowser": self = .defaultBrowser
-    case "passwords": self = .passwords
-    case "about": self = .about
-    case "licenses": self = .licenses
-    case "whatsSent": self = .whatsSent
-    case "notifications": self = .notifications
-    case "airTraffic": self = .airTraffic
-    default: return nil
+    if let page = Self.named[name] {
+      self = page
+    } else if name.hasPrefix("filterList:"), name.count > "filterList:".count {
+      self = .filterList(String(name.dropFirst("filterList:".count)))
+    } else {
+      return nil
+    }
+  }
+
+  var routeName: String? {
+    if case .filterList(let id) = self { return "filterList:" + id }
+    return Self.named.first { $0.value == self }?.key
+  }
+
+  var parents: [SettingsPage] {
+    switch self {
+    case .defaultBrowser, .notifications, .airTraffic, .about: [.general]
+    case .filterLists, .trustedSites, .clearData, .whatsSent: [.privacy]
+    case .myFilters, .filterList: [.privacy, .filterLists]
+    case .licenses: [.general, .about]
+    case .appIcon, .theme: [.appearance]
+    case .searchEngine, .siteSearches: [.search]
+    case .syncConnect: [.sync]
+    case .syncWords: [.sync, .syncConnect]
+    default: []
     }
   }
 
   public var title: String {
     switch self {
     case .general: String(localized: "General")
+    case .privacy: String(localized: "Privacy")
     case .tabs: String(localized: "Tabs")
     case .pictureInPicture: String(localized: "Picture in Picture")
     case .search: String(localized: "Search")
     case .searchEngine: String(localized: "Search Engine")
+    case .siteSearches: SiteSearchCopy.title
     case .experimental: String(localized: "Experimental")
     case .appearance: String(localized: "Appearance")
     case .appIcon: String(localized: "App Icon")
@@ -87,6 +119,38 @@ nonisolated public enum SettingsPage: Hashable, Sendable {
     }
   }
 
+  var tile: (systemImage: String, tint: String) {
+    switch self {
+    case .sync: ("macbook.and.iphone", "blue")
+    case .general: ("gearshape.fill", "neutral")
+    case .privacy: ("hand.raised.fill", "blue")
+    case .passwords: ("key.fill", "green")
+    case .tabs: ("square.on.square.fill", "orange")
+    case .appearance: ("circle.lefthalf.filled", "indigo")
+    case .search: ("magnifyingglass", "blue")
+    case .pictureInPicture: ("pip.fill", "green")
+    case .siteSettings: ("globe", "teal")
+    case .airTraffic: ("airplane", "deepBlue")
+    case .experimental: ("sparkles", "purple")
+    case .defaultBrowser: ("safari.fill", "blue")
+    case .notifications: ("bell.fill", "red")
+    case .clearData: ("trash.fill", "red")
+    case .whatsSent: ("hand.raised.fill", "blue")
+    case .about: ("info.circle.fill", "neutral")
+    case .licenses: ("doc.text.fill", "neutral")
+    case .theme: ("paintpalette.fill", "indigo")
+    case .appIcon: ("square.grid.2x2.fill", "indigo")
+    case .searchEngine: ("magnifyingglass", "blue")
+    case .siteSearches: ("globe", "blue")
+    case .filterLists: ("line.3.horizontal.decrease.circle.fill", "teal")
+    case .trustedSites: ("checkmark.shield.fill", "green")
+    case .myFilters: ("text.badge.checkmark", "teal")
+    case .syncConnect: ("qrcode.viewfinder", "blue")
+    case .syncWords: ("key.fill", "blue")
+    case .filterList: ("shield.lefthalf.filled", "teal")
+    }
+  }
+
   public func isOffered(_ offers: SettingsOffers) -> Bool {
     switch self {
     case .sync, .syncConnect, .syncWords: offers.sync
@@ -102,34 +166,59 @@ nonisolated public enum SettingsPage: Hashable, Sendable {
 
 nonisolated public struct SettingsRootRow: Hashable, Sendable, Identifiable {
   public var page: SettingsPage
-  public var systemImage: String
-  public var tint: String
+  var item: SettingsItem?
+  public var systemImage: String { item?.tile.systemImage ?? page.tile.systemImage }
+  public var tint: String { item?.tile.tint ?? page.tile.tint }
+  var keywords = ""
+  var label: String?
+  var path: String {
+    let pages = page.parents + (item == nil ? [] : [page])
+    return ([String(localized: "Settings")] + pages.map(\.title)).joined(separator: " › ")
+  }
 
-  public var id: SettingsPage { page }
+  public var id: String { route }
+  var route: String { item.map { SettingsItem.routePrefix + $0.rawValue } ?? page.routeName ?? "" }
+  var title: String { label ?? item?.title ?? (page == .sync ? String(localized: "Sync With Mac") : page.title) }
 
-  public static func groups(_ offers: SettingsOffers) -> [[SettingsRootRow]] {
-    [
-      [
-        SettingsRootRow(page: .general, systemImage: "gearshape.fill", tint: "neutral"),
-        SettingsRootRow(page: .passwords, systemImage: "key.fill", tint: "green"),
-        SettingsRootRow(page: .tabs, systemImage: "square.on.square.fill", tint: "orange"),
-      ],
-      [
-        SettingsRootRow(page: .appearance, systemImage: "circle.lefthalf.filled", tint: "indigo"),
-        SettingsRootRow(page: .search, systemImage: "magnifyingglass", tint: "blue"),
-        SettingsRootRow(page: .pictureInPicture, systemImage: "pip.fill", tint: "green"),
-      ],
-      [
-        SettingsRootRow(page: .siteSettings, systemImage: "globe", tint: "teal"),
-        SettingsRootRow(page: .airTraffic, systemImage: "airplane", tint: "deepBlue"),
-        SettingsRootRow(page: .experimental, systemImage: "sparkles", tint: "purple"),
-      ],
-    ]
-    .map { group in group.filter { $0.page.isOffered(offers) } }
-    .filter { !$0.isEmpty }
+  init(page: SettingsPage, keywords: String = "", label: String? = nil) {
+    self.page = page
+    self.keywords = keywords
+    self.label = label
+  }
+
+  init(_ item: SettingsItem) {
+    page = item.page
+    self.item = item
+    keywords = item.keywords
+  }
+
+  init?(route: String) {
+    if route.hasPrefix(SettingsItem.routePrefix) {
+      guard let item = SettingsItem(rawValue: String(route.dropFirst(SettingsItem.routePrefix.count))) else { return nil }
+      self.init(item)
+    } else if let page = SettingsPage(name: route) {
+      self.init(page: page)
+    } else {
+      return nil
+    }
   }
 
   public static func rows(_ offers: SettingsOffers) -> [SettingsRootRow] {
-    groups(offers).flatMap(\.self)
+    [
+      SettingsRootRow(page: .sync, keywords: "devices folder name iCloud Drive stop syncing"),
+      SettingsRootRow(page: .general, keywords: "links browsing"),
+      SettingsRootRow(page: .appearance, keywords: "color interface style glass classic"),
+      SettingsRootRow(page: .tabs),
+      SettingsRootRow(page: .search, keywords: "engine"),
+      SettingsRootRow(page: .privacy, keywords: "content blocking blockers"),
+      SettingsRootRow(page: .passwords, keywords: "logins"),
+      SettingsRootRow(page: .siteSettings, keywords: "websites domains per site permissions camera microphone location zoom desktop mode night shade"),
+      SettingsRootRow(page: .pictureInPicture, keywords: "PiP video"),
+    ].filter { $0.page.isOffered(offers) }
+  }
+
+  @MainActor static func rows(matching query: String, in services: any SettingsServices) -> [SettingsRootRow] {
+    guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return rows(services.offers) }
+    return SettingsSearchIndex(services: services, includeCustomLists: true).matches(query)
   }
 }

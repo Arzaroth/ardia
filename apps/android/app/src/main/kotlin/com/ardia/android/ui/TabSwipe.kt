@@ -3,9 +3,6 @@ package com.ardia.android.ui
 import android.os.SystemClock
 import android.webkit.WebView
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -24,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,9 +53,12 @@ import com.ardia.mobile.PagerConfig
 import com.ardia.mobile.PagerLanding
 import com.ardia.mobile.Tab
 import com.ardia.mobile.barGestureIntent
+import com.ardia.design.ArdiaSpring
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -148,7 +149,8 @@ object TabSwipePhysics {
     const val COMMIT_FRACTION = 0.5f
     const val OPPOSING_VELOCITY_DP = 240f
     const val MAX_VELOCITY_DP = 4000f
-    const val LANDED_WITHIN_DP = 4f
+    const val LANDED_WITHIN_DP = 0.75f
+    val settleSpring = ArdiaSpring(response = 0.125f, dampingFraction = 1f)
 
     fun resolvedOffset(raw: Float, hasLeft: Boolean, hasRight: Boolean, width: Float, rubberLimit: Float): Float {
         if (width <= 0f) return 0f
@@ -318,19 +320,7 @@ class TabSwipeController(private val scope: CoroutineScope) {
             if (target != 0 && chosen != null) {
                 onHaptic()
                 onWarm?.invoke(chosen.id)
-                if (reduceMotion) {
-                    offset.animateTo(target * span, tween(150, easing = Emphasized))
-                } else {
-                    offset.animateTo(
-                        targetValue = target * span,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium,
-                            visibilityThreshold = landedWithin,
-                        ),
-                        initialVelocity = velocity,
-                    )
-                }
+                land(target * span, velocity, landedWithin)
                 if (currentTabId != sourceTabId) {
                     offset.snapTo(0f)
                     return@launch
@@ -339,21 +329,18 @@ class TabSwipeController(private val scope: CoroutineScope) {
                 settlingTab = chosen
                 onStep(if (target > 0) -1 else 1)
             } else {
-                if (reduceMotion) {
-                    offset.animateTo(0f, tween(150, easing = Emphasized))
-                } else {
-                    offset.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium,
-                            visibilityThreshold = landedWithin,
-                        ),
-                        initialVelocity = velocity,
-                    )
-                }
-                offset.snapTo(0f)
+                land(0f, velocity, landedWithin)
             }
+        }
+    }
+
+    private suspend fun land(target: Float, velocity: Float, threshold: Float) {
+        if (reduceMotion) {
+            offset.animateTo(target, BrowserMotion.fade.spec())
+        } else {
+            val spring = TabSwipePhysics.settleSpring
+            val carried = BrowserMotion.landingVelocity(velocity, target - offset.value, spring.stiffness)
+            offset.animateTo(target, spring.spec(visibilityThreshold = threshold), initialVelocity = carried)
         }
     }
 
@@ -361,7 +348,7 @@ class TabSwipeController(private val scope: CoroutineScope) {
         dragging = false
         settleJob?.cancel()
         settleJob = scope.launch {
-            offset.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+            land(0f, 0f, 0.5f)
         }
     }
 
@@ -502,7 +489,8 @@ fun TabSwipeCard(
         picture = browser.pictures.load(tab.id, tab.snapshotFile) ?: picture
     }
     val title = tab.title.ifBlank { shownHost(tab.url).ifBlank { "Untitled Tab" } }
-    val tone = parseTone(tab.themeColor)?.let { Color(it) }
+    val liveState = browser.pageOf(tab.id)?.state?.collectAsState()?.value
+    val tone = (liveState?.themeColor ?: liveState?.backgroundColor ?: parseTone(tab.themeColor))?.let { Color(it) }
     Box(modifier.fillMaxSize()) {
         if (edgeShadowSide != 0) {
             val colors = if (edgeShadowSide > 0) {
@@ -536,51 +524,51 @@ fun TabSwipeCard(
     }
 }
 
-suspend fun awaitWebViewDrawn(page: Page) {
+suspend fun awaitWebViewDrawn(shownPage: StateFlow<Page?>, tabId: String) {
     withTimeoutOrNull(2500L) {
         while (true) {
+            val page = shownPage.filterNotNull().first { it.id == tabId }
+            val state = page.state.value
+            if (state.failure != null) break
             val web = page.view.value as? WebView
-            if (web == null || !web.isAttachedToWindow || web.width == 0 || web.height == 0) {
+            if (web == null || !web.canDrawPage(state.isLoading)) {
                 withFrameNanos {}
                 continue
             }
-            val state = page.state.value
-            if (web.contentHeight == 0 && state.isLoading && state.failure == null) {
-                delay(32)
-                continue
-            }
-            val visualReady = withTimeoutOrNull(600L) {
-                suspendCancellableCoroutine<Boolean> { cont ->
-                    val requestId = SystemClock.uptimeMillis()
-                    web.postVisualStateCallback(
-                        requestId,
-                        object : WebView.VisualStateCallback() {
-                            override fun onComplete(id: Long) {
-                                if (cont.isActive) cont.resume(true)
-                            }
-                        },
-                    )
-                }
-            } ?: false
-            if (!visualReady) return@withTimeoutOrNull
-            if (web.contentHeight == 0 && page.state.value.isLoading && page.state.value.failure == null) {
-                delay(32)
-                continue
-            }
-            withTimeoutOrNull(150L) {
-                suspendCancellableCoroutine<Unit> { cont ->
-                    val observer = web.viewTreeObserver
-                    if (observer.isAlive) {
-                        observer.registerFrameCommitCallback {
-                            if (cont.isActive) cont.resume(Unit)
-                        }
-                        web.invalidate()
-                    } else if (cont.isActive) {
-                        cont.resume(Unit)
-                    }
-                }
-            }
-            return@withTimeoutOrNull
+            fun stillCurrent() = shownPage.value === page && page.view.value === web &&
+                page.state.value.navigationGeneration == state.navigationGeneration &&
+                web.canDrawPage(page.state.value.isLoading)
+
+            if (web.awaitVisualState() && stillCurrent() && web.awaitFrameCommit() && stillCurrent()) break
         }
     }
+}
+
+private fun WebView.canDrawPage(isLoading: Boolean) =
+    isAttachedToWindow && isShown && width > 0 && height > 0 && (contentHeight > 0 || !isLoading)
+
+private suspend fun WebView.awaitVisualState(): Boolean = withTimeoutOrNull(600L) {
+    suspendCancellableCoroutine { cont ->
+        postVisualStateCallback(
+            SystemClock.uptimeMillis(),
+            object : WebView.VisualStateCallback() {
+                override fun onComplete(id: Long) {
+                    if (cont.isActive) cont.resume(true)
+                }
+            },
+        )
+    }
+} ?: false
+
+private suspend fun WebView.awaitFrameCommit(): Boolean {
+    val observer = viewTreeObserver
+    if (!observer.isAlive) return false
+    return withTimeoutOrNull(150L) {
+        suspendCancellableCoroutine { cont ->
+            observer.registerFrameCommitCallback {
+                if (cont.isActive) cont.resume(true)
+            }
+            invalidate()
+        }
+    } ?: false
 }

@@ -7,6 +7,9 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod tab_offer;
+pub use tab_offer::TabOffer;
+
 macro_rules! engine_id {
     ($name:ident, $prefix:literal) => {
         #[derive(
@@ -106,21 +109,14 @@ pub struct NativeView {
 
 impl NativeView {
     pub fn borrowed(handle: NativeViewHandle) -> Self {
-        Self {
-            handle,
-            ownership: None,
-        }
+        unsafe { Self::from_parts(handle, None) }
     }
 
-    #[cfg(any(target_os = "macos", test))]
-    pub(crate) unsafe fn adopt_retained(
+    pub(crate) unsafe fn from_parts(
         handle: NativeViewHandle,
-        ownership: ObjectOwnership,
+        ownership: Option<ObjectOwnership>,
     ) -> Self {
-        Self {
-            handle,
-            ownership: (!handle.is_null()).then_some(ownership),
-        }
+        Self { handle, ownership }
     }
 
     pub fn handle(&self) -> NativeViewHandle {
@@ -133,11 +129,6 @@ impl NativeView {
 
     pub fn is_owned(&self) -> bool {
         self.ownership.is_some()
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn live_object(&self) -> Option<*mut c_void> {
-        self.ownership.map(|_| self.handle.as_ptr())
     }
 }
 
@@ -177,21 +168,14 @@ pub struct NativeWindow {
 
 impl NativeWindow {
     pub fn borrowed(handle: NativeWindowHandle) -> Self {
-        Self {
-            handle,
-            ownership: None,
-        }
+        unsafe { Self::from_parts(handle, None) }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) unsafe fn adopt_retained(
+    pub(crate) unsafe fn from_parts(
         handle: NativeWindowHandle,
-        ownership: ObjectOwnership,
+        ownership: Option<ObjectOwnership>,
     ) -> Self {
-        Self {
-            handle,
-            ownership: (!handle.is_null()).then_some(ownership),
-        }
+        Self { handle, ownership }
     }
 
     pub fn handle(&self) -> NativeWindowHandle {
@@ -200,11 +184,6 @@ impl NativeWindow {
 
     pub fn is_owned(&self) -> bool {
         self.ownership.is_some()
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn live_object(&self) -> Option<*mut c_void> {
-        self.ownership.map(|_| self.handle.as_ptr())
     }
 }
 
@@ -896,21 +875,6 @@ pub struct PipState {
     pub automatic: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TabOffer {
-    pub id: String,
-    pub url: String,
-    pub foreground: bool,
-    pub profile: String,
-    pub profile_id: Option<EngineProfileId>,
-    pub opener: Option<EngineTabId>,
-    pub window: Option<EngineWindowId>,
-    pub wants_window: bool,
-    pub popup: Option<Rect>,
-    pub from_click: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

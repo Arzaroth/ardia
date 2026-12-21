@@ -1,21 +1,21 @@
-use ardia_state::Action;
 use ardia_state::settings::SettingsPatch;
-use ardia_theme::tokens::{TypeSize, space};
+use ardia_theme::tokens::{icon_button, space};
 use gpui::{
-    AnyElement, Corners, FontWeight, IntoElement, ObjectFit, ParentElement, Pixels, SharedString,
-    Styled, div, img, prelude::*,
+    AnyElement, Corners, IntoElement, ObjectFit, ParentElement, Pixels, SharedString, Styled, div,
+    img, prelude::*,
 };
 
 use std::collections::HashMap;
 use std::time::Instant;
 
 use ardia_state::TabId;
-use ardia_theme::motion::ease_out_cubic;
+use ardia_theme::motion::{duration, ease};
 
 use crate::host_data::SidePanelView;
 use crate::msg::{MenuTarget, Msg};
-use crate::primitives::controls::{EmptyDrag, IconButton};
+use crate::primitives::controls::{CloseButton, EmptyDrag, IconButton};
 use crate::primitives::icons::Icon;
+use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
@@ -24,8 +24,7 @@ pub const MIN_WIDTH: f32 = 320.0;
 pub const MAX_WIDTH: f32 = 600.0;
 pub const DEFAULT_WIDTH: f32 = 360.0;
 pub const HEADER: f32 = 40.0;
-pub const GLYPH: f32 = 13.0;
-pub const HEADER_PAD_RIGHT: f32 = space::XS;
+pub const HEADER_PAD_RIGHT: f32 = space::M;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SidePanelResize;
@@ -50,7 +49,7 @@ pub fn room(saved: f64, gap: f32) -> f32 {
     panel_width(saved) + gap
 }
 
-pub const APPEAR_MS: f32 = 150.0;
+pub const APPEAR_MS: f32 = duration::ms(duration::BASE);
 
 #[derive(Clone, Debug)]
 struct Appear {
@@ -77,7 +76,7 @@ impl Appear {
         if t >= 1.0 {
             return (self.to, false);
         }
-        let eased = ease_out_cubic(f64::from(t)) as f32;
+        let eased = ease::out_cubic(t);
         (self.from + (self.to - self.from) * eased, true)
     }
 }
@@ -150,13 +149,12 @@ pub fn appear(
 }
 
 fn width_msg(width: f32) -> Msg {
-    Msg::Store(Action::UpdateSettings {
-        patch: SettingsPatch::new().set(
+    Msg::Store(crate::settings::panes::update_settings(
+        SettingsPatch::new().set(
             "extensionSidePanelWidth",
             serde_json::json!(f64::from(width.clamp(MIN_WIDTH, MAX_WIDTH).round())),
         ),
-        from_sync: false,
-    })
+    ))
 }
 
 pub fn side_panel(
@@ -207,18 +205,17 @@ pub fn side_panel(
                     )
                 })
                 .child(
-                    div()
+                    TextRole::BodyEmphasis
+                        .apply(div())
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(TypeSize::Body.points()))
-                        .font_weight(FontWeight::MEDIUM)
                         .child(SharedString::from(panel.title.clone())),
                 )
                 .child(
                     div().debug_selector(|| "side-panel-more".into()).child(
                         IconButton::new("side-panel-more", Icon::Ellipsis, p)
-                            .glyph(GLYPH)
+                            .size(icon_button::S)
                             .tooltip("More", p)
                             .on_click({
                                 let emit = c.emit.clone();
@@ -236,15 +233,17 @@ pub fn side_panel(
                     ),
                 )
                 .child(
-                    div().debug_selector(|| "side-panel-close".into()).child(
-                        IconButton::new("side-panel-close", Icon::XMark, p)
-                            .glyph(GLYPH)
-                            .tooltip("Close Side Panel", p)
-                            .on_click(c.emit.click(Msg::CloseSidePanel)),
-                    ),
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "side-panel-close".into())
+                        .child(
+                            CloseButton::new("side-panel-close", p)
+                                .tooltip("Close Side Panel")
+                                .on_click(c.emit.click(Msg::CloseSidePanel)),
+                        ),
                 ),
         )
-        .child(div().h(px(0.5)).flex_none().bg(p.divider))
+        .child(crate::primitives::shapes::Divider::horizontal(p))
         .child(div().flex_1().min_h_0().children(body))
         .child(
             div()

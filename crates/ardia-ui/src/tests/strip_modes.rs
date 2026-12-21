@@ -10,20 +10,8 @@ use crate::sidebar::strip_modes::{EVEN_CHIP_MAX, EVEN_CHIP_MIN};
 
 fn strip(cx: &mut TestAppContext, mode: &str, extra: usize) -> (Browser, Vec<TabId>) {
     let browser = Browser::open(cx);
-    browser.act(
-        cx,
-        Action::SetTabLayout {
-            window: Some(browser.window.clone()),
-            layout: TabLayout::Top,
-        },
-    );
-    browser.act(
-        cx,
-        Action::UpdateSettings {
-            patch: SettingsPatch::new().set("tabStripMode", mode),
-            from_sync: false,
-        },
-    );
+    browser.set_tab_layout(cx, TabLayout::Top);
+    browser.patch(cx, SettingsPatch::new().set("tabStripMode", mode));
     let first = browser.active();
     let mut tabs = vec![first];
     for i in 0..extra {
@@ -42,7 +30,7 @@ fn strip(cx: &mut TestAppContext, mode: &str, extra: usize) -> (Browser, Vec<Tab
         tabs.push(out.tab.expect("a tab id"));
     }
     cx.run_until_parked();
-    browser.redraw(cx);
+    browser.rest_strip(cx);
     (browser, tabs)
 }
 
@@ -111,12 +99,7 @@ fn simple_gives_every_tab_one_width_and_counts_the_tabs_out_of_view(cx: &mut Tes
 fn simple_moves_nothing_when_another_tab_is_selected(cx: &mut TestAppContext) {
     let (browser, tabs) = strip(cx, "simple", 6);
     let before = chips(&browser, cx, &tabs);
-    browser.act(
-        cx,
-        Action::ActivateTab {
-            tab: tabs[4].clone(),
-        },
-    );
+    browser.activate_tab(cx, &tabs[4]);
     browser.redraw(cx);
     let after = chips(&browser, cx, &tabs);
     assert_eq!(before.len(), after.len());
@@ -151,12 +134,7 @@ fn genius_folds_sleeping_tabs_to_their_icon_on_the_next_open(cx: &mut TestAppCon
     let _clock = SteppedClock::start();
     let (browser, mut tabs) = strip(cx, "genius", 40);
     let asleep: Vec<TabId> = tabs[1..4].to_vec();
-    browser.act(
-        cx,
-        Action::SleepTabs {
-            tabs: asleep.clone(),
-        },
-    );
+    browser.sleep_tabs(cx, asleep.clone());
     settle(&browser, cx, &tabs);
     for (tab, b) in chips(&browser, cx, &tabs) {
         assert!(
@@ -165,12 +143,7 @@ fn genius_folds_sleeping_tabs_to_their_icon_on_the_next_open(cx: &mut TestAppCon
         );
     }
     tabs.push(browser.new_tab(cx, "https://late.example/"));
-    browser.act(
-        cx,
-        Action::ActivateTab {
-            tab: tabs[0].clone(),
-        },
-    );
+    browser.activate_tab(cx, &tabs[0]);
     settle(&browser, cx, &tabs);
     let shown = chips(&browser, cx, &tabs);
     for (tab, b) in &shown {
@@ -195,27 +168,19 @@ fn genius_folds_sleeping_tabs_to_their_icon_on_the_next_open(cx: &mut TestAppCon
 fn genius_puts_an_off_screen_playing_tab_on_the_edge(cx: &mut TestAppContext) {
     let (browser, tabs) = strip(cx, "genius", 40);
     let far = tabs.last().expect("a tab").clone();
-    browser.act(
+    browser.update_page(
         cx,
-        Action::UpdatePage {
-            tab: far.clone(),
-            update: PageUpdate {
-                audible: Some(true),
-                ..PageUpdate::default()
-            },
+        &far,
+        PageUpdate {
+            audible: Some(true),
+            ..PageUpdate::default()
         },
     );
     browser.redraw(cx);
     let edges = crate::sidebar::strip_modes::with(&browser.window, |s| s.edges.clone());
     assert_eq!(edges, (None, Some(far)));
     assert!(browser.bounds(cx, "strip-edge-playing").is_some());
-    browser.act(
-        cx,
-        Action::UpdateSettings {
-            patch: SettingsPatch::new().set("tabStripMode", "classic"),
-            from_sync: false,
-        },
-    );
+    browser.patch(cx, SettingsPatch::new().set("tabStripMode", "classic"));
     browser.redraw(cx);
     assert!(browser.bounds(cx, "strip-edge-playing").is_none());
     assert!(browser.bounds(cx, "strip-tab-count").is_none());
@@ -236,13 +201,60 @@ fn the_count_opens_search_tabs(cx: &mut TestAppContext) {
 fn closing_a_window_forgets_its_strip_state(cx: &mut TestAppContext) {
     let (browser, _) = strip(cx, "simple", 40);
     assert!(crate::sidebar::strip_modes::tracks(&browser.window));
-    browser
-        .handle
-        .update(cx, |_, window, _| window.remove_window())
-        .expect("open");
+    browser.update(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
     assert!(
         !crate::sidebar::strip_modes::tracks(&browser.window),
         "a later window with this id would start from the closed one's strip"
     );
+}
+
+#[gpui::test]
+fn renaming_an_audible_strip_tab_keeps_the_editor_clear_of_controls(cx: &mut TestAppContext) {
+    use crate::msg::{Msg, RenameTarget};
+    let _clock = SteppedClock::start();
+    for (mode, index) in [("simple", 0), ("classic", 0), ("classic", 1)] {
+        let (browser, tabs) = strip(cx, mode, 40);
+        let tab = &tabs[index];
+        browser.update_page(
+            cx,
+            tab,
+            PageUpdate {
+                audible: Some(true),
+                favicon: Some(Some("https://unique.example/favicon.ico".into())),
+                ..Default::default()
+            },
+        );
+        browser.settle_strip(cx);
+        crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(1));
+        browser.redraw(cx);
+        let chip = browser.drawn(cx, selector("strip-tab", tab));
+        if index == 1 {
+            assert_eq!(width(&chip), crate::sidebar::strip_layout::COMPACT_CHIP);
+        }
+        browser
+            .visual(cx)
+            .simulate_mouse_move(chip.center(), None, gpui::Modifiers::none());
+        super::support::send_and_park(
+            &browser,
+            cx,
+            Msg::Rename(Some(RenameTarget::Tab(tab.clone()))),
+        );
+        browser.settle_strip(cx);
+        let chip = browser.drawn(cx, selector("strip-tab", tab));
+        let editor = browser.drawn(cx, "rename-input");
+        assert!(editor.left() >= chip.left() && editor.right() <= chip.right());
+        assert!(width(&editor) >= 60.0);
+        assert!(browser.bounds(cx, selector("strip-close", tab)).is_none());
+        if index == 0 {
+            assert!(browser.bounds(cx, selector("strip-mute", tab)).is_some());
+        }
+        for name in ["strip-icon", "strip-mute", "strip-badge-mute"] {
+            if let Some(control) = browser.bounds(cx, selector(name, tab)) {
+                assert!(control.right() <= editor.left(), "{mode} {name}");
+            }
+        }
+        assert_eq!(browser.active(), tabs[0]);
+        browser.remove_window(cx);
+    }
 }

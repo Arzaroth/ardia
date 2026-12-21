@@ -6,6 +6,8 @@ import ArdiaShell
 @testable import ArdiaWeb
 import Foundation
 import Testing
+import UIKit
+import WebKit
 @testable import ArdiaRuntime
 
 @Suite("Adapters over the real core", .timeLimit(.minutes(1)))
@@ -45,6 +47,60 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test("The cached deck matches a fresh read after public navigation, private navigation and an external close")
+  func deckNavigation() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model)
+    try runtime.apply(.open(url: "https://a.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1)
+    try runtime.apply(.open(url: "https://private.example/", isPrivate: true, fromAnotherApp: false), nowMs: 2)
+    let initial = source.snapshot
+    let tab = try #require(initial.tabs.first { !$0.isPrivate })
+    let privateTab = try #require(initial.tabs.first { $0.isPrivate })
+    #expect(source.fullReads == 1)
+    var events = runtime.mobileEvents().makeAsyncIterator()
+
+    let commit = try await runtime.commitNavigation(
+      CoreNavigationCommit(
+        tabId: tab.id, navigationId: 1, url: "https://next.example/page", title: "Next", faviconUrl: nil, transition: .link,
+        canGoBack: true, canGoForward: false, committedMs: 3))
+    let change = await tabsChange(at: commit.revision, in: &events) ?? nil
+    #expect(change?.upserted.map(\.id) == [tab.id])
+    let patched = source.snapshot
+    #expect(source.fullReads == 1)
+    #expect(patched == LiveDeckSource(runtime: runtime, model: model).snapshot)
+    let updated = try #require(patched.tabs.first { $0.id == tab.id })
+    #expect(updated.title == "Next")
+    #expect(updated.url == "https://next.example/page")
+    #expect(updated.host == "next.example")
+
+    let privateCommit = try await runtime.commitNavigation(
+      CoreNavigationCommit(
+        tabId: privateTab.id, navigationId: 1, url: "https://private.example/next", title: "Private", faviconUrl: nil, transition: .link,
+        canGoBack: true, canGoForward: false, committedMs: 4))
+    let privateChange = await tabsChange(at: privateCommit.revision, in: &events)
+    #expect(privateChange == .some(nil))
+    #expect(source.snapshot == LiveDeckSource(runtime: runtime, model: model).snapshot)
+    #expect(source.fullReads == 2)
+
+    let closed = try client.tabs.apply(action: .close(id: tab.id), nowMs: 5)
+    let closeChange = await tabsChange(at: closed.revision, in: &events)
+    #expect(closeChange == .some(nil))
+    #expect(source.snapshot == LiveDeckSource(runtime: runtime, model: model).snapshot)
+    #expect(source.fullReads == 3)
+    await runtime.close()
+  }
+
+  private func tabsChange(at revision: UInt64, in events: inout AsyncStream<MobileEvent>.Iterator) async -> TabsChange?? {
+    while let event = await events.next(isolation: #isolation) {
+      if case .tabsChanged(revision, let change) = event { return change }
+    }
+    return nil
+  }
+
   @Test("History pages by day and deletes visits")
   func history() async throws {
     let scratch = try Scratch()
@@ -77,6 +133,12 @@ struct AdapterTests {
     let keys = SettingsBridge.coreKeys(client.settings)
     #expect(keys[.autoArchiveInterval] != nil)
     #expect(keys[.searchEngine] != nil)
+    let popOut = try #require(keys[.autoPictureInPicture])
+    #expect(SettingsBridge.appValue(client.settings.get(key: popOut), for: .autoPictureInPicture) == .bool(true))
+    try client.settings.set(key: popOut, value: .bool(false))
+    #expect(SettingsBridge.appValue(client.settings.get(key: popOut), for: .autoPictureInPicture) == .bool(false))
+    let keepsPlaying = try #require(keys[.keepsPlaying])
+    #expect(SettingsBridge.appValue(client.settings.get(key: keepsPlaying), for: .keepsPlaying) == .bool(true))
     let media = try #require(keys[.mediaSkipSeconds])
     try client.settings.set(key: media, value: try #require(SettingsBridge.coreValue(.number(30), for: .mediaSkipSeconds)))
     #expect(SettingsBridge.appValue(client.settings.get(key: media), for: .mediaSkipSeconds) == .number(30))
@@ -121,6 +183,61 @@ struct AdapterTests {
 
 @Suite("Adapter rules with fakes")
 struct AdapterRuleTests {
+  private func deckTab(_ id: String, page: String, position: Double = 1, lastActiveMs: Int64 = 1) -> MobileTab {
+    MobileTab(
+      id: id, url: "https://\(page).example/", title: page, createdMs: 1, lastActiveMs: lastActiveMs, archivedAtMs: nil,
+      position: position, spaceId: "unknown", faviconUrl: nil, themeColor: nil, snapshotFile: nil, origin: .typed,
+      receivedKey: nil, receivedFromDevice: nil, pinnedKey: nil, isPrivate: false)
+  }
+
+  private func deckChange(
+    _ tab: MobileTab, revision: UInt64 = 2, selectedId: String = "a", removedIds: [String] = [], opened: MobileTab? = nil
+  ) -> TabsChange {
+    TabsChange(
+      revision: revision, opened: opened, reopenedIds: [], endedPageIds: [], selectedId: selectedId, upserted: [tab],
+      removedIds: removedIds, clearArchived: false, archivedCount: 1, canReopen: true)
+  }
+
+  @Test("Consecutive navigations preserve deck order and the resolved space")
+  func patchDeck() throws {
+    let order = [deckTab("b", page: "second", position: 2), deckTab("a", page: "first")]
+    var snapshot = DeckSnapshot(tabs: order.map { LiveDeckSource.tab($0, host: "original") }, selectedId: "a")
+    snapshot.tabs[1].spaceId = "default"
+    let next = deckTab("a", page: "next")
+    let last = deckTab("a", page: "last")
+    let change = deckChange(next)
+    func host(_ url: String) -> String { URL(string: url)?.host() ?? "" }
+    let patched = try #require(LiveDeckSource.patch(order: order, snapshot: snapshot, revision: 1, changes: [change], host: host))
+    #expect(patched.order == [order[0], next])
+    #expect(patched.snapshot.tabs[0] == snapshot.tabs[0])
+    #expect(patched.snapshot.tabs[1].title == "next")
+    #expect(patched.snapshot.tabs[1].url == next.url)
+    #expect(patched.snapshot.tabs[1].host == "next.example")
+    #expect(patched.snapshot.tabs[1].spaceId == "default")
+    #expect(patched.snapshot.canReopen)
+
+    let changes = [change, deckChange(last, revision: 3)]
+    let chained = try #require(LiveDeckSource.patch(order: order, snapshot: snapshot, revision: 1, changes: changes, host: host))
+    #expect(chained.order == [order[0], last])
+    #expect(chained.snapshot.tabs.map(\.title) == ["second", "last"])
+  }
+
+  @Test("The deck rejects gaps and changes that could alter its membership, selection or order")
+  func rejectDeckChanges() {
+    let order = [deckTab("b", page: "second", position: 2), deckTab("a", page: "first")]
+    let snapshot = DeckSnapshot(tabs: order.map { LiveDeckSource.tab($0, host: "original") }, selectedId: "a")
+    let next = deckTab("a", page: "next")
+    let unknown = deckTab("c", page: "third")
+    for change in [
+      deckChange(next, revision: 3), deckChange(next, selectedId: "b"), deckChange(next, removedIds: ["b"]),
+      deckChange(next, opened: unknown), deckChange(deckTab("a", page: "next", lastActiveMs: 2)),
+      deckChange(deckTab("a", page: "next", position: 3)), deckChange(unknown),
+    ] {
+      let result = LiveDeckSource.patch(order: order, snapshot: snapshot, revision: 1, changes: [change], host: { $0 })
+      #expect(result == nil)
+    }
+  }
+
   @Test("A resync supersedes tab changes and the newest revision wins")
   func coalescing() {
     var coalescer = EventCoalescer()
@@ -222,6 +339,64 @@ struct AdapterRuleTests {
     #expect(await written.states == [.running, .running, .finished])
   }
 
+  @Test("Expanding the bar resets travel and programmatic jumps preserve the folded or expanded state")
+  func toolbarScrollAnchor() throws {
+    let session = WebSession(
+      snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
+    let tab = WebTab(id: "toolbar", isPrivate: true, url: nil, title: "", session: session)
+    tab.makeLive()
+    defer { withExtendedLifetime(session) { tab.discard() } }
+    let view = try #require(tab.webView)
+    view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+    view.layoutIfNeeded()
+    let scroll = view.scrollView
+    scroll.delegate = nil
+    scroll.contentInset.top = 60
+    scroll.contentSize = CGSize(width: 390, height: 8268)
+
+    func jumpTo(_ y: CGFloat) -> ArdiaWeb.ScrollDirection {
+      scroll.contentOffset.y = y
+      tab.scrollViewDidScroll(scroll)
+      return tab.state.scrollDirection
+    }
+
+    func scrollTo(_ y: CGFloat) -> ArdiaWeb.ScrollDirection {
+      scroll.contentOffset.y = y
+      tab.updateScrollDirection(in: scroll, velocity: 0)
+      return tab.state.scrollDirection
+    }
+
+    #expect(scrollTo(500) == .down)
+    tab.expandBar()
+    #expect(tab.state.scrollDirection == .up)
+    #expect(scrollTo(495) == .up)
+    #expect(scrollTo(519) == .up)
+    #expect(scrollTo(520) == .down)
+
+    try #require(!scroll.isTracking && !scroll.isDecelerating)
+    #expect(jumpTo(10) == .down)
+    #expect(scrollTo(10 - 24) == .down)
+    #expect(scrollTo(10 - 25) == .up)
+
+    let saved: CGFloat = 2987
+    #expect(jumpTo(saved - 25) == .up)
+    #expect(scrollTo(saved - 1) == .up)
+    #expect(scrollTo(saved) == .down)
+    tab.expandBar()
+    #expect(jumpTo(1786) == .up)
+    #expect(scrollTo(1786 + 25) == .down)
+
+    tab.expandBar()
+    #expect(jumpTo(saved) == .up)
+    #expect(scrollTo(saved - 5) == .up)
+    let growth: CGFloat = 320
+    scroll.contentSize.height += growth
+    let compensated = saved - 5 + growth
+    #expect(jumpTo(compensated) == .up)
+    #expect(scrollTo(compensated - 5) == .up)
+    #expect(scrollTo(compensated - 5 + 25) == .down)
+  }
+
   @Test("Copy Link from the page menu keeps a private page on this device and confirms only in the menu")
   func pageMenuCopyLink() async throws {
     let scratch = try Scratch()
@@ -248,6 +423,17 @@ struct AdapterRuleTests {
     #expect(copied.map(\.isPrivate) == [false, true])
     #expect(model.toasts.current == nil)
     await runtime.close()
+  }
+
+  @Test("Transient folder unavailability maps to notConnected while a missing folder stays folderUnreadable")
+  func syncFolderErrorMapping() throws {
+    #expect(CoreMapping.sync(.folderUnavailable) == .notConnected)
+    #expect(CoreMapping.sync(.folderMissing) == .folderUnreadable)
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let bookmark = try scratch.root.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+    let resolved = try #require(SyncPairing.resolveBookmark(bookmark))
+    #expect(resolved.resolvingSymlinksInPath().standardizedFileURL == scratch.root.resolvingSymlinksInPath().standardizedFileURL)
   }
 }
 

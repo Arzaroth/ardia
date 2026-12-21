@@ -1,3 +1,4 @@
+use crate::primitives::tokens::typography::TextRole;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -13,15 +14,15 @@ use crate::host::{ArcThemeChoice, NativeMenuItem, UiHost};
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
 use crate::primitives::a11y::{Accessible, Role};
-use crate::primitives::controls::Segmented;
+use crate::primitives::controls::{PushButton, Segmented, color_swatch};
 use crate::primitives::icons::Icon;
 use crate::primitives::theme_bridge::hsla;
+use crate::primitives::tokens::space;
+use crate::primitives::tokens::{radius, swatch};
 use crate::scale::px;
 use crate::theme_editor::{self as shared, Change, ThemeEditor};
 
 pub const PREVIEW_HEIGHT: f32 = 58.0;
-pub const SWATCH: f32 = 20.0;
-pub const SWATCH_GAP: f32 = 8.0;
 pub const STOP_COMMAND: &str = "settings:themeStop:";
 pub const NO_ARC_THEMES: &str = "No Arc spaces with a theme found";
 const NO_ARC_THEMES_ID: &str = "none";
@@ -87,10 +88,14 @@ impl ThemeTarget {
 
     pub fn detail(&self) -> String {
         match self.stored.as_deref() {
-            Some(stored) if stored.dark.is_some() => format!(
-                "Separate light and dark looks. Editing keeps the {} one.",
-                if self.edits_dark() { "dark" } else { "light" }
-            ),
+            Some(stored) if stored.dark.is_some() => {
+                let detail = if self.edits_dark() {
+                    crate::i18n::t("Separate light and dark looks. You're editing the dark one.")
+                } else {
+                    crate::i18n::t("Separate light and dark looks. You're editing the light one.")
+                };
+                detail.to_owned()
+            }
             stored => preset_label(self.preset, stored.is_some()),
         }
     }
@@ -101,9 +106,9 @@ impl ThemeTarget {
 }
 
 pub fn preset_label(color: ProfileColor, edited: bool) -> String {
-    let name = color.spec().name;
+    let name = crate::i18n::t(color.spec().name);
     if edited {
-        format!("{name}, edited")
+        crate::i18n::tf("{color}, edited", &[("color", name)])
     } else {
         name.to_owned()
     }
@@ -121,7 +126,7 @@ pub fn store_theme(profile: &ProfileId, theme: Option<ProfileTheme>) -> Msg {
 
 pub const PREVIEW_WIDTH: f32 = 338.0;
 const PREVIEW_PIXELS_PER_POINT: usize = 2;
-const PREVIEW_RADIUS: f64 = 8.0;
+const PREVIEW_RADIUS: f64 = radius::CONTROL as f64;
 
 fn corner_coverage(x: f64, y: f64, width: f64, height: f64, radius: f64) -> f64 {
     let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
@@ -197,14 +202,16 @@ fn backdrop_image(theme: &ProfileTheme, dark: bool) -> Arc<gpui::Image> {
 fn preview(shown: &ShownLook) -> AnyElement {
     let theme = &shown.look;
     let dark = shown.dark;
-    let line = hsla(ink_on(&theme.look.opaque_tint(dark), dark).with_alpha(0.45));
+    let line = hsla(
+        ink_on(&theme.look.opaque_tint(dark), dark).with_alpha(ardia_theme::tokens::opacity::RING),
+    );
     let page = preview_page_fill(dark);
     let backdrop = backdrop_image(theme, dark);
     div()
         .debug_selector(|| "theme-preview".into())
         .relative()
         .h(px(PREVIEW_HEIGHT))
-        .rounded(px(8.))
+        .rounded(px(radius::CONTROL))
         .overflow_hidden()
         .child(
             gpui::img(backdrop)
@@ -216,18 +223,18 @@ fn preview(shown: &ShownLook) -> AnyElement {
             div()
                 .absolute()
                 .size_full()
-                .p(px(6.))
+                .p(px(space::S))
                 .flex()
-                .gap(px(6.))
+                .gap(px(space::S))
                 .child(
                     div()
                         .w(px(36.))
-                        .pt(px(4.))
+                        .pt(px(space::XS))
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(space::XS))
                         .children([1.0f32, 0.7, 0.85].into_iter().map(move |share| {
-                            div().w(relative(share)).h(px(4.)).rounded(px(2.)).bg(line)
+                            div().w(relative(share)).h(px(4.)).rounded_full().bg(line)
                         })),
                 )
                 .child(
@@ -235,18 +242,20 @@ fn preview(shown: &ShownLook) -> AnyElement {
                         .debug_selector(|| "theme-preview-page".into())
                         .flex_1()
                         .min_w_0()
-                        .rounded(px(4.))
+                        .rounded(px(radius::BADGE))
                         .bg(page),
                 ),
         )
         .into_any_element()
 }
 
-fn preview_page_fill(dark: bool) -> Hsla {
+pub(super) fn preview_page_fill(dark: bool) -> Hsla {
+    let roles = ardia_theme::tokens::roles(dark);
+    let panel = hsla(roles.panel);
     if dark {
-        gpui::rgb(0x181818).into()
+        panel.blend(hsla(ardia_theme::tokens::DESIGN_CANVAS_SHADE))
     } else {
-        gpui::rgb(0xf5f5f5).into()
+        panel.blend(hsla(roles.group_fill))
     }
 }
 
@@ -258,13 +267,10 @@ fn appearance_row(
     p: &Palette,
 ) -> AnyElement {
     let control = if target.follows_app {
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_size(px(crate::primitives::tokens::type_size::caption()))
-            .line_height(px(crate::primitives::tokens::line_height::caption()))
-            .text_color(p.text_secondary)
-            .child(crate::i18n::t("Follows Settings › Appearance"))
+        PushButton::new("profile-appearance", "Open Appearance Settings", p)
+            .on_click(emit.click(Msg::Command(SharedString::new_static(
+                "settings:reveal:appearance.theme",
+            ))))
             .into_any_element()
     } else {
         let modes = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Auto];
@@ -277,9 +283,10 @@ fn appearance_row(
         let profile = target.profile.clone();
         let app_dark = target.app_dark;
         Segmented::new("theme-mode", index, p)
+            .label("Appearance")
             .option("Light", Some(Icon::Sun))
             .option("Dark", Some(Icon::Moon))
-            .option("Match System", Some(Icon::HalfCircle))
+            .option("Match Ardia", Some(Icon::HalfCircle))
             .on_select(move |picked, window, cx| {
                 if let Some(mode) = modes.get(picked) {
                     let next = ProfileTheme {
@@ -296,21 +303,21 @@ fn appearance_row(
             .into_any_element()
     };
     let kept = (shown.dark != shown.requested_dark).then(|| {
-        div()
+        TextRole::Caption
+            .apply(div())
             .debug_selector(|| "theme-mode-note".into())
             .max_w_full()
-            .text_size(px(crate::primitives::tokens::type_size::caption()))
-            .line_height(px(crate::primitives::tokens::line_height::caption()))
             .text_color(p.text_secondary)
-            .child(format!(
-                "Kept {} so text stays readable",
-                if shown.dark { "dark" } else { "light" }
-            ))
+            .child(if shown.dark {
+                crate::i18n::t("Kept dark so text stays readable")
+            } else {
+                crate::i18n::t("Kept light so text stays readable")
+            })
     });
     div()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(space::S))
         .child(
             div()
                 .flex()
@@ -396,44 +403,23 @@ pub fn editor(
             emit.send(store_theme(&profile, None), window, cx);
         }) as shared::Action
     });
-    let on_texture_menu: shared::Action = {
+    let on_texture: shared::TexturePick = {
         let emit = emit.clone();
         let host = Arc::clone(host);
         let profile = target.profile.clone();
-        let current_texture = editing.look.texture;
-        Rc::new(move |window, cx| {
-            let Some(reply) = host.show_menu(shared::texture_menu_items(current_texture)) else {
+        Rc::new(move |texture, window, cx| {
+            let state = host.store().snapshot();
+            let system_dark = crate::look::system_dark(window.appearance());
+            let Some(live_target) = ThemeTarget::from_state(&state, &profile, system_dark) else {
                 return;
             };
-            let emit = emit.clone();
-            let menu_host = Arc::clone(&host);
-            let profile = profile.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    let Ok(Some(id)) = reply.await else {
-                        return;
-                    };
-                    let Some(texture) = ardia_theme::ThemeTexture::from_key(&id) else {
-                        return;
-                    };
-                    let _ = cx.update(|window, cx| {
-                        let state = menu_host.store().snapshot();
-                        let system_dark = crate::look::system_dark(window.appearance());
-                        let Some(live_target) =
-                            ThemeTarget::from_state(&state, &profile, system_dark)
-                        else {
-                            return;
-                        };
-                        let textured = shared::with_texture(&live_target.editing(), texture);
-                        let merged = merged_into_stored(&live_target, textured);
-                        let kept = live_target.kept(merged);
-                        if live_target.stored.is_none() && kept.is_none() {
-                            return;
-                        }
-                        emit.send(store_theme(&profile, kept), window, cx);
-                    });
-                })
-                .detach();
+            let textured = shared::with_texture(&live_target.editing(), texture);
+            let merged = merged_into_stored(&live_target, textured);
+            let kept = live_target.kept(merged);
+            if live_target.stored.is_none() && kept.is_none() {
+                return;
+            }
+            emit.send(store_theme(&profile, kept), window, cx);
         })
     };
     let shown = target.shown();
@@ -448,7 +434,8 @@ pub fn editor(
         on_change,
         on_select,
         on_reset,
-        on_texture_menu,
+        host: host.clone(),
+        on_texture,
         native_form: true,
     }
     .render_full(
@@ -468,58 +455,28 @@ pub fn swatches(
         .a11y(Role::RadioGroup, "Theme color")
         .flex()
         .flex_wrap()
-        .gap(px(SWATCH_GAP))
+        .gap(px(swatch::GAP))
         .children(ProfileColor::ALL.into_iter().map(|color| {
             let selected = chosen == Some(color);
-            let group = SharedString::new_static(color.key());
             let ring = match edited {
                 Some(accent) if selected => accent,
                 _ => hsla(color.spec().swatch),
             };
-            div()
-                .id(SharedString::from(format!("preset:{}", color.key())))
-                .group(group.clone())
-                .a11y(
-                    Role::RadioButton,
-                    preset_label(color, selected && edited.is_some()),
-                )
-                .a11y_toggled(selected)
-                .debug_selector(move || format!("preset:{}", color.key()))
-                .relative()
-                .size(px(SWATCH))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .when(selected, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .size_full()
-                            .rounded_full()
-                            .border(px(2.))
-                            .border_color(ring),
-                    )
-                })
-                .child(
-                    div()
-                        .id("disc")
-                        .size(px(if selected { SWATCH - 12. } else { SWATCH - 8. }))
-                        .rounded_full()
-                        .bg(ring)
-                        .when(!selected, |this| {
-                            this.opacity(0.85)
-                                .group_hover(group, |style| style.size(px(SWATCH - 6.)).opacity(1.))
-                        }),
-                )
-                .on_click(emit.click(Msg::Store(Action::UpdateProfile {
-                    profile: profile.clone(),
-                    patch: ProfilePatch {
-                        color: Some(color),
-                        theme: Some(None),
-                        ..ProfilePatch::default()
-                    },
-                })))
+            color_swatch(
+                format!("preset:{}", color.key()),
+                preset_label(color, selected && edited.is_some()),
+                ring,
+                selected,
+            )
+            .debug_selector(move || format!("preset:{}", color.key()))
+            .on_click(emit.click(Msg::Store(Action::UpdateProfile {
+                profile: profile.clone(),
+                patch: ProfilePatch {
+                    color: Some(color),
+                    theme: Some(None),
+                    ..ProfilePatch::default()
+                },
+            })))
         }))
         .into_any_element()
 }
@@ -543,30 +500,57 @@ pub fn arc_pick(choices: &[ArcThemeChoice], picked: &str) -> Option<ProfileTheme
         .map(|choice| choice.theme.clone())
 }
 
-pub fn import_from_arc(
-    emit: Emit,
-    host: Arc<dyn UiHost>,
-    profile: ProfileId,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    let themes = host.arc_themes();
-    window
-        .spawn(cx, async move |cx| {
-            let choices = themes.await.unwrap_or_default();
-            let Some(reply) = host.show_menu(arc_menu_items(&choices)) else {
-                return;
-            };
-            let Ok(Some(picked)) = reply.await else {
-                return;
-            };
-            let Some(theme) = arc_pick(&choices, &picked) else {
-                return;
-            };
-            let _ =
-                cx.update(|window, cx| emit.send(store_theme(&profile, Some(theme)), window, cx));
-        })
-        .detach();
+pub(super) fn arc_button(view: &super::SettingsWindowView, profile: ProfileId) -> AnyElement {
+    const ID: &str = "theme-import-arc";
+    let emit = view.emit.clone();
+    let host = view.host.clone();
+    let p = view.look.p;
+    let popup = view.popup.clone();
+    let anchors = view.menu_anchors.clone();
+    div()
+        .flex_none()
+        .relative()
+        .debug_selector(|| ID.into())
+        .child(super::panes::menu_trigger(view, ID.into(), false))
+        .child(
+            PushButton::new(ID, "Import from Arc…", &p).on_click(move |_, window, cx| {
+                let trigger = anchors.borrow().get(ID).copied().unwrap_or_default();
+                let (emit, host, profile, popup) =
+                    (emit.clone(), host.clone(), profile.clone(), popup.clone());
+                let themes = host.arc_themes();
+                window
+                    .spawn(cx, async move |cx| {
+                        let choices = themes.await.unwrap_or_default();
+                        let Ok(reply) = cx.update(|window, cx| {
+                            super::fitted_menu::Popup::show(
+                                &popup,
+                                host.as_ref(),
+                                super::fitted_menu::PopupItems {
+                                    items: arc_menu_items(&choices),
+                                    verbatim: !choices.is_empty(),
+                                },
+                                trigger,
+                                p,
+                                window,
+                                cx,
+                            )
+                        }) else {
+                            return;
+                        };
+                        let Ok(Some(picked)) = reply.await else {
+                            return;
+                        };
+                        let Some(theme) = arc_pick(&choices, &picked) else {
+                            return;
+                        };
+                        let _ = cx.update(|window, cx| {
+                            emit.send(store_theme(&profile, Some(theme)), window, cx)
+                        });
+                    })
+                    .detach();
+            }),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

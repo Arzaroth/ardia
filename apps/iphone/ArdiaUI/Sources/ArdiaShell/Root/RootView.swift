@@ -24,6 +24,12 @@ public struct RootView: View {
     self.features = features
   }
 
+  private var profileTint: Color? {
+    guard !model.spaceLook.isNeutral else { return nil }
+    let dark = model.preferredDark ?? (colorScheme == .dark)
+    return RGBA(SpaceInk.accent(for: model.spaceLook, dark: dark).ink).color
+  }
+
   public var body: some View {
     ZStack {
       if !model.shell.isOnboarding {
@@ -36,11 +42,11 @@ public struct RootView: View {
       }
       if model.shell.search != nil && !model.shell.isOnboarding {
         features.search()
-          .transition(.identity)
+          .transition(.asymmetric(insertion: .identity, removal: .opacity))
           .zIndex(1)
       }
       toastLayer
-        .zIndex(2)
+        .zIndex(4)
       if model.shell.isOnboarding {
         features.onboarding()
           .transition(.opacity)
@@ -49,7 +55,7 @@ public struct RootView: View {
     }
     .animation(isDeckMoving ? nil : Motion.fade, value: model.shell.surface)
     .animation(Motion.fade, value: model.holdsStartForHydration)
-    .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: model.shell.search != nil)
+    .animation(model.shell.search == nil ? Motion.fade : Motion.snap.animation(reduceMotion: reduceMotion), value: model.shell.search != nil)
     .overlayPreferenceValue(SearchAnchorPreferenceKey.self) { sources in
       GeometryReader { proxy in
         let resolved = sources.mapValues { $0.resolved(in: proxy) }
@@ -63,6 +69,7 @@ public struct RootView: View {
       .accessibilityHidden(true)
     }
     .privacyCover(model)
+    .tint(profileTint)
     .environment(model)
     .environment(\.haptics, model.haptics)
     .environment(\.searchMorphNamespace, searchMorph)
@@ -71,16 +78,20 @@ public struct RootView: View {
       features.sheet(route)
         .modifier(ZoomFromSource(source: model.presentationSource(for: .sheet(route)), namespace: presentationMorph))
         .privacyCover(model)
+        .tint(profileTint)
         .environment(model)
         .environment(\.haptics, model.haptics)
+        .preferredColorScheme(model.preferredDark.map { $0 ? .dark : .light })
     }
     #if os(iOS)
     .fullScreenCover(item: coverBinding, onDismiss: { model.send(.coverDismissed) }) { route in
       features.cover(route)
         .modifier(ZoomFromSource(source: model.presentationSource(for: .cover(route)), namespace: presentationMorph))
         .privacyCover(model)
+        .tint(profileTint)
         .environment(model)
         .environment(\.haptics, model.haptics)
+        .preferredColorScheme(model.preferredDark.map { $0 ? .dark : .light })
     }
     #endif
     .onOpenURL { url in model.receive(url: url) }
@@ -140,6 +151,7 @@ public struct RootView: View {
       }
       if current == .browsing || layered {
         features.browsing()
+          .allowsHitTesting(current != .deck)
           .transition(.opacity)
       }
     }

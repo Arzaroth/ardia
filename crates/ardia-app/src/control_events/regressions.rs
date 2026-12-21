@@ -533,6 +533,80 @@ fn a_custom_home_page_in_a_new_window_meets_tab_opening() {
     assert!(!url.contains("blocked.test"), "{url}");
 }
 
+#[test]
+fn a_container_window_keeps_the_tab_opening_gate_on_its_first_page() {
+    let _scope = ControlScope::isolated();
+    let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+    let f = Fixture::new("container-gate");
+    f.subscribe(json!([]));
+    f.settings(SettingsPatch::new().set("newTabUrl", "https://blocked.test/home"));
+    let home = ardia_state::new_tab_home::home_url(&f.app.store().snapshot().settings)
+        .expect("a home page");
+    let opened = f
+        .app
+        .answer_control(
+            "windows.create",
+            &json!({ "url": home, "container": "Work" }),
+        )
+        .expect("a window still opens");
+    f.pump();
+    let state = f.app.store().snapshot();
+    let window = opened["id"].as_str().expect("an id");
+    let first = state
+        .window(window)
+        .and_then(|w| w.tab_ids.first().cloned())
+        .and_then(|tab| state.tab(tab.as_str()).cloned())
+        .expect("a first tab");
+    assert!(!first.url.contains("blocked.test"), "{}", first.url);
+    assert!(
+        first
+            .container_id
+            .as_ref()
+            .is_some_and(|c| c.as_str().ends_with("-work")),
+        "{:?}",
+        first.container_id
+    );
+}
+
+#[test]
+fn a_container_window_asks_tab_opening_as_a_new_window_s_home_page_does() {
+    let _scope = ControlScope::isolated();
+    let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+    let f = Fixture::new("container-ask");
+    f.hold_clock();
+    f.subscribe(json!([]));
+    f.settings(SettingsPatch::new().set("newTabUrl", "https://ask.test/home"));
+    let home = ardia_state::new_tab_home::home_url(&f.app.store().snapshot().settings)
+        .expect("a home page");
+    let opened = f
+        .app
+        .answer_control(
+            "windows.create",
+            &json!({ "url": home, "container": "Work" }),
+        )
+        .expect("a window opens while the hook decides");
+    let _ = f.wait_for(Duration::from_secs(3), |_| !f.decides().is_empty());
+    let asked = f.decides().first().cloned().expect("asked");
+    assert_eq!(asked["event"], "tab.opening", "{asked}");
+    assert_eq!(asked["data"]["via"], "newTab", "{asked}");
+    assert!(asked["data"]["windowId"].is_null(), "{asked}");
+    assert!(asked["data"]["tabId"].is_null(), "{asked}");
+    crate::control_decide::answer(
+        f.connection,
+        &json!({"decide": asked["decide"], "answer": {"cancel": true}}),
+    )
+    .expect("answered");
+    f.pump();
+    let state = f.app.store().snapshot();
+    let first = state
+        .window(opened["id"].as_str().expect("an id"))
+        .and_then(|w| w.tab_ids.first().cloned())
+        .and_then(|tab| state.tab(tab.as_str()).cloned())
+        .expect("a first tab");
+    assert!(!first.url.contains("ask.test"), "{}", first.url);
+    assert!(first.container_id.is_some(), "the tab keeps its container");
+}
+
 fn share_a_group(f: &Fixture) -> (ardia_state::GroupId, TabId) {
     let store = f.app.store();
     let state = store.snapshot();
@@ -602,20 +676,8 @@ fn closing_a_shared_folder_tab_or_group_from_the_ardia_command_is_refused() {
     assert!(state.groups.contains_key(&group));
 }
 
-#[test]
-fn the_new_window_command_opens_the_home_page_through_tab_opening() {
-    let _scope = ControlScope::isolated();
-    let f = Fixture::new("s14b");
-    f.hold_clock();
-    f.subscribe(json!([]));
-    f.settings(SettingsPatch::new().set("newTabUrl", "https://ask.test/home"));
-    let _ = f.app.run_command_at("newWindow", None, None, None);
-    let lines = f.wait_for(Duration::from_secs(3), |_| !f.decides().is_empty());
-    let asked = f.decides();
-    assert_eq!(asked.len(), 1, "{lines:?}");
-    assert_eq!(asked[0]["event"], "tab.opening");
-    assert_eq!(asked[0]["data"]["url"], "https://ask.test/home");
-}
+mod app_link_openings;
+mod home_openings;
 
 #[test]
 fn a_blank_first_commit_keeps_a_link_tab_waiting_for_its_address() {
@@ -875,4 +937,261 @@ fn top_app_popout_asks_once_even_when_the_hook_matches_both_urls() {
     assert_ne!(replacement, page);
     assert_eq!(f.engine.tab_info(replacement).unwrap().url, home);
     assert_eq!(f.decides().len(), 2, "one decision per pop-out attempt");
+}
+
+#[test]
+fn deferred_pinned_new_tab_cancel_removes_placeholder_and_preserves_edited() {
+    use ardia_state::model::TabPin;
+    use ardia_state::windows::WindowKind;
+    use ardia_state::{NewTab, WindowId};
+    use ardia_ui::UiHost;
+
+    let _scope = ControlScope::isolated();
+    let f = Fixture::new("pinned-cancel");
+    f.hold_clock();
+    f.subscribe(json!([]));
+    let window_a = f.app.store().snapshot().window_order[0].clone();
+    let window_b = f
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("second window")
+        .window
+        .expect("window id");
+    f.pump();
+    let open_pin = |window: &WindowId, url: &str| {
+        f.app
+            .dispatch_new_tab(
+                window.clone(),
+                NewTab {
+                    url: Some(url.into()),
+                    pin: Some(TabPin::TILE),
+                    background: true,
+                    ..Default::default()
+                },
+            )
+            .expect("placeholder")
+    };
+    let settle = |idx: usize, reply: Value| {
+        f.wait_for(Duration::from_secs(3), |_| f.decides().len() > idx);
+        crate::control_decide::answer(
+            f.connection,
+            &json!({"decide": f.decides()[idx]["decide"], "answer": reply}),
+        )
+        .expect("answer");
+        f.pump();
+    };
+    let mirror_in = |window: &WindowId, key: &TabId| {
+        let state = f.app.store().snapshot();
+        state.windows[window]
+            .tab_ids
+            .iter()
+            .find(|id| state.tabs[*id].pin_key() == key.as_str())
+            .cloned()
+            .expect("mirrored placeholder")
+    };
+
+    let first = open_pin(&window_a, "https://ask.test/mail");
+    assert!(first.is_pending());
+    let mirror_first = mirror_in(&window_b, &first.tab);
+    assert_eq!(f.app.store().snapshot().tabs[&first.tab].url, "");
+    settle(0, json!({"cancel": true}));
+    assert!(!first.is_pending());
+    let state = f.app.store().snapshot();
+    assert!(!state.tabs.contains_key(&first.tab) && !state.tabs.contains_key(&mirror_first));
+
+    let second = open_pin(&window_a, "https://ask.test/mail");
+    assert!(second.is_pending());
+    let mirror_second = mirror_in(&window_b, &second.tab);
+    f.wait_for(Duration::from_secs(3), |_| f.decides().len() == 2);
+    f.app
+        .dispatch_action(Action::CloseWindow { window: window_a })
+        .expect("close first window");
+    f.pump();
+    assert!(f.app.store().snapshot().tabs.contains_key(&mirror_second));
+    settle(1, json!({"cancel": true}));
+    assert!(!second.is_pending());
+    assert!(!f.app.store().snapshot().tabs.contains_key(&mirror_second));
+
+    let third = open_pin(&window_b, "https://ask.test/mail");
+    assert!(third.is_pending());
+    settle(2, Value::Null);
+    assert!(!third.is_pending());
+    let state = f.app.store().snapshot();
+    assert_eq!(state.tabs[&third.tab].pin, Some(TabPin::TILE));
+    assert_eq!(
+        state.tabs[&third.tab].pinned_url.as_deref(),
+        Some("https://ask.test/mail")
+    );
+
+    for (idx, (name, reply)) in [
+        ("Keep Me", json!({"cancel": true})),
+        ("Keep Allow", Value::Null),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let edited = open_pin(&window_b, "https://ask.test/edited");
+        assert!(edited.is_pending());
+        f.wait_for(Duration::from_secs(3), |_| f.decides().len() > 3 + idx);
+        f.app
+            .dispatch_action(Action::RenameTab {
+                tab: edited.tab.clone(),
+                title: Some(name.into()),
+            })
+            .expect("rename");
+        f.pump();
+        assert!(edited.is_pending());
+        settle(3 + idx, reply);
+        assert!(!edited.is_pending());
+        let state = f.app.store().snapshot();
+        assert_eq!(state.tabs[&edited.tab].pin, Some(TabPin::TILE));
+        assert_eq!(state.tabs[&edited.tab].url, "");
+        assert_eq!(state.tabs[&edited.tab].custom_title.as_deref(), Some(name));
+    }
+}
+
+#[test]
+fn an_older_pin_cancel_keeps_a_placeholder_with_a_newer_typed_opening() {
+    use ardia_state::NewTab;
+    use ardia_state::model::TabPin;
+    use ardia_ui::UiHost;
+
+    let _scope = ControlScope::isolated();
+    let f = Fixture::new("pinned-typed-wait");
+    f.hold_clock();
+    f.subscribe(json!([]));
+    let window = f.app.store().snapshot().window_order[0].clone();
+    let opened = f
+        .app
+        .dispatch_new_tab(
+            window,
+            NewTab {
+                url: Some("https://ask.test/mail".into()),
+                pin: Some(TabPin::TILE),
+                background: true,
+                ..Default::default()
+            },
+        )
+        .expect("placeholder");
+    f.wait_for(Duration::from_secs(3), |_| f.decides().len() == 1);
+    f.app
+        .dispatch_action(Action::Navigate {
+            tab: opened.tab.clone(),
+            input: "https://ask.test/typed".into(),
+        })
+        .expect("typed");
+    f.wait_for(Duration::from_secs(3), |_| f.decides().len() == 2);
+    assert_eq!(f.decides()[1]["data"]["via"], "typed");
+    assert!(crate::control_decide::typed_opening_waits(&opened.tab));
+    crate::control_decide::answer(
+        f.connection,
+        &json!({"decide": f.decides()[0]["decide"], "answer": {"cancel": true}}),
+    )
+    .expect("cancel");
+    f.pump();
+    assert!(f.app.store().snapshot().tabs.contains_key(&opened.tab));
+}
+
+#[test]
+fn deferred_control_open_with_pin_or_group_settles_on_allow_and_cancel() {
+    use ardia_state::model::TabPin;
+
+    let _scope = ControlScope::isolated();
+    let f = Fixture::new("control-open-placed");
+    f.hold_clock();
+    f.subscribe(json!([]));
+    let window = f.app.store().snapshot().window_order[0].clone();
+    let anchor = f.app.store().snapshot().windows[&window].tab_ids[0].clone();
+    let group = f
+        .app
+        .dispatch_action(Action::CreateGroup {
+            tabs: vec![anchor],
+            name: "Work".into(),
+        })
+        .expect("group")
+        .group
+        .expect("group id");
+    f.pump();
+    let open = |url: &str| {
+        f.app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some(url.into()),
+                    background: true,
+                    ..Default::default()
+                },
+            })
+            .expect("placeholder")
+            .tab
+            .expect("tab id")
+    };
+    let settle = |idx: usize, reply: Value| {
+        f.wait_for(Duration::from_secs(3), |_| f.decides().len() > idx);
+        crate::control_decide::answer(
+            f.connection,
+            &json!({"decide": f.decides()[idx]["decide"], "answer": reply}),
+        )
+        .expect("answer");
+        f.pump();
+    };
+
+    let pin_allow = open("https://ask.test/row-allow");
+    f.app
+        .dispatch_action(Action::PinTabs {
+            tabs: vec![pin_allow.clone()],
+            pin: Some(TabPin::Row),
+        })
+        .expect("pin row");
+    settle(0, Value::Null);
+    let state = f.app.store().snapshot();
+    assert_eq!(state.tabs[&pin_allow].pin, Some(TabPin::Row));
+    assert_eq!(
+        state.tabs[&pin_allow].pinned_url.as_deref(),
+        Some("https://ask.test/row-allow")
+    );
+
+    let pin_cancel = open("https://ask.test/row-cancel");
+    f.app
+        .dispatch_action(Action::PinTabs {
+            tabs: vec![pin_cancel.clone()],
+            pin: Some(TabPin::Row),
+        })
+        .expect("pin row");
+    settle(1, json!({"cancel": true}));
+    let state = f.app.store().snapshot();
+    assert_eq!(state.tabs[&pin_cancel].pin, Some(TabPin::Row));
+    assert!(ardia_state::tabs::is_blank_address(
+        &state.tabs[&pin_cancel].url
+    ));
+
+    let group_allow = open("https://ask.test/group-allow");
+    f.app
+        .dispatch_action(Action::AddToGroup {
+            group: group.clone(),
+            tabs: vec![group_allow.clone()],
+        })
+        .expect("add to group");
+    settle(2, Value::Null);
+    let state = f.app.store().snapshot();
+    assert_eq!(state.tabs[&group_allow].url, "https://ask.test/group-allow");
+    assert_eq!(
+        state.group_of(group_allow.as_str()).map(|g| &g.id),
+        Some(&group)
+    );
+
+    let group_cancel = open("https://ask.test/group-cancel");
+    f.app
+        .dispatch_action(Action::AddToGroup {
+            group,
+            tabs: vec![group_cancel.clone()],
+        })
+        .expect("add to group");
+    settle(3, json!({"cancel": true}));
+    assert!(!f.app.store().snapshot().tabs.contains_key(&group_cancel));
 }

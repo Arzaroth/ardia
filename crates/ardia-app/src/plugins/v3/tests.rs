@@ -175,12 +175,7 @@ impl World {
         let data = tempfile::tempdir().unwrap();
         let config = tempfile::tempdir().unwrap();
         let manager = Manager::new(
-            ManagerConfig {
-                data_dir: data.path().to_path_buf(),
-                config_dir: config.path().to_path_buf(),
-                isolated: true,
-                persist_grants: false,
-            },
+            ManagerConfig::isolated(data.path(), config.path(), false),
             env.clone(),
             sink.clone(),
         );
@@ -312,6 +307,27 @@ fn v3_discovery_skips_a_manifest_2_folder_in_the_user_folder() {
     assert_eq!(
         v3.iter().map(|found| found.id.as_str()).collect::<Vec<_>>(),
         vec!["chat"]
+    );
+}
+
+#[test]
+fn a_reload_tells_settings_once_the_plugin_is_back() {
+    let world = World::new();
+    world.plugin(
+        "keeper",
+        manifest("keeper", json!({})),
+        &[(
+            "main.ts",
+            r#"import { set } from "ardia/storage"; set("started", true);"#,
+        )],
+    );
+    world.approve("keeper");
+    let before = world.env.changed.load(Ordering::Acquire);
+    world.manager.reload("keeper").unwrap();
+    assert!(world.manager.is_running("keeper"));
+    assert!(
+        world.env.changed.load(Ordering::Acquire) > before,
+        "Settings › Plugins redraws after a reload, so a relink never stays on Installing…"
     );
 }
 
@@ -1192,7 +1208,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
                 json!({ "window": private.as_str() }),
                 Some(&state),
                 false,
-                false,
             )
             .is_err(),
             "{method} hides private windows without the grant"
@@ -1202,7 +1217,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
                 method,
                 json!({ "window": private.as_str() }),
                 Some(&state),
-                false,
                 true,
             )
             .is_ok(),
@@ -1214,7 +1228,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
                 json!({ "window": main.as_str() }),
                 Some(&state),
                 false,
-                false,
             )
             .is_ok()
         );
@@ -1225,7 +1238,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
             json!({ "tab": tab }),
             Some(&state),
             false,
-            false,
         )
         .is_err()
     );
@@ -1233,7 +1245,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
         "tabs.navigate",
         json!({ "tab": normal_tab, "url": "ABOUT:BLANK" }),
         Some(&state),
-        false,
         false,
     )
     .unwrap();
@@ -1243,7 +1254,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
             "tabs.navigate",
             json!({ "tab": normal_tab, "url": "chrome-untrusted://media-app" }),
             Some(&state),
-            false,
             false,
         )
         .is_err()
@@ -1450,6 +1460,56 @@ fn replacing_a_dock_panel_keeps_one_view_mounted(cx: &mut TestAppContext) {
         );
     });
     assert!(runtime.shutdown(WAIT));
+}
+
+#[test]
+fn pdf_viewer_manifest_registers_its_page_and_entry_points() {
+    let text = r#"{
+        "manifest": 3,
+        "id": "pdf-viewer",
+        "name": "Darkline PDF",
+        "version": "1.0.0",
+        "main": "src/main.ts",
+        "capabilities": {
+            "process": true,
+            "fs": true,
+            "net": true,
+            "tabs": true,
+            "chrome": true,
+            "uiOverrides": true,
+            "shortcuts": true,
+            "clipboard": true,
+            "privateWindows": true
+        },
+        "contributes": {
+            "slots": [
+                {
+                    "slot": "page.root",
+                    "key": "pdf-viewer/open",
+                    "mode": "replace",
+                    "view": "src/viewer.tsx"
+                }
+            ],
+            "commands": [
+                { "id": "pdf-viewer.openFile", "title": "Open PDF…" }
+            ],
+            "shortcuts": [
+                { "command": "pdf-viewer.openFile", "keys": "mod-alt-o" }
+            ]
+        }
+    }"#;
+    let manifest = super::manifest::parse(text).unwrap();
+    assert_eq!(manifest.id, "pdf-viewer");
+    assert_eq!(manifest.main.as_deref(), Some("src/main.ts"));
+    let page = manifest
+        .slots
+        .iter()
+        .find(|slot| {
+            slot.slot == ardia_ui::chrome_slots::SlotId::PageRoot
+                && slot.key.as_deref() == Some("pdf-viewer/open")
+        })
+        .unwrap();
+    assert_eq!(page.view, "src/viewer.tsx");
 }
 
 fn sidechat_source() -> PathBuf {
@@ -1674,13 +1734,13 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
         "approved": "old-hash", "enabled": true
     }))
     .unwrap();
-    assert!(legacy.scripts);
+    assert!(legacy.has(super::grants::Grant::Scripts));
     let revoked: super::grants::Grants = serde_json::from_value(json!({
         "approved": "old-hash", "enabled": true, "scripts": false
     }))
     .unwrap();
-    assert!(!revoked.scripts);
-    assert!(!super::grants::Grants::default().scripts);
+    assert!(!revoked.has(super::grants::Grant::Scripts));
+    assert!(!super::grants::Grants::default().has(super::grants::Grant::Scripts));
     #[cfg(unix)]
     {
         let root = tempfile::tempdir().unwrap();
@@ -2343,4 +2403,176 @@ bindAction("drop.group","reader.missing","replace").catch(()=>set("discovered",a
             Some(("reader.refresh".into(), true))
         )]
     );
+}
+
+#[test]
+fn document_files_and_dialogs_validate_inputs_and_respect_private_windows() {
+    let world = World::new();
+    let file = world.data.path().join("my report.PDF");
+    std::fs::write(&file, b"%PDF-1.7\xff").unwrap();
+    let url = url::Url::from_file_path(&file).unwrap();
+    let private = world
+        .host
+        .open_window(WindowKind::Incognito, Some(url.as_str()))
+        .unwrap();
+    let private_id = world
+        .host
+        .store()
+        .snapshot()
+        .active_tab(private.as_str())
+        .unwrap()
+        .id
+        .to_string();
+    let tab = super::test_support::open_tab(world.host.store(), world.window.clone(), url.as_str());
+    let code = r#"
+import { pickFile, saveFile, printFile, paths } from "ardia/fs";
+import { contentType, saveDocument } from "ardia/tabs";
+import { set } from "ardia/storage";
+(async () => {
+    const id = TAB_ID;
+    const source = await saveDocument(id, "");
+    const same = await saveDocument(id, source.path);
+    const copy = await saveDocument(id, "copy.pdf");
+    const type = await contentType(id);
+    const picked = await pickFile({ extensions: ["pdf"], multiple: true });
+    const saved = await saveFile({ defaultName: "report.pdf" });
+    const printed = await printFile(copy.path);
+    let refused = 0;
+    for (const call of [
+        () => pickFile({ multiple: "yes" }),
+        () => pickFile({ extensions: ["../pdf"] }),
+        () => saveFile({ defaultName: "../escape.pdf" }),
+        () => saveFile({ title: "x".repeat(257) }),
+        () => printFile(paths().storageDir),
+        () => printFile("missing"),
+        () => contentType("missing-tab"),
+        () => saveDocument("missing-tab", "missing.pdf"),
+    ]) {
+        try { await call(); } catch { refused++; }
+    }
+    const granted = await contentType(PRIVATE_ID);
+    const original = await saveDocument(PRIVATE_ID, "");
+    await set("result", { source, same, copy, type, picked, saved, printed, refused, granted, original });
+})().catch(e => set("result", { error: String(e) }));
+"#
+    .replace("TAB_ID", &json!(tab.as_str()).to_string())
+    .replace("PRIVATE_ID", &json!(private_id).to_string());
+    world.plugin(
+        "reader",
+        manifest("reader", json!({})),
+        &[("main.ts", &code)],
+    );
+    world.approve("reader");
+    let result = world.wait_for_storage("reader", "result");
+    assert_eq!(
+        result["source"],
+        json!({"source":"file","path":file,"bytes":9,"mimeType":"application/pdf"}),
+        "{result}"
+    );
+    assert_eq!(result["same"], result["source"]);
+    assert_eq!(result["granted"], result["type"]);
+    assert_eq!(result["original"], result["source"]);
+    assert_eq!(
+        result["type"],
+        json!({"url":url.as_str(),"mimeType":"application/pdf"})
+    );
+    assert_eq!(
+        std::fs::read(result["copy"]["path"].as_str().unwrap()).unwrap(),
+        b"%PDF-1.7\xff"
+    );
+    assert_eq!(result["picked"], json!([]));
+    assert_eq!(result["saved"], Value::Null);
+    assert_eq!(result["printed"], json!({"ok":false}));
+    assert_eq!(result["refused"], 8);
+}
+
+#[test]
+fn document_downloads_preserve_binary_data_probe_head_and_replace_atomically() {
+    use base64::Engine as _;
+    use std::io::{BufRead as _, Write as _};
+    const PDF: &[u8] = b"%PDF-1.7\r\n%\xff\x80\x00\xfe";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/download", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for expected in ["HEAD", "GET", "GET", "GET", "GET"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            let mut lines = std::io::BufReader::new(&stream).lines();
+            let request = lines.next().unwrap().unwrap();
+            assert!(request.starts_with(expected), "{request}");
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/pdf; charset=binary\r\nConnection: close\r\n\r\n").unwrap();
+            if expected != "HEAD" {
+                stream.write_all(PDF).unwrap();
+            }
+        }
+    });
+    let world = World::new();
+    let tab = super::test_support::open_tab(world.host.store(), world.window.clone(), &url);
+    let code = r#"
+import { contentType, saveDocument } from "ardia/tabs";
+import { fetch, fetchToFile } from "ardia/net";
+import { readText, writeText } from "ardia/fs";
+import { set } from "ardia/storage";
+(async () => {
+    const id = TAB_ID;
+    const type = await contentType(id);
+    const saved = await saveDocument(id, "tab.pdf");
+    const file = await fetchToFile(type.url, "direct.pdf", { headers: { Accept: "application/pdf" } });
+    const memory = await fetch(type.url, { encoding: "base64" });
+    await writeText("existing", "original");
+    let refused = 0;
+    for (const call of [
+        () => fetchToFile(type.url, "existing", { maxBytes: 4 }),
+        () => fetchToFile("file:///tmp/no", "existing"),
+        () => fetchToFile(type.url, "existing", { headers: { x: "bad\nvalue" } }),
+        () => fetchToFile(type.url, "existing", { maxBytes: -1 }),
+    ]) {
+        try { await call(); } catch { refused++; }
+    }
+    await set("result", { type, saved, file, body: memory.body, refused, existing: await readText("existing") });
+})().catch(e => set("result", { error: String(e) }));
+"#.replace("TAB_ID", &json!(tab.as_str()).to_string());
+    world.plugin(
+        "binary",
+        manifest("binary", json!({})),
+        &[("main.ts", &code)],
+    );
+    world.approve("binary");
+    let result = world.wait_for_storage("binary", "result");
+    assert_eq!(
+        result["type"],
+        json!({"url":url,"mimeType":"application/pdf"}),
+        "{result}"
+    );
+    server.join().unwrap();
+    assert_eq!(result["saved"]["source"], "network");
+    assert_eq!(result["saved"]["mimeType"], "application/pdf");
+    assert_eq!(result["file"]["status"], 200);
+    assert_eq!(
+        result["file"]["contentType"],
+        "application/pdf; charset=binary"
+    );
+    assert_eq!(result["file"]["finalUrl"], url);
+    for key in ["file", "saved"] {
+        let path = Path::new(result[key]["path"].as_str().unwrap());
+        assert_eq!(std::fs::read(path).unwrap(), PDF);
+        assert_eq!(result[key]["bytes"], PDF.len());
+        assert!(
+            !std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        );
+    }
+    assert_eq!(
+        result["body"],
+        base64::engine::general_purpose::STANDARD.encode(PDF)
+    );
+    assert_eq!(result["refused"], 4);
+    assert_eq!(result["existing"], "original");
 }

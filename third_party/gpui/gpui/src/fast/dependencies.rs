@@ -235,6 +235,11 @@ pub(crate) mod ambient {
     /// The modifier keys and caps lock: [`crate::Window::modifiers`] and
     /// [`crate::Window::capslock`].
     pub(crate) struct Keys;
+    pub(crate) struct Focus;
+    pub(crate) struct WindowActive;
+    pub(crate) struct WindowHovered;
+    pub(crate) struct ActiveDrag;
+    pub(crate) struct InputModality;
 }
 
 /// A window's handle on the app's dependency recording, so that reading the
@@ -243,6 +248,8 @@ pub(crate) mod ambient {
 #[derive(Clone)]
 pub(crate) struct AmbientReads {
     globals: Rc<RefCell<Vec<TypeId>>>,
+    states: Rc<RefCell<Vec<(StateVersion, u64)>>>,
+    focus: RefCell<slotmap::SecondaryMap<crate::FocusId, StateVersion>>,
     recordings: Rc<Cell<usize>>,
 }
 
@@ -253,6 +260,24 @@ impl AmbientReads {
     pub(crate) fn note<T: 'static>(&self) {
         if self.recordings.get() > 0 {
             self.globals.borrow_mut().push(TypeId::of::<T>());
+        }
+    }
+
+    pub(crate) fn note_focus(&self, id: crate::FocusId) {
+        if self.recordings.get() == 0 {
+            return;
+        }
+        if let Some(entry) = self.focus.borrow_mut().entry(id) {
+            let version = entry.or_default();
+            self.states
+                .borrow_mut()
+                .push((version.clone(), version.get()));
+        }
+    }
+
+    pub(crate) fn focus_changed(&self, id: crate::FocusId) {
+        if let Some(version) = self.focus.borrow().get(id) {
+            version.bump();
         }
     }
 }
@@ -272,6 +297,89 @@ pub(crate) fn read_pointer(window: &crate::Window) {
 #[inline(always)]
 pub(crate) fn read_keys(window: &crate::Window) {
     window.retained_state.ambient_reads.note::<ambient::Keys>();
+}
+
+#[inline(always)]
+pub(crate) fn read_focus(window: &crate::Window) {
+    window.retained_state.ambient_reads.note::<ambient::Focus>();
+}
+
+#[inline(always)]
+pub(crate) fn read_window_active(window: &crate::Window) {
+    window
+        .retained_state
+        .ambient_reads
+        .note::<ambient::WindowActive>();
+}
+
+#[inline(always)]
+pub(crate) fn read_window_hovered(window: &crate::Window) {
+    window
+        .retained_state
+        .ambient_reads
+        .note::<ambient::WindowHovered>();
+}
+
+#[inline(always)]
+pub(crate) fn read_input_modality(window: &crate::Window) {
+    window
+        .retained_state
+        .ambient_reads
+        .note::<ambient::InputModality>();
+}
+
+#[inline(always)]
+pub(crate) fn read_active_drag(cx: &App) {
+    note_global_read(cx, TypeId::of::<ambient::ActiveDrag>());
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AmbientWindowState {
+    focus: Option<crate::FocusId>,
+    focus_generation: u64,
+    active: bool,
+    hovered: bool,
+    drag: Option<crate::EntityId>,
+    keyboard_modality: bool,
+    touch_modality: bool,
+}
+
+impl AmbientWindowState {
+    pub(crate) fn of(window: &crate::Window, cx: &App) -> Self {
+        AmbientWindowState {
+            focus: window.focus,
+            focus_generation: window.focus_generation,
+            active: window.active.get(),
+            hovered: window.hovered.get(),
+            drag: cx.active_drag.as_ref().map(|drag| drag.view.entity_id()),
+            keyboard_modality: window.last_input_modality == crate::window::InputModality::Keyboard,
+            touch_modality: window.last_input_modality == crate::window::InputModality::Touch,
+        }
+    }
+
+    pub(crate) fn stamp_changes_since(self, previous: Option<Self>, cx: &mut App) {
+        let Some(previous) = previous else {
+            return;
+        };
+        if self.focus != previous.focus || self.focus_generation != previous.focus_generation {
+            cx.ambient_changed::<ambient::Focus>();
+        }
+        if self.active != previous.active {
+            cx.ambient_changed::<ambient::WindowActive>();
+            cx.ambient_changed::<ambient::WindowHovered>();
+        }
+        if self.hovered != previous.hovered {
+            cx.ambient_changed::<ambient::WindowHovered>();
+        }
+        if self.drag != previous.drag {
+            cx.ambient_changed::<ambient::ActiveDrag>();
+        }
+        if self.keyboard_modality != previous.keyboard_modality
+            || self.touch_modality != previous.touch_modality
+        {
+            cx.ambient_changed::<ambient::InputModality>();
+        }
+    }
 }
 
 /// The pointer and modifier keys before a window handled an input event, to
@@ -308,6 +416,8 @@ impl App {
     pub(crate) fn ambient_reads(&self) -> AmbientReads {
         AmbientReads {
             globals: self.dependencies.global_read_log.clone(),
+            states: self.dependencies.state_read_log.clone(),
+            focus: RefCell::default(),
             recordings: self.entities.access_log.recordings.clone(),
         }
     }
@@ -315,6 +425,10 @@ impl App {
     /// Stamps a change to the ambient state `T`, as a write to a global.
     pub(crate) fn ambient_changed<T: 'static>(&mut self) {
         self.dependencies.global_changed(TypeId::of::<T>());
+    }
+
+    pub(crate) fn global_generation(&self) -> u64 {
+        self.dependencies.global_generation
     }
 
     pub(crate) fn begin_recording_dependencies(&mut self) -> DependencyRecording {
@@ -536,6 +650,19 @@ impl App {
     }
 
     pub(crate) fn replay_dependencies(&mut self, dependencies: &RenderDependencies) {
+        self.replay_with_states(
+            dependencies,
+            &dependencies.states,
+            &dependencies.offset_reads,
+        );
+    }
+
+    pub(crate) fn replay_with_states(
+        &mut self,
+        dependencies: &RenderDependencies,
+        states: &[(StateVersion, u64)],
+        offset_reads: &crate::fast::layers::invalidate::OffsetReads,
+    ) {
         let start = LogRanges {
             entities: self.entities.access_log.len()..0,
             globals: self.dependencies.global_read_log.borrow_mut().len()..0,
@@ -554,9 +681,8 @@ impl App {
             self.dependencies
                 .state_read_log
                 .borrow_mut()
-                .extend(dependencies.states.iter().cloned());
-            let offset_reads =
-                crate::fast::layers::invalidate::replay_offset_reads(&dependencies.offset_reads);
+                .extend_from_slice(states);
+            let offset_reads = crate::fast::layers::invalidate::replay_offset_reads(offset_reads);
             let ranges = LogRanges {
                 entities: start.entities.start..self.entities.access_log.len(),
                 globals: start.globals.start..self.dependencies.global_read_log.borrow_mut().len(),
@@ -636,10 +762,7 @@ impl App {
                 .global_changed_at
                 .get(global)
                 .is_some_and(|changed_at| *changed_at > dependencies.generation)
-        }) || dependencies
-            .states
-            .iter()
-            .any(|(version, read_at)| version.get() != *read_at)
+        }) || dependencies.states_changed()
     }
 }
 
@@ -707,6 +830,12 @@ pub(crate) struct EntityAccessLog {
 impl EntityAccessLog {
     pub(crate) fn update_generation(&self) -> u64 {
         self.update_generation
+    }
+
+    pub(crate) fn changed_by(&self, entity: EntityId, generation: u64) -> bool {
+        self.changed_at
+            .get(&entity)
+            .is_some_and(|at| *at <= generation)
     }
 
     /// How many accesses the log holds.
@@ -1324,6 +1453,14 @@ fn unique_states(states: &[(StateVersion, u64)]) -> Rc<[(StateVersion, u64)]> {
 }
 
 impl RenderDependencies {
+    #[cfg(test)]
+    pub(crate) fn state_read_count(&self, version: &StateVersion) -> usize {
+        self.states
+            .iter()
+            .filter(|(read, _)| read.id() == version.id())
+            .count()
+    }
+
     /// The same dependencies, but for the entities, which are `entities`.
     pub(crate) fn with_entities(&self, entities: Rc<[EntityId]>) -> Self {
         Self {
@@ -1369,6 +1506,21 @@ impl RenderDependencies {
         }
     }
 
+    fn states_changed(&self) -> bool {
+        self.states.iter().any(|(state, at)| state.get() != *at)
+    }
+
+    pub(crate) fn unchanged_states(&self) -> Rc<[(StateVersion, u64)]> {
+        if !self.states_changed() {
+            return self.states.clone();
+        }
+        self.states
+            .iter()
+            .filter(|(state, at)| state.get() == *at)
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn replace_writes(&mut self, writes: Writes) {
         self.writes = writes;
     }
@@ -1409,6 +1561,7 @@ impl RenderDependencies {
         if other.entities.is_empty() && other.globals.is_empty() && other.states.is_empty() {
             return Self {
                 offset_reads,
+                writes: self.writes.union(&other.writes),
                 ..self.clone()
             };
         }

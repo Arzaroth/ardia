@@ -1,9 +1,7 @@
-use std::rc::Rc;
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
-use ardia_state::profiles::Profile;
 use ardia_state::settings::{Appearance, Settings};
-use ardia_state::{BrowserState, ProfileId};
+use ardia_state::{BrowserState, ProfileId, profiles::Profile};
 use ardia_theme::tokens::{self, DiaTokens};
 use ardia_theme::{
     ColorRoles, FieldSurface, RgbaColor, SidebarTextSize, Theme, WindowTreatment,
@@ -13,6 +11,9 @@ use gpui::{BackdropLayerSpec, Hsla, WindowAppearance};
 
 use crate::primitives::glass::{GlassLook, panel_glass_tint};
 use crate::primitives::theme_bridge::{backdrop_spec, backdrop_spec_sized, hsla};
+use crate::primitives::tokens::typography::PanelText;
+
+mod preview;
 
 pub const UI_FONT: &str = ".SystemUIFont";
 
@@ -28,11 +29,13 @@ thread_local! {
     static PROFILE_LOOKS: std::cell::RefCell<std::collections::HashMap<ProfileId, Rc<Look>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static LIQUID_GLASS_AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-}
-
-thread_local! {
     static PAGE_CSS: std::cell::RefCell<std::collections::HashMap<u64, Rc<str>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub fn clear_dev_caches() {
+    PROFILE_LOOKS.with(|looks| looks.borrow_mut().clear());
+    PAGE_CSS.with(|kept| kept.borrow_mut().clear());
 }
 
 const KEPT_PAGE_CSS: usize = 32;
@@ -68,36 +71,43 @@ pub fn note_window_glass(window: &gpui::Window) {
 }
 
 thread_local! {
-    static SYSTEM_INCREASE_CONTRAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DISPLAY_OPTIONS: std::cell::Cell<DisplayOptions> = const { std::cell::Cell::new(DisplayOptions {increase_contrast: false, reduce_transparency: false}) };
 }
 
-pub struct SystemContrast(pub bool);
-
-impl gpui::Global for SystemContrast {}
-
-pub fn system_increase_contrast() -> bool {
-    SYSTEM_INCREASE_CONTRAST.with(std::cell::Cell::get)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayOptions {
+    pub increase_contrast: bool,
+    pub reduce_transparency: bool,
 }
 
-pub fn set_system_increase_contrast(on: bool, cx: &mut gpui::App) {
-    let was = SYSTEM_INCREASE_CONTRAST.with(|cell| cell.replace(on));
-    if was != on || !cx.has_global::<SystemContrast>() {
-        cx.set_global(SystemContrast(on));
+impl gpui::Global for DisplayOptions {}
+
+impl DisplayOptions {
+    pub fn apply(self, cx: &mut gpui::App) {
+        if DISPLAY_OPTIONS.replace(self) != self || !cx.has_global::<Self>() {
+            cx.set_global(self);
+            cx.refresh_windows();
+        }
     }
 }
 
+pub fn system_increase_contrast() -> bool {
+    DISPLAY_OPTIONS.get().increase_contrast
+}
+
+pub fn glass_permitted() -> bool {
+    let options = DISPLAY_OPTIONS.get();
+    !options.increase_contrast && !options.reduce_transparency
+}
+
 pub fn liquid_glass_available() -> bool {
-    LIQUID_GLASS_AVAILABLE.with(std::cell::Cell::get)
+    LIQUID_GLASS_AVAILABLE.get() && glass_permitted()
 }
 
 pub fn glass_shown(settings: &Settings, available: bool) -> bool {
     available && settings.liquid_glass_enabled()
 }
-pub const POPOVER_SHADOW_DARK: f32 = 0.45;
-pub const POPOVER_SHADOW_LIGHT: f32 = 0.16;
 pub const CARD_SHADOW_SHARE: f32 = 0.8;
-pub const TOOLTIP_SHADOW_DARK: f32 = 0.15;
-pub const TOOLTIP_SHADOW_LIGHT: f32 = 0.08;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -107,6 +117,7 @@ pub struct Palette {
     pub text_selected: Hsla,
     pub tab_selected_text: Hsla,
     pub text_secondary: Hsla,
+    pub panel_text: PanelText,
     pub text_tertiary: Hsla,
     pub placeholder: Hsla,
     pub icon: Hsla,
@@ -159,6 +170,7 @@ pub struct Palette {
     pub panel: Hsla,
     pub panel_border: Hsla,
     pub card_shadow: Hsla,
+    pub panel_shadow: Hsla,
     pub form_accent_pressed: Hsla,
     pub hud_close_fill: Hsla,
     pub hud_close_hover: Hsla,
@@ -179,6 +191,7 @@ pub struct Palette {
     pub destructive: Hsla,
     pub warning: Hsla,
     pub success: Hsla,
+    pub done: Hsla,
     pub toast_fill: Hsla,
     pub badge_fill: Hsla,
     pub progress_track: Hsla,
@@ -198,12 +211,21 @@ pub struct Palette {
     pub shadow: Hsla,
     pub profile_name: Hsla,
     pub popover_shadow: Hsla,
-    pub tooltip_shadow: Hsla,
     pub glass_panel_tint: Hsla,
     pub glass: bool,
+    pub theme_panel: Hsla,
+    pub theme_backdrop: crate::sidebar::peek_backdrop::PeekBackdrop,
 }
 
 impl Palette {
+    pub fn canvas(&self) -> Hsla {
+        if self.dark {
+            self.panel.blend(hsla(tokens::DESIGN_CANVAS_SHADE))
+        } else {
+            self.panel
+        }
+    }
+
     pub fn new(theme: &Theme, treatment: &WindowTreatment, profile_name: RgbaColor) -> Self {
         let roles: &ColorRoles = &theme.roles;
         let dia: &DiaTokens = tokens::dia(roles.dark);
@@ -217,6 +239,7 @@ impl Palette {
                 role(roles)
             }
         };
+        let theme_panel = crate::primitives::controls::theme_panel_fill(treatment);
         Palette {
             page_css: register_page_css(roles),
             text: c(roles.text_primary),
@@ -224,6 +247,12 @@ impl Palette {
             text_selected: c(theme.row_selected_text),
             tab_selected_text: c(roles.tab_selected_text),
             text_secondary: c(roles.text_secondary),
+            panel_text: PanelText::resolve(
+                roles,
+                theme.high_contrast_text,
+                theme_panel,
+                c(treatment.content_fill),
+            ),
             text_tertiary: c(roles.text_tertiary),
             placeholder: c(roles.placeholder),
             icon: c(roles.icon),
@@ -278,6 +307,7 @@ impl Palette {
             card_shadow: c(RgbaColor::black(
                 roles.panel_shadow_opacity * CARD_SHADOW_SHARE,
             )),
+            panel_shadow: c(RgbaColor::black(roles.panel_shadow_opacity)),
             form_accent_pressed: c(roles.form_accent_pressed),
             hud_close_fill: c(roles.hud_close_fill),
             hud_close_hover: c(roles.hud_close_hover),
@@ -298,6 +328,7 @@ impl Palette {
             destructive: c(roles.destructive),
             warning: c(roles.warning),
             success: c(roles.success),
+            done: c(roles.done),
             toast_fill: c(roles.toast_fill),
             badge_fill: c(roles.badge_fill),
             progress_track: c(roles.progress_track),
@@ -314,20 +345,23 @@ impl Palette {
             ntp_bar: c(roles.ntp_bar_solid),
             ntp_bar_border: c(roles.ntp_bar_border),
             mark: c(roles.mark),
-            shadow: c(RgbaColor::black(if roles.dark { 0.35 } else { 0.12 })),
+            shadow: c(RgbaColor::black(tokens::opacity::shadow(roles.dark))),
             profile_name: c(profile_name),
-            popover_shadow: c(RgbaColor::black(if roles.dark {
-                POPOVER_SHADOW_DARK
-            } else {
-                POPOVER_SHADOW_LIGHT
-            })),
+            popover_shadow: c(RgbaColor::black(
+                ardia_theme::tokens::shadow::POPOVER.opacity(roles.dark),
+            )),
             glass_panel_tint: c(panel_glass_tint(theme, roles.panel, 0.0)),
             glass: false,
-            tooltip_shadow: c(RgbaColor::black(if roles.dark {
-                TOOLTIP_SHADOW_DARK
-            } else {
-                TOOLTIP_SHADOW_LIGHT
-            })),
+            theme_panel,
+            theme_backdrop: {
+                let nominal = crate::primitives::theme_bridge::NOMINAL_BACKDROP_SIZE;
+                crate::sidebar::peek_backdrop::peek_backdrop(
+                    treatment,
+                    true,
+                    nominal,
+                    crate::window::layout::Rect::new(0.0, 0.0, nominal[0], nominal[1]),
+                )
+            },
         }
     }
 }
@@ -338,7 +372,7 @@ struct LookKey {
     settings: Arc<Settings>,
     incognito: bool,
     system_dark: bool,
-    increase_contrast: bool,
+    display: DisplayOptions,
     base_palette: u64,
 }
 
@@ -351,7 +385,7 @@ impl LookKey {
                 .window(window)
                 .is_some_and(|w| w.profile_id.is_incognito()),
             system_dark: system_dark(appearance),
-            increase_contrast: system_increase_contrast(),
+            display: DISPLAY_OPTIONS.get(),
             base_palette: ardia_theme::theme_file::revision(),
         }
     }
@@ -366,7 +400,7 @@ impl LookKey {
             && Arc::ptr_eq(&self.settings, &other.settings)
             && self.incognito == other.incognito
             && self.system_dark == other.system_dark
-            && self.increase_contrast == other.increase_contrast
+            && self.display == other.display
             && self.base_palette == other.base_palette
     }
 }
@@ -416,6 +450,29 @@ fn shown_profile(state: &BrowserState, window: &str) -> Option<Arc<Profile>> {
 }
 
 impl Look {
+    pub fn page_background(&self) -> Hsla {
+        hsla(self.treatment.page_background())
+    }
+
+    #[cfg(any(debug_assertions, test, feature = "preview"))]
+    pub(crate) fn gallery(theme: Theme, glass_tint: Option<f64>) -> Self {
+        use ardia_state::settings::InterfaceStyle;
+        let mut state = BrowserState::default();
+        let settings = Arc::make_mut(&mut state.settings);
+        settings.interface_style = InterfaceStyle::Classic;
+        if let Some(tint) = glass_tint.filter(|_| !theme.high_contrast_text) {
+            settings.interface_style = InterfaceStyle::Glass;
+            settings.glass_tint_with_theme = tint > 0.;
+            settings.glass_tint_amount = tint;
+        }
+        let appearance = if theme.dark() {
+            WindowAppearance::Dark
+        } else {
+            WindowAppearance::Light
+        };
+        Self::with_theme(&state, LookKey::of(&state, "", appearance), theme, false)
+    }
+
     pub fn new(state: &BrowserState, window: &str, appearance: WindowAppearance) -> Self {
         Look::built(state, window, appearance, true)
     }
@@ -431,7 +488,7 @@ impl Look {
         counted: bool,
     ) -> Self {
         let key = LookKey::of(state, window, appearance);
-        let theme = state.theme(window, key.system_dark, key.increase_contrast);
+        let theme = state.theme(window, key.system_dark, key.display.increase_contrast);
         if counted
             && theme.custom.is_some()
             && theme.roles.go_button
@@ -448,7 +505,7 @@ impl Look {
             settings: Arc::clone(&state.settings),
             incognito: false,
             system_dark: self.key.system_dark,
-            increase_contrast: self.key.increase_contrast,
+            display: self.key.display,
             base_palette: ardia_theme::theme_file::revision(),
         };
         PROFILE_LOOKS.with(|cell| {
@@ -457,7 +514,12 @@ impl Look {
             if let Some(look) = looks.get(profile).filter(|look| look.key.same(&key)) {
                 return Rc::clone(look);
             }
-            let theme = state.profile_theme(profile, false, key.system_dark, key.increase_contrast);
+            let theme = state.profile_theme(
+                profile,
+                false,
+                key.system_dark,
+                key.display.increase_contrast,
+            );
             let look = Rc::new(Look::with_theme(state, key, theme, true));
             looks.insert(profile.clone(), Rc::clone(&look));
             look
@@ -473,6 +535,9 @@ impl Look {
         if ink != look.theme {
             let mut tinted = Look::painted(state, key, ink);
             tinted.p.surface_dark = look.p.surface_dark;
+            tinted.p.tooltip_fill = look.p.tooltip_fill;
+            tinted.p.tooltip_text = look.p.tooltip_text;
+            tinted.p.tooltip_ring = look.p.tooltip_ring;
             tinted.p.glass_panel_tint = look.p.glass_panel_tint;
             tinted.surface = Some(Rc::new(look.clone()));
             look.ink = Some(Rc::new(tinted));
@@ -528,6 +593,10 @@ impl Look {
         appearance: WindowAppearance,
     ) -> bool {
         self.key.same(&LookKey::of(state, window, appearance))
+    }
+
+    pub fn forget(&mut self) {
+        self.key.base_palette = u64::MAX;
     }
 
     pub fn refresh(
@@ -615,7 +684,7 @@ mod tests {
             [14.0, 16.0, 20.0]
         );
         assert_eq!(ui_font().as_ref(), UI_FONT);
-        assert_eq!(mono_font().as_ref(), "Menlo");
+        assert_eq!(mono_font().as_ref(), ardia_theme::theme_look::MONO_FAMILY);
     }
 
     #[test]
@@ -719,9 +788,11 @@ mod tests {
             ink.p.surface_dark && look.p.surface_dark,
             "tooltips and popover tints opened from the sidebar keep the window's dark appearance"
         );
+        assert_eq!(ink.p.tooltip_fill, look.p.tooltip_fill);
+        assert_eq!(ink.p.tooltip_text, look.p.tooltip_text);
         assert_eq!(
             ink.p.glass_panel_tint, look.p.glass_panel_tint,
-            "liquid glass tooltips and popovers opened from the sidebar keep the window surface tint"
+            "popovers opened from the sidebar keep the window surface tint"
         );
         assert_eq!(
             ink.surface().p,
@@ -767,7 +838,10 @@ mod tests {
         let _theme = ardia_theme::theme_file::base_theme_here(None);
         let state = state();
         for increase_contrast in [false, true] {
-            SYSTEM_INCREASE_CONTRAST.with(|cell| cell.set(increase_contrast));
+            DISPLAY_OPTIONS.set(DisplayOptions {
+                increase_contrast,
+                ..DISPLAY_OPTIONS.get()
+            });
             for (appearance, dark) in appearances() {
                 let look = Look::new(&state, "missing", appearance);
                 assert_eq!(look.dark, dark);
@@ -787,7 +861,10 @@ mod tests {
                 );
             }
         }
-        SYSTEM_INCREASE_CONTRAST.with(|cell| cell.set(false));
+        DISPLAY_OPTIONS.set(DisplayOptions {
+            increase_contrast: false,
+            ..DISPLAY_OPTIONS.get()
+        });
     }
 
     #[test]
@@ -859,6 +936,22 @@ mod tests {
         assert!(!classic.glass);
         assert!(!crate::primitives::glass::GlassLook::of(&state.settings).controls);
         note_liquid_glass_available(true);
+        let enabled = Look::new(&state, "missing", WindowAppearance::Dark);
+        assert!(enabled.glass);
+        let previous = DISPLAY_OPTIONS.replace(DisplayOptions {
+            increase_contrast: false,
+            reduce_transparency: true,
+        });
+        let reduced = Look::new(&state, "missing", WindowAppearance::Dark);
+        DISPLAY_OPTIONS.set(DisplayOptions {
+            increase_contrast: true,
+            reduce_transparency: false,
+        });
+        let contrast = Look::new(&state, "missing", WindowAppearance::Dark);
+        DISPLAY_OPTIONS.set(previous);
+        assert!(!contrast.glass);
+        assert!(!reduced.glass);
+        assert!(!enabled.key.same(&reduced.key));
         assert!(Look::new(&state, "missing", WindowAppearance::Dark).glass);
     }
 

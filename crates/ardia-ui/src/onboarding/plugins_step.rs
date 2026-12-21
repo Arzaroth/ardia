@@ -1,10 +1,10 @@
+use crate::primitives::controls::flow_buttons;
+use crate::primitives::tokens::typography::TextRole;
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use ardia_theme::tokens::space;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    prelude::*,
+    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*,
 };
 
 use super::OnboardingWindowView;
@@ -15,7 +15,7 @@ use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::scale::px;
 
 pub const PRESELECTED: [&str; 1] = ["cli"];
-pub const SOON_OPACITY: f32 = 0.6;
+pub const SOON_OPACITY: f32 = ardia_theme::tokens::opacity::MUTED;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -436,11 +436,11 @@ impl OnboardingWindowView {
             let click = self.listen(cx, move |this, window, cx| {
                 this.install_queue(vec![name.clone()], window, cx)
             });
-            div().flex().child(parts::secondary_button(
+            div().flex().child(flow_buttons::secondary_button(
                 SharedString::from(format!("onboarding-plugin-retry-{}", plugin.name)),
                 "Try Again",
                 false,
-                &ink,
+                &ink.actions,
                 click,
             ))
         });
@@ -471,18 +471,14 @@ impl OnboardingWindowView {
                             .flex_col()
                             .gap(px(space::XXS))
                             .child(
-                                div()
-                                    .text_size(px(crate::primitives::tokens::type_size::body()))
-                                    .font_weight(FontWeight::MEDIUM)
+                                TextRole::BodyEmphasis
+                                    .apply(div())
                                     .text_color(ink.title)
                                     .child(SharedString::from(plugin.title.clone())),
                             )
                             .children(status.map(|text| {
-                                div()
-                                    .text_size(px(crate::primitives::tokens::type_size::small()))
-                                    .line_height(
-                                        px(crate::primitives::tokens::line_height::small()),
-                                    )
+                                crate::primitives::tokens::typography::TextRole::Supporting
+                                    .apply(div())
                                     .text_color(ink.row_subtitle)
                                     .when(failure.is_none(), |this| this.truncate())
                                     .child(SharedString::from(text))
@@ -490,11 +486,7 @@ impl OnboardingWindowView {
                     )
                     .when(soon, |this| this.child(parts::tag("Coming soon", &ink)))
                     .when(working, |this| {
-                        this.child(crate::primitives::controls::spinner_with_period(
-                            16.,
-                            ink.subtitle,
-                            Duration::from_millis(ardia_theme::motion::SPINNER_PERIOD_MS / 2),
-                        ))
+                        this.child(crate::primitives::controls::spinner(16., ink.subtitle))
                     })
                     .when(installed && failure.is_none() && !working, |this| {
                         this.child(parts::check_ring(true, false, &ink))

@@ -7,7 +7,9 @@ symbols are published.
 
 ## Where a freeze's frames come from
 
-`app_freeze` on the Mac is sampled by `ardia-profile` (`freeze.rs`, `sampler.rs`), not by the interface code:
+`ardia-profile` samples `app_freeze` on the Mac. `freeze/watch.rs` schedules samples, `freeze/macos.rs` reads
+the main thread and dyld images, and `freeze/walk.rs` follows the frame pointers. `freeze/mod.rs` resolves
+the saved addresses and builds the event signature.
 
 - A watchdog thread wakes when the main run loop goes busy (`runloop.rs` → `freeze::busy_began`) and sleeps until the
   busy stretch reaches the 400 ms event floor. It then suspends the main thread up to 3 times, 100 ms apart, reads its
@@ -29,7 +31,7 @@ symbols are published.
 
 ## How it works
 
-1. **Symbols ship with each build.** `scripts/publish-engine.sh` uploads `ArdiaCore-<key:12>-symbols.tar.xz` and
+1. **Symbols ship with each build.** Engine CI (via `scripts/publish-engine.sh`) uploads `ArdiaCore-<key:12>-symbols.tar.xz` and
    `-uuids.txt` to each `engine-<key:12>` release. Since #2396, `scripts/release.sh` does the same for the app
    (`Ardia-<version>-symbols.tar.xz` and `-uuids.txt` on `v<version>`). See `.agents/guides/releasing-reference.md` › Engines.
 2. **A job names the frames.** `scripts/symbolicate-frames.mjs` runs every hour (`.github/workflows/symbolicate.yml`):

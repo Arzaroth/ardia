@@ -12,6 +12,7 @@
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
+#include "ardia/linux/ac_linux_extensions.h"
 #include "ardia/win/ac_calls.h"
 #include "ardia/win/autoplay.h"
 #include "ardia/win/external_apps.h"
@@ -43,8 +44,6 @@
 #include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
 #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
-#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -53,7 +52,6 @@
 #include "chrome/common/content_restriction.h"
 #include "chrome/common/pref_names.h"
 #include "components/blocked_content/popup_blocker_tab_helper.h"
-#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/performance_manager/public/graph/graph.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
@@ -236,8 +234,12 @@ void MediaCommand(content::WebContents* contents,
   ThawHiddenPage(contents);
   const std::string action = Text(args, "action");
   const std::optional<double> seconds = args.FindDouble("seconds");
-  if (action == "rate" &&
-      (!seconds || !ardia::desktop_media::IsValidPlaybackRate(*seconds))) {
+  if (ardia::desktop::TryHandleDesktopMediaCommand(contents, action, seconds)) {
+    std::move(reply).Run(Ok());
+    return;
+  }
+  if (action == "rate") {
+    ardia::desktop::RunDesktopMediaCommand(contents, action, seconds);
     std::move(reply).Run(Ok());
     return;
   }
@@ -314,29 +316,6 @@ void PageCookies(content::WebContents* contents,
   CallDevTools(contents, "Network.getCookies", std::move(params),
                base::Seconds(1),
                base::BindOnce(&CookiesRead, std::move(reply)));
-}
-
-void Discard(content::WebContents* contents,
-             const base::DictValue& args,
-             Reply reply) {
-  const char* outcome = "refused";
-  if (args.FindBool("unload").value_or(false)) {
-    outcome = "unsupported";
-  } else if (contents->WasDiscarded()) {
-    outcome = "already";
-  } else {
-    auto* unit =
-        resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
-            contents);
-    if (unit &&
-        unit->DiscardTab(::mojom::LifecycleUnitDiscardReason::EXTERNAL) &&
-        contents->WasDiscarded()) {
-      outcome = "discarded";
-    }
-  }
-  base::DictValue result;
-  result.Set("outcome", outcome);
-  std::move(reply).Run(std::move(result));
 }
 
 class TestDevToolsClient
@@ -643,42 +622,132 @@ void ExternalAppForgetCall(content::WebContents* contents,
 
 void ExecuteExtensionActionCall(content::WebContents* contents,
                                 const base::DictValue& args,
-                                Reply reply) {
+                                bool wrap_result,
+                                const ExtensionBrowserHook& on_extension_browser,
+                                ardia::desktop::DesktopTabCallReply reply) {
   base::ListValue values;
   values.Append(Text(args, "extensionId"));
   const std::string shown = webui::ExecuteExtensionAction(contents, &values);
   if (shown.empty()) {
-    std::move(reply).Run(Error("an extension id is required"));
+    std::move(reply).Run(base::Value(Error(
+        wrap_result ? "an extension id is required"
+                    : "executeExtensionAction requires an extension id")));
     return;
   }
-  base::DictValue answer;
-  answer.Set("result", shown);
-  std::move(reply).Run(std::move(answer));
+  if (on_extension_browser) {
+    on_extension_browser.Run(contents);
+  }
+  if (wrap_result) {
+    base::DictValue answer;
+    answer.Set("result", shown);
+    std::move(reply).Run(base::Value(std::move(answer)));
+    return;
+  }
+  std::move(reply).Run(base::Value(shown));
 }
 
 void ActionStatesCall(content::WebContents* contents,
                       const base::DictValue& args,
-                      Reply reply) {
+                      bool wrap_result,
+                      ardia::desktop::DesktopTabCallReply reply) {
   const base::ListValue* ids = args.FindList("ids");
   std::optional<base::DictValue> states =
       ids ? webui::ExtensionActionStatesOf(contents, *ids) : std::nullopt;
   if (!states) {
-    std::move(reply).Run(Error("at most 64 valid extension ids are required"));
+    std::move(reply).Run(base::Value(Error(
+        wrap_result ? "at most 64 valid extension ids are required"
+                    : "actionStates requires at most 64 extension ids")));
     return;
   }
-  base::DictValue answer;
-  answer.Set("result", std::move(*states));
-  std::move(reply).Run(std::move(answer));
+  if (wrap_result) {
+    base::DictValue answer;
+    answer.Set("result", std::move(*states));
+    std::move(reply).Run(base::Value(std::move(answer)));
+    return;
+  }
+  std::move(reply).Run(base::Value(std::move(*states)));
 }
 
 void SidePanelUrlCall(content::WebContents* contents,
                       const base::DictValue& args,
-                      Reply reply) {
-  const std::string url =
-      webui::ExtensionSidePanelUrl(contents, Text(args, "extensionId"));
-  base::DictValue answer;
-  answer.Set("result", url.empty() ? base::Value() : base::Value(url));
-  std::move(reply).Run(std::move(answer));
+                      bool wrap_result,
+                      const ExtensionBrowserHook& on_extension_browser,
+                      ardia::desktop::DesktopTabCallReply reply) {
+  const std::string extension_id = Text(args, "extensionId");
+  if (!wrap_result && !ardia::linux_extensions::ValidExtensionId(extension_id)) {
+    std::move(reply).Run(
+        base::Value(Error("sidePanelUrl requires an extension id")));
+    return;
+  }
+  const std::string url = webui::ExtensionSidePanelUrl(contents, extension_id);
+  if (!url.empty() && on_extension_browser) {
+    on_extension_browser.Run(contents);
+  }
+  if (wrap_result) {
+    base::DictValue answer;
+    answer.Set("result", url.empty() ? base::Value() : base::Value(url));
+    std::move(reply).Run(base::Value(std::move(answer)));
+    return;
+  }
+  std::move(reply).Run(url.empty() ? base::Value() : base::Value(url));
+}
+
+ardia::desktop::DesktopTabCallHooks BuildTabCallHooks(
+    bool wrap_extension_results,
+    ExtensionBrowserHook on_extension_browser) {
+  ardia::desktop::DesktopTabCallHooks hooks;
+  hooks.evaluate = base::BindRepeating(&EvaluateScript);
+  hooks.execute_javascript = base::BindRepeating(
+      [](content::WebContents* tab, const base::DictValue& call_args,
+         ardia::desktop::DesktopTabCallReply callback) {
+        ExecuteJavaScript(tab, call_args, DictReplyFor(std::move(callback)));
+      });
+  hooks.set_frozen = base::BindRepeating(
+      [](content::WebContents* tab, const base::DictValue& call_args,
+         ardia::desktop::DesktopTabCallReply callback) {
+        SetFrozen(tab, call_args, DictReplyFor(std::move(callback)));
+      });
+  hooks.media_command = base::BindRepeating(
+      [](content::WebContents* tab, const base::DictValue& call_args,
+         ardia::desktop::DesktopTabCallReply callback) {
+        MediaCommand(tab, call_args, DictReplyFor(std::move(callback)));
+      });
+  hooks.execute_extension_action = base::BindRepeating(
+      [](bool wrap_result, ExtensionBrowserHook browser_hook,
+         content::WebContents* tab, const base::DictValue& call_args,
+         ardia::desktop::DesktopTabCallReply callback) {
+        ExecuteExtensionActionCall(tab, call_args, wrap_result, browser_hook,
+                                   std::move(callback));
+      },
+      wrap_extension_results, on_extension_browser);
+  hooks.action_states = base::BindRepeating(
+      [](bool wrap_result, content::WebContents* tab,
+         const base::DictValue& call_args,
+         ardia::desktop::DesktopTabCallReply callback) {
+        ActionStatesCall(tab, call_args, wrap_result, std::move(callback));
+      },
+      wrap_extension_results);
+  hooks.side_panel_url = base::BindRepeating(
+      [](bool wrap_result, ExtensionBrowserHook browser_hook,
+         content::WebContents* tab, const base::DictValue& call_args,
+         ardia::desktop::DesktopTabCallReply callback) {
+        SidePanelUrlCall(tab, call_args, wrap_result, browser_hook,
+                         std::move(callback));
+      },
+      wrap_extension_results, std::move(on_extension_browser));
+  hooks.kept_awake = base::BindRepeating([](content::WebContents* tab) {
+    if (!performance_manager::PerformanceManager::IsAvailable()) {
+      return std::vector<int>();
+    }
+    auto page = performance_manager::PerformanceManager::
+        GetPrimaryPageNodeForWebContents(tab);
+    return KeptBy(page.get());
+  });
+  hooks.stop_finding_clear_selection = false;
+  hooks.navigation_entries_display_urls = false;
+  hooks.short_circuit_kept_awake = true;
+  hooks.evaluate_requires_live_frame = false;
+  return hooks;
 }
 
 using Method = void (*)(content::WebContents* contents,
@@ -709,11 +778,6 @@ constexpr NamedMethod kMethods[] = {
 
 }
 
-void UnmarkEngineDevTools(content::WebContents* contents) {
-  performance_manager::PageLiveStateDecorator::SetIsDevToolsOpen(contents,
-                                                                 false);
-}
-
 const content::DevToolsAgentHostClient* EngineDevToolsClient(
     content::WebContents* contents) {
   return ardia::DevToolsAgentClientFor(contents);
@@ -722,7 +786,8 @@ const content::DevToolsAgentHostClient* EngineDevToolsClient(
 bool CallTabMethod(content::WebContents* contents,
                    const std::string& method,
                    const base::DictValue& args,
-                   Reply& reply) {
+                   Reply& reply,
+                   ExtensionBrowserHook on_extension_browser) {
   auto pending = std::make_shared<std::optional<Reply>>(std::move(reply));
   ardia::desktop::DesktopTabCallReply done = base::BindOnce(
       [](std::shared_ptr<std::optional<Reply>> pending, base::Value value) {
@@ -733,57 +798,8 @@ bool CallTabMethod(content::WebContents* contents,
         pending->reset();
       },
       pending);
-  ardia::desktop::DesktopTabCallHooks hooks;
-  hooks.evaluate = base::BindRepeating(&EvaluateScript);
-  hooks.execute_javascript = base::BindRepeating(
-      [](content::WebContents* tab, const base::DictValue& call_args,
-         ardia::desktop::DesktopTabCallReply callback) {
-        ExecuteJavaScript(tab, call_args, DictReplyFor(std::move(callback)));
-      });
-  hooks.set_frozen = base::BindRepeating(
-      [](content::WebContents* tab, const base::DictValue& call_args,
-         ardia::desktop::DesktopTabCallReply callback) {
-        SetFrozen(tab, call_args, DictReplyFor(std::move(callback)));
-      });
-  hooks.discard = base::BindRepeating(
-      [](content::WebContents* tab, const base::DictValue& call_args,
-         ardia::desktop::DesktopTabCallReply callback) {
-        Discard(tab, call_args, DictReplyFor(std::move(callback)));
-      });
-  hooks.media_command = base::BindRepeating(
-      [](content::WebContents* tab, const base::DictValue& call_args,
-         ardia::desktop::DesktopTabCallReply callback) {
-        MediaCommand(tab, call_args, DictReplyFor(std::move(callback)));
-      });
-  hooks.execute_extension_action = base::BindRepeating(
-      [](content::WebContents* tab, const base::DictValue& call_args,
-         ardia::desktop::DesktopTabCallReply callback) {
-        ExecuteExtensionActionCall(tab, call_args,
-                                   DictReplyFor(std::move(callback)));
-      });
-  hooks.action_states = base::BindRepeating(
-      [](content::WebContents* tab, const base::DictValue& call_args,
-         ardia::desktop::DesktopTabCallReply callback) {
-        ActionStatesCall(tab, call_args, DictReplyFor(std::move(callback)));
-      });
-  hooks.side_panel_url = base::BindRepeating(
-      [](content::WebContents* tab, const base::DictValue& call_args,
-         ardia::desktop::DesktopTabCallReply callback) {
-        SidePanelUrlCall(tab, call_args, DictReplyFor(std::move(callback)));
-      });
-  hooks.kept_awake = base::BindRepeating(
-      [](content::WebContents* tab) {
-        if (!performance_manager::PerformanceManager::IsAvailable()) {
-          return std::vector<int>();
-        }
-        auto page = performance_manager::PerformanceManager::
-            GetPrimaryPageNodeForWebContents(tab);
-        return KeptBy(page.get());
-      });
-  hooks.stop_finding_clear_selection = false;
-  hooks.navigation_entries_display_urls = false;
-  hooks.short_circuit_kept_awake = true;
-  hooks.evaluate_requires_live_frame = false;
+  ardia::desktop::DesktopTabCallHooks hooks =
+      BuildTabCallHooks(true, std::move(on_extension_browser));
   const bool is_tab_op = method == "executeExtensionAction" ||
                          method == "actionStates" ||
                          method == "sidePanelUrl";
@@ -815,6 +831,16 @@ bool CallTabMethod(content::WebContents* contents,
     return true;
   }
   return false;
+}
+
+bool CallTabOp(content::WebContents* contents,
+               const std::string& op,
+               const base::DictValue& args,
+               ValueReply& reply,
+               ExtensionBrowserHook on_extension_browser) {
+  ardia::desktop::DesktopTabCallHooks hooks =
+      BuildTabCallHooks(false, std::move(on_extension_browser));
+  return ardia::desktop::DispatchDesktopTabOp(contents, op, args, reply, hooks);
 }
 
 }

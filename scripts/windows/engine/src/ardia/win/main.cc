@@ -12,15 +12,20 @@
 
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_memory_policy.h"
+#include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
+#include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "ardia/win/api.h"
 #include "ardia/win/external_apps.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/host.h"
 #include "ardia/win/kept_pages.h"
+#include "ardia/win/launch_features.h"
 #include "ardia/win/launch_guard.h"
+#include "ardia/win/page_links.h"
 #include "ardia/win/renderer_efficiency.h"
 #include "ardia/win/test_gate.h"
 #include "ardia/win/webui/webui_mode.h"
@@ -61,6 +66,9 @@
 #include "content/public/common/content_switches.h"
 #include "media/base/media_switches.h"
 #include "url/gurl.h"
+
+extern void (*g_ardia_linux_page_host_binder)(
+    content::RenderFrameHost&, blink::AssociatedInterfaceRegistry&);
 
 namespace base {
 extern bool (*g_ardia_pre_translate_message)(const MSG& msg);
@@ -121,12 +129,71 @@ bool Set(const std::wstring& value) {
 void AddFeatures(base::CommandLine* command_line,
                  const char* switch_name,
                  std::string_view features) {
-  std::string all = command_line->GetSwitchValueASCII(switch_name);
-  if (!all.empty()) {
-    all.push_back(',');
+  const std::string existing = ardia_win::launch_features::AllSwitchValues(
+      command_line->argv(), switch_name,
+      command_line->GetSwitchValueASCII(switch_name));
+  const std::string merged =
+      ardia_win::launch_features::Merged(switch_name, existing, features);
+  command_line->RemoveSwitch(switch_name);
+  if (!merged.empty()) {
+    command_line->AppendSwitchASCII(switch_name, merged);
   }
-  all.append(features);
-  command_line->AppendSwitchASCII(switch_name, all);
+}
+
+void AddDefaultDisabledFeatures(base::CommandLine* command_line,
+                                std::string_view features) {
+  size_t enable_count = 0;
+  const std::string existing_enable =
+      ardia_win::launch_features::AllSwitchValues(
+          command_line->argv(), switches::kEnableFeatures,
+          command_line->GetSwitchValueASCII(switches::kEnableFeatures),
+          &enable_count);
+  if (enable_count > 1) {
+    command_line->RemoveSwitch(switches::kEnableFeatures);
+    if (!existing_enable.empty()) {
+      command_line->AppendSwitchASCII(switches::kEnableFeatures,
+                                      existing_enable);
+    }
+  }
+  const std::string existing_disable =
+      ardia_win::launch_features::AllSwitchValues(
+          command_line->argv(), switches::kDisableFeatures,
+          command_line->GetSwitchValueASCII(switches::kDisableFeatures));
+  const std::string merged = ardia_win::launch_features::Merged(
+      switches::kDisableFeatures, existing_disable, features,
+      switches::kEnableFeatures, existing_enable);
+  command_line->RemoveSwitch(switches::kDisableFeatures);
+  if (!merged.empty()) {
+    command_line->AppendSwitchASCII(switches::kDisableFeatures, merged);
+  }
+}
+
+void AddDefaultEnabledFeatures(base::CommandLine* command_line,
+                               std::string_view features) {
+  size_t disable_count = 0;
+  const std::string existing_disable =
+      ardia_win::launch_features::AllSwitchValues(
+          command_line->argv(), switches::kDisableFeatures,
+          command_line->GetSwitchValueASCII(switches::kDisableFeatures),
+          &disable_count);
+  if (disable_count > 1) {
+    command_line->RemoveSwitch(switches::kDisableFeatures);
+    if (!existing_disable.empty()) {
+      command_line->AppendSwitchASCII(switches::kDisableFeatures,
+                                      existing_disable);
+    }
+  }
+  const std::string existing_enable =
+      ardia_win::launch_features::AllSwitchValues(
+          command_line->argv(), switches::kEnableFeatures,
+          command_line->GetSwitchValueASCII(switches::kEnableFeatures));
+  const std::string merged = ardia_win::launch_features::Merged(
+      switches::kEnableFeatures, existing_enable, features,
+      switches::kDisableFeatures, existing_disable);
+  command_line->RemoveSwitch(switches::kEnableFeatures);
+  if (!merged.empty()) {
+    command_line->AppendSwitchASCII(switches::kEnableFeatures, merged);
+  }
 }
 
 constexpr char kProfileDiskCacheBytes[] = "536870912";
@@ -268,8 +335,18 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
   command_line->AppendSwitch("keep-old-history");
   AddFeatures(command_line, switches::kDisableFeatures,
               "CalculateNativeWinOcclusion,SettingsGlowupJourneys");
+  AddDefaultDisabledFeatures(command_line,
+                             ardia_win::launch_features::kFrozenTabMemoryPoll);
   AddFeatures(command_line, switches::kEnableFeatures, "WebContentsDiscard");
   AddDiskCacheSizeSwitch(command_line);
+  if (!command_line->HasSwitch("energy-saver-fps-limit")) {
+    command_line->AppendSwitchASCII("energy-saver-fps-limit", "9001");
+  }
+  AddFeatures(command_line, switches::kEnableFeatures,
+              ardia_win::launch_features::kV8HighPriorityThreads);
+  AddDefaultEnabledFeatures(command_line,
+                            ardia_win::launch_features::kCanvas2dDeferredFlush);
+  ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   std::wstring data_dir = Environment(L"ARDIA_DATA_DIR");
   while (!data_dir.empty() &&
          (data_dir.back() == L'\\' || data_dir.back() == L'/')) {
@@ -452,11 +529,24 @@ void FailStart(const std::wstring& reason) {
 }
 
 std::wstring AppRefusal(HMODULE module, int result) {
-  auto failure = reinterpret_cast<ArdiaAppStartFailureFunction>(
-      ::GetProcAddress(module, "ArdiaAppStartFailure"));
-  const wchar_t* text = failure ? failure() : nullptr;
-  std::wstring reason = text && *text ? std::wstring(text)
-                                      : std::wstring(L"The app stopped while starting");
+  std::wstring reason;
+  if (auto failure = reinterpret_cast<ArdiaAppStartFailureFunction>(
+          ::GetProcAddress(module, ARDIA_APP_START_FAILURE_SYMBOL))) {
+    const wchar_t* text = failure();
+    if (text && *text) {
+      reason = text;
+    }
+  } else if (auto narrow = reinterpret_cast<ArdiaAppStartFailureTextFunction>(
+                 ::GetProcAddress(module,
+                                  ARDIA_APP_START_FAILURE_TEXT_SYMBOL))) {
+    const char* utf8 = narrow();
+    if (utf8 && *utf8) {
+      reason = base::UTF8ToWide(utf8);
+    }
+  }
+  if (reason.empty()) {
+    reason = L"The app stopped while starting";
+  }
   return reason + L" (code " + std::to_wstring(result) + L").";
 }
 
@@ -504,12 +594,19 @@ bool StartApp() {
     return false;
   }
   auto start = reinterpret_cast<ArdiaAppStartFunction>(
-      ::GetProcAddress(app.module, "ArdiaAppStart"));
+      ::GetProcAddress(app.module, ARDIA_APP_START_SYMBOL));
+  auto abi_version = reinterpret_cast<ArdiaAppAbiVersionFunction>(
+      ::GetProcAddress(app.module, ARDIA_APP_ABI_VERSION_SYMBOL));
   app.pre_translate = reinterpret_cast<ArdiaAppPreTranslateFunction>(
-      ::GetProcAddress(app.module, "ArdiaAppPreTranslateMessage"));
+      ::GetProcAddress(app.module, ARDIA_APP_PRE_TRANSLATE_MESSAGE_SYMBOL));
   app.stop = reinterpret_cast<ArdiaAppStopFunction>(
-      ::GetProcAddress(app.module, "ArdiaAppStop"));
+      ::GetProcAddress(app.module, ARDIA_APP_STOP_SYMBOL));
   if (!start) {
+    FailStart(L"Ardia's app library doesn't match its engine.");
+    return false;
+  }
+  const uint32_t app_abi = abi_version ? abi_version() : 1u;
+  if (app_abi < ARDIA_ENGINE_API_MIN_VERSION) {
     FailStart(L"Ardia's app library doesn't match its engine.");
     return false;
   }
@@ -517,11 +614,14 @@ bool StartApp() {
   if (!traced.empty()) {
     _wfopen_s(&InputTrace(), traced.c_str(), L"w");
   }
-  int result = start(EngineApi());
-  if (result != 0) {
+  BeginApiStart();
+  const int32_t result = start(app_abi == 1u ? EngineApiV1() : EngineApi());
+  if (result != ARDIA_APP_START_OK) {
+    FinishApiStart(false);
     FailStart(AppRefusal(app.module, result));
     return false;
   }
+  FinishApiStart(true);
   app.started = true;
   base::g_ardia_pre_translate_message = &PreTranslate;
   return true;
@@ -530,10 +630,13 @@ bool StartApp() {
 void StopApp() {
   App& app = TheApp();
   base::g_ardia_pre_translate_message = nullptr;
+  BeginApiStop();
   if (app.started && app.stop) {
     app.stop();
   }
   app.started = false;
+  FinishApiStop();
+  Host::Get()->Stop();
 }
 
 class MainParts : public ChromeBrowserMainExtraParts {
@@ -557,6 +660,7 @@ class MainParts : public ChromeBrowserMainExtraParts {
     NoteLaunchGuard();
     ClaimGuardUntilOwned(kClaimAttempts);
     Host::Get()->Start();
+    ardia::InstallCliConsoleRing();
     ardia::InstallCliNetworkRing();
     WatchEngineEvents();
     if (!StartApp()) {
@@ -607,6 +711,7 @@ class WebUIMainParts : public ChromeBrowserMainExtraParts {
                    "not loaded");
     ClaimGuardUntilOwned(kClaimAttempts);
     StartRendererEfficiency();
+    ardia::InstallCliConsoleRing();
     ardia::InstallCliNetworkRing();
     base::g_ardia_pre_translate_message = &WebUIShellPreTranslate;
     OpenWebUIShell();
@@ -725,6 +830,7 @@ void RelaunchIntoWebUIProfile() {
 
 void InstallWinAgentHooks() {
   ardia::InstallCliTabInterceptors();
+  ardia::InstallCliVisibleTabs();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
   static auto* previous_prompt = g_ardia_create_permission_prompt;
@@ -768,7 +874,17 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
   command_line->AppendSwitch(switches::kHideCrashRestoreBubble);
   AddFeatures(command_line, switches::kDisableFeatures,
               "CalculateNativeWinOcclusion");
+  AddDefaultDisabledFeatures(command_line,
+                             ardia_win::launch_features::kFrozenTabMemoryPoll);
   AddDiskCacheSizeSwitch(command_line);
+  if (!command_line->HasSwitch("energy-saver-fps-limit")) {
+    command_line->AppendSwitchASCII("energy-saver-fps-limit", "9001");
+  }
+  AddFeatures(command_line, switches::kEnableFeatures,
+              ardia_win::launch_features::kV8HighPriorityThreads);
+  AddDefaultEnabledFeatures(command_line,
+                            ardia_win::launch_features::kCanvas2dDeferredFlush);
+  ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
     command_line->AppendSwitch(switches::kMuteAudio);
@@ -800,6 +916,8 @@ bool Relaunched(const base::CommandLine& command_line,
   }
   base::DictValue payload;
   payload.Set("urls", std::move(urls));
+  payload.Set("private", command_line.HasSwitch("incognito"));
+  payload.Set("newWindow", command_line.HasSwitch("new-window"));
   Emit("relaunch", std::move(payload));
   return true;
 }
@@ -853,6 +971,7 @@ void BeforeChromeMain() {
   g_ardia_win_frame_view = &CreateHostedFrameView;
   g_ardia_win_add_main_parts = &AddMainParts;
   g_ardia_win_relaunched = &Relaunched;
+  g_ardia_linux_page_host_binder = &PageLinks::RegisterHostBinder;
   InstallExternalAppAsks();
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
   InstallWinAgentHooks();
@@ -868,6 +987,10 @@ void AfterChromeMain(int exit_code) {
 
 const char* TestGateDecision() {
   return TheGate().refusal.c_str();
+}
+
+bool KeepAliveActive() {
+  return KeepAlive() != nullptr;
 }
 
 namespace {

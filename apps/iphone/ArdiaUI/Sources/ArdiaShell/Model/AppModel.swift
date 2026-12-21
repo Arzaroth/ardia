@@ -26,9 +26,11 @@ public final class AppModel {
   public var chosenLook: SpaceLook?
   public var macLook: SpaceLook?
   public var preferredDark: Bool?
+  public var appIconPreviewName = "AppIconPreview-default"
   public var spaceLook: SpaceLook { chosenLook ?? macLook ?? syncedLook }
   public var isIncognito = false
-  public var isSearchClosing = false
+  public private(set) var isSearchClosing = false
+  public private(set) var searchEpoch = 0
   public var onboardingStep: Int?
   public private(set) var outboxWaiting: UInt32 = 0
   public private(set) var presentationOrigin: PresentationOrigin?
@@ -46,6 +48,7 @@ public final class AppModel {
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
   @ObservationIgnored public var pageCommands: (any PageCommands)?
   @ObservationIgnored public var isSyncEnabled: () -> Bool = { false }
+  @ObservationIgnored public var makeSettingsSearch: () -> (any SettingsSearching)? = { nil }
   @ObservationIgnored public var canSearchByVoice: () -> Bool = { true }
   @ObservationIgnored public var restoreArchivedTab: (String) -> Bool = { _ in false }
   @ObservationIgnored public var airTraffic: AirTrafficStore?
@@ -108,12 +111,25 @@ public final class AppModel {
     presentationOrigin?.presentation == presentation ? presentationOrigin?.source : nil
   }
 
+  public func beginSearchClose() -> Int {
+    isSearchClosing = true
+    return searchEpoch
+  }
+
+  public func finishSearchClose(_ epoch: Int) {
+    guard isSearchClosing, epoch == searchEpoch else { return }
+    send(.closeSearch)
+  }
+
   public func send(_ event: ShellEvent) {
     let wasOnboarding = shell.isOnboarding
     var next = shell
     next.handle(event)
     if next != shell { shell = next }
-    if isSearchClosing, shell.search == nil || event.opensSearch { isSearchClosing = false }
+    if isSearchClosing, shell.search == nil || event.opensSearch {
+      isSearchClosing = false
+      searchEpoch += 1
+    }
     if event.endsPresentation, let origin = presentationOrigin, !origin.isShowing(in: shell) { presentationOrigin = nil }
     if wasOnboarding, !shell.isOnboarding, let held = heldLink {
       heldLink = nil

@@ -1,18 +1,22 @@
+use crate::primitives::controls::flow_buttons;
+use crate::primitives::tokens::typography::TextRole;
 use ardia_state::Action;
 use ardia_state::actions::ProfilePatch;
 use ardia_state::settings::SettingsPatch;
 use ardia_theme::ProfileColor;
 use ardia_theme::tokens::{radius, space};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, Window, div, img, prelude::*,
+    AnyElement, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    Window, div, img, prelude::*,
 };
 
 use super::OnboardingWindowView;
 use super::flow::{QuestionId, Step};
-use super::parts::{self, BUTTON_HEIGHT};
+use super::parts;
+use super::pins::PinTarget;
 use super::setup_code::{self, SetupChoices};
 use super::source::app_icon;
+use crate::primitives::controls::text_field_box;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
 use crate::scale::px;
 
@@ -39,7 +43,7 @@ impl OnboardingWindowView {
                     text: ink.title,
                     placeholder: ink.steps,
                     caret: ink.title,
-                    selection: ink.tile_border_selected,
+                    selection: ink.p.selection,
                     ..InputStyle::default()
                 },
                 cx,
@@ -82,9 +86,12 @@ impl OnboardingWindowView {
             return;
         };
         let text = input.read(cx).text().to_owned();
-        match setup_code::decode(&text) {
+        match setup_code::decode(&text).and_then(|choices| {
+            let pin_target = self.ensure_pin_target(choices.pins.as_deref().unwrap_or_default())?;
+            self.apply_choices(&choices, pin_target.as_ref())?;
+            Ok(choices)
+        }) {
             Ok(choices) => {
-                self.apply_choices(&choices);
                 let lines = setup_code::describe(&choices);
                 self.adopt_choices(&choices, lines.clone());
                 self.setup_code = Some(SetupCode::Applied(lines));
@@ -99,21 +106,28 @@ impl OnboardingWindowView {
         cx.notify();
     }
 
-    fn apply_choices(&mut self, choices: &SetupChoices) {
+    fn apply_choices(
+        &mut self,
+        choices: &SetupChoices,
+        pin_target: Option<&PinTarget>,
+    ) -> Result<(), &'static str> {
         let settings = choices.settings.clone();
         if !settings.is_empty() {
-            self.host.dispatch(Action::UpdateSettings {
-                patch: SettingsPatch(settings.into_iter().collect()),
-                from_sync: false,
-            });
+            self.host
+                .dispatch(crate::settings::panes::update_settings(SettingsPatch(
+                    settings.into_iter().collect(),
+                )));
         }
         if let Some(color) = choices
             .color
             .as_deref()
             .and_then(|key| ProfileColor::ALL.into_iter().find(|c| c.key() == key))
         {
+            let profile = pin_target
+                .map(|target| target.profile.clone())
+                .unwrap_or_else(|| self.profile());
             self.host.dispatch(Action::UpdateProfile {
-                profile: self.profile(),
+                profile,
                 patch: ProfilePatch {
                     color: Some(color),
                     theme: Some(None),
@@ -121,17 +135,11 @@ impl OnboardingWindowView {
                 },
             });
         }
-        let pins: Vec<String> = choices
-            .pins
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|pin| super::copy::PINNABLE_SITES.iter().any(|s| s.id == pin))
-            .collect();
-        if !pins.is_empty() {
-            self.pin_sites(&pins);
+        if let (Some(target), Some(pins)) = (pin_target, choices.pins.as_deref()) {
+            self.pin_sites_into(target, pins)?;
         }
         self.refresh_state();
+        Ok(())
     }
 
     fn adopt_choices(&mut self, choices: &SetupChoices, lines: Vec<String>) {
@@ -139,6 +147,7 @@ impl OnboardingWindowView {
             self.flow.draft.remove(key);
             self.flow.baseline.remove(key);
         }
+        self.release_settled_layout_owner();
         if choices.color.is_some() {
             self.flow.color_baseline = None;
             self.look_baseline = None;
@@ -157,7 +166,7 @@ impl OnboardingWindowView {
         self.save_progress();
     }
 
-    pub(crate) fn setup_code_section(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn setup_code_section(&self) -> Option<AnyElement> {
         let ink = self.ink();
         match self.setup_code.as_ref()? {
             SetupCode::Applied(_) => Some(super::screens::section_layout(
@@ -167,29 +176,12 @@ impl OnboardingWindowView {
                 &ink,
             )),
             SetupCode::Entering { input, error, .. } => {
-                let input = input.clone();
                 let error = *error;
-                let focus_click = cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                    focus_input(&input, window, cx)
-                });
-                let field_input = match self.setup_code.as_ref() {
-                    Some(SetupCode::Entering { input, .. }) => input.clone(),
-                    _ => return None,
-                };
-                let field = parts::panel(&ink)
+                let field = text_field_box(input, &self.look.p, error.is_some())
                     .id("onboarding-setup-code-field")
                     .h(px(CODE_FIELD_HEIGHT))
-                    .px(px(space::XL))
-                    .bg(ink.row)
-                    .when(error.is_some(), |this| {
-                        this.border_color(ink.tile_border_selected)
-                    })
-                    .flex()
-                    .items_center()
                     .font_family(crate::look::mono_font())
-                    .cursor_text()
-                    .on_click(focus_click)
-                    .child(div().flex_1().child(field_input));
+                    .child(div().flex_1().min_w_0().child(input.clone()));
                 let mut body = vec![field.into_any_element()];
                 if let Some(error) = error {
                     body.push(
@@ -229,20 +221,20 @@ impl OnboardingWindowView {
                     this.after_step(before, window, cx);
                 });
                 Some(vec![
-                    parts::back_button("onboarding-setup-back", &ink, None),
-                    parts::primary_button(
+                    flow_buttons::back_button("onboarding-setup-back", &ink.actions, None),
+                    flow_buttons::primary_button(
                         "onboarding-setup-continue",
                         "Continue",
                         true,
                         false,
-                        &ink,
+                        &ink.actions,
                         go_on,
                     ),
-                    parts::secondary_button(
+                    flow_buttons::secondary_button(
                         "onboarding-setup-review",
                         "Review Each Step",
                         false,
-                        &ink,
+                        &ink.actions,
                         review,
                     ),
                 ])
@@ -252,13 +244,13 @@ impl OnboardingWindowView {
                 let back = self.listen(cx, |this, window, cx| this.close_setup_code(window, cx));
                 let apply = self.listen(cx, |this, window, cx| this.apply_setup_code(window, cx));
                 Some(vec![
-                    parts::back_button("onboarding-setup-back", &ink, Some(back)),
-                    parts::primary_button(
+                    flow_buttons::back_button("onboarding-setup-back", &ink.actions, Some(back)),
+                    flow_buttons::primary_button(
                         "onboarding-setup-apply",
                         "Apply Code",
                         false,
                         empty,
-                        &ink,
+                        &ink.actions,
                         apply,
                     ),
                 ])
@@ -269,21 +261,15 @@ impl OnboardingWindowView {
     pub(crate) fn setup_code_link(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ink = self.ink();
         let open = self.listen(cx, |this, window, cx| this.open_setup_code(window, cx));
-        div()
-            .id("onboarding-setup-code-link")
-            .debug_selector(|| "onboarding-setup-code-link".into())
-            .ml_auto()
-            .h(px(BUTTON_HEIGHT))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(px(crate::primitives::tokens::type_size::body()))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ink.subtitle)
-            .hover(move |s| s.text_color(ink.title))
-            .on_click(open)
-            .child(crate::i18n::t("Have a setup code?"))
-            .into_any_element()
+        flow_buttons::text_link(
+            "onboarding-setup-code-link",
+            crate::i18n::t("Have a setup code?"),
+            ink.subtitle,
+            ink.title,
+        )
+        .ml_auto()
+        .on_click(open)
+        .into_any_element()
     }
 
     pub(crate) fn setup_lines(&self, heading: &str, lines: &[String]) -> AnyElement {
@@ -304,9 +290,8 @@ impl OnboardingWindowView {
                     .flex_col()
                     .gap(px(space::M))
                     .child(
-                        div()
-                            .text_size(px(crate::primitives::tokens::type_size::caption()))
-                            .line_height(px(crate::primitives::tokens::line_height::caption()))
+                        TextRole::Caption
+                            .apply(div())
                             .text_color(ink.subtitle)
                             .child(SharedString::from(heading.to_owned())),
                     )
@@ -322,9 +307,11 @@ impl OnboardingWindowView {
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(px(crate::primitives::tokens::type_size::small()))
-                                    .line_height(px(17.))
+                                    .line_height(px(
+                                        crate::primitives::tokens::line_height::PROSE_SMALL,
+                                    ))
                                     .text_color(ink.title)
-                                    .child(SharedString::from(line.clone())),
+                                    .child(crate::settings::rows::shown_keys(line)),
                             )
                     })),
             )

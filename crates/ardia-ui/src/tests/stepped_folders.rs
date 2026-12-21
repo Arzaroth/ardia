@@ -5,11 +5,11 @@ use ardia_state::model::{TabPin, TileFolder};
 use ardia_state::settings::FolderStyle;
 use ardia_theme::RgbaColor;
 use gpui::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, IntoElement, ParentElement, Pixels, Render,
-    Styled, TestAppContext, Window, div, point, px,
+    AnyWindowHandle, Bounds, Context, IntoElement, ParentElement, Pixels, Render, Styled,
+    TestAppContext, Window, div, point, px,
 };
 
-use super::support::Browser;
+use super::support::{Browser, InWindow, OpenWindow};
 use crate::sidebar::group_list::{FolderPalette, folder_art, folder_palette};
 use crate::sidebar::{folders, motion_clock};
 
@@ -40,12 +40,11 @@ fn drawn<T>(
     read: impl FnOnce(&gpui::Scene, f32) -> T,
 ) -> T {
     cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| {
+    cx.in_window(window, |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         read(window.rendered_scene(), window.scale_factor())
     })
-    .expect("the window is open")
 }
 
 fn folder_paths(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
@@ -61,19 +60,16 @@ fn a_folder_icon_morph_moves_only_when_the_motion_clock_does(cx: &mut TestAppCon
     });
     let window: AnyWindowHandle = view.into();
     let closed = folder_paths(cx, window);
-    view.update(cx, |folder, _, cx| {
+    view.with_view(cx, |folder, _, cx| {
         folder.open = true;
         cx.notify();
-    })
-    .expect("the window is open");
+    });
     let started = folder_paths(cx, window);
     motion_clock::advance(FRAME * 3);
     let midway = folder_paths(cx, window);
     std::thread::sleep(WALL_CLOCK_STALL);
     let after_a_stall = folder_paths(cx, window);
-    motion_clock::advance(Duration::from_millis(
-        crate::sidebar::group_list::folder_art::FOLDER_OPEN_MS,
-    ));
+    motion_clock::advance(crate::sidebar::group_list::folder_art::FOLDER_OPEN);
     let opened = folder_paths(cx, window);
     motion_clock::run_freely();
     assert_eq!(started, closed, "the morph starts from the closed folder");
@@ -137,12 +133,7 @@ fn a_pinned_folder_panel_opens_only_as_fast_as_the_motion_clock(cx: &mut TestApp
             }),
         },
     );
-    browser.act(
-        cx,
-        Action::ActivateTab {
-            tab: active.clone(),
-        },
-    );
+    browser.activate_tab(cx, &active);
     browser.redraw(cx);
     motion_clock::step_by_hand();
     folders::toggle_folder_panel(

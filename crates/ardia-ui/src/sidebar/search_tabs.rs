@@ -9,38 +9,37 @@ use ardia_state::omnibox::url::{display_url, host_of};
 use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, EntryId, Millis, TabId, WindowId};
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, Window, div, point, prelude::*,
+    AnyElement, App, Context, Entity, IntoElement, MouseButton, ParentElement, SharedString,
+    Styled, Window, div, point, prelude::*,
 };
 
 use crate::msg::Msg;
 use crate::primitives::fade_label::fade_label;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
+use crate::primitives::tokens::space;
 use crate::primitives::virtual_list::{self, Align, VirtualItem, virtual_list};
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::chrome::Chrome;
 
 pub const WIDTH: f32 = 560.0;
 pub const TOP: f32 = 56.0;
-pub const EDGE: f32 = 12.0;
+pub const EDGE: f32 = space::L;
 pub const ROW: f32 = 36.0;
 pub const MAX_ROWS: f32 = 10.0;
 pub const FIELD_ROW: f32 = 50.0;
-pub const FIELD_PAD: f32 = 16.0;
-pub const SECTION_PAD: f32 = 6.0;
-pub const LABEL_INSET: f32 = 10.0;
-pub const LABEL_PAD: f32 = 4.0;
-pub const URL_GAP: f32 = 4.0;
-pub const TITLE_LEAD: f32 = 2.0;
+pub const FIELD_PAD: f32 = ardia_theme::tokens::space::XL;
+pub const SECTION_PAD: f32 = ardia_theme::tokens::space::S;
+pub const LABEL_INSET: f32 = ardia_theme::tokens::space::ML;
+pub const LABEL_PAD: f32 = ardia_theme::tokens::space::XS;
+pub const URL_GAP: f32 = ardia_theme::tokens::space::XS;
+pub const TITLE_LEAD: f32 = space::XXS;
 pub const CLOSED_SHOWN: usize = 8;
-pub const PANEL_RADIUS: f32 = 16.0;
-pub const ROW_RADIUS: f32 = 8.0;
-pub const ROW_PAD: f32 = 8.0;
+pub const PANEL_RADIUS: f32 = ardia_theme::tokens::radius::PANEL;
 pub fn title_size() -> f32 {
     crate::primitives::tokens::type_size::title()
 }
-pub const NO_MATCH_PAD: f32 = 16.0;
+pub const NO_MATCH_PAD: f32 = ardia_theme::tokens::space::XL;
 const VIEWPORT_HEIGHT: f32 = ROW * MAX_ROWS + 60.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -792,16 +791,9 @@ fn select(window: String, index: usize) -> impl Fn(&bool, &mut Window, &mut App)
 }
 
 fn section_label(c: &Chrome, title: &'static str) -> AnyElement {
-    div()
-        .px(px(LABEL_INSET))
-        .pt(px(LABEL_PAD))
-        .pb(px(LABEL_PAD))
-        .text_size(px(crate::primitives::tokens::type_size::caption()))
-        .line_height(px(crate::primitives::tokens::line_height::caption()))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c.p.text_secondary)
-        .truncate()
-        .child(SharedString::new_static(title))
+    crate::primitives::controls::section_label(title, c.p)
+        .inset(LABEL_INSET)
+        .spacing(LABEL_PAD, LABEL_PAD)
         .into_any_element()
 }
 
@@ -839,25 +831,19 @@ fn result_row(c: &Chrome, row: &Row, index: usize, selected: bool) -> AnyElement
     let emit = c.emit.clone();
     let click_key = key.clone();
     let url = (!row.url.is_empty()).then(|| format!("— {}", display_url(&row.url)));
-    div()
-        .id(SharedString::from(format!("search-row:{index}")))
-        .debug_selector(move || format!("search-row:{index}"))
-        .flex_none()
-        .h(px(ROW))
-        .px(px(ROW_PAD))
-        .rounded(px(ROW_RADIUS))
-        .flex()
-        .items_center()
-        .gap(px(ROW_PAD))
-        .when(selected, |this| this.bg(p.row_selected))
-        .when(!selected, |this| this.hover(move |s| s.bg(p.row_hover)))
-        .on_hover(select(key, index))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    let pick = select(key, index);
+    crate::primitives::list::ListRow::new(SharedString::from(format!("search-row:{index}")), &p)
+        .label(row.title.clone())
+        .selected(selected)
         .on_click(move |_, window, cx| {
             close(&click_key);
             emit.send(msg.clone(), window, cx);
             window.refresh();
         })
+        .on_hover(move |hovered, window, cx| pick(&hovered, window, cx))
+        .debug_selector(move || format!("search-row:{index}"))
+        .h(px(ROW))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(row_icon(c, row))
         .child(
             div()
@@ -989,7 +975,7 @@ pub fn panel(c: &Chrome) -> Option<AnyElement> {
                 window.refresh();
             })
             .child(
-                crate::primitives::controls::glass_panel("search-tabs", p.glass, PANEL_RADIUS, c.p)
+                c.p.command_panel("search-tabs", PANEL_RADIUS)
                     .debug_selector(|| "search-tabs".into())
                     .absolute()
                     .top(px(TOP))
@@ -1003,7 +989,7 @@ pub fn panel(c: &Chrome) -> Option<AnyElement> {
                             .px(px(FIELD_PAD))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(space::S))
                             .child(
                                 div()
                                     .flex_none()
@@ -1015,7 +1001,7 @@ pub fn panel(c: &Chrome) -> Option<AnyElement> {
                             )
                             .child(div().flex_1().min_w_0().child(input)),
                     )
-                    .child(div().h(px(0.5)).bg(p.divider))
+                    .child(crate::primitives::list::divider(&p, false, space::NONE))
                     .child(
                         div()
                             .id("search-tabs-results")

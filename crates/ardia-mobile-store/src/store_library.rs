@@ -397,10 +397,10 @@ impl Store {
                     rows::open_tabs(conn)?,
                     rows::archived_count(conn)?,
                     rows::received_receipts(conn)?,
-                    settings::Settings::load(conn)?,
+                    settings::load(conn)?,
                 ))
             })?;
-            {
+            let revision = {
                 let mut data = self.tabs.write();
                 let privates = std::mem::take(&mut data.privates);
                 let spaces = data.spaces.clone();
@@ -416,13 +416,15 @@ impl Store {
                     fresh.selected_id = selected_private;
                 }
                 *data = fresh;
-            }
+                self.revision
+                    .fetch_add(1, Ordering::AcqRel)
+                    .saturating_add(1)
+            };
             *self.settings.write() = loaded;
-            let revision = self
-                .revision
-                .fetch_add(1, Ordering::AcqRel)
-                .saturating_add(1);
-            self.emit(StoreEvent::TabsChanged { revision });
+            self.emit(StoreEvent::TabsChanged {
+                revision,
+                change: None,
+            });
             self.emit(StoreEvent::HistoryChanged {
                 change: history::HistoryChange::Reset,
             });

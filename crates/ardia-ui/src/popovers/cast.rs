@@ -1,31 +1,29 @@
 use ardia_state::{Action, TabId};
 use ardia_theme::layout::panel;
-use ardia_theme::tokens::{TypeSize, space};
-use gpui::{
-    AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Point, SharedString, Styled,
-    div, prelude::*, rgba,
-};
+use ardia_theme::tokens::{TypeSize, popover_width, space};
+use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*};
 
 use crate::host_data::{CastDevice, CastDeviceKind, CastPanel};
 use crate::msg::{MenuTarget, Msg};
-use crate::popovers::panel::{
-    PILL_HEIGHT, VALUE_HEIGHT, header, icon_tile, pill, surface, value_button,
-};
-use crate::primitives::controls::spinner;
+use crate::popovers::panel::{PILL_HEIGHT, VALUE_HEIGHT, header, pill, surface};
+use crate::primitives::controls::{ButtonKind, MenuRow, PopUp, PushButton, spinner};
 use crate::primitives::icons::{Icon, icon};
+use crate::primitives::list::ListRow;
+use crate::primitives::shapes::IconTile;
+use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
-pub const WIDTH: f32 = 340.0;
+pub const WIDTH: f32 = popover_width::M;
 pub const LIST_MAX_HEIGHT: f32 = 280.0;
 pub const ROW_MIN_HEIGHT: f32 = 42.0;
 pub const LOCAL_NETWORK_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
 pub const LOCAL_NETWORK_MESSAGE: &str = "Ardia needs Local Network access to find Cast devices.";
 pub const LOCAL_NETWORK_LINK: &str = "Open Local Network Settings";
-pub const LOOKING_MESSAGE: &str =
-    "Looking for devices… Cast devices need to be on the same Wi\u{2011}Fi network as this Mac.";
+pub const LOOKING_MESSAGE: &str = "Looking for devices…";
+const NETWORK_HINT: &str = "Use the same Wi\u{2011}Fi network on both devices.";
 
 pub fn device_icon(kind: CastDeviceKind) -> Icon {
     match kind {
@@ -33,14 +31,6 @@ pub fn device_icon(kind: CastDeviceKind) -> Icon {
         CastDeviceKind::Display => Icon::Display,
         CastDeviceKind::SpeakerGroup => Icon::HifiSpeakers,
         CastDeviceKind::Speaker => Icon::HifiSpeaker,
-    }
-}
-
-fn tile_fill(c: &Chrome) -> Hsla {
-    if c.look.dark {
-        rgba(0xFFFFFF14).into()
-    } else {
-        rgba(0x0000000D).into()
     }
 }
 
@@ -74,34 +64,29 @@ fn device_row(c: &Chrome, tab: &TabId, device: &CastDevice) -> AnyElement {
     let detail = device.detail().to_owned();
     let alarming = !device.issue.is_empty();
     let id = device.id.clone();
-    let hover = p.row_hover;
-    div()
-        .id(SharedString::from(format!("cast-device:{id}")))
-        .debug_selector({
-            let id = id.clone();
-            move || format!("cast-device:{id}")
-        })
+    let row_id = SharedString::from(format!("cast-device:{id}"));
+    let row = if active || busy {
+        ListRow::base(row_id, panel::row_radius())
+    } else {
+        MenuRow::interactive(row_id, device.name.clone(), false, false, p).on_click(c.emit.click(
+            Msg::Cast(crate::host::CastCommand::Start {
+                tab: tab.clone(),
+                device: id.clone(),
+            }),
+        ))
+    };
+    let selector = id.clone();
+    row.flex_none()
+        .debug_selector(move || format!("cast-device:{selector}"))
         .min_h(px(ROW_MIN_HEIGHT))
-        .rounded(px(panel::ROW_RADIUS))
-        .flex()
-        .items_center()
         .gap(px(panel::ICON_GAP))
         .px(px(panel::ROW_PADDING))
         .py(px(space::XS))
-        .when(!active, |this| this.hover(move |style| style.bg(hover)))
-        .when(!active && !busy, |this| {
-            this.cursor_pointer().on_click(c.emit.click(Msg::Cast(
-                crate::host::CastCommand::Start {
-                    tab: tab.clone(),
-                    device: id.clone(),
-                },
-            )))
-        })
-        .child(icon_tile(
-            device_icon(device.kind),
-            if active { p.accent } else { tile_fill(c) },
-            if active { gpui::white() } else { p.icon },
-        ))
+        .child(
+            IconTile::new(device_icon(device.kind), p)
+                .fill(if active { p.accent } else { p.chip_fill })
+                .glyph(if active { p.on_accent } else { p.icon }),
+        )
         .child(
             div()
                 .flex_1()
@@ -109,18 +94,16 @@ fn device_row(c: &Chrome, tab: &TabId, device: &CastDevice) -> AnyElement {
                 .flex()
                 .flex_col()
                 .child(
-                    div()
+                    TextRole::Body
+                        .apply(div())
                         .truncate()
-                        .text_size(px(TypeSize::Body.points()))
-                        .line_height(px(TypeSize::Body.line_height()))
                         .child(SharedString::from(device.name.clone())),
                 )
                 .when(!detail.is_empty(), |this| {
                     this.child(
-                        div()
+                        TextRole::Caption
+                            .apply(div())
                             .truncate()
-                            .text_size(px(TypeSize::Caption.points()))
-                            .line_height(px(TypeSize::Caption.line_height()))
                             .text_color(if alarming {
                                 p.destructive
                             } else {
@@ -158,7 +141,6 @@ fn device_row(c: &Chrome, tab: &TabId, device: &CastDevice) -> AnyElement {
 
 fn permission_message(c: &Chrome) -> AnyElement {
     let p = c.p;
-    let accent = p.accent;
     div()
         .px(px(panel::INSET))
         .pt(px(space::XS))
@@ -172,16 +154,15 @@ fn permission_message(c: &Chrome) -> AnyElement {
                 .child(LOCAL_NETWORK_MESSAGE),
         )
         .child(
-            div()
-                .id("cast-network-settings")
-                .debug_selector(|| "cast-network-settings".into())
-                .text_size(px(TypeSize::Small.points()))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(accent)
-                .cursor_pointer()
-                .hover(|style| style.underline())
-                .on_click(|_, _, cx| cx.open_url(LOCAL_NETWORK_SETTINGS))
-                .child(LOCAL_NETWORK_LINK),
+            div().flex().child(
+                div()
+                    .debug_selector(|| "cast-network-settings".into())
+                    .child(
+                        PushButton::new("cast-network-settings", LOCAL_NETWORK_LINK, p)
+                            .kind(ButtonKind::Link)
+                            .on_click(|_, _, cx| cx.open_url(LOCAL_NETWORK_SETTINGS)),
+                    ),
+            ),
         )
         .into_any_element()
 }
@@ -191,29 +172,47 @@ fn looking(c: &Chrome) -> AnyElement {
     div()
         .debug_selector(|| "cast-looking".into())
         .flex()
-        .items_center()
-        .gap(px(space::M))
+        .items_start()
+        .gap(px(panel::ICON_GAP))
         .px(px(panel::INSET))
-        .pt(px(space::XS))
-        .pb(px(space::XS))
-        .child(spinner(14., p.text_secondary))
+        .py(px(space::XS))
+        .child(
+            div()
+                .debug_selector(|| "cast-looking-spinner".into())
+                .flex_none()
+                .w(px(panel::ICON_SLOT))
+                .h(px(TypeSize::Body.line_height()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(spinner(panel::ICON_SIZE, p.text_secondary)),
+        )
         .child(
             div()
                 .flex_1()
-                .text_size(px(TypeSize::Small.points()))
-                .text_color(p.text_secondary)
-                .child(LOOKING_MESSAGE),
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(space::XS))
+                .whitespace_normal()
+                .child(
+                    TextRole::BodyEmphasis
+                        .apply(div())
+                        .debug_selector(|| "cast-looking-message".into())
+                        .child(crate::i18n::t(LOOKING_MESSAGE)),
+                )
+                .child(
+                    TextRole::Supporting
+                        .apply(div())
+                        .debug_selector(|| "cast-looking-hint".into())
+                        .text_color(p.panel_text.supporting)
+                        .child(crate::i18n::t(NETWORK_HINT)),
+                ),
         )
         .into_any_element()
 }
 
-pub fn sources_anchor(c: &Chrome) -> Point<Pixels> {
-    let at = placement(c);
-    gpui::point(
-        gpui::px(crate::scale::current() * (at.x + at.w - panel::INSET)),
-        gpui::px(crate::scale::current() * (at.y + panel::INSET + panel::ICON_SLOT)),
-    )
-}
+const SOURCES_ANCHOR: &str = "cast-sources";
 
 pub fn cast_popover(c: &Chrome, tab: &TabId, data: Option<&CastPanel>) -> Option<AnyElement> {
     let data = data?;
@@ -226,19 +225,25 @@ pub fn cast_popover(c: &Chrome, tab: &TabId, data: Option<&CastPanel>) -> Option
     let available: Vec<&CastDevice> = data.shown_devices().collect();
     let sources = data.can_screen().then(|| {
         let emit = c.emit.clone();
-        let menu = Msg::Menu(Some((
-            MenuTarget::CastSource(tab.clone()),
-            sources_anchor(c),
-        )));
+        let window_id = c.window.id.clone();
+        let target = MenuTarget::CastSource(tab.clone());
         div()
             .debug_selector(|| "cast-sources".into())
-            .child(value_button(
-                "cast-sources",
-                "Sources",
-                Icon::ChevronDown,
-                p,
-                move |_, window, cx| emit.send(menu.clone(), window, cx),
+            .child(super::drawn_anchor::probe(
+                &c.window.id,
+                SOURCES_ANCHOR,
+                false,
             ))
+            .child(
+                PopUp::new("cast-sources", "Sources", p)
+                    .native(true)
+                    .label("Sources")
+                    .on_click(move |event, window, cx| {
+                        let at = super::drawn_anchor::bounds(&window_id, SOURCES_ANCHOR)
+                            .map_or_else(|| event.position(), |button| button.bottom_left());
+                        emit.send(Msg::Menu(Some((target.clone(), at))), window, cx)
+                    }),
+            )
             .into_any_element()
     });
     let body = if data.permission_rejected {

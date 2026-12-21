@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ardia_state::splits::SplitSide;
 use ardia_state::{Action, GroupId, TabId};
-use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 
 use super::support::{Browser, id_selector as selector};
 use crate::popovers::context_menu::{MenuEntry, MenuItem};
@@ -13,8 +13,8 @@ fn row(tab: &TabId) -> &'static str {
 }
 
 fn drag_to_split(browser: &Browser, cx: &mut TestAppContext, from_tab: &TabId, onto_tab: &TabId) {
-    let from = browser.bounds(cx, row(from_tab)).expect("source row");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let from = browser.drawn(cx, row(from_tab));
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_down(from.center(), MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_move(
         from.center() + point(px(0.), px(12.)),
@@ -22,15 +22,15 @@ fn drag_to_split(browser: &Browser, cx: &mut TestAppContext, from_tab: &TabId, o
         Modifiers::none(),
     );
     visual.run_until_parked();
-    let onto = browser.bounds(cx, row(onto_tab)).expect("target row");
+    let onto = browser.drawn(cx, row(onto_tab));
     let target = point(onto.origin.x + onto.size.width * 0.25, onto.center().y);
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     for _ in 0..2 {
         visual.simulate_mouse_move(target, MouseButton::Left, Modifiers::none());
         visual.run_until_parked();
     }
     std::thread::sleep(Duration::from_millis(
-        crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+        crate::sidebar::drag::SPLIT_HOLD_DEBOUNCE_MS + 40,
     ));
     let drop_at = target + point(px(1.), px(0.));
     visual.simulate_mouse_move(drop_at, MouseButton::Left, Modifiers::none());
@@ -71,14 +71,7 @@ fn dragging_unpinned_tab_onto_sole_pinned_folder_and_unsplitting_restores_both_s
     browser.hold_makes(cx, "split");
     let sole = browser.new_tab(cx, "https://docs.test/");
     let loose = browser.new_tab(cx, "https://loose.test/");
-    browser.act(
-        cx,
-        Action::GroupTabs {
-            tabs: vec![sole.clone()],
-            name: "Docs".into(),
-            pinned: true,
-        },
-    );
+    browser.group_tabs(cx, vec![sole.clone()], "Docs", true);
     let folder = browser
         .state()
         .group_of(sole.as_str())
@@ -121,14 +114,7 @@ fn splitting_sole_pinned_folder_onto_unpinned_converting_and_unsplitting_restore
     let browser = Browser::open(cx);
     let sole = browser.new_tab(cx, "https://docs.test/");
     let loose = browser.new_tab(cx, "https://loose.test/");
-    browser.act(
-        cx,
-        Action::GroupTabs {
-            tabs: vec![sole.clone()],
-            name: "Docs".into(),
-            pinned: true,
-        },
-    );
+    browser.group_tabs(cx, vec![sole.clone()], "Docs", true);
     let folder = browser
         .state()
         .group_of(sole.as_str())

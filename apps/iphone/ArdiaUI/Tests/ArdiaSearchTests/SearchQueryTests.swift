@@ -1,3 +1,4 @@
+import ArdiaDesign
 import ArdiaShell
 import CoreGraphics
 import Foundation
@@ -52,6 +53,19 @@ struct SearchQueryTests {
     #expect(omnibox.calls.isEmpty)
     #expect(sleeper.durations.isEmpty)
     #expect(query.publishedGenerations.count == 1)
+  }
+
+  @Test func `settings keep Browse for Me and the highest ranked suggestions in a full list`() {
+    var items = (0..<SearchTiming.typedLimit).map {
+      OmniboxSuggestion.page(key: "page\($0)", url: "https://example.com/\($0)", title: "", favicon: nil, tabId: nil)
+    }
+    let settings = ["searchEngine", "search"].map {
+      SettingsSearchResult(page: $0, title: $0, path: nil, systemImage: "gear")
+    }
+    func ids() -> [String] { SearchQuery.typedRows(items, browseForMe: "search", settings: settings).map(\.id) }
+    #expect(ids() == ["page0", "settings:searchEngine", "settings:search", "page1", "page2", "page3", "page4", "page5", "browseForMe"])
+    items[0] = .search(key: "query", query: "search", url: "", engine: "Example", suggested: false, bang: false)
+    #expect(ids() == ["query", "settings:searchEngine", "settings:search", "browseForMe", "page1", "page2", "page3", "page4", "page5"])
   }
 
   @Test func `a warm hit on delete never completes inline`() {
@@ -591,8 +605,28 @@ struct SearchGeometryTests {
     #expect(frame.height >= 0)
   }
 
-  @Test func `pins fit four columns on a 402 point screen`() {
-    #expect(PinMetrics.columns(width: 402) == 4)
-    #expect(PinMetrics.columns(width: 320) == 3)
+  @Test func `clear and voice accessories share one slot width and center distance to incognito`() throws {
+    #expect(SearchGeometry.accessorySlot == HitTarget.minimum)
+    #expect(SearchGeometry.accessoryLead == Spacing.small)
+    #expect(SearchGeometry.accessoryCenterDistance == 38)
+    let sources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("Sources/ArdiaSearch")
+    let leaves = try String(contentsOf: sources.appendingPathComponent("Stage/SearchLeaves.swift"), encoding: .utf8)
+    let toggle = try String(contentsOf: sources.appendingPathComponent("Field/IncognitoToggle.swift"), encoding: .utf8)
+    let accessoriesStart = try #require(leaves.range(of: "private var accessories: some View")?.lowerBound)
+    let accessoriesEnd = try #require(leaves.range(of: "IncognitoToggle(", range: accessoriesStart..<leaves.endIndex)?.upperBound)
+    let accessoriesBlock = String(leaves[accessoriesStart..<accessoriesEnd])
+    let helperEnd = try #require(toggle.range(of: "struct IncognitoToggle:")?.lowerBound)
+    let helperBlock = String(toggle[..<helperEnd])
+    #expect(helperBlock.contains(".padding(.leading, SearchGeometry.accessoryLead)"))
+    #expect(helperBlock.contains(".frame(width: SearchGeometry.accessorySlot, height: SearchGeometry.accessorySlot)"))
+    #expect(accessoriesBlock.contains("SearchFieldAccessoryButton("))
+    #expect(accessoriesBlock.contains(#"title: "Clear Text""#))
+    #expect(!accessoriesBlock.contains(".padding(.trailing,"))
+    #expect(toggle.contains("SearchFieldAccessoryButton("))
+    #expect(toggle.contains(#"title: "Voice Search""#))
   }
 }

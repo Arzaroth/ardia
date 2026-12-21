@@ -3,9 +3,8 @@ import re
 import tempfile
 import unittest
 
-from support import VALUES, compile_and_run, method as extract
+from support import VALUES, compile_and_run, method as extract, ROOT
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP_HOST = (ROOT / 'src/ardia/linux/ac_linux_app_host.cc').read_text()
 SHUTDOWN_PATHS = ('  void StopLibrary() {', '  void FailStart(const std::string& reason) {', '  void CommitQuit(bool restart) {')
 
@@ -71,11 +70,20 @@ Lifecycle& TheLifecycle() { static Lifecycle lifecycle; return lifecycle; }
 
 struct WaylandHooks {};
 void InstallWaylandHooks(WaylandHooks) {}
+int extension_install_prompt_uninstalls = 0;
+namespace ardia::desktop {
+void UninstallDesktopExtensionInstallPrompt() { ++extension_install_prompt_uninstalls; }
+}
 void ac_engine_set_event_sink(void*, void*) {}
 class BrowserWindowInterface;
 bool (*g_ardia_linux_defer_quit)() = nullptr;
 void (*g_ardia_linux_before_shutdown)() = nullptr;
 bool (*g_ardia_linux_automation_window)(const BrowserWindowInterface*) = nullptr;
+namespace content { class WebContents; }
+int (*g_ardia_linux_tab_shown)(content::WebContents*) = nullptr;
+bool (*g_ardia_show_tab_for_extension)(content::WebContents*, void*) = nullptr;
+bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*, bool) = nullptr;
+bool PresentsEveryPage(BrowserWindowInterface*, bool) { return true; }
 
 struct Stoppable { void Stop() {} void StopAll() {} void Clear() {} };
 template <class T> struct WeakFactory {
@@ -136,8 +144,11 @@ int main() {
     LaunchedWithRemoteDebugging();
     LinuxAppHost host;
     assert(live_keep_alives == 2);
+    g_ardia_linux_present_companion = &PresentsEveryPage;
     host.StopLibrary();
     assert(app_stops == 1 && host.library_stopped_ && host.quit_committed_);
+    assert(!g_ardia_linux_present_companion);
+    assert(extension_install_prompt_uninstalls == 1);
     assert(!host.keep_alive_ && !remote_debugging_keep_alive && live_keep_alives == 0);
     LaunchedWithRemoteDebugging();
     host.StopLibrary();
@@ -147,7 +158,10 @@ int main() {
   {
     LaunchedWithRemoteDebugging();
     LinuxAppHost host;
+    g_ardia_linux_present_companion = &PresentsEveryPage;
     host.FailStart("library missing");
+    assert(extension_install_prompt_uninstalls == 2);
+    assert(!g_ardia_linux_present_companion);
     assert(!host.keep_alive_ && !remote_debugging_keep_alive && live_keep_alives == 0);
   }
   {

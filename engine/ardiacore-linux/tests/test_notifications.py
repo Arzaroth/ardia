@@ -3,13 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src'
-DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
-LINUX = SOURCE / 'ardia/linux'
-DESKTOP = LINUX.parents[3] / 'ardiacore-desktop' / 'src' / 'ardia' / 'desktop'
-REPO = ROOT.parents[1]
+from support import ROOT, REPO, SOURCE, LINUX, DESKTOP_SOURCE, DESKTOP
 
 
 class NotificationTests(unittest.TestCase):
@@ -43,7 +37,7 @@ class NotificationTests(unittest.TestCase):
 
     def test_the_reply_and_event_shapes_are_the_macs(self):
         notifications = (
-            (REPO / 'crates/ardia-app/src/notifications.rs').read_text()
+            (REPO / 'crates/ardia-app/src/notifications/mod.rs').read_text()
             + '\n'
             + (REPO / 'crates/ardia-webkit/src/notification.rs').read_text()
         )
