@@ -51,8 +51,39 @@ impl RawStack {
         stack
     }
 
-    fn leaf(&self) -> (u64, Option<WaitKind>) {
+    fn leaf(&self) -> Leaf {
         (self.addresses[0], self.wait)
+    }
+}
+
+const MAX_LEAVES: usize = 12;
+
+type Leaf = (u64, Option<WaitKind>);
+
+#[derive(Clone, Copy)]
+struct Leaves {
+    seen: [(u64, Leaf); MAX_LEAVES],
+    len: usize,
+}
+
+impl Leaves {
+    const EMPTY: Leaves = Leaves {
+        seen: [(0, (0, None)); MAX_LEAVES],
+        len: 0,
+    };
+
+    fn push(&mut self, at_ns: u64, leaf: Leaf) {
+        if let Some(slot) = self.seen.get_mut(self.len) {
+            *slot = (at_ns, leaf);
+            self.len += 1;
+        }
+    }
+
+    fn like(&self, leaf: Leaf, from_ns: u64) -> u8 {
+        let same = self.seen[..self.len]
+            .iter()
+            .filter(|(at_ns, seen)| *at_ns >= from_ns && *seen == leaf);
+        u8::try_from(same.count()).unwrap_or(u8::MAX)
     }
 }
 
@@ -65,6 +96,7 @@ struct Pending {
     late_taken: u8,
     progress: Progress,
     mark: Mark,
+    leaves: Leaves,
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +133,7 @@ impl Pending {
         late_taken: 0,
         progress: Progress::EMPTY,
         mark: Mark::EMPTY,
+        leaves: Leaves::EMPTY,
     };
 }
 
@@ -141,15 +174,7 @@ fn take_reading(at_ns: u64, ended_ns: u64, reading: &Reading) -> Captured {
         None => (latest, None),
     };
     let decisive = latest.or(first);
-    let leaf_samples = decisive.map(|decisive| {
-        let kept = pending.stacks[..kept].iter();
-        let late = (pending.late_taken > 0).then_some(&pending.late);
-        let same = kept
-            .chain(late)
-            .filter(|stack| stack.at_ns >= at_ns && stack.leaf() == decisive.leaf())
-            .count();
-        u8::try_from(same).unwrap_or(u8::MAX)
-    });
+    let leaf_samples = decisive.map(|decisive| pending.leaves.like(decisive.leaf(), at_ns));
     let load = if ours {
         pending.mark.load(ended_ns, reading)
     } else {
@@ -507,6 +532,9 @@ fn turn(now_ns: u64, sampler: &mut impl Sampler) -> Wait {
     if let Some(mark) = mark {
         pending.mark = mark;
     }
+    if taken == Taken::Stack {
+        pending.leaves.push(now_ns, stack.leaf());
+    }
     match (taken, late) {
         (Taken::Declined, _) => {
             pending.progress.attempts = MAX_SAMPLES as u8;
@@ -569,9 +597,9 @@ fn report_still_busy(since: u64, now_ns: u64, sampler: &mut impl Sampler) {
             late_stack: Stack::EMPTY,
             wait: latest.and_then(|raw| raw.wait),
             leaf_samples: latest.map(|latest| {
-                let same = kept.iter().filter(|stack| stack.leaf() == latest.leaf());
-                u8::try_from(same.count())
-                    .unwrap_or(u8::MAX)
+                pending
+                    .leaves
+                    .like(latest.leaf(), since)
                     .saturating_add(u8::from(taken == Taken::Stack))
             }),
             load: pending.mark.load(now_ns, &reading),

@@ -254,3 +254,25 @@ fn a_freeze_just_over_the_floor_is_sampled_even_when_the_timer_fires_late() {
     assert_eq!(hang.us, crate::record::HANG_EVENT_FLOOR_US);
     assert_eq!(hang.samples, Some(1));
 }
+
+#[test]
+fn a_live_report_counts_every_late_sample_at_its_place() {
+    let _guard = setup();
+    sampling_for_tests(true);
+    let since = began();
+    let mut fake = Fake::with(&[0x1100]);
+    for at in [300, 400, 500] {
+        turn(since + at * MS, &mut fake);
+    }
+    fake.addresses = vec![0x1300];
+    for at in [1_000, 2_000, 4_000, 8_000, 10_000] {
+        turn(since + at * MS, &mut fake);
+    }
+    let hangs = record::take_queued_hangs();
+    let live = hangs
+        .iter()
+        .find(|hang| hang.ongoing)
+        .expect("a live report");
+    assert_eq!(live.samples, Some(8));
+    assert_eq!(live.leaf_samples, Some(5));
+}
