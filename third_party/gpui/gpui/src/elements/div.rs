@@ -9997,12 +9997,27 @@ mod tests {
         assert_eq!(focused, Some(item_b.id));
     }
 
+    struct ScrollView(Option<AnyElement>);
+
+    impl ScrollView {
+        fn wrap(element: impl IntoElement, cx: &mut App) -> AnyElement {
+            cx.new(|_| ScrollView(Some(element.into_any_element())))
+                .into_any_element()
+        }
+    }
+
+    impl Render for ScrollView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.take().unwrap()
+        }
+    }
+
     #[gpui::test]
     fn padding_across_zero_does_not_create_scroll_overflow(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         cx.update(|window, _| window.set_scale_factor(1.));
         let handle = ScrollHandle::new();
-        cx.draw(Point::default(), size(px(128.), px(128.)), |_, _| {
+        cx.draw(Point::default(), size(px(128.), px(128.)), |_, cx| {
             let container = div()
                 .id("container")
                 .absolute()
@@ -10012,7 +10027,7 @@ mod tests {
                 .overflow_y_scroll()
                 .track_scroll(&handle)
                 .child(div().size_full());
-            div().size_full().child(container)
+            ScrollView::wrap(div().size_full().child(container), cx)
         });
         let child = handle.bounds_for_item(0).unwrap();
         assert_eq!(child.top() - handle.bounds().top(), px(1.));
@@ -10024,7 +10039,7 @@ mod tests {
     fn scroll_extent_uses_containing_width_for_percentage_padding(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         let handle = ScrollHandle::new();
-        cx.draw(Point::default(), size(px(400.), px(100.)), |_, _| {
+        cx.draw(Point::default(), size(px(400.), px(100.)), |_, cx| {
             let container = div()
                 .id("container")
                 .w(px(200.))
@@ -10033,7 +10048,7 @@ mod tests {
                 .overflow_y_scroll()
                 .track_scroll(&handle)
                 .child(div().w_full().h(px(60.)));
-            div().size_full().child(container)
+            ScrollView::wrap(div().size_full().child(container), cx)
         });
         assert_eq!(handle.bounds_for_item(0).unwrap().top(), px(40.));
         assert_eq!(handle.max_offset().y, px(40.));
@@ -10044,7 +10059,7 @@ mod tests {
         let cx = cx.add_empty_window();
         let state = crate::ListState::new(3, crate::ListAlignment::Top, px(0.)).measure_all();
         let handle = crate::UniformListScrollHandle::new();
-        cx.draw(Point::default(), size(px(400.), px(100.)), |_, _| {
+        cx.draw(Point::default(), size(px(400.), px(100.)), |_, cx| {
             let list = crate::list(state.clone(), |_, _, _| div().h(px(20.)).into_any())
                 .size_full()
                 .py(crate::relative(0.1));
@@ -10054,7 +10069,7 @@ mod tests {
             .track_scroll(&handle)
             .size_full()
             .py(crate::relative(0.1));
-            div().size_full().flex().child(list).child(uniform)
+            ScrollView::wrap(div().size_full().flex().child(list).child(uniform), cx)
         });
         assert_eq!(state.max_offset_for_scrollbar().y, px(40.));
         assert_eq!(handle.0.borrow().base_handle.max_offset().y, px(40.));

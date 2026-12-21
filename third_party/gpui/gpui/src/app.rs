@@ -2854,7 +2854,13 @@ impl App {
         window: Option<WindowId>,
     ) {
         if let Some(id) = window.filter(|id| self.windows.contains_key(*id)) {
-            self.ensure_window(entity.entity_id(), id);
+            let replace = self
+                .current_window_by_entity
+                .get(&entity.entity_id())
+                .is_none_or(|existing| !self.windows.contains_key(*existing));
+            if replace {
+                self.current_window_by_entity.insert(entity.entity_id(), id);
+            }
         }
 
         if !self.has_new_entity_observers.get() {
