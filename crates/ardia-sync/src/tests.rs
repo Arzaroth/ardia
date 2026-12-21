@@ -1652,6 +1652,90 @@ fn retiring_a_relay_profile_sends_its_queued_history_before_forgetting_the_scope
 
 #[cfg(unix)]
 #[test]
+fn stopping_with_queued_relay_history_requires_confirmed_access_loss() {
+    use super::relay::stub::{Reply, StubRelay};
+    use serde_json::json;
+
+    for denial in ["unauthorized", "payment_required", "entitlement_expired"] {
+        let response = Arc::new(parking_lot::Mutex::new(None::<(&str, bool)>));
+        let scripted = response.clone();
+        let history = Arc::new(std::sync::OnceLock::<String>::new());
+        let blocked = history.clone();
+        let stub = StubRelay::scripted(move |request| {
+            let Some((code, active)) = *scripted.lock() else {
+                return request.is("POST", blocked.get()?).then_some(Reply::Hang);
+            };
+            if matches!(code, "unauthorized" | "invalid_signature") {
+                return request
+                    .is("GET", "/hello")
+                    .then(|| Reply::Json(401, json!({"error": code})));
+            }
+            if request.is("POST", "/billing/entitlement") {
+                return Some(Reply::Json(
+                    200,
+                    json!({
+                        "active": active,
+                        "in_grace": false,
+                        "status": if active { "active" } else { "canceled" },
+                        "cancel_at_period_end": false,
+                        "token": (code == "entitlement_invalid").then_some("invalid"),
+                    }),
+                ));
+            }
+            request
+                .is("POST", "/ops")
+                .then(|| Reply::Json(402, json!({"error": code})))
+        });
+        let (a, _) = relay_mac("MacBook Pro");
+        let location = ardia_state::sync_api::relay_location(&stub.url);
+        a.engine.turn_on(&location).unwrap();
+        a.cycles(2);
+        let scope = super::history_scope(&a.engine.doc.lock().profiles["default"].sync_id);
+        let tag = a.engine.keys().keys().unwrap().scope_tag(&scope);
+        history.set(format!("/scopes/{tag}/ops")).unwrap();
+        let profile = ProfileId::new("default");
+        let url = "https://ardia.dev/queued-history";
+        a.store
+            .dispatch(Action::RecordVisit {
+                profile: profile.clone(),
+                url: url.into(),
+                title: "Queued History".into(),
+                favicon: None,
+            })
+            .unwrap();
+        a.cycles(1);
+        assert!(super::owes_outgoing(&a.engine.inner.lock().scopes[&scope]));
+        let refused = Some((denial, denial != "entitlement_expired"));
+        *response.lock() = refused;
+        assert!(a.engine.stop_checked(true).is_err(), "{denial}");
+        for code in [
+            "invalid_signature",
+            "entitlement_invalid",
+            "entitlement_required",
+            "entitlement_expired",
+        ] {
+            *response.lock() = Some((code, true));
+            assert!(a.engine.stop_checked(false).is_err(), "{code}");
+            assert!(a.engine.enabled());
+            assert!(super::owes_outgoing(&a.engine.inner.lock().scopes[&scope]));
+        }
+        *response.lock() = refused;
+        assert_eq!(a.engine.stop_checked(false), Ok(()), "{denial}");
+        assert!(!a.engine.enabled());
+        assert!(stored_keys(&a).is_empty());
+        assert!(
+            a.store
+                .snapshot()
+                .history_of(&profile)
+                .unwrap()
+                .get(url)
+                .is_some()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn stopping_relay_sync_drops_its_stream_and_keys_and_queues_no_chain_delete() {
     use super::relay::stub::StubRelay;
     let stub = StubRelay::start();

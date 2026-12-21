@@ -67,11 +67,20 @@ impl Relay {
         serde_json::from_slice(&resp.body).map_err(|_| RelayError::Invalid)
     }
 
-    pub(super) fn try_refresh_entitlement_after_402(&self) -> bool {
+    pub(super) fn try_refresh_entitlement_after_402(&self) -> Result<bool, RelayError> {
         let previous = self.state.lock().entitlement_token.clone();
         match self.fetch_entitlement() {
-            Ok(status) => status.token.is_some() && status.token != previous,
-            Err(_) => false,
+            Ok(status)
+                if !status.active
+                    && !status.in_grace
+                    && status.status != "free"
+                    && status.token.is_none() =>
+            {
+                Err(RelayError::PaymentRequired)
+            }
+            Ok(status) => Ok(status.token.is_some() && status.token != previous),
+            Err(problem) if problem.refusal().is_some() => Err(problem),
+            Err(_) => Ok(false),
         }
     }
 }

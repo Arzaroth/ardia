@@ -68,6 +68,8 @@ impl Relay {
         let resp = self.signed_request(Method::POST, &path, "", body, &[], Some(&recovery_key))?;
         if resp.status.is_success() {
             Ok(())
+        } else if resp.status == reqwest::StatusCode::UNAUTHORIZED {
+            Err(RelayError::Unauthorized)
         } else {
             Err(classify_error(resp.status, &resp.body, &resp.retry_after))
         }

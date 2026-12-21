@@ -92,7 +92,7 @@ impl SyncEngine {
         let device = client.device_id();
         let entropy = secret.recovery_entropy().ok_or(TurnOnError::Unavailable)?;
         match client.bootstrap(entropy) {
-            Err(RelayError::PaymentRequired) => {
+            Err(RelayError::PaymentRequired | RelayError::EntitlementUnverified) => {
                 if !retry && let Err(problem) = self.save_pending_relay(url, device) {
                     self.forget(device);
                     return Err(problem);

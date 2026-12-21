@@ -500,7 +500,10 @@ impl Vault {
     pub fn remove_files(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
         if let Some(relay) = self.relay_link()? {
             let scope_tag = self.keys.scope_tag(scope);
-            return relay.remove_files(&scope_tag, ids).map_err(Into::into);
+            return relay
+                .remove_files(&scope_tag, ids)
+                .inspect_err(|e| self.note_relay_error(e))
+                .map_err(Into::into);
         }
         if let Some(drive) = &self.drive {
             return self.remove_from_drive(drive, scope, ids);
@@ -533,6 +536,7 @@ impl Transport for Vault {
                         .seal(&restored, &scope_tag, id)
                         .map_err(|_| RelayError::Invalid)
                 })
+                .inspect_err(|e| self.note_relay_error(e))
                 .map_err(Into::into);
         }
         let id = ardia_state::sync_engine::sync_core::new_file_id()

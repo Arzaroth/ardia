@@ -3,18 +3,19 @@ use std::sync::Arc;
 
 use ardia_state::sync_engine::sync_core::SyncKeys;
 use ardia_state::sync_engine::{Listing, TransportError};
+use parking_lot::Mutex;
 
 use super::{PlainFolders, Vault};
-use crate::relay::{HelloReply, RELAY_MAX_BLOB_BYTES, Relay, RelayError};
+use crate::relay::{HelloReply, RELAY_MAX_BLOB_BYTES, Relay, RelayError, RelayRefusal};
 use crate::vault_parallel::hide_legacy_passwords;
 
 pub(crate) const RELAY_PAYLOAD_BYTES: usize = RELAY_MAX_BLOB_BYTES - 4096;
 pub(super) const RELAY_KEEPS_CHAINS: &str = "The sync relay has no way to delete a sync chain.";
 pub(super) const RELAY_NAMES_ITS_FILES: &str = "Sync relay uploads choose their own file ids.";
 
-pub(super) enum RelayLink {
-    Ready(Arc<Relay>),
-    KeyUnreadable,
+pub(super) struct RelayLink {
+    client: Option<Arc<Relay>>,
+    refusal: Mutex<Option<RelayRefusal>>,
 }
 
 impl Vault {
@@ -25,7 +26,10 @@ impl Vault {
             ubiquity: Arc::new(PlainFolders),
             sealed_limit: RELAY_MAX_BLOB_BYTES,
             drive: None,
-            relay: Some(relay.map_or(RelayLink::KeyUnreadable, RelayLink::Ready)),
+            relay: Some(RelayLink {
+                client: relay,
+                refusal: Mutex::new(None),
+            }),
         }
     }
 
@@ -34,17 +38,26 @@ impl Vault {
     }
 
     pub(super) fn relay_link(&self) -> Result<Option<&Arc<Relay>>, RelayError> {
-        match &self.relay {
-            None => Ok(None),
-            Some(RelayLink::Ready(relay)) => Ok(Some(relay)),
-            Some(RelayLink::KeyUnreadable) => Err(RelayError::Credentials),
+        self.relay
+            .as_ref()
+            .map(|link| link.client.as_ref().ok_or(RelayError::Credentials))
+            .transpose()
+    }
+
+    pub(super) fn note_relay_error(&self, problem: &RelayError) {
+        if let Some(link) = &self.relay {
+            *link.refusal.lock() = problem.refusal();
         }
+    }
+
+    pub(crate) fn relay_refusal(&self) -> Option<RelayRefusal> {
+        *self.relay.as_ref()?.refusal.lock()
     }
 
     pub(crate) fn relay_hello(&self) -> Option<Result<HelloReply, RelayError>> {
         match self.relay_link() {
             Ok(None) => None,
-            Ok(Some(relay)) => Some(relay.hello()),
+            Ok(Some(relay)) => Some(relay.hello().inspect_err(|e| self.note_relay_error(e))),
             Err(problem) => Some(Err(problem)),
         }
     }
@@ -69,7 +82,7 @@ impl Vault {
         let scope_tag = self.keys.scope_tag(scope);
         let crate::relay::PullResult { fetched, present } = relay
             .pull_scope_with(&scope_tag, is_known)
-            .map_err(TransportError::from)?;
+            .inspect_err(|e| self.note_relay_error(e))?;
         let mut listing = Listing {
             present,
             ..Listing::default()

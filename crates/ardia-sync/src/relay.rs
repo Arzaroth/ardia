@@ -54,6 +54,8 @@ pub enum RelayError {
     Unavailable,
     #[error("This device was removed from sync.")]
     Unauthorized,
+    #[error("This device could not authenticate with the sync relay.")]
+    AuthenticationFailed,
     #[error("This sync chain was not found on the relay.")]
     ChainMissing,
     #[error("Sync relay storage quota was reached.")]
@@ -85,6 +87,24 @@ pub enum RelayError {
     NotFound,
     #[error("An active Ardia Sync subscription is required to upload changes.")]
     PaymentRequired,
+    #[error("Could not verify the Ardia Sync subscription.")]
+    EntitlementUnverified,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RelayRefusal {
+    Revoked,
+    PaymentRequired,
+}
+
+impl RelayError {
+    pub(crate) fn refusal(&self) -> Option<RelayRefusal> {
+        match self {
+            Self::Unauthorized => Some(RelayRefusal::Revoked),
+            Self::PaymentRequired => Some(RelayRefusal::PaymentRequired),
+            _ => None,
+        }
+    }
 }
 
 impl From<RelayError> for TransportError {
@@ -386,7 +406,11 @@ impl Relay {
         if resp.status == StatusCode::PAYMENT_REQUIRED
             && override_key.is_none()
             && !path.contains("/billing/")
-            && self.try_refresh_entitlement_after_402()
+            && matches!(
+                classify_error(resp.status, &resp.body, &resp.retry_after),
+                RelayError::EntitlementUnverified
+            )
+            && self.try_refresh_entitlement_after_402()?
         {
             return self.signed_request_once(method, path, query, body, extra, override_key);
         }
@@ -474,8 +498,10 @@ fn classify_error(status: StatusCode, body: &[u8], retry_after: &Option<u64>) ->
     let val: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let code = val.get("error").and_then(Value::as_str).unwrap_or("");
     match (status, code) {
-        (StatusCode::UNAUTHORIZED, _) => RelayError::Unauthorized,
-        (StatusCode::PAYMENT_REQUIRED, _) => RelayError::PaymentRequired,
+        (StatusCode::UNAUTHORIZED, "unauthorized") => RelayError::Unauthorized,
+        (StatusCode::UNAUTHORIZED, _) => RelayError::AuthenticationFailed,
+        (StatusCode::PAYMENT_REQUIRED, "payment_required") => RelayError::PaymentRequired,
+        (StatusCode::PAYMENT_REQUIRED, _) => RelayError::EntitlementUnverified,
         (StatusCode::NOT_FOUND, "chain_not_found") => RelayError::ChainMissing,
         (StatusCode::NOT_FOUND, "not_found") => RelayError::NotFound,
         (StatusCode::PAYLOAD_TOO_LARGE, _) => RelayError::QuotaExceeded,

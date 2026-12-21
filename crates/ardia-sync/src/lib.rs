@@ -1358,10 +1358,19 @@ impl SyncEngine {
     }
 
     pub fn run_cycle_now(&self, retiring: bool, force_passwords: bool) {
+        self.run_cycle_exclusively(retiring, force_passwords);
+    }
+
+    fn run_cycle_exclusively(
+        &self,
+        retiring: bool,
+        force_passwords: bool,
+    ) -> Option<relay::RelayRefusal> {
         self.exclusively(false, || {
             let _span = ardia_profile::span(ardia_profile::Span::SyncCycle);
-            self.cycle(retiring, force_passwords);
-        });
+            self.cycle(retiring, force_passwords)
+        })
+        .flatten()
     }
 
     fn setting_edits_saved(&self) -> bool {
@@ -1379,9 +1388,9 @@ impl SyncEngine {
         true
     }
 
-    fn cycle(&self, retiring: bool, force_passwords: bool) {
+    fn cycle(&self, retiring: bool, force_passwords: bool) -> Option<relay::RelayRefusal> {
         if !retiring && self.stopping.load(Ordering::Acquire) {
-            return;
+            return None;
         }
         let consent = ardia_telemetry::counts::consent_in_scope();
         self.inner.lock().writer.consent_from(consent.clone());
@@ -1395,13 +1404,13 @@ impl SyncEngine {
                 1,
             );
             self.schedule(Duration::from_millis(AFTER_EDIT_MS));
-            return;
+            return None;
         }
         let (folder, device, setup) = {
             let inner = self.inner.lock();
             let doc = inner.doc.lock();
             if !doc.enabled || inner.status.state == SyncState::Locked {
-                return;
+                return None;
             }
             let setup = inner.writer.based_on().setup.clone();
             #[cfg(test)]
@@ -1410,17 +1419,21 @@ impl SyncEngine {
             began.into_iter().for_each(|began| began(&doc));
             match (doc.folder.clone(), doc.device_id.clone()) {
                 (Some(f), Some(d)) => (f, d, setup),
-                _ => return,
+                _ => return None,
             }
         };
         let _timed = CycleTimer::start(consent.clone());
-        let Some(vault) = self.vault(&folder) else {
-            return;
-        };
+        let vault = self.vault(&folder)?;
         #[cfg(test)]
         let hook = self.hooks.lock().vault_taken.take();
         #[cfg(test)]
         hook.into_iter().for_each(|hook| hook());
+        let finish = || {
+            let saved = self.save_landed();
+            vault
+                .relay_refusal()
+                .filter(|_| saved && self.inner.lock().writer.based_on().setup == setup)
+        };
         let was_offline = self.inner.lock().status.state == SyncState::Offline;
         let (chain, relay_problem) = match vault.relay_hello() {
             None => (vault.status(), None),
@@ -1436,8 +1449,7 @@ impl SyncEngine {
                 let _ = self.journal_offline_edits(&device, setup.as_ref());
             }
             self.publish_chain_gone(chain, &folder, consent.as_ref(), was_offline, relay_problem);
-            self.save();
-            return;
+            return finish();
         }
         let outcome = ardia_telemetry::counts::counting_under(consent.clone(), || {
             self.reseed_pending(&vault, &device, setup.as_ref())
@@ -1446,20 +1458,20 @@ impl SyncEngine {
                 })
         });
         let broken = self.inner.lock().writer.take_broken();
-        match broken {
+        match &broken {
             Some(CommitError::Stale) => {
                 self.reload_from_head();
                 self.schedule(Duration::ZERO);
-                return;
+                return None;
             }
-            Some(CommitError::WrongSetup | CommitError::Closed) => return,
+            Some(CommitError::WrongSetup | CommitError::Closed) => return None,
             Some(problem) => {
                 self.inner.lock().writer.consent_from(consent.clone());
                 if outcome.is_ok() {
                     log::warn!("[sync] cycle couldn't save its state: {problem}");
                     self.publish_status(SyncState::Stalled, Some(problem.to_string()), None);
                     self.save();
-                    return;
+                    return None;
                 }
             }
             None => {}
@@ -1488,10 +1500,16 @@ impl SyncEngine {
                 }));
             }
             Err(problem) => {
-                self.cycle_failed(problem, &vault, &folder, consent.as_ref(), was_offline)
+                let relay_failure =
+                    broken.is_none() && matches!(problem, TransportError::Unreadable(_));
+                self.cycle_failed(problem, &vault, &folder, consent.as_ref(), was_offline);
+                if relay_failure {
+                    return finish();
+                }
             }
         }
         self.save();
+        None
     }
 
     fn cycle_failed(
@@ -2433,8 +2451,9 @@ impl SyncEngine {
             .and_then(google_drive_account)
             .map(str::to_owned);
         if self.status().state != SyncState::Locked {
-            self.run_cycle_now(true, false);
+            let refusal = self.run_cycle_exclusively(true, false);
             if shown.as_deref().and_then(relay_url).is_some()
+                && (delete_data || refusal.is_none())
                 && self.inner.lock().scopes.iter().any(|(scope, state)| {
                     scope.starts_with("p:") && scope.ends_with(":h") && owes_outgoing(state)
                 })
