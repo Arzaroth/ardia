@@ -8531,7 +8531,9 @@ mod tests {
             let mut bridge = world.app.bridge.lock();
             bridge.defer_reload(tab, true);
             bridge.set_link_peek(tab, Instant::now());
-            bridge.focused_link_frames.insert(tab.clone(), "main".into());
+            bridge
+                .focused_link_frames
+                .insert(tab.clone(), "main".into());
             let runtime = bridge.runtime_mut(tab);
             runtime.engine = crate::coordinator::EngineTabState {
                 applied: Some(Default::default()),
