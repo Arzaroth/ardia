@@ -69,7 +69,7 @@ const INTRINSICS = { Set, WeakSet, WeakMap, charCodeAt: String.prototype.charCod
 
 const KEY_BOX = { left: 286, top: 47, size: 24, width: 34, color: "black" };
 
-function frame({ barcodes = true, timers = null, isTop = true, toRGBA = () => null } = {}) {
+function frame({ barcodes = true, timers = null, defersLater = false, isTop = true, toRGBA = () => null } = {}) {
   const sent = [];
   const listeners = {};
   const windowListeners = {};
@@ -136,7 +136,7 @@ function frame({ barcodes = true, timers = null, isTop = true, toRGBA = () => nu
     document,
     send: (kind, data) => sent.push({ kind, data }),
     guard: (fn) => fn,
-    later: (fn) => fn,
+    later: (fn) => (defersLater ? () => timers.push({ fn, ms: 0 }) : fn),
     onReady: (fn) => fn(),
     revealed: () => revealedField,
     addListener: function (type, fn) {
@@ -562,7 +562,7 @@ test("a canvas that never shows a QR code is scanned at most three times", async
 
 test("focus leaving a login field is reported at once, before any deferred check runs, with a rising sequence", () => {
   const timers = [];
-  const page = frame({ timers });
+  const page = frame({ timers, defersLater: true });
   page.configure(LOGIN);
   for (const timer of timers.splice(0)) timer.fn();
   const password = input({ type: "password" });

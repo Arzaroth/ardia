@@ -18,6 +18,7 @@ function badgePage({ native = true, top = true, secure = true, chromeRefuses = f
   const sent = [];
   const nativeCalls = [];
   const timers = [];
+  let nowMs = 1000;
   class Navigator {}
   const navigator = new Navigator();
   const receiverCheck = (self) => (self === navigator ? null : Promise.reject(new TypeError("Illegal invocation")));
@@ -56,7 +57,7 @@ function badgePage({ native = true, top = true, secure = true, chromeRefuses = f
         return Reflect.apply(fn, this, arguments);
       } catch (e) {}
     };
-  new Function("window", "navigator", "isTop", "send", "guard", "apply", "isFinite", "setTimeout", `${helper}${badging}`)(
+  new Function("window", "navigator", "isTop", "send", "guard", "apply", "isFinite", "setTimeout", "Date", `${helper}${badging}`)(
     window,
     navigator,
     top,
@@ -65,10 +66,15 @@ function badgePage({ native = true, top = true, secure = true, chromeRefuses = f
     Reflect.apply,
     Number.isFinite,
     (fn, ms) => timers.push({ fn, ms }),
+    { now: () => nowMs },
   );
   const flush = async () => {
     await settle();
-    while (timers.length) timers.shift().fn();
+    while (timers.length) {
+      const { fn, ms } = timers.shift();
+      nowMs += ms;
+      fn();
+    }
   };
   return { navigator, sent, nativeCalls, timers, flush };
 }
