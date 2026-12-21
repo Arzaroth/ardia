@@ -18,9 +18,6 @@ LINUX_ONLY_ENGINE_OPS = {
     'askBeforeTerminating': 'Windows has no quit confirmation gate yet (#6646); it is a prompt op',
     'answerTerminate': 'answers the askBeforeTerminating prompt, so it lands with that gate (#6646)',
 }
-LINUX_ONLY_ENGINE_HOOKS = {
-    'set_pip_close_pauses_video': 'Windows does not build pip/ac_pip_window.cc, which owns the switch (#8567)',
-}
 LINUX_ONLY_TAB_HOOKS = {
     'focus': 'Windows answers tab.call focus in Host::CallTab, where GiveKeyboard owns the HWND focus dance',
     'native_view': 'the Windows host places page HWNDs itself; a handed-out handle made the app embed it too (#6646)',
@@ -121,8 +118,8 @@ class DesktopHostParityTests(unittest.TestCase):
     def test_windows_wires_every_hook_linux_wires(self):
         self.assertIn('DispatchDesktopEngineOp(op, args, EngineOpHooks())', self.linux_dispatch('Engine'))
         linux_engine = assigned_hooks(body(self.linux, r'DesktopEngineOpHooks EngineOpHooks\(\)'))
-        self.assertIn('ardia::desktop::DesktopEngineOpHooks())', self.win_dispatch('Engine'))
-        self.assertEqual(sorted(linux_engine), sorted(LINUX_ONLY_ENGINE_HOOKS))
+        self.assertIn('DispatchDesktopEngineOp(op, args, hooks)', self.win_dispatch('Engine'))
+        self.assertEqual(linux_engine, assigned_hooks(self.win_dispatch('Engine')))
         linux_window = assigned_hooks(body(self.linux, r'DesktopWindowOpHooks WindowOpHooks\(\)'))
         win_window = assigned_hooks(body(self.win_host, r'DesktopWindowOpHooks Host::WindowOpHooks\(\)'))
         self.assertEqual(sorted(linux_window - win_window), [])

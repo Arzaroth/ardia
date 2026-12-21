@@ -13,7 +13,9 @@ use ardia_ui::host_data::{
 use ardia_ui::{HostCommand, HostTabView, UiHost, UtilityWindowKind};
 use gpui::AnyWindowHandle;
 
-use super::{AppCoordinator, PAGE_DRAW_STATE_SCRIPT, ShellEffect, platform, top_app};
+use super::{AppCoordinator, ShellEffect, platform, top_app};
+
+mod engine;
 
 fn plugin_route(
     v3: Option<&Arc<crate::plugins::v3::Manager>>,
@@ -113,20 +115,7 @@ impl UiHost for AppCoordinator {
         &self,
         tab_id: TabId,
     ) -> futures::channel::oneshot::Receiver<Option<ardia_ui::host::PageDrawState>> {
-        let (tx, rx) = futures::channel::oneshot::channel();
-        let reply = self.evaluate_page(&tab_id, PAGE_DRAW_STATE_SCRIPT);
-        self.spawn(async move {
-            let drawn = reply.await.and_then(|value| {
-                let list = value.as_array()?;
-                Some(ardia_ui::host::PageDrawState {
-                    width: list.first()?.as_f64()?,
-                    height: list.get(1)?.as_f64()?,
-                    full_screen: list.get(2)?.as_bool()?,
-                })
-            });
-            let _ = tx.send(drawn);
-        });
-        rx
+        self.read_page_draw_state(tab_id)
     }
 
     fn move_window_to_display(&self, window_id: WindowId, display: String) {
@@ -177,23 +166,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_engine_command(&self, command: ardia_ui::host::PageEngineCommand) {
-        use ardia_ui::host::PageEngineCommand;
-        match command {
-            PageEngineCommand::OpenIn { tab, engine } => {
-                self.open_page_in_engine(&tab, engine, Some(Some(engine)), true);
-            }
-            PageEngineCommand::Toggle(tab) => self.toggle_engine_of(&tab),
-            PageEngineCommand::Reset(tab) => {
-                let state = self.store.snapshot();
-                let url = state
-                    .tab(tab.as_str())
-                    .map(|tab| ardia_state::engines::current_url(tab).to_owned())
-                    .unwrap_or_default();
-                let engine = ardia_state::engines::recommended_engine_for(&state.settings, &url);
-                self.open_page_in_engine(&tab, engine, Some(None), true);
-            }
-            PageEngineCommand::SetMode(mode) => self.change_engine_mode(mode),
-        }
+        self.run_page_engine_command(command)
     }
 
     fn retiring_page(&self, tab_id: TabId) -> Option<ardia_ui::host::RetiringPage> {
@@ -215,6 +188,10 @@ impl UiHost for AppCoordinator {
 
     fn offers_calendar(&self) -> bool {
         crate::calendar::has_system_source()
+    }
+
+    fn engine_controls(&self) -> ardia_ui::settings::rows::EngineControls {
+        self.available_engine_controls()
     }
 
     fn offers_global_shortcut(&self) -> bool {
@@ -565,7 +542,9 @@ impl UiHost for AppCoordinator {
     }
 
     fn start_dictation(&self) {
-        crate::ntp_extras::start_dictation();
+        if !self.config.background {
+            crate::ntp_extras::start_dictation();
+        }
     }
 
     fn power_up_frame(

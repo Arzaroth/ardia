@@ -2075,6 +2075,7 @@ class InstallPromptData {
 #ifndef ARDIA_CORE_AC_CONTENT_HOOKS_H_
 #define ARDIA_CORE_AC_CONTENT_HOOKS_H_
 inline bool g_ardia_auto_picture_in_picture_off = false;
+inline bool g_ardia_linux_wheel_zoom_off = false;
 namespace content {
 class WebContents;
 bool ArdiaMainFrameHandlesEnterPictureInPicture(WebContents*);
@@ -2714,6 +2715,8 @@ void TestEngineOpsAndInstallPrompt() {
   {
     base::DictValue args;
     args.Set("enabled", false);
+    assert(DispatchDesktopEngineOp("setCommandScrollZoom", args, hooks));
+    assert(g_ardia_linux_wheel_zoom_off);
     auto res = DispatchDesktopEngineOp("setAutoPictureInPicture", args, hooks);
     assert(res && res->is_dict() && res->GetDict().FindBool("ok") == true);
     assert(g_ardia_auto_picture_in_picture_off == true);
@@ -2723,6 +2726,8 @@ void TestEngineOpsAndInstallPrompt() {
     assert(HostContentSettingsMapFactory::GetForProfile(&later_profile)->settings_[ContentSettingsType::AUTO_PICTURE_IN_PICTURE] == CONTENT_SETTING_BLOCK);
 
     args.Set("enabled", true);
+    assert(DispatchDesktopEngineOp("setCommandScrollZoom", args, hooks));
+    assert(!g_ardia_linux_wheel_zoom_off);
     DispatchDesktopEngineOp("setAutoPictureInPicture", args, hooks);
     assert(g_ardia_auto_picture_in_picture_off == false);
     assert(HostContentSettingsMapFactory::GetForProfile(&default_profile)->settings_[ContentSettingsType::AUTO_PICTURE_IN_PICTURE] == CONTENT_SETTING_ALLOW);

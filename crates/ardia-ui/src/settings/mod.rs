@@ -1019,6 +1019,7 @@ impl SettingsWindowView {
         self.login = self.host.open_at_login();
         let official = self.host.official_plugins();
         self.system = rows::System {
+            engine_controls: self.host.engine_controls(),
             default_browser: self.host.default_browser(),
             login_items: self.login.is_some(),
             app_icons: self.host.app_icon_count() >= 2,

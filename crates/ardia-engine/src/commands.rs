@@ -284,6 +284,9 @@ pub enum GlobalCommand {
     SetPagesPickDisplayMedia {
         enabled: bool,
     },
+    SetCommandScrollZoom {
+        enabled: bool,
+    },
     SetAutoPictureInPicture {
         enabled: bool,
     },

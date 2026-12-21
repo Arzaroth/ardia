@@ -40,6 +40,8 @@
 #include "extensions/common/extension.h"
 #include "ui/gfx/image/image.h"
 
+extern bool g_ardia_linux_wheel_zoom_off;
+
 namespace ardia::desktop {
 
 namespace {
@@ -381,6 +383,10 @@ std::optional<base::Value> DispatchDesktopEngineOp(
     std::string_view op,
     const base::DictValue& args,
     const DesktopEngineOpHooks& hooks) {
+  if (op == "setCommandScrollZoom") {
+    g_ardia_linux_wheel_zoom_off = !args.FindBool("enabled").value_or(true);
+    return base::Value(OkDict());
+  }
   if (op == "setAutoPictureInPicture") {
     SetDesktopAutoPictureInPicture(args.FindBool("enabled").value_or(false));
     return base::Value(OkDict());

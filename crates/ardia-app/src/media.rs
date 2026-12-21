@@ -38,6 +38,31 @@ pub struct Wake {
     generation: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AppliedSwitch {
+    #[default]
+    Unknown,
+    Applied(bool),
+    Unsupported,
+}
+
+impl AppliedSwitch {
+    fn needs(self, value: bool) -> bool {
+        self != Self::Unsupported && self != Self::Applied(value)
+    }
+
+    fn result(value: bool, result: ardia_engine::EngineResult<()>) -> Self {
+        match result {
+            Ok(()) => Self::Applied(value),
+            Err(ardia_engine::EngineError::Unsupported(_)) => Self::Unsupported,
+            Err(problem) => {
+                log::debug!("the engine couldn't apply a browser preference: {problem}");
+                Self::Unknown
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct MediaState {
     pub book: MediaBook,
@@ -47,7 +72,8 @@ pub struct MediaState {
     pub waiting_for_wake: HashSet<TabId>,
     pub auto_pip_applied: Option<bool>,
     pub video_upscaling_applied: Option<bool>,
-    pub pip_close_pauses_video_applied: Option<bool>,
+    pub(crate) pip_close: AppliedSwitch,
+    pub(crate) wheel_zoom: AppliedSwitch,
     pub pip_glass_applied: Option<bool>,
     pub(crate) autoplay: autoplay::AutoplayCache,
     pip_caption_style: Option<pip::CaptionStyle>,
@@ -754,14 +780,21 @@ impl AppCoordinator {
         pauses: bool,
         engine: &Arc<dyn BrowserEngine>,
     ) {
-        if self.bridge.lock().media.pip_close_pauses_video_applied == Some(pauses) {
-            return;
+        if self.bridge.lock().media.pip_close.needs(pauses) {
+            let result = engine.set_pip_close_pauses_video(pauses);
+            self.bridge.lock().media.pip_close = AppliedSwitch::result(pauses, result);
         }
-        match engine.set_pip_close_pauses_video(pauses) {
-            Ok(()) => self.bridge.lock().media.pip_close_pauses_video_applied = Some(pauses),
-            Err(problem) => {
-                log::debug!("the engine didn't take the PiP close setting: {problem}")
-            }
+    }
+
+    pub(crate) fn apply_wheel_zoom(&self, enabled: bool, engine: &Arc<dyn BrowserEngine>) {
+        if matches!(
+            engine.backend(),
+            ardia_engine::EngineBackend::Windows | ardia_engine::EngineBackend::Linux
+        ) && self.bridge.lock().media.wheel_zoom.needs(enabled)
+        {
+            let result =
+                engine.global(ardia_engine::GlobalCommand::SetCommandScrollZoom { enabled });
+            self.bridge.lock().media.wheel_zoom = AppliedSwitch::result(enabled, result);
         }
     }
 
@@ -776,7 +809,11 @@ impl AppCoordinator {
     }
 
     pub(crate) fn apply_video_upscaling(&self, enabled: bool, engine: &Arc<dyn BrowserEngine>) {
-        if self.bridge.lock().media.video_upscaling_applied == Some(enabled) {
+        if matches!(
+            engine.backend(),
+            ardia_engine::EngineBackend::Windows | ardia_engine::EngineBackend::Linux
+        ) || self.bridge.lock().media.video_upscaling_applied == Some(enabled)
+        {
             return;
         }
         match engine.set_video_upscaling(enabled) {
@@ -793,6 +830,30 @@ impl AppCoordinator {
         };
         if let Err(problem) = engine.tab_command(engine_tab, command) {
             log::debug!("{tab} didn't take a picture-in-picture command: {problem}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod applied_switch_tests {
+    use super::AppliedSwitch;
+    use ardia_engine::EngineError;
+
+    #[test]
+    fn transient_errors_retry_and_unsupported_switches_stop_for_both_values() {
+        for value in [false, true] {
+            for next in [false, true] {
+                assert!(AppliedSwitch::Unknown.needs(next));
+                assert_eq!(
+                    AppliedSwitch::result(value, Ok(())).needs(next),
+                    value != next
+                );
+                assert!(AppliedSwitch::result(value, Err(EngineError::NotStarted)).needs(next));
+                assert!(
+                    !AppliedSwitch::result(value, Err(EngineError::Unsupported("setting")))
+                        .needs(next)
+                );
+            }
         }
     }
 }

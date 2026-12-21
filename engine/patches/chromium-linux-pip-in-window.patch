@@ -15,6 +15,20 @@
    return VideoOverlayWindowViews::Create(controller);
  }
  
+@@ -2255,7 +2261,13 @@
+ void VideoOverlayWindowViews::CloseAndPauseIfAvailable() {
+   // Only pause the video if play/pause is available.
++#if BUILDFLAG(IS_WIN)
++  extern bool g_ardia_pip_close_pauses_video;
++  const bool should_pause_video =
++      g_ardia_pip_close_pauses_video && show_play_pause_button_;
++#else
+   const bool should_pause_video = !!show_play_pause_button_;
++#endif
+   PictureInPictureWindowManager::GetInstance()->ExitPictureInPictureViaWindowUi(
+       should_pause_video
+           ? PictureInPictureWindowManager::UiBehavior::kCloseWindowAndPauseVideo
+           : PictureInPictureWindowManager::UiBehavior::kCloseWindowOnly);
 --- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
 +++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
 @@ -52,6 +52,8 @@

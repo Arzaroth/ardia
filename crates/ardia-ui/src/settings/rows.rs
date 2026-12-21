@@ -191,7 +191,14 @@ pub enum When {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EngineControls {
+    pub pip_close_unavailable: bool,
+    pub wheel_zoom_unavailable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct System {
+    pub engine_controls: EngineControls,
     pub default_browser: Option<bool>,
     pub login_items: bool,
     pub calendar_source: bool,
@@ -253,6 +260,15 @@ impl Row {
     }
 
     pub fn available_in(&self, system: &System) -> bool {
+        match self.id {
+            "tabs.pipClosePausesVideo" if system.engine_controls.pip_close_unavailable => {
+                return false;
+            }
+            "advanced.commandScrollZoom" if system.engine_controls.wheel_zoom_unavailable => {
+                return false;
+            }
+            _ => {}
+        }
         match self.when {
             When::Unavailable => false,
             When::MacOnly => ardia_state::platform::Platform::current().is_mac(),
@@ -1704,6 +1720,7 @@ mod tests {
 
     fn mac_system() -> System {
         System {
+            engine_controls: EngineControls::default(),
             default_browser: Some(false),
             login_items: true,
             calendar_source: true,
@@ -1743,6 +1760,30 @@ mod tests {
             official_plugins: true,
             official_ai: true,
             ..System::default()
+        }
+    }
+
+    #[test]
+    fn settings_and_search_only_offer_switches_accepted_by_the_engine() {
+        let settings = Settings::default();
+        for pip_close_unavailable in [false, true] {
+            for wheel_zoom_unavailable in [false, true] {
+                let system = System {
+                    engine_controls: EngineControls {
+                        pip_close_unavailable,
+                        wheel_zoom_unavailable,
+                    },
+                    ..windows_system()
+                };
+                for (id, hidden) in [
+                    ("tabs.pipClosePausesVideo", pip_close_unavailable),
+                    ("advanced.commandScrollZoom", wheel_zoom_unavailable),
+                ] {
+                    let item = row(id);
+                    assert_eq!(item.available_in(&system), !hidden, "{id}");
+                    assert_eq!(found_by_title(item, &settings, &system), !hidden, "{id}");
+                }
+            }
         }
     }
 

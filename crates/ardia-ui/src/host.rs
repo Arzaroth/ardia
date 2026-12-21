@@ -1312,6 +1312,10 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
+    fn engine_controls(&self) -> crate::settings::rows::EngineControls {
+        crate::settings::rows::EngineControls::default()
+    }
+
     fn offers_global_shortcut(&self) -> bool {
         false
     }

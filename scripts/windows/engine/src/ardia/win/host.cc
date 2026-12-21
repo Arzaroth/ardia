@@ -88,6 +88,8 @@
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "url/gurl.h"
 
+bool g_ardia_pip_close_pauses_video = false;
+
 extern bool (*g_ardia_linux_unhandled_key)(
     content::WebContents*,
     const input::NativeWebKeyboardEvent&);
@@ -1524,9 +1526,12 @@ void Host::DispatchEngineOp(const base::DictValue& args, ValueReply reply) {
     ardia::desktop::WriteDesktopClipboardText(args, std::move(reply));
     return;
   }
+  ardia::desktop::DesktopEngineOpHooks hooks;
+  hooks.set_pip_close_pauses_video = base::BindRepeating([](bool pauses) {
+    g_ardia_pip_close_pauses_video = pauses;
+  });
   if (std::optional<base::Value> result =
-          ardia::desktop::DispatchDesktopEngineOp(
-              op, args, ardia::desktop::DesktopEngineOpHooks())) {
+          ardia::desktop::DispatchDesktopEngineOp(op, args, hooks)) {
     std::move(reply).Run(std::move(*result));
     return;
   }

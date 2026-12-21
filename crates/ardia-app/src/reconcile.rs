@@ -388,6 +388,7 @@ impl AppCoordinator {
         self.apply_pip_captions(&state.settings, engine.as_ref());
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
+        self.apply_wheel_zoom(state.settings.command_scroll_zoom, &engine);
         self.apply_mouse_gestures(state.settings.mouse_gestures);
         self.apply_middle_click_autoscroll(state.settings.middle_click_autoscroll);
         self.apply_page_scroll_bars(state.settings.page_scroll_bars);
