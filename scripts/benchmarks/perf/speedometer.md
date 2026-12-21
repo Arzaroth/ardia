@@ -154,8 +154,9 @@ iframe is the macOS page script. Deferring it in subframes measured as a 0.8 % r
   `sync/`, `sync.json` and `shared-folders.json` before launch, so a run can't reach the real sync or iCloud Drive
   folders.
 - A copied profile brings its extensions, and those can reach the loopback DevTools port. The harness launches
-  Ardia with `--remote-allow-origins` set to the port's own origin. It stops an Ardia `--profile` arm unless the
-  port refuses a WebSocket from an extension origin. Builds before #12745 always add `--remote-allow-origins=*`,
+  Ardia with `--remote-allow-origins` set to the port's own origin. Before it clones any profile, it starts each
+  Ardia build that has a `--profile` arm once, on an empty profile with that arm's switches. It stops the session
+  unless the port refuses a WebSocket from an extension origin, and it checks again in every run. Builds before #12745 always add `--remote-allow-origins=*`,
   so they can't run a copied profile. The sessions above ran before that guard, on Macs and copies nobody else used.
 - Extensions stay installed only on the Mac whose profile it is. Chromium signs `Secure Preferences` with a
   machine-specific key, so on another Mac a copy loads with no user extensions and only uBO runs. To price an

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createTcpServer } from "node:net";
 import { test } from "node:test";
-import { quitOnSignal, QUIT_SIGNALS, appFingerprint, bundlePids, bundleVersion, plistStrings, readPlist, cpuDelta, RunAborted, suiteFingerprint, waitUnlessFailed, positiveInteger, RUN_TO_END, runIdentity, serve, staleRuns, suiteFile, cpuSeconds, launchArgs, launchEnv, markdown, pairs, processKind, report, rotation, scoreFromMetrics, summarize, openArgs, seedTabs, MIN_SEED_TABS, savedTabCount, scratchDataDir, seedsOnlyFreshProfiles, profileTemplate, cloneProfile, pageSocket, LIVE_MARKERS, waitForLoad, positiveNumber, cloneArgs, profileFingerprint, loadGate, refuseOpenDevtools, handshakeStatus, FOREIGN_ORIGIN, ARDIA_SYNC_STATE } from "./speedometer.mjs";
+import { quitOnSignal, QUIT_SIGNALS, appFingerprint, bundlePids, bundleVersion, plistStrings, readPlist, cpuDelta, RunAborted, suiteFingerprint, waitUnlessFailed, positiveInteger, RUN_TO_END, runIdentity, serve, staleRuns, suiteFile, cpuSeconds, launchArgs, launchEnv, markdown, pairs, processKind, report, rotation, scoreFromMetrics, summarize, openArgs, seedTabs, MIN_SEED_TABS, savedTabCount, scratchDataDir, seedsOnlyFreshProfiles, profileTemplate, cloneProfile, pageSocket, LIVE_MARKERS, waitForLoad, positiveNumber, cloneArgs, profileFingerprint, loadGate, refuseOpenDevtools, handshakeStatus, FOREIGN_ORIGIN, ARDIA_SYNC_STATE, armsToVet, vetBuilds } from "./speedometer.mjs";
 import { writeSeed } from "./seed.mjs";
 
 test("every app leads one round in turn", () => {
@@ -206,6 +206,41 @@ test("Ardia's DevTools port admits only its own origin, and a copied profile sto
   await assert.rejects(refuseOpenDevtools(9471, "ws://127.0.0.1:9471/devtools/browser/x", answering(101)), /any origin drive its DevTools port/);
   await refuseOpenDevtools(9471, "ws://127.0.0.1:9471/devtools/browser/x", answering(403));
   assert.deepEqual(asked[0], [9471, "/devtools/browser/x", FOREIGN_ORIGIN]);
+});
+
+test("each Ardia build with a copied profile is vetted once, Chromium arms and fresh profiles are not", () => {
+  const apps = [
+    { name: "ardia", app: "/A.app" },
+    { name: "ardia-real", app: "/A.app" },
+    { name: "ardia-real-2", app: "/A.app" },
+    { name: "ardia-real-flags", app: "/A.app" },
+    { name: "ardia-new", app: "/B.app" },
+    { name: "helium-real", app: "/H.app" },
+  ];
+  const profiles = new Map(["ardia-real", "ardia-real-2", "ardia-real-flags", "ardia-new", "helium-real"].map((n) => [n, "/t"]));
+  const args = new Map([["ardia-real-flags", ["--remote-allow-origins=*"]]]);
+  assert.deepEqual(armsToVet(apps, profiles, args).map((a) => a.name), ["ardia-real", "ardia-real-flags", "ardia-new"]);
+});
+
+test("an unsafe build stops the session on its empty-profile probe, before any copied profile launches", async () => {
+  const events = [];
+  const instance = (name, status) => ({
+    port: 9471,
+    browserUrl: "ws://127.0.0.1:9471/devtools/browser/x",
+    probe: async () => (events.push(`probe ${name}`), status),
+    stop: async () => events.push(`stop ${name}`),
+  });
+  const statuses = { safe: 403, unsafe: 101, later: 403 };
+  const start = async ({ name }) => (events.push(`start ${name}`), instance(name, statuses[name]));
+  await assert.rejects(vetBuilds([{ name: "safe" }, { name: "unsafe" }, { name: "later" }], start), /any origin drive its DevTools port/);
+  assert.deepEqual(events, ["start safe", "probe safe", "stop safe", "start unsafe", "probe unsafe", "stop unsafe"]);
+  events.length = 0;
+  await vetBuilds([{ name: "safe" }, { name: "later" }], start);
+  assert.deepEqual(events, ["start safe", "probe safe", "stop safe", "start later", "probe later", "stop later"]);
+  const source = readFileSync(new URL("./speedometer.mjs", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("async function run(opt)"));
+  const vetted = body.indexOf("await vetBuilds(armsToVet(");
+  assert.ok(vetted > 0 && vetted < body.indexOf("await runOnce("), "run() vets builds before its first runOnce");
 });
 
 test("the DevTools handshake probe sends the foreign origin and reads the answer's status", async () => {

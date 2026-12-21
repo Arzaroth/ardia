@@ -39,7 +39,8 @@ export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and 
                          holds a live browser's Singleton lock, socket or cookie, or a live Ardia's lock or control socket.
                          A resumed --out refuses runs measured on the template before any of its files changed.
                          Each Ardia clone drops its sync and shared-folder state (sync/, sync.json, shared-folders.json)
-                         before launch, and an Ardia arm stops unless its DevTools port refuses other origins
+                         before launch. Before any copied profile starts, each Ardia build with a --profile arm runs
+                         once on an empty profile, and the session stops unless its DevTools port refuses other origins
   --rounds <n>           rounds (default 5); every app runs once per round, the order rotated each round
   --iterations <n>       Speedometer iterationCount (default 10, the official setting)
   --suites <a,b>         run only these Speedometer suites (default: all, the official setting)
@@ -641,6 +642,54 @@ export function quitOnSignal(signal) {
   });
 }
 
+export function armsToVet(apps, profiles, args = new Map(), env = new Map()) {
+  const seen = new Set();
+  return apps.filter(({ name }) => isArdia(name) && profiles.has(name)).filter(({ name, app }) => {
+    const key = JSON.stringify([app, args.get(name) ?? [], env.get(name) ?? []]);
+    return !seen.has(key) && seen.add(key);
+  });
+}
+
+export async function vetBuilds(arms, start) {
+  for (const arm of arms) {
+    const instance = await start(arm);
+    try {
+      await refuseOpenDevtools(instance.port, instance.browserUrl, instance.probe);
+    } finally {
+      await instance.stop();
+    }
+  }
+}
+
+async function startEmpty({ name, app, out, port, env, args }) {
+  const { executable } = bundleVersion(app);
+  if (mainPid(executable).length) throw new Error(`${name} is already running from ${app}`);
+  if (await json(port, "/json/version")) throw new Error(`port ${port} is already taken`);
+  const dir = join(out, "vet", name);
+  rmSync(dir, { recursive: true, force: true });
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  const environment = launchEnv(name, { home, port, extra: env });
+  const argv = [...openArgs(), ...Object.entries(environment).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", app, "--args", ...launchArgs(name, { home, port, extra: args })];
+  current = { pid: 0, port, app };
+  execFileSync("open", argv);
+  let pid = 0;
+  for (let i = 0; i < 600 && !pid; i++) [pid] = mainPid(executable), pid || (await sleep(50));
+  current = { pid, port, app };
+  const stop = async () => {
+    await quit(pid, port, app);
+    current = null;
+    rmSync(dir, { recursive: true, force: true });
+  };
+  let browserUrl = null;
+  for (let end = Date.now() + 60000; pid && !browserUrl && Date.now() < end; await sleep(200)) browserUrl = (await json(port, "/json/version"))?.webSocketDebuggerUrl;
+  if (!browserUrl) {
+    await stop();
+    throw new Error(`${name} didn't open DevTools on ${port} with an empty profile, so its build can't be vetted before a copied profile runs`);
+  }
+  return { port, browserUrl, stop };
+}
+
 async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, preload, front, tabs, profile, identity }) {
   const { version, executable } = bundleVersion(app);
   if (mainPid(executable).length) throw new Error(`${name} is already running from ${app}`);
@@ -768,8 +817,9 @@ async function run(opt) {
   const done = saved.filter((r) => r.ok);
   const stale = staleRuns(saved, identities);
   if (stale.length) throw new Error(`${runsFile} holds runs measured another way (${stale.join(", ")}): use a new --out`);
-  const server = await serve(opt.suite, opt.pagePort);
   for (const signal of QUIT_SIGNALS) quitOnSignal(signal);
+  await vetBuilds(armsToVet(apps, profiles, args, env), ({ name, app }) => startEmpty({ name, app, out, port: opt.port, env: env.get(name) ?? [], args: args.get(name) ?? [] }));
+  const server = await serve(opt.suite, opt.pagePort);
   const loadTimer = setInterval(() => appendFileSync(join(out, "load.log"), `${new Date().toISOString()} ${loadavg().map((x) => x.toFixed(2)).join(" ")}\n`), 30000);
   try {
     const names = apps.map((a) => a.name);
