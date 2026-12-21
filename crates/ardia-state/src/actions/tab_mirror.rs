@@ -6,6 +6,7 @@ use super::*;
 use crate::tab_share::{family_key, has_own_or_shared_page, shares_tabs};
 use list_folders::ListTabs;
 
+mod dedupe;
 mod list_folders;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -732,18 +733,7 @@ impl Tx<'_> {
             return;
         }
         let groups_by_profile = by_profile(self.s);
-        for (profile, ids) in &groups_by_profile {
-            for id in ids {
-                let Some(w) = self.s.windows.get(id).cloned() else {
-                    continue;
-                };
-                let x = list_section(self.s, &w, profile);
-                if has_duplicates(&x) {
-                    let spec = union(std::slice::from_ref(&x), false);
-                    self.conform_list(id, profile, &spec, Leaving::KeepPages, None);
-                }
-            }
-        }
+        let deduplicated = self.dedupe_lists(prev, &groups_by_profile);
         for (profile, ids) in &groups_by_profile {
             if ids.len() < 2 {
                 continue;
@@ -780,8 +770,8 @@ impl Tx<'_> {
                 .copied()
                 .filter(|i| {
                     let id = &sections[*i].0;
-                    let was = signature(&list_section(prev, &prev.windows[id], profile));
-                    was != sigs[*i]
+                    deduplicated.contains(&(profile.clone(), id.clone()))
+                        || signature(&list_section(prev, &prev.windows[id], profile)) != sigs[*i]
                 })
                 .collect();
             let source = match changed[..] {
