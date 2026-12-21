@@ -41,6 +41,18 @@ test("a missing package is linked once, then loads", () => {
   assert.equal(links, 1);
 });
 
+test("a link that was cut short is finished before anything loads from it", () => {
+  const { root, install } = checkout();
+  install("tool");
+  const marker = join(root, "node_modules", ".ardia-linked-deps.json");
+  writeFileSync(marker, JSON.stringify({ state: "linking" }));
+  let links = 0;
+  const link = () => writeFileSync(marker, JSON.stringify({ state: "linked", links: ++links }));
+  assert.equal(requirePackage("tool", { root, link }), "loaded");
+  assert.equal(requirePackage("tool", { root, link }), "loaded");
+  assert.equal(links, 1);
+});
+
 test("a package that can't be linked names the fix and why; an error inside a package comes through as it is", () => {
   const { root, install } = checkout();
   assert.throws(() => requirePackage("tool", { root, link: () => "no cached install" }), /tool isn't installed in .+; run scripts\/agent\/worktree-setup .+\nno cached install/);

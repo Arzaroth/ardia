@@ -346,7 +346,9 @@ export function relocatedBuilds({ target, worktree }) {
 
 export function readRelocatedUnits(dir) {
   try {
-    const { units, unplaced } = JSON.parse(fs.readFileSync(path.join(dir, RELOCATED_UNITS), "utf8"));
+    const { build, units, unplaced } = JSON.parse(fs.readFileSync(path.join(dir, RELOCATED_UNITS), "utf8"));
+    const meta = readMeta(dir);
+    if (!meta || build.sha !== meta.sha || build.builtAtMs !== meta.builtAtMs) return null;
     return units.every((unit) => !path.isAbsolute(unit) && !unit.split(/[\\/]/).includes("..")) ? { units, unplaced } : null;
   } catch {
     return null;
@@ -532,7 +534,7 @@ export function mainCheckoutOf(dir) {
 function writeMetaFiles(dir, meta, sources, relocated) {
   fs.writeFileSync(path.join(dir, SOURCES), `${JSON.stringify(sources)}\n`);
   fs.writeFileSync(path.join(dir, RELOCATED), `${JSON.stringify(relocated.sources)}\n`);
-  fs.writeFileSync(path.join(dir, RELOCATED_UNITS), `${JSON.stringify({ units: relocated.units, unplaced: relocated.unplaced })}\n`);
+  fs.writeFileSync(path.join(dir, RELOCATED_UNITS), `${JSON.stringify({ build: { sha: meta.sha, builtAtMs: meta.builtAtMs }, units: relocated.units, unplaced: relocated.unplaced })}\n`);
   fs.writeFileSync(path.join(dir, META), `${JSON.stringify(meta, null, 2)}\n`);
 }
 

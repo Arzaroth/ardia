@@ -63,7 +63,7 @@ What it does to <worktree>:
   - In a Cargo workspace, an empty or missing target/ (or $CARGO_TARGET_DIR inside the worktree) is seeded from the
     warm origin/main snapshot with an APFS clone (scripts/agent/warm-main --seed; ARDIA_WARM_SEED=0 skips it).
 
---if-missing  links node_modules only when the worktree has none, never installing anything: from the cached tree
+--if-missing  links node_modules only when the worktree has none or an earlier link was cut short, never installing anything: from the cached tree
            for its install inputs when one exists, else per entry from the main checkout's own install when its inputs
            match (@ardia/* still point into the worktree). A project's own node_modules is refused unless --replace,
            as in setup. scripts/agent/locked cargo and scripts/agent/run call it, and so does a root Node check whose
@@ -698,13 +698,28 @@ function isLinkedWorktree(worktree) {
 
 export function linkIfMissing(worktreeArg, options = {}) {
   const worktree = fs.realpathSync(worktreeArg);
-  const lockDir = identityOf(worktree).gitDir ?? os.tmpdir();
-  return withKernelLock(path.join(lockDir, "ardia-link-deps.lock"), () => linkMissing(worktree, options));
+  return withKernelLock(linkLock(worktree), () => linkMissing(worktree, options));
+}
+
+export function linkLock(worktree) {
+  const { gitDir } = identityOf(worktree);
+  if (gitDir) return path.join(gitDir, "ardia-link-deps.lock");
+  const user = process.getuid?.() ?? os.userInfo().username;
+  return path.join(os.tmpdir(), `ardia-link-deps-${user}-${createHash("sha256").update(worktree).digest("hex").slice(0, 16)}.lock`);
+}
+
+function clearedUnfinishedLink(worktree) {
+  const modules = path.join(worktree, "node_modules");
+  if (!lstatOrNull(modules)?.isDirectory()) return false;
+  if (!markerState(worktree).absent) return !markerState(worktree).unknown && markerOf(worktree).state === "linking";
+  if (!fs.readdirSync(modules).every((name) => name.startsWith(`${MARKER}.`) && name.endsWith(".partial"))) return false;
+  fs.rmSync(modules, { recursive: true, force: true });
+  return true;
 }
 
 function linkMissing(worktree, options) {
   const log = options.log ?? console.log;
-  if (lstatOrNull(path.join(worktree, "node_modules"))) return { linked: false, worktree, reason: "node_modules is already there" };
+  if (lstatOrNull(path.join(worktree, "node_modules")) && !clearedUnfinishedLink(worktree)) return { linked: false, worktree, reason: "node_modules is already there" };
   if (!lstatOrNull(path.join(worktree, "pnpm-lock.yaml"))) return { linked: false, worktree, reason: "no pnpm-lock.yaml" };
   const cacheRoot = path.resolve(options.cacheRoot ?? defaultCacheRoot());
   const runtime = options.runtime ?? runtimeOf();
@@ -724,12 +739,14 @@ function linkMissing(worktree, options) {
   if (!main) return { linked: false, worktree, reason: `no cached install for key ${key} and no main checkout install with the same inputs; run scripts/agent/worktree-setup ${worktree}` };
   checkGuardSlot(worktree);
   const plans = planAll(worktree, main, inputs.projects);
-  const ownDirs = ownInstallDirs(worktree, plans.map((plan) => plan.project), options.replace ?? false);
+  const previous = markerOf(worktree);
+  const managed = (previous?.projects ?? []).map((project) => checkedProject(worktree, project));
+  const ownDirs = ownInstallDirs(worktree, plans.map((plan) => plan.project).filter((project) => !managed.includes(project)), options.replace ?? false);
   const guardPartial = path.join(worktree, `${GUARD_FILE}.${process.pid}.partial`);
   fs.writeFileSync(guardPartial, GUARD_SOURCE, { flag: "wx" });
   fs.renameSync(guardPartial, path.join(worktree, GUARD_FILE));
   for (const dir of ownDirs) fs.rmSync(dir, { recursive: true, force: true });
-  const { marker, links, warnings } = linkInto(worktree, main, key, inputs.projects, plans, null, { source: "main" });
+  const { marker, links, warnings } = linkInto(worktree, main, key, inputs.projects, plans, previous, { source: "main" });
   excludeFromGit(worktree, [GUARD_FILE]);
   log(`worktree-setup: linked ${links} entries in ${marker.projects.length} node_modules folders of ${worktree} from the main checkout's install ${main} (key ${key})`);
   for (const warning of warnings) log(`  warning: ${warning}`);
@@ -987,7 +1004,7 @@ export function main(argv) {
     return status.linked && status.problems.length === 0 ? 0 : 1;
   }
   guardPushes(worktree);
-  setupWorktree(worktree, { ...options, cacheRoot });
+  withKernelLock(linkLock(fs.realpathSync(worktree)), () => setupWorktree(worktree, { ...options, cacheRoot }));
   return 0;
 }
 

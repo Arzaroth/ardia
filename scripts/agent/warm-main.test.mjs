@@ -9,6 +9,7 @@ import {
   LAUNCHD_LABEL,
   META,
   RELOCATED,
+  RELOCATED_UNITS,
   SOURCES,
   UsageError,
   DEFAULT_MIN_FREE_GIB,
@@ -917,4 +918,28 @@ test("a focused build with ardia-test-features resolves the features the workspa
     assert.deepEqual(extra, [], `${crate} would compile these again on a warm target`);
   }
   assert.notDeepEqual([...treeOf(["-p", "ardia-app"])].filter((entry) => !workspaceTree.has(entry)), [], "alone it still differs, so the extra package is what matches them");
+});
+
+test("a list of relocated units that an older sync carried over from another build is ignored for that build's own list", { skip: !onMac && "APFS clones need macOS" }, () => {
+  const base = fresh("carried-over");
+  const env = envFor(base);
+  const { main } = makeCargoRepo(base);
+  const sha = git(main, "rev-parse", "origin/main");
+  const snapshot = makeSnapshot(env.ARDIA_WARM_ROOT, "test", { sha, builtAtMs: Date.now() + 60_000 });
+  const source = "crates/core/src/lib.rs";
+  write(path.join(snapshot, SOURCES), JSON.stringify({ [source]: String(1_000_000n * 1_000_000_000n) }));
+  write(path.join(snapshot, RELOCATED), JSON.stringify([source]));
+  const seed = (name, build) => {
+    write(path.join(snapshot, RELOCATED_UNITS), JSON.stringify({ build, units: ["debug/.fingerprint/gpui-1"], unplaced: [] }));
+    const worktree = path.join(base, name);
+    git(main, "worktree", "add", "-q", "--detach", worktree, "origin/main");
+    const seeded = seedTarget({ dest: path.join(worktree, "target"), worktree, env, home: base });
+    assert.equal(seeded.alignment.aligned, true, seeded.alignment.reason);
+    return { unitKept: fs.existsSync(path.join(worktree, "target", "debug", ".fingerprint", "gpui-1")), sourceBackdated: fs.statSync(path.join(worktree, source)).mtimeMs === 1_000_000_000 };
+  };
+  const { builtAtMs } = readMeta(snapshot);
+  assert.deepEqual(seed("same-build", { sha, builtAtMs }), { unitKept: false, sourceBackdated: true });
+  assert.deepEqual(seed("older-build", { sha, builtAtMs: builtAtMs - 1 }), { unitKept: true, sourceBackdated: false });
+  assert.deepEqual(seed("other-commit", { sha: SHA, builtAtMs }), { unitKept: true, sourceBackdated: false });
+  assert.deepEqual(seed("unstamped", undefined), { unitKept: true, sourceBackdated: false });
 });
