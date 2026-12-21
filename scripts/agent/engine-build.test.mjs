@@ -273,17 +273,23 @@ test("--synced skips apply.sh and --write-args updates release args.gn only when
   const release = join(src, "out/Release_GN_arm64");
   const gnDir = join(src, "buildtools/mac");
   const depot = join(cb, "depot_tools");
+  const fakeBin = join(dir, "bin");
   const calls = join(dir, "calls.log");
   mkdirSync(release, { recursive: true });
   mkdirSync(gnDir, { recursive: true });
   mkdirSync(depot, { recursive: true });
+  mkdirSync(fakeBin, { recursive: true });
   mkdirSync(join(src, "components/neterror/resources/game"), { recursive: true });
   writeFileSync(join(gnDir, "gn"), `#!/bin/sh\necho "gn $*" >> "${calls}"\n`, { mode: 0o755 });
   writeFileSync(join(depot, "autoninja"), `#!/bin/sh\necho "autoninja $*" >> "${calls}"\necho "Build Succeeded"\n`, { mode: 0o755 });
+  writeFileSync(join(fakeBin, "sysctl"), '#!/bin/sh\ncase "$2" in hw.memsize) echo 34359738368 ;; hw.ncpu) echo 8 ;; esac\n', { mode: 0o755 });
+  writeFileSync(join(fakeBin, "stat"), '#!/bin/sh\nif [ "$1" = "-f" ] && [ "$2" = "%l" ]; then echo 1; else exec /usr/bin/stat "$@"; fi\n', { mode: 0o755 });
   chmodSync(join(gnDir, "gn"), 0o755);
   chmodSync(join(depot, "autoninja"), 0o755);
+  chmodSync(join(fakeBin, "sysctl"), 0o755);
+  chmodSync(join(fakeBin, "stat"), 0o755);
 
-  const extra = { AC_CHROMIUM_BUILD: cb, CHROMIUM_SRC: src, AC_ENGINE_BUILD_LOCKED: "1" };
+  const extra = { AC_CHROMIUM_BUILD: cb, CHROMIUM_SRC: src, AC_ENGINE_BUILD_LOCKED: "1", PATH: `${fakeBin}:${env.PATH}` };
   const first = run(t, ["--synced", "--write-args", "--dry-run"], { env: extra });
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stderr, /wrote out\/Release_GN_arm64\/args\.gn/);

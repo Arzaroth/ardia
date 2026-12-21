@@ -264,8 +264,7 @@ write_args() {
     return 1
   fi
   if [[ ! -d "$target" ]]; then
-    mkdir "$target" || return 1
-    [[ -n "$separate" ]] && { : >"$target/$marker" || return 1; }
+    mkdir "$target" && : >"$target/$marker" || return 1
   fi
   if [[ -L "$target/args.gn" ]] || { [[ -e "$target/args.gn" ]] && [[ ! -f "$target/args.gn" ]]; } || { [[ -f "$target/args.gn" ]] && [[ "$(stat -f %l "$target/args.gn")" -gt 1 ]]; }; then
     echo "engine-build: $target/args.gn is a link: refusing to write through it" >&2
