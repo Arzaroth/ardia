@@ -1404,6 +1404,7 @@ jobs:
           out_dir: ${{ runner.temp }}/gpui-ubo
           chrome: ${{ steps.prep.outputs.engine_dir }}/chrome
           save: ${{ steps.ubo.outputs.cache_hit != 'true' && matrix.display == 'X11' }}
+          share: ${{ matrix.display == 'X11' }}
       - name: Package Linux GPUI (CI)
         id: ci-package
         run: |

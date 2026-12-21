@@ -9,6 +9,9 @@ inputs:
   save:
     description: cache the seeded directory (one job per run, on a cache miss)
     default: "false"
+  share:
+    description: publish the seeded directory for macOS release builds under the shared path when no entry has it yet (one job per run, whether or not the seeded directory came from cache)
+    default: "false"
 runs:
   using: composite
   steps:
@@ -23,9 +26,16 @@ runs:
       with:
         path: ${{ inputs.out_dir }}
         key: gpui-ubo-v2-${{ hashFiles('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs') }}
+    - id: shared-hit
+      if: ${{ inputs.share == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: /tmp/ardia-gpui-ubo-seeded
+        key: gpui-ubo-seeded-v1-${{ hashFiles('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs') }}
+        lookup-only: true
     - name: Stage the seed for macOS
       id: shared
-      if: ${{ inputs.save == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      if: ${{ inputs.share == 'true' && steps.shared-hit.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
       shell: bash
       env:
         OUT_DIR: ${{ inputs.out_dir }}
@@ -35,7 +45,7 @@ runs:
         mkdir -p /tmp/ardia-gpui-ubo-seeded
         cp -R "$OUT_DIR/ubo" /tmp/ardia-gpui-ubo-seeded/ubo
         rm -f /tmp/ardia-gpui-ubo-seeded/ubo/.lock
-    - if: ${{ steps.shared.outcome == 'success' && inputs.save == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+    - if: ${{ steps.shared.outcome == 'success' && inputs.share == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: /tmp/ardia-gpui-ubo-seeded

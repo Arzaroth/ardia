@@ -368,6 +368,19 @@ test("macOS release builds restore the seed Linux CI saves under one path every 
   for (const [block] of builds) assert.match(block, /vendor_dir: \$\{\{ env.GPUI_TARGET_DIR \}\}\/gpui-ubo/);
 });
 
+test("Linux CI publishes the shared seed whenever no entry has it yet, even when the seeded directory itself came from cache (#13004)", () => {
+  const save = readFileSync(join(root, ".github/actions/ubo-seed/action.yml"), "utf8");
+  const linux = readFileSync(join(root, ".github/workflows/linux.yml"), "utf8");
+  const shared = save.slice(save.indexOf("    - id: shared-hit"));
+  assert.ok(shared.length < save.length, "the shared publish starts with a lookup of its own key");
+  assert.match(shared, /lookup-only: true/);
+  assert.doesNotMatch(shared, /inputs\.save/, "publishing the shared seed must not wait on the gpui-ubo-v2 cache missing");
+  for (const step of shared.split("\n    - ").slice(1)) assert.match(step, /inputs\.share == 'true'/);
+  const call = /uses: \.\/\.github\/actions\/ubo-seed\n(?:\s+.*\n){1,6}/.exec(linux)?.[0] ?? "";
+  assert.match(call, /share: \$\{\{ matrix\.display == 'X11' \}\}/);
+  assert.doesNotMatch(/share: .*/.exec(call)?.[0] ?? "", /cache_hit/);
+});
+
 test("a real build leaves nothing but Ardia.app in its output folder", onMac, (t) => {
   const rig = swapRig(t);
   const built = rig.runToEnd("only", 0);
