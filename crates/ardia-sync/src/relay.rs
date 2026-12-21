@@ -932,6 +932,65 @@ mod tests {
     }
 
     #[test]
+    fn pulls_retry_only_mirrored_ids_that_are_no_longer_known() {
+        const SNAPSHOT: &str = "dddddddddddddddddddddddddd";
+        const LOG: &str = "cccccccccccccccccccccccccc";
+        const LATEST: &str = "eeeeeeeeeeeeeeeeeeeeeeeeee";
+        for connected in [false, true] {
+            let stub = StubRelay::scripted(|seen| {
+                if seen.is("GET", "/ops") {
+                    let op = |seq: i64, id: &str| {
+                        json!({
+                            "server_seq": seq, "file_id": id, "device_id": "other",
+                            "client_seq": seq, "sha256": "", "size_bytes": 1, "key_epoch": 1,
+                            "created_at_ms": 0, "inline_b64": "MQ==",
+                        })
+                    };
+                    let ops = if seen.query.starts_with("since=0&") {
+                        vec![op(2, LOG), op(3, LATEST)]
+                    } else {
+                        vec![]
+                    };
+                    return Some(Reply::Json(
+                        200,
+                        json!({
+                            "log_epoch": 1, "head_seq": 3, "floor_seq": 1, "snapshot_seq": 1,
+                            "snapshot_id": SNAPSHOT, "server_time_ms": 0, "has_more": false,
+                            "ops": ops,
+                        }),
+                    ));
+                }
+                (seen.is("GET", SNAPSHOT) || seen.is("GET", LOG))
+                    .then(|| Reply::Json(200, json!(1)))
+            });
+            let relay = client(&stub.url);
+            let mut known = std::collections::HashSet::from([SNAPSHOT.to_owned()]);
+            let initial = relay.pull_scope(SCOPE, &known).unwrap();
+            assert_eq!(initial.present, [SNAPSHOT, LOG, LATEST]);
+            known.extend(initial.present);
+            relay.ws_connected.store(connected, Ordering::Release);
+            for retry in [LOG, SNAPSHOT] {
+                assert!(relay.pull_scope(SCOPE, &known).unwrap().fetched.is_empty());
+                known.remove(retry);
+                let pulled = relay.pull_scope(SCOPE, &known).unwrap();
+                assert_eq!(pulled.fetched, [(retry.to_owned(), b"1".to_vec())]);
+                assert_eq!(pulled.present, [SNAPSHOT, LOG, LATEST]);
+                known.insert(retry.to_owned());
+            }
+            for id in [LOG, SNAPSHOT] {
+                assert_eq!(stub.seen("GET", id).len(), 1);
+            }
+            let gets = stub.seen("GET", "/ops");
+            assert_eq!(gets.len(), if connected { 3 } else { 5 });
+            assert!(
+                gets[1..]
+                    .iter()
+                    .all(|get| get.query.starts_with("since=3&"))
+            );
+        }
+    }
+
+    #[test]
     fn a_snapshot_that_cannot_be_downloaded_fails_the_pull() {
         let stub = StubRelay::scripted(|seen| {
             seen.is("GET", "/ops").then(|| {

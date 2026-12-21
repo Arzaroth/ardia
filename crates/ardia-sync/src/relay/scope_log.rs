@@ -154,7 +154,13 @@ impl Relay {
         let mut st = self.state.lock();
         let mut cursor = *st.scope_cursors.get(scope_tag)?;
         let mirror = st.scope_mirrors.get_mut(scope_tag)?;
-        if mirror.dirty {
+        if mirror.dirty
+            || mirror
+                .snapshot_id
+                .iter()
+                .chain(mirror.files.values())
+                .any(|id| !is_known(id))
+        {
             return None;
         }
         let mut fetched = Vec::new();
@@ -200,6 +206,7 @@ impl Relay {
             let working = st.scope_mirrors.get(scope_tag).cloned().unwrap_or_default();
             (saved, st.log_epoch, working)
         };
+        let mut previous_cursor = since;
         let mut fetched: Vec<(String, Vec<u8>)> = Vec::new();
         let path = format!("/v1/chains/{}/scopes/{scope_tag}/ops", self.chain_tag);
 
@@ -220,6 +227,7 @@ impl Relay {
                         drop(st);
                         epoch = Some(log_epoch);
                         since = 0;
+                        previous_cursor = 0;
                         working = ScopeMirror::default();
                         fetched.clear();
                         continue;
@@ -279,6 +287,11 @@ impl Relay {
                 fetched.push((op.file_id.clone(), bytes));
             }
             if !reply.has_more {
+                for (_, id) in working.files.range(..=previous_cursor) {
+                    if working.snapshot_id.as_ref() != Some(id) && !is_known(id) {
+                        fetched.push((id.clone(), self.get_blob(scope_tag, id)?));
+                    }
+                }
                 let final_cursor = reply.head_seq.max(since);
                 let present = working.present_ids();
                 let mut st = self.state.lock();
