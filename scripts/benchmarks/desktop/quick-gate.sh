@@ -22,6 +22,8 @@
 # 75 the perflab lock stayed busy (GATE_LOCK_WAIT seconds, default 1800).
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=SCRIPTDIR/gate-cancel.sh
+source "$here/gate-cancel.sh" || exit 1
 root="$(git -C "$here" rev-parse --show-toplevel)"
 usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-64}"; }
 candidate="" previous="" control="" out="" port=9387
@@ -38,7 +40,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$candidate" ] || usage
 if [ -z "${QUICK_GATE_LOCKED:-}" ]; then
-  exec "$root/scripts/agent/locked" perflab --wait "${GATE_LOCK_WAIT:-1800}" -- python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGPIPE, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' env QUICK_GATE_LOCKED=1 "$0" "$candidate" \
+  exec "$root/scripts/agent/locked" perflab --wait "${GATE_LOCK_WAIT:-1800}" -- "${gate_signal_defaults[@]}" env QUICK_GATE_LOCKED=1 "$0" "$candidate" \
     ${previous:+--previous "$previous"} ${control:+--control "$control"} ${out:+--out "$out"} --port "$port"
 fi
 info() {
@@ -104,56 +106,7 @@ control_version="$(info "$ctrl_app" CFBundleShortVersionString)"
 echo "quick-gate: $version (candidate) against $control_version (control) in $out"
 bench=(node "$here/native-bench.mjs" --port "$port" --quick --template-cache "$out/templates")
 labels=(--label candidate --control-label control)
-child="" launching="" pending_signal="" pending_code=""
-# shellcheck disable=SC2329
-stop_on() {
-  local signal="$1" exit_code="$2" forward="$1"
-  [ "$signal" != HUP ] || forward=TERM
-  trap '' INT TERM HUP
-  if [ -n "$child" ]; then
-    for _ in $(seq 1 50); do
-      [ "$(ps -o pgid= -p "$child" 2>/dev/null | tr -d ' ')" = "$child" ] && break
-      kill -0 "$child" 2>/dev/null || break
-      sleep 0.1
-    done
-    kill -"$forward" -- -"$child" 2>/dev/null || kill -"$forward" "$child" 2>/dev/null || true
-    for _ in $(seq 1 150); do
-      kill -0 -- -"$child" 2>/dev/null || kill -0 "$child" 2>/dev/null || break
-      sleep 0.2
-    done
-    kill -KILL -- -"$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null || true
-    wait "$child" 2>/dev/null || true
-  fi
-  if node "$here/bench-sweep.mjs" stop --under "$out" >&2; then
-    echo "quick-gate: stopped by SIG$signal; the bench and its app instances are gone" >&2
-  else
-    echo "quick-gate: stopped by SIG$signal; couldn't confirm all app instances under $out exited" >&2
-  fi
-  exit "$exit_code"
-}
-# shellcheck disable=SC2329
-on_signal() {
-  if [ -n "$launching" ]; then
-    pending_signal="$1" pending_code="$2"
-    return
-  fi
-  stop_on "$1" "$2"
-}
-trap 'on_signal INT 130' INT
-trap 'on_signal TERM 143' TERM
-trap 'on_signal HUP 129' HUP
-in_own_group() {
-  local log="$1" rc=0
-  shift
-  launching=1
-  python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" > "$log" 2>&1 &
-  child=$!
-  launching=""
-  [ -z "$pending_signal" ] || stop_on "$pending_signal" "$pending_code"
-  wait "$child" || rc=$?
-  child=""
-  return "$rc"
-}
+install_gate_traps
 code=12
 in_own_group "$out/prep.log" "${bench[@]}" --adhoc --only prepare --app "$cand_app" --control "$ctrl_app" "${labels[@]}" --out "$out/prep" ||
   die "the prepare failed ($out/prep.log)"

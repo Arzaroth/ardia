@@ -17,15 +17,17 @@
 # reads them pooled and judges every GATE_ROWS row (launch, new tab, tab switch, new window, idle CPU and wakeups at
 # 1 and 20 tabs). A nightly is never a control and never a candidate here: nightlies take quick-gate.sh.
 # Both copies are signed ad hoc (scratch launches use the mock keychain), so it runs over ssh with a locked keychain.
-# INT, TERM or HUP (scripts/agent/locked passes them to this script alone) stops the running bench's whole process group,
-# waits for it, stops the app instances under --out (bench-sweep.mjs) and exits 130, 143 or 129, so the perflab lock is
-# never given back while a bench still runs.
+# INT, TERM or HUP (scripts/agent/locked passes them to this script alone) stops the running bench's whole process group
+# (HUP reaches it as TERM, which native-bench quits its instances on), waits for it, stops the app instances under --out
+# (bench-sweep.mjs) and exits 130, 143 or 129, so the perflab lock is never given back while a bench still runs.
 # Exit: 0 pass, 1 a row fails, 2 a round is invalid, 10 no candidate or control, 12 prepare, 13, 14 and 16 to 22
 # the rounds, 15 no verdict or it couldn't be saved, 64 usage, a nightly on either side, a React Native control without
 # --control-bundle or an --out too deep for the control socket, 75 the perflab lock stayed busy (GATE_LOCK_WAIT
 # seconds, default 3600).
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=SCRIPTDIR/gate-cancel.sh
+source "$here/gate-cancel.sh" || exit 1
 root="$(git -C "$here" rev-parse --show-toplevel)"
 usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-64}"; }
 die() { echo "stable-gate: $*" >&2; exit "${code:-10}"; }
@@ -50,7 +52,7 @@ case "$port" in '' | *[!0-9]*) code=64 die "--port takes a port number, got '$po
 [ -z "$previous" ] || [[ "$previous" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || code=64 die "--previous is a stable version (<major>.<minor>.<patch>), got '$previous': a nightly is never a control"
 [ -z "$previous" ] || [ -z "$control" ] || code=64 die "--previous and --control both name the control: pass one"
 if [ -z "${STABLE_GATE_LOCKED:-}" ]; then
-  exec "$root/scripts/agent/locked" perflab --wait "${GATE_LOCK_WAIT:-3600}" -- env STABLE_GATE_LOCKED=1 "$0" "${args[@]}"
+  exec "$root/scripts/agent/locked" perflab --wait "${GATE_LOCK_WAIT:-3600}" -- "${gate_signal_defaults[@]}" env STABLE_GATE_LOCKED=1 "$0" "${args[@]}"
 fi
 trap '"$root/scripts/agent/unregister-builds" >/dev/null 2>&1 || true' EXIT
 info() {
@@ -122,36 +124,7 @@ fi
 echo "stable-gate: $version (candidate, gpui) against $control_version (control, $control_kind) in $out, $rounds rounds"
 bench=(node "$here/native-bench.mjs" --port "$port" --template-cache "$out/templates")
 labels=(--label candidate --control-label control)
-child=""
-# shellcheck disable=SC2329
-stop_on() {
-  local signal="$1" exit_code="$2"
-  trap '' INT TERM HUP
-  if [ -n "$child" ]; then
-    kill -"$signal" -- -"$child" 2>/dev/null || kill -"$signal" "$child" 2>/dev/null || true
-    for _ in $(seq 1 150); do
-      kill -0 "$child" 2>/dev/null || break
-      sleep 0.2
-    done
-    kill -KILL -- -"$child" 2>/dev/null || true
-    wait "$child" 2>/dev/null || true
-  fi
-  node "$here/bench-sweep.mjs" stop --under "$out" >&2 || echo "stable-gate: app instances under $out are still running (above)" >&2
-  echo "stable-gate: stopped by SIG$signal; the bench and its app instances are gone" >&2
-  exit "$exit_code"
-}
-trap 'stop_on INT 130' INT
-trap 'stop_on TERM 143' TERM
-trap 'stop_on HUP 129' HUP
-in_own_group() {
-  local log="$1" rc=0
-  shift
-  python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" > "$log" 2>&1 &
-  child=$!
-  wait "$child" || rc=$?
-  child=""
-  return "$rc"
-}
+install_gate_traps
 code=12
 in_own_group "$out/prep.log" "${bench[@]}" --adhoc --only prepare --app "$cand_app" --control "$ctrl_app" ${bundle_args[@]+"${bundle_args[@]}"} "${labels[@]}" --out "$out/prep" ||
   die "the prepare failed ($out/prep.log)"
