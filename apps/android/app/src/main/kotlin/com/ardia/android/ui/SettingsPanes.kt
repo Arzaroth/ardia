@@ -566,7 +566,7 @@ internal fun AboutPane(browser: Browser, syncOffered: Boolean, open: (SettingsPa
         }
     }
     if (AppUpdates.offered) AppUpdateGroup()
-    SettingsGroup(footer = if (syncOffered) "No accounts. Your data stays on your devices and in the sync folder you choose." else "No accounts. Your data stays on this phone.") {
+    SettingsGroup(footer = if (syncOffered) "If you turn on sync, Ardia encrypts your data before it leaves this phone." else "No accounts. Your data stays on this phone.") {
         aboutLinks.forEach { (title, url, badge) ->
             val (vector, tint) = badge
             item {

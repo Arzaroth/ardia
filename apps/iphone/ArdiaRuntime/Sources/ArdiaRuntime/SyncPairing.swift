@@ -8,6 +8,7 @@ nonisolated public struct SyncPairing: Codable, Hashable, Sendable {
   public var version: Int
   public var deviceId: String
   public var deviceName: String
+  public var relayOrigin: String?
   public var folderBookmark: Data
   public var folderName: String
   public var folderIdentity: String
@@ -30,6 +31,11 @@ nonisolated public struct SyncPairing: Codable, Hashable, Sendable {
     self.chainSeen = chainSeen
     self.ghosts = Array(ghosts.suffix(16))
     self.expoSeen = expoSeen
+  }
+
+  public init(deviceId: String, deviceName: String, relayOrigin: String) {
+    self.init(deviceId: deviceId, deviceName: deviceName, folderBookmark: Data(), folderName: "", folderIdentity: "")
+    self.relayOrigin = relayOrigin
   }
 
   public static func identity(of folder: URL) -> String {
@@ -61,7 +67,7 @@ nonisolated public struct SyncPairingStore: Sendable {
     defer { try? handle.close() }
     guard let data = try? handle.read(upToCount: SyncPairing.largest + 1), data.count <= SyncPairing.largest,
       let pairing = try? JSONDecoder().decode(SyncPairing.self, from: data), pairing.version == SyncPairing.currentVersion,
-      !pairing.deviceId.isEmpty, pairing.deviceId.utf8.count <= 64
+      !pairing.deviceId.isEmpty, pairing.deviceId.utf8.count <= (pairing.relayOrigin == nil ? 64 : 128)
     else { return nil }
     return pairing
   }

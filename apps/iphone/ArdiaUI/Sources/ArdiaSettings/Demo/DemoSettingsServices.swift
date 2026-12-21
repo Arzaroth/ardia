@@ -57,6 +57,10 @@ public final class DemoSettingsServices: SettingsServices {
   }
 
   public func run(_ command: SettingsCommand) async -> Bool {
+    if case .joinRelay = command {
+      sync = SyncSummary(isEnabled: true, isRelay: true, statusText: String(localized: "Synced Just Now"))
+      return true
+    }
     commands.append(command)
     switch command {
     case .setAppIcon(let icon):

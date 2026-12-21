@@ -83,14 +83,17 @@ public final class SyncCoordinator {
   }
 
   public var isEnabled: Bool { pairing != nil }
+  var isRelay: Bool { pairing?.relayOrigin != nil }
+  private var relayStore: ProtectedLocalStore { ProtectedLocalStore(directory: paths.sync.appending(path: "Relay")) }
   public var deviceName: String { pairing?.deviceName ?? defaultDeviceName }
 
   public func start() async {
     if let starting { return await starting.value }
+    guard session == nil, !isConnecting, !isStopping else { return }
     let task = Task { await self.performStart() }
     starting = task
     await task.value
-    if session == nil { starting = nil }
+    starting = nil
   }
 
   public func backgroundRefresh(deadline: Duration) async -> Bool {
@@ -116,6 +119,10 @@ public final class SyncCoordinator {
     }
     self.pairing = pairing
     health = .connecting
+    if pairing.relayOrigin != nil {
+      _ = await beginRelay(pairing: pairing)
+      return
+    }
     let entropy: Data
     do {
       entropy = try KeychainItem.readSyncEntropy(deviceId: pairing.deviceId)
@@ -135,6 +142,7 @@ public final class SyncCoordinator {
 
   private func loadPairing() -> SyncPairing? {
     guard let pairing = pairingStore.load() else { return migrateExpo() }
+    if pairing.relayOrigin != nil { return pairing }
     if SyncStopping.load(directory: paths.sync)?.pending?.deviceId == pairing.deviceId {
       pairingStore.remove()
       health = .off
@@ -297,17 +305,57 @@ public final class SyncCoordinator {
         folder: folder,
         store: store
       )
-      self.session = started.client
-      use(folder)
-      if case .read(let snapshot) = started.cached {
-        apply(view: snapshot.view, syncedAtMs: snapshot.syncedAtMs)
-      }
-      health = .ok(syncedAtMs: lastSyncedAtMs)
-      await cycleNow()
+      await activate(started.client, cached: started.cached, folder: folder)
     } catch {
       Self.log.error("sync.start \(String(describing: CoreMapping.error(error)), privacy: .public)")
       health = .offline
     }
+  }
+
+  private func beginRelay(pairing: SyncPairing, enrolledKeys: SyncRelay.Keys? = nil) async -> Bool {
+    guard pairing.relayOrigin == SyncRelay.origin else {
+      health = .needsReset
+      return false
+    }
+    guard let client = await runtime.openedClient() else {
+      health = .offline
+      return false
+    }
+    let keys: SyncRelay.Keys
+    if let enrolledKeys {
+      keys = enrolledKeys
+    } else {
+      do {
+        let stored = try KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin).read()
+        keys = try SyncRelay.Keys(stored: stored)
+      } catch KeychainProblem.unavailable {
+        health = .offline
+        return false
+      } catch {
+        health = .needsReset
+        return false
+      }
+    }
+    let start = SyncStart(deviceId: pairing.deviceId, entropy: keys.root, folderIdentity: SyncRelay.origin, chainSeen: pairing.chainSeen)
+    do {
+      let started = try await client.core.startRelaySync(start: start, origin: SyncRelay.origin, signingSeed: keys.signingSeed, store: relayStore)
+      let relay = SyncClient(session: started.session)
+      await activate(relay, cached: started.cached, folder: nil)
+      return session === relay && !isStopping
+    } catch {
+      health = .offline
+      return false
+    }
+  }
+
+  private func activate(_ client: SyncClient, cached: CachedSyncView, folder: CoordinatedSyncFolder?) async {
+    session = client
+    use(folder)
+    if case .read(let snapshot) = cached {
+      apply(view: snapshot.view, syncedAtMs: snapshot.syncedAtMs)
+      health = .ok(syncedAtMs: lastSyncedAtMs)
+    }
+    await cycleNow()
   }
 
   public func sceneBecameActive() {
@@ -363,10 +411,12 @@ public final class SyncCoordinator {
 
   @discardableResult
   public func cycleNow(deadline: Duration? = nil) async -> Bool {
+    guard !isStopping else { return false }
     guard session != nil else {
+      guard !isConnecting else { return false }
       if pairing != nil, health == .folderProblem || health == .offline || health == .connecting {
         await start()
-        return lastCycleSucceeded
+        return session != nil && lastCycleSucceeded
       }
       if pairing == nil, SyncStopping.load(directory: paths.sync)?.pending != nil {
         await retirePending()
@@ -416,7 +466,7 @@ public final class SyncCoordinator {
         lastSyncedAtMs = Date().unixMilliseconds
         health = .ok(syncedAtMs: lastSyncedAtMs)
         lastCycleSucceeded = true
-      case .missing: health = .chainMissing
+      case .missing: health = isRelay ? .offline : .chainMissing
       case .unavailable: health = .offline
       }
       if legacySettled {
@@ -427,7 +477,7 @@ public final class SyncCoordinator {
     } catch {
       switch CoreMapping.error(error) {
       case .sync(.damaged): health = .needsReset
-      case .sync(.folderUnreadable): health = .folderProblem
+      case .sync(.folderUnreadable): health = isRelay ? .offline : .folderProblem
       case .cancelled: break
       default: health = .offline
       }
@@ -643,13 +693,48 @@ public final class SyncCoordinator {
   }
 
   private func handle(_ event: MobileEvent) {
+    guard pairing != nil, !isStopping else { return }
     switch event {
     case .syncNeedsAttention(.stateUnreadable): health = .needsReset
-    case .syncNeedsAttention(.chainMissing): health = .chainMissing
+    case .syncNeedsAttention(.chainMissing): health = isRelay ? .offline : .chainMissing
     case .syncStatusChanged(let status, _, let pending):
       self.pending = pending
       if status == .unavailable, case .ok = health { health = .offline }
     default: break
+    }
+  }
+
+  func joinRelay(code: String) async -> Bool {
+    guard !isConnecting, !isStopping, pairing == nil else { return false }
+    await start()
+    guard !isConnecting, !isStopping, pairing == nil, health != .offline else { return false }
+    isConnecting = true
+    defer { isConnecting = false }
+    guard let client = await runtime.openedClient(), await legacyInboxAllowsSync() else { return false }
+    await retirePending()
+    guard !Task.isCancelled else { return false }
+    do {
+      let enrollment = try await client.core.joinSyncRelay(origin: SyncRelay.origin, code: code, deviceName: deviceName)
+      guard !Task.isCancelled else { return false }
+      let keys = try SyncRelay.Keys(root: enrollment.root, signingSeed: enrollment.signingSeed)
+      let pairing = SyncPairing(deviceId: enrollment.deviceId, deviceName: deviceName, relayOrigin: SyncRelay.origin)
+      let item = KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin)
+      try item.write(keys.stored)
+      do {
+        try syncPrepareFresh(store: relayStore, deviceId: pairing.deviceId, ghosts: [])
+        try pairingStore.save(pairing)
+      } catch {
+        item.delete()
+        return false
+      }
+      self.pairing = pairing
+      clearPendingEntropy()
+      phraseAdded = false
+      folderProblem = nil
+      health = .connecting
+      return await beginRelay(pairing: pairing, enrolledKeys: keys)
+    } catch {
+      return false
     }
   }
 
@@ -660,7 +745,7 @@ public final class SyncCoordinator {
 
   @discardableResult
   public func usePhrase(_ text: String) -> Bool {
-    guard checkPhrase(text).isValid, let entropy = try? syncEntropyOf(phrase: String(text.prefix(1024))) else {
+    guard !isRelay, !isConnecting, !isStopping, checkPhrase(text).isValid, let entropy = try? syncEntropyOf(phrase: String(text.prefix(1024))) else {
       return false
     }
     clearPendingEntropy()
@@ -671,6 +756,7 @@ public final class SyncCoordinator {
   }
 
   public func useFolder(_ url: URL) async -> Bool {
+    guard !isRelay, !isConnecting, !isStopping else { return false }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     guard let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) else {
@@ -785,7 +871,7 @@ public final class SyncCoordinator {
 
   public func setDeviceName(_ name: String) {
     let clean = SyncPairing.cleanDeviceName(name)
-    guard !clean.isEmpty, var pairing else { return }
+    guard !isStopping, !clean.isEmpty, var pairing else { return }
     pairing.deviceName = clean
     try? pairingStore.save(pairing)
     self.pairing = pairing
@@ -793,13 +879,18 @@ public final class SyncCoordinator {
   }
 
   public func stop() async -> Bool {
-    guard let pairing else { return true }
-    guard !isStopping else { return false }
-    do { try SyncStopping.record(pairing, directory: paths.sync) } catch { return false }
+    guard !isStopping, !isConnecting || session != nil else { return false }
     isStopping = true
     defer { isStopping = false }
     cancelCycle()
-    foregroundTimer?.cancel()
+    await starting?.value
+    await cycleTask?.value
+    guard let pairing else { return true }
+    if let origin = pairing.relayOrigin {
+      guard KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: origin).delete() else { return false }
+    } else {
+      do { try SyncStopping.record(pairing, directory: paths.sync) } catch { return false }
+    }
     var landed = false
     if let session, let client = runtime.client {
       if await legacyInboxAllowsSync() {
@@ -809,13 +900,19 @@ public final class SyncCoordinator {
       if !landed { try? await session.retire() }
     }
     pairingStore.remove()
-    if landed {
+    if pairing.relayOrigin != nil {
+      for file in [LocalFile.state, .journal, .snapshot, .fresh] { try? relayStore.remove(file: file) }
+    } else if landed {
       try? SyncStopping.landed(pairing.deviceId, directory: paths.sync)
       deleteSyncEntropy(deviceId: pairing.deviceId)
     }
     session = nil
     use(nil)
     self.pairing = nil
+    pending = 0
+    fetchedDue = []
+    lastSyncedAtMs = nil
+    lastCycleSucceeded = false
     view = nil
     health = .off
     runtime.setSyncView(nil)
@@ -824,7 +921,7 @@ public final class SyncCoordinator {
   }
 
   public func send(url: String, title: String, to deviceId: String, profile: String) async -> Bool {
-    guard let session else { return false }
+    guard !isStopping, let session else { return false }
     let key = UUID().uuidString.lowercased()
     do {
       try await session.send(url: url, title: title, to: deviceId, profile: profile, key: key)

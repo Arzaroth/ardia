@@ -131,13 +131,14 @@ public final class LiveSettings: SettingsServices {
     }
     return SyncSummary(
       isEnabled: coordinator.isEnabled,
+      isRelay: coordinator.isRelay,
       attention: Self.attention(coordinator.health),
       statusText: coordinator.isHeldByLegacyInbox && coordinator.isEnabled
         ? String(localized: "Sync paused. Ardia will retry pending history changes from before the update.")
-        : Self.status(coordinator.health, pending: coordinator.pending),
+        : Self.status(coordinator.health, pending: coordinator.pending, isRelay: coordinator.isRelay, hasSession: coordinator.session != nil),
       hasOversized: false,
       deviceName: coordinator.deviceName,
-      folderName: coordinator.pairing?.folderName,
+      folderName: coordinator.isRelay ? nil : coordinator.pairing?.folderName,
       devices: devices,
       passwordsLeftOnPhone: false
     )
@@ -159,7 +160,7 @@ public final class LiveSettings: SettingsServices {
     }
   }
 
-  nonisolated static func status(_ health: SyncHealth, pending: UInt64) -> String {
+  nonisolated static func status(_ health: SyncHealth, pending: UInt64, isRelay: Bool = false, hasSession: Bool = true) -> String {
     switch health {
     case .off: ""
     case .connecting: String(localized: "Connecting…")
@@ -167,7 +168,10 @@ public final class LiveSettings: SettingsServices {
       if pending > 0 { String(localized: "Waiting to send \(pending) changes") }
       else if let at { String(localized: "Synced \(Date(unixMilliseconds: at).formatted(.relative(presentation: .named)))") }
       else { String(localized: "Synced") }
-    case .offline: String(localized: "Waiting for iCloud Drive")
+    case .offline:
+      if !isRelay { String(localized: "Waiting for iCloud Drive") }
+      else if hasSession { String(localized: "Waiting for Ardia Sync") }
+      else { String(localized: "This iPhone is paired, but sync couldn’t start. Tap Sync Now to retry.") }
     case .folderProblem: String(localized: "Ardia can’t find the sync folder.")
     case .chainMissing: String(localized: "Your Mac hasn’t synced to this folder yet.")
     case .needsReset: String(localized: "Sync needs to be set up again.")
@@ -298,11 +302,10 @@ public final class LiveSettings: SettingsServices {
 
   public func run(_ command: SettingsCommand) async -> Bool {
     switch command {
+    case .joinRelay(let code):
+      return await busy(.connecting) { await self.coordinator.joinRelay(code: code.value) }
     case .syncNow:
-      return await busy(.syncing) {
-        await self.coordinator.cycleNow()
-        return true
-      }
+      return await busy(.syncing) { await self.coordinator.cycleNow() }
     case .stopSyncing:
       return await busy(.stopping) { await self.coordinator.stop() }
     case .removePasswordsFromPhone:

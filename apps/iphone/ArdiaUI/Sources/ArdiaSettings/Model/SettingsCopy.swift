@@ -28,7 +28,7 @@ nonisolated public enum SettingsCopy {
   }
 
   public static func syncHero(_ sync: SyncSummary) -> StatusLine {
-    sync.isEnabled || sync.attention != .none ? syncRow(sync) : StatusLine(String(localized: "Share tabs between your Mac and iPhone."))
+    sync.isEnabled || sync.attention != .none ? syncRow(sync) : StatusLine(String(localized: "Share tabs between your computer and iPhone."))
   }
 
   public static func passwordsReady(_ state: PasswordsState) -> String {

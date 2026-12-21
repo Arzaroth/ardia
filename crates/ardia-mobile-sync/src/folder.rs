@@ -33,6 +33,9 @@ pub trait SyncFolder: Send + Sync {
     fn create_directory(&self, path: &str) -> Result<(), FolderError>;
     fn remove(&self, path: &str) -> Result<(), FolderError>;
     fn start_download(&self, _path: &str) {}
+    fn requires_complete_reads(&self) -> bool {
+        false
+    }
 }
 
 fn checked(path: &str) -> Result<Vec<&str>, FolderError> {

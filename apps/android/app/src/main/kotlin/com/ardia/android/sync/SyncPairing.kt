@@ -16,20 +16,27 @@ data class SyncPairing(
     val chainSeen: Boolean = false,
     val ghosts: List<String> = emptyList(),
     val driveAccount: String? = null,
+    val usesRelay: Boolean = false,
 ) {
     val folder: SyncFolderPlace get() = SyncFolderPlace(treeUri, subfolder, folderName)
 
     val usesDrive: Boolean get() = driveAccount != null
 
-    val location: SyncLocation get() = driveAccount?.let(SyncLocation::Drive) ?: SyncLocation.Folder(folder)
+    val location: SyncLocation get() = when {
+        usesRelay -> SyncLocation.Relay
+        driveAccount != null -> SyncLocation.Drive(driveAccount)
+        else -> SyncLocation.Folder(folder)
+    }
 
     fun at(location: SyncLocation): SyncPairing = when (location) {
+        SyncLocation.Relay -> relay(deviceId, deviceName)
         is SyncLocation.Folder -> copy(
             treeUri = location.place.treeUri,
             subfolder = location.place.subfolder,
             folderName = location.place.name,
             folderIdentity = folderIdentity.takeIf { sameFolderAs(location.place) && it.isNotEmpty() } ?: location.identity,
             driveAccount = null,
+            usesRelay = false,
         )
         is SyncLocation.Drive -> copy(
             treeUri = "",
@@ -37,6 +44,7 @@ data class SyncPairing(
             folderName = location.name,
             folderIdentity = location.identity,
             driveAccount = location.account,
+            usesRelay = false,
         )
     }
 
@@ -54,12 +62,24 @@ data class SyncPairing(
         .put("chainSeen", chainSeen)
         .put("ghosts", JSONArray(ghosts))
         .put("driveAccount", driveAccount ?: JSONObject.NULL)
+        .apply { if (usesRelay) put("relay", true) }
 
     companion object {
         const val VERSION = 1
         const val LARGEST = 64 * 1024
         const val MOST_GHOSTS = 16
         const val LONGEST_NAME = 64
+
+        fun relay(deviceId: String, deviceName: String) = SyncPairing(
+            deviceId = deviceId,
+            deviceName = deviceName,
+            treeUri = "",
+            subfolder = null,
+            folderName = SyncLocation.Relay.name,
+            folderIdentity = SyncLocation.Relay.identity,
+            chainSeen = true,
+            usesRelay = true,
+        )
 
         fun fromJson(json: JSONObject): SyncPairing? = try {
             if (json.getInt("version") != VERSION) {
@@ -68,7 +88,12 @@ data class SyncPairing(
                 val deviceId = json.getString("deviceId")
                 val treeUri = json.getString("treeUri")
                 val driveAccount = json.optString("driveAccount").takeIf { !json.isNull("driveAccount") && it.isNotEmpty() }
-                val placed = if (driveAccount != null) DriveAuthorization.isAccount(driveAccount) && treeUri.isEmpty() else treeUri.isNotEmpty()
+                val relay = json.optBoolean("relay")
+                val placed = when {
+                    relay -> driveAccount == null && treeUri.isEmpty() && json.isNull("subfolder")
+                    driveAccount != null -> DriveAuthorization.isAccount(driveAccount) && treeUri.isEmpty()
+                    else -> treeUri.isNotEmpty()
+                }
                 if (!isDeviceId(deviceId) || !placed) {
                     null
                 } else {
@@ -82,6 +107,7 @@ data class SyncPairing(
                         chainSeen = json.optBoolean("chainSeen"),
                         ghosts = uniqueIds(strings(json.optJSONArray("ghosts")), excluding = deviceId),
                         driveAccount = driveAccount,
+                        usesRelay = relay,
                     )
                 }
             }

@@ -26,7 +26,7 @@ public struct SettingsSearchIndex: SettingsSearching {
     ]
     if offers.sync {
       let sync = services.sync
-      if (!sync.isEnabled && sync.attention == .none) || sync.attention == .phrase || sync.attention == .reset {
+      if !sync.isRelay && ((!sync.isEnabled && sync.attention == .none) || sync.attention == .phrase || sync.attention == .reset) {
         nested.append(SettingsRootRow(page: .syncConnect, keywords: "pair scan QR code"))
         nested.append(SettingsRootRow(page: .syncWords, keywords: "enter 24 words"))
       }

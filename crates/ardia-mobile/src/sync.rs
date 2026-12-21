@@ -14,6 +14,7 @@ use ardia_mobile_store::now_ms;
 
 mod bridge;
 mod records;
+mod relay;
 
 pub(crate) use bridge::{FolderBridge, StoreBridge};
 pub use bridge::{
@@ -23,6 +24,7 @@ pub use records::{
     CachedSyncView, SyncAttention, SyncCycle, SyncSearch, SyncSnapshot, SyncStart, SyncStarted,
     SyncView,
 };
+pub use relay::RelayEnrollment;
 
 use crate::core::Inner;
 use crate::error::{CoreError, CoreResult, InvalidReason, SyncCode};
@@ -77,6 +79,14 @@ fn checked_reason(reason: &str) -> CoreResult<()> {
     }
 }
 
+pub(crate) enum SyncSource {
+    Folder(Arc<dyn SyncFolder>),
+    Relay {
+        origin: String,
+        signing_seed: Zeroizing<Vec<u8>>,
+    },
+}
+
 #[derive(uniffi::Object)]
 pub struct SyncSession {
     inner: Arc<Inner>,
@@ -90,7 +100,7 @@ impl SyncSession {
     pub(crate) async fn start(
         inner: Arc<Inner>,
         start: SyncStart,
-        folder: Arc<dyn SyncFolder>,
+        source: SyncSource,
         store: Arc<dyn LocalStore>,
     ) -> CoreResult<SyncStarted> {
         let SyncStart {
@@ -108,17 +118,39 @@ impl SyncSession {
             ..EngineOptions::default()
         };
         let opening_device = device_id.clone();
-        let (engine, cached) = inner
-            .worker
+        inner.worker.ensure_open()?;
+        let lane = Lane::new("ardia-sync")?;
+        let (engine, cached) = lane
             .run(move || {
+                let relay = matches!(source, SyncSource::Relay { .. });
+                let folder: Arc<dyn ardia_mobile_sync::SyncFolder> = match source {
+                    SyncSource::Folder(folder) => Arc::new(FolderBridge(folder)),
+                    SyncSource::Relay {
+                        origin,
+                        signing_seed,
+                    } => {
+                        checked_entropy(&signing_seed)?;
+                        Arc::new(ardia_mobile_sync::relay::RelayFolder::new(
+                            &origin,
+                            &opening_device,
+                            &entropy,
+                            &signing_seed,
+                        )?)
+                    }
+                };
                 let engine = SyncEngine::new(
                     &opening_device,
                     &entropy,
-                    Arc::new(FolderBridge(folder)),
+                    folder,
                     &folder_identity,
                     Arc::new(StoreBridge(store)),
                     options,
                 )?;
+                let engine = if relay {
+                    engine.with_relay_history()
+                } else {
+                    engine
+                };
                 let cached = engine.cached_snapshot();
                 Ok((engine, cached))
             })
@@ -129,7 +161,6 @@ impl SyncSession {
         if let CachedSnapshot::Read(snapshot) = &cached {
             inner.spaces.learn(&snapshot.view, &inner.hub);
         }
-        let lane = Lane::new("ardia-sync")?;
         let session = Arc::new(Self {
             inner,
             lane,

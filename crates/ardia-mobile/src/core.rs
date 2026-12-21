@@ -18,7 +18,7 @@ use crate::events::{CoreEvent, EventHub, EventStream};
 use crate::library::{Settings, SpaceBook};
 use crate::logging::{LogLevel, log};
 use crate::omnibox::{Omnibox, OmniboxState};
-use crate::sync::{LocalStore, SyncFolder, SyncSession, SyncStart, SyncStarted};
+use crate::sync::{LocalStore, SyncFolder, SyncSession, SyncSource, SyncStart, SyncStarted};
 use crate::worker::Worker;
 
 const LONGEST_PATH: usize = 1024;
@@ -310,7 +310,27 @@ impl Core {
         folder: Arc<dyn SyncFolder>,
         store: Arc<dyn LocalStore>,
     ) -> CoreResult<SyncStarted> {
-        SyncSession::start(Arc::clone(&self.inner), start, folder, store).await
+        SyncSession::start(
+            Arc::clone(&self.inner),
+            start,
+            SyncSource::Folder(folder),
+            store,
+        )
+        .await
+    }
+
+    pub async fn start_relay_sync(
+        &self,
+        start: SyncStart,
+        origin: String,
+        signing_seed: Vec<u8>,
+        store: Arc<dyn LocalStore>,
+    ) -> CoreResult<SyncStarted> {
+        let source = SyncSource::Relay {
+            origin,
+            signing_seed: zeroize::Zeroizing::new(signing_seed),
+        };
+        SyncSession::start(Arc::clone(&self.inner), start, source, store).await
     }
 
     #[must_use]

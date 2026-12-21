@@ -104,6 +104,20 @@ import Testing
     #expect(services.commands.count == 3)
   }
 
+  @Test func relayUsesOnlyTheDesktopPairingAlphabet() async throws {
+    let code = try #require(SyncPairingCode(" abC-2x9 "))
+    #expect(code.value == "ABC2X9")
+    for invalid in ["ABCDE", "ABCDEFG", "A0BCDE", "A1BCDE", "AIBCDE", "AOBCDE", "AB!CDE", "AßCDE"] {
+      #expect(SyncPairingCode(invalid) == nil)
+    }
+    let services = DemoSettingsServices()
+    #expect(await services.run(.joinRelay(code)))
+    #expect(services.sync.isEnabled && services.sync.isRelay)
+    #expect(services.commands.isEmpty)
+    #expect(await services.run(.stopSyncing))
+    #expect(services.sync == .off)
+  }
+
   @Test func phraseCheckCountsWords() {
     let services = DemoSettingsServices()
     #expect(services.checkPhrase("  alpha  beta ").wordCount == 2)

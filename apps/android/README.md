@@ -47,7 +47,11 @@ These count migration outcomes and retries, so they do not measure unique phones
 
 ## Optional features
 
-- Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
+- For Ardia Sync, finish checkout on your computer. In Sync settings, choose Connect Another Device, then
+  Get Pairing Code. Enter the six characters on Android and approve the phone on your computer. To pair
+  again after stopping sync, get a new code.
+- For a folder or Google Drive, scan the QR code on your Mac or enter your recovery phrase. Select a sync
+  folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
 - Password filling requires a compatible WebView, synced logins and device authentication.

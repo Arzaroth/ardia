@@ -4135,9 +4135,27 @@
       "detected": false
     },
     {
+      "id": "sync-relay:mobile-rust",
+      "source": "sync",
+      "guard": "The shared iPhone and Android client accepts HTTPS origins and loopback HTTP without credentials, paths, queries or fragments. Pairing and data requests disable redirects and use timeouts. Pairing caps replies at 8 KiB, validates the slot, authenticates the encrypted bundle against its slot and chain, checks the derived chain and device ID, then verifies enrollment with a signed hello. The data client signs the method, path, timestamp and body hash with the device key. It caps pages at 5 MiB and blobs at 8 MiB, checks file tags, sequence progress and operation hashes, and rejects incomplete reads. The vault authenticates sealed files against the scope and file ID.",
+      "checks": [
+        "crates/ardia-mobile/src/sync/relay.rs#fn pairing_key(",
+        "crates/ardia-mobile/src/sync/relay.rs#fn open_bundle(",
+        "crates/ardia-mobile/src/sync/relay.rs#fn join(",
+        "crates/ardia-mobile-sync/src/relay/http.rs#pub fn checked_origin(",
+        "crates/ardia-mobile-sync/src/relay/http.rs#fn send(",
+        "crates/ardia-mobile-sync/src/relay.rs#pub fn verify_enrollment(",
+        "crates/ardia-mobile-sync/src/relay.rs#fn verify(",
+        "crates/ardia-mobile-sync/src/vault.rs#self.folder.requires_complete_reads()",
+        "crates/ardia-mobile-sync/tests/integration/relay.rs#fn signed_pages_and_entitled_writes_use_the_enrolled_chain(",
+        "crates/ardia-mobile-sync/tests/integration/relay.rs#fn failed_pages_and_missing_blobs_do_not_become_empty_or_damaged_listings("
+      ],
+      "detected": false
+    },
+    {
       "id": "sync-relay:client-and-server",
       "source": "sync",
-      "guard": "The desktop, Android and iOS sync relay clients parse a relay URL, whether typed or advertised by the relay, and accept it only when it has a host, no userinfo, no query and no fragment, and uses https, or http to a parsed loopback host (Android also accepts 10.0.2.2, the emulator's alias for the host loopback). They sign every authenticated HTTP and WebSocket request with a per-device Ed25519 key over method, path, timestamp and body SHA-256, and open every returned blob with AES-256-GCM bound to chain, scope and file id so tampered or swapped payloads fail authentication and are marked damaged. Only the desktop client caps a streamed response body as it arrives; the Android and iOS clients read the whole body. The Hexclave sync relay validates all chain, scope and file tags, checks Ed25519 signatures within a 5-minute clock window, keys rate limiters from the configured proxy header (fly-client-ip on Hexclave) or peer IP, enforces per-chain byte and device quotas (413) and token buckets (429), caps the inline bytes in one pull page, rejects reused sequences with mismatched hashes (409 SeqReused), stale cursors (409 CatchUpRequired) and live device clones (409 DeviceCloned), burns pairing slots after 3 failures or expiry, and immediately disconnects WebSockets on device revocation",
+      "guard": "The desktop and legacy Android and iOS sync relay clients parse a relay URL, whether typed or advertised by the relay, and accept it only when it has a host, no userinfo, no query and no fragment, and uses https, or http to a parsed loopback host (Android also accepts 10.0.2.2, the emulator's alias for the host loopback). They sign every authenticated HTTP and WebSocket request with a per-device Ed25519 key over method, path, timestamp and body SHA-256, and open every returned blob with AES-256-GCM bound to chain, scope and file id so tampered or swapped payloads fail authentication and are marked damaged. The desktop client caps streamed responses as they arrive. The legacy Android and iOS clients read the whole body. The Hexclave sync relay validates all chain, scope and file tags, checks Ed25519 signatures within a 5-minute clock window, keys rate limiters from the configured proxy header (fly-client-ip on Hexclave) or peer IP, enforces per-chain byte and device quotas (413) and token buckets (429), caps the inline bytes in one pull page, rejects reused sequences with mismatched hashes (409 SeqReused), stale cursors (409 CatchUpRequired) and live device clones (409 DeviceCloned), burns pairing slots after 3 failures or expiry, and immediately disconnects WebSockets on device revocation",
       "checks": [
         "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/RelayPairing.swift#static func join(",
         "packages/phone/android/src/main/java/com/ardia/sync/RelayPairingJoin.kt#RelayPairingJoin",

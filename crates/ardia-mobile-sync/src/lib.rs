@@ -10,6 +10,7 @@ pub mod folder;
 pub mod host;
 pub mod js;
 pub mod keys;
+pub mod relay;
 pub mod store;
 pub mod vault;
 

@@ -161,7 +161,7 @@ struct SettingsPageView: View {
     case .trustedSites: TrustedSitesPage(services: services)
     case .myFilters: MyFiltersPage(services: services)
     case .clearData: ClearDataPage(services: services, path: $path)
-    case .sync: SyncPage(services: services, path: $path)
+    case .sync: SyncPage(services: services)
     case .syncConnect: SyncConnectPage(services: services, path: $path)
     case .syncWords: PhrasePage(services: services, path: $path)
     case .defaultBrowser: DefaultBrowserPage(services: services)

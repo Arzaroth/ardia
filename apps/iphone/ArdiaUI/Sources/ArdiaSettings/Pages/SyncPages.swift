@@ -4,10 +4,10 @@ import SwiftUI
 
 struct SyncPage: View {
   let services: any SettingsServices
-  @Binding var path: [SettingsPage]
   @Environment(\.settingsActions) private var actions
   @Environment(\.haptics) private var haptics
   @State private var confirmingStop = false
+  @State private var stopFailed = false
   @State private var name: String?
   @State private var nameTask: Task<Void, Never>?
 
@@ -17,18 +17,7 @@ struct SyncPage: View {
   var body: some View {
     Form {
       SettingsHeroView(title: SettingsPage.sync.title, subtitle: SettingsCopy.syncHero(sync), systemImage: "macbook.and.iphone", tint: SettingsTint.blue) {
-        if off {
-          Button { path.append(.syncConnect) } label: {
-            Text(SettingsPage.syncConnect.title)
-              .textRole(.label)
-              .lineLimit(nil)
-              .multilineTextAlignment(.center)
-              .fixedSize(horizontal: false, vertical: true)
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.ardia(.primary, fullWidth: true))
-          .padding(.top, Spacing.tight)
-        } else if sync.isEnabled && sync.attention != .reset {
+        if sync.isEnabled && sync.attention != .reset {
           Button {
             Task { await syncNow() }
           } label: {
@@ -50,7 +39,14 @@ struct SyncPage: View {
             .textRole(.tiny)
         }
       }
-      if off { whatYouGet }
+      if off || (!sync.isEnabled && sync.attention == .reset) {
+        RelayConnectSection(services: services)
+        Section {
+          SettingsPageLink(page: .syncConnect, title: String(localized: "Use an iCloud Drive Folder"))
+        }
+        .disabled(services.connect.isConnecting)
+        if off { whatYouGet }
+      }
       switch sync.attention {
       case .folder:
         Section {
@@ -64,32 +60,43 @@ struct SyncPage: View {
           SettingsPageLink(page: .syncConnect, title: SettingsCopy.enterRecoveryPhrase)
         }
       case .reset:
-        Section {
-          SettingsPageLink(page: .syncConnect, title: String(localized: "Connect Again"))
-        } footer: {
-          Text("Your tabs stay on this iPhone.")
-            .textRole(.tiny)
+        if sync.isRelay {
+          Section {
+            Text("Stop syncing, then enter a new pairing code from your computer.")
+          }
+        } else if sync.isEnabled {
+          Section {
+            SettingsPageLink(page: .syncConnect, title: String(localized: "Connect Again"))
+          } footer: {
+            Text("Your tabs stay on this iPhone.")
+              .textRole(.tiny)
+          }
         }
       case .none, .stalled:
         EmptyView()
       }
-      if sync.isEnabled && sync.attention != .reset { connected }
+      if sync.isEnabled && (sync.isRelay || sync.attention != .reset) { connected }
     }
     .settingsChrome(SettingsPage.sync.title, hero: true)
     .refreshable { if sync.isEnabled { await syncNow() } }
+    .alert("Couldn’t Stop Syncing", isPresented: $stopFailed) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text("Try again in a moment.")
+    }
     .onDisappear { saveName() }
   }
 
   private var whatYouGet: some View {
     Section {
-      feature("macbook", String(localized: "Your Mac’s Tabs"))
+      feature("macbook", String(localized: "Your Computer’s Tabs"))
       feature("pin.fill", String(localized: "Pinned Tabs and Spaces"))
       feature("paperplane.fill", String(localized: "Send Tabs Both Ways"))
       feature("clock.arrow.circlepath", String(localized: "History and Bookmarks"))
     } header: {
       Text("What You Get")
     } footer: {
-      Text("End-to-end encrypted in your iCloud Drive.")
+      Text("Only your devices can read your end-to-end encrypted data.")
         .textRole(.tiny)
     }
   }
@@ -130,29 +137,39 @@ struct SyncPage: View {
       .textInputAutocapitalization(.words)
       .submitLabel(.done)
       .onSubmit(saveName)
-      Button { actions.run(.chooseFolder) } label: {
-        LabeledContent {
-          Text(sync.folderName ?? String(localized: "Ardia Sync"))
-            .foregroundStyle(SemanticColor.supporting.scheme.style)
-        } label: {
-          TileLabel(title: String(localized: "Folder"), systemImage: "folder.fill", tint: SettingsTint.blue)
-            .foregroundStyle(SemanticColor.text.scheme.style)
+      if sync.isRelay {
+        LabeledContent("Sync Service", value: String(localized: "Ardia Sync"))
+      } else {
+        Button { actions.run(.chooseFolder) } label: {
+          LabeledContent {
+            Text(sync.folderName ?? String(localized: "Ardia Sync"))
+              .foregroundStyle(SemanticColor.supporting.scheme.style)
+          } label: {
+            TileLabel(title: String(localized: "Folder"), systemImage: "folder.fill", tint: SettingsTint.blue)
+              .foregroundStyle(SemanticColor.text.scheme.style)
+          }
+          .contentShape(.rect)
         }
-        .contentShape(.rect)
+        .buttonStyle(.ardiaRow)
       }
-      .buttonStyle(.ardiaRow)
     } header: {
       Text("This iPhone")
     } footer: {
-      Text("Shown on your Mac. Encrypted so only your devices can read it.")
+      Text("Your other devices will see this name.")
         .textRole(.tiny)
     }
     Section {
       SettingsActionRow(title: String(localized: "Stop Syncing…"), systemImage: "stop.circle.fill", isBusy: services.isBusy.contains(.stopping), role: .destructive) { confirmingStop = true }
         .confirmationDialog(String(localized: "Stop Syncing This Device?"), isPresented: $confirmingStop, titleVisibility: .visible) {
-          Button(String(localized: "Stop Syncing"), role: .destructive) { actions.run(.stopSyncing) }
+          Button(String(localized: "Stop Syncing"), role: .destructive) {
+            Task { stopFailed = !(await actions.runAndWait(.stopSyncing)) }
+          }
         } message: {
-          Text("To sync again, you’ll need your Mac’s code or your recovery phrase.")
+          if sync.isRelay {
+            Text("To sync again, get a new pairing code from your computer.")
+          } else {
+            Text("To sync again, you’ll need your Mac’s code or your recovery phrase.")
+          }
         }
     } footer: {
       Text("This iPhone stops syncing. Its tabs stay here.")
@@ -170,6 +187,67 @@ struct SyncPage: View {
     guard let typed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty, typed != sync.deviceName else { return }
     name = nil
     actions.run(.setDeviceName(typed))
+  }
+}
+
+private struct RelayConnectSection: View {
+  let services: any SettingsServices
+  @Environment(\.settingsActions) private var actions
+  @State private var text = ""
+  @State private var failed = false
+  @State private var joining: Task<Void, Never>?
+
+  private var connecting: Bool { joining != nil || services.connect.isConnecting }
+
+  var body: some View {
+    Section {
+      TextField("6-character code", text: Binding(get: { text }, set: {
+        text = String($0.prefix(33))
+        failed = false
+      }))
+      .textContentType(.oneTimeCode)
+      .keyboardType(.asciiCapable)
+      .textInputAutocapitalization(.characters)
+      .autocorrectionDisabled()
+      .privacySensitive()
+      .disabled(connecting)
+      .submitLabel(.go)
+      .onSubmit(connect)
+      if let joining {
+        Button("Cancel", role: .cancel) { joining.cancel() }
+      } else {
+        Button("Connect", action: connect)
+          .buttonStyle(.ardia(.primary, fullWidth: true))
+          .disabled(connecting || SyncPairingCode(text) == nil)
+      }
+    } header: {
+      Text("Pairing Code")
+    } footer: {
+      if connecting {
+        Text("Approve this iPhone on the computer that showed the code.")
+      } else if failed {
+        Text("Couldn’t connect. Check your connection and get a new code on your computer.")
+          .foregroundStyle(SemanticColor.destructive.scheme.style)
+      } else if text.filter({ !$0.isWhitespace && $0 != "-" }).count >= 6 && SyncPairingCode(text) == nil {
+        Text("Use six letters or digits. Codes don’t include I, O, 0 or 1.")
+          .foregroundStyle(SemanticColor.destructive.scheme.style)
+      } else {
+        Text("On the computer with your Ardia Sync subscription, open Sync settings and choose Connect Another Device.")
+      }
+    }
+    .onDisappear {
+      if !services.sync.isEnabled { joining?.cancel() }
+    }
+  }
+
+  private func connect() {
+    guard !connecting, let code = SyncPairingCode(text) else { return }
+    text = ""
+    joining = Task {
+      let connected = await actions.runAndWait(.joinRelay(code))
+      failed = !connected && !Task.isCancelled
+      joining = nil
+    }
   }
 }
 

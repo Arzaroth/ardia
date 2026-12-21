@@ -122,6 +122,26 @@ struct KeychainItemTests {
     }
   }
 
+  @Test func relayKeysAreOneDeviceOnlyItemBoundToTheRelayAndDevice() throws {
+    let keys = try SyncRelay.Keys(root: Data(repeating: 1, count: 32), signingSeed: Data(repeating: 2, count: 32))
+    let item = KeychainItem.relayKeys(deviceId: "phone", origin: SyncRelay.origin)
+    #expect(item != KeychainItem.syncEntropy(deviceId: "phone"))
+    #expect(item != KeychainItem.relayKeys(deviceId: "phone", origin: "https://other.example"))
+    #expect(item != KeychainItem.relayKeys(deviceId: "other", origin: SyncRelay.origin))
+    let keychain = FakeKeychain()
+    try item.write(keys.stored, using: keychain)
+    #expect(keychain.accessible == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+    let stored = try #require(keychain.stored)
+    let restored = try SyncRelay.Keys(stored: stored)
+    #expect(restored.root == keys.root)
+    #expect(restored.signingSeed == keys.signingSeed)
+    for size in [0, 32, 63, 65] {
+      #expect(throws: KeychainProblem.missing) { try SyncRelay.Keys(stored: Data(count: size)) }
+    }
+    #expect(item.delete(using: keychain))
+    #expect(keychain.stored == nil)
+  }
+
   @Test("Deleting sync entropy preserves Expo's shared key when requested")
   func deleteSyncEntropyPreservesExpo() {
     let keepingExpo = FakeKeychain()

@@ -178,7 +178,7 @@ nonisolated public struct SettingsRootRow: Hashable, Sendable, Identifiable {
 
   public var id: String { route }
   var route: String { item.map { SettingsItem.routePrefix + $0.rawValue } ?? page.routeName ?? "" }
-  var title: String { label ?? item?.title ?? (page == .sync ? String(localized: "Sync With Mac") : page.title) }
+  var title: String { label ?? item?.title ?? page.title }
 
   init(page: SettingsPage, keywords: String = "", label: String? = nil) {
     self.page = page
@@ -205,7 +205,7 @@ nonisolated public struct SettingsRootRow: Hashable, Sendable, Identifiable {
 
   public static func rows(_ offers: SettingsOffers) -> [SettingsRootRow] {
     [
-      SettingsRootRow(page: .sync, keywords: "devices folder name iCloud Drive stop syncing"),
+      SettingsRootRow(page: .sync, keywords: "Mac devices folder name iCloud Drive stop syncing relay pairing code"),
       SettingsRootRow(page: .general, keywords: "links browsing"),
       SettingsRootRow(page: .appearance, keywords: "color interface style glass classic"),
       SettingsRootRow(page: .tabs),

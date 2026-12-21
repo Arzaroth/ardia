@@ -34,6 +34,10 @@ nonisolated public struct KeychainItem: Hashable, Sendable {
     KeychainItem(service: syncService, account: "native:\(deviceId)", access: .afterFirstUnlock)
   }
 
+  static func relayKeys(deviceId: String, origin: String) -> KeychainItem {
+    KeychainItem(service: syncService, account: "relay:\(origin):\(deviceId)", access: .afterFirstUnlock)
+  }
+
   public static func expoSyncEntropy(deviceId: String) -> KeychainItem {
     KeychainItem(service: syncService, account: deviceId, access: .afterFirstUnlock)
   }

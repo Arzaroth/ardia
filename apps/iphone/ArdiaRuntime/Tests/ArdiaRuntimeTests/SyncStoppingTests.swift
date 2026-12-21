@@ -16,6 +16,44 @@ struct SyncStoppingTests {
     SyncPairing(deviceId: id, deviceName: "iPhone", folderBookmark: Data([1, 2, 3]), folderName: "Ardia Sync", folderIdentity: "abc", ghosts: ghosts)
   }
 
+  @Test func relayRestartRejectsAChangedOriginAndLeavesPendingFoldersAlone() async throws {
+    defer { scratch.remove() }
+    let folder = pairing("folder")
+    try SyncStopping.record(folder, directory: sync)
+    let store = SyncPairingStore(directory: sync)
+    let relay = SyncPairing(deviceId: String(repeating: "a", count: 128), deviceName: "iPhone", relayOrigin: "https://other.example")
+    try store.save(relay)
+    let runtime = CoreRuntime(rulesCacheFile: scratch.rulesCache)
+    let coordinator = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
+    await coordinator.start()
+    #expect(coordinator.pairing == relay)
+    #expect(coordinator.health == .needsReset)
+    #expect(coordinator.session == nil)
+    #expect(SyncStopping.load(directory: sync)?.pending == folder)
+    #expect(LiveSettings.status(.offline, pending: 0, isRelay: true) != LiveSettings.status(.offline, pending: 0))
+  }
+
+  @Test func relayOpeningFailureKeepsThePairingForSyncNow() async throws {
+    defer { scratch.remove() }
+    let store = SyncPairingStore(directory: sync)
+    var relay = SyncPairing(deviceId: "phone", deviceName: "iPhone", relayOrigin: SyncRelay.origin)
+    try store.save(relay)
+    let runtime = CoreRuntime(rulesCacheFile: scratch.rulesCache)
+    await runtime.close()
+    let coordinator = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
+    await coordinator.start()
+    #expect(coordinator.health == .offline)
+    #expect(coordinator.session == nil)
+    #expect(store.load() == relay)
+    let failed = LiveSettings.status(.offline, pending: 0, isRelay: true, hasSession: false)
+    #expect(failed != LiveSettings.status(.offline, pending: 0, isRelay: true))
+    relay.deviceName = "Renamed iPhone"
+    try store.save(relay)
+    #expect(await coordinator.cycleNow() == false)
+    #expect(coordinator.pairing == relay)
+    #expect(coordinator.health == .offline)
+  }
+
   @Test("A second stop keeps the first device as a ghost")
   func secondStopKeepsFirstAsGhost() throws {
     defer { scratch.remove() }

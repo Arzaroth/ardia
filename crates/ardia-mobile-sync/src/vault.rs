@@ -76,7 +76,7 @@ impl Vault<'_> {
         let scope_tag = self.keys.scope_tag(scope);
         let mut entries = match self.folder.list(&directory) {
             Ok(entries) => entries,
-            Err(FolderError::Missing) => return Ok(out),
+            Err(FolderError::Missing) if !self.folder.requires_complete_reads() => return Ok(out),
             Err(e) => return Err(e),
         };
         entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -137,6 +137,7 @@ impl Vault<'_> {
                             out.timed_out = true;
                             return Ok(out);
                         }
+                        Err(e) if self.folder.requires_complete_reads() => return Err(e),
                         Err(FolderError::Missing) => {}
                         Err(_) => listing.damaged.push((id, age())),
                     }
