@@ -24,8 +24,7 @@ mismatched engine.
   `crates/ardia-sync`, `crates/ardia-fs`, `crates/ardia-shell`). See `.agents/guides/architecture.md` for the crate map
   and `.agents/skills/ardia-design-system/SKILL.md` for desktop UI tokens, surfaces and component rules (enforced by
   `scripts/gpui-invariants.test.mjs`).
-- **Phone (`apps/phone/src`)**: keeps the React Native folder and import direction rules on review (see
-  `apps/phone/ARCHITECTURE.md`):
+- **Mobile (`apps/iphone`, `apps/android`)**: native SwiftUI and Compose apps backed by `crates/ardia-mobile`:
 
 ```
 App.tsx                 entry point
@@ -74,7 +73,7 @@ Desktop persistence lives in `crates/ardia-state` (with schema-versioned JSON do
   `session-older-build-v<version>.json` instead (#3309). The GPUI app stamps `session.json` with
   `WRITTEN_SESSION_VERSION` (11, the newest version the legacy React Native app reads), keeping new fields additive so
   migrations above the written version are no-ops on documents this build wrote (#8689).
-  `crates/ardia-state/tests/react_native_rollback.rs` covers the round trip on every PR.
+  `crates/ardia-state/tests/integration/react_native_rollback.rs` covers the round trip on every PR.
 - **Sealed sync files**: `sync-state.nns` and `sync-journal-<n>.nns` carry their own internal `version` inside the
   sealed JSON, separate from `sync.json`'s `v`.
 - **Out of scope**: regenerated `config-schema/*.json` (`spec/config.md`), Keychain token JSON, logs, bench results,
@@ -83,14 +82,13 @@ Desktop persistence lives in `crates/ardia-state` (with schema-versioned JSON do
 ## Workspaces
 
 - Two pnpm workspaces. The root workspace (`pnpm-workspace.yaml`) holds `packages/core` and `packages/sync`; the
-  desktop app is Rust (`crates/`, Cargo). `apps/phone` is its own workspace with `packages/phone`, on Expo and React
-  Native, with its own lockfile (`apps/phone/ARCHITECTURE.md` › Layout). They share only `@ardia/core`, plain TypeScript
+  desktop app is Rust (`crates/`, Cargo), and native iPhone (`apps/iphone`) and Android (`apps/android`) link the shared Rust mobile core (`crates/ardia-mobile`). TypeScript packages share `@ardia/core`
   linked into the phone.
 - A package belongs to one workspace, never both. Install each from its own root under `scripts/agent/locked pod`.
 
 ## Files
 
-- In TypeScript/React Native packages (`apps/phone/src`, `packages/*/src`), components are `PascalCase.tsx`, other
+- In TypeScript packages (`packages/*/src`), components are `PascalCase.tsx`, other
   modules are `camelCase.ts`, and platform twins add their suffix (`.macos`, `.ios`, `.windows`, `.linux`, `.win`,
   `.mac`, `.desktop`, `.web`, `.native`).
 - At most 400 lines per TS/TSX file (`apps/browser/src`, `packages/*/src`), 600 per native file (`crates/**/*.rs`,
@@ -146,7 +144,7 @@ Desktop persistence lives in `crates/ardia-state` (with schema-versioned JSON do
 
 ## Environment variables
 
-Read once, in one place: the GPUI app reads the environment at start in `crates/ardia-app/src/cli.rs` (`LaunchConfig`).
+Read once, in one place: the GPUI app reads the environment at start in `crates/ardia-app/src/cli/mod.rs` (`LaunchConfig`).
 No `getenv`, `ProcessInfo…environment`, `base::Environment` or `process.env` anywhere else in app or engine code
 (scripts and tests outside the app runtime are free to). The engine reads command-line switches, never the environment:
 the app passes `--ardia-test=<list>`, `--ardia-trace=<list>`, `--ardia-switches=<list>` and
@@ -187,8 +185,8 @@ any other read in those files still counts:
 `apps/browser/src/conventions.test.mjs` runs via `node apps/browser/src/conventions.test.mjs` in
 `.github/workflows/conventions.yml` on every pull request and push to `main` (plain `node`, no install, no paths
 filter), alongside `scripts/gpui-invariants.test.mjs` for GPUI/Rust invariants. Every rule above `comments` covers
-`apps/browser/src`, `packages/*/{src,ios}` and `engine/{ardiacore,chromium}/src`. `comments`, `bare-sleep` and
-`expiring-skip` cover every file git tracks in a language the scanners read
+`apps/browser/src`, `packages/*/{src,ios}` and `engine/{ardiacore,chromium}/src`. `comments`, `bare-sleep`, `bash-rc`,
+`mkdir-lock` and `expiring-skip` cover every file git tracks in a language the scanners read
 (`apps/browser/scripts/conventions/scanners.mjs` and `apps/browser/scripts/conventions/houseRules.mjs`): JS/TS (and
 `tsconfig*.json`), Swift, C/C++/Objective-C/Mojo/Java, Kotlin and Gradle, Rust, CSS, shell (by extension or shebang),
 PowerShell, Python, YAML (in a workflow or `action.yml`, `run:` as the shell that step uses and an
@@ -210,6 +208,8 @@ The suite also verifies that backticked repository paths under `crates/`, `scrip
 | `comments` | a comment that isn't a license header or tool directive |
 | `file-names` | a file name breaking the PascalCase/camelCase rule |
 | `bare-sleep` | a sleep that no loop bounds by a count or a deadline: `sleep N` in shell (and in a workflow's `run:` block), `Start-Sleep`, `time.sleep`/`asyncio.sleep`, and in JS tests `await sleep(…)`, `await new Promise((r) => setTimeout(r, N))`, `timers/promises`' `setTimeout` or a local helper that waits its argument. A sleep inside a `for … in`/`for … of` loop, a loop whose header reads a deadline (`deadline`, `SECONDS`, `Date.now()`, `time.monotonic()`, `attempts`, …) or compares a counter that the loop's update clause or body advances, or a loop whose body reads one on a line that breaks, exits, returns or throws, is a bounded poll and doesn't count (`for ((;;))` and `while true` with no such line are open-ended); in JS a zero delay (`await sleep(0)`, `setTimeout(r, 0)`) is a tick, not a wait, and doesn't count. Wait on the condition instead: `scripts/agent/await` in shell, a deadline loop elsewhere. `scripts/agent/await` itself and `infra/` (services, whose sleep is a schedule) are exempt |
+| `bash-rc` | in a JS test, a `spawnSync`/`spawn`/`execFileSync`/`execFile` of `bash` whose `env` is an inline literal with no spread, without `"--norc"`. Node hands the child a socket for stdin and a bare `env` drops `SHLVL`, so bash sources `~/.bashrc` (the runner's, through the password database when `HOME` is unset), whose output lands in the test's stderr: a macOS runner's `brew shellenv` printed `Error: $HOME must be set to run brew.` and failed a release |
+| `mkdir-lock` | in shell (and a workflow's `run:` block, and any script string a `bash -c`/`sh -c` runs, inline or through the variable it was assigned to), a `mkdir` without `-p` used as the condition of `if`, `elif`, `while` or `until`, or silenced with `2>/dev/null` and followed by `&&` or `||` (other than `|| true`/`|| :`): a lock directory that only its holder's trap removes, so a SIGKILLed or powered-off holder leaves it behind and every later caller waits on it or fails until someone removes it by hand (#12140, #12194, #12208). Take a kernel lock that dies with its holder instead: `scripts/agent/locked`, or `lockf -k` on macOS and `flock` on Linux around the critical command. A lock held for a whole session (`scripts/dev-hot`) is an `flock` on a shell fd, opened on a file in a folder only the caller writes (never shared `/tmp`, where another user can plant a symlink), opened with `O_NOFOLLOW`, never unlinked and written only through that fd, with `N<&-` on every long-lived child so nothing outlives the shell holding it |
 | `expiring-skip` | an unconditional skip, `todo`, quarantine or accepted risk without an owner and an expiry (below), or any `.only`; a passed expiry only warns |
 
 `apps/browser/src/conventions-baseline.json` lists the violations that existed when the rules arrived, as

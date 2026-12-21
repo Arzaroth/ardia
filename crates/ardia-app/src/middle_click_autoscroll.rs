@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_engine::launch::LaunchOptions;
@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::cli::LaunchConfig;
 use crate::coordinator::AppCoordinator;
 
-pub const OFFERED: bool = cfg!(target_os = "macos");
+pub const OFFERED: bool = ardia_platform::OsKind::current().is_mac();
 pub const MARKER: &str = "middle-click-autoscroll";
 const KEY: &str = "middleClickAutoscroll";
 static WARNED_UNKEPT: AtomicBool = AtomicBool::new(false);
@@ -21,9 +21,7 @@ pub fn chosen(data_dir: &Path, config_dir: &Path) -> bool {
 }
 
 pub fn launch_options(config: &LaunchConfig) -> LaunchOptions {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let config_dir =
-        crate::plugins::folders::config_dir_for(&config.data_dir, config.scratch, home.as_deref());
+    let config_dir = crate::plugins::folders::config_dir_for(&config.data_dir, config.scratch);
     let mut options = config.launch_options();
     options.middle_click_autoscroll = chosen(&config.data_dir, &config_dir);
     options
@@ -151,11 +149,7 @@ mod tests {
     #[test]
     fn turning_the_setting_on_here_or_by_sync_keeps_it_for_the_next_launch() {
         let dir = tempfile::tempdir().expect("a folder");
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
+        let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("middle-click-autoscroll"),
         ));
         let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =

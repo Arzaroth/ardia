@@ -15,19 +15,23 @@ nonisolated public enum DeckDuplicates {
     }
   }
 
-  public static func samePageKey(_ url: String) -> Substring {
-    var page = Substring(url)
-    if let hash = url.firstIndex(of: "#") {
-      let fragment = url[url.index(after: hash)...]
-      if !fragment.hasPrefix("/"), !fragment.hasPrefix("!/") { page = url[..<hash] }
-    }
-    if page.hasSuffix("/") { page = page.dropLast() }
-    return page
+  public static func samePageKey(_ url: String) -> String {
+    let parts = url.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+    let document = withoutTrailingPathSlash(parts[0])
+    let fragment = parts.count > 1 ? withoutTrailingPathSlash(parts[1]) : ""
+    return fragment.isEmpty ? document : "\(document)#\(fragment)"
+  }
+
+  static func withoutTrailingPathSlash(_ part: Substring) -> String {
+    let end = part.firstIndex(of: "?") ?? part.endIndex
+    let path = part[..<end]
+    guard path.hasSuffix("/") else { return String(part) }
+    return String(path.dropLast() + part[end...])
   }
 
   public static func ids(in candidates: [Candidate], selected: String?) -> [String] {
-    var held: Set<Substring> = []
-    var closable: [Substring: [Candidate]] = [:]
+    var held: Set<String> = []
+    var closable: [String: [Candidate]] = [:]
     for candidate in candidates where !candidate.url.isEmpty {
       let key = samePageKey(candidate.url)
       if candidate.held {

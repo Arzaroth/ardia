@@ -128,8 +128,9 @@ impl Store {
         opened: Option<Tab>,
         reopened: Vec<String>,
         force_changed: bool,
+        spaces: Option<TabSpaces>,
     ) -> StoreResult<(TabsOutcome, bool)> {
-        let changed = force_changed || !delta.is_empty() || opened.is_some();
+        let changed = force_changed || !delta.is_empty() || opened.is_some() || spaces.is_some();
         self.persist(&delta)?;
         let revision = if changed {
             self.revision
@@ -148,6 +149,7 @@ impl Store {
                 selected_id: meta.selected_id,
                 archived_count: meta.archived_count,
                 can_reopen: meta.can_reopen,
+                spaces,
             },
             changed,
         ))
@@ -157,6 +159,7 @@ impl Store {
         if changed {
             self.emit(StoreEvent::TabsChanged {
                 revision: outcome.revision,
+                change: None,
             });
         }
         outcome
@@ -188,6 +191,7 @@ impl Store {
         };
         let (outcome, changed) = {
             let mut data = self.tabs.write();
+            let space_before = data.spaces.current.clone();
             let mut delta = Delta::default();
             let mut opened = None;
             let mut reopened = Vec::new();
@@ -255,7 +259,8 @@ impl Store {
                     data.run_auto_archive(interval, now, &mut delta);
                 }
             }
-            self.commit_delta(&data, delta, opened, reopened, false)?
+            let spaces = (data.spaces.current != space_before).then(|| data.spaces.clone());
+            self.commit_delta(&data, delta, opened, reopened, false, spaces)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
@@ -273,17 +278,8 @@ impl Store {
                 .filter(|url| tabs::is_syncable_url(url) && is_clean_url(url)),
             ..commit
         };
-        let (outcome, tab_changed, tab) = {
+        let (outcome, tab_changed, is_private, space_id) = {
             let mut data = self.tabs.write();
-            let Some(tab) = data
-                .open
-                .iter()
-                .chain(data.privates.iter())
-                .find(|t| t.id == commit.tab_id)
-                .cloned()
-            else {
-                return Err(StoreError::Invalid("tab"));
-            };
             let patch = TabPatch {
                 url: Some(commit.url.clone()),
                 title: (!commit.title.is_empty()).then(|| commit.title.clone()),
@@ -291,21 +287,30 @@ impl Store {
                 ..TabPatch::default()
             };
             let mut delta = Delta::default();
-            let changed = data.update(&commit.tab_id, &patch, &mut delta);
-            let (outcome, _) = self.commit_delta(&data, delta, None, Vec::new(), changed)?;
-            (outcome, changed, tab)
+            let Some((changed, tab)) = data.update_live(&commit.tab_id, &patch, &mut delta) else {
+                return Err(StoreError::Invalid("tab"));
+            };
+            let (is_private, space_id) = (tab.is_private, tab.space_id.clone());
+            let (outcome, _) = self.commit_delta(&data, delta, None, Vec::new(), changed, None)?;
+            (outcome, changed, is_private, space_id)
         };
-        let outcome = self.emit_if_changed(outcome, tab_changed);
+        let revision = outcome.revision;
+        if tab_changed {
+            self.emit(StoreEvent::TabsChanged {
+                revision,
+                change: (!is_private).then(|| Box::new(outcome)),
+            });
+        }
         let (visit_id, history_change, needs_prune) = {
             let mut commits = self.commits.lock();
-            let keeps_history = !tab.is_private && history::keeps_url(&commit.url);
+            let keeps_history = !is_private && history::keeps_url(&commit.url);
             let (visit, history_change) = match commits.step(&commit, keeps_history) {
                 navigation::VisitStep::Record => {
                     match self.record_visit_deferred(&history::VisitInput {
                         url: commit.url.clone(),
                         title: commit.title.clone(),
                         transition: commit.transition,
-                        space_id: tab.space_id,
+                        space_id,
                         visited_ms: commit.committed_ms,
                         is_private: false,
                     })? {
@@ -344,7 +349,7 @@ impl Store {
             });
         }
         Ok(navigation::NavigationOutcome {
-            revision: outcome.revision,
+            revision,
             tab_changed,
             visit_id,
             navigation: navigation::TabNavigation {
@@ -371,15 +376,20 @@ impl Store {
         {
             check_id(id)?;
         }
-        if self.tabs.write().set_spaces(spaces) {
-            let revision = self
-                .revision
+        let revision = {
+            let mut data = self.tabs.write();
+            if !data.set_spaces(spaces) {
+                return Ok(self.revision.load(Ordering::Acquire));
+            }
+            self.revision
                 .fetch_add(1, Ordering::AcqRel)
-                .saturating_add(1);
-            self.emit(StoreEvent::TabsChanged { revision });
-            return Ok(revision);
-        }
-        Ok(self.revision.load(Ordering::Acquire))
+                .saturating_add(1)
+        };
+        self.emit(StoreEvent::TabsChanged {
+            revision,
+            change: None,
+        });
+        Ok(revision)
     }
 
     #[must_use]
@@ -449,7 +459,7 @@ impl Store {
             let mut make_id = ids::new_tab_id;
             let opened = data.receive_tabs(&incoming, &known, now, &mut make_id, &mut delta);
             let reopened = opened.into_iter().map(|t| t.id).collect();
-            self.commit_delta(&data, delta, None, reopened, false)?
+            self.commit_delta(&data, delta, None, reopened, false, None)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
@@ -471,7 +481,7 @@ impl Store {
             let mut data = self.tabs.write();
             let mut delta = Delta::default();
             let opened = data.add_shared_tab(&shared, &known, now, ids::new_tab_id(), &mut delta);
-            self.commit_delta(&data, delta, opened, Vec::new(), false)?
+            self.commit_delta(&data, delta, opened, Vec::new(), false, None)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
@@ -511,9 +521,11 @@ impl Store {
         check_id(id)?;
         let (outcome, changed) = {
             let mut data = self.tabs.write();
+            let space_before = data.spaces.current.clone();
             let mut delta = Delta::default();
             let reopened = data.reopen_closed(id, now, &mut delta);
-            self.commit_delta(&data, delta, None, reopened, false)?
+            let spaces = (data.spaces.current != space_before).then(|| data.spaces.clone());
+            self.commit_delta(&data, delta, None, reopened, false, spaces)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
@@ -523,7 +535,7 @@ impl Store {
             let mut data = self.tabs.write();
             let mut delta = Delta::default();
             data.close_duplicates(now, &mut delta);
-            self.commit_delta(&data, delta, None, Vec::new(), false)?
+            self.commit_delta(&data, delta, None, Vec::new(), false, None)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }

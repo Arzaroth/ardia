@@ -9,7 +9,7 @@ fn is_posix_absolute(path: &OsStr) -> bool {
     path.as_encoded_bytes().starts_with(b"/")
 }
 
-pub(super) fn linux_is_flatpak(flatpak_id: Option<&OsStr>, flatpak_info_exists: bool) -> bool {
+pub(crate) fn linux_is_flatpak(flatpak_id: Option<&OsStr>, flatpak_info_exists: bool) -> bool {
     flatpak_info_exists || flatpak_id.is_some_and(|id| !id.is_empty())
 }
 
@@ -26,7 +26,7 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-pub(super) fn linux_login_executable(
+pub(crate) fn linux_login_executable(
     appimage: Option<&OsStr>,
     current_exe: Option<&Path>,
 ) -> Option<PathBuf> {
@@ -42,7 +42,7 @@ pub(super) fn linux_login_executable(
     Some(exe.to_path_buf())
 }
 
-pub(super) fn linux_autostart_dir(
+pub(crate) fn linux_autostart_dir(
     xdg_config_home: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> Option<PathBuf> {
@@ -53,7 +53,7 @@ pub(super) fn linux_autostart_dir(
     Some(PathBuf::from(home).join(".config").join("autostart"))
 }
 
-pub(super) fn linux_escape_exec(path: &str) -> Option<String> {
+pub(crate) fn linux_escape_exec(path: &str) -> Option<String> {
     if path.is_empty()
         || !path.starts_with('/')
         || path.contains('=')
@@ -127,7 +127,7 @@ fn unescape_exec_field_codes(token: &str) -> Option<String> {
     Some(out)
 }
 
-pub(super) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
+pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
     if raw.is_empty() || raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return None;
     }
@@ -201,7 +201,7 @@ mod autostart_fs {
     use crate::system_probe::LoginItem;
 
     static LINUX_AUTOSTART_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    pub(in crate::system_probe) const LINUX_AUTOSTART_FILE: &str = "ardia.desktop";
+    pub(crate) const LINUX_AUTOSTART_FILE: &str = "ardia.desktop";
     const MAX_DESKTOP_ENTRY_BYTES: u64 = 64 * 1024;
 
     fn linux_autostart_entry(exe: &Path) -> Option<String> {
@@ -302,10 +302,7 @@ mod autostart_fs {
         String::from_utf8(buf).ok()
     }
 
-    pub(in crate::system_probe) fn linux_login_item_in(
-        autostart_dir: &Path,
-        expected_exe: &Path,
-    ) -> LoginItem {
+    pub(crate) fn linux_login_item_in(autostart_dir: &Path, expected_exe: &Path) -> LoginItem {
         if expected_exe.to_str().and_then(linux_escape_exec).is_none() {
             return LoginItem::NotFound;
         }
@@ -340,11 +337,7 @@ mod autostart_fs {
         None
     }
 
-    pub(in crate::system_probe) fn linux_set_open_at_login_in(
-        autostart_dir: &Path,
-        exe: &Path,
-        on: bool,
-    ) -> bool {
+    pub(crate) fn linux_set_open_at_login_in(autostart_dir: &Path, exe: &Path, on: bool) -> bool {
         let target = autostart_dir.join(LINUX_AUTOSTART_FILE);
         if !on {
             return match std::fs::remove_file(&target) {
@@ -394,79 +387,6 @@ mod autostart_fs {
 }
 
 #[cfg(all(test, unix))]
-pub(super) use autostart_fs::LINUX_AUTOSTART_FILE;
+pub(crate) use autostart_fs::LINUX_AUTOSTART_FILE;
 #[cfg(unix)]
-pub(super) use autostart_fs::{linux_login_item_in, linux_set_open_at_login_in};
-
-#[cfg(target_os = "linux")]
-mod linux {
-    use std::path::{Path, PathBuf};
-    use std::sync::OnceLock;
-
-    use super::{
-        linux_autostart_dir, linux_is_flatpak, linux_login_executable, linux_login_item_in,
-        linux_set_open_at_login_in,
-    };
-    use crate::system_probe::{LoginItem, is_login_item_isolated};
-
-    pub fn is_flatpak() -> bool {
-        static IN_FLATPAK: OnceLock<bool> = OnceLock::new();
-        *IN_FLATPAK.get_or_init(|| {
-            linux_is_flatpak(
-                std::env::var_os("FLATPAK_ID").as_deref(),
-                Path::new("/.flatpak-info").exists(),
-            )
-        })
-    }
-
-    fn autostart_dir() -> Option<PathBuf> {
-        let xdg = std::env::var_os("XDG_CONFIG_HOME");
-        let home = std::env::var_os("HOME");
-        linux_autostart_dir(xdg.as_deref(), home.as_deref())
-    }
-
-    fn resolved_executable() -> Option<PathBuf> {
-        let appimage = std::env::var_os("APPIMAGE");
-        let current = std::env::current_exe().ok();
-        linux_login_executable(appimage.as_deref(), current.as_deref())
-    }
-
-    pub fn login_item() -> LoginItem {
-        if is_login_item_isolated() || is_flatpak() {
-            return LoginItem::NotRegistered;
-        }
-        let Some(dir) = autostart_dir() else {
-            return LoginItem::NotRegistered;
-        };
-        let Some(exe) = resolved_executable() else {
-            return LoginItem::NotFound;
-        };
-        linux_login_item_in(&dir, &exe)
-    }
-
-    pub fn set_open_at_login(on: bool) -> bool {
-        if is_flatpak() {
-            log::info!("open-at-login: unsupported inside Flatpak");
-            return false;
-        }
-        if is_login_item_isolated() {
-            log::info!("open-at-login: refused in a scratch data-dir instance");
-            return false;
-        }
-        let Some(dir) = autostart_dir() else {
-            log::warn!("open-at-login: no XDG_CONFIG_HOME or HOME available");
-            return false;
-        };
-        if !on {
-            return linux_set_open_at_login_in(&dir, Path::new(""), false);
-        }
-        let Some(exe) = resolved_executable() else {
-            log::warn!("open-at-login: couldn't resolve current executable");
-            return false;
-        };
-        linux_set_open_at_login_in(&dir, &exe, true)
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub use linux::{is_flatpak, login_item, set_open_at_login};
+pub(crate) use autostart_fs::{linux_login_item_in, linux_set_open_at_login_in};

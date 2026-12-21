@@ -1,4 +1,5 @@
 mod index_ready;
+mod submit_watch;
 
 use ardia_state::model::EffectiveLayout;
 use ardia_state::omnibox::resolve_input;
@@ -77,19 +78,14 @@ pub fn panel_variant(
     new_tab: bool,
     placement: &CommandBarPlacementState,
 ) -> Variant {
-    if new_tab || *placement == CommandBarPlacementState::Centred {
+    if new_tab || *placement == CommandBarPlacementState::Centred || state.minimalism_in(window) {
         Variant::Floating
     } else if state
         .window(window)
         .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+        || state.effective_layout(window) == EffectiveLayout::ArcSidebar
     {
         Variant::Dropdown
-    } else if state.effective_layout(window) == EffectiveLayout::ArcSidebar {
-        if state.minimalism_in(window) {
-            Variant::Floating
-        } else {
-            Variant::Dropdown
-        }
     } else {
         Variant::Panel
     }
@@ -153,8 +149,10 @@ impl BrowserWindowView {
             self.dismiss_by_key(window, cx);
             return;
         }
+        let submitted = self.submit_began(matches!(event, InputEvent::Submit(_)), window, cx);
         let outcome = match event {
             InputEvent::Changed { deleting } => {
+                self.note_chrome_edit_for_popup();
                 self.panel.extensions =
                     crate::omnibox::extension_candidates(&self.host.extensions(&self.window_id));
                 self.panel.providers = crate::omnibox::provider_queries::discover_providers(
@@ -204,7 +202,7 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
         };
-        self.run_outcome(outcome, window, cx);
+        self.run_submitted(submitted, outcome, window, cx);
     }
 
     pub(crate) fn panel_msg(&mut self, msg: PanelMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,9 +211,8 @@ impl BrowserWindowView {
         }
         let state = std::sync::Arc::clone(&self.state);
         let engine = state.default_search_engine();
-        if let PanelMsg::Key(key) = &msg
-            && self.panel.queue_key(*key)
-        {
+        let submitted = self.submit_began(submit_watch::submits(&msg), window, cx);
+        if self.queue_panel_key(&msg, submitted, window) {
             return;
         }
         let last = self.panel.result.items.len().saturating_sub(1);
@@ -315,7 +312,7 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
         };
-        self.run_outcome(outcome, window, cx);
+        self.run_submitted(submitted, outcome, window, cx);
         cx.notify();
     }
 
@@ -361,14 +358,14 @@ impl BrowserWindowView {
                     this.panel
                         .take_provider_rows(answer, &state, &this.window_id, Self::now(), cx);
                 if let Some(outcome) = chosen {
-                    this.run_outcome(outcome, window, cx);
+                    this.run_submitted(true, outcome, window, cx);
                 }
                 cx.notify();
             },
         );
     }
 
-    fn dismiss_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_hero() {
             self.panel.reset_hero(cx);
         } else {
@@ -411,12 +408,16 @@ impl BrowserWindowView {
                         }
                     }
                     ardia_state::omnibox::providers::ExtensionOpen::Options => {
-                        let options = self
+                        if let Some(destination) =
+                            crate::settings::SettingsDestination::extension_options(&id)
+                        {
+                            self.handle(Msg::SettingsTo(destination), window, cx);
+                        } else if let Some(url) = self
                             .host
                             .extensions(&self.window_id)
                             .find(&id)
-                            .and_then(|x| x.options_url.clone());
-                        if let Some(url) = options {
+                            .and_then(|x| x.options_url.clone())
+                        {
                             self.open_into(url, Destination::NewTab, window, cx);
                         }
                     }
@@ -553,22 +554,6 @@ impl BrowserWindowView {
                     cx,
                 );
             }
-        }
-    }
-
-    fn note_typed_redirect_chosen(&self, url: &str) {
-        let Some(profile) = self
-            .state
-            .window(self.window_id.as_str())
-            .map(|w| w.profile_id.clone())
-        else {
-            return;
-        };
-        let engine = self.state.engine_profile(&profile);
-        if !self.state.suggestion_redirects(&profile).is_empty()
-            && self.state.typed_redirects.has(&engine, url)
-        {
-            ardia_telemetry::counts::count("command_bar_typed_redirects_chosen");
         }
     }
 

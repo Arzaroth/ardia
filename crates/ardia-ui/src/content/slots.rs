@@ -1,7 +1,4 @@
-use super::split_view::{
-    Divider, DividerKind, HANDLE_DRAG_OPACITY, HANDLE_HOVER_OPACITY, HANDLE_LENGTH,
-    HANDLE_THICKNESS,
-};
+use super::split_view::{Divider, DividerKind, HANDLE_LENGTH, HANDLE_THICKNESS};
 use super::web_slot::page_hole_cover;
 use crate::chrome_slots::{self, SlotId};
 use crate::scale::px;
@@ -34,8 +31,12 @@ pub(super) fn divider_mark(
             .rounded_full()
             .bg(mark)
             .opacity(0.0)
-            .group_hover(group.clone(), |style| style.opacity(HANDLE_HOVER_OPACITY))
-            .group_active(group, |style| style.opacity(HANDLE_DRAG_OPACITY))
+            .group_hover(group.clone(), |style| {
+                style.opacity(crate::primitives::tokens::opacity::TINT_HOVER)
+            })
+            .group_active(group, |style| {
+                style.opacity(crate::primitives::tokens::opacity::MUTED)
+            })
             .into_any_element()
     };
     let slot = SlotId::ContentSplitDivider;
@@ -96,7 +97,7 @@ pub(crate) fn pane(c: &Chrome, tab: &TabId, stock: AnyElement) -> AnyElement {
         window,
         key,
         || stock,
-        Some(&page_hole_cover),
+        Some(&|element| page_hole_cover(div().size_full().child(element).into_any_element())),
     );
     let bar = || div().absolute().left_0().right_0();
     let empty = || div().into_any_element();

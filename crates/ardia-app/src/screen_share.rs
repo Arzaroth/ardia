@@ -22,13 +22,13 @@ const MAX_POPUP_NESTING: usize = 8;
 const TAB_SOURCE: &str = "web-contents-media-stream://";
 
 #[derive(Clone, Debug)]
-struct Pending {
-    view: DisplayRequest,
-    frame: String,
-    page_id: u32,
-    page_url: String,
-    webkit: bool,
-    popup: Option<EngineTabId>,
+pub(crate) struct Pending {
+    pub(crate) view: DisplayRequest,
+    pub(crate) frame: String,
+    pub(crate) page_id: u32,
+    pub(crate) page_url: String,
+    pub(crate) webkit: bool,
+    pub(crate) popup: Option<EngineTabId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ struct PopupOrigin {
 
 #[derive(Debug, Default)]
 pub struct ShareState {
-    requests: HashMap<TabId, Pending>,
+    pub(crate) requests: HashMap<TabId, Pending>,
     popups: HashMap<EngineTabId, PopupOrigin>,
     shares: HashMap<TabId, Vec<TabShare>>,
     popup_shares: HashMap<EngineTabId, Vec<TabShare>>,
@@ -271,6 +271,22 @@ fn display_id(data: &Value) -> Option<u32> {
 }
 
 impl AppCoordinator {
+    pub(crate) fn note_capture_activity(&self, bridge: &crate::coordinator::Bridge, started: bool) {
+        use std::sync::atomic::Ordering;
+        if started {
+            self.capture_possible.store(true, Ordering::Release);
+        } else if self.capture_possible.load(Ordering::Relaxed)
+            && bridge.share.capturing.is_empty()
+            && bridge.share.popup_capturing.is_empty()
+            && !bridge
+                .tab_runtime
+                .values()
+                .any(|runtime| runtime.capturing())
+        {
+            self.capture_possible.store(false, Ordering::Release);
+        }
+    }
+
     pub(crate) fn note_share_event(&self, event: &EngineEvent) {
         match event {
             EngineEvent::PageMessage { tab, message } => match self.state_tab(*tab) {
@@ -442,7 +458,7 @@ impl AppCoordinator {
                 if let Some(stale) = stale {
                     self.answer_page(tab, &stale, None, false);
                 }
-                if popup.is_some() {
+                if popup.is_some() || self.opened_a_share_popup(tab) {
                     self.bring_forward(tab);
                 }
                 self.signal.emit(HostTopics::PAGE);
@@ -451,49 +467,13 @@ impl AppCoordinator {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) fn webkit_display_request(&self, tab: &TabId, origin: String, frame_origin: String) {
-        let request = Pending {
-            view: DisplayRequest {
-                id: uuid::Uuid::new_v4().to_string(),
-                origin,
-                frame_origin,
-                audio: None,
-                controller: false,
-            },
-            frame: String::new(),
-            page_id: 0,
-            page_url: String::new(),
-            webkit: true,
-            popup: None,
-        };
-        let stale = self
-            .bridge
-            .lock()
-            .share
-            .requests
-            .insert(tab.clone(), request);
-        if let Some(stale) = stale {
-            self.answer_page(tab, &stale, None, false);
-        }
-        self.signal.emit(HostTopics::PAGE);
-    }
-
-    #[cfg(any(test, target_os = "macos"))]
-    pub(crate) fn forget_webkit_display_request(&self, tab: &TabId) {
-        let mut bridge = self.bridge.lock();
-        if bridge.share.requests.get(tab).is_some_and(|r| r.webkit) {
-            bridge.share.requests.remove(tab);
-            let idle = bridge.share.clear_previews_if_idle();
-            drop(bridge);
-            if idle {
-                crate::screen_capture::clear_thumbs();
-            }
-            self.signal.emit(HostTopics::PAGE);
-        }
-    }
-
-    fn answer_page(&self, tab: &TabId, request: &Pending, source: Option<&str>, audio: bool) {
+    pub(crate) fn answer_page(
+        &self,
+        tab: &TabId,
+        request: &Pending,
+        source: Option<&str>,
+        audio: bool,
+    ) {
         if request.webkit {
             crate::webkit::permissions::answer_display(tab, source);
             return;
@@ -629,7 +609,7 @@ impl AppCoordinator {
         }
         let source = source
             .filter(|s| !s.is_empty())
-            .filter(|s| crate::screen_capture::may_capture(s));
+            .filter(|s| crate::screen_capture::may_capture(s, self.hidden_instance()));
         if let Some(window) = source.as_deref().and_then(native_pick) {
             self.pick_natively(tab.clone(), request, window, share_audio);
             return;
@@ -776,13 +756,7 @@ mod tests {
         TabId,
     ) {
         let scope = crate::control_scope::ControlScope::isolated();
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
+        let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("shares"),
         ));
         let engine = std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
@@ -1308,6 +1282,43 @@ mod tests {
         )));
     }
 
+    fn focuses_window_of(app: &AppCoordinator, tab: &TabId) -> bool {
+        app.take_effects().iter().any(|effect| {
+            matches!(
+                effect,
+                crate::coordinator::ShellEffect::FocusWindow { window }
+                    if Some(window) == app.window_of(tab).as_ref()
+            )
+        })
+    }
+
+    #[test]
+    fn an_opener_asking_to_share_for_its_huddle_popup_brings_its_picker_forward() {
+        let (_scope, app, engine, tab) = share_test_app();
+        send_display_request(&app, &tab, 6);
+        pump_share(&app);
+        assert!(app.display_request_for(&tab).is_some());
+        assert!(
+            !focuses_window_of(&app, &tab),
+            "a tab without a popup asks in place"
+        );
+        app.answer_display_request(&tab, None, None, false);
+        pump_share(&app);
+
+        let _popup = huddle_popup(&app, &engine, &tab);
+        let _ = app.take_effects();
+        send_display_request(&app, &tab, 7);
+        pump_share(&app);
+        assert!(
+            app.display_request_for(&tab).is_some(),
+            "the opener's own request shows the picker in its window"
+        );
+        assert!(
+            focuses_window_of(&app, &tab),
+            "the click was in the huddle popup, so the opener's window comes forward with the picker"
+        );
+    }
+
     #[test]
     fn a_popup_windows_share_request_ends_when_it_navigates_or_closes() {
         let (_scope, app, engine, tab) = share_test_app();
@@ -1543,6 +1554,10 @@ mod tests {
         );
         assert!(app.media_access(&tab).screen);
         assert!(app.shared_tab(&other));
+        assert_eq!(
+            app.tab_capture(&other),
+            Some(ardia_ui::host_data::CaptureBadge::Screen)
+        );
         let (capturer, share) = app.share_bar_for(&other).expect("the share bar");
         assert_eq!(capturer, tab);
         assert_eq!(share.captured, other);
@@ -1558,6 +1573,10 @@ mod tests {
         pump_share(&app);
         assert!(app.tab_capture(&tab).is_none());
         assert!(!app.shared_tab(&other));
+        assert!(
+            !app.capture_possible
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
     }
 
     #[test]

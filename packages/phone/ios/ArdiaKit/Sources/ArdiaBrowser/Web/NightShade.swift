@@ -23,7 +23,7 @@ enum PageScripts {
   (() => {
     if (window.__ardiaNightShade) return;
     const STYLE_ID = "ardia-night-shade";
-    const CSS = "html{filter:invert(1) hue-rotate(180deg) contrast(0.8)!important;background-color:#fff!important}" +
+    const CSS = "html{filter:invert(0.87) hue-rotate(180deg) contrast(0.92)!important;background-color:#fff!important}" +
       "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}" +
       "picture img{filter:none!important}";
     const baked = __ARDIA_NIGHT_SHADE_BAKED__;
@@ -93,8 +93,10 @@ enum PageScripts {
         return !!document.getElementById(STYLE_ID);
       }
       if (!document.body) return false;
+      const shaded = !!document.getElementById(STYLE_ID);
+      setStyle(false);
       const light = pageIsLight(true);
-      if (light !== null) setStyle(light);
+      setStyle(light === null ? shaded : light);
       return true;
     };
     const watcher = new MutationObserver(() => {
@@ -102,6 +104,10 @@ enum PageScripts {
     });
     if (document.readyState === "loading") {
       if (!early()) watcher.observe(document, { childList: true, subtree: true });
+      document.addEventListener("load", (event) => {
+        const target = event.target;
+        if (verdict === null && document.readyState === "loading" && target && target.tagName === "LINK" && /stylesheet/i.test(target.rel)) early();
+      }, true);
       document.addEventListener("DOMContentLoaded", () => { watcher.disconnect(); settle(); }, { once: true });
       window.addEventListener("load", settle, { once: true });
     } else {

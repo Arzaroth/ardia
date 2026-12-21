@@ -47,22 +47,34 @@ struct DeckGeometryTests {
     #expect(pile.last.map { $0 > -g.cardWidth } == true)
   }
 
-  @Test(arguments: [(CGFloat(0), CGFloat(1)), (-1, 0.98), (-2, 0.91), (-10, 0.6)])
-  func `pile scale shrinks and floors at 0.6`(relative: CGFloat, scale: CGFloat) {
+  @Test(arguments: [(CGFloat(0), CGFloat(1), CGFloat(0)), (0.5, 1, 0), (-1, 0.98, 0.07), (-2, 0.91, 0.14), (-10, 0.6, 0.14)])
+  func `pile cards shrink to 0.6 and dim up to two cards back`(relative: CGFloat, scale: CGFloat, dim: CGFloat) {
     let g = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
     #expect(Self.close(g.pileScale(relative), scale, within: 0.0001))
+    #expect(Self.close(g.dim(relative), dim, within: 0.0001))
   }
 
-  @Test func `rubber band resists past both ends`() {
+  @Test func `rubber band follows the scroll view curve past both ends and never reaches a whole card`() {
     #expect(DeckGeometry.rubberBand(2, count: 5) == 2)
-    #expect(DeckGeometry.rubberBand(-1, count: 5) == -0.35)
-    #expect(DeckGeometry.rubberBand(5, count: 5) == 4.35)
+    #expect(Self.close(DeckGeometry.rubberBand(-1, count: 5), -0.355, within: 0.001))
+    #expect(Self.close(DeckGeometry.rubberBand(5, count: 5), 4.355, within: 0.001))
+    #expect(Self.close(DeckGeometry.rubberBand(-0.02, count: 5), -0.011, within: 0.001))
+    #expect(DeckGeometry.rubberBand(-50, count: 5) > -1)
   }
 
-  @Test func `a flick travels at most eight cards and lands inside the deck`() {
+  @Test(arguments: [CGFloat(-0.6), -0.2, 1.5, 4.2, 4.9])
+  func `undoing the rubber band finds the free scroll and its slope matches the curve`(free: CGFloat) {
+    let shown = DeckGeometry.rubberBand(free, count: 5)
+    #expect(Self.close(DeckGeometry.unrubberBand(shown, count: 5), free, within: 0.0001))
+    let step: CGFloat = 0.0001
+    let slope = (DeckGeometry.rubberBand(free + step, count: 5) - DeckGeometry.rubberBand(free - step, count: 5)) / (2 * step)
+    #expect(Self.close(DeckGeometry.rubberSlope(shown, count: 5), slope, within: 0.001))
+  }
+
+  @Test func `a flick travels at most six cards and lands inside the deck`() {
     let g = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
-    #expect(g.settleTarget(scroll: 30, velocity: 100_000, count: 60) == 22)
-    #expect(g.settleTarget(scroll: 30, velocity: -100_000, count: 60) == 38)
+    #expect(g.settleTarget(scroll: 30, velocity: 100_000, count: 60) == 24)
+    #expect(g.settleTarget(scroll: 30, velocity: -100_000, count: 60) == 36)
     #expect(g.settleTarget(scroll: 1, velocity: 100_000, count: 60) == 0)
     #expect(g.settleTarget(scroll: 2.4, velocity: 0, count: 60) == 2)
     #expect(g.settleTarget(scroll: 2.5, velocity: 0, count: 60) == 3)
@@ -72,11 +84,16 @@ struct DeckGeometryTests {
   @Test(arguments: [
     (CGFloat(-10), CGFloat(-600), true),
     (-200, 0, true),
-    (-200, 300, false),
+    (-120, 0, true),
     (-100, 0, false),
+    (-200, 300, false),
+    (-300, 140, false),
+    (-30, -400, true),
+    (-150, -300, true),
+    (-60, -300, false),
     (20, -900, false),
   ])
-  func `lift closes on a fast flick or past a third of the card`(translation: CGFloat, velocity: CGFloat, closes: Bool) {
+  func `a lifted card goes out unless it is being brought back down`(translation: CGFloat, velocity: CGFloat, closes: Bool) {
     #expect(DeckGeometry.shouldClose(translation: translation, velocity: velocity, cardHeight: 572.5) == closes)
   }
 
@@ -91,11 +108,18 @@ struct DeckGeometryTests {
     #expect(DeckGeometry.initialScroll(count: 60) == 58)
   }
 
-  @Test func `opening from a page centers that page's card, even the last one, like Expo`() {
-    #expect(DeckGeometry.openingScroll(index: 2, count: 3) == 2)
-    #expect(DeckGeometry.openingScroll(index: 0, count: 3) == 0)
-    #expect(DeckGeometry.openingScroll(index: 0, count: 1) == 0)
-    #expect(DeckGeometry.openingScroll(index: 5, count: 3) == 2)
+  @Test(arguments: [
+    (2, CGFloat?.none, CGFloat(2)),
+    (3, 3.3, 3.3),
+    (4, 3.6, 3.6),
+    (3, 4, 3),
+    (2, 4.5, 2),
+    (1, 4.5, 1),
+    (0, 0.6, 0),
+    (0, 0.4, 0.4),
+  ])
+  func `leaving a tab always lands with that tab in focus, keeping the old spot only when it already focused it`(index: Int, leftAt: CGFloat?, scroll: CGFloat) {
+    #expect(DeckGeometry.returnScroll(index: index, leftAt: leftAt) == scroll)
   }
 
   @Test func `closing keeps focus on the same tab and clamps trailing removals`() {
@@ -111,6 +135,21 @@ struct DeckGeometryTests {
     #expect(g.mountedRange(scroll: 30, count: 60) == 21..<40)
     #expect(g.mountedRange(scroll: 0, count: 3) == 0..<3)
     #expect(g.mountedRange(scroll: 0, count: 0).isEmpty)
+  }
+
+  @Test func `a large deck only hits the foremost mounted card`() {
+    let g = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
+    let count = 1_000
+    let scroll = CGFloat(430.25)
+    let range = g.mountedRange(scroll: scroll, count: count)
+    for x in stride(from: 0, through: 402, by: 8) {
+      let point = CGPoint(x: CGFloat(x), y: g.cardCenterY)
+      let expected = range.last { g.cardFrame(CGFloat($0) - scroll).contains(point) }
+      #expect(g.cardIndex(at: point, count: count, scroll: scroll) == expected)
+    }
+    let offstage = CGPoint(x: g.cardFrame(12).midX, y: g.cardCenterY)
+    #expect(g.cardIndex(at: offstage, count: count, scroll: scroll) == nil)
+    #expect(g.cardIndex(at: .zero, count: 0, scroll: 0) == nil)
   }
 
   @Test func `hit testing finds the top card under a point`() {
@@ -129,6 +168,8 @@ struct DeckGeometryTests {
     let header = g.header(0, isLast: false)
     let y = g.cardFrame(0).minY - DeckGeometry.headerGap - DeckHeaderLayout.height / 2
     #expect(g.closeHit(0, isLast: false, at: CGPoint(x: header.closeCenterX, y: y)))
+    #expect(g.closeIndex(at: CGPoint(x: header.closeCenterX, y: y), count: 1_000, scroll: 452) == 452)
+    #expect(g.closeIndex(at: CGPoint(x: header.closeCenterX, y: y), count: 0, scroll: 0) == nil)
     #expect(!g.closeHit(-1, isLast: false, at: CGPoint(x: header.closeCenterX, y: y)))
   }
 }

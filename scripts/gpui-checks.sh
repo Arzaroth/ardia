@@ -37,7 +37,7 @@ export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 . "$repo/scripts/lib/runtime-shaders.sh"
 refuse_old_copy "$0"
 cd "$repo"
-all_crates=(ardia-app ardia-app-host ardia-state ardia-sync-merge ardia-sync-protocol ardia-omnibox ardia-content-rules ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile ardia-shell ardia-import-readers ardia-fs ardia-sync ardia-webkit)
+all_crates=(ardia-app ardia-app-host ardia-state ardia-sync-merge ardia-sync-protocol ardia-omnibox ardia-content-rules ardia-engine ardia-engine-ipc ardia-ui ardia-theme ardia-telemetry ardia-flight-recorder ardia-profile ardia-shell ardia-import-readers ardia-fs ardia-platform ardia-units ardia-doctor ardia-sync ardia-webkit ardia-storage)
 rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml)
 
 package_flags() {
@@ -252,13 +252,20 @@ for step in "${steps[@]}"; do
       set_shader_flags --workspace
       cargo check --locked --workspace --all-targets ${shader_flags[@]+"${shader_flags[@]}"}
       ;;
-    lint) scripts/lint-patterns.sh --test ;;
+    lint)
+      scripts/lint-patterns.sh --test
+      node scripts/lint-render-reach.mjs
+      ;;
     clippy)
       if [ ${#tested[@]} -eq 0 ]; then
         echo "no touched crates to lint"
       else
         set_shader_flags "${tested[@]}"
-        cargo clippy --locked --no-deps $(package_flags "${tested[@]}") ${shader_flags[@]+"${shader_flags[@]}"} --all-targets -- -D warnings
+        clippy_flags=()
+        if [ "${GPUI_MACOS_CLIPPY_INCREMENTAL:-}" = 1 ]; then
+          clippy_flags=(--config profile.dev.package.ardia-app.incremental=true --config profile.dev.package.ardia-ui.incremental=true)
+        fi
+        cargo clippy --locked --no-deps $(package_flags "${tested[@]}") ${shader_flags[@]+"${shader_flags[@]}"} --all-targets ${clippy_flags[@]+"${clippy_flags[@]}"} -- -D warnings
       fi
       ;;
     test)
@@ -277,8 +284,18 @@ for step in "${steps[@]}"; do
         trap 'trap "" TERM INT; stop_lanes' EXIT
         trap 'exit 130' INT
         trap 'exit 143' TERM
-        if [ "${ARDIA_REQUIRE_TRANSLATE_SHIM:-}" = 1 ] && [[ " ${tested[*]} " == *" ardia-app "* ]]; then
+        macos_app=0
+        check_shims=0
+        if [[ " ${tested[*]} " == *" ardia-app "* ]]; then
+          if [ "$(uname -s)" = Darwin ]; then macos_app=1; fi
+          check_shims=${ARDIA_REQUIRE_TRANSLATE_SHIM:-0}
+        fi
+        if [ "$macos_app" = 1 ] || [ "$check_shims" = 1 ]; then
           cargo test --locked --no-run --message-format=json-render-diagnostics "${flags[@]}" >"$logs/build.json"
+        else
+          cargo test --locked --no-run "${flags[@]}"
+        fi
+        if [ "$check_shims" = 1 ]; then
           python3 -I - "$logs/build.json" <<'PY'
 import json, sys
 scripts = []
@@ -298,8 +315,6 @@ if not all("popover_shim" in message.get("cfgs", []) for message in scripts):
     sys.exit("gpui-checks: ardia-app built without the native popovers (swiftc failed in crates/ardia-app/build.rs), so they would fall back to the built-in panels")
 print("==> the translation shim and the native popovers are built and linked")
 PY
-        else
-          cargo test --locked --no-run "${flags[@]}"
         fi
         groups=(race-lab rest)
         run_group() {
@@ -307,7 +322,7 @@ PY
           shift
           local start=$SECONDS
           local status=0
-          local selection
+          local selection command
           local current="" stopped=0
           local bounded=("$repo/scripts/agent/deadline" --timeout 2400 --)
           case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) bounded=() ;; esac
@@ -315,7 +330,14 @@ PY
           for selection in "$@"; do
             [ "$stopped" = 0 ] || break
             read -ra selection <<<"$selection"
-            ${bounded[@]+"${bounded[@]}"} cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 &
+            if [ "${selection[0]}" = macos_harnesses ]; then
+              cd "$repo/crates/ardia-app"
+              command=(env "CARGO_MANIFEST_DIR=$PWD" "$dispatcher" "${selection[1]}")
+            else
+              cd "$repo"
+              command=(cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}")
+            fi
+            ${bounded[@]+"${bounded[@]}"} "${command[@]}" >>"$logs/$name.log" 2>&1 &
             current=$!
             [ "$stopped" = 0 ] || kill -TERM "$current" 2>/dev/null || true
             wait "$current" || status=$?
@@ -326,10 +348,22 @@ PY
         }
         run_group race-lab "--lib race_lab::" &
         targets="--bins"
-        if cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; tested = set(sys.argv[1:]); sys.exit(0 if any("test" in target["kind"] for package in json.load(sys.stdin)["packages"] if package["name"] in tested for target in package["targets"]) else 1)' "${tested[@]}"; then
+        harnesses=()
+        if [ "$macos_app" = 1 ]; then
+          python3 -I - "$logs/build.json" >"$logs/targets" <<'PY'
+import json, runpy, sys
+tests = {m["target"]["name"]: m["executable"] for m in map(json.loads, open(sys.argv[1]))
+         if m.get("executable") and "test" in m["target"]["kind"]}
+print(tests.pop("macos_harnesses"))
+print("--bins", *(f"--test {name}" for name in sorted(tests)))
+print(*runpy.run_path("scripts/ci/gpui-tests.py")["MACOS_APP_CASES"])
+PY
+          { read -r dispatcher; read -r targets; read -ra cases; } <"$logs/targets"
+          for name in "${cases[@]}"; do harnesses+=("macos_harnesses $name"); done
+        elif cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; tested = set(sys.argv[1:]); sys.exit(0 if any("test" in target["kind"] for package in json.load(sys.stdin)["packages"] if package["name"] in tested for target in package["targets"]) else 1)' "${tested[@]}"; then
           targets="--bins --test *"
         fi
-        run_group rest "--lib -- --skip race_lab::" "$targets" "--doc" &
+        run_group rest "--lib -- --skip race_lab::" "$targets" ${harnesses[@]+"${harnesses[@]}"} "--doc" &
         wait
         failed=0
         for name in "${groups[@]}"; do
@@ -370,7 +404,7 @@ PY
         MINGW* | MSYS* | CYGWIN*) cargo test --locked -p ardia-app --features attached-harness --test refusal_dialog_attached ;;
         Darwin)
           set_shader_flags ardia-app
-          cargo test --locked -p ardia-app ${shader_flags[@]+"${shader_flags[@]}"} --test quit_question_attached
+          cargo test --locked -p ardia-app ${shader_flags[@]+"${shader_flags[@]}"} --test macos_harnesses -- quit_question_attached
           ;;
         *) echo "gpui-checks: no dialogs harness for $(uname -s)" >&2; exit 64 ;;
       esac

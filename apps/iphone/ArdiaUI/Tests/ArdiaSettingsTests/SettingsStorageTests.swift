@@ -1,4 +1,5 @@
 import ArdiaDesign
+import ArdiaShell
 import Foundation
 import Testing
 @testable import ArdiaSettings
@@ -48,16 +49,59 @@ import Testing
 }
 
 @Suite struct SettingsRoutesTests {
-  @Test func rootRowsFollowOffersInThreeGroups() {
-    let all = SettingsRootRow.groups(SettingsOffers(experimental: true)).map { $0.map(\.page) }
-    #expect(all == [[.general, .passwords, .tabs], [.appearance, .search, .pictureInPicture], [.siteSettings, .airTraffic, .experimental]])
-    #expect(SettingsRootRow.rows(SettingsOffers(experimental: true)).map(\.page) == all.flatMap(\.self))
-    let bare = SettingsRootRow.groups(SettingsOffers(sync: false, pictureInPicture: false)).map { $0.map(\.page) }
-    #expect(bare == [[.general, .tabs], [.appearance, .search], [.siteSettings, .airTraffic]])
+  @Test func rootRowsFollowOffersInOneList() {
+    let all = SettingsRootRow.rows(SettingsOffers(experimental: true)).map(\.page)
+    #expect(all == [.sync, .general, .appearance, .tabs, .search, .privacy, .passwords, .siteSettings, .pictureInPicture])
+    let bare = SettingsRootRow.rows(SettingsOffers(sync: false, pictureInPicture: false)).map(\.page)
+    #expect(bare == [.general, .appearance, .tabs, .search, .privacy, .siteSettings])
     #expect(SettingsPage.siteSettings.title == "Site Settings")
     #expect(SettingsPage(name: "notifications") == .notifications)
+    #expect(SettingsPage(name: "privacy") == .privacy)
     #expect(NotificationsState().kinds(SettingsOffers(sync: false)) == [.downloads])
     #expect(NotificationsState().kinds(SettingsOffers()) == [.downloads, .macTabs])
+  }
+
+  @Test func searchFindsOfferedPagesAndPrefersTitleMatches() {
+    let services = DemoSettingsServices()
+    func results(_ query: String) -> [SettingsPage] {
+      SettingsRootRow.rows(matching: query, in: services).map(\.page)
+    }
+    #expect(results("  ") == SettingsRootRow.rows(services.offers).map(\.page))
+    #expect(results("  ENGINE  search ") == [.searchEngine, .search, .search])
+    #expect(results("google") == [.searchEngine])
+    #expect(results("site searches") == [.siteSearches])
+    #expect(results("clear history") == [.clearData, .privacy])
+    #expect(results("glass clarity") == [.appearance])
+    #expect(results("recovery phrase") == [.syncWords])
+    #expect(results("sync QR code") == [.syncConnect])
+    #expect(results("about licenses") == [.licenses])
+    #expect(results("filter lists easylist") == [.filterList("easylist")])
+    let index = SettingsSearchIndex(services: services)
+    #expect(index.suggestions(for: "settings search engine").first?.page == "searchEngine")
+    #expect(index.suggestions(for: "easylist").first?.page.flatMap(SettingsPage.init(name:)) == .filterList("easylist"))
+    #expect(SettingsPage.syncWords.parents == [.sync, .syncConnect])
+    services.sync = SyncSummary(isEnabled: true)
+    #expect(results("recovery phrase").isEmpty)
+    #expect(results("theme").isEmpty)
+    services.themes = FakeThemes()
+    #expect(results("theme") == [.theme])
+    services.offers = SettingsOffers(sync: false, pictureInPicture: false, defaultBrowser: false, appIcons: false)
+    for query in ["sync", "password", "pip", "default browser", "app icon", "summarize"] {
+      #expect(results(query).isEmpty)
+    }
+  }
+
+  @Test func globalBrowsingSearchUsesGeneralAndSitePermissionsStaySeparate() {
+    let index = SettingsSearchIndex(services: DemoSettingsServices())
+    #expect(index.matches("block trackers").map(\.page) == [.privacy])
+    #expect(index.matches("swipe to navigate").map(\.page) == [.general])
+    #expect(index.matches("camera permissions").map(\.page) == [.siteSettings])
+    #expect(SettingsPage.siteSettings.parents.isEmpty)
+    #expect(SettingsPage.airTraffic.parents == [.general])
+    #expect(index.suggestions(for: "privacy filter lists").first?.page == "filterLists")
+    #expect(index.suggestions(for: "trusted sites").first?.path == "Settings › Privacy")
+    #expect(index.suggestions(for: "easylist").first?.path == "Settings › Privacy › Filter Lists")
+    #expect(SettingsPage.myFilters.parents == [.privacy, .filterLists])
   }
 
   @Test func pageNamesRoundTrip() {

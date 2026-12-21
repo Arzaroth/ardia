@@ -11,6 +11,7 @@ use ardia_state::engines::{
     needs_chromium, single_engine, site_of, tab_engine, web_store_page,
 };
 use ardia_state::model::PageEngine;
+use ardia_state::new_tab_home::NewTabHome;
 use ardia_state::settings::{EngineMode, SettingsPatch};
 use ardia_state::tabs::FindState;
 use ardia_state::windows::ToastKind;
@@ -27,6 +28,9 @@ use super::telemetry::{self, SiteMoveOutcome};
 use super::{WebKitEvent, WebKitNavigation, WebKitSink};
 use crate::control_tabs::held_by_cli;
 use crate::coordinator::{AppCoordinator, ShellEffect};
+use crate::new_tab_pages::stale_home_placeholder;
+
+mod home;
 
 pub const UNSAVED_WORK: &str = r#"(() => {
   const fields = Array.from(document.querySelectorAll("input:not([type=hidden]):not([type=password]):not([type=submit]):not([type=button]), textarea, select"));
@@ -171,7 +175,7 @@ pub struct WebKitBook {
     confirms: HashMap<u64, oneshot::Sender<bool>>,
     next_confirm: u64,
     pub(crate) applied_zoom: HashMap<TabId, f64>,
-    applied_muted: HashMap<TabId, bool>,
+    pub(crate) applied_muted: HashMap<TabId, bool>,
     stores: HashMap<TabId, (String, bool)>,
     finding: HashMap<TabId, String>,
     pub engine_back: HashMap<TabId, (PageEngine, String)>,
@@ -281,7 +285,7 @@ impl AppCoordinator {
         if crate::race_lab::offers_webkit_here() {
             return true;
         }
-        cfg!(target_os = "macos") && self.backend() == ardia_engine::EngineBackend::Mac
+        Self::SUPPORTS_WEBKIT && self.backend() == ardia_engine::EngineBackend::Mac
     }
 
     pub fn page_engine_of(&self, state: &BrowserState, tab: &TabId) -> PageEngine {
@@ -403,6 +407,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
+        crate::scroll_zoom::forget_tab(tab);
         self.drop_page_requests(tab, true);
         page::forget_external_asks(tab);
         self.end_upload_arms_for_unbound_tab(tab);
@@ -448,6 +453,8 @@ impl AppCoordinator {
         }
         let first = !std::mem::replace(&mut self.bridge.lock().webkit.policies_loaded, true);
         if first {
+            super::content_rules::start(self.config().data_dir.as_deref(), None);
+            self.install_webkit_services();
             self.load_webkit_policies();
             super::telemetry::set_allowed(ardia_ui::UiHost::sharing(self));
         }
@@ -692,6 +699,9 @@ impl AppCoordinator {
         listed: &ardia_state::tabs::Tab,
         nav: &WebKitNavigation,
     ) -> (PageUpdate, bool) {
+        if stale_home_placeholder(listed, &nav.url) {
+            return (PageUpdate::default(), false);
+        }
         let mut update = PageUpdate {
             title: Some(nav.title.clone()),
             loading: Some(nav.loading),
@@ -709,15 +719,20 @@ impl AppCoordinator {
             && !(nav.url != nav.committed_url
                 && crate::live::oauth::is_google_callback_address(&nav.url));
         let blank = nav.url == "about:blank" && listed.url.is_empty();
+        let has_committed =
+            !nav.committed_url.is_empty() && !stale_home_placeholder(listed, &nav.committed_url);
         let restored = listed.page.kind == ardia_state::model::PageKind::Idle
             && !nav.committed_url.is_empty()
             && nav.url == nav.committed_url;
+        let finished = has_committed
+            && !nav.loading
+            && !nav.url.is_empty()
+            && nav.url == listed.url
+            && listed.live.navigation.as_deref() == Some(nav.url.as_str());
         if (moved || restored) && !blank {
+            self.webkit_page_address(listed, &nav.url, &mut update);
+        } else if finished {
             update.url = Some(nav.url.clone());
-            self.forget_icon_left_behind(tab, &nav.url, &mut update);
-            if listed.favicon.is_some() && update.favicon.is_none() {
-                self.move_webkit_icon_with_its_document(tab, &nav.url);
-            }
         }
         if nav.title.is_empty() || blank {
             update.title = None;
@@ -726,6 +741,19 @@ impl AppCoordinator {
             update.progress = Some(0.0);
         }
         self.adjust_page_update(tab, &mut update);
+        let history_changed = update
+            .can_go_back
+            .is_some_and(|v| v != listed.live.can_go_back)
+            || update
+                .can_go_forward
+                .is_some_and(|v| v != listed.live.can_go_forward);
+        if listed.live.new_tab_home == Some(NewTabHome::Opening)
+            && update.loading == Some(false)
+            && !has_committed
+            && !history_changed
+        {
+            update.new_tab_home = Some(Some(NewTabHome::Opening));
+        }
         (update, moved && !blank)
     }
 
@@ -767,9 +795,7 @@ impl AppCoordinator {
                 );
                 self.note_webkit_page_settled(&tab, &nav.url, &nav.committed_url, nav.loading);
                 if moved {
-                    self.note_site_visit(&tab, PageEngine::Webkit, &nav.url);
-                    self.note_webkit_site(&tab, &nav.url);
-                    self.follow_site_choice(&tab, PageEngine::Webkit, &nav.url, &previous);
+                    self.webkit_address_changed(&tab, &nav.url, &previous);
                 }
             }
             WebKitEvent::Progress(progress) => {
@@ -786,15 +812,7 @@ impl AppCoordinator {
                 url,
                 finished_pending,
             } => {
-                if crate::media::can_resume_discarded_page(&listed) {
-                    self.dispatch_quietly(Action::UpdatePage {
-                        tab: tab.clone(),
-                        update: PageUpdate {
-                            discarded: Some(false),
-                            ..PageUpdate::default()
-                        },
-                    });
-                }
+                self.apply_webkit_commit(&listed, &url);
                 if !listed.is_incognito() {
                     self.note_webkit_commit(&tab, &state.engine_profile(&listed.profile_id), &url);
                 }
@@ -903,18 +921,7 @@ impl AppCoordinator {
                     last_closes_window: false,
                 });
             }
-            WebKitEvent::Crashed => {
-                self.finish_webkit_load(&tab);
-                self.webkit_media_closed(&tab);
-                self.dispatch_quietly(Action::UpdatePage {
-                    tab,
-                    update: PageUpdate {
-                        loading: Some(false),
-                        fullscreen: Some(false),
-                        ..PageUpdate::default()
-                    },
-                });
-            }
+            WebKitEvent::Crashed => self.apply_webkit_crash(&listed),
             WebKitEvent::Menu(command) => self.on_webkit_menu(&listed, command),
             WebKitEvent::UnclaimedEscape => {
                 self.handle_unclaimed_escape_in_window(listed.window_id.clone());
@@ -1394,6 +1401,7 @@ impl AppCoordinator {
         if held_by_cli(tab) {
             return self.keep_for_cli(tab, &mv);
         }
+        let now = self.clock_now();
         let wait = {
             let mut bridge = self.bridge.lock();
             if bridge.webkit.moving.contains(tab) || bridge.webkit.cooling.contains(tab) {
@@ -1405,7 +1413,7 @@ impl AppCoordinator {
                 .last_moved
                 .get(tab)
                 .filter(|_| !mv.for_video)
-                .map(|at| SITE_MOVE_SPACING.saturating_sub(at.elapsed()))
+                .map(|at| SITE_MOVE_SPACING.saturating_sub(now.saturating_duration_since(*at)))
                 .filter(|left| !left.is_zero());
             if wait.is_none() {
                 bridge.webkit.pending_moves.remove(tab);
@@ -1418,21 +1426,23 @@ impl AppCoordinator {
                 bridge.webkit.cooling.insert(tab.clone());
                 queue_move(&mut bridge.webkit, tab, mv);
             }
-            let timed = tab.clone();
-            let started = self.after_webkit(wait, move |c| {
-                c.bridge.lock().webkit.cooling.remove(&timed);
-                c.settle_pending_move(&timed);
-            });
-            if !started {
-                let pending = {
-                    let mut bridge = self.bridge.lock();
-                    bridge.webkit.cooling.remove(tab);
-                    bridge.webkit.pending_moves.remove(tab)
+            let wait = self.clock().sleep("ardia-engine-move", wait);
+            let me = self.weak();
+            let tab = tab.clone();
+            self.spawn_under(crate::counted::token(), async move {
+                let elapsed = wait.await.is_ok();
+                let Some(me) = me.upgrade() else {
+                    return;
                 };
-                if let Some(pending) = pending {
-                    self.run_site_move(tab, pending);
+                me.bridge.lock().webkit.cooling.remove(&tab);
+                if elapsed {
+                    return me.settle_pending_move(&tab);
                 }
-            }
+                let pending = me.bridge.lock().webkit.pending_moves.remove(&tab);
+                if let Some(pending) = pending {
+                    me.run_site_move(&tab, pending);
+                }
+            });
             return;
         }
         self.run_site_move(tab, mv);
@@ -1553,14 +1563,6 @@ impl AppCoordinator {
             return;
         }
         self.start_site_move(tab, pending);
-    }
-
-    fn after_webkit(
-        &self,
-        delay: Duration,
-        job: impl FnOnce(&AppCoordinator) + Send + 'static,
-    ) -> bool {
-        self.later_under("ardia-engine-move", crate::counted::token(), delay, job)
     }
 
     pub(crate) fn offer_webkit(&self, tab: &TabId, key_system: &str) {
@@ -1970,11 +1972,12 @@ impl AppCoordinator {
             engine,
         });
         self.drop_live_page(tab);
+        let now = self.clock_now();
         self.bridge
             .lock()
             .webkit
             .last_moved
-            .insert(tab.clone(), Instant::now());
+            .insert(tab.clone(), now);
         let state = self.store().snapshot();
         if let Some(listed) = state.tab(tab.as_str())
             && listed.url.is_empty()
@@ -2484,6 +2487,184 @@ mod tests {
     use ardia_state::ids::IdGen;
     use ardia_state::persistence::session::{LoadOptions, SessionData};
     use ardia_state::windows::WindowKind;
+
+    #[test]
+    fn a_webkit_home_settles_without_a_redirect_and_retires_on_the_first_link() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let home = "https://home.example/";
+        for document_commit in [true, false] {
+            let app = confirming_app();
+            let tab = app
+                .dispatch_quietly(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            app.dispatch_quietly(Action::Navigate {
+                tab: tab.clone(),
+                input: home.into(),
+            });
+            app.dispatch_quietly(NewTabHome::opening(tab.clone()));
+            let current = || app.store().snapshot().tabs[&tab].clone();
+            let navigate = |url: &str, can_go_back| {
+                let nav = WebKitNavigation {
+                    url: url.into(),
+                    committed_url: url.into(),
+                    can_go_back,
+                    loading: false,
+                    ..Default::default()
+                };
+                let (update, _) = app.webkit_navigation_update(&tab, &current(), &nav);
+                app.dispatch_quietly(Action::UpdatePage {
+                    tab: tab.clone(),
+                    update,
+                });
+            };
+            app.apply_webkit_commit(&current(), "about:blank");
+            navigate("about:blank", false);
+            assert_eq!(current().live.new_tab_home, Some(NewTabHome::Opening));
+            assert_eq!(current().live.navigation.as_deref(), Some(home));
+            if document_commit {
+                app.apply_webkit_commit(&current(), home);
+                assert_eq!(current().live.new_tab_home, Some(NewTabHome::Committed));
+                assert_eq!(current().live.navigation, None);
+            }
+            navigate(home, false);
+            assert_eq!(current().live.new_tab_home, Some(NewTabHome::Committed));
+            assert_eq!(current().live.navigation, None);
+            navigate("https://article.example/", true);
+            assert_eq!(current().live.new_tab_home, None);
+        }
+    }
+
+    #[test]
+    fn another_webkit_document_retires_a_home_with_existing_history() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = confirming_app();
+        let home = "https://home.example/";
+        let tab = app
+            .dispatch_quietly(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some(home.into()),
+                frame: None,
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        let current = || app.store().snapshot().tabs[&tab].clone();
+        let update = |update| {
+            app.dispatch_quietly(Action::UpdatePage {
+                tab: tab.clone(),
+                update,
+            });
+        };
+        update(PageUpdate {
+            can_go_back: Some(true),
+            ..Default::default()
+        });
+        app.dispatch_quietly(NewTabHome::opening(tab.clone()));
+        app.apply_webkit_commit(&current(), home);
+        assert_eq!(current().live.new_tab_home, Some(NewTabHome::Committed));
+        for url in [
+            "https://home.example/mail",
+            "https://home.example/mail#inbox",
+        ] {
+            let nav = WebKitNavigation {
+                url: url.into(),
+                committed_url: url.into(),
+                can_go_back: true,
+                ..Default::default()
+            };
+            update(app.webkit_navigation_update(&tab, &current(), &nav).0);
+            assert_eq!(current().url, url);
+            assert_eq!(current().live.new_tab_home, Some(NewTabHome::Committed));
+        }
+        app.apply_webkit_commit(&current(), "https://article.example/");
+        let listed = current();
+        assert!(listed.live.can_go_back && !listed.live.can_go_forward);
+        assert_eq!(listed.live.new_tab_home, None);
+    }
+
+    #[test]
+    fn uncommitted_webkit_stop_crash_and_swap_release_keep_opening_home() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let home = "https://home.example/";
+        let app = confirming_app();
+        let tab = app
+            .dispatch_quietly(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some(home.into()),
+                frame: None,
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        app.dispatch_quietly(NewTabHome::opening(tab.clone()));
+        let current = || app.store().snapshot().tabs[&tab].clone();
+        assert_eq!(current().live.navigation, None);
+        assert_eq!(current().live.new_tab_home, Some(NewTabHome::Opening));
+
+        for committed_url in ["", "about:blank"] {
+            app.dispatch_quietly(Action::UpdatePage {
+                tab: tab.clone(),
+                update: PageUpdate {
+                    loading: Some(true),
+                    ..Default::default()
+                },
+            });
+            assert!(current().live.loading);
+            let nav = WebKitNavigation {
+                url: home.into(),
+                committed_url: committed_url.into(),
+                loading: false,
+                ..Default::default()
+            };
+            let (update, _) = app.webkit_navigation_update(&tab, &current(), &nav);
+            app.dispatch_quietly(Action::UpdatePage {
+                tab: tab.clone(),
+                update,
+            });
+            assert!(!current().live.loading);
+            assert_eq!(current().live.new_tab_home, Some(NewTabHome::Opening));
+        }
+
+        app.dispatch_quietly(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                loading: Some(true),
+                ..Default::default()
+            },
+        });
+        app.apply_webkit_crash(&current());
+        assert!(!current().live.loading);
+        assert_eq!(current().live.new_tab_home, Some(NewTabHome::Opening));
+
+        app.dispatch_quietly(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                loading: Some(true),
+                ..Default::default()
+            },
+        });
+        app.release_held(
+            &tab,
+            crate::webkit::swap::Held {
+                loading: Some(false),
+                progress: None,
+            },
+        );
+        assert!(!current().live.loading);
+        assert_eq!(current().live.new_tab_home, Some(NewTabHome::Opening));
+
+        app.apply_webkit_commit(&current(), home);
+        assert_eq!(current().live.new_tab_home, Some(NewTabHome::Committed));
+    }
 
     #[test]
     fn a_webkit_page_leaving_its_icons_host_drops_the_icon() {

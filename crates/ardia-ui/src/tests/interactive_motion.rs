@@ -2,7 +2,7 @@ use ardia_engine::{DevToolsLayout, Rect as EngineRect};
 use ardia_state::docks::{DockEdge, DockOp};
 use ardia_state::model::TabLayout;
 use ardia_state::{Action, ProfileId, TabId};
-use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{AppContext as _, Modifiers, TestAppContext, point, px};
 use serde_json::json;
 
 use super::support::{Browser, SteppedClock, handle_of};
@@ -11,21 +11,9 @@ type Patch = ardia_state::settings::SettingsPatch;
 
 fn with_work_profile(cx: &mut TestAppContext) -> (Browser, ProfileId, ProfileId) {
     let browser = Browser::open(cx);
-    let home = browser
-        .state()
-        .window(browser.window.as_str())
-        .expect("window")
-        .profile_id
-        .clone();
+    let home = browser.profile();
     browser.new_tab(cx, "https://home.test/");
-    browser.act(
-        cx,
-        Action::CreateProfile {
-            name: "Work".into(),
-            color: Some(ardia_theme::ProfileColor::Green),
-            icon: None,
-        },
-    );
+    browser.create_profile(cx, "Work", Some(ardia_theme::ProfileColor::Green));
     let work = browser
         .state()
         .profile_order
@@ -39,30 +27,19 @@ fn with_work_profile(cx: &mut TestAppContext) -> (Browser, ProfileId, ProfileId)
 }
 
 fn end_input_hold(browser: &Browser, cx: &mut TestAppContext) {
-    browser
-        .handle
-        .update(cx, |_, window, _| window.end_interactive_motion())
-        .expect("open");
+    browser.update(cx, |_, window, _| window.end_interactive_motion());
 }
 
 fn holds_interactive_motion(browser: &Browser, cx: &mut TestAppContext) -> bool {
-    browser
-        .handle
-        .update(cx, |_, window, _| window.holds_interactive_motion())
-        .expect("open")
+    browser.update(cx, |_, window, _| window.holds_interactive_motion())
 }
 
 #[gpui::test]
 fn a_profile_switch_from_the_keyboard_slides_on_interactive_frames(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let (browser, _, work) = with_work_profile(cx);
     end_input_hold(&browser, cx);
-    browser.act(
-        cx,
-        Action::SwitchProfile {
-            window: browser.window.clone(),
-            profile: work,
-        },
-    );
+    browser.switch_profile(cx, &work);
     browser.redraw(cx);
     assert!(
         holds_interactive_motion(&browser, cx),
@@ -72,9 +49,10 @@ fn a_profile_switch_from_the_keyboard_slides_on_interactive_frames(cx: &mut Test
 
 #[gpui::test]
 fn a_released_partial_sidebar_swipe_settles_on_interactive_frames(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let (browser, home, _) = with_work_profile(cx);
-    let at = browser.bounds(cx, "sidebar").expect("the sidebar").center();
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let at = browser.drawn(cx, "sidebar").center();
+    let mut visual = browser.visual(cx);
     let swipe = |dx: f32, phase, step: u64| gpui::ScrollEvent {
         position: at,
         delta: gpui::ScrollDelta::Pixels(point(px(dx), px(0.))),
@@ -99,9 +77,8 @@ fn a_released_partial_sidebar_swipe_settles_on_interactive_frames(cx: &mut TestA
         home,
         "a slow partial swipe springs back to the page it started on"
     );
-    let window = browser.window.as_str().to_owned();
     assert!(
-        crate::sidebar::pager::with_pager(&window, |pager| pager.animating()),
+        crate::sidebar::pager::settling(browser.window.as_str()),
         "the released swipe springs back"
     );
     end_input_hold(&browser, cx);
@@ -113,21 +90,212 @@ fn a_released_partial_sidebar_swipe_settles_on_interactive_frames(cx: &mut TestA
 }
 
 #[gpui::test]
+fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame(cx: &mut TestAppContext) {
+    assert_swipe_frames(cx, true);
+}
+
+#[gpui::test]
+fn five_profiles_with_121_tabs_follow_every_120hz_swipe_frame_with_fallback_backdrop(
+    cx: &mut TestAppContext,
+) {
+    assert_swipe_frames(cx, false);
+}
+
+fn assert_swipe_frames(cx: &mut TestAppContext, native_backdrop: bool) {
+    use super::support::{MacGlass, row_selector, swipe_event};
+    use crate::UiHost;
+    use crate::sidebar::{motion_clock, tab_row::rows_built};
+    use std::time::Duration;
+
+    let _clock = SteppedClock::start();
+    let browser = Browser::open_with(cx, |host| {
+        let store = host.store();
+        for name in ["Work", "Travel", "Projects", "School"] {
+            store
+                .dispatch(Action::CreateProfile {
+                    name: name.into(),
+                    color: None,
+                    icon: None,
+                })
+                .unwrap();
+        }
+        let state = store.snapshot();
+        let window = &state.window_order[0];
+        for profile in state.profile_order.iter() {
+            for index in 0..24 {
+                store
+                    .dispatch(Action::NewTab {
+                        window: window.clone(),
+                        tab: ardia_state::NewTab {
+                            profile: Some(profile.clone()),
+                            url: Some(format!("https://site{index}.test/")),
+                            background: true,
+                            ..Default::default()
+                        },
+                    })
+                    .unwrap();
+            }
+        }
+        for profile in state.profile_order[..2].iter().rev() {
+            let tab = store.snapshot().view_tabs(window.as_str(), Some(profile))[0]
+                .id
+                .clone();
+            store.dispatch(Action::ActivateTab { tab }).unwrap();
+        }
+    });
+    let mut visual = browser.visual(cx);
+    if native_backdrop {
+        visual.composite_mac_glass(true);
+    } else {
+        visual.set_composites_visual_effects(false);
+    }
+    browser.settle_rows(cx);
+    let state = browser.state();
+    assert_eq!(state.tabs.len(), 121);
+    let work = &state.profile_order[1];
+    let row = row_selector(&state.windows[&browser.window].active_tab_ids[work]);
+    let sidebar = browser.drawn(cx, "sidebar");
+    let at = sidebar.center();
+    let dx = -f32::from(sidebar.size.width) / 10.0;
+    let tick = Duration::from_secs_f64(1.0 / 120.0);
+    visual.simulate_mouse_move(at, None, Modifiers::none());
+    visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::Began));
+    let first_raster = browser.view(cx, |view| view.backdrop().fallback_image().cloned());
+    assert_eq!(first_raster.is_some(), !native_backdrop);
+    let mut last_x = f32::INFINITY;
+    let mut built = Vec::new();
+    let mut epochs = Vec::new();
+    for frame in 0..20 {
+        let before = rows_built();
+        if frame == 12 {
+            visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::Ended));
+        }
+        motion_clock::advance(tick);
+        cx.executor().advance_clock(tick);
+        if frame < 12 {
+            visual.simulate_event(swipe_event(at, dx, gpui::ScrollPhase::Changed));
+        }
+        cx.simulate_display_frame(browser.handle.into());
+        cx.run_until_parked();
+        let x = f32::from(browser.drawn(cx, row).left());
+        built.push(rows_built() - before);
+        epochs.push(visual.update(|window, _| window.scene_snapshot_epoch()));
+        assert!(
+            x < last_x,
+            "frame {frame} stalled at {x} after {last_x}, rows rebuilt: {built:?}"
+        );
+        last_x = x;
+    }
+    assert_eq!(&browser.profile(), work);
+    if std::env::var_os("ARDIA_MOTION_DUMP").is_some() {
+        eprintln!(
+            "120Hz swipe native_backdrop={native_backdrop} rows rebuilt per frame: {built:?}, snapshot epochs: {epochs:?}"
+        );
+    }
+    assert!(
+        built[3..12]
+            .iter()
+            .chain(&built[15..])
+            .all(|&rows| rows == 0),
+        "steady tracking and spring frames should reuse both pages: {built:?}, epochs: {epochs:?}"
+    );
+    if let Some(first) = first_raster {
+        browser.update(cx, |view, window, _| {
+            assert!(window.has_image_atlas_entry(&first));
+            let latest = view.backdrop().fallback_image().expect("sliding raster");
+            assert!(first.as_bytes(0) != latest.as_bytes(0), "the tint changed");
+            assert!(window.has_image_atlas_entry(latest));
+        });
+        browser.settle_rows(cx);
+        cx.simulate_display_frame(browser.handle.into());
+        browser.update(cx, |view, window, _| {
+            assert!(!window.has_image_atlas_entry(&first));
+            let current = view.backdrop().fallback_image().expect("settled raster");
+            assert!(window.has_image_atlas_entry(current));
+        });
+    }
+}
+
+#[gpui::test]
+fn long_swipes_retire_rasters_in_batches_and_release_the_last_batch_on_exit(
+    cx: &mut TestAppContext,
+) {
+    use super::support::swipe_event;
+    use gpui::ScrollPhase;
+    use std::sync::Arc;
+
+    let _clock = SteppedClock::start();
+    for native in [false, true] {
+        let (browser, _, _) = with_work_profile(cx);
+        let mut visual = browser.visual(cx);
+        visual.set_composites_visual_effects(false);
+        let at = browser.drawn(cx, "sidebar").center();
+        let raster = |cx: &mut TestAppContext| {
+            browser.view(cx, |view| {
+                Arc::downgrade(view.backdrop().fallback_image().expect("fallback raster"))
+            })
+        };
+        let first = raster(cx);
+        visual.simulate_mouse_move(at, None, Modifiers::none());
+        visual.simulate_event(swipe_event(at, 0.0, ScrollPhase::Began));
+        let mut step = |cx: &mut TestAppContext| {
+            let tick = std::time::Duration::from_secs_f64(1.0 / 120.0);
+            crate::sidebar::motion_clock::advance(tick);
+            cx.executor().advance_clock(tick);
+            visual.simulate_event(swipe_event(at, -7.0, ScrollPhase::Changed));
+            cx.simulate_display_frame(browser.handle.into());
+            cx.run_until_parked();
+        };
+        for _ in 0..36 {
+            step(cx);
+        }
+        assert!(first.upgrade().is_none(), "the first batch was released");
+        let recent = raster(cx);
+        step(cx);
+        assert!(recent.upgrade().is_some());
+        assert!(!recent.ptr_eq(&raster(cx)), "the previous tint was retired");
+        if native {
+            visual.set_composites_visual_effects(true);
+            browser.redraw(cx);
+            cx.simulate_display_frame(browser.handle.into());
+            assert!(recent.upgrade().is_none(), "native effects took over");
+        }
+        browser.remove_window(cx);
+        assert!(recent.upgrade().is_none(), "closed mid-swipe");
+    }
+}
+
+#[gpui::test]
 fn dock_slide_resizes_the_native_page_with_the_card(cx: &mut TestAppContext) {
     use crate::sidebar::motion_clock;
     use ardia_state::model::SidebarSide;
     use std::time::Duration;
 
     let _clock = SteppedClock::start();
-    for side in [SidebarSide::Left, SidebarSide::Right] {
+    for (side, frame) in [
+        (SidebarSide::Left, None),
+        (SidebarSide::Right, None),
+        (SidebarSide::Left, Some(0)),
+        (SidebarSide::Left, Some(8)),
+        (SidebarSide::Right, Some(8)),
+    ] {
+        let _linux = frame
+            .map(|_| super::support::DrawnPlatform::on(cx, ardia_state::platform::Platform::Linux));
         let browser = Browser::open(cx);
-        browser.act(
+        browser.patch(
             cx,
-            Action::UpdateSettings {
-                patch: ardia_state::settings::SettingsPatch::new().set("sidebarSide", side),
-                from_sync: false,
-            },
+            ardia_state::settings::SettingsPatch::new().set("sidebarSide", side),
         );
+        if let Some(frame) = frame {
+            browser.patch(cx, Patch::new().set("pageFrame", frame));
+            cx.simulate_window_scale_factor_change(browser.handle.into(), 1.5);
+            cx.simulate_window_decorations_change(
+                browser.handle.into(),
+                gpui::Decorations::Client {
+                    tiling: gpui::Tiling::default(),
+                },
+            );
+        }
         browser.host.set_native_views(
             browser.active(),
             Some(ardia_engine::NativeViewHandle(
@@ -137,49 +305,50 @@ fn dock_slide_resizes_the_native_page_with_the_card(cx: &mut TestAppContext) {
         );
         let render = |cx: &mut TestAppContext| {
             browser.redraw(cx);
-            browser
-                .handle
-                .update(cx, |_, window, _| {
-                    let scene = window.rendered_scene().flatten_groups();
-                    let page = scene.attached_native_views().next().expect("native page");
-                    (
-                        page.layout_size.width.0,
-                        page.bounds
-                            .intersect(&page.content_mask.bounds)
-                            .size
-                            .width
-                            .0,
-                    )
-                })
-                .expect("open")
-        };
-        let toggle = |cx: &mut TestAppContext| {
-            browser.act(
-                cx,
-                Action::ToggleSidebar {
-                    window: browser.window.clone(),
-                },
-            );
+            browser.update(cx, |view, window, _| {
+                let scene = window.rendered_scene().flatten_groups();
+                let page = scene.attached_native_views().next().expect("native page");
+                let visible = page.bounds.intersect(&page.content_mask.bounds);
+                assert_eq!(
+                    page.bounds.left(),
+                    visible.left(),
+                    "the page must follow the card edge"
+                );
+                if frame.is_some() {
+                    let area = window.native_view_area().expect("rounded client frame");
+                    let card = window.debug_bounds("page").expect("drawn page card");
+                    let scale = window.scale_factor();
+                    let left = if side == SidebarSide::Left && frame == Some(0) {
+                        let hidden = 1.0 - view.dock.value(motion_clock::now());
+                        card.left() + area.left() * hidden
+                    } else {
+                        card.left()
+                    };
+                    assert_eq!(
+                        page.bounds.left().0,
+                        snap_dev(left.max(area.left()), scale),
+                        "the native page must track the drawn card inside the client frame"
+                    );
+                    assert!(visible.right() <= window.pixel_snap(area.right()).scale(scale));
+                }
+                assert_eq!(
+                    page.layout_size.width, visible.size.width,
+                    "the page must reflow with the visible card on every frame"
+                );
+                visible.size.width.0
+            })
         };
         let docked = render(cx);
-        assert_eq!(docked.0, docked.1);
-        toggle(cx);
+        browser.toggle_sidebar(cx);
         assert_eq!(render(cx), docked);
-        let mut last_width = docked.0;
-        for _ in 0..3 {
-            motion_clock::advance(Duration::from_millis(28));
-            let (width, visible) = render(cx);
-            assert_eq!(
-                width, visible,
-                "the undocking page isn't resized with the card"
-            );
-            assert!(
-                width > last_width,
-                "the undocking page didn't grow with the card"
-            );
-            last_width = width;
+        let mut last = docked;
+        for _ in 0..6 {
+            motion_clock::advance(Duration::from_millis(16));
+            let width = render(cx);
+            assert!(width > last, "the page must grow while undocking");
+            last = width;
         }
-        let page = browser.bounds(cx, "page").expect("page clip");
+        let page = browser.drawn(cx, "page");
         let (covered, exposed) = if side == SidebarSide::Left {
             (page.left() - px(5.0), page.left() + px(5.0))
         } else {
@@ -193,51 +362,38 @@ fn dock_slide_resizes_the_native_page_with_the_card(cx: &mut TestAppContext) {
             cx.hit_test_native_view(browser.handle.into(), point(exposed, page.center().y))
                 .is_some()
         );
-        let corner = if side == SidebarSide::Left {
-            page.left() + px(1.0)
-        } else {
-            page.right() - px(1.0)
-        };
-        assert!(
-            cx.hit_test_native_view(
-                browser.handle.into(),
-                point(corner, page.bottom() - px(1.0))
-            )
-            .is_none()
-        );
-        toggle(cx);
-        assert_eq!(render(cx), (last_width, last_width));
-        for _ in 0..3 {
-            motion_clock::advance(Duration::from_millis(30));
-            let (width, visible) = render(cx);
-            assert_eq!(
-                width, visible,
-                "the docking page isn't resized with the card"
-            );
-            assert!(
-                width < last_width,
-                "the docking page didn't shrink with the sidebar"
-            );
-            last_width = width;
+        browser.toggle_sidebar(cx);
+        assert_eq!(render(cx), last, "a reversal must keep the current width");
+        for _ in 0..6 {
+            motion_clock::advance(Duration::from_millis(16));
+            render(cx);
         }
-        motion_clock::advance(Duration::from_millis(200));
+        motion_clock::advance(Duration::from_millis(500));
         assert_eq!(render(cx), docked);
-        toggle(cx);
-        motion_clock::advance(Duration::from_millis(200));
+        browser.toggle_sidebar(cx);
+        motion_clock::advance(Duration::from_millis(500));
         let expanded = render(cx);
-        assert_eq!(expanded.0, expanded.1);
-        assert!(expanded.0 > last_width);
-        browser
-            .handle
-            .update(cx, |_, window, _| window.remove_window())
-            .expect("open");
+        assert!(expanded > last);
+        browser.toggle_sidebar(cx);
+        assert_eq!(render(cx), expanded);
+        last = expanded;
+        for _ in 0..8 {
+            motion_clock::advance(Duration::from_millis(16));
+            let width = render(cx);
+            assert!(
+                width < last && width > docked,
+                "the page must shrink while docking"
+            );
+            last = width;
+        }
+        motion_clock::advance(Duration::from_millis(500));
+        assert_eq!(render(cx), docked);
+        browser.update(cx, |_, window, _| window.remove_window());
     }
 }
 
 #[gpui::test]
-fn dock_slide_holds_a_slow_page_at_one_width_and_resizes_it_once_at_the_end(
-    cx: &mut TestAppContext,
-) {
+fn dock_slide_only_holds_pages_slower_than_the_slide(cx: &mut TestAppContext) {
     use super::usage_sharing::{Sharing, sharing_on};
     use crate::sidebar::motion_clock;
     use std::time::Duration;
@@ -254,31 +410,23 @@ fn dock_slide_holds_a_slow_page_at_one_width_and_resizes_it_once_at_the_end(
     );
     let render = |cx: &mut TestAppContext| {
         browser.redraw(cx);
-        browser
-            .handle
-            .update(cx, |_, window, _| {
-                let scene = window.rendered_scene().flatten_groups();
-                let page = scene.attached_native_views().next().expect("native page");
-                (
-                    page.layout_size.width.0,
-                    page.bounds
-                        .intersect(&page.content_mask.bounds)
-                        .size
-                        .width
-                        .0,
-                )
-            })
-            .expect("open")
+        browser.update(cx, |_, window, _| {
+            let scene = window.rendered_scene().flatten_groups();
+            let page = scene.attached_native_views().next().expect("native page");
+            (
+                page.layout_size.width.0,
+                page.bounds
+                    .intersect(&page.content_mask.bounds)
+                    .size
+                    .width
+                    .0,
+            )
+        })
     };
     let slide = |cx: &mut TestAppContext| {
-        browser.act(
-            cx,
-            Action::ToggleSidebar {
-                window: browser.window.clone(),
-            },
-        );
+        browser.toggle_sidebar(cx);
         let mut frames = vec![render(cx)];
-        for _ in 0..8 {
+        for _ in 0..12 {
             motion_clock::advance(Duration::from_millis(30));
             frames.push(render(cx));
         }
@@ -290,94 +438,49 @@ fn dock_slide_holds_a_slow_page_at_one_width_and_resizes_it_once_at_the_end(
         widths
     };
 
-    browser
-        .host
-        .set_resize_ack_latency(browser.active(), Some(Duration::from_millis(40)));
     let docked = render(cx);
     assert_eq!(docked.0, docked.1);
-    let out = slide(cx);
-    assert!(
-        widths(&out).len() >= 5,
-        "a page that lays out fast isn't resized on every frame: {out:?}"
-    );
-    assert!(
-        out.iter().all(|(width, visible)| width == visible),
-        "{out:?}"
-    );
-    let expanded = *out.last().expect("frames");
-    assert!(expanded.0 > docked.0);
-    let back = slide(cx);
-    assert!(
-        widths(&back).len() >= 5,
-        "a page that lays out fast isn't resized on every frame: {back:?}"
-    );
-    assert_eq!(*back.last().expect("frames"), docked);
-    let counts = sharing.taken();
-    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
-    assert_eq!(
-        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
-        0
-    );
-    let timings = sharing.timings_taken();
-    assert_eq!(
-        Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_n"),
-        2
-    );
-    assert_eq!(
-        Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_max"),
-        40
-    );
-
-    browser
-        .host
-        .set_resize_ack_latency(browser.active(), Some(Duration::from_millis(450)));
-    let out = slide(cx);
-    assert_eq!(
-        widths(&out),
-        vec![expanded.0],
-        "a page that lays out slowly is resized more than once as the sidebar leaves"
-    );
-    assert!(
-        out[..6].iter().all(|(width, visible)| visible < width),
-        "the held page isn't clipped to the card: {out:?}"
-    );
-    assert_eq!(*out.last().expect("frames"), expanded);
-    let back = slide(cx);
-    assert_eq!(
-        widths(&back),
-        vec![expanded.0, docked.0],
-        "a page that lays out slowly isn't held until the sidebar lands"
-    );
-    assert!(
-        back[..7].iter().all(|(width, _)| *width == expanded.0),
-        "{back:?}"
-    );
-    assert_eq!(*back.last().expect("frames"), docked);
-    let counts = sharing.taken();
-    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
-    assert_eq!(
-        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
-        2
-    );
-    let timings = sharing.timings_taken();
-    assert_eq!(
-        Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_n"),
-        2
-    );
-    assert_eq!(
-        Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_max"),
-        450
-    );
-    browser
-        .handle
-        .update(cx, |_, window, _| window.remove_window())
-        .expect("open");
+    for (ack, held) in [(40_u64, false), (450, true)] {
+        browser
+            .host
+            .set_resize_ack_latency(browser.active(), Some(Duration::from_millis(ack)));
+        let out = slide(cx);
+        let full = out.last().expect("frames").0;
+        assert!(full > docked.0, "{out:?}");
+        let back = slide(cx);
+        if held {
+            assert_eq!(widths(&out), vec![full]);
+            assert!(out[..4].iter().all(|(width, visible)| visible < width));
+            assert_eq!(widths(&back), vec![full, docked.0]);
+        } else {
+            for frames in [&out, &back] {
+                assert!(widths(frames).len() >= 5, "{frames:?}");
+                assert!(frames.iter().all(|(width, visible)| width == visible));
+            }
+        }
+        assert_eq!(*out.last().expect("frames"), (full, full));
+        assert_eq!(*back.last().expect("frames"), docked);
+        let counts = sharing.taken();
+        assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
+        assert_eq!(
+            Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
+            if held { 2 } else { 0 }
+        );
+        let timings = sharing.timings_taken();
+        assert_eq!(
+            Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_n"),
+            2
+        );
+        assert_eq!(
+            Sharing::count_of(&timings, "sidebar_slide_page_resize_ack_max"),
+            ack
+        );
+    }
+    browser.update(cx, |_, window, _| window.remove_window());
 }
 
 #[gpui::test]
-fn dock_slide_resizes_split_viewports_with_the_card_and_follows_live_window_resize(
-    cx: &mut TestAppContext,
-) {
+fn dock_slide_resizes_split_viewports_and_follows_live_window_resize(cx: &mut TestAppContext) {
     use crate::sidebar::motion_clock;
     use ardia_state::model::Orientation;
     use std::time::Duration;
@@ -395,28 +498,20 @@ fn dock_slide_resizes_split_viewports_with_the_card_and_follows_live_window_resi
             None,
         );
     }
-    browser.act(
-        cx,
-        Action::SplitTabs {
-            tabs: vec![first, second],
-            orientation: Orientation::Horizontal,
-        },
-    );
-    let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    browser.split_tabs(cx, vec![first, second.clone()], Orientation::Horizontal);
+    browser.settle_split_motion(cx);
+    let visual = browser.visual(cx);
     visual.simulate_resize(gpui::size(px(1150.0), px(820.0)));
     visual.simulate_scale_factor_change(1.5);
     let widths = |cx: &mut TestAppContext| {
         browser.redraw(cx);
-        let pages = browser
-            .handle
-            .update(cx, |_, window, _| {
-                let scene = window.rendered_scene().flatten_groups();
-                scene
-                    .attached_native_views()
-                    .map(|page| page.layout_size.width.0)
-                    .collect::<Vec<_>>()
-            })
-            .expect("open");
+        let pages = browser.update(cx, |_, window, _| {
+            let scene = window.rendered_scene().flatten_groups();
+            scene
+                .attached_native_views()
+                .map(|page| page.layout_size.width.0)
+                .collect::<Vec<_>>()
+        });
         assert_eq!(pages.len(), 2, "a split pane went missing");
         assert!(
             pages.iter().all(|width| width.is_finite() && *width > 0.0),
@@ -425,12 +520,7 @@ fn dock_slide_resizes_split_viewports_with_the_card_and_follows_live_window_resi
         pages
     };
     let toggle = |cx: &mut TestAppContext| {
-        browser.act(
-            cx,
-            Action::ToggleSidebar {
-                window: browser.window.clone(),
-            },
-        );
+        browser.toggle_sidebar(cx);
     };
     let docked = widths(cx);
     let all =
@@ -438,35 +528,31 @@ fn dock_slide_resizes_split_viewports_with_the_card_and_follows_live_window_resi
     toggle(cx);
     motion_clock::advance(Duration::from_millis(55));
     let growing = widths(cx);
-    assert!(
-        all(&growing, &docked, |x, y| x > y),
-        "undocking split panes aren't resized with the card"
-    );
+    assert!(all(&growing, &docked, |x, y| x > y));
     visual.simulate_resize(gpui::size(px(1030.0), px(730.0)));
     let resized = widths(cx);
     assert!(all(&resized, &growing, |x, y| x < y));
     motion_clock::advance(Duration::from_millis(55));
-    let later = widths(cx);
-    assert!(all(&later, &resized, |x, y| x > y));
-    motion_clock::advance(Duration::from_millis(150));
+    assert!(all(&widths(cx), &resized, |x, y| x > y));
+    motion_clock::advance(Duration::from_millis(400));
     let expanded = widths(cx);
-    motion_clock::advance(Duration::from_millis(50));
-    assert_eq!(widths(cx), expanded);
+    assert!(all(&expanded, &resized, |x, y| x > y));
+    browser
+        .host
+        .set_resize_ack_latency(second, Some(Duration::from_millis(450)));
     toggle(cx);
     motion_clock::advance(Duration::from_millis(55));
-    let docking = widths(cx);
+    let shrinking = widths(cx);
     assert!(
-        all(&docking, &expanded, |x, y| x < y),
-        "docking split panes aren't resized with the card"
+        all(&shrinking, &expanded, |x, y| x < y),
+        "a slow pane must not change how its neighbor resizes"
     );
-    motion_clock::advance(Duration::from_millis(200));
-    assert!(all(&widths(cx), &docking, |x, y| x < y));
+    motion_clock::advance(Duration::from_millis(400));
+    assert!(all(&widths(cx), &shrinking, |x, y| x < y));
 }
 
 #[gpui::test]
-fn dock_slide_rechecks_the_hold_when_the_shown_tab_changes_or_the_slide_turns_back(
-    cx: &mut TestAppContext,
-) {
+fn dock_slide_rechecks_the_page_on_tab_switches_and_turns(cx: &mut TestAppContext) {
     use super::usage_sharing::{Sharing, sharing_on};
     use crate::sidebar::motion_clock;
     use std::time::Duration;
@@ -492,31 +578,23 @@ fn dock_slide_rechecks_the_hold_when_the_shown_tab_changes_or_the_slide_turns_ba
         .host
         .set_resize_ack_latency(slow.clone(), Some(Duration::from_millis(450)));
     let show = |cx: &mut TestAppContext, tab: &ardia_state::TabId| {
-        browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+        browser.activate_tab(cx, tab);
     };
     let width = |cx: &mut TestAppContext| {
         browser.redraw(cx);
-        browser
-            .handle
-            .update(cx, |_, window, _| {
-                let scene = window.rendered_scene().flatten_groups();
-                scene
-                    .attached_native_views()
-                    .next()
-                    .expect("native page")
-                    .layout_size
-                    .width
-                    .0
-            })
-            .expect("open")
+        browser.update(cx, |_, window, _| {
+            let scene = window.rendered_scene().flatten_groups();
+            scene
+                .attached_native_views()
+                .next()
+                .expect("native page")
+                .layout_size
+                .width
+                .0
+        })
     };
     let toggle = |cx: &mut TestAppContext| {
-        browser.act(
-            cx,
-            Action::ToggleSidebar {
-                window: browser.window.clone(),
-            },
-        );
+        browser.toggle_sidebar(cx);
     };
     let step = |cx: &mut TestAppContext| {
         motion_clock::advance(Duration::from_millis(30));
@@ -536,115 +614,46 @@ fn dock_slide_rechecks_the_hold_when_the_shown_tab_changes_or_the_slide_turns_ba
     let _ = sharing.timings_taken();
 
     toggle(cx);
-    let mut fast_widths = vec![width(cx), step(cx), step(cx)];
-    fast_widths.dedup();
-    assert_eq!(
-        fast_widths.len(),
-        3,
-        "the fast page isn't resized every frame before the switch: {fast_widths:?}"
-    );
+    let growing = [width(cx), step(cx), step(cx)];
+    assert!(growing.windows(2).all(|pair| pair[0] < pair[1]));
     show(cx, &slow);
-    let mut after_switch = vec![width(cx)];
-    for _ in 0..4 {
-        after_switch.push(step(cx));
-    }
-    assert!(
-        after_switch.iter().all(|w| *w == undocked),
-        "switching to a slow page mid-slide didn't hold it at the undocked width: {after_switch:?}"
-    );
-    motion_clock::advance(Duration::from_millis(200));
     assert_eq!(width(cx), undocked);
-
-    toggle(cx);
-    let held = [width(cx), step(cx)];
-    assert_eq!(
-        held,
-        [undocked, undocked],
-        "the slow page isn't held as the sidebar docks"
-    );
-    show(cx, &fast);
-    let mut after_switch = vec![width(cx)];
-    for _ in 0..3 {
-        after_switch.push(step(cx));
-    }
-    assert!(
-        after_switch.windows(2).all(|pair| pair[1] < pair[0]),
-        "switching to a fast page mid-slide didn't let it resize every frame: {after_switch:?}"
-    );
-    assert!(after_switch[0] < undocked);
-    motion_clock::advance(Duration::from_millis(200));
-    assert_eq!(width(cx), docked);
-
-    let counts = sharing.taken();
-    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
-    assert_eq!(
-        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
-        2,
-        "a slide that turns held mid-way counts once, and so does one held from its start"
-    );
-
-    show(cx, &slow);
-    assert_eq!(width(cx), docked);
-    toggle(cx);
-    let mut outgoing = vec![width(cx), step(cx), step(cx)];
-    toggle(cx);
-    outgoing.push(width(cx));
-    for _ in 0..2 {
-        outgoing.push(step(cx));
-    }
-    assert!(
-        outgoing.iter().all(|w| *w == undocked),
-        "a slide turned back mid-way changed the slow page's width before it landed: {outgoing:?}"
-    );
-    motion_clock::advance(Duration::from_millis(300));
-    assert_eq!(
-        width(cx),
-        docked,
-        "the turned-back slide didn't resize the page once it landed"
-    );
-    let counts = sharing.taken();
-    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
-    assert_eq!(
-        Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
-        2
-    );
-
-    toggle(cx);
-    let mut held_through = vec![width(cx), step(cx)];
     browser
         .host
-        .set_resize_ack_latency(slow, Some(Duration::from_millis(20)));
-    for _ in 0..4 {
-        held_through.push(step(cx));
-    }
-    assert!(
-        held_through.iter().all(|w| *w == undocked),
-        "a fast ack for the same page mid-slide released its hold: {held_through:?}"
-    );
-    motion_clock::advance(Duration::from_millis(200));
-    assert_eq!(width(cx), undocked);
-    toggle(cx);
-    let next_slide = [width(cx), step(cx), step(cx)];
-    assert!(
-        next_slide[1] < next_slide[0] && next_slide[2] < next_slide[1],
-        "the next slide didn't use the page's new fast ack: {next_slide:?}"
-    );
+        .set_resize_ack_latency(slow.clone(), Some(Duration::from_millis(20)));
+    assert_eq!(step(cx), undocked, "a late ack must not release the hold");
     motion_clock::advance(Duration::from_millis(300));
+    assert_eq!(width(cx), undocked);
+
+    toggle(cx);
+    assert!(step(cx) < undocked, "the next slide uses the new ack");
+    browser
+        .host
+        .set_resize_ack_latency(slow, Some(Duration::from_millis(450)));
+    assert!(step(cx) < undocked);
+    toggle(cx);
+    assert_eq!(step(cx), undocked, "a reversal rechecks the page");
+    toggle(cx);
+    assert_eq!(step(cx), undocked);
+    show(cx, &fast);
+    let shrinking = [width(cx), step(cx), step(cx)];
+    assert!(
+        shrinking.windows(2).all(|pair| pair[1] < pair[0]),
+        "{shrinking:?}"
+    );
+    motion_clock::advance(Duration::from_millis(400));
     assert_eq!(width(cx), docked);
     let counts = sharing.taken();
-    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 2);
+    assert_eq!(Sharing::count_of(&counts, "sidebar_slides"), 4);
     assert_eq!(
         Sharing::count_of(&counts, "sidebar_slides_held_page_width"),
-        1
+        3
     );
-    browser
-        .handle
-        .update(cx, |_, window, _| window.remove_window())
-        .expect("open");
+    browser.update(cx, |_, window, _| window.remove_window());
 }
 
 #[gpui::test]
-fn dock_slide_holds_slow_split_panes_at_their_undocked_widths(cx: &mut TestAppContext) {
+fn dock_slide_split_widths_are_independent_of_pane_latency(cx: &mut TestAppContext) {
     use crate::sidebar::motion_clock;
     use ardia_state::model::Orientation;
     use std::time::Duration;
@@ -662,31 +671,21 @@ fn dock_slide_holds_slow_split_panes_at_their_undocked_widths(cx: &mut TestAppCo
             None,
         );
     }
-    browser
-        .host
-        .set_resize_ack_latency(first.clone(), Some(Duration::from_millis(30)));
-    browser
-        .host
-        .set_resize_ack_latency(second.clone(), Some(Duration::from_millis(600)));
-    browser.act(
+    browser.split_tabs(
         cx,
-        Action::SplitTabs {
-            tabs: vec![first, second],
-            orientation: Orientation::Horizontal,
-        },
+        vec![first.clone(), second.clone()],
+        Orientation::Horizontal,
     );
+    browser.settle_split_motion(cx);
     let widths = |cx: &mut TestAppContext| {
         browser.redraw(cx);
-        let pages = browser
-            .handle
-            .update(cx, |_, window, _| {
-                let scene = window.rendered_scene().flatten_groups();
-                scene
-                    .attached_native_views()
-                    .map(|page| page.layout_size.width.0)
-                    .collect::<Vec<_>>()
-            })
-            .expect("open");
+        let pages = browser.update(cx, |_, window, _| {
+            let scene = window.rendered_scene().flatten_groups();
+            scene
+                .attached_native_views()
+                .map(|page| page.layout_size.width.0)
+                .collect::<Vec<_>>()
+        });
         assert_eq!(pages.len(), 2, "a split pane went missing");
         assert!(
             pages.iter().all(|width| width.is_finite() && *width > 0.0),
@@ -694,52 +693,37 @@ fn dock_slide_holds_slow_split_panes_at_their_undocked_widths(cx: &mut TestAppCo
         );
         pages
     };
-    let toggle = |cx: &mut TestAppContext| {
-        browser.act(
-            cx,
-            Action::ToggleSidebar {
-                window: browser.window.clone(),
-            },
-        );
+    let slide = |cx: &mut TestAppContext| {
+        browser.toggle_sidebar(cx);
+        let mut frames = vec![widths(cx)];
+        for _ in 0..6 {
+            motion_clock::advance(Duration::from_millis(30));
+            frames.push(widths(cx));
+        }
+        motion_clock::advance(Duration::from_millis(300));
+        frames.push(widths(cx));
+        frames
     };
     let docked = widths(cx);
-    toggle(cx);
-    motion_clock::advance(Duration::from_millis(400));
-    let undocked = widths(cx);
-    assert!(undocked.iter().zip(&docked).all(|(u, d)| u > d));
-    toggle(cx);
-    motion_clock::advance(Duration::from_millis(400));
-    assert_eq!(widths(cx), docked);
-
-    toggle(cx);
-    let mut frames = vec![widths(cx)];
-    for _ in 0..6 {
-        motion_clock::advance(Duration::from_millis(30));
-        frames.push(widths(cx));
+    let growing = slide(cx);
+    let shrinking = slide(cx);
+    assert_eq!(shrinking.last(), Some(&docked));
+    for (fast, slow) in [(&first, &second), (&second, &first)] {
+        browser
+            .host
+            .set_resize_ack_latency(fast.clone(), Some(Duration::from_millis(30)));
+        browser
+            .host
+            .set_resize_ack_latency(slow.clone(), Some(Duration::from_millis(600)));
+        assert_eq!(slide(cx), growing);
+        assert_eq!(slide(cx), shrinking);
     }
-    assert!(
-        frames.iter().all(|panes| *panes == undocked),
-        "split panes with a slow page aren't held at their undocked widths: {frames:?}"
-    );
-    motion_clock::advance(Duration::from_millis(100));
-    assert_eq!(widths(cx), undocked);
-
-    toggle(cx);
-    let mut frames = vec![widths(cx)];
-    for _ in 0..6 {
-        motion_clock::advance(Duration::from_millis(30));
-        frames.push(widths(cx));
-    }
-    assert!(
-        frames.iter().all(|panes| *panes == undocked),
-        "split panes with a slow page resized before the sidebar landed: {frames:?}"
-    );
-    motion_clock::advance(Duration::from_millis(100));
-    assert_eq!(widths(cx), docked);
 }
 
 #[gpui::test]
-fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut TestAppContext) {
+fn every_vertical_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(
+    cx: &mut TestAppContext,
+) {
     use crate::sidebar::motion_clock;
     use ardia_state::model::EffectiveLayout;
     use ardia_state::settings::SettingsPatch;
@@ -779,31 +763,12 @@ fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut T
             browser.state().effective_layout(browser.window.as_str()),
             layout
         );
-        browser.host.set_native_views(
-            browser.active(),
-            Some(ardia_engine::NativeViewHandle(
-                0x4400_0500 as *mut std::ffi::c_void,
-            )),
-            None,
-        );
         let width = |cx: &mut TestAppContext| {
             browser.redraw(cx);
-            browser
-                .handle
-                .update(cx, |_, window, _| {
-                    let scene = window.rendered_scene().flatten_groups();
-                    let page = scene.attached_native_views().next().expect("native page");
-                    page.layout_size.width.0
-                })
-                .expect("open")
+            browser.view(cx, |view| view.chrome_layout().expect("laid out").card.w)
         };
         let toggle = |cx: &mut TestAppContext| {
-            browser.act(
-                cx,
-                Action::ToggleSidebar {
-                    window: browser.window.clone(),
-                },
-            );
+            browser.toggle_sidebar(cx);
         };
         let at = |cx: &mut TestAppContext, ms: u64| {
             motion_clock::advance(Duration::from_millis(ms));
@@ -813,7 +778,7 @@ fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut T
         toggle(cx);
         motion_clock::advance(Duration::from_millis(400));
         let hidden = width(cx);
-        assert!(hidden > docked, "{layout:?}: hiding didn't widen the page");
+        assert!(hidden > docked, "{layout:?}: hiding didn't widen the card");
         toggle(cx);
         motion_clock::advance(Duration::from_millis(400));
         assert_eq!(
@@ -824,43 +789,32 @@ fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut T
 
         toggle(cx);
         let hide_mid = at(cx, 50);
-        assert!(
-            hide_mid > docked && hide_mid < hidden,
-            "{layout:?}: {hide_mid}"
-        );
-        let hide_done = at(cx, 50);
+        let hide_late = at(cx, 100);
+        motion_clock::advance(Duration::from_millis(400));
         toggle(cx);
         let show_mid = at(cx, 50);
-        assert!(
-            show_mid > docked && show_mid < hidden,
-            "{layout:?}: {show_mid}"
-        );
-        let show_done = at(cx, 50);
-        if layout == EffectiveLayout::ArcSidebar {
-            assert_eq!(
-                hide_done, hidden,
-                "{layout:?}: the hide isn't over at 100 ms"
-            );
-            assert_eq!(
-                show_done, docked,
-                "{layout:?}: the show isn't over at 100 ms"
-            );
-            let hide_progress = (hide_mid - docked) / (hidden - docked);
-            let show_progress = (hidden - show_mid) / (hidden - docked);
+        let show_late = at(cx, 100);
+        let span = hidden - docked;
+        let hide_progress = [(hide_mid - docked) / span, (hide_late - docked) / span];
+        let show_progress = [(hidden - show_mid) / span, (hidden - show_late) / span];
+        for (hide, show) in hide_progress.iter().zip(&show_progress) {
             assert!(
-                (hide_progress - 0.875).abs() < 0.01 && (show_progress - 0.875).abs() < 0.01,
-                "{layout:?}: the show doesn't mirror the hide's ease-out: {hide_progress} vs {show_progress}"
+                (hide - show).abs() < 0.01,
+                "{layout:?}: the show doesn't mirror the hide: {hide_progress:?} vs {show_progress:?}"
             );
-        } else {
-            assert!(hide_done < hidden && show_done > docked, "{layout:?}");
         }
+        assert!(
+            (0.35..0.65).contains(&hide_progress[0]) && hide_progress[1] > 0.9,
+            "{layout:?}: the dock spring is off its curve: {hide_progress:?}"
+        );
         motion_clock::advance(Duration::from_millis(400));
         assert_eq!(width(cx), docked);
 
         toggle(cx);
-        let turned_at = at(cx, 30);
+        let before_turn = at(cx, 22);
+        let turned_at = at(cx, 8);
         assert!(
-            turned_at > docked && turned_at < hidden,
+            turned_at > before_turn && turned_at < hidden,
             "{layout:?}: {turned_at}"
         );
         toggle(cx);
@@ -869,22 +823,29 @@ fn the_arc_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(cx: &mut T
             turned_at,
             "{layout:?}: turning back mid-slide jumped"
         );
-        let returning = at(cx, 20);
-        let arc = layout == EffectiveLayout::ArcSidebar;
+        let carried = at(cx, 8);
         assert!(
-            returning >= docked && (returning < turned_at || !arc && returning <= turned_at),
-            "{layout:?}: turning back didn't head straight home: {returning}"
+            carried >= turned_at,
+            "{layout:?}: turning back stopped dead instead of easing round: {carried} {turned_at}"
         );
-        let settle = if arc { 80 } else { 180 };
-        assert_eq!(
-            at(cx, settle),
-            docked,
-            "{layout:?}: turning back overran its slide"
-        );
-        browser
-            .handle
-            .update(cx, |_, window, _| window.remove_window())
-            .expect("open");
+        let mut last = carried;
+        let mut turned = false;
+        for _ in 0..60 {
+            let next = at(cx, 8);
+            assert!(
+                next >= docked - 0.01,
+                "{layout:?}: turning back overshot the dock"
+            );
+            if next < last {
+                turned = true;
+            } else if next > last {
+                assert!(!turned, "{layout:?}: turning back wobbled");
+            }
+            last = next;
+        }
+        assert!(turned, "{layout:?}");
+        assert_eq!(last, docked, "{layout:?}: turning back overran its slide");
+        browser.update(cx, |_, window, _| window.remove_window());
     }
 }
 
@@ -943,6 +904,7 @@ pub(crate) fn set_side_panel_open(b: &Browser, open: bool) {
         title: "Reading Notes".into(),
         icon: None,
         view: Some(handle_of(0x4500_0200)),
+        opened: 0,
     });
     b.host.set_side_panel(b.window.clone(), view);
 }
@@ -970,6 +932,7 @@ pub(crate) fn with_split_browser(
     }
     let dock = rail.map(|s| open_dock(&b, DockEdge::Left, "t.split", s, cx));
     set_win(&b, Some(win_w), Some(sc), cx);
+    b.settle_split_motion(cx);
     body(&b, &t0, &t1, cx);
     if let Some(h) = dock {
         cx.update(|cx| h.dispose(cx));
@@ -989,7 +952,7 @@ fn set_dt(b: &Browser, tab: &TabId, kind: u8, span: f64, (w, h): (f64, f64)) {
     b.host.set_devtools_layout(tab.clone(), Some(dt));
 }
 
-fn open_dock(
+pub(crate) fn open_dock(
     b: &Browser,
     e: DockEdge,
     id: &str,
@@ -1092,7 +1055,7 @@ impl<'a> PanelProbe<'a> {
     }
 
     fn hit_edge(&self, cx: &mut TestAppContext, right: bool, top: bool, case: &str) {
-        let b = self.0.bounds(cx, "page").expect("page");
+        let b = self.0.drawn(cx, "page");
         let w = self.0.handle.into();
         let h = |x, y| cx.hit_test_native_view(w, point(x, y)).is_some();
         let d = if right { 1.0 } else { -1.0 };
@@ -1222,7 +1185,10 @@ fn check_devtools_docking(p: &mut PanelProbe<'_>, t: &TabId, bar: &str, cx: &mut
         set_dt(b, t, 2, 120.0, psize(cx));
         toggle(cx);
         let (f0, f1) = (p.step(40, cx)[0], p.step(110, cx)[0]);
-        assert!(f0.4 && f0.5[3] == 0. && f0.5[2] > 0. && f1.4 && f1.5[3] > 0.);
+        assert!(
+            f0.4 && f0.5[3] == 0. && f0.5[2] > 0. && f1.4 && f1.5 == f0.5,
+            "{f0:?} {f1:?}"
+        );
         p.hit_edge(cx, false, false, "left-dt");
         let _ = p.step(150, cx);
     }

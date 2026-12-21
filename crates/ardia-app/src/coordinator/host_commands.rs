@@ -10,15 +10,8 @@ use super::AppCoordinator;
 use crate::prompts::RequestKind;
 
 fn press_clock_seconds() -> f64 {
-    #[cfg(target_os = "macos")]
-    {
-        let mut now = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        if unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut now) } == 0 {
-            return now.tv_sec as f64 + now.tv_nsec as f64 / 1e9;
-        }
+    if let Some(seconds) = super::platform::press_uptime_seconds() {
+        return seconds;
     }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -78,16 +71,14 @@ impl AppCoordinator {
             HostCommand::GoToOffset(tab, offset) => self.go_to_offset_in(&tab, offset),
             HostCommand::Reload(tab, ignore_cache) => self.reload(tab, ignore_cache),
             HostCommand::StopLoading(tab) => {
-                self.bridge.lock().set_hard_reload_on_bind(&tab, false);
+                self.bridge.lock().cancel_reload(&tab);
+                self.cancel_late_new_tab_page(&tab);
                 if self.internal_page_of(&tab).is_some() || self.webkit_stop(&tab) {
                     return;
                 }
                 self.with_engine_tab(&tab, "stop", |engine, id| engine.stop(id));
             }
-            HostCommand::RecoverCrashedPage(tab) => {
-                self.recover_crashed(&tab);
-                self.reload(tab, false);
-            }
+            HostCommand::RecoverCrashedPage(tab) => self.reload(tab, false),
             HostCommand::ResolveUnresponsive(tab, exit) => self.resolve_unresponsive_in(&tab, exit),
             HostCommand::SetMuted(tab, muted) => self.dispatch(Action::SetMuted { tab, muted }),
             HostCommand::SetZoom(tab, factor) => {
@@ -187,6 +178,38 @@ impl AppCoordinator {
                 DownloadCommand::Cancel,
             );
         }
+    }
+
+    pub(super) fn remove_engine_downloads(&self, outcome: &Outcome) {
+        let engine_rows = outcome.removed_downloads.iter().filter(|d| {
+            ardia_state::downloads::is_engine_download_id(d.id.as_str())
+                && !crate::webkit::downloads::handles(d.id.as_str())
+        });
+        for removed in engine_rows {
+            let profile = removed.profile.as_deref().unwrap_or_default();
+            self.remove_from_engine(profile, removed.id.as_str());
+        }
+    }
+
+    pub(crate) fn remove_from_engine(&self, profile: &str, id: &str) {
+        let Some(engine) = self.engine() else { return };
+        let reply = Services::new(engine.as_ref(), profile)
+            .downloads()
+            .command(id, DownloadCommand::Remove);
+        let (me, id) = (self.weak(), id.to_owned());
+        self.spawn(async move {
+            match reply.await {
+                Ok(_) => {
+                    ardia_telemetry::counts::count("downloads_removed_from_engine_history");
+                    if let Some(me) = me.upgrade() {
+                        me.dispatch_quietly(Action::ForgetEngineRemovals { ids: vec![id] });
+                    }
+                }
+                Err(problem) => {
+                    log::debug!("the engine kept a download the list let go of: {problem}")
+                }
+            }
+        });
     }
 
     fn command_download(&self, download_id: String, profile_dir: String, command: DownloadCommand) {
@@ -402,12 +425,23 @@ impl AppCoordinator {
         self.with_engine_tab(&tab, "go back", |engine, id| engine.go_back(id));
     }
 
+    pub(crate) fn reload_accepted(&self, tab: &TabId) {
+        {
+            let mut bridge = self.bridge.lock();
+            bridge.cancel_reload(tab);
+            bridge.pending_openings.remove(tab);
+            bridge.new_tab_pages.cancel_waiter(tab);
+        }
+        self.clear_new_tab_home(tab);
+    }
+
     fn reload(&self, tab: TabId, ignore_cache: bool) {
         if self.reload_internal_page(&tab) {
             return;
         }
         self.note_reload(&tab);
         if self.webkit_reload(&tab, ignore_cache) {
+            self.reload_accepted(&tab);
             return;
         }
         let Some(engine_tab) = self.engine_tab(&tab) else {
@@ -424,15 +458,11 @@ impl AppCoordinator {
             engine.reload(engine_tab)
         };
         match result {
-            Ok(()) => {
-                self.bridge.lock().set_hard_reload_on_bind(&tab, false);
-            }
+            Ok(()) => self.reload_accepted(&tab),
             Err(ardia_engine::EngineError::Failed(message))
                 if message.contains("still opening") =>
             {
-                self.bridge
-                    .lock()
-                    .set_hard_reload_on_bind(&tab, ignore_cache);
+                self.bridge.lock().defer_reload(&tab, ignore_cache);
             }
             Err(problem) if problem.is_gone() => {
                 let eligible = self.store.read(|state| {
@@ -444,9 +474,11 @@ impl AppCoordinator {
                             )
                     })
                 });
-                self.bridge
-                    .lock()
-                    .set_hard_reload_on_bind(&tab, ignore_cache && eligible);
+                if eligible {
+                    self.bridge.lock().defer_reload(&tab, ignore_cache);
+                } else {
+                    self.bridge.lock().cancel_reload(&tab);
+                }
             }
             Err(problem) => {
                 log::warn!("{tab} couldn't reload: {problem}");

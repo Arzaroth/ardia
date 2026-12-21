@@ -243,13 +243,12 @@ class Browser(
         NativePictureInPicture.bind({ engine }, { hostActivity?.get() }, ::handlePictureInPictureEvent, ::handleVideoAssistantUsage)
         engine.onPrivateBrowsingEnded = {
             blocking.endPrivateBrowsing()
-            reading.privateBrowsingEnded()
+            clearPrivateSession()
             scope.launch { store.apply(TabAction.CloseAllPrivate) }
         }
         engine.onPageMedia = { payload -> nowPlaying.take(NativePictureInPicture.media(payload)) }
         carryEngineMediaSettings(store, PageMediaSettingsStore(context).current)
         scope.launch { store.settingValues.map(::mediaSettingsOf).distinctUntilChanged().collect(::setMediaSettings) }
-        runAutoArchive()
         scope.launch {
             combine(store.snapshot, surfaceState) { snapshot, surface -> snapshot to surface }.collect { (snapshot, surface) ->
                 val peek = peekState.value ?: return@collect
@@ -282,9 +281,7 @@ class Browser(
 
     fun visibleTabs(privately: Boolean = incognitoState.value): List<Tab> {
         val snapshot = store.snapshot.value
-        if (privately) return snapshot.privates
-        val ordered = runCatching { store.tabs.deckOrder() }.getOrDefault(snapshot.open)
-        return ordered.filter { !it.isPrivate }
+        return snapshot.visibleTabs(privately) { store.deckOrderFor(snapshot) }
     }
 
     fun tab(id: String?): Tab? = id?.let { wanted -> store.snapshot.value.let { s -> s.open.firstOrNull { it.id == wanted } ?: s.privates.firstOrNull { it.id == wanted } } }
@@ -339,15 +336,14 @@ class Browser(
     fun showDeck() {
         endPeek(lingers = false)
         val page = shownPageState.value
-        if (page != null) {
-            capture(page)
-            saveState(page)
-        }
+        if (page != null) capture(page)
         closeTransient()
         searchState.value = null
         frozenSwipeState.value = null
+        expandGroupOf(store.snapshot.value.selectedId)
         surfaceState.value = Surface.Deck
         engine.show(null)
+        if (page != null) scope.launch { saveState(page) }
     }
 
     private val spacesRequested = MutableStateFlow(false)
@@ -536,18 +532,21 @@ class Browser(
         store.apply(if (privately) TabAction.CloseAllPrivate else TabAction.CloseAll)
         ids.forEach { forgetPage(it); pictures.forget(it) }
         if (privately) {
-            downloads.forgetPrivate()
-            reading.privateBrowsingEnded()
+            clearPrivateSession()
             incognitoState.value = false
         }
+    }
+
+    private fun clearPrivateSession() {
+        clearPrivateSessionState(downloads.prompts, NightShadeController.of(store))
+        reading.privateBrowsingEnded()
     }
 
     fun closeIncognito() {
         val ids = store.snapshot.value.privates.map { it.id }
         store.apply(TabAction.CloseAllPrivate)
         ids.forEach { forgetPage(it); pictures.forget(it) }
-        downloads.forgetPrivate()
-        reading.privateBrowsingEnded()
+        clearPrivateSession()
         incognitoState.value = false
         if (surfaceState.value == Surface.Browsing) showDeck()
     }
@@ -584,11 +583,8 @@ class Browser(
     private val frozenSwipeState = MutableStateFlow<List<String>?>(null)
     val frozenSwipe = frozenSwipeState.asStateFlow()
 
-    fun swipeLine(privately: Boolean): List<Tab> {
-        val snapshot = store.snapshot.value
-        val live = runCatching { store.tabs.deckOrder() }.getOrDefault(snapshot.open + snapshot.privates).filter { it.isPrivate == privately }
-        return SwipeLine.frozen(live, frozenSwipeState.value) { it.id }
-    }
+    fun swipeLine(privately: Boolean): List<Tab> =
+        SwipeLine.frozen(visibleTabs(privately), frozenSwipeState.value) { it.id }
 
     fun warmTab(id: String) {
         if (engine.existing(id)?.state?.value?.isLive == true || !warming.add(id)) return
@@ -632,7 +628,7 @@ class Browser(
         return if (index < 0) null else line.getOrNull(index + delta)
     }
 
-    fun back(): Boolean {
+    fun back(openDeckTab: (Tab) -> Unit = { showTab(it.id) }): Boolean {
         if (NativePictureInPicture.isFullscreenShowing) {
             val active = shownPageState.value?.fullscreen?.value ?: peekState.value?.page?.fullscreen?.value
             if (active != null) active.exit() else NativePictureInPicture.hideFullscreen("back")
@@ -674,7 +670,7 @@ class Browser(
         return when (surfaceState.value) {
             Surface.Deck -> {
                 val selected = selectedTab.value
-                if (selected != null && selected.isPrivate == incognitoState.value) showTab(selected.id) else showStart()
+                if (selected != null && selected.isPrivate == incognitoState.value) openDeckTab(selected) else showStart()
                 true
             }
             Surface.Browsing -> {
@@ -772,6 +768,7 @@ class Browser(
             if (cache) add(WebsiteDataKind.Cache)
         }
         if (kinds.isNotEmpty()) runCatching { engine.clearWebsiteData(kinds) }
+        if (cache) runCatching { com.ardia.android.ui.FaviconCache.clear() }
     }
 
     suspend fun clearOnLeaving() {
@@ -806,8 +803,10 @@ class Browser(
     private fun capture(page: Page) {
         val id = page.id
         scope.launch {
-            val shot = runCatching { page.snapshot(Page.SNAPSHOT_WIDTH, true) }.getOrNull() ?: return@launch
-            val file = pictures.save(id, shot.bitmap) ?: return@launch
+            val started = pictures.imageGeneration
+            val width = TabPictures.captureWidth(page.view.value)
+            val shot = runCatching { page.snapshot(width, true) }.getOrNull() ?: return@launch
+            val file = pictures.save(id, shot.bitmap, started) ?: return@launch
             if (tab(id)?.snapshotFile != file) patch(id, TabPatch(url = null, title = null, faviconUrl = null, themeColor = null, snapshotFile = file, pinnedKey = null))
         }
     }
@@ -913,15 +912,16 @@ class Browser(
             canGoForward = state.canGoForward,
             committedMs = System.currentTimeMillis(),
         )
-        scope.launch {
+        scope.launch(commitDispatcher) {
             try {
                 store.tabs.commitNavigation(commit)
-                store.refreshTabs()
             } catch (error: CoreException) {
                 Log.w(TAG, "commitNavigation failed: $error")
             }
         }
     }
+
+    private val commitDispatcher = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
 
     private fun openPopup(opener: Page, popup: PopupRequest) {
         val url = popup.url ?: "about:blank"
@@ -1072,6 +1072,14 @@ internal fun storableFaviconUrl(url: String?): String? {
 
 private fun isBidiControl(c: Char): Boolean =
     c == '\u061C' || c == '\u200E' || c == '\u200F' || c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
+
+internal fun clearPrivateSessionState(prompts: PendingDownloads, shade: NightShadeController) {
+    prompts.dropWhere { it.isPrivate }
+    shade.privateBrowsingEnded()
+}
+
+internal fun TabsSnapshot.visibleTabs(privately: Boolean, deckOrder: () -> List<Tab>): List<Tab> =
+    runCatching { deckOrder() }.getOrElse { if (privately) privates else open }.filter { it.isPrivate == privately }
 
 fun TabsSnapshot.selected(): Tab? = selectedId?.let { id -> open.firstOrNull { it.id == id } ?: privates.firstOrNull { it.id == id } }
 

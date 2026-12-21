@@ -79,6 +79,10 @@ public final class LiveServices {
           guard let model, let validated = try? model.core.validateExternalUrl(url.absoluteString, source: .typed) else { return }
           model.openPage(validated)
         },
+        retryPrivateDownload: { [weak web, weak model] id in
+          guard let model, let downloads = web?.downloads else { return false }
+          return LiveLibrarySource.retryPrivateDownload(id, model: model, downloads: downloads)
+        },
         bookmarks: { [weak sync, weak deckSource] in
           guard let profiles = sync?.view?.profiles else { return nil }
           let space = deckSource?.snapshot.currentSpaceId
@@ -88,6 +92,14 @@ public final class LiveServices {
         spaces: { [weak sync, weak deckSource] in
           guard let sync else { return SpacesState(sync: .off) }
           return ViewMapping.spaces(view: sync.view, health: sync.health, currentSpace: deckSource?.snapshot.currentSpaceId)
+        },
+        privateDownloads: { [weak web, weak model] in
+          guard let model, let downloads = web?.downloads else { return [] }
+          return LiveLibrarySource.privateItems(from: downloads, showingPrivate: model.isShowingPrivate)
+        },
+        removePrivateDownloads: { [weak web, weak model] ids in
+          guard let model, let downloads = web?.downloads else { return [] }
+          return LiveLibrarySource.removePrivateDownloads(ids, showingPrivate: model.isShowingPrivate, from: downloads)
         }
       )
     )
@@ -117,7 +129,16 @@ public final class LiveServices {
     web.loginVault = vault
     web.hiddenElements = LiveHiddenElements(runtime: runtime)
     web.sites = sites
+    web.configureWebView = { [weak nightShade] webView, isPrivate in
+      nightShade?.install(in: webView, isPrivate: isPrivate)
+    }
+    web.prepareNavigation = { [weak nightShade] webView, host, isPrivate in
+      nightShade?.prepare(webView, host: host, isPrivate: isPrivate)
+    }
     web.opensAppLinks = { [weak settings] in settings?.choice(.appLinks, as: AppLinks.self) == .app }
+    web.summarizer = OnDeviceSummarizer(isEnabled: { [weak settings] in
+      settings?.bool(.pageSummaries) ?? UserDefaults.standard.bool(forKey: OnDeviceSummarizer.enabledKey)
+    })
     web.background = SystemBackgroundWork()
     web.prewarm()
     web.blocker.source = rules
@@ -171,9 +192,13 @@ public final class LiveServices {
   private func watchPrivateBrowsingEnd() {
     guard let model else { return }
     let web = web
+    let nightShade = nightShade
+    let notifications = notifications
     privateBrowsingWatch = Task {
       for await hasPrivate in Observations({ model.tabs.tabs.contains(where: \.isPrivate) }) where !hasPrivate {
+        notifications.dismissPrivatePreview()
         web.sync(with: model.tabs)
+        nightShade.endPrivateBrowsing()
       }
     }
   }
@@ -185,23 +210,37 @@ public final class LiveServices {
     let deckSource = deckSource
     let web = web
     ThemeTextures.tile = { themeTextureTile(name: $0).map { Array($0) } }
-    lookWatch = Task {
-      for await (look, mac, theme, dark, pageDark) in Observations({
-        let profiles = sync.isEnabled ? sync.view?.profiles ?? [] : []
+    lookWatch = Task { [weak self] in
+      for await (syncOn, syncDevices, look, mac, theme, dark, pageDark, iconPreview, allLooks) in Observations({
+        let syncOn = sync.isEnabled
+        let profiles = syncOn ? sync.view?.profiles ?? [] : []
+        let syncDevices = syncOn ? (sync.view?.devices ?? []).filter { $0.canReceiveTabs && !$0.isCurrent }.map(\.name) : []
         let space = deckSource.snapshot.currentSpaceId
         let profile = profiles.first { $0.syncId == space } ?? profiles.first(where: \.isDefault) ?? profiles.first
         let macTheme = { (appDark: Bool) in profile?.theme.flatMap { spaceTheme(theme: $0, appDark: appDark) }.map(LiveThemeMaker.saved) }
         let appearance = sync.view?.look?.appearance
+        let allLooks = Dictionary(uniqueKeysWithValues: profiles.compactMap { item in
+          LiveThemeMaker.macLook(item).map { (item.syncId, $0) }
+        })
         return (
-          settings.chosenLook(syncEnabled: sync.isEnabled), LiveThemeMaker.macLook(profile), profile?.theme,
-          settings.appliedDark(syncEnabled: sync.isEnabled, macAppearance: appearance, macTheme: macTheme),
-          settings.chosenDark(syncEnabled: sync.isEnabled, macAppearance: appearance)
+          syncOn, syncDevices,
+          settings.chosenLook(syncEnabled: syncOn), LiveThemeMaker.macLook(profile), profile?.theme,
+          settings.appliedDark(syncEnabled: syncOn, macAppearance: appearance, macTheme: macTheme),
+          settings.chosenDark(syncEnabled: syncOn, macAppearance: appearance),
+          settings.appIcon.previewName,
+          allLooks
         )
       }) {
         settings.macTheme = { appDark in theme.flatMap { spaceTheme(theme: $0, appDark: appDark) }.map(LiveThemeMaker.saved) }
+        let deckSyncChanged = deckSource.syncOn != syncOn || deckSource.devices != syncDevices || deckSource.spaceLooks != allLooks
+        if deckSource.syncOn != syncOn { deckSource.syncOn = syncOn }
+        if deckSource.devices != syncDevices { deckSource.devices = syncDevices }
+        if deckSource.spaceLooks != allLooks { deckSource.spaceLooks = allLooks }
+        if deckSyncChanged, model.shell.surface == .deck { self?.deck?.deck.refresh() }
         if model.chosenLook != look { model.chosenLook = look }
         if model.macLook != mac { model.macLook = mac }
         if model.preferredDark != dark { model.preferredDark = dark }
+        if model.appIconPreviewName != iconPreview { model.appIconPreviewName = iconPreview }
         let system = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.traitCollection.userInterfaceStyle ?? .unspecified
         web.pageStyle = pageDark.map { $0 ? .dark : .light } ?? (dark == nil ? .unspecified : system)
       }
@@ -215,7 +254,10 @@ public final class LiveServices {
       Task { [notifications] in await notifications.refresh() }
       sync.sceneBecameActive()
       refreshDefaultBrowserStatus()
+    case .inactive:
+      notifications.dismissPrivatePreview()
     case .background:
+      notifications.dismissPrivatePreview()
       sync.sceneEnteredBackground()
       SyncBackground.schedule()
     default:

@@ -1,5 +1,6 @@
-use crate::wire_engine::{
-    checked_sleep_seconds, field_mac as field, tab_id, typed_mac as typed, validate_profile_folder,
+use crate::platform::wire::{
+    checked_container, checked_sleep_seconds, field_mac as field, tab_id, typed_mac as typed,
+    validate_profile_folder,
 };
 pub mod dialogs;
 pub mod dock_menu;
@@ -317,6 +318,25 @@ fn submit_async_with_latency<T: Send + 'static>(
 
 fn payload(completion: Completion) -> EngineResult<Value> {
     completion.into_json()
+}
+
+fn occlusion_preview_delay(args: &[String]) -> u32 {
+    const NATIVE_HOLD_SECONDS: u32 = 10 * 60;
+    args.iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .filter_map(|arg| arg.strip_prefix("--enable-features="))
+        .flat_map(|list| list.split(','))
+        .find_map(|feature| {
+            if feature == "HoldCompositorWhileOccluded" {
+                return Some(NATIVE_HOLD_SECONDS);
+            }
+            feature
+                .strip_prefix("HoldCompositorWhileOccluded:hold_for/")?
+                .strip_suffix('s')?
+                .parse::<u32>()
+                .ok()
+        })
+        .map_or(0, |seconds| seconds.saturating_sub(2).max(1))
 }
 
 fn captured_frame(reply: &Value, frame: u64, bgra: Vec<u8>) -> Option<crate::CaptureFrame> {
@@ -911,12 +931,16 @@ impl crate::wire_engine::WireTransport for MacEngine {
     }
 
     fn wire_validate_container(&self, container: &str) -> EngineResult<()> {
-        crate::wire_engine::checked_container(Some(container))
+        checked_container(Some(container))
     }
 }
 
 impl BrowserEngine for MacEngine {
     crate::wire_engine::delegate_wire_engine_methods!();
+
+    fn presents_extension_windows(&self) -> bool {
+        false
+    }
 
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo> {
         typed(self.window_call(window, &json!({ "op": "info" }))?)
@@ -933,6 +957,7 @@ impl BrowserEngine for MacEngine {
     fn open_extension_view(
         &self,
         window: EngineWindowId,
+        _source: EngineTabId,
         url: &str,
         profile: EngineProfileId,
         kind: ExtensionViewKind,
@@ -952,7 +977,7 @@ impl BrowserEngine for MacEngine {
         foreground: bool,
         container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>> {
-        crate::wire_engine::checked_container(container)?;
+        checked_container(container)?;
         tab_id(self.window_profile_call(
             window,
             profile,
@@ -974,7 +999,7 @@ impl BrowserEngine for MacEngine {
         foreground: bool,
         container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>> {
-        crate::wire_engine::checked_container(container)?;
+        checked_container(container)?;
         tab_id(self.window_profile_call(
             window,
             profile,
@@ -1057,7 +1082,10 @@ impl BrowserEngine for MacEngine {
         let count = i32::try_from(pointers.len())
             .map_err(|_| EngineError::bad_argument("too many engine switches"))?;
         let mut exit_code = 0;
-        let status = unsafe { ffi::ardia_bridge_run(count, pointers.as_ptr(), &mut exit_code) };
+        let status = unsafe {
+            ffi::ardia_bridge_set_occlusion_preview_delay(occlusion_preview_delay(args));
+            ffi::ardia_bridge_run(count, pointers.as_ptr(), &mut exit_code)
+        };
         if status != ffi::OK {
             return Err(status_error(status, || EngineError::NotStarted));
         }
@@ -1247,12 +1275,15 @@ impl BrowserEngine for MacEngine {
             | WindowCommand::PrepareProfile { profile } => self
                 .window_profile_call(window, *profile, &command)
                 .map(|_| ()),
+            WindowCommand::ExtensionWindow { .. }
+            | WindowCommand::ExtensionWindowClosing
+            | WindowCommand::ExtensionRequestFailed { .. } => Ok(()),
             _ => self.window_call(window, &command).map(|_| ()),
         }
     }
 
     fn open_tab(&self, window: EngineWindowId, request: OpenTab) -> EngineResult<EngineTabId> {
-        crate::wire_engine::checked_container(request.container.as_deref())?;
+        checked_container(request.container.as_deref())?;
         let value = self.window_profile_call(
             window,
             request.profile,
@@ -2148,6 +2179,25 @@ mod hosted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occlusion_preview_only_precedes_the_effective_compositor_deadline() {
+        let mut launch = crate::launch::LaunchOptions::new("profile");
+        assert_eq!(occlusion_preview_delay(&launch.to_args()), 118);
+        launch.extra_switches = vec!["--enable-features=HoldCompositorWhileOccluded".into()];
+        assert_eq!(occlusion_preview_delay(&launch.to_args()), 598);
+        launch.extra_switches =
+            vec!["--enable-features=HoldCompositorWhileOccluded:hold_for/5s".into()];
+        assert_eq!(occlusion_preview_delay(&launch.to_args()), 3);
+        launch
+            .extra_switches
+            .push("--disable-features=HoldCompositorWhileOccluded".into());
+        launch.extra_switches.push("--".into());
+        launch
+            .extra_switches
+            .push("--enable-features=HoldCompositorWhileOccluded:hold_for/7s".into());
+        assert_eq!(occlusion_preview_delay(&launch.to_args()), 0);
+    }
 
     #[test]
     fn page_window_drag_requires_a_boolean_renderer_reply() {

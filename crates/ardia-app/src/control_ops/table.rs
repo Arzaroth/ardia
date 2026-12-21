@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::kit::{bad, failed};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
@@ -28,6 +31,24 @@ pub struct SocketMethod {
     pub wait: Option<Duration>,
 }
 
+macro_rules! method {
+    (@wait) => { None };
+    (@wait $wait:expr) => { $wait };
+    ($name:literal, $mutates:literal, $run:ident($f:path) $(wait $wait:expr)?, $result:expr, $description:expr, $params:expr $(,)?) => {
+        $crate::control_ops::table::SocketMethod {
+            name: $name,
+            mutates: $mutates,
+            description: $description,
+            params: || $params,
+            result: $result,
+            run: $crate::control_ops::table::Run::$run($f),
+            wait: $crate::control_ops::table::method!(@wait $($wait)?),
+        }
+    };
+}
+
+pub(crate) use method;
+
 impl SocketMethod {
     pub fn area(&self) -> &'static str {
         self.name.split('.').next().unwrap_or(self.name)
@@ -45,13 +66,15 @@ impl SocketMethod {
     }
 
     pub fn checked(&self, params: &Value) -> Result<(), ControlError> {
-        let empty = json!({});
-        let params = if params.is_null() { &empty } else { params };
-        match super::schema::schema_problem(&(self.params)(), params, "params") {
-            Some(problem) => Err(ControlError::new(
-                "bad_request",
-                format!("{}: {problem}", self.name),
-            )),
+        static EMPTY_OBJECT: LazyLock<Value> = LazyLock::new(|| json!({}));
+        let params = if params.is_null() {
+            &*EMPTY_OBJECT
+        } else {
+            params
+        };
+        let schema = cached_schema(self);
+        match super::schema::schema_problem(schema, params, "params") {
+            Some(problem) => Err(bad(format!("{}: {problem}", self.name))),
             None => Ok(()),
         }
     }
@@ -76,6 +99,7 @@ const AREAS: &[&[SocketMethod]] = &[
     super::menus::METHODS,
     super::windows::METHODS,
     super::tab_engine::METHODS,
+    super::tab_fork::METHODS,
     super::interceptors::METHODS,
     super::devtools::METHODS,
     super::prompts::METHODS,
@@ -88,10 +112,14 @@ const AREAS: &[&[SocketMethod]] = &[
     super::favicons::METHODS,
     super::air_traffic::METHODS,
     super::files::METHODS,
+    super::focus::METHODS,
     super::handoff::METHODS,
+    super::remote::METHODS,
     super::challenge::METHODS,
     super::page_window_drag::METHODS,
     super::features::METHODS,
+    super::dev::METHODS,
+    super::debug::METHODS,
 ];
 
 pub fn methods() -> impl Iterator<Item = &'static SocketMethod> {
@@ -106,8 +134,20 @@ pub fn listed() -> impl Iterator<Item = &'static SocketMethod> {
     methods().filter(|m| !super::menus::UNLISTED.contains(&m.name))
 }
 
+static BY_NAME: LazyLock<HashMap<&'static str, &'static SocketMethod>> =
+    LazyLock::new(|| methods().map(|m| (m.name, m)).collect());
+
+static SCHEMAS: LazyLock<HashMap<&'static str, Value>> =
+    LazyLock::new(|| methods().map(|m| (m.name, (m.params)())).collect());
+
+fn cached_schema(method: &SocketMethod) -> &'static Value {
+    SCHEMAS
+        .get(method.name)
+        .expect("every SocketMethod in table has a cached schema")
+}
+
 pub fn find(name: &str) -> Option<&'static SocketMethod> {
-    methods().find(|m| m.name == name)
+    BY_NAME.get(name).copied()
 }
 
 pub fn answer_now(
@@ -119,13 +159,10 @@ pub fn answer_now(
     method.checked(params)?;
     match method.run {
         Run::Now(run) => run(coordinator, connection, params),
-        Run::Later(_) => Err(ControlError::new(
-            "failed",
-            format!(
-                "{} answers later, and this path answers only at once.",
-                method.name
-            ),
-        )),
+        Run::Later(_) => Err(failed(format!(
+            "{} answers later, and this path answers only at once.",
+            method.name
+        ))),
     }
 }
 
@@ -146,7 +183,7 @@ mod tests {
         catalog.sort_all_objects();
         assert_eq!(
             format!("{:x}", Sha256::digest(catalog.to_string())),
-            "ed4fadb9c32784eb8d78bf813cebd9b0472b5cab844e23530c7dfee2b5121207",
+            "a7aa4ae0b665fe9e293d2a242f0857a4272c0d2912b44a189ef6d4b1d4fabf2f",
             "review changes to the ordered socket catalog and its schemas before updating the digest"
         );
     }

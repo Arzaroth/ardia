@@ -15,9 +15,12 @@ pub(super) use preview_frame::PreviewFrame;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ardia_state::settings::Settings;
+use ardia_state::settings::{Settings, WindowButtons};
+use ardia_state::shortcuts::Platform;
 use ardia_theme::layout::{CARD_INSET, DEFAULT_WINDOW_CORNER_RADIUS};
-use ardia_theme::tokens::{radius, site_toolbar_roles, space};
+use ardia_theme::motion::{duration, ease};
+use ardia_theme::tokens::illustration as art;
+use ardia_theme::tokens::{ShadowLevel, radius, site_toolbar_roles, space};
 use ardia_theme::{
     BackdropTint, ColorRoles, NEUTRAL_FILL, ProfileColor, ProfileTheme, RgbaColor, Theme,
     ThemeFamily, nearest_preset, profile_theme::tint_for_hue,
@@ -30,6 +33,7 @@ use gpui::{
 use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::look::ui_font;
+use crate::onboarding::parts::drawn_shadows;
 use crate::primitives::controls::shadow;
 use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
@@ -47,7 +51,7 @@ pub const ROW_TOP_WITH_FIELD: f32 = 94.0;
 pub const FIELD: Rect = Rect::new(6.0, 46.0, 178.0, 34.0);
 pub const TOOLBAR_H: f32 = 41.0;
 const NAV_RADIUS: f32 = 15.0;
-const NAV_GAP: f32 = 6.0;
+const NAV_GAP: f32 = ardia_theme::tokens::space::S;
 const NAV_CENTER: f32 = TOOLBAR_H / 2.0;
 const ADDRESS_INSET: f32 = NAV_RADIUS + NAV_GAP + FIELD_CRUMB.x;
 const TOP_CRUMB_X: f32 = TOOLBAR_ICONS[2] + ADDRESS_INSET;
@@ -78,9 +82,9 @@ pub const SUGGESTION_ICON: f32 = 13.0;
 pub const SUGGESTION_ICON_BOX: f32 = 16.0;
 pub const PANEL_H: f32 = 52.0 + 3.0 * SUGGESTION_H + 14.0;
 pub const PILL_H: f32 = 32.0;
-pub const MOVE: Duration = Duration::from_millis(400);
-pub const FADE: Duration = Duration::from_millis(400);
-pub const FOCUS: Duration = Duration::from_millis(250);
+pub const MOVE: Duration = duration::LONG;
+pub const FADE: Duration = duration::LONG;
+pub const FOCUS: Duration = duration::SLOW;
 pub const MINI_SIDE: f32 = 150.0;
 
 const BODY: f32 = 13.0;
@@ -183,7 +187,7 @@ fn c(color: RgbaColor) -> Hsla {
 pub struct Tab {
     pub title: &'static str,
     pub host: &'static str,
-    pub color: u32,
+    pub color: RgbaColor,
     pub icon: &'static str,
 }
 
@@ -191,56 +195,56 @@ pub const TABS: [Tab; 7] = [
     Tab {
         title: "Field Notes",
         host: "fieldnotes.blog",
-        color: 0x4E8A5B,
+        color: art::TAB_FIELD_NOTES,
         icon: "leaf.fill",
     },
     Tab {
         title: "Inbox",
         host: "mail.fastmail.com",
-        color: 0x3A7BEA,
+        color: art::TAB_INBOX,
         icon: "envelope.fill",
     },
     Tab {
         title: "Weekend in Lisbon",
         host: "maps.apple.com",
-        color: 0xE8664A,
+        color: art::TAB_MAPS,
         icon: "map.fill",
     },
     Tab {
         title: "Q4 roadmap",
         host: "docs.new",
-        color: 0x7C6BD6,
+        color: art::TAB_DOCS,
         icon: "doc.text.fill",
     },
     Tab {
         title: "Focus mix",
         host: "music.apple.com",
-        color: 0xE0457B,
+        color: art::TAB_MUSIC,
         icon: "music.note",
     },
     Tab {
         title: "Sourdough, day 2",
         host: "cooking.nytimes.com",
-        color: 0xE3A21A,
+        color: art::TAB_COOKING,
         icon: "fork.knife",
     },
     Tab {
         title: "Pull requests",
         host: "github.com",
-        color: 0x24292F,
+        color: art::TAB_CODE,
         icon: "arrow.triangle.pull",
     },
 ];
 pub const NEW_TAB: Tab = Tab {
     title: "New Tab",
     host: "",
-    color: 0x8E8E93,
+    color: art::TAB_NEW,
     icon: "plus",
 };
 pub const BLANK: Tab = Tab {
     title: "New Tab",
     host: "",
-    color: 0xA1A1A6,
+    color: art::TAB_BLANK,
     icon: "globe",
 };
 
@@ -316,6 +320,7 @@ pub struct ToolbarInk {
 pub struct MockLook {
     pub dark: bool,
     pub t: ColorRoles,
+    pub hue: RgbaColor,
     pub tint: [RgbaColor; 2],
     pub card: RgbaColor,
     pub page: RgbaColor,
@@ -326,13 +331,7 @@ pub struct MockLook {
 }
 
 fn opaque_card(card: RgbaColor, tint: [RgbaColor; 2]) -> RgbaColor {
-    let mix = |v: f32, top: f32, bottom: f32| card.a * v + (1.0 - card.a) * (top + bottom) / 2.0;
-    RgbaColor::new(
-        mix(card.r, tint[0].r, tint[1].r),
-        mix(card.g, tint[0].g, tint[1].g),
-        mix(card.b, tint[0].b, tint[1].b),
-        1.0,
-    )
+    card.over(tint[0].mix(tint[1], 0.5).with_alpha(1.0))
 }
 
 impl MockLook {
@@ -342,28 +341,23 @@ impl MockLook {
             .find(|color| color.spec().swatch.to_hex_rgb() == accent.to_hex_rgb());
         let preset = exact.unwrap_or_else(|| nearest_preset(accent));
         let theme = Theme::preset(ThemeFamily::Preset(preset), dark);
-        let tint = if exact.is_some() {
-            theme.backdrop.tint.opaque(dark, NEUTRAL_FILL)
+        let (hue, tint) = if exact.is_some() || preset == ProfileColor::Neutral {
+            (theme.hue(), theme.backdrop.tint.opaque(dark, NEUTRAL_FILL))
         } else {
-            BackdropTint::new(tint_for_hue(accent, false), false).opaque(dark, NEUTRAL_FILL)
+            let custom = BackdropTint::new(tint_for_hue(accent, false), false);
+            (custom.color, custom.opaque(dark, NEUTRAL_FILL))
         };
         let t = theme.roles;
         let card = opaque_card(t.card, tint);
-        let (page, ink, ink_dim) = if dark {
-            (
-                RgbaColor::hex(0x161718),
-                RgbaColor::hex(0xECECEE),
-                RgbaColor::new(0.925490, 0.925490, 0.933333, 0.62),
-            )
+        let (page, ink) = if dark {
+            (art::PAGE_DARK, art::INK_DARK)
         } else {
-            (
-                RgbaColor::WHITE,
-                RgbaColor::hex(0x1D1D1F),
-                RgbaColor::new(0.113725, 0.113725, 0.121569, 0.62),
-            )
+            (RgbaColor::WHITE, art::INK_LIGHT)
         };
+        let ink_dim = ink.with_alpha(ardia_theme::tokens::opacity::MUTED);
         MockLook {
             dark,
+            hue,
             tint,
             card,
             page,
@@ -396,17 +390,13 @@ impl MockLook {
         self
     }
 
-    fn pick(&self, pair: [u32; 2]) -> Hsla {
-        c(RgbaColor::hex(if self.dark { pair[1] } else { pair[0] }))
+    fn pick(&self, pair: [RgbaColor; 2]) -> Hsla {
+        c(self.pick_rgba(pair))
     }
-}
 
-pub fn ease_out_cubic(x: f32) -> f32 {
-    1.0 - (1.0 - x).powi(3)
-}
-
-pub fn linear(x: f32) -> f32 {
-    x
+    fn pick_rgba(&self, pair: [RgbaColor; 2]) -> RgbaColor {
+        pair[usize::from(self.dark)]
+    }
 }
 
 const SAMPLES: f32 = 8.0;
@@ -457,7 +447,7 @@ impl Tracker {
     }
 
     pub fn t(&self, stops: &[(f32, f32)]) -> f32 {
-        self.with(stops, ease_out_cubic)
+        self.with(stops, ease::out_cubic)
     }
 
     pub fn with(&self, stops: &[(f32, f32)], ease: fn(f32) -> f32) -> f32 {
@@ -971,7 +961,7 @@ impl MockWindow {
         };
         let mut window = fill();
         if let Some((previous, at)) = &self.fade_from {
-            let t = ease_out_cubic(
+            let t = ease::out_cubic(
                 (now.duration_since(*at).as_secs_f32() / FADE.as_secs_f32()).min(1.0),
             );
             window = window
@@ -1061,7 +1051,7 @@ impl<'a> Kit<'a> {
         )
     }
 
-    fn turning_glyph(
+    fn drawn_glyph(
         &self,
         name: &str,
         size: f32,
@@ -1071,7 +1061,7 @@ impl<'a> Kit<'a> {
         degrees: f32,
     ) -> AnyElement {
         let name = crate::primitives::symbol_glyphs::drawn_symbol_name(name);
-        let point = size * self.g.s;
+        let point = size * self.g.s * crate::scale::current();
         let tint = c(color);
         let fallback = self.glyph(&name, size, color, weight, boxed);
         if !crate::primitives::symbol_glyphs::has_symbol_renderer() {
@@ -1080,7 +1070,7 @@ impl<'a> Kit<'a> {
         div()
             .flex_none()
             .size(px(boxed * self.g.s))
-            .rotate(gpui::radians(degrees.to_radians()))
+            .rotate(gpui::degrees(degrees))
             .child(
                 gpui::canvas(
                     |_, _, _| {},
@@ -1091,14 +1081,15 @@ impl<'a> Kit<'a> {
                             weight,
                             scale: window.scale_factor(),
                         };
-                        if let Some(glyph) =
-                            crate::primitives::symbol_glyphs::symbol_glyph(&raster, gpui::white())
-                        {
+                        if let Some(glyph) = crate::primitives::symbol_glyphs::symbol_glyph(
+                            &raster,
+                            crate::onboarding::parts::highlight(1.),
+                        ) {
                             let placed = crate::primitives::symbol_glyphs::glyph_bounds(
                                 bounds,
                                 &glyph,
                                 window.scale_factor(),
-                                false,
+                                true,
                             );
                             let _ = window.paint_image_mask(
                                 placed,
@@ -1173,18 +1164,13 @@ struct Slots {
 
 fn window_frame(k: Kit, edge: RgbaColor, corner: f32) -> Div {
     let s = k.g.s;
-    let opacity = if k.look.dark { 0.55 } else { 0.22 };
     div()
         .absolute()
         .rounded(px(corner * s))
         .bg(c(k.look.tint[1]))
         .border(px(FRAME_BORDER))
         .border_color(c(edge))
-        .shadow(vec![shadow(
-            c(RgbaColor::black(opacity)),
-            10.0 * s,
-            22.0 * s,
-        )])
+        .shadow(drawn_shadows(&art::MOCK_WINDOW_SHADOW, k.look.dark, s))
 }
 
 fn backdrop(k: Kit, corner: f32) -> Div {
@@ -1204,26 +1190,40 @@ pub(super) fn frame_lights(scale: f32) -> Div {
         .debug_selector(|| "onboarding-preview-lights".into())
 }
 
+fn preview_draws_traffic_lights(platform: Platform, style: WindowButtons) -> bool {
+    platform == Platform::Mac
+        || (platform == Platform::Linux && style == WindowButtons::TrafficLights)
+}
+
 fn lights_at(scale: f32, x: f32, y: f32) -> Div {
     use gpui::px;
-    const COLORS: [u32; 3] = [0xFF5F57, 0xFEBC2E, 0x28C840];
+    let shown = preview_draws_traffic_lights(
+        crate::window::caption_buttons::platform(),
+        crate::window::caption_buttons::style(),
+    );
     div()
         .absolute()
         .left(px((x - 6.) * scale))
         .top(px((y - 6.) * scale))
         .w(px(52. * scale))
         .h(px(12. * scale))
-        .children(COLORS.into_iter().enumerate().map(|(i, color)| {
-            div()
-                .absolute()
-                .left(px(i as f32 * 20. * scale))
-                .top_0()
-                .size(px(12. * scale))
-                .rounded_full()
-                .bg(c(RgbaColor::hex(color)))
-                .border(px(0.5))
-                .border_color(c(RgbaColor::black(0.14)))
-        }))
+        .children(
+            art::TRAFFIC_LIGHTS
+                .into_iter()
+                .filter(|_| shown)
+                .enumerate()
+                .map(|(i, color)| {
+                    div()
+                        .absolute()
+                        .left(px(i as f32 * 20. * scale))
+                        .top_0()
+                        .size(px(12. * scale))
+                        .rounded_full()
+                        .bg(c(color))
+                        .border(px(0.5))
+                        .border_color(super::parts::shade(0.14))
+                }),
+        )
 }
 
 fn favicon(k: Kit, t: Tab, size: f32) -> AnyElement {
@@ -1235,12 +1235,13 @@ fn favicon(k: Kit, t: Tab, size: f32) -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .child(k.glyph(
+            .child(k.drawn_glyph(
                 "plus",
                 size * 0.8,
-                RgbaColor::hex(t.color),
+                t.color,
                 SymbolWeight::Regular,
                 size,
+                0.0,
             ))
             .into_any_element();
     }
@@ -1248,16 +1249,17 @@ fn favicon(k: Kit, t: Tab, size: f32) -> AnyElement {
         .flex_none()
         .size(px(size * s))
         .rounded(px(size * 0.25 * s))
-        .bg(c(RgbaColor::hex(t.color)))
+        .bg(c(t.color))
         .flex()
         .items_center()
         .justify_center()
-        .child(k.glyph(
+        .child(k.drawn_glyph(
             t.icon,
             size * 0.58,
             RgbaColor::WHITE,
             SymbolWeight::Semibold,
             size,
+            0.0,
         ))
         .into_any_element()
 }
@@ -1273,7 +1275,7 @@ fn highlight(k: Kit, x: f32, y: f32, w: f32, h: f32) -> Div {
             px(radius::chrome() * s),
             vec![shadow(
                 c(t.tab_selected_shadow),
-                0.5 * s,
+                crate::sidebar::row_look::SELECTED_ROW_SHADOW_Y * s,
                 t.tab_selected_shadow_radius * s,
             )],
         ))
@@ -1379,7 +1381,9 @@ fn tab_row(
                 .pl(px(TAB_CONTENT_LEFT * rk.g.s))
                 .pr(px(TAB_TRAILING * rk.g.s))
                 .gap(px(TAB_TITLE_GAP * rk.g.s))
-                .when(dim, |this| this.opacity(0.4))
+                .when(dim, |this| {
+                    this.opacity(ardia_theme::tokens::opacity::DIMMED)
+                })
                 .child(favicon(rk, t, 16.0))
                 .child(
                     div()
@@ -1561,7 +1565,7 @@ fn new_tab_page(k: Kit, top: f32, width: f32) -> AnyElement {
                 .mt(px(120.0 * s))
                 .w(px(bar_w * s))
                 .h(px(43.0 * s))
-                .rounded(px(20.0 * s))
+                .rounded(px(ardia_theme::layout::command_bar::NTP_RADIUS * s))
                 .bg(c(t.ntp_bar_solid))
                 .border(px(0.5))
                 .border_color(c(t.ntp_bar_border))
@@ -1592,10 +1596,7 @@ fn new_tab_page(k: Kit, top: f32, width: f32) -> AnyElement {
                 .flex_row()
                 .gap(px(space::XL * s))
                 .children(TABS.iter().take(6).map(|tb| {
-                    div()
-                        .size(px(46.0 * s))
-                        .rounded(px(radius::panel() * s))
-                        .bg(c(t.pinned_resting))
+                    k.paint_surface(div().size(px(46.0 * s)), radius::card())
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1664,7 +1665,7 @@ fn window_state(k: Kit, v: &Values, frame: f32, slots: Slots) -> AnyElement {
                 )
                 .child(
                     fill()
-                        .top(px(lerp(v.addr, 0.0, ROW_TOP_WITH_FIELD - ROW_TOP) * s))
+                        .top(px(appearance::sidebar_rows_offset(v.addr) * s))
                         .child(rows_el),
                 )
                 .child(
@@ -1874,7 +1875,7 @@ fn keycap(k: Kit, x: f32, y: f32, label: &str, opacity: f32, scale: f32) -> AnyE
                 .min_w(px(38.0 * s))
                 .h(px(24.0 * s))
                 .px(px(space::M * s))
-                .rounded(px(radius::control() * s))
+                .rounded(px(radius::badge() * s))
                 .bg(c(t.control))
                 .border(px(1.0))
                 .border_color(c(t.control_border))
@@ -1965,29 +1966,18 @@ fn page_swap(
 fn mock_surface(
     k: Kit,
     rad: f32,
-    opacity: (f32, f32),
-    blur: f32,
-    y: f32,
+    level: &ShadowLevel,
     fill_color: Option<RgbaColor>,
     edge: Option<RgbaColor>,
 ) -> Div {
     let s = k.g.s;
     let t = &k.look.t;
-    let o = if k.look.dark { opacity.0 } else { opacity.1 };
     div()
         .rounded(px(rad * s))
         .bg(c(fill_color.unwrap_or(t.panel)))
         .border(px(0.5))
         .border_color(c(edge.unwrap_or(t.panel_border)))
-        .shadow(vec![shadow(c(RgbaColor::black(o)), y * s, blur * s)])
-}
-
-fn dialog_shadow(k: Kit) -> (f32, f32) {
-    let _ = k;
-    (
-        ardia_theme::DARK.panel_shadow_opacity,
-        ardia_theme::LIGHT.panel_shadow_opacity,
-    )
+        .shadow(drawn_shadows(level, k.look.dark, s))
 }
 
 fn panel(k: Kit, rect: Rect, rad: f32, children: Vec<AnyElement>, opacity: f32) -> AnyElement {
@@ -2011,7 +2001,7 @@ fn scaled_panel(
         .opacity_group()
         .opacity(opacity.clamp(0.0, 1.0))
         .child(
-            mock_surface(k, rad, dialog_shadow(k), 24.0, 10.0, None, None)
+            mock_surface(k, rad, &ardia_theme::tokens::shadow::DIALOG, None, None)
                 .absolute()
                 .inset_0(),
         )
@@ -2069,7 +2059,7 @@ fn suggestion_row(k: Kit, sg: &Suggestion, sel: bool, opacity: f32, dy: f32) -> 
     div()
         .h(px(SUGGESTION_H * s))
         .mt(px(dy))
-        .rounded(px(radius::tile() * s))
+        .rounded(px(radius::control() * s))
         .px(px(SUGGESTION_PAD_X * s))
         .flex()
         .flex_row()
@@ -2127,7 +2117,7 @@ fn suggestion_list(k: Kit, t: &Tracker, rows: &[Suggestion], ms: f32) -> AnyElem
 fn selected_url(k: Kit) -> AnyElement {
     div()
         .flex_shrink(1.)
-        .rounded(px(radius::HAIR * k.g.s))
+        .rounded(px(radius::BADGE * k.g.s))
         .bg(c(k.look.t.selection))
         .child(k.label(
             TITLE,
@@ -2317,7 +2307,11 @@ fn cmdl_field(k: Kit, t: &Tracker, opts: &SceneOpts) -> AnyElement {
             k,
             trip.rect,
             trip.scale,
-            if field { radius::panel() } else { radius::HERO },
+            if field {
+                radius::card()
+            } else {
+                crate::omnibox::view::HERO_RADIUS
+            },
             vec![
                 input_row(k, if field { 40.0 } else { 52.0 }, vec![selected_url(k)]),
                 divider(k),
@@ -2364,7 +2358,7 @@ fn cmdl_centred(k: Kit, t: &Tracker, opts: &SceneOpts, fresh: bool) -> AnyElemen
         .child(panel(
             pk,
             rect,
-            radius::HERO,
+            crate::omnibox::view::HERO_RADIUS,
             vec![
                 input_row(pk, 52.0, field),
                 divider(pk),
@@ -2691,12 +2685,12 @@ fn switcher(k: Kit, accent: RgbaColor, opacity: f32) -> AnyElement {
             div()
                 .w(px(CARD * s))
                 .p(px(space::XS * s))
-                .rounded(px(radius::panel() * s))
+                .rounded(px(radius::card() * s))
                 .when(focused, |this| this.bg(c(k.look.t.command_bar_selected)))
                 .child(
                     div()
                         .h(px(SHOT * s))
-                        .rounded(px(radius::tile() * s))
+                        .rounded(px(radius::control() * s))
                         .bg(c(k.look.page))
                         .border(px(if focused { 2.0 * s } else { (1.0 * s).max(0.5) }))
                         .border_color(c(if focused { accent } else { k.look.t.divider }))
@@ -2746,14 +2740,20 @@ fn pill(
         .when_some(bottom, |this, v| this.bottom(px(v - dy)))
         .opacity(opacity.clamp(0.0, 1.0));
     pos.child(
-        mock_surface(k, PILL_H / 2.0, (0.45, 0.16), 18.0, 8.0, None, None)
-            .h(px(PILL_H * s))
-            .px(px(space::L * s))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(space::M * s))
-            .children(children),
+        mock_surface(
+            k,
+            PILL_H / 2.0,
+            &ardia_theme::tokens::shadow::POPOVER,
+            None,
+            None,
+        )
+        .h(px(PILL_H * s))
+        .px(px(space::L * s))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(space::M * s))
+        .children(children),
     )
     .into_any_element()
 }
@@ -2825,7 +2825,7 @@ fn tidy(k: Kit, t: &Tracker, opts: &SceneOpts, auto: bool) -> AnyElement {
         t.pulse(120.0, back + 200.0, 220.0, 260.0),
         t.trip(-6.0 * s, 0.0, 120.0, back + 200.0, 280.0, 260.0),
         vec![
-            k.turning_glyph(
+            k.drawn_glyph(
                 "clock",
                 13.0,
                 k.look.t.text_primary,
@@ -2922,13 +2922,12 @@ fn centred_scale(g: Geo, scale: f32) -> Div {
 
 fn desktop(k: Kit) -> Div {
     let look = k.look;
-    let pair = if look.dark {
-        [0x1C1D22, 0x2B2D35]
-    } else {
-        [0xD9DCE4, 0xC4C9D6]
-    };
     let mut l = look.clone();
-    l.tint = [RgbaColor::hex(pair[0]), RgbaColor::hex(pair[1])];
+    l.tint = if look.dark {
+        art::DESKTOP_WALLPAPER_DARK
+    } else {
+        art::DESKTOP_WALLPAPER_LIGHT
+    };
     backdrop(k.with_look(&l), DEFAULT_WINDOW_CORNER_RADIUS)
 }
 
@@ -2955,16 +2954,16 @@ fn away_to_desktop(
 }
 
 fn app_window(k: Kit, rect: Rect, children: Vec<AnyElement>) -> AnyElement {
-    let edge = RgbaColor::hexa(if k.look.dark { 0xFFFFFF26 } else { 0x0000001F });
+    let edge = k.look.pick_rgba(art::MOCK_APP_WINDOW_EDGE);
     let s = k.g.s;
-    window_frame(k, edge, radius::panel())
+    window_frame(k, edge, radius::card())
         .left(px(rect.x * s))
         .top(px(rect.y * s))
         .w(px(rect.w * s))
         .h(px(rect.h * s))
         .child(
             fill()
-                .rounded(px(radius::panel() * s))
+                .rounded(px(radius::card() * s))
                 .overflow_hidden()
                 .children(children),
         )
@@ -3005,7 +3004,7 @@ fn mini_ardia(
         );
     let body = card_content.unwrap_or_else(|| page(ck, &NOTES, TOOLBAR_H, card.w, None));
     let mut children: Vec<AnyElement> = vec![
-        backdrop(k, radius::panel()).into_any_element(),
+        backdrop(k, radius::card()).into_any_element(),
         lights(k, 25.0, LIGHTS_TOOLBAR).into_any_element(),
     ];
     children.extend(extra);
@@ -3062,7 +3061,7 @@ fn cursor(k: Kit, x: f32, y: f32, opacity: f32, scale: f32) -> AnyElement {
         .child(div().absolute().left_0().top_0().child(ck.glyph(
             "cursorarrow",
             15.0,
-            RgbaColor::hex(0x111111),
+            art::POINTER,
             SymbolWeight::Regular,
             18.0,
         )))
@@ -3133,7 +3132,7 @@ fn windows(k: Kit, t: &Tracker, opts: &SceneOpts, shared: bool) -> AnyElement {
             (click + 20.0, 0.85),
             (click + 140.0, 1.0),
         ],
-        linear,
+        ease::linear,
     );
     let copacity = t.t(&[
         (600.0, 0.0),
@@ -3179,10 +3178,10 @@ fn appearance(k: Kit, t: &Tracker, opts: &SceneOpts, mode: Option<bool>) -> AnyE
             opacity,
             t.trip(6.0 * s, 0.0, 300.0, back + 300.0, 280.0, 240.0),
             vec![
-                pk.turning_glyph(
+                pk.drawn_glyph(
                     if l.dark { "moon.fill" } else { "sun.max.fill" },
                     14.0,
-                    RgbaColor::hex(if l.dark { 0xC7CCE6 } else { 0xE3A21A }),
+                    l.pick_rgba(art::DAYLIGHT_GLYPH),
                     SymbolWeight::Medium,
                     18.0,
                     t.t(&[(340.0, -90.0), (780.0, 0.0)]),
@@ -3293,17 +3292,17 @@ fn ad_box(k: Kit, h: f32, opacity: f32, scale: f32) -> Div {
     let l = k.look;
     div()
         .h(px(h * s * scale))
-        .rounded(px(radius::tile() * s))
-        .bg(l.pick([0xF6F1DE, 0x2A2719]))
+        .rounded(px(radius::control() * s))
+        .bg(l.pick(art::MOCK_AD_FILL))
         .border(px(0.5))
-        .border_color(l.pick([0xE2D6A8, 0x5A5130]))
+        .border_color(l.pick(art::MOCK_AD_BORDER))
         .flex()
         .items_center()
         .justify_center()
         .opacity(opacity.clamp(0.0, 1.0))
         .child(k.label(
             TINY,
-            RgbaColor::hex(if l.dark { 0xB9A867 } else { 0x9C8A45 }),
+            l.pick_rgba(art::MOCK_AD_INK),
             FontWeight::SEMIBOLD,
             "AD",
         ))
@@ -3391,7 +3390,7 @@ fn block(k: Kit, t: &Tracker, opts: &SceneOpts, on: bool) -> AnyElement {
         .bottom(px(18.0 * s - banner_y))
         .opacity(banner_o.clamp(0.0, 1.0))
         .child(
-            mock_surface(k, radius::panel(), (0.5, 0.14), 16.0, 4.0, None, None)
+            mock_surface(k, radius::card(), &art::MOCK_BANNER_SHADOW, None, None)
                 .h(px(52.0 * s))
                 .flex()
                 .flex_row()
@@ -3402,13 +3401,13 @@ fn block(k: Kit, t: &Tracker, opts: &SceneOpts, on: bool) -> AnyElement {
                     SMALL,
                     k.look.t.text_primary,
                     FontWeight::NORMAL,
-                    "We use cookies to personalise ads and measure traffic.",
+                    "We use cookies to personalize ads and measure traffic.",
                 )))
                 .child(
                     div()
                         .h(px(28.0 * s))
                         .px(px(space::L * s))
-                        .rounded(px(radius::tile() * s))
+                        .rounded(px(radius::control() * s))
                         .bg(c(k.look.t.go_button))
                         .flex()
                         .items_center()
@@ -3469,9 +3468,9 @@ fn bubble(k: Kit, mine: bool, text: &str) -> AnyElement {
                 .px(px(space::L * s))
                 .py(px(space::M * s))
                 .bg(if mine {
-                    c(RgbaColor::hex(0x2F7BF6))
+                    c(art::MESSAGE_BLUE)
                 } else {
-                    l.pick([0xE9E9EB, 0x3A3A3C])
+                    l.pick(art::MESSAGE_GREY)
                 })
                 .font_family(ui_font())
                 .text_size(px(SMALL * s))
@@ -3548,7 +3547,7 @@ fn links(k: Kit, phase: f32, opts: &SceneOpts, little: bool) -> AnyElement {
         .rounded(px(journal::corner(210.) * s))
         .overflow_hidden()
         .relative()
-        .bg(l.pick([0xE9E9EB, 0x3A3A3C]))
+        .bg(l.pick(art::MESSAGE_GREY))
         .child(journal::landscape(k, 210.0, &NOTES))
         .child(
             div()
@@ -3567,16 +3566,16 @@ fn links(k: Kit, phase: f32, opts: &SceneOpts, little: bool) -> AnyElement {
         .child(
             fill()
                 .rounded(px(journal::corner(210.) * s))
-                .bg(c(RgbaColor::black(0.12)))
-                .opacity(t.with(&[(470.0, 0.0), (510.0, 1.0), (700.0, 0.0)], linear)),
+                .bg(super::parts::shade(0.12))
+                .opacity(t.with(&[(470.0, 0.0), (510.0, 1.0), (700.0, 0.0)], ease::linear)),
         );
     let chat_el = app_window(
         k,
         chat,
         vec![
             fill()
-                .rounded(px((radius::panel() * s - FRAME_BORDER).max(0.)))
-                .bg(l.pick([0xFFFFFF, 0x1E1E1E]))
+                .rounded(px((radius::card() * s - FRAME_BORDER).max(0.)))
+                .bg(l.pick(art::CHAT_WINDOW))
                 .into_any_element(),
             lights(k, 20.0, 20.0).into_any_element(),
             at(g, 0.0, 38.0, chat.w, 1.0)
@@ -3613,7 +3612,7 @@ fn links(k: Kit, phase: f32, opts: &SceneOpts, little: bool) -> AnyElement {
         let fh = float.h * scale;
         let fk = k.scaled(scale);
         let fck = Kit {
-            page_corners: gpui::Corners::all(radius::panel()),
+            page_corners: gpui::Corners::all(radius::card()),
             toolbar_height: 38.,
             g: Geo {
                 w: float.w,
@@ -3654,7 +3653,7 @@ fn links(k: Kit, phase: f32, opts: &SceneOpts, little: bool) -> AnyElement {
     });
     let cx_ = t.t(&[(60.0, from.0 * s), (440.0, to.0 * s)]);
     let cy_ = t.t(&[(60.0, from.1 * s), (440.0, to.1 * s)]);
-    let cscale = t.with(&[(460.0, 1.0), (500.0, 0.85), (620.0, 1.0)], linear);
+    let cscale = t.with(&[(460.0, 1.0), (500.0, 0.85), (620.0, 1.0)], ease::linear);
     let copacity = t.t(&[(60.0, 0.0), (200.0, 1.0), (2300.0, 1.0), (2500.0, 0.0)]);
     let mut children = vec![ardia_el, chat_el];
     children.extend(float_el);
@@ -3665,6 +3664,45 @@ fn links(k: Kit, phase: f32, opts: &SceneOpts, little: bool) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grey_custom_colour_keeps_the_preview_glass_neutral() {
+        let neutral = Theme::preset(ThemeFamily::Preset(ProfileColor::Neutral), true).hue();
+        let grey = MockLook::new(true, RgbaColor::hex(0x1D1D1E));
+        assert_eq!(grey.hue, neutral);
+    }
+
+    #[gpui::test]
+    fn the_preview_draws_traffic_lights_only_where_the_window_wears_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::window::caption_buttons;
+        use gpui::{point, px, size};
+        use std::{cell::Cell, rc::Rc};
+
+        let visual = cx.add_empty_window();
+        let initial = caption_buttons::style();
+        for (platform, style, expected) in [
+            (Platform::Mac, WindowButtons::Native, 3),
+            (Platform::Windows, WindowButtons::Native, 0),
+            (Platform::Linux, WindowButtons::Native, 0),
+            (Platform::Linux, WindowButtons::Hidden, 0),
+            (Platform::Linux, WindowButtons::TrafficLights, 3),
+        ] {
+            caption_buttons::draw_as(Some(platform));
+            caption_buttons::set_style(style);
+            let dots = Rc::new(Cell::new(None));
+            let observed = dots.clone();
+            visual.draw(point(px(0.), px(0.)), size(px(100.), px(40.)), |_, _| {
+                frame_lights(1.).on_children_prepainted(move |children, _, _| {
+                    observed.set(Some(children.len()));
+                })
+            });
+            caption_buttons::set_style(initial);
+            caption_buttons::draw_as(None);
+            assert_eq!(dots.get(), Some(expected), "{platform:?} {style:?}");
+        }
+    }
 
     #[test]
     fn the_field_panel_grows_its_content_from_the_crumb() {
@@ -3734,13 +3772,13 @@ mod tests {
     #[test]
     fn tracks_sample_eased_stops_and_clamp_outside_them() {
         let stops = [(100.0, 0.0), (500.0, 1.0)];
-        assert_eq!(track(0.0, &stops, ease_out_cubic), 0.0);
-        assert_eq!(track(900.0, &stops, ease_out_cubic), 1.0);
-        let half = track(300.0, &stops, ease_out_cubic);
+        assert_eq!(track(0.0, &stops, ease::out_cubic), 0.0);
+        assert_eq!(track(900.0, &stops, ease::out_cubic), 1.0);
+        let half = track(300.0, &stops, ease::out_cubic);
         assert!((half - 0.875).abs() < 1e-4);
-        assert_eq!(track(300.0, &stops, linear), 0.5);
+        assert_eq!(track(300.0, &stops, ease::linear), 0.5);
         let held = [(0.0, 1.0), (200.0, 1.0), (400.0, 0.0)];
-        assert_eq!(track(100.0, &held, ease_out_cubic), 1.0);
+        assert_eq!(track(100.0, &held, ease::out_cubic), 1.0);
         let t = Tracker::new(0.5, 1000.0, 0.0);
         assert_eq!(t.pulse(100.0, 300.0, 100.0, 100.0), 0.0);
         assert_eq!(

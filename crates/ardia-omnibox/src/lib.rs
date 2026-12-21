@@ -1,9 +1,21 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 pub mod bangs;
 pub mod bar_keywords;
 pub mod calc;
 pub mod engines;
+mod go_link;
 pub mod host_idn;
 mod ids;
+pub mod local_file;
 pub mod new_tab;
 pub mod providers;
 pub mod safety;

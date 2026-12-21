@@ -2,34 +2,28 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::primitives::favicon::Favicon;
 use crate::scale::px;
 use ardia_state::state::TabMap;
-use ardia_state::tabs::Tab;
 use ardia_state::{TabId, WindowId};
-use ardia_theme::motion::CubicBezier;
-use gpui::{AnyElement, IntoElement, Styled, canvas};
+use gpui::{AnyElement, IntoElement, ScrollHandle, Styled, canvas, point};
 
 use crate::sidebar::strip_layout::TabWidths;
 
-pub const SLIDE: Duration = Duration::from_millis(200);
-pub const APPEAR: Duration = Duration::from_millis(170);
-pub const GHOST_FADE: Duration = Duration::from_millis(140);
-pub const TOGGLE: Duration = Duration::from_millis(180);
+pub const SLIDE: Duration = ardia_theme::motion::STRIP_REFLOW;
+pub const APPEAR: Duration = ardia_theme::motion::STRIP_REFLOW;
+pub const TOGGLE: Duration = ardia_theme::motion::STRIP_TOGGLE;
 pub const EDGE_FADE_ONSET: f32 = 24.0;
 
 pub fn slide_ease(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t) * (1.0 - t)
+    ardia_theme::motion::strip_ease(f64::from(t)) as f32
 }
 
 pub fn appear_ease(t: f32) -> f32 {
-    CubicBezier::EMIL_EASE_OUT.ease(f64::from(t.clamp(0.0, 1.0))) as f32
+    slide_ease(t)
 }
 
 pub fn toggle_ease(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
+    ardia_theme::motion::ease_out_cubic(f64::from(t)) as f32
 }
 
 fn progress(start: Instant, now: Instant, length: Duration) -> f32 {
@@ -42,32 +36,21 @@ fn progress(start: Instant, now: Instant, length: Duration) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slide {
     pub from: f32,
+    pub from_width: f32,
     pub start: Instant,
 }
 
 impl Slide {
-    pub fn offset(&self, now: Instant) -> f32 {
-        self.from * (1.0 - slide_ease(progress(self.start, now, SLIDE)))
+    pub fn at(&self, to: (f32, f32), now: Instant) -> (f32, f32) {
+        let eased = slide_ease(progress(self.start, now, SLIDE));
+        (
+            self.from + (to.0 - self.from) * eased,
+            self.from_width + (to.1 - self.from_width) * eased,
+        )
     }
 
     pub fn done(&self, now: Instant) -> bool {
         progress(self.start, now, SLIDE) >= 1.0
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Ghost {
-    pub key: String,
-    pub x: f32,
-    pub width: f32,
-    pub title: String,
-    pub favicon: crate::primitives::favicon::Favicon,
-    pub start: Instant,
-}
-
-impl Ghost {
-    pub fn opacity(&self, now: Instant) -> f32 {
-        1.0 - appear_ease(progress(self.start, now, GHOST_FADE))
     }
 }
 
@@ -112,11 +95,9 @@ pub struct StripMotion {
     pub tabs: std::sync::Arc<TabMap>,
     pub placed: HashMap<String, HashMap<String, (f32, f32)>>,
     pub chip_widths: HashMap<String, Toggle>,
-    pub slid_at: Option<Instant>,
     pub drawn_bounds: Vec<(f32, f32)>,
     pub slides: HashMap<String, Slide>,
     pub appears: HashMap<String, Instant>,
-    pub ghosts: Vec<Ghost>,
     pub groups: HashMap<String, (bool, Toggle, Toggle)>,
     pub held: Option<Held>,
     pub last_widths: Option<Held>,
@@ -125,6 +106,67 @@ pub struct StripMotion {
     pub page_width: f32,
     pub seeded: bool,
     pub layout: Option<LayoutKey>,
+    pub scroll: Option<ScrollGlide>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollGlide {
+    pub from: f32,
+    pub to: f32,
+    pub start: Instant,
+}
+
+impl ScrollGlide {
+    pub fn at(&self, now: Instant) -> f32 {
+        let t = progress(self.start, now, ardia_theme::motion::STRIP_SCROLL);
+        self.from + (self.to - self.from) * slide_ease(t)
+    }
+
+    pub fn done(&self, now: Instant) -> bool {
+        progress(self.start, now, ardia_theme::motion::STRIP_SCROLL) >= 1.0
+    }
+}
+
+fn scrolled(scroll: &ScrollHandle) -> f32 {
+    -crate::scale::points(scroll.offset().x)
+}
+
+fn scroll_to(scroll: &ScrollHandle, x: f32) {
+    let x = x.clamp(0.0, crate::sidebar::strip_modes::max_scroll(scroll));
+    scroll.set_offset(point(px(-x), px(0.)));
+}
+
+pub fn glide_scroll(window: &WindowId, scroll: &ScrollHandle, to: f32, now: Instant, still: bool) {
+    with(window, |m| {
+        if still {
+            m.scroll = None;
+            scroll_to(scroll, to);
+        } else if m.scroll.is_none_or(|g| (g.to - to).abs() >= 0.5) {
+            let from = m.scroll.map_or_else(|| scrolled(scroll), |g| g.at(now));
+            m.scroll = Some(ScrollGlide {
+                from,
+                to,
+                start: now,
+            });
+        }
+    });
+}
+
+pub fn step_scroll(window: &WindowId, scroll: &ScrollHandle, now: Instant) -> bool {
+    with(window, |m| {
+        let Some(glide) = m.scroll else {
+            return false;
+        };
+        scroll_to(scroll, glide.at(now));
+        if glide.done(now) {
+            m.scroll = None;
+        }
+        m.scroll.is_some()
+    })
+}
+
+pub fn stop_scroll(window: &WindowId) {
+    with(window, |m| m.scroll = None);
 }
 
 thread_local! {
@@ -146,6 +188,7 @@ pub struct Shot {
     pub tabs: Vec<TabId>,
     pub shown: Vec<TabId>,
     pub group: bool,
+    pub sized: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -160,7 +203,7 @@ pub struct Was {
 struct Plan {
     moved: Vec<String>,
     appeared: Vec<String>,
-    closed: Vec<(String, f32, f32)>,
+    closed: bool,
     stepped: bool,
 }
 
@@ -216,7 +259,8 @@ fn plan(
             .filter(|s| !s.group)
             .filter(|s| {
                 before.xs.get(&s.key).is_some_and(|(x, w)| {
-                    (x - s.x).abs() >= 0.5 && (seen(s.x, s.width) || seen(*x, *w))
+                    let resized = s.sized && (w - s.width).abs() >= 0.5;
+                    ((x - s.x).abs() >= 0.5 || resized) && (seen(s.x, s.width) || seen(*x, *w))
                 })
             })
             .map(|s| s.key.clone())
@@ -227,13 +271,10 @@ fn plan(
         .filter(|s| !s.group && seen(s.x, s.width))
         .map(|s| s.key.clone())
         .collect();
-    let closed = closed
-        .into_iter()
-        .filter_map(|key| {
-            let (x, width) = before.shown_bounds(&key, now);
-            seen(x, width).then_some((key, x, width))
-        })
-        .collect();
+    let closed = closed.iter().any(|key| {
+        let (x, width) = before.shown_bounds(key, now);
+        seen(x, width)
+    });
     Plan {
         moved,
         appeared,
@@ -244,23 +285,37 @@ fn plan(
 
 impl StripMotion {
     fn shown_bounds(&self, key: &str, now: Instant) -> (f32, f32) {
-        let (x, width) = self
-            .drawn_bounds
+        self.drawn_bounds
             .get(self.was[key].index)
             .copied()
-            .unwrap_or(self.xs[key]);
-        (x + self.offset(key, now), width)
+            .unwrap_or_else(|| self.reflow(key, now).unwrap_or(self.xs[key]))
     }
 
     pub fn land(&mut self, key: &str, delta: f32, now: Instant) -> Option<f32> {
         let index = self.was.get(key)?.index;
-        let x = if let Some(bounds) = self.drawn_bounds.get_mut(index) {
+        if let Some(bounds) = self.drawn_bounds.get_mut(index) {
             bounds.0 += delta;
-            bounds.0
-        } else {
-            self.xs[key].0 + delta
-        };
-        Some(x + self.offset(key, now))
+            return Some(bounds.0);
+        }
+        Some(self.shown_bounds(key, now).0 + delta)
+    }
+
+    pub fn settle_landed(&mut self, landed: Vec<(String, f32)>, now: Instant) {
+        for (key, shown_x) in landed {
+            if self.slides.contains_key(&key) {
+                continue;
+            }
+            if let Some(&(x, width)) = self.xs.get(&key)
+                && (shown_x - x).abs() >= 0.5
+            {
+                let from = Slide {
+                    from: shown_x,
+                    from_width: width,
+                    start: now,
+                };
+                self.slides.insert(key, from);
+            }
+        }
     }
 
     pub fn advance(
@@ -270,7 +325,6 @@ impl StripMotion {
         viewport: (f32, f32),
         now: Instant,
         still: bool,
-        favicon: impl Fn(&Tab) -> Favicon,
     ) {
         let xs: HashMap<_, _> = shots
             .iter()
@@ -283,7 +337,6 @@ impl StripMotion {
             self.seeded = true;
             self.slides.clear();
             self.appears.clear();
-            self.ghosts.clear();
         } else {
             let plan = plan(self, &shots, &xs, tabs, viewport, now);
             if plan != Plan::default() && self.slides.values().any(|s| !s.done(now)) {
@@ -292,47 +345,52 @@ impl StripMotion {
             if plan.stepped {
                 self.slides.clear();
             }
-            if !plan.moved.is_empty() {
-                self.slid_at = Some(now);
+            let mut starts = HashMap::new();
+            for key in &plan.moved {
+                let (shown, shown_width) = self.shown_bounds(key, now);
+                let sized = shots.iter().any(|s| &s.key == key && s.sized);
+                let from_width = if sized { shown_width } else { xs[key].1 };
+                starts.insert(key.clone(), (shown, from_width));
             }
-            for key in plan.moved {
-                let new_x = xs[&key].0;
-                let (shown, _) = self.shown_bounds(&key, now);
-                self.slides.insert(
-                    key,
-                    Slide {
-                        from: shown - new_x,
-                        start: now,
-                    },
-                );
-            }
-            for key in plan.appeared.into_iter().filter(|k| !k.starts_with('~')) {
+            for key in plan.appeared.iter().filter(|k| !k.starts_with('~')) {
                 ardia_telemetry::counts::count("tab_strip_open_motions");
-                self.appears.insert(key, now);
+                self.appears.insert(key.clone(), now);
             }
-            ardia_telemetry::counts::add("tab_strip_close_motions", plan.closed.len() as u64);
-            for (key, x, width) in plan.closed {
-                let was = &self.was[&key];
-                if !was.group
-                    && let [id] = was.tabs.as_slice()
-                    && let Some(tab) = self.tabs.get(id)
-                {
-                    self.ghosts.push(Ghost {
-                        key,
-                        x,
-                        width,
-                        title: crate::window::chrome::tab_title(tab).to_string(),
-                        favicon: favicon(tab),
-                        start: now,
-                    });
+            let mut edge: Option<(f32, f32)> = None;
+            let mut upstream_reflows = false;
+            for (index, shot) in shots.iter().enumerate() {
+                if shot.sized && plan.appeared.contains(&shot.key) {
+                    let after = shots
+                        .get(index + 1)
+                        .map_or(0.0, |n| n.x - shot.x - shot.width);
+                    let from = edge.map_or(shot.x, |(drawn, laid)| drawn + shot.x - laid);
+                    starts.insert(shot.key.clone(), (from, -after));
                 }
+                let seen = shot.x + shot.width > viewport.0 - 48.0 && shot.x < viewport.1 + 48.0;
+                if upstream_reflows && seen && !shot.group {
+                    starts
+                        .entry(shot.key.clone())
+                        .or_insert((shot.x, shot.width));
+                }
+                upstream_reflows |= starts.contains_key(&shot.key);
+                let drawn = match starts.get(&shot.key) {
+                    Some(&(x, width)) => x + width,
+                    None => shot.x + shot.width,
+                };
+                edge = Some((drawn, shot.x + shot.width));
+            }
+            for (key, (from, from_width)) in starts {
+                let slide = Slide {
+                    from,
+                    from_width,
+                    start: now,
+                };
+                self.slides.insert(key, slide);
             }
         }
         self.slides.retain(|_, s| !s.done(now));
         self.appears
             .retain(|_, at| progress(*at, now, APPEAR) < 1.0);
-        self.ghosts
-            .retain(|g| progress(g.start, now, GHOST_FADE) < 1.0);
         self.xs = xs;
         self.chip_widths.retain(|key, _| self.xs.contains_key(key));
         self.tabs = std::sync::Arc::clone(tabs);
@@ -351,8 +409,38 @@ impl StripMotion {
             }));
     }
 
+    pub fn reflow(&self, key: &str, now: Instant) -> Option<(f32, f32)> {
+        let slide = self.slides.get(key)?;
+        Some(slide.at(*self.xs.get(key)?, now))
+    }
+
+    pub fn place(
+        &mut self,
+        drawn: Vec<(f32, f32)>,
+        keys: &[Option<String>],
+        now: Instant,
+    ) -> HashMap<String, f32> {
+        let mut offsets = HashMap::new();
+        let placed = drawn
+            .into_iter()
+            .zip(keys)
+            .map(|((at, width), key)| {
+                let Some((key, (x, _))) =
+                    key.as_deref().and_then(|k| Some((k, self.reflow(k, now)?)))
+                else {
+                    return (at, width);
+                };
+                offsets.insert(key.to_owned(), x - at);
+                (x, width)
+            })
+            .collect();
+        self.drawn_bounds = placed;
+        offsets
+    }
+
     pub fn offset(&self, key: &str, now: Instant) -> f32 {
-        self.slides.get(key).map_or(0.0, |s| s.offset(now))
+        self.reflow(key, now)
+            .map_or(0.0, |(x, _)| x - self.xs[key].0)
     }
 
     pub fn shown(&self, key: &str, now: Instant) -> f32 {
@@ -364,7 +452,6 @@ impl StripMotion {
     pub fn structural_running(&self, now: Instant) -> bool {
         !self.slides.is_empty()
             || !self.appears.is_empty()
-            || !self.ghosts.is_empty()
             || self.groups.values().any(|(_, a, _)| a.running(now))
     }
 
@@ -476,7 +563,14 @@ impl StripMotion {
     }
 }
 
-pub fn edge_strength(scroll: f32, viewport: f32, content: f32) -> (f32, f32) {
+pub fn edge_strength(
+    scroll: f32,
+    viewport: f32,
+    tabs_end: f32,
+    inline_buttons: Option<f32>,
+) -> (f32, f32) {
+    let content =
+        tabs_end + inline_buttons.map_or(0.0, |room| crate::sidebar::strip_layout::GAP + room);
     let last = (content - viewport).max(0.0);
     (
         (scroll / EDGE_FADE_ONSET).clamp(0.0, 1.0),
@@ -521,12 +615,14 @@ mod tests {
         let now = Instant::now();
         let slide = Slide {
             from: -177.0,
+            from_width: 120.0,
             start: now,
         };
-        assert_eq!(slide.offset(now), -177.0);
-        let mid = slide.offset(now + SLIDE / 2);
-        assert!(mid > -177.0 && mid < 0.0);
-        assert_eq!(slide.offset(now + SLIDE), 0.0);
+        assert_eq!(slide.at((0.0, 173.0), now), (-177.0, 120.0));
+        let (x, width) = slide.at((0.0, 173.0), now + SLIDE / 2);
+        assert!(x > -177.0 && x < 0.0 && width > 120.0 && width < 173.0);
+        assert!(((x + 177.0) / 177.0 - (width - 120.0) / 53.0).abs() < 1e-5);
+        assert_eq!(slide.at((0.0, 173.0), now + SLIDE), (0.0, 173.0));
         assert!(slide.done(now + SLIDE));
     }
 
@@ -555,6 +651,7 @@ mod tests {
             tabs: vec![TabId::new(k)],
             shown: vec![TabId::new(k)],
             group: false,
+            sized: true,
         }
     }
 
@@ -566,11 +663,12 @@ mod tests {
             tabs: members.iter().map(|t| TabId::new(*t)).collect(),
             shown: shown.iter().map(|t| TabId::new(*t)).collect(),
             group: true,
+            sized: false,
         }
     }
 
     #[test]
-    fn closing_a_tab_slides_the_rest_and_leaves_a_ghost() {
+    fn closing_a_tab_slides_the_rest_and_leaves_no_ghost() {
         let now = Instant::now();
         let mut m = StripMotion::default();
         m.advance(
@@ -579,7 +677,6 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         assert!(!m.running(now));
         m.advance(
@@ -588,10 +685,8 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         assert_eq!(m.offset("c", now), 177.0);
-        assert_eq!(m.ghosts.len(), 1);
         assert!(m.running(now));
         m.advance(
             vec![shot("a", 0.0), shot("c", 177.0), shot("d", 354.0)],
@@ -599,31 +694,41 @@ mod tests {
             (0.0, 900.0),
             now + SLIDE,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         assert!(m.shown("d", now + SLIDE) < 0.01);
         assert!((m.shown("d", now + SLIDE + APPEAR) - 1.0).abs() < 1e-4);
+        let rest = now + SLIDE + APPEAR;
+        m.advance(
+            vec![shot("a", 0.0), shot("c", 177.0), shot("d", 354.0)],
+            &tabs(&["a", "c", "d"]),
+            (0.0, 900.0),
+            rest,
+            false,
+        );
+        assert!(!m.running(rest));
+        m.advance(
+            vec![shot("a", 0.0), shot("c", 177.0)],
+            &tabs(&["a", "c"]),
+            (0.0, 900.0),
+            rest,
+            false,
+        );
+        assert!(
+            !m.running(rest),
+            "closing the last chip leaves nothing fading where it was"
+        );
     }
 
     #[test]
-    fn only_a_visible_closed_tab_resolves_its_previous_face() {
+    fn a_close_slides_the_neighbour_from_where_it_was_drawn() {
         let now = Instant::now();
         let mut m = StripMotion::default();
-        let mut before = tabs(&["a", "b", "c", "d"]);
-        let b = std::sync::Arc::make_mut(
-            std::sync::Arc::make_mut(&mut before)
-                .get_mut(&TabId::new("b"))
-                .unwrap(),
-        );
-        b.url = "https://bravo.example/".into();
-        b.title = "Bravo".into();
         m.advance(
             shots(&["a", "b", "c", "d"]),
-            &before,
+            &tabs(&["a", "b", "c", "d"]),
             (0.0, 330.0),
             now,
             false,
-            |_| panic!("no close"),
         );
         m.drawn_bounds = vec![(0., 173.), (177.5, 172.5), (354., 173.), (531., 173.)];
         m.advance(
@@ -632,17 +737,8 @@ mod tests {
             (0.0, 330.0),
             now,
             false,
-            |tab| {
-                assert_eq!(tab.id.as_str(), "b");
-                crate::primitives::favicon::tab_favicon_of(tab)
-            },
         );
-        assert_eq!(m.ghosts.len(), 1);
-        let ghost = &m.ghosts[0];
-        assert_eq!(ghost.title, "Bravo");
-        assert_eq!(ghost.favicon, Favicon::Letter('B'));
-        assert_eq!((ghost.x, ghost.width), (177.5, 172.5));
-        assert_eq!(m.offset("c", now + SLIDE / 2), 44.25);
+        assert_eq!(m.offset("c", now + SLIDE / 2), 22.125);
         assert_eq!(m.offset("c", now + SLIDE), 0.);
     }
 
@@ -652,14 +748,7 @@ mod tests {
         let mut m = StripMotion::default();
         let all = tabs(&["a", "b", "c", "d"]);
         let open = group_shot("group:g", 0.0, 600.0, &["a", "b", "c"], &["a", "b", "c"]);
-        m.advance(
-            vec![open, shot("d", 607.0)],
-            &all,
-            (0.0, 900.0),
-            now,
-            false,
-            crate::primitives::favicon::tab_favicon_of,
-        );
+        m.advance(vec![open, shot("d", 607.0)], &all, (0.0, 900.0), now, false);
         let folded = group_shot("group:g", 0.0, 80.0, &["a", "b", "c"], &[]);
         m.advance(
             vec![folded, shot("d", 87.0)],
@@ -667,14 +756,13 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         assert_eq!(
             m.offset("d", now),
             0.0,
             "the group's own width glide carries d"
         );
-        assert!(m.slides.is_empty() && m.ghosts.is_empty() && m.appears.is_empty());
+        assert!(m.slides.is_empty() && m.appears.is_empty());
     }
 
     #[test]
@@ -688,7 +776,6 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         m.advance(
             vec![shot("b", 0.0), shot("a", 177.0), shot("c", 354.0)],
@@ -696,7 +783,6 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         assert!(
             m.slides.contains_key("a") && m.slides.contains_key("b"),
@@ -709,7 +795,6 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         m.advance(
             vec![shot("a", 0.0), shot("b", 233.0), shot("c", 410.0)],
@@ -717,7 +802,6 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         assert!(
             m.slides.is_empty(),
@@ -736,7 +820,6 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         let mut split = shot("a", 0.0);
         split.tabs = vec![TabId::new("a"), TabId::new("b")];
@@ -748,9 +831,8 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
-        assert!(m.slides.is_empty() && m.appears.is_empty() && m.ghosts.is_empty());
+        assert!(m.slides.is_empty() && m.appears.is_empty());
     }
 
     #[test]
@@ -764,7 +846,6 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         m.advance(
             vec![g(230.0, &["a"]), shot("d", 237.0)],
@@ -772,7 +853,6 @@ mod tests {
             (0.0, 900.0),
             now,
             false,
-            crate::primitives::favicon::tab_favicon_of,
         );
         assert!(m.slides.is_empty());
     }
@@ -828,8 +908,9 @@ mod tests {
 
     #[test]
     fn edges_fade_to_the_floor_only_where_more_tabs_hide() {
-        assert_eq!(edge_strength(0.0, 500.0, 500.0), (0.0, 0.0));
-        let s = edge_strength(100.0, 500.0, 1000.0);
+        assert_eq!(edge_strength(0.0, 500.0, 500.0, None), (0.0, 0.0));
+        assert!(edge_strength(0.0, 500.0, 500.0, Some(32.0)).1 > 0.0);
+        let s = edge_strength(100.0, 500.0, 1000.0, None);
         assert_eq!(s, (1.0, 1.0));
     }
 
@@ -841,48 +922,12 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_close_clips_the_fade_at_the_sliding_position() {
-        let start = Instant::now();
-        for (elapsed, left, expected) in [
-            (SLIDE / 4, 0.0, None),
-            (SLIDE / 4, 410.0, Some(276.5625)),
-            (SLIDE / 2, 0.0, Some(221.25)),
-            (SLIDE, 0.0, Some(177.0)),
-        ] {
-            let mut m = StripMotion::default();
-            let viewport = (left, left + 220.0);
-            let mut step = |ids: &[&str], at| {
-                m.advance(
-                    shots(ids),
-                    &tabs(ids),
-                    viewport,
-                    at,
-                    false,
-                    crate::primitives::favicon::tab_favicon_of,
-                );
-            };
-            step(&["a", "b", "c", "d", "e", "f"], start);
-            step(&["a", "c", "d", "e", "f"], start);
-            step(&["a", "d", "e", "f"], start + elapsed);
-            let fade = m.ghosts.iter().find(|g| g.key == "c");
-            assert_eq!(fade.map(|g| g.x), expected, "{elapsed:?} at {left}");
-        }
-    }
-
-    #[test]
     fn a_close_landing_mid_slide_and_a_close_into_held_widths_are_counted() {
         let sharing = crate::tests::sharing::on("strip-motion-counts");
         let now = Instant::now();
         let mut m = StripMotion::default();
         let step = |m: &mut StripMotion, ids: &[&str], at: Instant| {
-            m.advance(
-                shots(ids),
-                &tabs(ids),
-                (0.0, 900.0),
-                at,
-                false,
-                crate::primitives::favicon::tab_favicon_of,
-            );
+            m.advance(shots(ids), &tabs(ids), (0.0, 900.0), at, false);
         };
         step(&mut m, &["a", "b", "c", "d"], now);
         step(&mut m, &["a", "c", "d"], now);
@@ -913,6 +958,5 @@ mod tests {
         };
         assert_eq!(field("tab_strip_motion_interrupts"), 1, "{counts:?}");
         assert_eq!(field("tab_strip_held_closes"), 1, "{counts:?}");
-        assert_eq!(field("tab_strip_close_motions"), 3, "{counts:?}");
     }
 }

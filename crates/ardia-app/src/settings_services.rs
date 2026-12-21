@@ -234,6 +234,10 @@ impl AppCoordinator {
                 SettingsQuery::Zooms(_) => services.sites().zoom_levels().await,
                 SettingsQuery::Extensions(_) => match services.extensions().list().await {
                     Ok(listed) => {
+                        let listed = crate::extension_package::localized_listing(
+                            listed,
+                            std::path::Path::new(&dir),
+                        );
                         let ids = enabled_extension_ids(&listed);
                         let grants = if ids.is_empty() {
                             None
@@ -474,56 +478,35 @@ impl AppCoordinator {
     }
 
     fn add_extension_from_link(&self, profile: &ProfileId) -> CallReply {
-        #[cfg(target_os = "macos")]
-        {
-            use ardia_engine::macos::dialogs::Alert;
-            let asked = Alert::prompt(
-                "Add Extension from a Link",
-                "Paste a Chrome Web Store link or extension ID.",
-                "",
-                "chromewebstore.google.com/detail/…",
-                "Add",
-            )
-            .show(None);
-            let (answer, reply) = oneshot::channel();
-            let me = self.weak();
-            let profile = profile.clone();
-            let consent = crate::counted::token();
-            self.spawn(async move {
-                let typed = asked
-                    .await
-                    .ok()
-                    .filter(|response| response.chose(0))
-                    .and_then(|response| response.entered_text().map(str::to_owned))
-                    .map(|text| text.trim().to_owned())
-                    .filter(|text| !text.is_empty());
-                let Some(typed) = typed else {
-                    let _ = answer.send(Ok(json!({})));
-                    return;
-                };
-                let result = match ardia_state::extension_rules::web_store_extension_id(&typed) {
-                    None => Err(ardia_state::extension_rules::NOT_A_STORE_LINK.to_owned()),
-                    Some(id) => {
-                        if let Some(me) = me.upgrade() {
-                            ardia_telemetry::counts::counting_under(consent, || {
-                                me.open_in_extension_profile(
-                                    &profile,
-                                    &[ardia_state::extension_rules::web_store_detail_url(&id)],
-                                )
-                            });
-                        }
-                        Ok(json!({ "opened": id }))
+        let Some(asked) = crate::platform::dialogs::ask_extension_link() else {
+            return refused("adding extensions from a link isn't supported here yet");
+        };
+        let (answer, reply) = oneshot::channel();
+        let me = self.weak();
+        let profile = profile.clone();
+        let consent = crate::counted::token();
+        self.spawn(async move {
+            let Some(typed) = asked.await else {
+                let _ = answer.send(Ok(json!({})));
+                return;
+            };
+            let result = match ardia_state::extension_rules::web_store_extension_id(&typed) {
+                None => Err(ardia_state::extension_rules::NOT_A_STORE_LINK.to_owned()),
+                Some(id) => {
+                    if let Some(me) = me.upgrade() {
+                        ardia_telemetry::counts::counting_under(consent, || {
+                            me.open_in_extension_profile(
+                                &profile,
+                                &[ardia_state::extension_rules::web_store_detail_url(&id)],
+                            )
+                        });
                     }
-                };
-                let _ = answer.send(result);
-            });
-            reply
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = profile;
-            refused("adding extensions from a link isn't supported here yet")
-        }
+                    Ok(json!({ "opened": id }))
+                }
+            };
+            let _ = answer.send(result);
+        });
+        reply
     }
 
     fn choose_unpacked_extension(&self) -> CallReply {
@@ -823,14 +806,20 @@ impl AppCoordinator {
                     kind,
                     value,
                     ..
-                } => services
-                    .sites()
-                    .set_setting(&origin, &kind, &value)
-                    .await
-                    .map_err(shown_error),
-                SettingsCall::ResetSite { origin, .. } => {
-                    services.sites().reset(&origin).await.map_err(shown_error)
-                }
+                } => match me.upgrade() {
+                    Some(me) => me
+                        .write_site_setting(services, &origin, Some((&kind, &value)))
+                        .await
+                        .map_err(shown_error),
+                    None => Err("the profile isn't open".to_owned()),
+                },
+                SettingsCall::ResetSite { origin, .. } => match me.upgrade() {
+                    Some(me) => me
+                        .write_site_setting(services, &origin, None)
+                        .await
+                        .map_err(shown_error),
+                    None => Err("the profile isn't open".to_owned()),
+                },
                 SettingsCall::ClearSiteData { origin, .. } => match me.upgrade() {
                     Some(me) => me
                         .clear_one_site(

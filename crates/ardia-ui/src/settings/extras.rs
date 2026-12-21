@@ -1,28 +1,28 @@
+use crate::primitives::tokens::typography::TextRole;
 mod programs;
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ardia_state::model::TabPin;
 use ardia_state::omnibox::url::host_of;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, BrowserState, NewTab, ProfileId, WindowId};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
-    SharedString, Styled, Subscription, Window, div, prelude::*,
+    AnyElement, ClipboardItem, Context, Entity, IntoElement, ParentElement, SharedString, Styled,
+    Subscription, Window, div, prelude::*,
 };
 
 use crate::host::{OfficialPlugin, OfficialPluginState, PluginCommand, PluginDetail, UiHost};
 use crate::msg::Msg;
 use crate::onboarding::setup_code::{self, SetupChoices};
 use crate::plugins::model::{PluginPrograms, ProgramsStatus};
-use crate::primitives::controls::{
-    ButtonKind, PopUp, PushButton, TextButton, TextLook, Toggle, field_box, spinner,
-};
+use crate::primitives::controls::{ButtonKind, PopUp, PushButton, Toggle, spinner, text_field};
 use crate::primitives::icons::{Icon, symbol_icon};
 use crate::primitives::list::{Row, group};
 use crate::primitives::shapes::{IconTile, IconTileSize};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::primitives::tokens::space;
 use crate::scale::px;
 use crate::settings::SettingsWindowView;
 use crate::settings::data::{InstalledExtension, SettingsQuery};
@@ -38,7 +38,7 @@ pub const CONTROL_PLUGIN: &str = "cli";
 pub const NO_ACCESS_SYMBOL: &str = "checkmark.shield";
 pub const NO_ACCESS_LINE: &str = "No special access: it only keeps its own data";
 pub const UNSAVED: &str = "plugins.json couldn't be saved. Try again.";
-pub const COPIED_FOR: Duration = Duration::from_millis(2000);
+pub use ardia_theme::motion::COPY_FEEDBACK as COPIED_FOR;
 pub const SETUP_FIELD_WIDTH: f32 = 170.0;
 pub const MANAGER_POPUP_WIDTH: f32 = 210.0;
 pub const PLUGIN_ICON: f32 = 14.0;
@@ -115,7 +115,7 @@ fn cmd(text: impl Into<String>) -> Msg {
 
 fn row(id: impl Into<SharedString>, p: &crate::look::Palette) -> Row {
     let id: SharedString = id.into();
-    Row::new(gpui::ElementId::Name(id), p).native(true)
+    Row::new(gpui::ElementId::Name(id), p)
 }
 
 fn tagged(selector: String, element: impl IntoElement) -> AnyElement {
@@ -152,18 +152,11 @@ pub fn setup_code_row(view: &SettingsWindowView) -> AnyElement {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(space::M))
                     .child(
-                        field_box(&p)
+                        text_field(&view.extras.setup_input, &p, false)
                             .debug_selector(|| "setup-code-field".into())
-                            .w(px(SETUP_FIELD_WIDTH))
-                            .h(px(24.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(view.extras.setup_input.clone()),
-                            ),
+                            .w(px(SETUP_FIELD_WIDTH)),
                     )
                     .child(
                         PushButton::new("setup-code-apply", "Apply", &p)
@@ -176,10 +169,9 @@ pub fn setup_code_row(view: &SettingsWindowView) -> AnyElement {
 
 pub fn apply_choices(host: &dyn UiHost, state: &BrowserState, choices: &SetupChoices) {
     if !choices.settings.is_empty() {
-        host.dispatch(Action::UpdateSettings {
-            patch: SettingsPatch(choices.settings.clone().into_iter().collect()),
-            from_sync: false,
-        });
+        host.dispatch(crate::settings::panes::update_settings(SettingsPatch(
+            choices.settings.clone().into_iter().collect(),
+        )));
     }
     let window = state.main_window_for(None).cloned();
     let profile = window
@@ -227,7 +219,7 @@ pub fn pinned_hosts(state: &BrowserState, window: &WindowId) -> Vec<String> {
         .filter(|t| {
             t.profile_id == w.profile_id && (t.pin.is_some() || grouped.contains(&t.id.as_str()))
         })
-        .map(|t| host_of(t.pinned_url.as_deref().unwrap_or(&t.url)))
+        .map(|t| host_of(t.pin_home()))
         .filter(|h| !h.is_empty())
         .collect()
 }
@@ -342,7 +334,16 @@ pub fn official_view(
                 opens: true,
                 ..OfficialView::default()
             };
+            let working = if plugin.update.is_some() {
+                "Updating…"
+            } else {
+                "Installing…"
+            };
             if let Some(status) = download {
+                let status = match progress {
+                    Some(crate::host::OfficialInstallPhase::Installing) => working.to_owned(),
+                    _ => status,
+                };
                 return OfficialView {
                     status: Some(status),
                     busy: true,
@@ -351,15 +352,15 @@ pub fn official_view(
             }
             if busy || matches!(programs, Some(ProgramsStatus::Linking)) {
                 return OfficialView {
-                    status: Some("Installing…".to_owned()),
+                    status: Some(working.to_owned()),
                     busy: true,
                     ..base
                 };
             }
             match programs {
-                Some(ProgramsStatus::Failed { reason }) => {
+                Some(status @ ProgramsStatus::Failed { .. }) => {
                     return OfficialView {
-                        status: Some(format!("Not on your PATH: {reason}")),
+                        status: link_problem(status),
                         failed: true,
                         action: Some("again"),
                         ..base
@@ -383,14 +384,14 @@ pub fn official_view(
                         },
                     };
                 }
-                Some(ProgramsStatus::Linked {
-                    linked, refused, ..
-                }) => {
+                Some(
+                    status @ ProgramsStatus::Linked {
+                        linked, refused, ..
+                    },
+                ) => {
                     if !refused.is_empty() {
-                        let reasons: Vec<&str> =
-                            refused.iter().map(|(_, reason)| reason.as_str()).collect();
                         return OfficialView {
-                            status: Some(format!("Not on your PATH: {}", reasons.join("; "))),
+                            status: link_problem(status),
                             failed: true,
                             action: Some("again"),
                             ..base
@@ -458,6 +459,33 @@ fn programs_of(view: &SettingsWindowView, name: &str) -> Option<ProgramsStatus> 
         .map(|entry: PluginPrograms| entry.status)
 }
 
+pub fn link_problem(status: &ProgramsStatus) -> Option<String> {
+    let reasons = match status {
+        ProgramsStatus::Failed { reason } => reason.clone(),
+        ProgramsStatus::Linked { refused, .. } if !refused.is_empty() => refused
+            .iter()
+            .map(|(_, reason)| reason.as_str())
+            .collect::<Vec<_>>()
+            .join("; "),
+        ProgramsStatus::Linked { .. } | ProgramsStatus::Linking => return None,
+    };
+    Some(format!("Not on your PATH: {reasons}"))
+}
+
+fn lists_commands(detail: &PluginDetail) -> bool {
+    detail.active && !detail.programs.is_empty()
+}
+
+fn joined(parts: impl IntoIterator<Item = String>) -> String {
+    let mut shown: Vec<String> = Vec::new();
+    for part in parts {
+        if !part.is_empty() && !shown.contains(&part) {
+            shown.push(part);
+        }
+    }
+    shown.join(" · ")
+}
+
 pub fn official_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
     official_plugins(view)
         .into_iter()
@@ -469,7 +497,12 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
     let p = view.look.p;
     let name = plugin.name.clone();
     let detail = view.host.plugin_detail(&name);
-    let shown = official_shown(view, plugin, detail.as_ref());
+    let shown = official_shown(
+        view,
+        plugin,
+        detail.as_ref(),
+        programs_of(view, &name).as_ref(),
+    );
     let full_control = detail.as_ref().is_some_and(|d| d.full_control);
     let problem = detail
         .as_ref()
@@ -477,28 +510,32 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
         .map(|detail| status_of(detail, false));
     let failed = shown.failed || problem.is_some();
     let control_note = control_note(view, &name, shown.installed);
-    let line: Vec<String> = full_control
-        .then(|| FULL_CONTROL_SUMMARY.to_owned())
-        .into_iter()
-        .chain(problem)
-        .chain(shown.status.clone().or_else(|| Some(plugin.blurb.clone())))
-        .chain(control_note)
-        .filter(|text| !text.is_empty())
-        .collect();
+    let line = joined(
+        full_control
+            .then(|| FULL_CONTROL_SUMMARY.to_owned())
+            .into_iter()
+            .chain(problem)
+            .chain(
+                shown
+                    .status
+                    .clone()
+                    .or_else(|| (!shown.installed).then(|| plugin.blurb.clone())),
+            )
+            .chain(control_note),
+    );
+    let label = if plugin.title.is_empty() {
+        plugin.name.clone()
+    } else {
+        plugin.title.clone()
+    };
     let title = div()
         .flex()
         .items_baseline()
-        .gap(px(6.))
+        .gap(px(space::S))
         .child(
-            div()
-                .text_size(px(crate::primitives::tokens::type_size::body()))
-                .line_height(px(crate::primitives::tokens::line_height::body()))
+            crate::settings::panes::body_text()
                 .text_color(p.text)
-                .child(if plugin.title.is_empty() {
-                    plugin.name.clone()
-                } else {
-                    plugin.title.clone()
-                }),
+                .child(label.clone()),
         )
         .when(shown.installed, |this| {
             this.child(
@@ -508,21 +545,30 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
                     .child(installed_label(plugin)),
             )
         });
-    let description = (!shown.coming_soon).then(|| {
-        div()
-            .mt(px(2.))
-            .text_size(px(crate::primitives::tokens::type_size::caption()))
-            .line_height(px(crate::primitives::tokens::line_height::caption()))
+    let description = (!shown.coming_soon && !line.is_empty()).then(|| {
+        TextRole::Caption
+            .apply(div())
+            .mt(px(space::XXS))
             .text_color(if failed {
                 p.destructive
             } else {
                 p.text_secondary
             })
             .when(!failed, |this| this.line_clamp(2))
-            .child(line.join(" · "))
+            .child(line)
     });
+    let searched = match name.as_str() {
+        CONTROL_PLUGIN => "plugins.cli",
+        "ai" => "plugins.ai",
+        _ => "plugins.official",
+    };
     let mut built = row(format!("official:{name}"), &p)
+        .reveal(
+            view.flash_glow(searched)
+                .max(view.flash_glow("plugins.official")),
+        )
         .title_element(title)
+        .label(label)
         .icon(
             IconTile::holding(
                 symbol_icon(plugin.icon.clone(), Icon::Puzzle, 18., p.icon),
@@ -533,7 +579,7 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
     if let Some(description) = description {
         built = built.description_element(description);
     }
-    if shown.opens {
+    if shown.opens && detail.is_some() {
         let emit = view.emit.clone();
         let open = name.clone();
         built =
@@ -542,7 +588,7 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
     let controls = div()
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(px(space::L))
         .when(
             !shown.installed && shown.busy && shown.status.is_some(),
             |this| this.child(spinner(14., p.text_secondary)),
@@ -601,10 +647,11 @@ fn official_action(view: &SettingsWindowView, name: &str, action: &'static str) 
     .into_any_element()
 }
 
-fn official_shown(
+pub(crate) fn official_shown(
     view: &SettingsWindowView,
     plugin: &OfficialPlugin,
     detail: Option<&PluginDetail>,
+    programs: Option<&ProgramsStatus>,
 ) -> OfficialView {
     let name = &plugin.name;
     let failure = view
@@ -615,7 +662,7 @@ fn official_shown(
         .or(detail.is_some_and(|d| d.unsaved).then_some(UNSAVED));
     official_view(
         plugin,
-        programs_of(view, name).as_ref(),
+        programs,
         view.extras.official_busy.contains(name),
         failure,
         view.host.official_install_progress(name.clone()),
@@ -628,15 +675,35 @@ fn official_status_row(view: &SettingsWindowView, detail: &PluginDetail) -> Opti
     let plugin = official_plugins(view)
         .into_iter()
         .find(|plugin| plugin.name == name)?;
-    let shown = official_shown(view, &plugin, Some(detail));
+    let programs = programs_of(view, name);
+    let on_commands_row = lists_commands(detail)
+        && programs.as_ref().is_some_and(|status| {
+            matches!(status, ProgramsStatus::Linking) || link_problem(status).is_some()
+        });
+    let shown = official_shown(
+        view,
+        &plugin,
+        Some(detail),
+        programs.as_ref().filter(|_| !on_commands_row),
+    );
     if !shown.installed {
         return None;
     }
-    let (title, control) = match shown.action {
-        Some("again") => ("Needs attention", official_action(view, name, "again")),
-        Some(action) => ("Update", official_action(view, name, action)),
+    let (title, line, control) = match shown.action {
+        Some("again") if on_commands_row => return None,
+        Some("again") => (
+            "Needs attention".to_owned(),
+            shown.status,
+            official_action(view, name, "again"),
+        ),
+        Some(action) => (
+            "Update".to_owned(),
+            shown.status,
+            official_action(view, name, action),
+        ),
         None if shown.busy => (
-            "Installing",
+            shown.status?,
+            None,
             spinner(14., p.text_secondary).into_any_element(),
         ),
         None => return None,
@@ -644,7 +711,7 @@ fn official_status_row(view: &SettingsWindowView, detail: &PluginDetail) -> Opti
     let mut status = row("plugin-official-status", &p)
         .title(title)
         .child(control);
-    if let Some(line) = shown.status {
+    if let Some(line) = line {
         status = status.description(line);
     }
     Some(tagged("plugin-official-status".into(), status))
@@ -664,65 +731,8 @@ pub fn user_plugin_names(view: &SettingsWindowView) -> Vec<String> {
         .collect()
 }
 
-pub fn origin_text(detail: &PluginDetail) -> Option<String> {
-    if detail.ignores_user_folder {
-        return Some(format!(
-            "Official (the folder of the same name in {} is ignored)",
-            detail.plugins_folder
-        ));
-    }
-    detail.official.then(|| "Official".to_owned())
-}
-
-pub fn status_of(detail: &PluginDetail, describe: bool) -> String {
-    if !detail.loads {
-        let problems: Vec<&str> = detail.problems.iter().take(2).map(String::as_str).collect();
-        return if problems.is_empty() {
-            "This plugin can't load".to_owned()
-        } else {
-            problems.join("; ")
-        };
-    }
-    if detail.unsaved && !detail.active {
-        return UNSAVED.to_owned();
-    }
-    if !detail.active && !detail.problems.is_empty() {
-        return detail
-            .problems
-            .iter()
-            .take(2)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("; ");
-    }
-    if detail.needs_review {
-        return "Its plugin.json changed. Review it to turn it back on.".to_owned();
-    }
-    let running = if detail.active {
-        detail.status.clone()
-    } else {
-        None
-    };
-    [describe.then(|| detail.description.clone()), running]
-        .into_iter()
-        .flatten()
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-pub fn plugin_row_line(detail: &PluginDetail) -> String {
-    [
-        origin_text(detail),
-        detail.full_control.then(|| FULL_CONTROL_SUMMARY.to_owned()),
-        Some(status_of(detail, true)),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|text| !text.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ")
-}
+mod status;
+pub use status::*;
 
 fn plugin_toggle(view: &SettingsWindowView, detail: &PluginDetail) -> AnyElement {
     let emit = view.emit.clone();
@@ -737,15 +747,11 @@ fn plugin_toggle(view: &SettingsWindowView, detail: &PluginDetail) -> AnyElement
                 detail.enabled,
                 &view.look.p,
             )
-            .label(format!(
-                "Turn on {}",
-                if detail.title.is_empty() {
-                    &detail.name
-                } else {
-                    &detail.title
-                }
-            ))
-            .native(true)
+            .label(if detail.title.is_empty() {
+                detail.name.clone()
+            } else {
+                detail.title.clone()
+            })
             .disabled(!detail.loads && !detail.enabled)
             .asks_first(!detail.enabled)
             .on_toggle(move |on, window, cx| {
@@ -802,13 +808,13 @@ fn plugin_row(view: &SettingsWindowView, name: &str) -> AnyElement {
     )
 }
 
-fn removed_rows(view: &SettingsWindowView, listed: &[String]) -> Vec<AnyElement> {
+fn removed_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
     let p = view.look.p;
     let mut notes: Vec<(&String, &RemovalNote)> = view
         .extras
         .removal_notes
         .iter()
-        .filter(|(name, note)| note.removed && !listed.contains(name))
+        .filter(|(name, note)| note.removed && view.host.plugin_detail(name).is_none())
         .collect();
     notes.sort_by(|a, b| a.0.cmp(b.0));
     notes
@@ -828,7 +834,7 @@ fn removed_rows(view: &SettingsWindowView, listed: &[String]) -> Vec<AnyElement>
 pub fn plugin_list_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
     let p = view.look.p;
     let names = user_plugin_names(view);
-    let removed = removed_rows(view, &names);
+    let removed = removed_rows(view);
     if !names.is_empty() {
         return names
             .iter()
@@ -839,20 +845,33 @@ pub fn plugin_list_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
     if !removed.is_empty() {
         return removed;
     }
-    let folder = view.host.plugin_folder().unwrap_or_default();
-    let mut none = row("plugins-none", &p).title("None yet");
-    if view.extras.how_to_add {
-        none = none.description(format!(
-            "Put a plugin's folder in {folder}, or run ardia plugins install <folder>."
+    let folder = view.host.plugin_folder();
+    let mut none = row("plugins-none", &p)
+        .title("No plugins added")
+        .description(how_to_add_text(
+            folder.as_deref().filter(|_| view.extras.how_to_add),
         ));
-    } else {
+    if folder.is_some() && !view.extras.how_to_add {
         none = none.child(
-            TextButton::new("plugins-how-to-add", "How to add one", &p)
-                .look(TextLook::Link)
+            PushButton::new("plugins-how-to-add", "How to add one", &p)
+                .kind(ButtonKind::Link)
                 .on_click(view.emit.click(cmd("howToAdd"))),
         );
     }
     vec![tagged("plugins-none".into(), none)]
+}
+
+pub fn how_to_add_text(folder: Option<&str>) -> String {
+    match folder {
+        Some(folder) => crate::i18n::tf(
+            "Put a plugin's folder in {folder}, then turn it on here. With the ardia command installed, you can also run ardia plugins install <folder>.",
+            &[("folder", folder)],
+        ),
+        None => {
+            crate::i18n::t("Put a plugin's folder in Ardia's plugins folder, then turn it on here.")
+                .to_owned()
+        }
+    }
 }
 
 pub fn inspector_link(view: &SettingsWindowView) -> Option<AnyElement> {
@@ -863,11 +882,11 @@ pub fn inspector_link(view: &SettingsWindowView) -> Option<AnyElement> {
     Some(
         div()
             .debug_selector(|| "plugins-inspector".to_owned())
-            .mt(px(8.))
-            .px(px(6.))
+            .mt(px(space::M))
+            .px(px(space::S))
             .child(
-                TextButton::new("plugins-open-inspector", "Open Plugin Inspector", &p)
-                    .look(TextLook::Link)
+                PushButton::new("plugins-open-inspector", "Open Plugin Inspector", &p)
+                    .kind(ButtonKind::Link)
                     .on_click(view.emit.click(cmd("inspector"))),
             )
             .into_any_element(),
@@ -886,13 +905,12 @@ pub fn plugin_title(view: &SettingsWindowView) -> Option<SharedString> {
 }
 
 pub(crate) fn section(_: &crate::look::Palette, title: &'static str) -> AnyElement {
-    div()
+    TextRole::Label
+        .apply(div())
         .mt(px(subpages::SECTION_TOP))
-        .mb(px(6.))
-        .px(px(6.))
-        .text_size(px(crate::primitives::tokens::type_size::body()))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(title)
+        .mb(px(space::S))
+        .px(px(space::S))
+        .child(crate::i18n::t(title))
         .into_any_element()
 }
 
@@ -903,8 +921,16 @@ pub(crate) fn rows_group(p: &crate::look::Palette, rows: Vec<AnyElement>) -> Any
 pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
     let p = view.look.p;
     let Some(detail) = view.host.plugin_detail(name) else {
+        let again = official_plugins(view)
+            .into_iter()
+            .find(|plugin| plugin.name == name)
+            .map(|plugin| rows_group(&p, vec![official_row(view, &plugin)]));
         return div()
-            .child(intro(&p, "This plugin isn't installed any more."))
+            .child(intro(
+                &p,
+                crate::i18n::t("This plugin isn't installed any more."),
+            ))
+            .children(again)
             .into_any_element();
     };
     let mut blocks: Vec<AnyElement> = Vec::new();
@@ -930,18 +956,18 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
     } else {
         "Off"
     };
-    let state_line: Vec<String> = [
-        origin_text(&detail),
-        Some(status_of(&detail, false)),
-        control_note(view, name, detail.official),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|text| !text.is_empty())
-    .collect();
+    let state_line = joined(
+        [
+            origin_text(&detail),
+            Some(page_status(&detail)),
+            control_note(view, name, detail.official),
+        ]
+        .into_iter()
+        .flatten(),
+    );
     let mut state_row = row("plugin-state", &p).title(state_title);
     if !state_line.is_empty() {
-        state_row = state_row.description(state_line.join(" · "));
+        state_row = state_row.description(state_line);
     }
     top.push(tagged(
         "plugin-state".into(),
@@ -964,7 +990,7 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.))
+                        .gap(px(space::M))
                         .child(
                             PushButton::new("plugin-show-log", "Show Log", &p)
                                 .on_click(view.emit.click(cmd(format!("log:{name}")))),
@@ -982,7 +1008,7 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
         top.push(status);
     }
     let control_plugin = detail.official && name == CONTROL_PLUGIN;
-    if detail.active && !detail.programs.is_empty() {
+    if lists_commands(&detail) {
         programs::rows(view, name, &detail, &mut top);
     }
     if control_plugin {
@@ -993,14 +1019,36 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
                 .description(crate::settings::rows::CONTROL_PILL_LINE)
                 .child(crate::settings::panes::setting_toggle(view, "showCliPill")),
         ));
+        top.push(tagged(
+            "plugin-private-windows".into(),
+            row("plugin-private-windows", &p)
+                .title("Let it open private windows")
+                .description(crate::settings::rows::CLI_PRIVATE_WINDOWS_LINE)
+                .child(crate::settings::panes::setting_toggle(
+                    view,
+                    "cliPrivateWindows",
+                )),
+        ));
     }
     blocks.push(rows_group(&p, top));
+    if !detail.problems.is_empty() {
+        blocks.push(section(&p, "Problems"));
+        let lines = detail
+            .problems
+            .iter()
+            .enumerate()
+            .map(|(index, problem)| {
+                tagged(
+                    format!("plugin-problem:{index}"),
+                    row(format!("plugin-problem:{index}"), &p).title(problem.clone()),
+                )
+            })
+            .collect();
+        blocks.push(rows_group(&p, lines));
+    }
     if control_plugin {
         let allowed = crate::settings::general_subpages::approval_rows(view);
         if !allowed.is_empty() {
-            blocks.push(section(&p, crate::i18n::t("Programs you let in")));
-            let description = crate::settings::general_subpages::allowed_programs_description(view);
-            blocks.push(intro(&p, crate::i18n::tr(&description)));
             blocks.push(rows_group(&p, allowed));
         }
     }
@@ -1058,21 +1106,6 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
             .collect();
         blocks.push(rows_group(&p, lines));
     }
-    if !detail.loads || !detail.problems.is_empty() {
-        blocks.push(section(&p, "Problems"));
-        let lines = detail
-            .problems
-            .iter()
-            .enumerate()
-            .map(|(index, problem)| {
-                tagged(
-                    format!("plugin-problem:{index}"),
-                    row(format!("plugin-problem:{index}"), &p).title(problem.clone()),
-                )
-            })
-            .collect();
-        blocks.push(rows_group(&p, lines));
-    }
     if !detail.removable {
         return div().flex().flex_col().children(blocks).into_any_element();
     }
@@ -1104,37 +1137,27 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
 }
 
 fn intro(p: &crate::look::Palette, text: &str) -> AnyElement {
-    div()
-        .px(px(6.))
-        .mb(px(4.))
-        .text_size(px(crate::primitives::tokens::type_size::small()))
-        .line_height(px(17.))
+    TextRole::Supporting
+        .apply(div())
+        .px(px(space::S))
+        .mb(px(space::XS))
         .text_color(p.text_secondary)
         .child(text.to_owned())
         .into_any_element()
 }
 
 pub fn programs_text(entry: &PluginPrograms) -> String {
+    if let Some(problem) = link_problem(&entry.status) {
+        return problem;
+    }
     match &entry.status {
         ProgramsStatus::Linking => "Putting its commands on PATH…".to_owned(),
-        ProgramsStatus::Failed { reason } => format!("Its commands couldn't go on PATH: {reason}"),
         ProgramsStatus::Linked {
-            linked,
-            refused,
-            bin_dir,
-        } => {
-            if !refused.is_empty() {
-                refused
-                    .iter()
-                    .map(|(_, reason)| reason.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            } else if linked.is_empty() {
-                entry.programs.join(", ")
-            } else {
-                format!("{} is on PATH ({bin_dir})", linked.join(", "))
-            }
+            linked, bin_dir, ..
+        } if !linked.is_empty() => {
+            format!("On your PATH: {} ({bin_dir})", linked.join(", "))
         }
+        ProgramsStatus::Linked { .. } | ProgramsStatus::Failed { .. } => entry.programs.join(", "),
     }
 }
 
@@ -1497,7 +1520,7 @@ pub fn password_manager_popup(view: &SettingsWindowView, profile: &ProfileId) ->
                     PopUp::new("popup:passwordManager", label, &p)
                         .min_width(MANAGER_POPUP_WIDTH)
                         .native(true)
-                        .on_click(crate::primitives::pop_up_menu::opener(
+                        .on_popup(crate::primitives::pop_up_menu::popup_opener(
                             &view.host,
                             &view.emit,
                             options
@@ -1716,10 +1739,15 @@ pub fn password_app_needs_pairing() -> bool {
     )
 }
 
+#[path = "extras/pairing_probe.rs"]
+pub(super) mod pairing_probe;
+
 pub fn pairing_rows(view: &SettingsWindowView, extension_id: &str) -> Vec<AnyElement> {
     use crate::platform_copy::{PLATFORM, Platform};
     let p = view.look.p;
-    if !ONE_PASSWORD_EXTENSIONS.contains(&extension_id) || !password_app_needs_pairing() {
+    if !ONE_PASSWORD_EXTENSIONS.contains(&extension_id)
+        || !pairing_probe::cached_password_app_needs_pairing()
+    {
         return Vec::new();
     }
     let button = if PLATFORM == Platform::Linux {
@@ -1845,7 +1873,9 @@ fn install_official(
             .as_ref()
             .is_some_and(|status| !matches!(status, ProgramsStatus::Linking))
     {
-        let _ = view.host.relink_programs(&name);
+        if view.host.relink_programs(&name).is_ok() {
+            view.extras.official_failures.remove(&name);
+        }
         return;
     }
     let Some(reply) = view.host.install_official_plugin(name.clone()) else {
@@ -1865,6 +1895,7 @@ fn install_official(
                         &name,
                     );
                     view.extras.official_failures.remove(&name);
+                    view.extras.removal_notes.remove(&name);
                 }
                 Err(reason) if !reason.is_empty() && reason != "Cancelled" => {
                     crate::onboarding::plugins_step::note_official_plugin(
@@ -2249,9 +2280,34 @@ mod tests {
             Some("Version 0.7.0 is ready. Review what it gets to update.")
         );
         assert_eq!(ready.action, Some("update"));
-        let refused = official_view(&update, None, false, Some("Cancelled."), None);
+        let refused = official_view(&update, None, false, Some("Canceled."), None);
         assert_eq!(refused.action, Some("update"));
         assert!(refused.failed);
+        let updating_on_its_own = official_view(
+            &update,
+            None,
+            false,
+            None,
+            Some(crate::host::OfficialInstallPhase::Installing),
+        );
+        assert_eq!(updating_on_its_own.status.as_deref(), Some("Updating…"));
+        assert!(updating_on_its_own.busy && updating_on_its_own.installed);
+        assert_eq!(
+            updating_on_its_own.action, None,
+            "no Update… while it updates"
+        );
+        let updated = official_view(
+            &OfficialPlugin {
+                version: Some("0.7.0".into()),
+                ..official(OfficialPluginState::Installed)
+            },
+            None,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(updated.action, None);
+        assert!(!updated.busy && updated.status.is_none());
         let downloading = official_view(
             &official(OfficialPluginState::Available),
             None,
@@ -2566,5 +2622,87 @@ mod tests {
             status_of(&review, true),
             "Its plugin.json changed. Review it to turn it back on."
         );
+    }
+
+    #[test]
+    fn the_page_state_points_at_problems_instead_of_repeating_them() {
+        let failed = PluginDetail {
+            loads: true,
+            enabled: true,
+            problems: vec!["main.ts threw: boom".into()],
+            ..PluginDetail::default()
+        };
+        assert_eq!(status_of(&failed, false), "main.ts threw: boom");
+        assert_eq!(page_status(&failed), "Not running. See Problems below.");
+        let off = PluginDetail {
+            enabled: false,
+            ..failed.clone()
+        };
+        assert_eq!(page_status(&off), "");
+        let broken = PluginDetail {
+            loads: false,
+            ..failed.clone()
+        };
+        assert_eq!(page_status(&broken), "This plugin can't load");
+        let running = PluginDetail {
+            active: true,
+            status: Some("Running".into()),
+            ..failed
+        };
+        assert_eq!(page_status(&running), "Running");
+    }
+
+    #[test]
+    fn a_line_says_each_thing_once() {
+        assert_eq!(
+            joined(["Official", "", UNSAVED, UNSAVED].map(str::to_owned)),
+            format!("Official · {UNSAVED}")
+        );
+    }
+
+    #[test]
+    fn the_list_and_the_commands_row_word_a_path_problem_alike() {
+        let entry = |status| PluginPrograms {
+            plugin: "cli".into(),
+            title: "Command Line".into(),
+            programs: vec!["ardia".into(), "rda".into()],
+            status,
+        };
+        for status in [
+            ProgramsStatus::Failed {
+                reason: "its folder couldn't be read".into(),
+            },
+            ProgramsStatus::Linked {
+                linked: vec!["rda".into()],
+                refused: vec![("ardia".into(), "/bin/ardia is someone else's".into())],
+                bin_dir: "~/.local/bin".into(),
+            },
+        ] {
+            let listed = official_view(
+                &official(OfficialPluginState::Installed),
+                Some(&status),
+                false,
+                None,
+                None,
+            );
+            let problem = listed.status.expect("a problem");
+            assert!(problem.starts_with("Not on your PATH: "), "{problem}");
+            assert_eq!(programs_text(&entry(status)), problem);
+        }
+        assert_eq!(
+            programs_text(&entry(ProgramsStatus::Linked {
+                linked: vec!["ardia".into(), "rda".into()],
+                refused: vec![],
+                bin_dir: "~/.local/bin".into(),
+            })),
+            "On your PATH: ardia, rda (~/.local/bin)"
+        );
+        assert_eq!(link_problem(&ProgramsStatus::Linking), None);
+    }
+
+    #[test]
+    fn adding_a_plugin_never_names_a_folder_ardia_does_not_have() {
+        assert!(how_to_add_text(Some("/config/plugins")).contains("in /config/plugins, then"));
+        assert!(!how_to_add_text(None).contains("{folder}"));
     }
 }

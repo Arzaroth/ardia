@@ -7,6 +7,7 @@ use gpui::{
 use crate::host::{PendingUpdate, SwitchPhase, UpdateChannel, UpdateStage, UpdaterState};
 use crate::msg::Msg;
 use crate::primitives::controls::{PushButton, Segmented, Toggle, spinner};
+use crate::primitives::tokens::space;
 use crate::scale::px;
 use crate::settings::SettingsWindowView;
 
@@ -18,7 +19,9 @@ pub const FOLLOW_FOR: Duration = Duration::from_secs(120);
 pub const FOLLOW_UPDATE_EVERY: Duration = Duration::from_millis(2_000);
 pub const FOLLOW_UPDATE_FOR: Duration = Duration::from_secs(75 * 60);
 const CHECK_SPINNER: f32 = 14.0;
-pub const EXPLAINS_NOT_SET_UP: bool = cfg!(target_os = "macos");
+pub const EXPLAINS_NOT_SET_UP: bool = ardia_state::platform::PlatformProfile::current()
+    .capabilities
+    .updater_explains_not_set_up();
 const PROGRESS_BAR_HEIGHT: f32 = 4.0;
 const PROGRESS_BAR_WIDTH: f32 = 220.0;
 
@@ -385,7 +388,6 @@ pub fn auto_update(view: &SettingsWindowView) -> AnyElement {
                 .label(
                     crate::settings::rows::find("general.autoUpdate").map_or("", |row| row.title),
                 )
-                .native(true)
                 .disabled(!ready)
                 .on_toggle(move |on, window, cx| {
                     emit.send(command(&format!("auto:{on}")), window, cx)
@@ -401,6 +403,7 @@ pub fn channel_picker(view: &SettingsWindowView) -> AnyElement {
         .debug_selector(|| "choice:updateChannel".into())
         .child(
             Segmented::new("choice:updateChannel", choice.selected, &view.look.p)
+                .label("Update channel")
                 .option("Stable", None)
                 .option("Nightly", None)
                 .disabled(choice.disabled)
@@ -422,7 +425,7 @@ pub fn check_now_control(view: &SettingsWindowView) -> Option<AnyElement> {
             .debug_selector(move || format!("updates-check-now:{action}"))
             .flex()
             .items_center()
-            .gap(px(12.))
+            .gap(px(space::L))
             .when(control.checking, |this| {
                 this.child(spinner(CHECK_SPINNER, p.text_secondary))
             })
@@ -448,24 +451,26 @@ pub fn status_element(view: &SettingsWindowView) -> Option<AnyElement> {
             let value = update.progress().unwrap_or(0.0);
             div()
                 .debug_selector(|| "updates-progress-bar".into())
-                .mt(px(6.))
+                .mt(px(space::S))
                 .w(px(PROGRESS_BAR_WIDTH))
                 .max_w_full()
                 .child(
-                    crate::primitives::shapes::progress_track(value, &view.look.p)
-                        .height(PROGRESS_BAR_HEIGHT),
+                    crate::primitives::controls::progress_bar(
+                        value,
+                        view.look.p.progress_track,
+                        view.look.p.accent,
+                    )
+                    .height(PROGRESS_BAR_HEIGHT),
                 )
         });
     Some(
         div()
             .debug_selector(|| format!("updates-status:{line}"))
-            .mt(px(2.))
+            .mt(px(space::XXS))
             .flex()
             .flex_col()
             .child(
-                div()
-                    .text_size(px(crate::primitives::tokens::type_size::caption()))
-                    .line_height(px(crate::primitives::tokens::line_height::caption()))
+                crate::settings::panes::caption_text()
                     .text_color(view.look.p.text_secondary)
                     .child(line),
             )

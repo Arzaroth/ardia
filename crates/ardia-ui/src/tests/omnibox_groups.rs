@@ -21,14 +21,12 @@ fn group(
         },
     );
     let id = browser.state().group_of(tab.as_str()).unwrap().id.clone();
-    browser.act(
+    browser.update_group(
         cx,
-        Action::UpdateGroup {
-            group: id.clone(),
-            patch: GroupPatch {
-                collapsed: Some(true),
-                ..Default::default()
-            },
+        &id,
+        GroupPatch {
+            collapsed: Some(true),
+            ..Default::default()
         },
     );
     id
@@ -43,6 +41,57 @@ fn rows(browser: &Browser, cx: &mut TestAppContext) -> Vec<String> {
             .map(|item| crate::omnibox::labels::suggestion_labels(item).0)
             .collect()
     })
+}
+
+#[gpui::test]
+fn command_bar_opens_each_short_named_folder_by_its_parent(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    super::support::apply_settings(
+        &browser,
+        cx,
+        ardia_state::settings::SettingsPatch::new().set("newTabOpens", "commandBar"),
+    );
+    let [projects, reference] = ["Projects", "Reference"].map(|parent| {
+        let tab = browser.new_tab(cx, &format!("https://{parent}.test/"));
+        let outer = group(&browser, cx, &tab, parent, true);
+        let inner = group(&browser, cx, &tab, "API", true);
+        (tab, outer, inner)
+    });
+    let current = browser.new_tab(cx, "https://example.org/");
+    for (query, hints, pick, target) in [
+        ("API", &["Projects", "Reference"][..], 0, &projects),
+        ("API", &["Projects", "Reference"][..], 1, &reference),
+        ("Reference API", &["Reference"][..], 0, &reference),
+    ] {
+        browser.activate_tab(cx, &current);
+        browser.keys(cx, "cmd-t");
+        browser.typed(cx, query);
+        let opens = browser.view(cx, |view| {
+            view.panel
+                .result
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| crate::omnibox::labels::suggestion_labels(item).0 == "Open API")
+                .map(|(index, item)| (index, crate::omnibox::labels::row_hint(item).unwrap()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            opens
+                .iter()
+                .map(|(_, hint)| hint.as_str())
+                .collect::<Vec<_>>(),
+            hints
+        );
+        for _ in 0..opens[pick].0 {
+            browser.keys(cx, "down");
+        }
+        browser.keys(cx, "enter");
+        assert_eq!(browser.active(), target.0);
+        let state = browser.state();
+        assert!(!state.groups[&target.1].collapsed);
+        assert!(!state.groups[&target.2].collapsed);
+    }
 }
 
 #[gpui::test]
@@ -112,12 +161,7 @@ fn omnibox_groups_open_and_join_a_regular_group_by_name(cx: &mut TestAppContext)
     browser.keys(cx, "down enter");
     assert_eq!(browser.active(), member);
     assert!(!browser.state().groups[&id].collapsed);
-    browser.act(
-        cx,
-        Action::ActivateTab {
-            tab: current.clone(),
-        },
-    );
+    browser.activate_tab(cx, &current);
     browser.keys(cx, "cmd-l");
     browser.typed(cx, "orchards");
     browser.keys(cx, "down down enter");
