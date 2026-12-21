@@ -81,7 +81,7 @@ mod unix {
         let dir = tempfile::tempdir().expect("dir");
         let item = dir.path().join("a #1, café 50%.txt");
         std::fs::write(&item, "x").expect("item");
-        let shown = os::reveal_with(&item, connect().build(), |_| None);
+        let shown = os::reveal_with(&item, connect().build(), |_| false);
         assert!(block_on(shown));
         let (uris, startup_id) = rx.try_recv().expect("ShowItems");
         let folder = super::super::freedesktop::file_uri(dir.path().as_os_str().as_encoded_bytes());
@@ -91,7 +91,7 @@ mod unix {
         );
         assert!(startup_id.is_empty());
 
-        drop(os::reveal_with(&item, connect().build(), |_| None));
+        drop(os::reveal_with(&item, connect().build(), |_| false));
         let detached = rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("ShowItems without a waiter");
@@ -99,14 +99,85 @@ mod unix {
 
         let refused = dir.path().join("refused");
         std::fs::write(&refused, "x").expect("item");
-        let shown = os::reveal_with(&refused, connect().build(), |_| None);
+        let shown = os::reveal_with(&refused, connect().build(), |_| false);
         assert!(!block_on(shown));
         let expected = dir.path().to_owned();
         let fallback = os::reveal_with(&refused, connect().build(), move |folder| {
             assert_eq!(folder, expected);
-            folder_opener("exit 0")
+            true
         });
         assert!(block_on(fallback));
+    }
+
+    #[test]
+    fn portal_reveals_the_file_and_only_errors_fall_back_to_its_folder() {
+        use oo7::zbus::{
+            self,
+            zvariant::{OwnedFd, OwnedObjectPath, OwnedValue},
+        };
+        use std::collections::HashMap;
+        use std::io::Read;
+
+        struct Portal;
+
+        #[zbus::interface(name = "org.freedesktop.portal.OpenURI", crate = "oo7::zbus")]
+        impl Portal {
+            async fn open_directory(
+                &self,
+                parent: &str,
+                file: OwnedFd,
+                options: HashMap<String, OwnedValue>,
+                #[zbus(header)] header: zbus::message::Header<'_>,
+                #[zbus(connection)] connection: &zbus::Connection,
+            ) -> OwnedObjectPath {
+                assert!(parent.is_empty());
+                let mut file = std::fs::File::from(std::os::fd::OwnedFd::from(file));
+                let mut status = [0];
+                file.read_exact(&mut status).unwrap();
+                let sender = header.sender().unwrap();
+                let id = sender.trim_start_matches(':').replace('.', "_");
+                let token = <&str>::try_from(&options["handle_token"]).unwrap();
+                let path = format!("/org/freedesktop/portal/desktop/request/{id}/{token}");
+                connection
+                    .emit_signal(
+                        Some(sender.clone()),
+                        path.as_str(),
+                        "org.freedesktop.portal.Request",
+                        "Response",
+                        &(u32::from(status[0]), HashMap::<String, OwnedValue>::new()),
+                    )
+                    .await
+                    .unwrap();
+                path.try_into().unwrap()
+            }
+        }
+
+        let bus = crate::platform::private_bus::PrivateBus::start();
+        let connect = || zbus::connection::Builder::address(bus.address.as_str()).unwrap();
+        let _portal = async_io::block_on(
+            connect()
+                .serve_at("/org/freedesktop/portal/desktop", Portal)
+                .unwrap()
+                .name("org.freedesktop.portal.Desktop")
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let item = dir.path().join("a #1, café 50%.txt");
+        for (status, shown) in [(0, true), (1, false), (2, true)] {
+            std::fs::write(&item, [status]).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let result = os::reveal_with(&item, connect().build(), move |folder| {
+                tx.send(folder.to_owned()).unwrap();
+                true
+            });
+            assert_eq!(block_on(result), shown);
+            assert_eq!(
+                rx.try_recv().ok().as_deref(),
+                (status == 2).then_some(dir.path())
+            );
+        }
     }
 
     #[test]
@@ -114,17 +185,31 @@ mod unix {
         let dir = tempfile::tempdir().expect("dir");
         let item = dir.path().join("file.txt");
         std::fs::write(&item, "x").expect("item");
-        for (exit, opened) in [("exit 4", false), ("exit 0", true)] {
-            let offline = std::future::ready(Err(oo7::zbus::Error::Failure("offline".into())));
-            let expected = dir.path().to_owned();
-            let shown = os::reveal_with(&item, offline, move |folder| {
-                assert_eq!(folder, expected);
-                folder_opener(exit)
-            });
-            assert_eq!(block_on(shown), opened);
+        for gio in [None, Some("exit 4"), Some("exit 0")] {
+            for xdg in [None, Some("exit 4"), Some("exit 0")] {
+                let offline = std::future::ready(Err(oo7::zbus::Error::Failure("offline".into())));
+                let expected = dir.path().to_owned();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let shown = os::reveal_with(&item, offline, move |folder| {
+                    assert_eq!(folder, expected);
+                    os::open_folder_with(
+                        folder,
+                        |_| gio.and_then(folder_opener),
+                        |_| {
+                            tx.send(()).unwrap();
+                            xdg.and_then(folder_opener)
+                        },
+                    )
+                });
+                assert_eq!(
+                    block_on(shown),
+                    gio == Some("exit 0") || xdg == Some("exit 0")
+                );
+                assert_eq!(rx.try_recv().is_ok(), gio != Some("exit 0"));
+            }
         }
         let offline = std::future::ready(Err(oo7::zbus::Error::Failure("offline".into())));
-        let shown = os::reveal_with(&item.join("missing"), offline, |_| folder_opener("exit 0"));
+        let shown = os::reveal_with(&item.join("missing"), offline, |_| true);
         assert!(!block_on(shown));
     }
 

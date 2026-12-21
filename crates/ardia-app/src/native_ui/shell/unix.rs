@@ -253,20 +253,24 @@ pub(super) fn open(path: &Path) -> bool {
 }
 
 pub fn reveal(path: &Path) -> super::Opening {
-    reveal_with(path, zbus::Connection::session(), xdg_open)
+    reveal_with(path, zbus::Connection::session(), |folder| {
+        open_folder_with(folder, gio_open, xdg_open)
+    })
 }
 
 pub(super) fn reveal_with(
     path: &Path,
     bus: impl Future<Output = zbus::Result<zbus::Connection>> + Send + 'static,
-    open_folder: impl FnOnce(&Path) -> Option<Child> + Send + 'static,
+    open_folder: impl FnOnce(&Path) -> bool + Send + 'static,
 ) -> super::Opening {
     let path = path.to_path_buf();
     let (answer, reply) = futures::channel::oneshot::channel();
     if let Err(error) =
         crate::counted::thread_under("reveal-file", crate::counted::token(), move || {
-            let shown = (std::fs::symlink_metadata(&path).is_ok() && show_items(&path, bus))
-                || open_parent(&path, open_folder);
+            let shown = std::fs::symlink_metadata(&path)
+                .ok()
+                .and_then(|meta| reveal_on_bus(&path, meta.is_file(), bus))
+                .unwrap_or_else(|| open_parent(&path, open_folder));
             if !shown {
                 log::warn!("the desktop couldn't show a file or its folder");
             }
@@ -288,12 +292,58 @@ pub(super) fn reveal_with(
     ))
 }
 
-fn show_items(path: &Path, bus: impl Future<Output = zbus::Result<zbus::Connection>>) -> bool {
+async fn portal_reveal(path: &Path, connection: &zbus::Connection) -> Option<bool> {
+    use ashpd::desktop::{ResponseError, open_uri::OpenURIProxy};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let portal = OpenURIProxy::with_connection(connection.clone())
+        .await
+        .ok()?;
+    match portal
+        .open_directory(None, &file, Default::default())
+        .await
+        .and_then(|request| request.response())
+    {
+        Ok(()) => Some(true),
+        Err(
+            ashpd::Error::Response(ResponseError::Cancelled)
+            | ashpd::Error::Portal(ashpd::PortalError::Cancelled(_)),
+        ) => Some(false),
+        Err(_) => None,
+    }
+}
+
+fn reveal_on_bus(
+    path: &Path,
+    regular_file: bool,
+    bus: impl Future<Output = zbus::Result<zbus::Connection>>,
+) -> Option<bool> {
     const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
     let request = async {
-        let Ok(connection) = bus.await else {
-            return false;
-        };
+        let connection = bus.await.ok()?;
+        if regular_file {
+            let timeout = async {
+                let _ = crate::counted::sleep_under(
+                    "portal-reveal-timeout",
+                    std::time::Duration::from_secs(2),
+                )
+                .await;
+                None
+            };
+            if let Some(shown) =
+                futures_lite::future::or(portal_reveal(path, &connection), timeout).await
+            {
+                return Some(shown);
+            }
+        }
         let uri = super::freedesktop::file_uri(path.as_os_str().as_bytes());
         connection
             .call_method(
@@ -304,7 +354,8 @@ fn show_items(path: &Path, bus: impl Future<Output = zbus::Result<zbus::Connecti
                 &(vec![uri], ""),
             )
             .await
-            .is_ok()
+            .ok()?;
+        Some(true)
     };
     async_io::block_on(futures_lite::future::or(request, async {
         let _ = crate::counted::sleep_under(
@@ -312,13 +363,26 @@ fn show_items(path: &Path, bus: impl Future<Output = zbus::Result<zbus::Connecti
             crate::native_ui::shell::FILE_MANAGER_TIMEOUT,
         )
         .await;
-        false
+        None
     }))
 }
 
-fn open_parent(path: &Path, open_folder: impl FnOnce(&Path) -> Option<Child>) -> bool {
+fn gio_open(folder: &Path) -> Option<Child> {
+    let gio = tool("gio")?;
+    crate::spawn::spawn(quiet(&gio).arg("open").arg(folder)).ok()
+}
+
+pub(super) fn open_folder_with(
+    folder: &Path,
+    gio: impl FnOnce(&Path) -> Option<Child>,
+    xdg: impl FnOnce(&Path) -> Option<Child>,
+) -> bool {
+    let succeeded = |mut child: Child| child.wait().is_ok_and(|status| status.success());
+    gio(folder).is_some_and(succeeded) || xdg(folder).is_some_and(succeeded)
+}
+
+fn open_parent(path: &Path, open_folder: impl FnOnce(&Path) -> bool) -> bool {
     path.parent()
         .filter(|folder| folder.is_dir())
-        .and_then(open_folder)
-        .is_some_and(|mut child| child.wait().is_ok_and(|status| status.success()))
+        .is_some_and(open_folder)
 }
