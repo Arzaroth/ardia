@@ -111,7 +111,7 @@ export function affectedSuites(changed, root = REPO) {
   if (changed.some((path) => EVERY_SUITE.includes(path))) return suites;
   return suites.filter((suite) => {
     const { inputs, directories } = suiteHarnesses(suite, root);
-    const built = (path) => !path.endsWith(".md") && directories.some((directory) => path.startsWith(directory) && !path.startsWith(`${directory}tests/`));
+    const built = (path) => directories.some((directory) => path.startsWith(directory) && !path.startsWith(`${directory}tests/`));
     return changed.some((path) => inputs.includes(path) || built(path));
   });
 }

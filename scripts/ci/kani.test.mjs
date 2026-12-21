@@ -178,7 +178,8 @@ test("a change runs the suites that compile it and no others", () => {
   assert.ok(affected("packages/core-rs/crates/ardia-sync-core/src/keys.rs").includes("state"), "ardia-state builds against ardia-sync-core");
   assert.ok(affected("third_party/gpui/gpui_apple/src/metal_renderer/transaction_wait.rs").includes("desktop-transitions"));
   assert.deepEqual(affected("crates/ardia-webkit/assets/webkit/logins.js"), ["webkit"], "include_str! makes an asset a build input");
-  assert.deepEqual(affected("crates/ardia-state/README.md", "crates/ardia-state/tests/store_scale.rs"), []);
+  assert.deepEqual(affected("crates/ardia-state/tests/store_scale.rs"), []);
+  assert.ok(affected("crates/ardia-units/README.md").includes("foundations"), "ardia-units compiles its README");
   const core = affected("packages/core-rs/Cargo.toml");
   assert.ok(core.includes("crypto") && core.includes("state") && !core.includes("app"), core.join());
   assert.ok(affected("Cargo.toml").includes("state"), "crates inherit their dependencies from the workspace manifest");
