@@ -318,7 +318,7 @@ public final class LiveServices {
     }
   }
 
-  static func forgetStoredBrowsing() async -> Bool {
+  public static func forgetStoredBrowsing() async -> Bool {
     let services = current
     let pages = await (services?.web ?? .shared).forgetSession()
     services?.nightShade.forgetTones()
