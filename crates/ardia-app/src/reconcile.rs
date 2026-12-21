@@ -1084,9 +1084,15 @@ impl AppCoordinator {
                 radius,
                 holes: tab_holes.clone(),
             };
+            let overlaid = !tab_holes.is_empty();
             match placement.try_update(Some(target), now, |frame| {
-                engine.set_tab_slot_radius(engine_window, tab, radius);
-                engine.set_tab_slot(engine_window, tab, frame, &tab_holes)
+                let clip = crate::platform::page_corners::engine_clip_radius(
+                    self, window, radius, overlaid,
+                );
+                engine.set_tab_slot_radius(engine_window, tab, clip);
+                let placed = engine.set_tab_slot(engine_window, tab, frame, &tab_holes);
+                crate::platform::page_corners::engine_clip_radius(self, window, radius, overlaid);
+                placed
             }) {
                 Some(Ok(())) => {
                     if !was_visible {

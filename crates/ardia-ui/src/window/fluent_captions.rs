@@ -10,7 +10,7 @@ use crate::primitives::a11y::Accessible;
 use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
 use crate::window::caption_buttons::{
-    CloseWith, Control, Spot, WindowFrame, close_hover_fill, close_pressed_fill, press_caption,
+    CloseWith, Control, WindowFrame, close_hover_fill, close_pressed_fill, press_caption,
 };
 use crate::window::chrome::Chrome;
 
@@ -31,8 +31,8 @@ thread_local! {
     static REVEALED: RefCell<HashMap<gpui::WindowId, Reveal>> = RefCell::new(HashMap::new());
 }
 
-pub fn wanted(platform: Platform, spot: Spot, frame: WindowFrame) -> bool {
-    platform == Platform::Windows && !frame.full_screen && !spot.bare()
+pub fn wanted(platform: Platform, frame: WindowFrame) -> bool {
+    platform == Platform::Windows && !frame.full_screen
 }
 
 pub fn revealed(window: &Window) -> bool {
@@ -191,8 +191,7 @@ fn spoken_only(
 pub fn strip(c: &Chrome, maximized: bool, window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
     let viewport = f32::from(window.viewport_size().width);
     let rect = strip_rect(viewport);
-    let always = maximized;
-    let shown = always || revealed(window);
+    let shown = revealed(window);
     let watcher = canvas(
         |_, _, _| {},
         move |_, _, window, _| {
@@ -201,7 +200,7 @@ pub fn strip(c: &Chrome, maximized: bool, window: &mut Window, _cx: &mut App) ->
                 x >= rect.x && y <= rect.y + rect.h
             };
             window.on_mouse_event(move |event: &gpui::MouseExitEvent, phase, window, cx| {
-                if phase != gpui::DispatchPhase::Capture || always {
+                if phase != gpui::DispatchPhase::Capture {
                     return;
                 }
                 if !over_strip(event.position) {
@@ -221,7 +220,7 @@ pub fn strip(c: &Chrome, maximized: bool, window: &mut Window, _cx: &mut App) ->
                     .detach();
             });
             window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _| {
-                if phase != gpui::DispatchPhase::Capture || always {
+                if phase != gpui::DispatchPhase::Capture {
                     return;
                 }
                 let (_, y) = crate::scale::logical_point(event.position);

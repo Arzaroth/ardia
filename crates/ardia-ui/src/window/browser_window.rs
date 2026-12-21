@@ -6258,11 +6258,7 @@ impl BrowserWindowView {
             window,
             cx,
         );
-        let fluent_captions = if crate::window::fluent_captions::wanted(
-            control_platform,
-            crate::window::caption_buttons::Spot::of(&layout),
-            frame,
-        ) {
+        let fluent_captions = if crate::window::fluent_captions::wanted(control_platform, frame) {
             crate::window::fluent_captions::strip(&chrome, maximized, window, cx)
         } else {
             Vec::new()

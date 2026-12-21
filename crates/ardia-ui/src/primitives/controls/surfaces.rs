@@ -181,6 +181,13 @@ fn glass_backing(
 }
 
 fn solid_backing<E: Styled + ParentElement>(shell: E, radius: f32, p: &Palette) -> E {
+    if system_flyouts() {
+        return shell
+            .bg(flyout_fill(p))
+            .border(px(POPOVER_BORDER))
+            .border_color(p.popover_border)
+            .shadow(panel_shadows(p));
+    }
     shell
         .bg(p.theme_panel)
         .border(px(POPOVER_BORDER))
@@ -293,8 +300,29 @@ pub(crate) fn selection_frame<E: Styled + ParentElement>(
         )
 }
 
+pub fn system_flyouts() -> bool {
+    crate::window::caption_buttons::platform() == ardia_state::shortcuts::Platform::Windows
+}
+
+pub fn flyout_fill(p: &Palette) -> gpui::Hsla {
+    use ardia_theme::tokens::system::{WINDOWS_FLYOUT_DARK, WINDOWS_FLYOUT_LIGHT};
+    crate::primitives::theme_bridge::hsla(if p.dark {
+        WINDOWS_FLYOUT_DARK
+    } else {
+        WINDOWS_FLYOUT_LIGHT
+    })
+}
+
+pub fn flyout_radius() -> f32 {
+    if system_flyouts() {
+        radius::control()
+    } else {
+        radius::card()
+    }
+}
+
 pub fn popover(id: impl Into<ElementId>, glass: bool, width: f32, p: &Palette) -> PagePanel {
-    menu_layout(glass_panel(id, glass, radius::card(), p), width, p)
+    menu_layout(glass_panel(id, glass, flyout_radius(), p), width, p)
 }
 
 pub(crate) fn inset_popover(id: impl Into<ElementId>, p: &Palette, width: f32) -> PagePanel {

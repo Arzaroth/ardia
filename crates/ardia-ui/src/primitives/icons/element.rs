@@ -77,6 +77,14 @@ impl Element for IconElement {
                 Err(error) => log::debug!("symbol {} failed to paint: {error}", self.icon.key()),
             }
         }
+        if self.spin.is_none()
+            && self.pieces.is_none()
+            && crate::window::caption_buttons::platform()
+                == ardia_state::shortcuts::Platform::Windows
+            && super::fluent::paint(self.icon, self.size, self.color, bounds, window, cx)
+        {
+            return;
+        }
         let painted = window.paint_svg(
             bounds,
             SharedString::new_static(self.icon.key()),

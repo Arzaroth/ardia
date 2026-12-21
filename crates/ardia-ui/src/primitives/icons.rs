@@ -1,4 +1,5 @@
 mod element;
+mod fluent;
 
 use crate::icon_picker::symbols::SymbolWeight;
 pub use crate::primitives::symbol_glyphs::symbol_fit;

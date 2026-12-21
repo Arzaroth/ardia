@@ -304,10 +304,7 @@ pub fn placement(platform: Platform, spot: Spot, maximized: bool, frame: WindowF
         Platform::Mac => Placement::default(),
         Platform::Windows => {
             if spot.bare() {
-                Placement {
-                    corner: sides.all(),
-                    ..Placement::default()
-                }
+                Placement::default()
             } else {
                 Placement {
                     spot: vec![Control::Menu],
@@ -1211,6 +1208,19 @@ impl MenuLook {
     }
 }
 
+pub fn windows_menu_button(center: [f32; 2]) -> (MenuLook, [f32; 2]) {
+    let size = ardia_theme::tokens::icon_button::TOOLBAR;
+    let look = MenuLook {
+        icon: Icon::Ellipsis,
+        size: size.box_size,
+        height: size.box_size,
+        radius: ardia_theme::tokens::radius::control(),
+        glyph: size.glyph,
+    };
+    let left_edge = ardia_theme::layout::sidebar::INSET;
+    (look, [left_edge + size.box_size / 2.0, center[1]])
+}
+
 fn menu_control(
     c: &Chrome,
     m: Metrics,
@@ -1220,7 +1230,12 @@ fn menu_control(
     cx: &mut App,
 ) -> AnyElement {
     let titlebar = c.layout.sidebar.is_some() && c.layout.peek.is_none();
-    menu_element(c.emit, c.p, MenuLook::of(m), center, origin, window, cx)
+    let (look, center) = if platform() == Platform::Windows {
+        windows_menu_button(center)
+    } else {
+        (MenuLook::of(m), center)
+    };
+    menu_element(c.emit, c.p, look, center, origin, window, cx)
         .when(titlebar, window_menu::guard)
         .into_any_element()
 }
