@@ -58,6 +58,14 @@ const scrollTabList = (label) => [
 ];
 
 const inSettings = (actions) => ({ window: "settings", actions });
+const lastRowAt = { x: 100, y: 133 };
+const lastRowCloseAt = { x: 168, y: 133 };
+const pressLastRowClose = (label) => [
+  { type: "rpc", method: "input", params: { actions: [{ type: "move", ...lastRowAt }, { type: "move", ...lastRowCloseAt }] }, label: `${label}-hover`, windowMayClose: true },
+  { type: "wait", ms: 350, label: `${label}-hovered` },
+  { type: "rpc", method: "input", params: { actions: [{ type: "click", ...lastRowCloseAt }] }, label, windowMayClose: true },
+  { type: "wait", ms: 1500, label: `${label}-settle`, capture: label },
+];
 const alongPath = (path, t) => {
   const legs = path.length - 1;
   const at = Math.min(legs - 1, Math.floor(t * legs));
@@ -99,6 +107,27 @@ const press = (label, after, before) => ({
   beforeParams: inSettings(before ? [{ type: "click", ...before }] : [{ type: "move", x: 600, y: 600 }]),
   label,
 });
+const ruleFrom = { x: 520, y: 205 };
+const ruleTo = { x: 520, y: 300 };
+const addRule = (text) => ({
+  type: "rpc",
+  method: "airTraffic.addRule",
+  params: { when: { kind: "contains", text }, open: "tab" },
+  label: `add-rule-${text}`,
+});
+const dragRule = (label, path, { moves = 20, ms = 30, holdAt = 12, holdMs = 1200 } = {}) => [
+  { type: "rpc", method: "input", params: inSettings([{ type: "move", ...path[0] }, { type: "down", ...path[0] }]), label: `${label}-press` },
+  ...Array.from({ length: moves }, (_, n) => [
+    { type: "wait", ms: n === holdAt ? holdMs : ms, label: `${label}-hold-${n}`, ...(n === holdAt ? { capture: "dragging" } : {}) },
+    { type: "rpc", method: "input", params: inSettings([{ type: "drag", ...alongPath(path, (n + 1) / moves) }]), label: `${label}-move-${n}` },
+  ]).flat(),
+  { type: "wait", ms: 120, label: `${label}-rest` },
+  { type: "rpc", method: "input", params: inSettings([{ type: "up", ...path.at(-1) }]), label: `${label}-release` },
+  { type: "wait", ms: 200, label: `${label}-released` },
+  { type: "rpc", method: "input", params: inSettings([{ type: "move", x: path.at(-1).x + 2, y: path.at(-1).y + 2 }]), label: `${label}-repaint` },
+  { type: "wait", ms: 200, label: `${label}-repainted` },
+  { type: "rpc", method: "input", params: inSettings([{ type: "move", x: path.at(-1).x, y: path.at(-1).y }]), label: `${label}-repaint-again` },
+];
 const grainDial = { x: 659, y: 448, radius: 19 };
 const grainArc = Array.from({ length: 11 }, (_, n) => {
   const turn = (n * 20 * Math.PI) / 180;
@@ -783,6 +812,81 @@ export const SCENARIOS = Object.freeze({
       { label: "forked", atSec: 5.8 },
       { label: "acted", atSec: 7.3 },
       { label: "revealed", atSec: 8.8 },
+    ],
+  },
+  "close-last-tab-home": {
+    name: "close-last-tab-home",
+    description: "With a custom New Tab address and a sleeping Top App, press the last tab's close button again and again: the first press lands on the New Tab home, the next closes the window the way Cmd-W does instead of reopening the same home forever",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar" },
+      env: {},
+    },
+    holdSec: 9,
+    actions: [
+      { type: "wait", ms: 1200, label: "settle-start" },
+      {
+        type: "rpc",
+        method: "settings.set",
+        params: { values: { newTabOpens: "page", newTabUrl: "https://example.org/", warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } },
+        label: "custom-new-tab-address",
+      },
+      { type: "rpc", method: "new_tab", params: { url: "https://example.net/", background: true }, saveAs: "app", label: "open-top-app" },
+      { type: "wait", ms: 600, label: "settle-top-app" },
+      { type: "rpc", method: "apply", params: { ops: [{ op: "tab.pin", tabs: ["$app.tab"], as: "tile" }] }, label: "pin-top-app" },
+      { type: "rpc", method: "apply", params: { ops: [{ op: "tab.sleep", tabs: ["$app.tab"] }] }, label: "sleep-top-app" },
+      { type: "wait", ms: 1200, label: "settle-sleeping", capture: "start" },
+      ...pressLastRowClose("press-1"),
+      ...pressLastRowClose("press-2"),
+      ...pressLastRowClose("press-3"),
+      ...pressLastRowClose("press-4"),
+    ],
+    keyframes: [
+      { label: "start", atSec: 4.0 },
+      { label: "press-1", atSec: 6.2 },
+      { label: "press-2", atSec: 8.1 },
+      { label: "press-4", atSec: 12.0 },
+    ],
+  },
+  "settings-rule-drag": {
+    name: "settings-rule-drag",
+    description: "Seed three link-routing rules, open Settings > Automations and drag the first rule below the others, holding mid-drag so the dragged rule's chip and its shadow show",
+    route: "ardia://settings/automations",
+    fps: DEFAULT_FPS,
+    window: "settings",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar" },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 800, label: "settle-start" },
+      addRule("alpha"),
+      addRule("bravo"),
+      addRule("charlie"),
+      { type: "rpc", method: "open_url", params: { url: "ardia://settings/automations" }, label: "open-automations" },
+      { type: "wait", ms: 1500, label: "settle-automations" },
+      {
+        type: "rpc",
+        method: "input",
+        params: inSettings([
+          { type: "scroll", x: 520, y: 360, dx: 0, dy: -600, phase: "began" },
+          { type: "scroll", x: 520, y: 360, dx: 0, dy: -600, phase: "changed" },
+          { type: "scroll", x: 520, y: 360, dx: 0, dy: 0, phase: "ended" },
+        ]),
+        label: "scroll-to-link-routing",
+      },
+      { type: "wait", ms: 1200, label: "settle-scrolled", capture: "rules" },
+      ...dragRule("drag-rule", [ruleFrom, { x: ruleFrom.x + 30, y: ruleFrom.y + 20 }, ruleTo]),
+      { type: "wait", ms: 1500, label: "settle-dropped", capture: "dropped" },
+    ],
+    keyframes: [
+      { label: "rules", atSec: 3.0 },
+      { label: "dragging", atSec: 5.0 },
+      { label: "dropped", atSec: 7.0 },
     ],
   },
 });
@@ -1612,6 +1716,15 @@ export async function requestWithFallback(client, nextId, action, params, saved)
   }
 }
 
+export async function requestOrSkipClosedWindow(client, nextId, action, params, saved) {
+  try {
+    return await requestWithFallback(client, nextId, action, params, saved);
+  } catch (error) {
+    if (!action.windowMayClose || !/^no_window\b/.test(String(error?.message ?? ""))) throw error;
+    return { skipped: "no_window" };
+  }
+}
+
 export function resolveActionParams(value, saved) {
   if (typeof value === "string" && value.startsWith("$")) {
     const [key, ...path] = value.slice(1).split(".");
@@ -1985,7 +2098,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
         if (checkMotion && action.motionMs) {
           motions.push({ label: action.label, startMs: deps.now(), durationMs: action.motionMs });
         }
-        const result = await requestWithFallback(client, () => seq++, actionForSide(action, side.side), params, saved);
+        const result = await requestOrSkipClosedWindow(client, () => seq++, actionForSide(action, side.side), params, saved);
         if (action.saveAs) saved[action.saveAs] = result;
       }
     }

@@ -72,10 +72,12 @@ mod key_follow;
 mod menu_focus;
 mod overlay_catcher;
 mod overlay_claims;
+mod popup_focus;
 #[cfg(test)]
 mod probes;
 #[cfg(test)]
 mod quiet_bar_tests;
+mod side_panel_focus;
 mod store_draw;
 mod swipes;
 mod switch_redraw;
@@ -164,6 +166,7 @@ pub struct BrowserWindowView {
     pub(crate) split_empty: crate::content::split_empty::SplitEmptyPanes,
     pub(crate) natives: NativeViews,
     pub(crate) popup_natives: NativeViews,
+    popup_keys: popup_focus::PopupKeys,
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
@@ -585,6 +588,7 @@ impl BrowserWindowView {
             split_empty: Default::default(),
             natives: NativeViews::default(),
             popup_natives: NativeViews::default(),
+            popup_keys: Default::default(),
             backdrop: BackdropDriver::default(),
             ui: ChromeUi::default(),
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
@@ -1556,10 +1560,13 @@ impl BrowserWindowView {
                 if self.state.split_of(tab.as_str()).is_some() {
                     ardia_telemetry::counts::count("split_pane_closes");
                 }
+                let last_closes_window = self
+                    .state
+                    .pointer_close_closes_window(std::slice::from_ref(&tab));
                 self.dispatch(
                     Action::CloseTabs {
                         tabs: vec![tab],
-                        last_closes_window: false,
+                        last_closes_window,
                     },
                     window,
                     cx,
@@ -5652,8 +5659,9 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        self.hand_keys_to_extension_popup(popup.as_ref(), window, cx);
         let side_panel_body = {
-            let slot = TabId::new("extension-side-panel");
+            let slot = TabId::new(crate::popovers::side_panel::PANEL_SLOT);
             let handle = side_panel
                 .as_ref()
                 .filter(|_| panel_motion.current && !panel_motion.moving)
@@ -5674,6 +5682,7 @@ impl BrowserWindowView {
                 })
         };
         let active = state.active_tab(self.window_id.as_str()).cloned();
+        self.hand_keys_to_side_panel(side_panel.as_ref(), &panel_motion, window, cx);
         let host = Arc::clone(&self.host);
         let native_menu = if self.host.native_menus()
             && !self.ui.menu.as_ref().is_some_and(|(target, _)| {
@@ -6174,7 +6183,7 @@ impl BrowserWindowView {
                         this.child(gpui::hot_call!(
                             crate::content::toolbar::toolbar,
                             &chrome,
-                            card,
+                            tab_strip::peeked_card(card, strip_cover),
                             Some(height),
                         ))
                     })
