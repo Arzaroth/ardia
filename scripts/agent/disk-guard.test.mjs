@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,7 +38,10 @@ function growing() {
   const pids = join(dir, "pids");
   const command = ["bash", "-c", 'trap "" TERM; sleep 600 & echo "$$ $!" >"$0"; wait; wait', pids];
   const ready = () => existsSync(pids) && readFileSync(pids, "utf8").trim() !== "";
-  const alive = () => readFileSync(pids, "utf8").trim().split(" ").filter((pid) => running(Number(pid)));
+  const alive = () => {
+    const states = spawnSync("ps", ["-o", "stat=", "-p", readFileSync(pids, "utf8").trim().replace(" ", ",")], { encoding: "utf8" }).stdout;
+    return states.split("\n").map((state) => state.trim()).filter((state) => state && !state.startsWith("Z"));
+  };
   return { dir, command, ready, alive };
 }
 
