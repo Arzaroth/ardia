@@ -5691,3 +5691,11 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
   const engineImages = matches(engineTypes, /@"([^"]+)"/g);
   assert.deepEqual(gpuiImages, engineImages, "GPUI forwards every image type the web view takes");
 });
+
+test("every Ardia window names where shortcuts go when nothing in it has focus (#11301)", () => {
+  const windows = rust(ui).filter((path) => !path.replaceAll("\\", "/").includes("/tests/")).map((path) => [path, production(read(path))])
+    .filter(([, code]) => code.includes(".on_action(cx.listener(Self::on_run_command))"));
+  assert.ok(windows.length >= 5, `found ${windows.length} windows that run commands`);
+  const silent = windows.filter(([, code]) => !/(?:window\.set_dispatch_fallback|root_focus::start)\(&view\.focus\b/.test(code)).map(([path]) => path);
+  assert.deepEqual(silent, [], "GPUI sends a key to the bare view wrapper when focus is empty or unmounted, one level above the window's handlers, unless the window calls set_dispatch_fallback");
+});

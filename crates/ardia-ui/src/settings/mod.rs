@@ -491,7 +491,7 @@ impl SettingsWindowView {
         view.backdrop.apply(window, motion_clock::now());
         view.refresh_system();
         sync_sheets::start(&mut view, cx);
-        window.focus(&view.focus, cx);
+        crate::window::root_focus::start(&view.focus, window, cx);
         if let Some(destination) = requested {
             view.land(destination, window, cx);
         }

@@ -1,10 +1,27 @@
 use ardia_state::windows::CommandBarPlacementState;
-use gpui::{App, Context, FocusHandle, Window};
+use gpui::{App, Context, FocusHandle, Subscription, Window};
 
 use super::BrowserWindowView;
 use crate::popovers::context_menu;
 
 impl BrowserWindowView {
+    pub(super) fn keep_shortcuts_when_focus_empties(
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.on_focus_out(focus, window, |_, event, window, cx| {
+            cx.defer_in(window, move |this, window, cx| {
+                if window
+                    .focused(cx)
+                    .is_none_or(|focus| focus == event.blurred && !focus.is_rendered(window))
+                {
+                    window.focus(&this.focus, cx);
+                }
+            });
+        })
+    }
+
     pub(super) fn take_menu_focus_target(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
         let (menu, back) = context_menu::take_focus_back(self.gpui_window)?;
         context_menu::gives_focus_back(&menu, window.focused(cx).as_ref(), window)

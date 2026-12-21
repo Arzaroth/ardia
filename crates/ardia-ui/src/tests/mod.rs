@@ -153,6 +153,7 @@ mod shared_dialogs;
 pub(crate) mod sharing;
 mod sheet_keys;
 mod shortcut_keywords;
+mod shortcut_owner;
 mod shortcut_rebinds;
 mod sidebar_drop_motion;
 mod sidebar_edges;

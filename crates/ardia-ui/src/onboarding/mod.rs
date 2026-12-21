@@ -290,7 +290,7 @@ impl OnboardingWindowView {
             now,
         );
         view.backdrop.apply(window, now);
-        window.focus(&view.focus, cx);
+        crate::window::root_focus::start(&view.focus, window, cx);
         view
     }
 

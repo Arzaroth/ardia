@@ -418,16 +418,7 @@ impl BrowserWindowView {
                     this.return_focus_to_page(window, cx)
                 })
             }),
-            cx.on_focus_out(&focus, window, |_, event, window, cx| {
-                cx.defer_in(window, move |this, window, cx| {
-                    if window
-                        .focused(cx)
-                        .is_none_or(|focus| focus == event.blurred && !focus.is_rendered(window))
-                    {
-                        window.focus(&this.focus, cx);
-                    }
-                });
-            }),
+            Self::keep_shortcuts_when_focus_empties(&focus, window, cx),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.subscribe_in(&find_input, window, Self::on_find_input),
@@ -702,8 +693,7 @@ impl BrowserWindowView {
         );
         view.backdrop
             .apply(window, crate::sidebar::motion_clock::now());
-        window.set_dispatch_fallback(&view.focus);
-        window.focus(&view.focus, cx);
+        crate::window::root_focus::start(&view.focus, window, cx);
         view.first_sync(window, cx);
         view
     }

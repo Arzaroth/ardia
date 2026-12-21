@@ -260,6 +260,7 @@ impl LittleArdiaWindowView {
             motion_clock::now(),
         );
         view.backdrop.apply(window, motion_clock::now());
+        window.set_dispatch_fallback(&view.focus);
         let initial_bar = view
             .state
             .window(view.window_id.as_str())

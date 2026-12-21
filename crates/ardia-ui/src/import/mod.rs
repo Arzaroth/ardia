@@ -201,7 +201,7 @@ impl ImportWindowView {
             motion_clock::now(),
         );
         view.backdrop.apply(window, motion_clock::now());
-        window.focus(&view.focus, cx);
+        crate::window::root_focus::start(&view.focus, window, cx);
         view
     }
 
