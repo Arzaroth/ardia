@@ -406,6 +406,9 @@ pub fn choose_text_fragment(context: &SelectionContext) -> Option<TextFragment> 
 
     if blocks.len() == 1 && all.len() <= MAX_EXACT_WORDS {
         let start = all.join(" ");
+        if !page.contains(&start.to_lowercase()) {
+            return None;
+        }
         if !is_repeated(&start) {
             return Some(TextFragment {
                 start,
@@ -1050,6 +1053,29 @@ mod tests {
                 &context(&selected, "", "", "something else entirely")
             ),
             None
+        );
+    }
+
+    #[test]
+    fn a_short_selection_the_page_text_does_not_hold_gets_no_fragment() {
+        for page in ["something else entirely", ""] {
+            let held = context("quick brown", "The ", " fox", page);
+            assert_eq!(choose_text_fragment(&held), None, "{page:?}");
+            assert_eq!(link_to_selection("https://x.example/a", &held), None);
+        }
+        let partly = context("quick brown", "The ", " fox", "The quick red fox");
+        assert_eq!(choose_text_fragment(&partly), None);
+    }
+
+    #[test]
+    fn a_short_selection_the_page_text_holds_is_still_linked() {
+        let held = context("Quick  Brown", "The ", " fox", "the QUICK brown\nfox");
+        assert_eq!(
+            choose_text_fragment(&held),
+            Some(TextFragment {
+                start: "Quick Brown".into(),
+                ..TextFragment::default()
+            })
         );
     }
 

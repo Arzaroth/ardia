@@ -47,7 +47,7 @@ test("text fragments add context for multiple matches at UTF-16 offsets", () => 
         if (pageText.startsWith(selected, offset)) count++;
       assert.deepEqual(
         chooseTextFragment({ selected, before: "ctx ", after: "", pageText }),
-        count > 1 ? { prefix: "ctx", start: selected } : { start: selected },
+        count === 0 ? null : count > 1 ? { prefix: "ctx", start: selected } : { start: selected },
       );
     }
 });

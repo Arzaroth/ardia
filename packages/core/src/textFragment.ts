@@ -53,6 +53,7 @@ export function chooseTextFragment(context: SelectionContext): TextFragment | nu
 
   if (blocks.length === 1 && all.length <= MAX_EXACT_WORDS) {
     const start = all.join(" ");
+    if (!page.includes(start.toLowerCase())) return null;
     if (!isRepeated(start)) return { start };
     for (let n = 1; ; n++) {
       const prefix = beforeWords.slice(-n).join(" ");

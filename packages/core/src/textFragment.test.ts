@@ -246,6 +246,18 @@ test("a selection the page text does not hold gets no fragment", () => {
   assert.equal(chooseTextFragment(context(selected, "", "", "something else entirely")), null);
 });
 
+test("a short selection the page text does not hold gets no fragment", () => {
+  for (const page of ["something else entirely", ""])
+    assert.equal(chooseTextFragment(context("quick brown", "The ", " fox", page)), null, JSON.stringify(page));
+  assert.equal(chooseTextFragment(context("quick brown", "The ", " fox", "The quick red fox")), null);
+});
+
+test("a short selection the page text holds is still linked", () => {
+  assert.deepEqual(chooseTextFragment(context("Quick  Brown", "The ", " fox", "the QUICK brown\nfox")), {
+    start: "Quick Brown",
+  });
+});
+
 test("a long selection becomes a range of its first and last three words", () => {
   const selected = Array.from({ length: 20 }, (_, n) => `w${n}`).join(" ");
   assert.deepEqual(chooseTextFragment(context(selected, "", "", selected)), {
