@@ -226,6 +226,7 @@ fn let_go(hosted: Hosted) -> bool {
         drain_profile_writers_by(&coordinator, QUIT_DRAIN, deadline)
     }))
     .unwrap_or(false);
+    crate::boot::end_if_undrained(drained, crate::shutdown_watchdog::conclude);
     let instance = if drained {
         Some(instance)
     } else {
