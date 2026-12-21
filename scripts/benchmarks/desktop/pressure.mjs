@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir, loadavg, totalmem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,6 +17,8 @@ const HELP = `What a person feels on an idle Mac and on one with every core busy
     --out <dir>          a folder of this run's own (default ~/ardia-scratch/pr)
     --only <phases>      native-bench phases to run (default launch,feel)
     --memory <fraction>  memory the load may hold, as a share of RAM (default 0.75, at most 1)
+    --wait-quiet <min>   wait up to this long, in all, for compiles on this Mac to end (default 0: refuse at once). A
+                         round that anything compiled during is thrown away and run again
     --report <dir>       print the table of an earlier run and exit
 
 Pressure is acload.c: one busy thread per core, half of them user-interactive, plus half-compressible memory it keeps
@@ -128,7 +130,7 @@ async function main() {
       options: {
         app: { type: "string" }, control: { type: "string" }, out: { type: "string", default: join(homedir(), "ardia-scratch/pr") },
         rounds: { type: "string", default: "3" }, "launch-runs": { type: "string", default: "3" }, only: { type: "string", default: "launch,feel" },
-        memory: { type: "string", default: "0.75" }, report: { type: "string" }, help: { type: "boolean", short: "h" },
+        memory: { type: "string", default: "0.75" }, "wait-quiet": { type: "string", default: "0" }, report: { type: "string" }, help: { type: "boolean", short: "h" },
       },
     }));
   } catch (error) {
@@ -141,6 +143,8 @@ async function main() {
   const memory = Number(values.memory);
   if (!Number.isInteger(rounds) || rounds < 1) usage("--rounds wants a whole number from 1");
   if (!(memory >= 0 && memory <= 1)) usage("--memory wants a share from 0 to 1");
+  const waitQuietMs = Number(values["wait-quiet"]) * 60_000;
+  if (!(waitQuietMs >= 0)) usage("--wait-quiet wants minutes");
   const out = resolve(values.out);
   const unsafe = markerProblem(out) || socketPathProblem(join(out, "p0/candidate/data/launch-0"));
   if (unsafe) usage(`--out: ${unsafe}`);
@@ -177,9 +181,26 @@ async function main() {
   }
 
   mkdirSync(out, { recursive: true });
-  const check = () => {
-    const problems = refusals(machine(out));
-    if (problems.length) throw failure(problems.join("; "), 69);
+  const quietBy = Date.now() + waitQuietMs;
+  const check = async () => {
+    for (;;) {
+      const now = machine(out);
+      const problems = refusals(now);
+      if (!problems.length) return;
+      const onlyCompiling = !refusals({ ...now, builders: [] }).length;
+      if (!onlyCompiling || Date.now() >= quietBy) throw failure(problems.join("; "), 69);
+      await pause(10_000);
+    }
+  };
+  const watchedForBuilds = async (work) => {
+    const seen = new Set();
+    const watch = setInterval(() => buildersIn(said("ps", ["-Axo", "comm="])).forEach((name) => seen.add(name)), 5000);
+    try {
+      await work();
+    } finally {
+      clearInterval(watch);
+    }
+    return [...seen];
   };
   const run = async (args) => {
     bench = spawn(process.execPath, [join(here, "native-bench.mjs"), ...args], { stdio: ["ignore", "ignore", "inherit"] });
@@ -200,7 +221,7 @@ async function main() {
 
   let exitCode = 0;
   try {
-    check();
+    await check();
     execFileSync("clang", ["-O2", "-o", join(out, "acload"), join(here, "acload.c")], { stdio: "inherit" });
     const labels = values.control ? ["control", "candidate"] : ["candidate"];
     writeFileSync(join(out, "plan.json"), JSON.stringify({ rounds, labels, memory, app: values.app, control: values.control ?? null }));
@@ -209,12 +230,26 @@ async function main() {
     await run([...named(resolve(values.app), values.control && resolve(values.control)), "--out", join(out, "prep"), ...shared, `prepare,${values.only}`]);
     const prepared = (label) => join(out, "prep", label, "app/Ardia.app");
     const conditions = [];
+    const measure = async (round, condition) => {
+      for (;;) {
+        await check();
+        const dir = join(out, `${condition[0]}${round}`);
+        rmSync(dir, { recursive: true, force: true });
+        mkdirSync(dir);
+        cpSync(join(out, "prep/.tools"), join(dir, ".tools"), { recursive: true, preserveTimestamps: true });
+        if (condition === "pressure") await startLoad();
+        const compiled = await watchedForBuilds(() => run([...named(prepared("candidate"), values.control && prepared("control")), "--prepared", "--runs", "1", "--launch-runs", values["launch-runs"], "--out", dir, ...shared, values.only]));
+        if (!compiled.length) return;
+        console.error(`pressure: ${compiled.join(", ")} ran during round ${round} (${condition}), so it is thrown away`);
+        await stop(load, 3000);
+        rmSync(dir, { recursive: true, force: true });
+        if (Date.now() >= quietBy) throw failure("something compiled during a round", 69);
+      }
+    };
     for (let round = 0; round < rounds; round++)
       for (const condition of roundOrder(round)) {
-        check();
-        if (condition === "pressure") await startLoad();
         const loadBefore = loadavg()[0];
-        await run([...named(prepared("candidate"), values.control && prepared("control")), "--prepared", "--runs", "1", "--launch-runs", values["launch-runs"], "--out", join(out, `${condition[0]}${round}`), ...shared, values.only]);
+        await measure(round, condition);
         if (condition === "pressure" && gone(load)) throw failure(`the load stopped mid-round (exit ${load.exitCode})`, 2);
         const held = condition === "pressure" ? JSON.parse(readFileSync(join(out, "load.json"), "utf8")) : null;
         conditions.push({ round, condition, loadBefore, loadAfter: loadavg()[0], held });
