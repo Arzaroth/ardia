@@ -242,9 +242,9 @@ WINDOWS_HARNESS_WEIGHTS = {
     ("ardia-app-host", "fake_engine"): 120,
 }
 WINDOWS_CHECKS_WEIGHT = 360
-WINDOWS_TWO_SHARD_TESTS_PER_SECOND = 18
+WINDOWS_TWO_SHARD_TESTS_PER_SECOND = 12
 WINDOWS_TWO_SHARD_HARNESS_SECONDS = {
-    ("gpui_platform", "attached_windows"): 23,
+    ("gpui_platform", "attached_windows"): 50,
     ("ardia-app", "refusal_dialog_attached"): 5,
     ("ardia-app-host", "fake_engine"): 5,
 }
@@ -261,8 +261,11 @@ MACOS_APP_HARNESS = ("ardia-app", "macos_harnesses")
 MACOS_ATTACHED_HARNESSES = frozenset({("gpui_platform", "attached_macos")})
 MACOS_RENDERER_FREE_SCALE = ("ardia-ui", "scale")
 MACOS_ATTACHED_COMPATIBLE_TARGETS = frozenset({
+    ("ardia-fs", "ardia_fs"),
     ("ardia-hotpatch", "ardia-hotpatch"),
     ("ardia-import-readers", "ardia_import_readers"),
+    ("ardia-platform", "ardia_platform"),
+    ("ardia-profile", "ardia_profile"),
     ("ardia-sync", "ardia_sync"),
     ("gpui", "gpui"),
 })
@@ -272,7 +275,7 @@ MACOS_ATTACHED_COMPATIBLE_MODULES = (
     "ardia-app/ardia_app/platform::folder_watch::tests::",
     "ardia-app/ardia_app/platform::update_prewarm::tests::",
 )
-MACOS_ONLY_TEST_CRATES = frozenset({"gpui_macos", "gpui_apple", "ardia-webkit", "ardia-hotpatch"})
+MACOS_ONLY_TEST_CRATES = frozenset({"gpui_macos", "gpui_apple", "ardia-webkit", "ardia-hotpatch", "ardia-platform"})
 LINUX_TESTS_MANIFEST = "manifest.json"
 LINUX_TESTS_ARCHIVE = "linux-tests.tar.zst"
 LINUX_ZSTD_WINDOW = "--long=30"
@@ -369,7 +372,7 @@ def cargo_profile_flags(*, focused_macos=False):
             "--config", "profile.test.package.gpui.opt-level=1",
         ]
         if focused_macos:
-            for package in ("ardia-state", "ardia-sync", "ardia-sync-merge"):
+            for package in ("ardia-state", "ardia-storage", "ardia-sync", "ardia-sync-merge"):
                 flags += ["--config", f"profile.test.package.{package}.opt-level=0"]
         else:
             flags += [
@@ -694,6 +697,7 @@ def stage_clippy_incremental():
     root = target_root()
     entries = list(sticky_children(root / "debug" / "incremental"))
     saved = root / "clippy-incremental"
+    shutil.rmtree(saved, ignore_errors=True)
     for prefix, count in (("ardia_app-", 2), ("ardia_ui-", 1)):
         candidates = [path for path in entries if path.name.startswith(prefix) and path.is_dir()]
         for path in sorted(candidates, key=lambda path: path.stat().st_mtime_ns, reverse=True)[:count]:
@@ -1870,6 +1874,11 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
         src_prefixes.update({"atomic::", "beneath::", "file_coordination::", "opened_file::", "posix::"})
     if platform == "macos" and package == "ardia-sync":
         src_tests.add(("tests", "vault_creation_write_and_read_safety_guards"))
+    if platform == "macos" and package == "ardia-app":
+        src_tests.update({
+            ("host_window::conformance", "native_bridge_conforms_for_absent_windows_and_current_capabilities"),
+            ("popup_host::conformance", "native_host_matches_the_current_desktop"),
+        })
     targets = {package.replace("-", "_"): (src_prefixes, src_tests)}
     tests_dir = crate_dir / "tests"
     if tests_dir.exists():
@@ -2262,11 +2271,16 @@ def linux_libtest_jobs(standard, packages):
     return unix_libtest_jobs(standard, packages, macos=False)
 
 
-def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, cancelled=None):
+def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, cancelled=None, filter_inventory=False):
     if focused and selectors is None:
         selectors = focused_selectors(packages, "macos", MACOS_ONLY_TEST_CRATES)
     jobs, expected, ignored = unix_libtest_jobs(
-        standard, packages, macos=True, selectors=selectors if focused else None, cancelled=cancelled,
+        standard,
+        packages,
+        macos=True,
+        selectors=selectors if focused else None,
+        cancelled=cancelled,
+        filter_inventory=filter_inventory,
     )
     for job in jobs:
         if job.identity(job.names[0]).startswith(MACOS_ENGINE_PROBES):
@@ -2280,28 +2294,46 @@ def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, can
     return jobs, expected, ignored
 
 
-def unix_libtest_jobs(standard, packages, *, macos, selectors=None, cancelled=None):
+def list_binaries_parallel(binaries, *, cancelled=None):
+    options = {"cancelled": cancelled} if cancelled is not None else {}
+
+    def list_one(entry):
+        exe, manifest_dir = entry
+        skipped = set(list_libtests(exe, manifest_dir, ignored=True, **options))
+        names = [name for name in list_libtests(exe, manifest_dir, **options) if name not in skipped]
+        return skipped, names
+
+    if len(binaries) <= 1:
+        return [list_one(entry) for entry in binaries]
+    with ThreadPoolExecutor(max_workers=min(len(binaries), os.cpu_count() or 4)) as pool:
+        return list(pool.map(list_one, binaries))
+
+
+def unix_libtest_jobs(standard, packages, *, macos, selectors=None, cancelled=None, filter_inventory=False):
     serial_patterns = nextest_serial_groups(serial_bundle_script=macos).values()
     chunk_size = LIBTEST_MACOS_CHUNK_TESTS if macos else LIBTEST_CHUNK_TESTS
     allowed = set(packages)
     integrations = {pkg for pkg, _, kinds, *_ in standard if "test" in kinds and pkg in allowed}
     custom = {(pkg, target) for pkg in integrations for target in manifest_custom_harnesses(pkg)}
     jobs, expected, ignored = [], set(), set()
-    runnable = 0
     binaries_by_name = sorted(standard, key=lambda entry: (entry[0], entry[1], entry[2], entry[3].name))
+    selected = []
     for pkg, target, kinds, exe, manifest_dir in binaries_by_name:
         if pkg not in allowed or ("test" in kinds and (pkg, target) in custom):
             continue
         selection = selectors[pkg] if selectors is not None else None
         if not focused_target(selection, target):
             continue
-        runnable += 1
-        options = {"cancelled": cancelled} if cancelled is not None else {}
-        skipped = set(list_libtests(exe, manifest_dir, ignored=True, **options))
-        names = [name for name in list_libtests(exe, manifest_dir, **options) if name not in skipped]
+        selected.append((pkg, target, kinds, exe, manifest_dir, selection))
+    runnable = len(selected)
+    listings = list_binaries_parallel([(exe, manifest_dir) for _, _, _, exe, manifest_dir, _ in selected], cancelled=cancelled)
+    for (pkg, target, kinds, exe, manifest_dir, selection), (skipped, names) in zip(selected, listings):
+        if selection is not None and filter_inventory:
+            names = [name for name in names if is_selected(selection, target, name)]
+            skipped = {name for name in skipped if is_selected(selection, target, name)}
         ignored |= {f"{pkg}/{target}/{name}" for name in skipped}
         expected |= {f"{pkg}/{target}/{name}" for name in names}
-        if selection is not None:
+        if selection is not None and not filter_inventory:
             names = [name for name in names if is_selected(selection, target, name)]
         serial = [name for name in names if any(pattern in name for pattern in serial_patterns)]
         serial_set = set(serial)
@@ -2335,14 +2367,15 @@ def windows_libtest_jobs(standard, packages, *, focused=False, portable_packages
     allowed = set(packages)
     custom = {(pkg, target) for pkg in packages for target in manifest_custom_harnesses(pkg)}
     jobs, expected, ignored = [], set(), set()
-    runnable = 0
     binaries_by_name = sorted(standard, key=lambda entry: (entry[0], entry[1], entry[2], entry[3].name))
-    for pkg, target, kinds, exe, manifest_dir in binaries_by_name:
-        if pkg not in allowed or ("test" in kinds and (pkg, target) in custom):
-            continue
-        runnable += 1
-        skipped = set(list_libtests(exe, manifest_dir, ignored=True))
-        names = [name for name in list_libtests(exe, manifest_dir) if name not in skipped]
+    selected = [
+        (pkg, target, kinds, exe, manifest_dir)
+        for pkg, target, kinds, exe, manifest_dir in binaries_by_name
+        if pkg in allowed and not ("test" in kinds and (pkg, target) in custom)
+    ]
+    runnable = len(selected)
+    listings = list_binaries_parallel([(exe, manifest_dir) for _, _, _, exe, manifest_dir in selected])
+    for (pkg, target, kinds, exe, manifest_dir), (skipped, names) in zip(selected, listings):
         if pkg in selectors:
             names = [name for name in names if is_selected(selectors[pkg], target, name)]
             skipped = {name for name in skipped if is_selected(selectors[pkg], target, name)}
@@ -2802,7 +2835,7 @@ def linux_staging(out_dir, target_base, allowed):
     if not strip_bin:
         yield None, pack_linux_tests
         return
-    with tempfile.TemporaryDirectory(prefix="gpui-stage-", dir=out_dir) as tmp, ThreadPoolExecutor(max_workers=2) as pool:
+    with tempfile.TemporaryDirectory(prefix="gpui-stage-", dir=out_dir) as tmp, ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
         stage = Path(tmp)
         pending = {}
 
@@ -3393,13 +3426,14 @@ def can_overlap_attached(job, kinds):
 
 
 class MacosTests:
-    def __init__(self, pool, listing, workers, native, packages, targets):
+    def __init__(self, pool, listing, workers, native, packages, targets, *, filter_inventory=False):
         self.native = native
         self.pool = pool
         self.listing = listing
         self.workers = workers
         self.packages = packages
         self.targets = targets
+        self.filter_inventory = filter_inventory
         self.cancelled = threading.Event()
         self.errors = []
         self.executables = {}
@@ -3462,7 +3496,12 @@ class MacosTests:
         else:
             entry = (*pair, kinds, *executable)
             result = macos_libtest_jobs(
-                [entry], [pair[0]], focused=self.selectors is not None, selectors=self.selectors, cancelled=self.cancelled,
+                [entry],
+                [pair[0]],
+                focused=self.selectors is not None,
+                selectors=self.selectors,
+                cancelled=self.cancelled,
+                filter_inventory=self.filter_inventory,
             )
             jobs = result[0]
             if self.deferred is None:
@@ -3503,7 +3542,13 @@ class MacosTests:
         if self.errors:
             raise self.errors[0]
         remaining = [entry for entry in standard if entry not in self.listed]
-        jobs, expected, ignored = macos_libtest_jobs(remaining, packages, focused=not all_tests, selectors=selectors)
+        jobs, expected, ignored = macos_libtest_jobs(
+            remaining,
+            packages,
+            focused=not all_tests,
+            selectors=selectors,
+            filter_inventory=self.filter_inventory,
+        )
         if self.attached:
             print(self.attached.result(), end="", flush=True)
         if self.early:
@@ -3539,15 +3584,17 @@ class MacosTests:
         return jobs
 
 
-def run_macos(packages, output, *, run_visual=False, run_attached=False, **options):
+def run_macos(packages, output, *, run_visual=False, run_attached=False, all_tests=False, focused_only=False, **options):
+    if all_tests and focused_only:
+        raise ValueError("macos: --all-tests and --focused-only cannot both be set")
     targets = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     cpus = os.cpu_count() or 4
     with ThreadPoolExecutor(max_workers=min(3, max(1, cpus // 2))) as pool, \
             ThreadPoolExecutor(max_workers=min(2, cpus)) as workers, ThreadPoolExecutor(max_workers=1) as listing, \
             ThreadPoolExecutor(max_workers=1) as native:
-        streaming = MacosTests(pool, listing, workers, native, packages, targets)
+        streaming = MacosTests(pool, listing, workers, native, packages, targets, filter_inventory=focused_only)
         try:
-            run_macos_tests(packages, output, streaming, **options)
+            run_macos_tests(packages, output, streaming, all_tests=all_tests, **options)
         except BaseException:
             streaming.cancelled.set()
             stop_active_processes()
@@ -3774,7 +3821,9 @@ def main():
     macos_cmd = subparsers.add_parser("macos")
     macos_cmd.add_argument("report", type=Path)
     macos_cmd.add_argument("--crates", required=True)
-    macos_cmd.add_argument("--all-tests", action="store_true")
+    macos_mode = macos_cmd.add_mutually_exclusive_group()
+    macos_mode.add_argument("--all-tests", action="store_true")
+    macos_mode.add_argument("--focused-only", action="store_true")
     macos_cmd.add_argument("--visual", action="store_true")
     macos_cmd.add_argument("--attached", action="store_true")
     macos_cmd.add_argument("--clippy-target-dir", type=Path)
@@ -3856,6 +3905,7 @@ def dispatch(args):
             [c for c in args.crates.split(",") if c],
             args.report.resolve(),
             all_tests=args.all_tests,
+            focused_only=args.focused_only,
             run_visual=args.visual,
             run_attached=args.attached,
             clippy_target_dir=args.clippy_target_dir.resolve() if args.clippy_target_dir else None,

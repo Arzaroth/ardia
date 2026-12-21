@@ -2377,9 +2377,10 @@
         "crates/ardia-engine/src/bridge_event.rs#pub fn valid_token",
         "crates/ardia-app/src/instance/mod.rs#a_token_crosses_the_socket_once_without_changing_legacy_params",
         "crates/ardia-app/src/launch_open.rs#a_launch_batch_counts_only_the_links_it_opens_and_rejects_bad_lists",
-        "crates/ardia-app/src/control_ops/handoff.rs#fn one_line"
+        "crates/ardia-app/src/control_ops/handoff.rs#fn one_line",
+        "crates/ardia-app/src/control_ops/focus.rs#fn focus"
       ],
-      "count": 38
+      "count": 39
     },
     {
       "id": "rust-socket-area:test",
@@ -2808,6 +2809,18 @@
         "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
         "crates/ardia-app/src/file_arms/paths.rs#pub fn path_problem",
         "crates/ardia-app/src/file_arms/tests.rs#hostile_paths_are_refused_before_any_file_is_touched"
+      ],
+      "count": 4
+    },
+    {
+      "id": "rust-socket-area:remote",
+      "source": "socket",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against its SocketMethod schema (schema::schema_problem) before it runs, refusing wrong types and unknown fields; remote.revoke validates clientId with remote_control::valid_id and remote.devices never returns pairing secrets",
+      "checks": [
+        "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+        "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+        "crates/ardia-app/src/control_ops/schema.rs#pub fn schema_problem",
+        "crates/ardia-app/src/remote_control.rs#pub fn valid_id"
       ],
       "count": 4
     },
@@ -3962,7 +3975,7 @@
       "guard": "Reading list entries keep only clean http(s) URLs under the URL length cap with no control or bidi characters, titles pass through clean_title, and the list keeps the newest 5000 entries",
       "checks": [
         "crates/ardia-mobile-store/src/reading_list.rs#fn checked_url(",
-        "crates/ardia-mobile-store/src/reading_list.rs#pub const MOST_READING_ITEMS",
+        "crates/ardia-browsing-core/src/reading_list.rs#pub const MOST_READING_ITEMS",
         "crates/ardia-mobile-store/tests/integration/sites.rs#fn the_reading_list_adds_marks_and_removes_pages("
       ],
       "detected": false

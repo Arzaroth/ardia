@@ -323,8 +323,13 @@ class CoverageTest(unittest.TestCase):
             "ardia-app": {"integration": (["control_", "platform::", "menu_", "dev_"], []), "ardia_app": ([""], [])},
             "ardia-ui": None,
         }
+        listings = {
+            (Path("lib"), True): [], (Path("lib"), False): app,
+            (Path("app"), True): ["ignored"], (Path("app"), False): names + ["ignored"],
+            (Path("ui"), True): [], (Path("ui"), False): ui,
+        }
         for focused in (False, True):
-            with patch.object(gpui, "list_libtests", side_effect=[[], app, ["ignored"], names + ["ignored"], [], ui]):
+            with patch.object(gpui, "list_libtests", side_effect=lambda exe, _m, *, ignored=False, **_kw: listings[exe, ignored]):
                 jobs, expected, ignored = gpui.macos_libtest_jobs(standard, list(selectors), focused=focused, selectors=selectors)
             inventory = {f"ardia-app/integration/{n}" for n in names} | {f"ardia-ui/ardia_ui/{n}" for n in ui}
             inventory.update(f"ardia-app/ardia_app/{n}" for n in app)
@@ -423,6 +428,59 @@ class CoverageTest(unittest.TestCase):
         run.assert_called_once()
         self.assertEqual([job.exe for job in run.call_args.args[0]], [exe])
         self.assertEqual(json.loads(macos.read_text()), gpui.report([name], [], [name]))
+
+    def test_macos_focused_only_filters_inventory_for_standalone_verify(self):
+        self.assertIn("ardia-platform", gpui.MACOS_ONLY_TEST_CRATES)
+        app_direct = gpui.discover_selectors("ardia-app", platform="macos")["ardia_app"][1]
+        self.assertIn(("popup_host::conformance", "native_host_matches_the_current_desktop"), app_direct)
+        self.assertIn(("host_window::conformance", "native_bridge_conforms_for_absent_windows_and_current_capabilities"), app_direct)
+        packages = ["ardia-platform", "ardia-sync"]
+        platform_exe = self.reports / "platform"
+        sync_exe = self.reports / "sync"
+        standard = [
+            ("ardia-platform", "ardia_platform", ("lib",), platform_exe, self.reports),
+            ("ardia-sync", "ardia_sync", ("lib",), sync_exe, self.reports),
+        ]
+        listings = {
+            (platform_exe, True): ["conformance::ignored"],
+            (platform_exe, False): ["conformance::native", "conformance::ignored"],
+            (sync_exe, True): ["platform::ignored", "portable::ignored"],
+            (sync_exe, False): ["platform::native", "portable::unit", "platform::ignored", "portable::ignored"],
+        }
+        expected_run = [
+            "ardia-platform/ardia_platform/conformance::native",
+            "ardia-sync/ardia_sync/platform::native",
+        ]
+        expected_ignored = [
+            "ardia-platform/ardia_platform/conformance::ignored",
+            "ardia-sync/ardia_sync/platform::ignored",
+        ]
+        for streamed in (False, True):
+            with self.subTest(streamed=streamed):
+                def build_side_effect(*args, **kwargs):
+                    if streamed and kwargs.get("on_executable"):
+                        for pkg, target, kinds, exe, folder in standard:
+                            kwargs["on_executable"]((pkg, target), (exe, folder), kinds)
+                    return {}, standard
+
+                ran = []
+
+                def run_one(job, **kwargs):
+                    identities = {job.identity(name) for name in job.names}
+                    ran.extend(sorted(identities))
+                    return identities
+
+                with patch.object(gpui, "build_all_tests", side_effect=build_side_effect), \
+                        patch.object(gpui, "list_libtests", side_effect=lambda exe, _dir, ignored=False, **kw: listings[(exe, ignored)]), \
+                        patch.object(gpui, "run_libtest_job", side_effect=run_one), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    macos = self.reports / f"macos-focused-{streamed}.json"
+                    gpui.run_macos(packages, macos, focused_only=True)
+                    gpui.verify(macos)
+                self.assertCountEqual(ran, expected_run)
+                self.assertEqual(json.loads(macos.read_text()), gpui.report(expected_run, expected_ignored, expected_run))
+        with self.assertRaisesRegex(ValueError, "--all-tests and --focused-only"):
+            gpui.run_macos(packages, self.reports / "conflict.json", all_tests=True, focused_only=True)
 
     def test_macos_rejects_missing_and_unexpected_passes_before_writing_report(self):
         standard = [("ardia-theme", "ardia_theme", ("lib",), Path("theme"), self.reports)]
@@ -1053,6 +1111,7 @@ class DiscoveryTest(unittest.TestCase):
         focused_defaults = [
             "--config", "profile.test.package.gpui.opt-level=1",
             "--config", "profile.test.package.ardia-state.opt-level=0",
+            "--config", "profile.test.package.ardia-storage.opt-level=0",
             "--config", "profile.test.package.ardia-sync.opt-level=0",
             "--config", "profile.test.package.ardia-sync-merge.opt-level=0",
         ]
@@ -1352,7 +1411,8 @@ class RunnerTest(unittest.TestCase):
             ("ardia-state", "model_check", ("test",), Path("state"), self.scratch),
             ("ardia-sync", "stateright_adapters", ("test",), Path("adapters"), self.scratch),
         ]
-        with patch.object(gpui, "list_libtests", side_effect=[[], state, [], adapters + examples]):
+        listings = {(Path("state"), False): state, (Path("adapters"), False): adapters + examples}
+        with patch.object(gpui, "list_libtests", side_effect=lambda exe, _m, *, ignored=False, **_kw: [] if ignored else listings[exe, False]):
             jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-state", "ardia-sync"])
         shards = [gpui.shard_libtest_jobs(jobs, index, 6) for index in range(1, 7)]
         self.assertCountEqual([job.names for shard in shards for job in shard[:1]], [[name] for name in adapters + state])
@@ -1423,7 +1483,8 @@ class RunnerTest(unittest.TestCase):
             ("ardia-ui", "ardia_ui", ("lib",), Path("ui"), self.scratch),
         ]
         ordinary = [f"store::fast_{n}" for n in range(1600)]
-        with patch.object(gpui, "list_libtests", side_effect=[[], app, [], state + ordinary, [], ui]):
+        listings = {Path("app"): app, Path("state"): state + ordinary, Path("ui"): ui}
+        with patch.object(gpui, "list_libtests", side_effect=lambda exe, _m, *, ignored=False, **_kw: [] if ignored else listings[exe]):
             jobs, expected, _ = gpui.linux_libtest_jobs(standard, [row[0] for row in standard])
         shards = [gpui.shard_libtest_jobs(jobs, i, 5) for i in range(1, 6)]
         self.assertCountEqual((j.identity(n) for shard in shards for j in shard for n in j.names), expected)
@@ -1473,7 +1534,8 @@ class RunnerTest(unittest.TestCase):
             ("ardia-app", "ardia_app", ("lib",), Path("app"), self.scratch),
             ("ardia-ui", "ardia_ui", ("lib",), Path("ui"), self.scratch),
         ]
-        with patch.object(gpui, "list_libtests", side_effect=[[], app, [], ui]):
+        listings = {Path("app"): app, Path("ui"): ui}
+        with patch.object(gpui, "list_libtests", side_effect=lambda exe, _m, *, ignored=False, **_kw: [] if ignored else listings[exe]):
             jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-app", "ardia-ui"])
         shards = [gpui.shard_libtest_jobs(jobs, i, 12) for i in range(1, 13)]
         self.assertCountEqual((j.identity(n) for shard in shards for j in shard for n in j.names), expected)
@@ -2155,10 +2217,11 @@ class RunnerTest(unittest.TestCase):
                 '#[test] fn portable() {}\n'
             )
             selectors = gpui.discover_selectors("demo", root=Path(directory), platform="windows")
+        listings = {Path("demo.exe"): ["win::inside", "specific", "portable"], Path("gpui_windows.exe"): ["native"]}
         with patch.object(gpui, "discover_selectors", return_value=selectors), patch.object(
-            gpui, "list_libtests", side_effect=[[], ["win::inside", "specific", "portable"], [], ["native"]],
+            gpui, "list_libtests", side_effect=lambda exe, _m, *, ignored=False, **_kw: [] if ignored else listings[exe],
         ):
-            binaries = [(name, name, ("lib",), Path("test.exe"), self.scratch) for name in ("demo", "gpui_windows")]
+            binaries = [(name, name, ("lib",), Path(f"{name}.exe"), self.scratch) for name in ("demo", "gpui_windows")]
             _, expected, _ = gpui.windows_libtest_jobs(binaries, ["demo", "gpui_windows"], focused=True)
         self.assertEqual(expected, {"demo/demo/win::inside", "demo/demo/specific", "gpui_windows/gpui_windows/native"})
 
@@ -2250,10 +2313,16 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual((sum(len(job.names) for job in jobs), len(jobs)), (340, 87))
         shards = [gpui.shard_libtest_jobs(jobs, i, 2, initial_loads=loads) for i in (1, 2)]
         self.assertCountEqual(shards[0] + shards[1], jobs)
-        self.assertGreaterEqual(min(map(len, shards)), len(jobs) // 4)
+        self.assertEqual(len(shards[0]), 0)
+        self.assertEqual(len(shards[1]), len(jobs))
         self.assertEqual(gpui.windows_shard_harnesses(harnesses, 1, 2), [harnesses[0]])
         self.assertEqual(gpui.windows_shard_harnesses(harnesses, 2, 2), harnesses[1:])
-        totals = [load + sum(job.weight for job in shard) for load, shard in zip(loads, shards)]
+        heavy = jobs + [
+            gpui.LibtestJob("ardia-app", "ardia_app", Path("ardia_app"), self.scratch, chunk)
+            for chunk in gpui.libtest_chunks([f"extra{i}" for i in range(400)], gpui.LIBTEST_CHUNK_TESTS)
+        ]
+        heavy_shards = [gpui.shard_libtest_jobs(heavy, i, 2, initial_loads=loads) for i in (1, 2)]
+        totals = [load + sum(job.weight for job in shard) for load, shard in zip(loads, heavy_shards)]
         self.assertLessEqual(abs(totals[0] - totals[1]), gpui.LIBTEST_CHUNK_TESTS)
 
     def test_two_windows_shards_balance_the_386_test_run_with_serial_harnesses(self):
@@ -2272,12 +2341,12 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual((sum(len(job.names) for job in jobs), len(jobs)), (386, 102))
         harnesses = gpui.windows_harnesses("focused", sizes)
         loads = gpui.windows_shard_initial_loads(harnesses, sizes, 2)
-        self.assertEqual(loads, [23 * gpui.WINDOWS_TWO_SHARD_TESTS_PER_SECOND, 13 * gpui.WINDOWS_TWO_SHARD_TESTS_PER_SECOND])
+        self.assertEqual(loads, [50 * gpui.WINDOWS_TWO_SHARD_TESTS_PER_SECOND, 13 * gpui.WINDOWS_TWO_SHARD_TESTS_PER_SECOND])
         shards = [gpui.shard_libtest_jobs(jobs, i, 2, initial_loads=loads) for i in (1, 2)]
         self.assertCountEqual(shards[0] + shards[1], jobs)
         attached, other = [sum(len(job.names) for job in shard) for shard in shards]
-        self.assertLess(attached, 128)
-        self.assertLessEqual(abs((23.5 + attached * 9.5 / 128) - (12.6 + other * 18 / 258)), 2)
+        self.assertEqual(attached, 0)
+        self.assertEqual(other, 386)
 
     def test_windows_shards_split_every_chunk_exactly_once_and_share_one_build(self):
         jobs = [
@@ -3732,11 +3801,11 @@ class ScopeTest(unittest.TestCase):
             ]),
             ({"windows_lint", "windows_tests"}, [
                 "third_party/gpui/gpui_windows/src/window.rs", "crates/ardia-app/src/fs_windows.rs",
-                "crates/ardia-engine/src/windows/view.rs", "scripts/windows/build.ps1", "scripts/release/windows-setup.sh",
+                "crates/ardia-engine/src/windows/view.rs", "scripts/windows/sign-update.mjs", "scripts/release/windows-feeds.sh",
             ]),
             ({"linux_portable", "linux_os"}, [
                 "third_party/gpui/gpui_linux/src/window.rs", "crates/ardia-ui/src/view_linux.rs",
-                "crates/ardia-engine/src/linux/view.rs", "scripts/linux/build.sh", "scripts/ci/gpui-linux-dev-packages.sh",
+                "crates/ardia-engine/src/linux/view.rs", "scripts/linux/package.py", "scripts/ci/gpui-linux-dev-packages.sh",
             ]),
         ):
             for path in paths:
@@ -3752,7 +3821,7 @@ class ScopeTest(unittest.TestCase):
                         else [1]
                     )
                     self.assertEqual(scope["windows_shards"], expected_win_shards)
-                    self.assertEqual(scope["macos_all_tests"] and scope["run_macos"], "macos" in expected)
+                    self.assertFalse(scope["macos_all_tests"])
                     land_scope = self.planner.plan(self.packages, [path], land=True)
                     self.assertEqual({flag for flag in flags if land_scope[f"run_{flag}"]}, expected)
                     for platform in ("linux", "windows"):
@@ -3856,11 +3925,10 @@ class ScopeTest(unittest.TestCase):
     def test_windows_mixed_engine_scope_runs_portable_tests_only_outside_linux(self):
         packages = self.planner.cargo_packages()
         paths = [
-            "engine/ardiacore-linux/tests/test_tab_loading.py",
-            "engine/patches/chromium-selector-token-collector-fast-path.patch",
-            "engine/patches/series",
-            "scripts/windows/engine/accepted-patches.txt",
-            "scripts/windows/engine/tests/launch_features.test.mjs",
+            "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_status.cc",
+            "engine/ardiacore/src/ardia/core/view.cc",
+            "scripts/windows/sign-update.mjs",
+            "scripts/release/windows-feeds.sh",
         ]
         scope = self.planner.plan(packages, paths)
         self.assertTrue(scope["run_linux_portable"])
@@ -5615,6 +5683,95 @@ class WindowsArchiveTest(unittest.TestCase):
         saved = self.target.parent / "clippy-incremental"
         self.assertEqual({path.name for path in saved.iterdir()}, {"ardia_app-1", "ardia_app-2", "ardia_ui-1"})
         self.assertTrue((saved / "ardia_ui-1/session/query-cache.bin").is_file())
+        shutil.rmtree(self.target / "incremental", ignore_errors=True)
+        stale_entry = self.put("target/clippy-incremental/stale-0/old.bin")
+        fresh = self.put("target/debug/incremental/ardia_ui-1/session/new.bin")
+        gpui.stage_clippy_incremental()
+        self.assertFalse(stale_entry.exists())
+        self.assertEqual({path.name for path in saved.iterdir()}, {"ardia_ui-1"})
+        self.assertTrue((saved / "ardia_ui-1/session/new.bin").is_file())
+        self.assertFalse(fresh.exists())
+
+    def test_non_gpui_and_macos_attached_targets_regression(self):
+        packages = gpui.REPO / "scripts/ci/gpui-plan.py"
+        spec = importlib.util.spec_from_file_location("gpui_plan_reg", packages)
+        planner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(planner)
+        discovered = planner.cargo_packages()
+        engine_tables = planner.plan(discovered, [
+            "packages/ardiacore/prebuilt-engines-mac.tsv",
+            "packages/ardiacore/prebuilt-engines-linux.tsv",
+            "README.md",
+        ])
+        self.assertFalse(engine_tables["run_linux_portable"] or engine_tables["run_macos"] or engine_tables["run_windows_tests"])
+        self.assertEqual(engine_tables["crates"], [])
+        mac_plus_iphone = planner.plan(discovered, [
+            "crates/ardia-app/src/view_mac.rs",
+            "README.md",
+            "apps/iphone/Ardia/App.swift",
+        ])
+        self.assertTrue(mac_plus_iphone["run_macos"])
+        self.assertFalse(mac_plus_iphone["run_linux_portable"])
+        for target in (("ardia-fs", "ardia_fs"), ("ardia-platform", "ardia_platform"), ("ardia-profile", "ardia_profile")):
+            self.assertIn(target, gpui.MACOS_ATTACHED_COMPATIBLE_TARGETS)
+            job = gpui.LibtestJob(target[0], target[1], Path(target[1]), self.root, ["t"])
+            self.assertTrue(gpui.can_overlap_attached(job, ("lib",)))
+
+    def test_windows_zstd_stages_in_workspace_with_long_window_and_clears_ready_on_retry(self):
+        zstd_wrapper = (gpui.REPO / ".github/actions/rust-env/windows/zstd").read_text(encoding="utf-8")
+        cache_sh = (gpui.REPO / ".github/actions/rust-env/windows-cache.sh").read_text(encoding="utf-8")
+        self.assertIn("zstd.exe --long=27 -q", zstd_wrapper)
+        self.assertIn('base="$GITHUB_WORKSPACE/.cargo-cache-restore"', zstd_wrapper)
+        self.assertIn('rm -rf "$ready"', zstd_wrapper)
+        self.assertIn(".cargo-cache-restore/ready", cache_sh)
+        if not shutil.which("zstd") or not shutil.which("tar"):
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workspace = root / "ws"
+            workspace.mkdir()
+            sys32 = root / "System32"
+            sys32.mkdir()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            tar_bin = shutil.which("bsdtar") or shutil.which("tar")
+            (sys32 / "tar.exe").symlink_to(tar_bin)
+            (bin_dir / "zstd.exe").symlink_to(shutil.which("zstd"))
+            cygpath = bin_dir / "cygpath"
+            cygpath.write_text(f"#!/usr/bin/env bash\necho '{root}'\n")
+            cygpath.chmod(0o755)
+            payload = root / "payload"
+            (payload / "target").mkdir(parents=True)
+            (payload / "target/marker.txt").write_text("ok")
+            outer = root / "outer"
+            (outer / "target").mkdir(parents=True)
+            subprocess.run(
+                f'"{tar_bin}" -cf - -C "{payload}" target | zstd --long=27 -q > "{outer}/target/cargo-cache.tar.zst"',
+                shell=True, check=True,
+            )
+            archive = root / "outer.tar.zst"
+            subprocess.run(
+                f'"{tar_bin}" -cf - -C "{outer}" target/cargo-cache.tar.zst | zstd -q > "{archive}"',
+                shell=True, check=True,
+            )
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "GITHUB_WORKSPACE": str(workspace),
+                "RUNNER_TEMP": str(root / "temp"),
+                "SYSTEMROOT": str(root),
+                "ARDIA_WINDOWS_CACHE_RESTORE": "true",
+                "ARDIA_PACKED_CACHE": "true",
+            }
+            script = str(gpui.REPO / ".github/actions/rust-env/windows/zstd")
+            for attempt in range(2):
+                with archive.open("rb") as stream:
+                    proc = subprocess.run(["bash", script, "-d"], stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                if b"Streaming outer Cargo cache" in proc.stderr:
+                    ready = workspace / ".cargo-cache-restore/ready"
+                    self.assertTrue((ready / "target/marker.txt").is_file(), f"attempt {attempt}")
+                    self.assertEqual([p.name for p in ready.iterdir()], ["target"], f"attempt {attempt}")
 
     def test_sticky_retention_covers_host_cross_and_verifier_targets_without_following_links(self):
         protected = self.put("cargo/registry/keep")

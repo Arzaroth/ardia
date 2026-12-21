@@ -184,6 +184,7 @@ pub mod private_pasteboard;
 pub mod profile_sync;
 pub mod profiling;
 pub mod program_control;
+mod program_control_caller;
 pub mod prompts;
 mod quote_link;
 #[cfg(test)]
@@ -192,6 +193,8 @@ pub mod reader;
 pub mod reconcile;
 pub mod recorder;
 mod relaunch;
+pub mod remote_control;
+mod remote_control_host;
 pub mod report;
 pub mod report_draft;
 pub mod report_local;
