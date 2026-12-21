@@ -438,7 +438,7 @@ fn stop_publishes_edits_and_retirement_then_retries_only_signed_leave_after_rest
             request.target,
             format!("DELETE /v1/chains/{}/devices/test-phone", keys.chain_tag())
         );
-        assert!(request.body.is_empty());
+        assert_eq!(request.body, Vec::<u8>::new());
     }
     let mut written = BTreeMap::new();
     let profile = keys.scope_tag(&format!("p:{PROFILE}"));
