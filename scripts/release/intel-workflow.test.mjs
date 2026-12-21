@@ -291,7 +291,7 @@ test("publish requires every primary gate or promotion, folds Intel in without b
   assert.equal(runStep("publish", "Publish").env.HAS_INTEL, intelStep.if);
   assert.equal(intelStep.env.INTEL_OUTCOME, "${{ steps.publish-arm64.outputs.intel_outcome }}");
   assert.equal(download.env.HAS_INTEL, intelStep.if);
-  for (const key of ["HAS_INTEL_ZIP", "HAS_INTEL_SYMBOLS"]) assert.match(download.env[key], /needs.intel-appcast-deltas.result == 'success'/);
+  for (const key of ["HAS_INTEL_ZIP", "HAS_INTEL_DMG", "HAS_INTEL_SYMBOLS"]) assert.match(download.env[key], /needs.intel-appcast-deltas.result == 'success'/);
   assert.equal(jobs["intel-appcast-deltas"].if, jobs["intel-launch"].if);
   assert.equal(intelStep.env.ARDIA_ARCH, "x86_64");
   assert.match(intelStep.run, /--dry-run/);
