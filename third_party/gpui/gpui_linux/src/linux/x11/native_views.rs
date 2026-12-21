@@ -469,6 +469,8 @@ pub(crate) struct X11NativeViews {
     views: RefCell<Vec<AttachedView>>,
     stacked: RefCell<Vec<NativeViewId>>,
     focused: Cell<Option<NativeViewId>>,
+    key_window: Cell<Option<xproto::Window>>,
+    view_with_keys: Cell<Option<NativeViewId>>,
     hit_test: Cell<Option<HitTestCallback>>,
     focused_callback: Cell<Option<FocusedCallback>>,
     host_visual: Cell<Option<Option<HostVisual>>>,
@@ -515,6 +517,8 @@ impl X11NativeViews {
             views: RefCell::default(),
             stacked: RefCell::default(),
             focused: Cell::new(None),
+            key_window: Cell::new(None),
+            view_with_keys: Cell::new(None),
             hit_test: Cell::new(None),
             focused_callback: Cell::new(None),
             host_visual: Cell::new(None),
@@ -1121,11 +1125,12 @@ impl X11NativeViews {
     fn apply_click_catch(&self, attached: &mut AttachedView) -> bool {
         let wanted = attached.view_alive
             && attached.placement.is_some()
-            && self
-                .input
-                .borrow()
-                .as_deref()
-                .is_some_and(catches_page_clicks);
+            && (self.view_with_keys.get() != Some(attached.id)
+                || self
+                    .input
+                    .borrow()
+                    .as_deref()
+                    .is_some_and(catches_page_clicks));
         if wanted == attached.catches_clicks {
             return false;
         }
@@ -1243,6 +1248,7 @@ impl X11NativeViews {
                     self.focus_view(focused);
                 }
             }
+            self.move_keys_off_window();
         }
         if changed || repainted || input_changed {
             self.xcb.flush().log_err();
@@ -1291,7 +1297,7 @@ impl X11NativeViews {
             .map(|attached| attached.container)
     }
 
-    pub(crate) fn focus_for_context_press(&self, press: &xproto::ButtonPressEvent) {
+    pub(crate) fn focus_for_page_press(&self, press: &xproto::ButtonPressEvent) {
         if !self.views.borrow().iter().any(|attached| {
             attached.container == press.event
                 && attached.view == press.child
@@ -1304,6 +1310,7 @@ impl X11NativeViews {
             return;
         };
         if focus.focus == self.window
+            || self.is_key_window(focus.focus)
             || (focus.focus != press.child && self.id_for_view(focus.focus).is_some())
         {
             self.xcb
@@ -1312,7 +1319,7 @@ impl X11NativeViews {
         }
     }
 
-    fn focus_view(&self, id: NativeViewId) {
+    fn focus_view(&self, id: NativeViewId) -> bool {
         let target = self
             .views
             .borrow()
@@ -1325,7 +1332,74 @@ impl X11NativeViews {
             self.xcb
                 .set_input_focus(xproto::InputFocus::PARENT, view, x11rb::CURRENT_TIME)
                 .log_err();
+            self.note_view_with_keys(Some(id));
         }
+        target.is_some()
+    }
+
+    pub(crate) fn is_key_window(&self, window: xproto::Window) -> bool {
+        self.key_window.get() == Some(window)
+    }
+
+    fn create_key_window(&self) -> anyhow::Result<xproto::Window> {
+        let key_window = self.xcb.generate_id()?;
+        self.xcb
+            .create_window(
+                0,
+                key_window,
+                self.window,
+                -1,
+                -1,
+                1,
+                1,
+                0,
+                xproto::WindowClass::INPUT_ONLY,
+                x11rb::COPY_FROM_PARENT,
+                &xproto::CreateWindowAux::new()
+                    .event_mask(xproto::EventMask::KEY_PRESS | xproto::EventMask::KEY_RELEASE),
+            )?
+            .check()?;
+        self.xcb.map_window(key_window)?;
+        Ok(key_window)
+    }
+
+    fn note_view_with_keys(&self, id: Option<NativeViewId>) {
+        if self.view_with_keys.replace(id) == id {
+            return;
+        }
+        for attached in self.views.borrow_mut().iter_mut() {
+            self.apply_click_catch(attached);
+        }
+    }
+
+    fn focus_key_window(&self) {
+        if self.key_window.get().is_none() {
+            self.key_window.set(self.create_key_window().log_err());
+        }
+        self.xcb
+            .set_input_focus(
+                xproto::InputFocus::PARENT,
+                self.key_window.get().unwrap_or(self.window),
+                x11rb::CURRENT_TIME,
+            )
+            .log_err();
+        self.note_view_with_keys(None);
+    }
+
+    pub(crate) fn move_keys_off_window(&self) {
+        if !self.has_views() {
+            return;
+        }
+        let Ok(Ok(focus)) = self.xcb.get_input_focus().map(|cookie| cookie.reply()) else {
+            return;
+        };
+        if focus.focus != self.window {
+            return;
+        }
+        if !self.focused.get().is_some_and(|id| self.focus_view(id)) {
+            self.focus_key_window();
+        }
+        self.xcb.flush().log_err();
     }
 
     fn input_focus_ancestors(&self) -> Vec<xproto::Window> {
@@ -1357,16 +1431,14 @@ impl X11NativeViews {
     pub(crate) fn set_focused(&self, id: Option<NativeViewId>) {
         self.focused.set(id);
         match id {
-            Some(id) => self.focus_view(id),
+            Some(id) => {
+                self.focus_view(id);
+            }
             None => {
                 if self.input_focus_is_in_a_view() {
-                    self.xcb
-                        .set_input_focus(
-                            xproto::InputFocus::PARENT,
-                            self.window,
-                            x11rb::CURRENT_TIME,
-                        )
-                        .log_err();
+                    self.focus_key_window();
+                } else {
+                    self.move_keys_off_window();
                 }
             }
         }
@@ -1398,6 +1470,7 @@ impl X11NativeViews {
     }
 
     pub(crate) fn notify_focused(&self, id: NativeViewId) {
+        self.note_view_with_keys(Some(id));
         if self.focused.get() == Some(id) {
             return;
         }
