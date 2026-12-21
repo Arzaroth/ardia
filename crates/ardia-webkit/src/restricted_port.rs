@@ -10,9 +10,13 @@ const RESTRICTED_PORTS: &[u16] = &[
 ];
 
 pub fn is_restricted_port(url: &str) -> bool {
-    url::Url::parse(url).is_ok_and(|u| {
-        matches!(u.scheme(), "http" | "https")
-            && u.port()
-                .is_some_and(|port| RESTRICTED_PORTS.contains(&port))
-    })
+    restricted_port(url).is_some()
+}
+
+pub fn restricted_port(url: &str) -> Option<u16> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    parsed.port().filter(|port| RESTRICTED_PORTS.contains(port))
 }

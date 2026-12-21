@@ -178,7 +178,10 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
 - **Tables** (`infra/telemetry/clickhouse/schema.sql`): `telemetry.events` is the one to query (PostHog's
   shape: `uuid, event, distinct_id, session_id, timestamp, properties Map, elements_chain, source`). It unions
   `otel_logs` (new data) and `posthog_events` (PostHog Cloud history, 2026-09-29 09:04 → 2026-09-30).
-  `telemetry.logs` holds plain warnings/errors from the site and app (kept 90 days).
+  `telemetry.logs` holds plain warnings/errors from the site and app (kept 90 days). The macOS WebKit page logs
+  one warning, `main-frame load finished blank`, when a load that started on an http or https address finishes on
+  `about:blank` (the macOS 26 restricted-port blank tab, #8467), with only `scheme`, `restricted_port`, `port`
+  (only when it is on the restricted list), `tab_id` and `os_version`; never the address, host or path.
   `telemetry.replay_sessions` has one row per recorded session. Events are kept; replays 30 days.
 - **Reading it:** `~/.config/ardia/telemetry.env` (not in git, mode 600) has the read-only ClickHouse user
   and the replay token. Use `node scripts/telemetry-sql.mjs "<SQL>"`, `node scripts/update-checks.mjs`, and

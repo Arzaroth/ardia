@@ -5,6 +5,7 @@ use ardia_telemetry::counted;
 
 pub mod answer;
 pub mod autofill;
+pub mod blank_finish;
 pub mod certs;
 pub mod content_rules;
 pub use platform::context_menu;

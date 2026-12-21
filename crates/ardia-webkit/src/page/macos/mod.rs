@@ -125,6 +125,7 @@ pub struct Ivars {
     first_load: FirstLoadSlot,
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
     own_requests: RefCell<OwnNavigations<String>>,
+    provisional_web_target: Cell<Option<crate::blank_finish::WebTarget>>,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -182,6 +183,7 @@ impl Ivars {
             first_load: FirstLoadSlot::default(),
             own_navigations: RefCell::new(OwnNavigations::default()),
             own_requests: RefCell::new(OwnNavigations::default()),
+            provisional_web_target: Cell::new(None),
         }
     }
 }
@@ -340,6 +342,22 @@ impl PageDelegate {
             current.take();
         }
         matches
+    }
+
+    fn note_provisional_web_target(&self, web: &WKWebView) {
+        self.ivars()
+            .provisional_web_target
+            .set(crate::blank_finish::WebTarget::of(&current_url(web)));
+    }
+
+    fn report_blank_finish(&self, web: &WKWebView) {
+        let Some(target) = self.ivars().provisional_web_target.take() else {
+            return;
+        };
+        let Some(tab) = self.ivars().tab.borrow().clone() else {
+            return;
+        };
+        crate::blank_finish::report_blank_finish(target, &current_url(web), tab.as_str());
     }
 
     fn on_commit(&self, web: &WKWebView, finished_pending: bool) {

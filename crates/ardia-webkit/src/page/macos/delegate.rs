@@ -28,14 +28,16 @@ define_class!(
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
                 drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
+                self.note_provisional_web_target(web);
                 self.queue_navigation();
             }
 
             #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
-            unsafe fn redirected(&self, _web: &WKWebView, navigation: Option<&WKNavigation>) {
+            unsafe fn redirected(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
                 self.ivars()
                     .site_data_navigation
                     .replace(navigation.map(|navigation| navigation.retain()));
+                self.note_provisional_web_target(web);
             }
 
             #[unsafe(method(webView:didCommitNavigation:))]
@@ -45,6 +47,7 @@ define_class!(
 
             #[unsafe(method(webView:didFinishNavigation:))]
             unsafe fn finished(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.report_blank_finish(web);
                 if self.finish_site_data_navigation(navigation) {
                     self.emit(WebKitEvent::PendingLoadEnded);
                 }
