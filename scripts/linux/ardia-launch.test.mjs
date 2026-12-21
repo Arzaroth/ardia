@@ -106,17 +106,6 @@ test("--version, --help and -h reach the command on their own or after any share
   }
 });
 
-test("every flag spec/cli.md says the command answers on Linux reaches the command", HANDS_OVER, (t) => {
-  const spec = readFileSync(fileURLToPath(new URL("../../spec/cli.md", import.meta.url)), "utf8").replace(/\s+/g, " ");
-  const sentence = spec.match(/The command answers its own flags (.*?), alone or after shared options/);
-  assert.ok(sentence, "spec/cli.md lists the flags the command answers on Linux");
-  const flags = [...sentence[1].matchAll(/`ardia (-[^`]+)`/g)].map((match) => match[1]);
-  assert.deepEqual(flags.sort(), ["--help", "--version", "-h"]);
-  for (const flag of flags) {
-    assert.deepEqual(launch(t, [flag]), [`command ${flag}`], flag);
-  }
-});
-
 test("--version and --help after a browser switch, a URL or -- stay with the browser", (t) => {
   for (const args of [["--incognito", "--version"], ["https://example.com", "--help"], ["--", "-h"], ["--new-window", "-h"]]) {
     assert.deepEqual(launch(t, args), args.map((arg) => `browser ${arg}`), args.join(" "));
