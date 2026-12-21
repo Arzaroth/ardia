@@ -20,11 +20,12 @@ Usage: scripts/windows/dev-run.ps1 [options]
 Builds the dev Ardia for Windows and runs it from a persistent app folder, <target>\dev-app\Ardia, that is
 assembled once per engine and then only has ArdiaApp.dll swapped:
   cold (no folder, or its key is stale): fetches the prebuilt engine pinned in scripts/windows/engine/prebuilt.json
-       into <target>\dev-engine (one per pin) and assembles it with assemble-gpui.ps1 -TestBuild
+       into <target>\dev-engine (one per pin), prepares the release build's pinned uBlock Origin
+       with Git Bash and Python, and assembles both with assemble-gpui.ps1 -TestBuild
   warm (every run): builds ardia-app-host, quits the dev Ardia running from that folder, copies the new
        ardia_app_host.dll over ArdiaApp.dll and starts it again on a scratch profile
-The key changes with the engine pin and with assemble-gpui.ps1, gpui-layout.ps1, launcher-identity.ps1 or
-Ardia.ico, or with -Rebundle.
+The key changes with the engine pin and with assemble-gpui.ps1, gpui-layout.ps1, launcher-identity.ps1,
+Ardia.ico and the pinned uBlock package. Use -Rebundle to force assembly.
 
 Dev builds start with ARDIA_HOT_RELOAD=1, so a dev-tokens.json saved in the profile folder restyles the running
 app (colors, spacing, radii, glass, motion and layout tokens) without a rebuild.
@@ -91,8 +92,29 @@ if (-not $prebuilt.key -or -not $prebuilt.$cpu) { throw "scripts/windows/engine/
 $engineCache = Join-Path $targetDir "dev-engine"
 $engineDir = Join-Path $engineCache ("{0}-{1}" -f $prebuilt.key.Substring(0, 12), $cpu)
 
+$uboScript = Join-Path $repo "crates\ardia-app\resources\ubo.sh"
+
+function Get-DevUbo {
+  $gitRoot = Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)
+  $bash = Join-Path $gitRoot "bin\bash.exe"
+  if (-not (Test-Path -LiteralPath $bash)) { throw "Git for Windows with Bash is required to package uBlock Origin" }
+  $vendor = Join-Path $targetDir "dev-ubo"
+  New-Item -ItemType Directory -Force -Path $vendor | Out-Null
+  $lock = [IO.File]::Open((Join-Path $vendor "bundle.lock"), "OpenOrCreate", "ReadWrite", "None")
+  try {
+    $scriptFile = Join-Path $vendor "ubo.sh"
+    [IO.File]::WriteAllText($scriptFile, [IO.File]::ReadAllText($uboScript).Replace("`r`n", "`n"))
+    & (Join-Path $gitRoot "usr\bin\env.exe") UBO_LOCKED=1 PYTHONUTF8=1 "UBO_VENDOR_DIR=$($vendor.Replace('\', '/'))" $bash ($scriptFile.Replace('\', '/')) | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Unable to prepare the pinned uBlock Origin extension" }
+    return Join-Path $vendor "ubo\ext"
+  } finally {
+    $lock.Dispose()
+  }
+}
+
 function Get-AppKey {
   $inputs = @(
+    $uboScript,
     (Join-Path $PSScriptRoot "assemble-gpui.ps1"),
     (Join-Path $PSScriptRoot "gpui-layout.ps1"),
     (Join-Path $PSScriptRoot "launcher-identity.ps1"),
@@ -222,12 +244,14 @@ function Update-App {
   if (-not (Test-Path -LiteralPath $builtDll -PathType Leaf)) { throw "$builtDll isn't built; drop -SkipBuild" }
   $wantedKey = Get-AppKey
   $currentKey = if (Test-Path -LiteralPath $keyFile) { (Get-Content -LiteralPath $keyFile -Raw).Trim() } else { "" }
-  if ($Rebundle -or $currentKey -ne $wantedKey -or -not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+  if ($Rebundle -or $currentKey -ne $wantedKey -or -not (Test-Path -LiteralPath $launcher -PathType Leaf) -or -not (Test-GpuiBlocker $app)) {
     Get-Engine
+    $ubo = Get-DevUbo
     $partial = "$app.partial"
     if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Recurse -Force }
     Say "assembling $app once"
-    & (Join-Path $PSScriptRoot "assemble-gpui.ps1") -Engine $engineDir -AppDll $builtDll -Out $partial -TestBuild -LauncherName $GpuiLayout.Launcher | Out-Null
+    & (Join-Path $PSScriptRoot "assemble-gpui.ps1") -Engine $engineDir -AppDll $builtDll -UboDir $ubo -Out $partial -TestBuild -LauncherName $GpuiLayout.Launcher | Out-Null
+    if (-not (Test-GpuiBlocker $partial)) { throw "The assembled app is missing uBlock Origin or its fingerprint" }
     Stop-DevArdia
     if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
     Rename-Item -LiteralPath $partial -NewName (Split-Path -Leaf $app)

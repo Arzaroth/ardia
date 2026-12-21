@@ -31,6 +31,13 @@ New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 try {
   $good = New-ValidLayout (Join-Path $scratch "good")
 
+  $incomplete = Join-Path $scratch "incomplete"
+  New-Item -ItemType Directory -Force -Path (Join-Path $incomplete "Resources\Extensions\ublock") | Out-Null
+  Check "legacy dev builds without uBlock need reassembly" $false (Test-GpuiBlocker $incomplete)
+  [IO.File]::WriteAllText((Join-Path $incomplete "Resources\Extensions\ublock\manifest.json"), "{}")
+  Check "a missing uBlock fingerprint needs reassembly" $false (Test-GpuiBlocker $incomplete)
+  Check "the assembled blocker can be reused" $true (Test-GpuiBlocker $good)
+
   Check "valid GPUI layout reports no problems" 0 (Get-GpuiLayoutProblems $good).Count
 
   $manifest = Join-Path $scratch "ardia-gpui-files.txt"

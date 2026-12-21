@@ -210,6 +210,12 @@ function Get-GpuiInstalledFiles {
   )
 }
 
+function Test-GpuiBlocker([string]$root) {
+  $extensions = Join-Path $root "Resources\Extensions"
+  return (Test-Path -LiteralPath (Join-Path $extensions "ublock\manifest.json") -PathType Leaf) -and
+         (Test-Path -LiteralPath (Join-Path $extensions "ublock.fingerprint") -PathType Leaf)
+}
+
 function Get-GpuiLayoutProblems([string]$root, [switch]$AllowTestBuild) {
   $problems = @()
   if (-not (Test-Path -LiteralPath $root -PathType Container)) { return ,@("'$root' is not a folder") }
