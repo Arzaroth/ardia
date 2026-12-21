@@ -814,8 +814,10 @@ four calls in `engine/ardiacore-linux` (an engine change, so a new engine), and 
 `category` (`main`, `little`, `private`, `settings`, `onboarding`, `import`, `intro`, `inspector`), `platform_key`, `platform_main`, `gpui_active`, `ardia_focused`,
 `visible`, `display_link_attached`, `drawables_parked`, `pending_presents`, `first_frame_drawn`, `frame_count`,
 `last_frame_age_ms`, `queued_keys` and `renderer`. On the Mac `renderer` says which presentation path the window's
-Metal renderer is on and what it holds back: `presentation` (`idle_detached` or `animated_display_link`),
-`gesture_mode`, `pending_material_motion`, `presents_with_transaction`, `uses_chrome_surfaces`, `chrome_surfaces_bound`,
+Metal renderer is on and what it holds back: `presentation` (`idle_detached`, `animated_display_link`, or
+`cv_display_link` while a pre-macOS 14 `CVDisplayLink` drives it), `gesture_mode`, `pending_material_motion`,
+`presents_with_transaction` (whether the layer presents with the Core Animation transaction, which a chrome transaction or
+bound chrome surfaces also turn on), `uses_chrome_surfaces`, `chrome_surfaces_bound`,
 `observing_commit` (a deferred present waits for the next Core Animation commit), `unpresented_frames`,
 `unavailable_drawables`, `deferred_presents_pending`, `deferred_presents_presented`, `deferred_presents_superseded`,
 `link_frames_deferred` (display link frames dropped because glass layers moved), `composited_frames`, `composited_live`

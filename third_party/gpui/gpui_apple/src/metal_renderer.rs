@@ -1801,6 +1801,11 @@ impl MetalRenderer {
     }
 
     #[allow(missing_docs)]
+    pub fn presents_in_transaction(&self) -> bool {
+        self.transaction_enabled()
+    }
+
+    #[allow(missing_docs)]
     pub fn chrome_surfaces_bound(&self) -> bool {
         self.chrome_surfaces.is_bound()
     }

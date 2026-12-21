@@ -3928,7 +3928,7 @@ impl PlatformWindow for MacWindow {
                     "attached": false,
                 }),
             },
-            "renderer": {
+            "renderer": renderer_health::with_health(serde_json::json!({
                 "display_link_attached": state.renderer.is_display_link_attached(),
                 "presents_with_transaction": state.renderer.presents_with_transaction(),
                 "material_change_presents": state.material_change_presents,
@@ -3945,8 +3945,7 @@ impl PlatformWindow for MacWindow {
                 "traffic_light_pending": state.traffic_light_requests.pending().is_some(),
                 "traffic_light_stale_dropped": state.traffic_light_requests.stale_dropped(),
                 "layer": layer,
-            },
-            "health": renderer_health::json(&renderer_health::of(&state)),
+            }), &renderer_health::of(&state)),
             "composited_groups": {
                 "frames": state.renderer.composited_frames(),
                 "shown": state.composited_groups.shown(),
