@@ -66,7 +66,9 @@ pub(super) fn clear_covered_spot(
             return;
         }
         let dragging = cx.has_active_drag();
-        if dragging && probe.uncovered_at(window.mouse_position(), window) {
+        let at = window.mouse_position();
+        let left = probe.bounds().is_some_and(|area| !area.contains(&at));
+        if dragging && (left || probe.uncovered_at(at, window)) {
             return;
         }
         if dragging {

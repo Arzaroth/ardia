@@ -474,7 +474,8 @@ fn check_bar_cover(cx: &mut TestAppContext, into_folder: bool, moves: bool) {
     let ui = cx.update(|cx| crate::bookmarks_bar::ui_for(&browser.window, cx));
     let target = browser.bounds(cx, "bookmarks-bar-item:Work").unwrap();
     let at = if into_folder {
-        target.center()
+        let lifted = source.size.width + crate::scale::px(crate::bookmarks_bar::fit::ITEM_GAP);
+        gpui::point(target.center().x - lifted, target.center().y)
     } else {
         gpui::point(target.right() - gpui::px(2.), target.center().y)
     };
@@ -533,6 +534,84 @@ fn check_bar_cover(cx: &mut TestAppContext, into_folder: bool, moves: bool) {
         None,
         "a drag over an overlay aims at nothing on the bar under it"
     );
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_drop_aimed_in_the_overflow_menu_outlives_the_bars_own_check(cx: &mut TestAppContext) {
+    use crate::bookmarks_bar::Panel;
+    use crate::bookmarks_bar::fit::{Rect, Spot};
+
+    let browser = Browser::open(cx);
+    seed(&browser);
+    let profile = profile(&browser);
+    for index in 0..40 {
+        edits::add_url_to_bar(
+            browser.host.store(),
+            &profile,
+            &format!("Bookmark {index}"),
+            &format!("https://site{index}.example/"),
+        )
+        .unwrap();
+    }
+    show_bar(&browser, cx);
+    let source = browser.bounds(cx, "bookmarks-bar-item:Alpha").unwrap();
+    let ui = cx.update(|cx| crate::bookmarks_bar::ui_for(&browser.window, cx));
+    let root = browser
+        .host
+        .store()
+        .snapshot()
+        .bookmarks_of(&profile)
+        .unwrap()
+        .bar();
+    let bar = browser.bounds(cx, "bookmarks-bar").unwrap();
+    let overflow = Panel {
+        key: crate::bookmarks_bar::panel_key(&root, 20),
+        parent: root,
+        from: 20,
+        anchor: Rect {
+            x: crate::scale::points(bar.center().x),
+            y: crate::scale::points(bar.top()),
+            w: 0.,
+            h: crate::scale::points(bar.size.height),
+        },
+        level: 0,
+    };
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_down(
+        source.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.simulate_mouse_move(
+        source.center() + gpui::point(gpui::px(12.), gpui::px(0.)),
+        Some(gpui::MouseButton::Left),
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    cx.update(|cx| {
+        ui.update(cx, |ui, cx| {
+            ui.open_panel(overflow, true);
+            cx.notify();
+        })
+    });
+    browser.redraw(cx);
+    let menu = browser.bounds(cx, "bookmark-folder-menu:0").unwrap();
+    let at = gpui::point(menu.center().x, menu.top() + gpui::px(40.));
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_move(at, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    visual.run_until_parked();
+    let aimed = cx.update(|cx| ui.read(cx).spot.clone());
+    assert!(
+        matches!(&aimed, Some(Spot::Slot { .. } | Spot::Into(_))),
+        "the drag aims inside the overflow menu"
+    );
+    browser.redraw(cx);
+    browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    browser.redraw(cx);
+    assert_eq!(cx.update(|cx| ui.read(cx).spot.clone()), aimed);
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
     visual.run_until_parked();

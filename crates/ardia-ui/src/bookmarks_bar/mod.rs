@@ -1309,7 +1309,7 @@ impl RenderOnce for BarView {
                 .as_ref()
                 .is_some_and(|id| *id == other_root || children.contains(id));
         if aims_here {
-            clear_covered_spot(&ctx, &probe, spot.clone(), 0, window, || {});
+            clear_covered_spot(&ctx, &probe, spot, 0, window, || {});
         }
         div()
             .id("bookmarks-bar")
