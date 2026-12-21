@@ -132,7 +132,10 @@ export function reachableHarnesses(root, entry, cfg = linuxCfg()) {
         const source = text.slice(start + 1, end - 1).trim();
         TOKEN.lastIndex = end;
         if (match[0] === "#[") pending.push(source);
-        else if (!readAttributes([source], cfg).enabled) return;
+        else if (!readAttributes([source], cfg).enabled) {
+          if (!scopes.length) return;
+          scopes.at(-1).enabled = false;
+        }
       } else if (token.include) {
         const attributes = readAttributes(pending, cfg);
         pending = [];

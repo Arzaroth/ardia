@@ -106,6 +106,14 @@ test("a proof CI's Linux build would compile out isn't counted as run, but is st
   assert.deepEqual(declaredHarnesses(root, ["lib.rs"]).map((found) => found.fn).sort(), ["elsewhere", "in_tests", "on_mac", "plain"]);
 });
 
+test("a false inner cfg turns off its own module, not the rest of the file", (t) => {
+  const root = tree(t, {
+    "lib.rs": `mod tests {\n#![cfg(test)]\n${proof("hidden")}}\n${proof("real")}mod file;\n`,
+    "file.rs": `#![cfg(test)]\n${proof("whole_file")}`,
+  });
+  assert.deepEqual(names(root, "lib.rs"), ["real"]);
+});
+
 test("strings, comments, characters and raw strings never open a module", (t) => {
   const root = tree(t, {
     "lib.rs": [
@@ -169,6 +177,8 @@ test("a change runs the suites that compile it and no others", () => {
   assert.deepEqual(affected("crates/ardia-app/src/reconcile/placement.rs"), ["app"]);
   assert.ok(affected("packages/core-rs/crates/ardia-sync-core/src/keys.rs").includes("state"), "ardia-state builds against ardia-sync-core");
   assert.ok(affected("third_party/gpui/gpui_apple/src/metal_renderer/transaction_wait.rs").includes("desktop-transitions"));
+  assert.deepEqual(affected("crates/ardia-webkit/assets/webkit/logins.js"), ["webkit"], "include_str! makes an asset a build input");
+  assert.deepEqual(affected("crates/ardia-state/README.md", "crates/ardia-state/tests/store_scale.rs"), []);
   const core = affected("packages/core-rs/Cargo.toml");
   assert.ok(core.includes("crypto") && core.includes("state") && !core.includes("app"), core.join());
   assert.ok(affected("Cargo.toml").includes("state"), "crates inherit their dependencies from the workspace manifest");
