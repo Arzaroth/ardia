@@ -3,9 +3,12 @@
 #include <memory>
 
 #include "ardia/win/hooks.h"
+#include "ardia/win/page_links.h"
+#include "ardia/win/page_links_internal.h"
 #include "ardia/win/tab_state.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/views/renderer_context_menu/render_view_context_menu_views.h"
+#include "chrome/grit/generated_resources.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -20,7 +23,6 @@ constexpr int kOpenLinkInProfileItems = 100;
 
 bool AppCannotDo(int command) {
   switch (command) {
-    case IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW:
     case IDC_ROUTE_MEDIA:
     case IDC_CONTENT_CONTEXT_OPENLINKINPROFILE:
     case IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE:
@@ -50,10 +52,35 @@ class HostedPageMenu : public RenderViewContextMenuViews {
 
   void Show() override {
     LeaveOutWhatTheAppCannotDo();
+    const auto new_tab =
+        menu_model_.GetIndexOfCommandId(IDC_CONTENT_CONTEXT_OPENLINKNEWTAB);
+    const auto split =
+        menu_model_.GetIndexOfCommandId(IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW);
+    if (new_tab && CanSplitLink()) {
+      if (!split) {
+        menu_model_.InsertItemWithStringIdAt(
+            *new_tab + 1, IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW,
+            IDS_CONTENT_CONTEXT_OPENLINKSPLITVIEW);
+      }
+    } else if (split) {
+      menu_model_.RemoveItemAt(*split);
+    }
     if (ToolkitDelegate* toolkit = toolkit_delegate()) {
       toolkit->Init(&menu_model_);
     }
     RenderViewContextMenuViews::Show();
+  }
+
+  void ExecuteCommand(int command_id, int event_flags) override {
+    if (command_id != IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW) {
+      RenderViewContextMenuViews::ExecuteCommand(command_id, event_flags);
+      return;
+    }
+    if (CanSplitLink() && IsCommandIdEnabled(command_id)) {
+      if (auto* links = PageLinks::FromWebContents(GetWebContents())) {
+        links->OpenSplit(params().link_url);
+      }
+    }
   }
 
  protected:
@@ -67,6 +94,12 @@ class HostedPageMenu : public RenderViewContextMenuViews {
   }
 
  private:
+  bool CanSplitLink() const {
+    const auto& url = params().link_url;
+    return links::Web(url) && url.spec().size() <= links::kLongestUrl &&
+           PageLinks::FromWebContents(GetWebContents());
+  }
+
   void LeaveOutWhatTheAppCannotDo() {
     for (size_t i = menu_model_.GetItemCount(); i-- > 0;) {
       if (AppCannotDo(menu_model_.GetCommandIdAt(i))) {

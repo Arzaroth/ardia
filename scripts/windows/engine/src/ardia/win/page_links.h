@@ -50,6 +50,7 @@ class PageLinks : public content::WebContentsObserver,
   void ReattachForTest();
   void RendererReady();
   void ResampleTheme();
+  void OpenSplit(const GURL& url);
   bool TakeNewTabLink(
       const std::vector<GURL>& urls,
       const std::optional<content::GlobalRenderFrameHostToken>& initiator_frame);

@@ -177,6 +177,7 @@ source_set("win") {
     "//ui/display",
     "//ui/views/controls/webview",
     "//base",
+    "//chrome:strings",
     "//chrome/app:command_ids",
     "//chrome/browser",
     "//chrome/browser/ardia",

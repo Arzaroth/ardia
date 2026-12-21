@@ -55,11 +55,7 @@ void PageLinks::PeekLink(const base::DictValue& data,
   }
   up.used_seq = up.seq;
   if (action == "split") {
-    base::DictValue payload;
-    payload.Set("url", url.spec());
-    payload.Set("disposition", "split");
-    payload.Set("userGesture", true);
-    OpenWindow(std::move(payload));
+    OpenSplit(url);
     return;
   }
   gfx::PointF point = up.point;
@@ -131,6 +127,14 @@ void PageLinks::FallBack(const base::DictValue& data,
   base::DictValue payload;
   payload.Set("url", url.spec());
   payload.Set("disposition", "background");
+  payload.Set("userGesture", true);
+  OpenWindow(std::move(payload));
+}
+
+void PageLinks::OpenSplit(const GURL& url) {
+  base::DictValue payload;
+  payload.Set("url", url.spec());
+  payload.Set("disposition", "split");
   payload.Set("userGesture", true);
   OpenWindow(std::move(payload));
 }

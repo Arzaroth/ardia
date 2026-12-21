@@ -78,6 +78,22 @@ class DesktopHostParityTests(unittest.TestCase):
     def win_dispatch(self, kind):
         return body(self.win_host, rf'void Host::Dispatch{kind}Op\(')
 
+    def test_page_menu_uses_the_same_split_request_as_a_modified_click(self):
+        menu = strip_comments((WIN / 'context_menu.cc').read_text())
+        links = strip_comments((WIN / 'page_links_peek.cc').read_text())
+        command = 'IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW'
+        self.assertNotIn(command, body(menu, r'bool AppCannotDo\('))
+        execute = body(menu, r'void ExecuteCommand\(')
+        self.assertIn(command, execute)
+        self.assertIn('IsCommandIdEnabled(command_id)', execute)
+        self.assertIn('OpenSplit(params().link_url)', execute)
+        self.assertIn('links::Web(url)', body(menu, r'bool CanSplitLink\('))
+        self.assertIn('OpenSplit(url)', body(links, r'void PageLinks::PeekLink\('))
+        split = body(links, r'void PageLinks::OpenSplit\(')
+        self.assertIn('payload.Set("disposition", "split")', split)
+        self.assertIn('payload.Set("userGesture", true)', split)
+        self.assertIn('OpenWindow(std::move(payload))', split)
+
     def test_both_hosts_fall_through_to_every_shared_dispatcher(self):
         for host, window, engine, refusal in (
             ('linux', self.linux_dispatch('Window'), self.linux_dispatch('Engine'), 'reply.SendError("unsupported")'),
