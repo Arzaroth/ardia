@@ -133,6 +133,7 @@ public final class WebTab: NSObject {
       pendingURL = url
       pendingState = nil
       state.url = url
+      updateSecurity(url: url, hasOnlySecureContent: false)
     }
   }
 
@@ -166,11 +167,18 @@ public final class WebTab: NSObject {
   }
 
   public func visitDespiteCertificate() {
-    guard let refusedSite, let url = state.failure?.failingURL else { return }
+    if let url = acceptCertificateException() { load(url) }
+  }
+
+  func acceptCertificateException() -> URL? {
+    guard let refusedSite, let url = state.failure?.failingURL else { return nil }
     session?.allowCertificate(refusedSite, isPrivate: isPrivate)
+    if session?.certificateExceptions.covers(state.url, isPrivate: isPrivate) == true {
+      state.security = .notSecure
+    }
     self.refusedSite = nil
     state.failure = nil
-    load(url)
+    return url
   }
 
   public func presentFind(query: String? = nil) {
@@ -332,7 +340,7 @@ public final class WebTab: NSObject {
   func captureSnapshot() {
     snapshotTask?.cancel()
     snapshotTask = nil
-    guard !isPeek, let webView, webView.bounds.width > 0 else { return }
+    guard !isPeek, state.hasPainted, let webView, webView.bounds.width > 0 else { return }
     let configuration = WKSnapshotConfiguration()
     let scale = webView.traitCollection.displayScale > 0 ? webView.traitCollection.displayScale : 3
     configuration.snapshotWidth = NSNumber(value: Double(min(webView.bounds.width, CGFloat(TabSnapshotStore.pixelWidth) / scale)))
@@ -366,9 +374,9 @@ public final class WebTab: NSObject {
     guard screenProbe == nil, !state.isOnScreen, let webView, webView.window != nil, state.hasPainted else { return }
     screenProbe = Task { [weak self, weak webView] in
       guard !Task.isCancelled else { return }
-      if let id = self?.id, self?.session?.snapshots.image(for: id) != nil {
+      if let id = self?.id, self?.session?.snapshots.snapshot(for: id) != nil {
         await PageReveal.wait(forFrames: { ready in
-          webView?.callAsyncJavaScript(PageScripts.nextFrames, arguments: [:], in: nil, in: .defaultClient) { _ in ready() }
+          webView?.callAsyncJavaScript(PageScripts.paintedFrames, arguments: [:], in: nil, in: .defaultClient) { _ in ready() }
         })
       }
       guard let self, !Task.isCancelled else { return }
@@ -485,6 +493,7 @@ public final class WebTab: NSObject {
     session?.blocker.forget(view.configuration.userContentController)
     view.removeFromSuperview()
     loadedView = nil
+    committedGeneration = 0
     state.hasPainted = false
     hasInstalledZap = false
   }
@@ -578,8 +587,22 @@ public final class WebTab: NSObject {
 
   private func securityChanged() {
     guard let webView else { return }
-    let exception = session?.certificateExceptions.covers(webView.url, isPrivate: isPrivate) ?? false
-    let security = PageSecurity.of(url: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent, hasCertificateException: exception)
+    updateSecurity(url: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent)
+  }
+
+  func refreshPendingSecurity() {
+    guard committedGeneration == 0, state.security == .none,
+      let url = webView?.url ?? state.url, url.scheme?.lowercased() == "https" else { return }
+    updateSecurity(url: url, hasOnlySecureContent: false)
+  }
+
+  func updateSecurity(url: URL?, hasOnlySecureContent: Bool) {
+    let security = PageSecurity.of(
+      url: url,
+      hasOnlySecureContent: hasOnlySecureContent,
+      hasCertificateException: session?.certificateExceptions.covers(url, isPrivate: isPrivate) ?? false,
+      beforeFirstCommit: committedGeneration == 0
+    )
     if state.security != security { state.security = security }
   }
 
@@ -837,7 +860,11 @@ extension WebTab: WKNavigationDelegate {
     let failingURL = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? (provisional ? nil : webView.url)
     let certificate = Self.leafCertificate(of: Self.trust(in: error.userInfo[NSURLErrorFailingURLPeerTrustErrorKey]))
     guard let failure = PageFailure.from(domain: error.domain, code: error.code, failingURL: failingURL, hasCertificate: certificate != nil) else { return }
-    refusedSite = failure.canVisitAnyway ? UntrustedSite(url: failingURL, certificate: certificate) : nil
+    showFailure(failure, certificate: certificate)
+  }
+
+  func showFailure(_ failure: PageFailure, certificate: Data?) {
+    refusedSite = failure.canVisitAnyway ? UntrustedSite(url: failure.failingURL, certificate: certificate) : nil
     state.failure = refusedSite == nil && failure.kind == .notPrivate ? PageFailure(
       kind: failure.kind, title: failure.title, message: failure.message, failingURL: failure.failingURL, canVisitAnyway: false
     ) : failure
