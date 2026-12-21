@@ -1062,6 +1062,32 @@ mod tests {
     }
 
     #[test]
+    fn the_host_ends_at_the_first_slash_query_or_fragment_and_its_labels_are_checked() {
+        for (typed, opens) in [
+            ("example.com./x", Some("https://example.com./x")),
+            ("example.com../x", None),
+            ("example.com:123456/x", None),
+            ("[::1]:", None),
+            ("[::1]./", Some("http://[::1]./")),
+            ("LOCALHOST:3000", Some("http://LOCALHOST:3000")),
+            ("-a.com", None),
+            ("a-.com", None),
+            ("a.1com/", None),
+            ("my-site.xn--p1ai", Some("https://my-site.xn--p1ai")),
+            (
+                "my-blog-post.another-post.third-post.fourth-post.fifth-post:",
+                None,
+            ),
+            (
+                "my-blog-post.another-post.third-post.dev/",
+                Some("https://my-blog-post.another-post.third-post.dev/"),
+            ),
+        ] {
+            assert_eq!(fixup_url(typed).as_deref(), opens, "{typed}");
+        }
+    }
+
+    #[test]
     fn schemes_files_and_internal_pages() {
         assert_eq!(
             fixup_url("https://Example.com/A B"),
