@@ -200,6 +200,8 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   const workflow = YAML.parse(text);
   assert.equal(workflow.env.KANI_VERSION, readRegistry().kani);
   assert.ok(workflow.on.schedule.length, "every suite runs on a schedule");
+  const checkout = workflow.jobs.plan.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(checkout.with["sparse-checkout"], undefined, "the coverage check has to see every tracked source");
   const folders = workflow.on.pull_request.paths.filter((path) => path.endsWith("/**")).map((path) => path.slice(0, -2));
   const outside = declaredHarnesses(REPO, trackedFiles()).filter(({ file }) => !folders.some((folder) => file.startsWith(folder)));
   assert.deepEqual(outside, []);

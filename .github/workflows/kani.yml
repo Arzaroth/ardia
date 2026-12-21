@@ -63,13 +63,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
           filter: blob:none
-          sparse-checkout: |
-            .github/workflows
-            crates
-            packages/core-rs
-            scripts/ci
-            scripts/lib
-            third_party/gpui
       - name: Every proof belongs to a suite
         run: node scripts/ci/kani.mjs check
       - id: plan
