@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Clock } from "./hlc.ts";
 import { syncScope } from "./scope.ts";
@@ -8,6 +8,9 @@ import { emptyScope, type Adapter, type Listing, type ScopeOptions, type ScopeSt
 const text = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 test("the compaction model is wired to the on-demand checks and its mutation", () => {
+  const modelFiles = ["SnapshotPrune.tla", "SnapshotPrune.cfg", "SnapshotChain.cfg", "IdleRemovesSnapshots.cfg"];
+  const missing = modelFiles.filter((file) => !existsSync(new URL(`../model/${file}`, import.meta.url)));
+  assert.deepEqual(missing, [], "sync compaction has no model check: these files are missing from packages/sync/model");
   const spec = text("../model/SnapshotPrune.tla");
   for (const name of ["Recoverable", "VectorsHonest"]) assert.match(spec, new RegExp(`^${name} ==`, "m"), name);
   const scripts = (JSON.parse(text("../package.json")) as { scripts: Record<string, string> }).scripts;
