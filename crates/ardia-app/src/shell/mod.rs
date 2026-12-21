@@ -156,6 +156,7 @@ fn open_placeholder_with_focus(
 fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
     cx.on_window_closed(move |cx, closed| {
         crate::window_watch::closed(closed);
+        crate::mouse_shortcuts::forget_settings_window(closed);
         Shell::window_closed(&coordinator, closed);
         if let Some(window) = coordinator.state_window_for_gpui(closed) {
             coordinator.unregister_gpui_window(window);
@@ -252,6 +253,7 @@ impl Shell {
         follow_platform_focus(&self.coordinator, cx);
         crate::window_watch::pumped(&self.coordinator, &mut self.health_refreshed, cx);
         self.follow_key_utility(cx);
+        crate::window_looks::follow_window_looks(&self.coordinator, cx);
         self.follow_interface_scale(cx);
         if self.apply_effects(cx) {
             return true;

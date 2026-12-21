@@ -116,6 +116,7 @@ pub struct LittleArdiaWindowView {
     pub(crate) backdrop: BackdropDriver,
     removed: bool,
     page_focus_parked: bool,
+    viewless: page_focus::ViewlessPageAsk,
     gpui_window: gpui::WindowId,
     last_bar: Option<CommandBarState>,
     copied: Option<gpui::Task<()>>,
@@ -231,6 +232,7 @@ impl LittleArdiaWindowView {
             backdrop: BackdropDriver::default(),
             removed: false,
             page_focus_parked: false,
+            viewless: page_focus::ViewlessPageAsk::default(),
             gpui_window: window.window_handle().window_id(),
             last_bar: None,
             copied: None,
@@ -334,7 +336,7 @@ impl LittleArdiaWindowView {
             .state
             .active_tab(self.window_id.as_str())
             .is_some_and(|tab| self.shows_current_page(&tab.id));
-        if attached && self.focus.is_focused(window) {
+        if (attached || self.switched_to_viewless_page()) && self.focus.is_focused(window) {
             self.return_focus_to_page(window, cx);
         }
         if let Some(ardia_state::windows::Popover::Custom(name)) = &little.chrome.popover
@@ -1318,7 +1320,7 @@ impl LittleArdiaWindowView {
             titled_by_desktop: crate::window::caption_buttons::titled_by_desktop(window),
             page_full_screen: false,
             has_sidebar: false,
-            field_hidden: false,
+            address: crate::window::layout::AddressChrome::Field,
             window_radius,
             window_edge_radius: window_corner.current,
         });

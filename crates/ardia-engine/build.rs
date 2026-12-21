@@ -139,6 +139,7 @@ fn build_bridge(manifest: &Path, repo: &Path) {
         "code_range.h",
         "shortcut_characters.h",
         "shortcut_characters.mm",
+        "tab_adopt.h",
     ] {
         println!("cargo:rerun-if-changed=src/macos/{file}");
     }

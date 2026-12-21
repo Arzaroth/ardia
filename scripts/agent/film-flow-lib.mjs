@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import net from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -11,6 +12,7 @@ import { installedCopy } from "../lib/launchservices.mjs";
 import { appStatus, resolveSha } from "./warm-main-lib.mjs";
 
 export const DEFAULT_FPS = 60;
+export const HIGH_FPS = 120;
 export const CONTROL_PROTOCOL = 4;
 export const SOCKET_NAME = "ArdiaControl.sock";
 export const MAX_DATA_DIR_BYTES = 82;
@@ -42,6 +44,7 @@ const holdSwipeBack = (label) => [
 ];
 
 const MEDIA_PAGE = new URL("./film-flow-media.html", import.meta.url).href;
+const FORK_PAGE = new URL("./film-flow-fork.html", import.meta.url).href;
 const tabListAt = { x: 130, y: 360 };
 const listStep = (phase, dy) => ({ type: "scroll", native: true, ...tabListAt, dx: 0, dy, phase });
 const scrollTabList = (label) => [
@@ -274,6 +277,27 @@ export const SCENARIOS = Object.freeze({
       { label: "scrolled", atSec: 0.85 },
     ],
   },
+  "settings-filter-lists": {
+    name: "settings-filter-lists",
+    description: "Open Settings Filter lists at launch and hold it past the 20 s blocker call while uBlock Origin's start stalls",
+    route: "ardia://settings/filterlists",
+    fps: DEFAULT_FPS,
+    holdSec: 27,
+    window: "settings",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "open_url", params: { url: "ardia://settings/filterlists" }, label: "open-filter-lists" },
+      { type: "wait", ms: 26000, label: "outlast-the-blocker-call" },
+    ],
+    keyframes: [
+      { label: "opened", atSec: 1 },
+      { label: "stalled", atSec: 25 },
+    ],
+  },
   "settings-strip-modes": {
     name: "settings-strip-modes",
     description: "Open Settings Tabs with top tabs and watch the Simple and Genius strip previews loop",
@@ -293,6 +317,40 @@ export const SCENARIOS = Object.freeze({
       { label: "opened", atSec: 0.4 },
       { label: "genius-folding", atSec: 1.6 },
       { label: "genius-playing", atSec: 3.2 },
+    ],
+  },
+  "group-merge": {
+    name: "group-merge",
+    description: "Group two tabs in a second window, then Merge All Windows into the filmed one and watch whether the group arrives whole",
+    route: "ardia://newtab",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "new_tab", params: { url: "ardia://history" }, saveAs: "home", label: "open-home-tab" },
+      { type: "wait", ms: 500, label: "settle-home" },
+      { type: "rpc", method: "windows.create", params: { url: "ardia://bookmarks" }, saveAs: "other", label: "open-other-window" },
+      { type: "rpc", method: "new_tab", params: { window: "$other.id", url: "ardia://downloads", background: true }, saveAs: "second", label: "open-second-tab" },
+      { type: "rpc", method: "new_tab", params: { window: "$other.id", url: "ardia://newtab", background: true }, saveAs: "third", label: "open-third-tab" },
+      {
+        type: "rpc",
+        method: "apply",
+        params: { ops: [{ op: "group.create", tabs: ["$second.tab", "$third.tab"], name: "Reading", color: "blue", pinned: false }] },
+        label: "group-in-other-window",
+      },
+      { type: "wait", ms: 900, label: "settle-before-merge" },
+      { type: "rpc", method: "windows.merge", params: { window: "$home.window" }, label: "merge-all-windows" },
+      { type: "wait", ms: 700, label: "settle-merge" },
+      { type: "rpc", method: "activate_tab", params: { tab: "$home.tab" }, label: "show-home-tab" },
+      { type: "wait", ms: 1400, label: "settle-merged" },
+    ],
+    keyframes: [
+      { label: "alone", atSec: 0.4 },
+      { label: "merged", atSec: 4.0 },
     ],
   },
   "split-view": {
@@ -425,6 +483,36 @@ export const SCENARIOS = Object.freeze({
       { label: "restored", atSec: 1.3 },
     ],
   },
+  "minimalism-top-tabs": {
+    name: "minimalism-top-tabs",
+    description: "With top tabs, turn Minimalism on so the toolbar leaves and only the tabs and the page remain, open the command bar with Cmd+L, then turn Minimalism off again",
+    route: "ardia://history",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "top", autoHideTabs: false, minimalismMode: false, addressBar: "toolbar" },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 600, label: "settle-toolbar" },
+      { type: "rpc", method: "settings.set", params: { values: { minimalismMode: true } }, label: "minimalism-on" },
+      { type: "wait", ms: 700, label: "settle-minimal" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "key", key: "cmd-l" }] }, label: "open-command-bar" },
+      { type: "wait", ms: 700, label: "settle-command-bar" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "key", key: "escape" }] }, label: "dismiss-command-bar" },
+      { type: "wait", ms: 500, label: "settle-dismissed" },
+      { type: "rpc", method: "settings.set", params: { values: { minimalismMode: false } }, label: "minimalism-off" },
+      { type: "wait", ms: 700, label: "settle-restored" },
+    ],
+    keyframes: [
+      { label: "toolbar", atSec: 0.4 },
+      { label: "minimal", atSec: 1.1 },
+      { label: "command-bar", atSec: 1.8 },
+      { label: "dismissed", atSec: 2.4 },
+      { label: "restored", atSec: 3.1 },
+    ],
+  },
   "media-marquee": {
     name: "media-marquee",
     description: "Play a silent clip with a long title in a background tab so the sidebar player's title scrolls, then scroll the tab list: an ambient loop holds still through the gesture and resumes where it stopped",
@@ -459,7 +547,113 @@ export const SCENARIOS = Object.freeze({
       { label: "resumed", atSec: 10.5 },
     ],
   },
+  "page-loading": {
+    name: "page-loading",
+    description: "Open a page whose headers arrive after 1.5 s and whose body then streams for 6 s, so the address-field load fill, the toolbar Stop button and the page loading glow show for the whole load and clear once it ends",
+    route: "ardia://newtab",
+    fixture: "slow-page",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar" },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-start" },
+      { type: "rpc", method: "new_tab", params: { url: "$fixture.url", background: false }, label: "open-slow-page" },
+      { type: "wait", ms: 1000, label: "waiting-for-headers", capture: "waiting" },
+      { type: "wait", ms: 4000, label: "streaming-body", capture: "streaming" },
+      { type: "wait", ms: 4500, label: "settle-loaded", capture: "loaded" },
+    ],
+    keyframes: [
+      { label: "waiting", atSec: 2.5 },
+      { label: "streaming", atSec: 6.5 },
+      { label: "loaded", atSec: 11.0 },
+    ],
+  },
+  "tab-clone": {
+    name: "tab-clone",
+    description: "An agent forks the person's scrolled tab and clicks in its copy: tabs.clone keeps the person's tab active and untouched while the copy carries the same session storage and scroll; before, tabs.duplicate took over the person's view",
+    route: "ardia://newtab",
+    fps: HIGH_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar" },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1200, label: "settle-start" },
+      { type: "rpc", method: "new_tab", params: { url: FORK_PAGE }, saveAs: "page", label: "open-page" },
+      { type: "wait", ms: 1500, label: "settle-page" },
+      { type: "rpc", method: "tabs.input", params: { tab: "$page.tab", action: "wheel", x: 540, y: 400, deltaX: 0, deltaY: 900 }, label: "person-scrolls" },
+      { type: "wait", ms: 1000, label: "settle-scrolled", capture: "scrolled" },
+      {
+        type: "rpc",
+        method: "tabs.clone",
+        params: { tab: "$page.tab" },
+        fallback: { method: "tabs.duplicate", params: { tab: "$page.tab" }, alias: { tabId: "id" } },
+        saveAs: "fork",
+        label: "agent-forks",
+      },
+      { type: "wait", ms: 1500, label: "settle-forked", capture: "forked" },
+      { type: "rpc", method: "tabs.hold", params: { session: "film", tabs: ["$fork.tabId"], live: true }, label: "agent-holds-copy" },
+      { type: "rpc", method: "tabs.input", params: { tab: "$fork.tabId", action: "click", x: 939, y: 677 }, label: "agent-clicks-copy" },
+      { type: "wait", ms: 1500, label: "settle-acted", capture: "acted" },
+      { type: "rpc", method: "activate_tab", params: { tab: "$fork.tabId" }, label: "reveal-copy" },
+      { type: "wait", ms: 1500, label: "settle-revealed", capture: "revealed" },
+    ],
+    keyframes: [
+      { label: "scrolled", atSec: 4.2 },
+      { label: "forked", atSec: 5.8 },
+      { label: "acted", atSec: 7.3 },
+      { label: "revealed", atSec: 8.8 },
+    ],
+  },
 });
+
+export const SLOW_PAGE = Object.freeze({ headerDelayMs: 1500, chunks: 30, chunkMs: 200 });
+
+export function serveSlowPage({ headerDelayMs, chunks, chunkMs } = SLOW_PAGE) {
+  const timers = new Set();
+  const later = (ms, run) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      run();
+    }, ms);
+    timers.add(timer);
+  };
+  const server = createServer((_request, response) => {
+    later(headerDelayMs, () => {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      response.write("<!doctype html><title>Slow page</title><body style=\"font:16px system-ui;margin:32px\"><h1>Slow page</h1>");
+      const stream = (left) => {
+        if (left === 0) return response.end("<p>Loaded.</p></body>");
+        response.write(`<p>Chunk ${chunks - left + 1} of ${chunks}</p>${" ".repeat(2048)}`);
+        later(chunkMs, () => stream(left - 1));
+      };
+      stream(chunks);
+    });
+  });
+  return new Promise((done, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      done({
+        url: `http://127.0.0.1:${port}/`,
+        close: () => {
+          for (const timer of timers) clearTimeout(timer);
+          timers.clear();
+          server.closeAllConnections();
+          server.close();
+        },
+      });
+    });
+  });
+}
+
+const FIXTURES = Object.freeze({ "slow-page": serveSlowPage });
 
 export class UsageError extends Error {
   constructor(message) {
@@ -842,11 +1036,12 @@ export function buildSessionSeed({ scenario, mode }) {
   };
 }
 
-export function buildSideBySideFilterGraph({ fps = DEFAULT_FPS, dividerWidth = 4, beforeTrimSec = 0, afterTrimSec = 0 } = {}) {
+export function buildSideBySideFilterGraph({ fps = DEFAULT_FPS, dividerWidth = 4, beforeTrimSec = 0, afterTrimSec = 0, holdSec = 0 } = {}) {
   const trimExpr = (sec) => (sec > 0 ? `trim=start=${sec},setpts=PTS-STARTPTS,` : "setpts=PTS-STARTPTS,");
+  const holdExpr = holdSec > 0 ? `tpad=stop_mode=clone:stop_duration=${holdSec},` : "";
   return [
-    `[0:v]${trimExpr(beforeTrimSec)}fps=${fps},setsar=1[left_t]`,
-    `[1:v]${trimExpr(afterTrimSec)}fps=${fps},setsar=1[right_t]`,
+    `[0:v]${trimExpr(beforeTrimSec)}fps=${fps},${holdExpr}setsar=1[left_t]`,
+    `[1:v]${trimExpr(afterTrimSec)}fps=${fps},${holdExpr}setsar=1[right_t]`,
     "[right_t][left_t]scale2ref=w=trunc(oh*mdar/2)*2:h=ih[right][left_s]",
     `[left_s]pad=iw+${dividerWidth}:ih:0:0:color=0x2a2a2e[left]`,
     "[left][right]hstack=inputs=2:shortest=1[stacked]",
@@ -864,8 +1059,9 @@ export function buildSideBySideArgs({
   fps = DEFAULT_FPS,
   beforeTrimSec = 0,
   afterTrimSec = 0,
+  holdSec = 0,
 }) {
-  const filterGraph = buildSideBySideFilterGraph({ fps, beforeTrimSec, afterTrimSec });
+  const filterGraph = buildSideBySideFilterGraph({ fps, beforeTrimSec, afterTrimSec, holdSec });
   return {
     filterGraph,
     args: [
@@ -987,6 +1183,7 @@ export function buildPlan(options, { runId = randomBytes(3).toString("hex"), hom
       afterBadge,
       outPath: passOut,
       fps: scenario.fps,
+      holdSec: scenario.holdSec ?? 0,
     });
     const keyframes = scenario.keyframes.map((kf) => {
       const kfPath = join(outDir, `${stem}-${mode}-${kf.label}.png`);
@@ -1009,6 +1206,7 @@ export function buildPlan(options, { runId = randomBytes(3).toString("hex"), hom
       sideBySide: {
         outPath: passOut,
         fps: scenario.fps,
+        holdSec: scenario.holdSec ?? 0,
         badges: {
           before: { path: beforeBadge, text: `BEFORE ${mode.toUpperCase()}` },
           after: { path: afterBadge, text: `AFTER ${mode.toUpperCase()}` },
@@ -1219,6 +1417,23 @@ export function makeBadgePng(text, { bg = [20, 20, 24, 224], fg = [255, 255, 255
   ]);
 }
 
+export function actionForSide(action, side) {
+  if (side !== "after" || !action.fallback) return action;
+  const { fallback: _dropped, ...strict } = action;
+  return strict;
+}
+
+export async function requestWithFallback(client, nextId, action, params, saved) {
+  try {
+    return await client.request(nextId(), action.method, params);
+  } catch (error) {
+    if (!action.fallback || !/^unknown_method\b/.test(String(error?.message ?? ""))) throw error;
+    const answer = await client.request(nextId(), action.fallback.method, resolveActionParams(action.fallback.params ?? {}, saved));
+    const aliased = Object.entries(action.fallback.alias ?? {}).map(([to, from]) => [to, answer?.[from]]);
+    return { ...answer, ...Object.fromEntries(aliased), fellBackTo: action.fallback.method };
+  }
+}
+
 export function resolveActionParams(value, saved) {
   if (typeof value === "string" && value.startsWith("$")) {
     const [key, ...path] = value.slice(1).split(".");
@@ -1334,6 +1549,11 @@ export function defaultDeps() {
   return {
     now: () => Date.now(),
     waitMs: (ms) => new Promise((done) => setTimeout(done, ms)),
+    startFixture: (name) => {
+      const start = FIXTURES[name];
+      if (!start) throw new Error(`unknown film-flow fixture "${name}"`);
+      return start();
+    },
     prepareAppCopy: (sourceApp, copyDir) => prepareApp(sourceApp, copyDir, { adhoc: true, entitlements: INJECTION_ENTITLEMENTS }),
     launchApp: ({ appCopy, env, logPath }) => {
       const restEnv = Object.entries(env)
@@ -1542,7 +1762,7 @@ export function motionIntervals(frames, motions, leadInSec, finishedMs) {
   });
 }
 
-async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, createdCopies, checkMotion, deps }) {
+async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, createdCopies, checkMotion, fixture, deps }) {
   seedDataDir(side, deps);
   const copy = deps.prepareAppCopy(side.sourceApp, side.appCopyDir);
   createdCopies.add(copy);
@@ -1551,7 +1771,9 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
   let client = null;
   let launchedPids = [];
   let seq = 1;
+  let served = null;
   try {
+    if (fixture) served = await deps.startFixture(fixture);
     const launchMs = deps.now();
     await deps.launchApp({ appCopy: copy, env: side.env, logPath: side.logPath });
     const deadline = deps.now() + timeoutSeconds * 1000;
@@ -1569,7 +1791,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
     }
     if (!started) throw new Error(`Ardia did not report a started window on ${side.socketPath}`);
     launchedPids = deps.listPids(copy).filter((pid) => !beforePids.has(pid));
-    const saved = {};
+    const saved = served ? { fixture: { url: served.url } } : {};
     const captures = new Map();
     const motions = [];
     let anchorWallMs = deps.now();
@@ -1585,7 +1807,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
         if (checkMotion && action.motionMs) {
           motions.push({ label: action.label, startMs: deps.now(), durationMs: action.motionMs });
         }
-        const result = await client.request(seq++, action.method, params);
+        const result = await requestWithFallback(client, () => seq++, actionForSide(action, side.side), params, saved);
         if (action.saveAs) saved[action.saveAs] = result;
       }
     }
@@ -1619,6 +1841,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
     }
     const lingering = [...new Set([...launchedPids, ...deps.listPids(copy).filter((pid) => !beforePids.has(pid))])];
     if (lingering.length) await waitForExit(lingering, 4_000, deps);
+    served?.close();
   }
 }
 
@@ -1663,6 +1886,7 @@ export async function executePlan(plan, customDeps = {}) {
       const beforeRun = await runSide({
         side: pass.before,
         checkMotion,
+        fixture: scenario.fixture,
         actions: pass.actions,
         syncAnchor,
         windowKind: plan.scenario.window,
@@ -1673,6 +1897,7 @@ export async function executePlan(plan, customDeps = {}) {
       const afterRun = await runSide({
         side: pass.after,
         checkMotion,
+        fixture: scenario.fixture,
         actions: pass.actions,
         syncAnchor,
         windowKind: plan.scenario.window,
@@ -1696,6 +1921,7 @@ export async function executePlan(plan, customDeps = {}) {
         fps: pass.sideBySide.fps,
         beforeTrimSec: sync.beforeTrimSec,
         afterTrimSec: sync.afterTrimSec,
+        holdSec: pass.sideBySide.holdSec ?? 0,
       });
       deps.runFfmpeg(args);
       outputs.videos.push({

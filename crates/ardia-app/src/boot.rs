@@ -74,7 +74,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     }
 }
 
-fn prepare_environment(config: &LaunchConfig) {
+pub(crate) fn prepare_environment(config: &LaunchConfig) {
     if config.background {
         unsafe { std::env::set_var(cli::BACKGROUND_ENV, "1") };
     }
@@ -83,6 +83,7 @@ fn prepare_environment(config: &LaunchConfig) {
         && !crate::private_pasteboard::isolate(name)
     {
         log::error!("a hidden instance couldn't move its clipboard off the general pasteboard");
+        crate::logging::flush();
         std::process::exit(70);
     }
     if let Some(framework) = &config.framework {
@@ -139,8 +140,6 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
     crate::private_folder::ensure(&config.data_dir)?;
     let dir = DataDir::new(&config.data_dir);
     let saved = documents::load_onboarding(&dir);
-    let mut onboarding =
-        config.startup.onboarding && saved.as_ref().is_none_or(|doc| !doc.completed());
     let (store, report) = {
         let _span = ardia_profile::span(ardia_profile::Span::SessionRestore);
         let config_dir = crate::plugins::folders::config_dir_for(&config.data_dir, config.scratch);
@@ -158,9 +157,16 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
     );
     let has_saved_session = report.source != SessionSource::Fresh;
     let mark_onboarding = saved.is_none() && has_saved_session;
-    if mark_onboarding {
-        onboarding = false;
-    }
+    let onboarding = crate::onboarding_launch::wanted_at_boot(
+        config.startup.onboarding,
+        saved
+            .as_ref()
+            .map(|doc| crate::onboarding_launch::SavedOnboarding {
+                completed: doc.completed(),
+                at_intro: doc.step.as_deref().is_none_or(|step| step == "intro"),
+            }),
+        has_saved_session,
+    );
     log::info!(
         "session from {:?} ({} rows dropped{}), program control {}",
         report.source,
@@ -188,6 +194,16 @@ static WINDOWS_REALIGNED_TO_AUTO_HIDE_TABS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 static LINUX_WAYLAND_LAUNCH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static NATIVE_WAYLAND_HOST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn note_native_wayland_host() {
+    NATIVE_WAYLAND_HOST.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn native_wayland_host() -> bool {
+    NATIVE_WAYLAND_HOST.load(std::sync::atomic::Ordering::Relaxed)
+}
 const WAYLAND_NATIVE: u8 = 1;
 const WAYLAND_FELL_BACK_TO_X11: u8 = 2;
 
@@ -689,6 +705,58 @@ mod launch_session_counts {
             named_engine_dir: None,
             kept_engine_dir: None,
         }
+    }
+
+    #[test]
+    fn a_hosted_background_launch_keeps_captures_in_the_instance_without_the_env_var() {
+        assert_ne!(
+            std::env::var(crate::cli::BACKGROUND_ENV).as_deref(),
+            Ok("1"),
+            "run this test without ARDIA_BACKGROUND=1"
+        );
+        let dir = tempfile::tempdir().expect("dir");
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let boot = super::hosted_coordinator(&launch_config(dir.path()), engine, false, Vec::new())
+            .expect("a hosted coordinator");
+        let app = &boot.coordinator;
+        assert!(
+            app.hidden_instance(),
+            "a --background hosted launch is hidden"
+        );
+        let reaches = crate::capture::desktop_copy_reaches_clipboard(app.hidden_instance(), false);
+        assert!(!reaches);
+        let _ = app.take_effects();
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            &[0u8; 4],
+            1,
+            1,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("encoded");
+        crate::capture::copy_png_here(app, png, reaches)
+            .block()
+            .expect("kept in the instance");
+        assert!(
+            !app.take_effects()
+                .iter()
+                .any(|effect| matches!(effect, crate::coordinator::ShellEffect::CopyImage(_))),
+            "a hidden hosted instance never writes the system clipboard"
+        );
+        assert!(!crate::screen_capture::may_capture(
+            "screen:1:0",
+            app.hidden_instance()
+        ));
+        assert!(!crate::screen_capture::may_capture(
+            "window:7:0",
+            app.hidden_instance()
+        ));
+        assert!(crate::screen_capture::may_capture(
+            "web-contents-media-stream://1:2",
+            app.hidden_instance()
+        ));
     }
 
     #[test]
