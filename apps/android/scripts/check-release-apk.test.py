@@ -6,7 +6,7 @@ import struct
 import sys
 import unittest
 
-HELP = """Tests check-release-apk's manifest rules, component registrar check and ELF alignment check on aapt2 and
+HELP = """Tests check-release-apk's manifest rules, component registrar and WorkManager checks and ELF alignment check on aapt2 and
 dexdump output and bytes built here, with no SDK and no APK: python3 -I apps/android/scripts/check-release-apk.test.py"""
 
 loader = importlib.machinery.SourceFileLoader("check_release_apk", str(pathlib.Path(__file__).resolve().parent / "check-release-apk"))
@@ -195,6 +195,42 @@ class ComponentRegistrars(unittest.TestCase):
     def test_a_manifest_without_ml_kits_registrar_fails(self):
         self.assertEqual(registrar_failures([], ""), {"ML Kit's component registrar named in the manifest": "no"})
         self.assertEqual(registrar_failures([registrar(ML_KIT, value="something.Else")], ""), {"ML Kit's component registrar named in the manifest": "no"})
+
+
+INITIALIZER = "androidx.work.WorkManagerInitializer"
+REFLECTED = ["androidx.work.ArrayCreatingInputMerger", "androidx.work.OverwritingInputMerger", "androidx.work.impl.WorkDatabase_Impl"]
+LOST = "Room and WorkManager classes without a no-argument constructor"
+
+
+def initializer(name=INITIALIZER):
+    return ["          E: provider (line=1)", attribute(12, "name", "androidx.startup.InitializationProvider"), "            E: meta-data (line=1)", attribute(14, "name", name), attribute(14, "value", "androidx.startup", "0x01010024")]
+
+
+def work_manager_failures(dexdump, components=None):
+    manifest = checker.parse_xmltree(dump(components=NATIVE + (components if components is not None else [initializer()])))
+    results = checker.work_manager_checks(manifest, checker.classes_with_no_argument_constructor(dexdump))
+    return {label: actual for label, actual, _, passed in results if not passed}
+
+
+class WorkManagerConstructors(unittest.TestCase):
+    def test_kept_constructors_pass(self):
+        self.assertEqual(work_manager_failures("\n".join(dex_class(name, "()V") for name in REFLECTED)), {})
+
+    def test_each_stripped_constructor_or_class_fails_by_name(self):
+        for lost in REFLECTED:
+            others = [dex_class(name, "()V") for name in REFLECTED if name != lost]
+            for left in ([], [dex_class(lost)], [dex_class(lost, "(I)V")]):
+                self.assertEqual(work_manager_failures("\n".join(others + left)), {LOST: lost})
+        self.assertEqual(work_manager_failures(""), {LOST: ", ".join(REFLECTED)})
+
+    def test_a_manifest_that_never_starts_work_manager_fails(self):
+        kept = "\n".join(dex_class(name, "()V") for name in REFLECTED)
+        for components in ([], [initializer("androidx.emoji2.text.EmojiCompatInitializer")]):
+            self.assertEqual(work_manager_failures(kept, components), {"WorkManager's initializer named in the manifest": "no"})
+
+    def test_the_real_check_runs_on_apks_and_bundles(self):
+        source = (pathlib.Path(__file__).resolve().parent / "check-release-apk").read_text()
+        self.assertEqual(source.count("results += registrar_checks(manifest, kept) + work_manager_checks(manifest, kept)"), 2)
 
 
 def elf(align):
