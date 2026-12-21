@@ -81,7 +81,7 @@ mod unix {
         let dir = tempfile::tempdir().expect("dir");
         let item = dir.path().join("a #1, café 50%.txt");
         std::fs::write(&item, "x").expect("item");
-        let shown = os::reveal_with(&item, connect().build(), |_| false);
+        let shown = os::reveal_with(&item, bus.address.parse(), |_| false);
         assert!(block_on(shown));
         let (uris, startup_id) = rx.try_recv().expect("ShowItems");
         let folder = super::super::freedesktop::file_uri(dir.path().as_os_str().as_encoded_bytes());
@@ -91,7 +91,7 @@ mod unix {
         );
         assert!(startup_id.is_empty());
 
-        drop(os::reveal_with(&item, connect().build(), |_| false));
+        drop(os::reveal_with(&item, bus.address.parse(), |_| false));
         let detached = rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("ShowItems without a waiter");
@@ -99,10 +99,10 @@ mod unix {
 
         let refused = dir.path().join("refused");
         std::fs::write(&refused, "x").expect("item");
-        let shown = os::reveal_with(&refused, connect().build(), |_| false);
+        let shown = os::reveal_with(&refused, bus.address.parse(), |_| false);
         assert!(!block_on(shown));
         let expected = dir.path().to_owned();
-        let fallback = os::reveal_with(&refused, connect().build(), move |folder| {
+        let fallback = os::reveal_with(&refused, bus.address.parse(), move |folder| {
             assert_eq!(folder, expected);
             true
         });
@@ -118,7 +118,7 @@ mod unix {
         use std::collections::HashMap;
         use std::io::Read;
 
-        struct Portal;
+        struct Portal(std::sync::Mutex<Option<futures::channel::oneshot::Sender<()>>>);
 
         #[zbus::interface(name = "org.freedesktop.portal.OpenURI", crate = "oo7::zbus")]
         impl Portal {
@@ -138,6 +138,10 @@ mod unix {
                 let id = sender.trim_start_matches(':').replace('.', "_");
                 let token = <&str>::try_from(&options["handle_token"]).unwrap();
                 let path = format!("/org/freedesktop/portal/desktop/request/{id}/{token}");
+                if status[0] == 3 {
+                    self.0.lock().unwrap().take().unwrap().send(()).unwrap();
+                    return path.try_into().unwrap();
+                }
                 connection
                     .emit_signal(
                         Some(sender.clone()),
@@ -154,9 +158,11 @@ mod unix {
 
         let bus = crate::platform::private_bus::PrivateBus::start();
         let connect = || zbus::connection::Builder::address(bus.address.as_str()).unwrap();
+        let (stalled, deadline) = futures::channel::oneshot::channel();
+        let portal = Portal(std::sync::Mutex::new(Some(stalled)));
         let _portal = async_io::block_on(
             connect()
-                .serve_at("/org/freedesktop/portal/desktop", Portal)
+                .serve_at("/org/freedesktop/portal/desktop", portal)
                 .unwrap()
                 .name("org.freedesktop.portal.Desktop")
                 .unwrap()
@@ -168,7 +174,7 @@ mod unix {
         for (status, shown) in [(0, true), (1, false), (2, true)] {
             std::fs::write(&item, [status]).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
-            let result = os::reveal_with(&item, connect().build(), move |folder| {
+            let result = os::reveal_with(&item, bus.address.parse(), move |folder| {
                 tx.send(folder.to_owned()).unwrap();
                 true
             });
@@ -178,6 +184,16 @@ mod unix {
                 (status == 2).then_some(dir.path())
             );
         }
+        std::fs::write(&item, [3]).unwrap();
+        async_io::block_on(async {
+            let connection = connect().build().await.unwrap();
+            assert!(
+                os::portal_attempt(&item, &connection, deadline)
+                    .await
+                    .is_none()
+            );
+            assert!(connection.is_closed());
+        });
     }
 
     #[test]
@@ -187,7 +203,7 @@ mod unix {
         std::fs::write(&item, "x").expect("item");
         for gio in [None, Some("exit 4"), Some("exit 0")] {
             for xdg in [None, Some("exit 4"), Some("exit 0")] {
-                let offline = std::future::ready(Err(oo7::zbus::Error::Failure("offline".into())));
+                let offline = Err(oo7::zbus::Error::Failure("offline".into()));
                 let expected = dir.path().to_owned();
                 let (tx, rx) = std::sync::mpsc::channel();
                 let shown = os::reveal_with(&item, offline, move |folder| {
@@ -208,7 +224,7 @@ mod unix {
                 assert_eq!(rx.try_recv().is_ok(), gio != Some("exit 0"));
             }
         }
-        let offline = std::future::ready(Err(oo7::zbus::Error::Failure("offline".into())));
+        let offline = Err(oo7::zbus::Error::Failure("offline".into()));
         let shown = os::reveal_with(&item.join("missing"), offline, |_| true);
         assert!(!block_on(shown));
     }

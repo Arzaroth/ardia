@@ -253,14 +253,14 @@ pub(super) fn open(path: &Path) -> bool {
 }
 
 pub fn reveal(path: &Path) -> super::Opening {
-    reveal_with(path, zbus::Connection::session(), |folder| {
+    reveal_with(path, zbus::Address::session(), |folder| {
         open_folder_with(folder, gio_open, xdg_open)
     })
 }
 
 pub(super) fn reveal_with(
     path: &Path,
-    bus: impl Future<Output = zbus::Result<zbus::Connection>> + Send + 'static,
+    bus: zbus::Result<zbus::Address>,
     open_folder: impl FnOnce(&Path) -> bool + Send + 'static,
 ) -> super::Opening {
     let path = path.to_path_buf();
@@ -321,27 +321,43 @@ async fn portal_reveal(path: &Path, connection: &zbus::Connection) -> Option<boo
     }
 }
 
+pub(super) async fn portal_attempt(
+    path: &Path,
+    connection: &zbus::Connection,
+    deadline: impl Future,
+) -> Option<bool> {
+    let timeout = async {
+        deadline.await;
+        let _ = connection.clone().close().await;
+        None
+    };
+    futures_lite::future::or(portal_reveal(path, connection), timeout).await
+}
+
 fn reveal_on_bus(
     path: &Path,
     regular_file: bool,
-    bus: impl Future<Output = zbus::Result<zbus::Connection>>,
+    bus: zbus::Result<zbus::Address>,
 ) -> Option<bool> {
     const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
+    const PORTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+    let address = bus.ok()?;
+    let connect = || async {
+        zbus::connection::Builder::address(address.clone())
+            .ok()?
+            .build()
+            .await
+            .ok()
+    };
     let request = async {
-        let connection = bus.await.ok()?;
+        let mut connection = connect().await?;
         if regular_file {
-            let timeout = async {
-                let _ = crate::counted::sleep_under(
-                    "portal-reveal-timeout",
-                    std::time::Duration::from_secs(2),
-                )
-                .await;
-                None
-            };
-            if let Some(shown) =
-                futures_lite::future::or(portal_reveal(path, &connection), timeout).await
-            {
+            let deadline = crate::counted::sleep_under("portal-reveal-timeout", PORTAL_TIMEOUT);
+            if let Some(shown) = portal_attempt(path, &connection, deadline).await {
                 return Some(shown);
+            }
+            if connection.is_closed() {
+                connection = connect().await?;
             }
         }
         let uri = super::freedesktop::file_uri(path.as_os_str().as_bytes());
@@ -360,7 +376,7 @@ fn reveal_on_bus(
     async_io::block_on(futures_lite::future::or(request, async {
         let _ = crate::counted::sleep_under(
             "show-items-timeout",
-            crate::native_ui::shell::FILE_MANAGER_TIMEOUT,
+            crate::native_ui::shell::FILE_MANAGER_TIMEOUT + PORTAL_TIMEOUT,
         )
         .await;
         None
