@@ -26,7 +26,13 @@ rule:
     - has:
         field: arguments
         has:
-          stopBy: end
-          matches: spine-pointer-listener
+          kind: closure_expression
+          has:
+            field: body
+            any:
+              - matches: spine-pointer-listener
+              - kind: block
+                has:
+                  matches: spine-pointer-listener
     - not:
         matches: in-test-code
