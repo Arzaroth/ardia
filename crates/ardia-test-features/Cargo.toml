@@ -11,6 +11,9 @@ path = "../../third_party/gpui/gpui_platform/tests/attached_windows.rs"
 harness = false
 required-features = ["focused-windows"]
 
+[dev-dependencies]
+ardia-theme = { workspace = true, features = ["test-hooks"] }
+
 [target.'cfg(any(target_os = "macos", windows))'.dev-dependencies]
 ardia-telemetry = { workspace = true, features = ["test-hooks"] }
 ardia-platform = { workspace = true, features = ["test-hooks"] }
@@ -34,7 +37,6 @@ util_macros = { optional = true, git = "https://github.com/longbridge/gpui-fast"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 ardia-app = { path = "../ardia-app" }
-ardia-theme = { workspace = true, features = ["test-hooks"] }
 gpui_platform = { workspace = true, features = ["test-support", "wayland", "x11", "font-kit"] }
 mio = "1"
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CARenderer", "objc2-core-video"] }
@@ -66,9 +68,6 @@ windows-sys = { version = "0.61", features = ["Win32_System_CorrelationVector"] 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 stateright = "0.31"
-
-[target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
-ardia-theme = { workspace = true, features = ["test-hooks"] }
 
 [lints]
 workspace = true
