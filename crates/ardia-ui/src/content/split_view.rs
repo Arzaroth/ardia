@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::scale::px;
 use crate::sidebar::motion_clock;
@@ -10,9 +9,9 @@ use ardia_state::splits::{SplitSide, SplitSlot, SplitView};
 use ardia_state::windows::BrowserWindow;
 use ardia_state::{Action, BrowserState, SplitId, TabId};
 use gpui::{
-    AnyElement, App, CursorStyle, DispatchPhase, DragMoveEvent, FontWeight, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div, prelude::*,
+    AnyElement, App, CursorStyle, DispatchPhase, DragMoveEvent, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, MouseUpEvent, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    prelude::*,
 };
 
 pub use crate::content::held_viewport::{
@@ -22,16 +21,23 @@ pub use crate::content::held_viewport::{
 use crate::msg::Msg;
 use crate::primitives::controls::EmptyDrag;
 use crate::primitives::icons::{Icon, icon};
+use crate::primitives::pane_frame::{PaneFrame, pane_card_in_page};
+use crate::primitives::tokens::space;
 use crate::window::chrome::{Chrome, TabDrag};
 use crate::window::layout::Rect;
+use crate::window::page_overlays::{HudShape, NOTICE_HEIGHT, hud_plate};
+
+mod motion;
+#[cfg(test)]
+pub(crate) use motion::moving as split_moving;
+pub use motion::{DROP_PREVIEW_FADE, LandingPresence};
+pub(crate) use motion::{animates, note_whole, settle};
 
 pub const MIN_PANE: f64 = 0.12;
 pub const MIN_PANE_POINTS: f32 = 220.0;
 pub const HANDLE_SLOP: f32 = 2.0;
 pub const HANDLE_THICKNESS: f32 = 4.0;
 pub const HANDLE_LENGTH: f32 = 36.0;
-pub const HANDLE_HOVER_OPACITY: f32 = 0.32;
-pub const HANDLE_DRAG_OPACITY: f32 = 0.55;
 pub const FOCUS_RING_WIDTH: f32 = 2.0;
 pub const FOCUS_RING_GAP: f32 = 1.0;
 pub const SEPARATOR_THICKNESS: f32 = 1.0;
@@ -520,9 +526,9 @@ pub const EDGE_BAND_SHARE: f32 = 0.25;
 pub const EDGE_BAND_MIN: f32 = 48.0;
 pub const EDGE_BAND_MAX: f32 = 180.0;
 pub const HELD_SLACK: f32 = 16.0;
-pub const DROP_PREVIEW_INSET: f32 = 6.0;
-pub const DROP_PREVIEW_RADIUS: f32 = 20.0;
-pub const DROP_PREVIEW_FADE: Duration = Duration::from_millis(100);
+pub const DROP_PREVIEW_INSET: f32 = ardia_theme::tokens::space::S;
+pub(super) const DROP_PREVIEW_PRIORITY: usize = 3;
+pub const DROP_PREVIEW_RADIUS: f32 = ardia_theme::tokens::radius::PANEL;
 
 fn edge_band(length: f32) -> f32 {
     (length * EDGE_BAND_SHARE)
@@ -591,7 +597,7 @@ pub fn drop_preview_rect(pane: Rect, side: PaneDropSide) -> Rect {
         pane.h - inset * 2.0,
     );
     match side {
-        PaneDropSide::Center | PaneDropSide::Replace => whole,
+        PaneDropSide::Center | PaneDropSide::Replace => pane,
         PaneDropSide::Top | PaneDropSide::Bottom => {
             let h = pane.h / 2.0 - inset * 1.5;
             let y = if side == PaneDropSide::Top {
@@ -793,58 +799,10 @@ impl HeldDrop {
 
 pub type Landing = (Rect, PaneDropSide, bool);
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LandingPresence {
-    shown: Option<Landing>,
-    showing: bool,
-    from: f32,
-    since: Option<std::time::Instant>,
-}
-
-impl LandingPresence {
-    pub fn aim(&mut self, landing: Option<Landing>, now: std::time::Instant) {
-        let showing = landing.is_some();
-        if showing != self.showing || self.since.is_none() && showing {
-            self.from = self.appear(now);
-            self.since = Some(now);
-            self.showing = showing;
-        }
-        if let Some(landing) = landing {
-            self.shown = Some(landing);
-        }
-    }
-
-    pub fn appear(&self, now: std::time::Instant) -> f32 {
-        let Some(since) = self.since else {
-            return 0.0;
-        };
-        let t = (now.saturating_duration_since(since).as_secs_f32()
-            / DROP_PREVIEW_FADE.as_secs_f32())
-        .clamp(0.0, 1.0);
-        let (to, eased) = if self.showing {
-            (1.0, 1.0 - (1.0 - t).powi(3))
-        } else {
-            (0.0, t * t)
-        };
-        self.from + (to - self.from) * eased
-    }
-
-    pub fn visible(&self, now: std::time::Instant) -> Option<(Landing, f32)> {
-        let appear = self.appear(now);
-        if !self.showing && appear <= 0.0 {
-            return None;
-        }
-        self.shown.map(|landing| (landing, appear))
-    }
-
-    pub fn moving(&self, now: std::time::Instant) -> bool {
-        self.since
-            .is_some_and(|since| now.saturating_duration_since(since) < DROP_PREVIEW_FADE)
-    }
-}
-
 #[derive(IntoElement)]
 struct PaneDropTargets {
+    frame: PaneFrame,
+    focus: Option<AnyElement>,
     panes: Vec<(TabId, Rect)>,
     ctx: Arc<DropContext>,
     emit: crate::msg::Emit,
@@ -1205,16 +1163,28 @@ impl RenderOnce for PaneDropTargets {
                 .absolute()
                 .size_0(),
             )
-            .when_some(shown, |this, ((rect, side, stacked), appear)| {
-                this.child(drop_preview(rect, side, stacked).opacity(appear))
+            .children(
+                self.focus
+                    .filter(|_| shown.is_none() && !crate::content::pane_drag::moving(window, cx)),
+            )
+            .when_some(shown, |this, (landing, appear)| {
+                this.child(drop_preview(self.frame, self.area, landing, appear))
             })
     }
 }
 
-pub fn drop_preview(rect: Rect, side: PaneDropSide, stacked: bool) -> gpui::Stateful<gpui::Div> {
-    let short = rect.w < 160.0;
-    let labelled = rect.w >= 96.0 && rect.h >= 40.0;
-    div()
+pub(super) fn drop_preview(
+    frame: PaneFrame,
+    area: Rect,
+    (rect, side, stacked): Landing,
+    appear: f32,
+) -> impl IntoElement {
+    let corners = if side.fills_pane() {
+        frame.corners(area, rect, 0.0)
+    } else {
+        gpui::Corners::all(DROP_PREVIEW_RADIUS)
+    };
+    let preview = div()
         .id("pane-drop-preview")
         .debug_selector(|| "pane-drop-preview".into())
         .absolute()
@@ -1222,7 +1192,10 @@ pub fn drop_preview(rect: Rect, side: PaneDropSide, stacked: bool) -> gpui::Stat
         .top(px(rect.y))
         .w(px(rect.w))
         .h(px(rect.h))
-        .rounded(px(DROP_PREVIEW_RADIUS))
+        .rounded_tl(px(corners.top_left))
+        .rounded_tr(px(corners.top_right))
+        .rounded_bl(px(corners.bottom_left))
+        .rounded_br(px(corners.bottom_right))
         .bg(gpui::Rgba {
             r: 18.0 / 255.0,
             g: 20.0 / 255.0,
@@ -1230,49 +1203,53 @@ pub fn drop_preview(rect: Rect, side: PaneDropSide, stacked: bool) -> gpui::Stat
             a: 0.58,
         })
         .border(px(1.5))
-        .border_color(gpui::white().opacity(0.85))
-        .shadow(vec![crate::primitives::controls::shadow(
-            gpui::black().opacity(0.3),
-            2.,
-            12.,
-        )])
+        .border_color(
+            crate::primitives::theme_bridge::hsla(ardia_theme::tokens::SPECULAR)
+                .opacity(crate::primitives::tokens::opacity::NEAR_OPAQUE),
+        )
+        .shadow(crate::window::page_overlays::hud_shadows(true))
         .flex()
         .items_center()
         .justify_center()
-        .px(px(12.))
-        .child(
-            div()
-                .w(px(22.))
-                .h(px(18.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(side.glyph(stacked), 16., gpui::white())),
-        )
+        .child(drop_label(rect, side, stacked));
+    gpui::deferred(preview.opacity(appear)).with_priority(DROP_PREVIEW_PRIORITY)
+}
+
+fn drop_label(rect: Rect, side: PaneDropSide, stacked: bool) -> impl IntoElement {
+    let ink = crate::primitives::theme_bridge::hsla(ardia_theme::tokens::SPECULAR);
+    let labelled = rect.w >= 96.0 && rect.h >= 40.0;
+    let content = div()
+        .h(px(NOTICE_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(space::M))
+        .px(px(if labelled { space::L } else { space::S }))
+        .child(icon(side.glyph(stacked), 16., ink))
         .when(labelled, |this| {
             this.child(
-                div()
-                    .ml(px(6.))
+                crate::primitives::tokens::typography::TextRole::Label
+                    .apply(div())
                     .min_w_0()
                     .truncate()
-                    .text_size(px(crate::primitives::tokens::type_size::body()))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(gpui::white())
-                    .child(side.label(short)),
+                    .text_color(ink)
+                    .child(side.label(rect.w < 160.0)),
             )
-        })
+        });
+    hud_plate(HudShape::Capsule, NOTICE_HEIGHT, true)
+        .id("pane-drop-label")
+        .debug_selector(|| "pane-drop-label".into())
+        .max_w_full()
+        .child(content)
 }
 
 pub fn card_panes(panes: Vec<(TabId, Rect)>, toolbar: f32) -> Vec<(TabId, Rect)> {
     panes
         .into_iter()
         .map(|(tab, rect)| {
-            let rect = if rect.y <= 0.5 {
-                Rect::new(rect.x, 0.0, rect.w, rect.h + rect.y + toolbar)
-            } else {
-                Rect::new(rect.x, rect.y + toolbar, rect.w, rect.h)
-            };
-            (tab, rect)
+            let mut card = pane_card_in_page(rect, toolbar);
+            card.y += toolbar;
+            (tab, card)
         })
         .collect()
 }
@@ -1302,13 +1279,21 @@ fn card_drop_targets(c: &Chrome, panes: Vec<(TabId, Rect)>) -> AnyElement {
             exposed[0] = exposed[0].max(sidebar.right() - page.x);
         }
     }
+    let frame = PaneFrame::new(c.layout);
+    let area = Rect::new(page.x, page.y - toolbar, page.w, page.h + toolbar);
+    let focus = panes
+        .iter()
+        .find(|(id, _)| panes.len() > 1 && c.is_active(id))
+        .map(|(_, pane)| focus_ring(c, frame, area, *pane));
     PaneDropTargets {
+        frame,
+        focus,
         panes,
         ctx: Arc::new(ctx),
         emit: c.emit.clone(),
         window_key: c.window.id.as_str().to_owned(),
         tears_off: c.window.kind != ardia_state::windows::WindowKind::Incognito,
-        area: Rect::new(page.x, page.y - toolbar, page.w, page.h + toolbar),
+        area,
         exposed,
         page,
         band: c.layout.floating_band(),
@@ -1317,36 +1302,33 @@ fn card_drop_targets(c: &Chrome, panes: Vec<(TabId, Rect)>) -> AnyElement {
     .into_any_element()
 }
 
-pub fn focus_ring_corners(
-    ring: Rect,
-    window: [f32; 2],
-    window_edge_radius: f32,
-    framed: bool,
-    radius: f32,
-    outset: f32,
-) -> gpui::Corners<f32> {
-    if framed {
-        let r = if radius > 0.0 { radius + outset } else { 0.0 };
-        return gpui::Corners {
-            top_left: r,
-            top_right: r,
-            bottom_left: r,
-            bottom_right: r,
-        };
-    }
-    let r = window_edge_radius.max(0.0);
-    let touches = |a: f32, b: f32| (a - b).abs() < 0.5;
-    let left = touches(ring.x, 0.0);
-    let top = touches(ring.y, 0.0);
-    let right = touches(ring.x + ring.w, window[0]);
-    let bottom = touches(ring.y + ring.h, window[1]);
-    let at = |a: bool, b: bool| if a && b { r } else { 0.0 };
-    gpui::Corners {
-        top_left: at(left, top),
-        top_right: at(right, top),
-        bottom_left: at(left, bottom),
-        bottom_right: at(right, bottom),
-    }
+fn focus_ring(c: &Chrome, frame: PaneFrame, area: Rect, pane: Rect) -> AnyElement {
+    let ring = crate::primitives::theme_bridge::hsla(c.look.theme.power_up_hue());
+    let (ring_width, outset) = focus_ring_metrics(c.layout.frame.split_gap, frame.framed);
+    let drop = crate::sidebar::tab_strip::peek_drop(&c.window.id, c.layout);
+    let pane = Rect::new(pane.x, pane.y + drop, pane.w, pane.h - drop);
+    let ring_box = Rect::new(
+        pane.x - outset,
+        pane.y - outset,
+        pane.w + 2.0 * outset,
+        pane.h + 2.0 * outset,
+    );
+    let corners = frame.corners(area, ring_box, outset);
+    div()
+        .id("split-focus-ring")
+        .debug_selector(|| "split-focus-ring".into())
+        .absolute()
+        .left(px(ring_box.x))
+        .top(px(ring_box.y))
+        .w(px(ring_box.w))
+        .h(px(ring_box.h))
+        .rounded_tl(px(corners.top_left))
+        .rounded_tr(px(corners.top_right))
+        .rounded_bl(px(corners.bottom_left))
+        .rounded_br(px(corners.bottom_right))
+        .border(px(ring_width))
+        .border_color(ring)
+        .into_any_element()
 }
 
 pub fn focus_ring_metrics(gap: f32, framed: bool) -> (f32, f32) {
@@ -1518,6 +1500,7 @@ fn divider_handle(
             let (x, y) = crate::scale::logical_point(event.event.position);
             let delta = if vertical { x } else { y } - pointer;
             if let Some(action) = dragged(&drag.split, kind, &sizes, delta, total, gap) {
+                motion::follow_pointer(&action);
                 emit.send(Msg::Store(action), window, cx);
             }
         })
@@ -1533,18 +1516,10 @@ pub fn split_view(
     hovered: Option<&TabId>,
 ) -> AnyElement {
     let p = c.p;
-    let ring: Hsla = c
-        .look
-        .theme
-        .power_up_color
-        .map_or(p.accent, crate::primitives::theme_bridge::hsla);
-    let toolbar = c.layout.toolbar.max(0.0);
-    let framed = c.layout.frame.inset > 0.0;
-    let window_size = [c.layout.width, c.layout.height];
-    let gap = c.layout.frame.split_gap;
-    let (ring_width, outset) = focus_ring_metrics(gap, framed);
+    let frame = PaneFrame::new(c.layout);
+    let toolbar = frame.toolbar;
+    let framed = frame.framed;
     let rects: Vec<(TabId, Rect)> = panes.iter().map(|(t, r, _)| (t.clone(), *r)).collect();
-    let active_rect = rects.iter().find(|(t, _)| c.is_active(t)).map(|(_, r)| *r);
     let mark = p.mark;
     div()
         .id("split-view")
@@ -1593,53 +1568,15 @@ pub fn split_view(
                 .into_iter()
                 .map(|divider| divider_handle(c, split, divider, page, mark)),
         )
-        .when_some(active_rect, |this, rect| {
-            let pane = card_panes(vec![(TabId::new(""), rect)], toolbar)[0].1;
-            let pane = Rect::new(pane.x, pane.y - toolbar, pane.w, pane.h);
-            let ring_box = Rect::new(
-                pane.x - outset,
-                pane.y - outset,
-                pane.w + 2.0 * outset,
-                pane.h + 2.0 * outset,
-            );
-            let corners = focus_ring_corners(
-                Rect::new(
-                    page.x + ring_box.x,
-                    page.y + ring_box.y,
-                    ring_box.w,
-                    ring_box.h,
-                ),
-                window_size,
-                c.layout.window_edge_radius,
-                framed,
-                radius,
-                outset,
-            );
-            this.child(
-                div()
-                    .id("split-focus-ring")
-                    .debug_selector(|| "split-focus-ring".into())
-                    .absolute()
-                    .left(px(ring_box.x))
-                    .top(px(ring_box.y))
-                    .w(px(ring_box.w))
-                    .h(px(ring_box.h))
-                    .rounded_tl(px(corners.top_left))
-                    .rounded_tr(px(corners.top_right))
-                    .rounded_bl(px(corners.bottom_left))
-                    .rounded_br(px(corners.bottom_right))
-                    .border(px(ring_width))
-                    .border_color(ring),
-            )
-        })
         .children(crate::content::pane_handle::pane_handles(
             c, &rects, page, hovered,
         ))
+        .child(motion::frames(&split.window_id))
         .child(page_drop_targets(c, rects.clone()))
         .child(crate::content::pane_drag::pane_drag_layer(
             rects,
             page,
-            [c.layout.width, c.layout.height],
+            frame,
             Arc::new(DropContext::new(c.state, c.window)),
             c.emit.clone(),
             c.active
@@ -1647,6 +1584,9 @@ pub fn split_view(
         ))
         .into_any_element()
 }
+
+#[cfg(test)]
+mod motion_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1982,7 +1922,13 @@ mod tests {
                     assert!(p.vp_width == nw_d && p.vis_right - p.vis_left <= p.vp_width);
                     for split in &splits {
                         let pg = quantize_held_card(raw, nat, Some(split), gap, ras);
-                        let held = held_split_geometry(split, pg, Some(nat), gap, ras);
+                        let held = crate::content::held_viewport::held_split_at(
+                            split,
+                            pg,
+                            Some(nat),
+                            gap,
+                            ras,
+                        );
                         assert_eq!(held.panes.len(), held.viewports.len());
                         for ((id, pane), (vid, vp)) in held.panes.iter().zip(&held.viewports) {
                             let p = place_held_pane(pg.x, *pane, nat.x, *vp, ras);
@@ -1997,7 +1943,9 @@ mod tests {
         let s = 600.0_f32 / 720.0;
         let st = r(9.0 + 289.0 * s, 1000.0 - 289.0 * s - 431.0 * s);
         let p = place_held_pane(st.x, loc(st), st.x, loc(st), raster((1., 2.)));
-        assert!(st.right() - st.w > st.x && !p.clipped && p.placed_left == p.vis_left);
+        assert!(
+            st.right() - st.w > st.x && !p.clipped && p.resting_offset() == gpui::Point::default()
+        );
     }
 
     #[test]
@@ -2057,7 +2005,7 @@ mod tests {
 
     #[test]
     fn the_focus_ring_is_round_all_round_in_a_frame_and_follows_the_window_without_one() {
-        let framed = focus_ring_corners(
+        let framed = crate::primitives::pane_frame::pane_corners(
             Rect::new(10.0, 10.0, 100.0, 100.0),
             [800.0, 600.0],
             16.0,
@@ -2075,7 +2023,7 @@ mod tests {
             (13.0, 13.0, 13.0, 13.0)
         );
         for r in [0.0, 16.0, 26.0] {
-            let flush = focus_ring_corners(
+            let flush = crate::primitives::pane_frame::pane_corners(
                 Rect::new(400.0, 0.0, 400.0, 600.0),
                 [800.0, 600.0],
                 r,
@@ -2131,21 +2079,19 @@ mod tests {
     #[test]
     fn the_landing_fades_in_fast_and_out_on_its_own_curve() {
         let now = std::time::Instant::now();
+        let fade = ardia_theme::motion::live::fast();
         let mut presence = LandingPresence::default();
         let landing = (Rect::new(6.0, 6.0, 100.0, 100.0), PaneDropSide::Left, false);
         presence.aim(Some(landing), now);
         assert_eq!(presence.visible(now).map(|(_, a)| a), Some(0.0));
-        let half = now + DROP_PREVIEW_FADE / 2;
+        let half = now + fade / 2;
         let rising = presence.visible(half).expect("shown").1;
         assert!(rising > 0.8 && rising < 1.0, "{rising}");
-        let shown = now + DROP_PREVIEW_FADE;
+        let shown = now + fade;
         presence.aim(None, shown);
-        let falling = presence
-            .visible(shown + DROP_PREVIEW_FADE / 2)
-            .expect("fading")
-            .1;
+        let falling = presence.visible(shown + fade / 2).expect("fading").1;
         assert!((falling - 0.75).abs() < 0.01, "{falling}");
-        assert!(presence.visible(shown + DROP_PREVIEW_FADE).is_none());
+        assert!(presence.visible(shown + fade).is_none());
     }
 
     #[test]

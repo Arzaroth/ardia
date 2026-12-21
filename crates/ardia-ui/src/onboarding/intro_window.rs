@@ -10,24 +10,25 @@ use gpui::{
 };
 
 use ardia_theme::layout::{CARD_INSET, DEFAULT_WINDOW_CORNER_RADIUS};
+use ardia_theme::motion::{CubicBezier, duration, ease};
 
 use super::intro;
 use super::mock::{STRIP_H, frame_lights};
 use crate::host::UiHost;
 use crate::look::system_dark;
 
-pub const APPEAR_IN: f32 = 0.5;
-pub const READY_LIMIT: Duration = Duration::from_millis(2500);
-pub const CARD_AFTER_WINDOW: Duration = Duration::from_millis(300);
+pub const APPEAR_IN: f32 = duration::LONGER.as_secs_f32();
+pub const READY_TIMEOUT: Duration = Duration::from_millis(2500);
+pub const CARD_AFTER_WINDOW: Duration = duration::SLOWER;
 const PREPARE_PICKER: f32 = 1.1;
 const LANDING: f32 = 1.24;
 const LANDED: f32 = 0.75;
-pub const HANDOFF: f32 = 0.4;
+pub const HANDOFF: f32 = duration::LONG.as_secs_f32();
 const DUSK_REVEAL: f32 = 1.05;
-pub const SKIP_FADE: f32 = 0.25;
+pub const SKIP_FADE: f32 = duration::SLOW.as_secs_f32();
 pub const COVER_DEADLINE: Duration = Duration::from_millis(15000);
-pub const TICK_AT_MOST: Duration = Duration::from_millis(100);
-pub const TICK_AT_LEAST: Duration = Duration::from_millis(4);
+pub const LONGEST_TICK: Duration = Duration::from_millis(100);
+pub const SHORTEST_TICK: Duration = Duration::from_millis(4);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Exit {
@@ -81,22 +82,8 @@ fn poster_image(index: usize) -> Arc<Image> {
     Arc::clone(&all[index.min(all.len() - 1)])
 }
 
-pub fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
-
-pub fn ease_in_out_quad(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    if t < 0.5 {
-        2.0 * t * t
-    } else {
-        1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
-    }
-}
-
 pub fn handoff_curve(t: f32) -> f32 {
-    ardia_theme::motion::CubicBezier::new(0.37, 0.0, 0.63, 1.0).ease(f64::from(t.clamp(0.0, 1.0)))
-        as f32
+    ease::bezier(CubicBezier::EASE_IN_OUT_SINE, t)
 }
 
 #[derive(Clone, Copy)]
@@ -279,7 +266,7 @@ impl IntroWindowView {
             due.push(self.created + COVER_DEADLINE);
         }
         match self.began {
-            None => due.push(self.created + READY_LIMIT),
+            None => due.push(self.created + READY_TIMEOUT),
             Some(began) if self.exit.is_none() => {
                 let prepare = began + Duration::from_secs_f32(intro::exit_at() - PREPARE_PICKER);
                 if now < prepare {
@@ -300,8 +287,8 @@ impl IntroWindowView {
             .into_iter()
             .map(|at| at.saturating_duration_since(now))
             .min()
-            .unwrap_or(TICK_AT_MOST);
-        Some(next.clamp(TICK_AT_LEAST, TICK_AT_MOST))
+            .unwrap_or(LONGEST_TICK);
+        Some(next.clamp(SHORTEST_TICK, LONGEST_TICK))
     }
 
     fn exit_duration(&self) -> f32 {
@@ -367,9 +354,9 @@ impl IntroWindowView {
         }
         if self.began.is_none()
             && self.exit.is_none()
-            && now.duration_since(self.created) >= READY_LIMIT
+            && now.duration_since(self.created) >= READY_TIMEOUT
         {
-            self.begin(self.created + READY_LIMIT);
+            self.begin(self.created + READY_TIMEOUT);
         }
         let began = self.began.or(match self.exit {
             Some(Exit::Skipped(at)) => Some(at),
@@ -400,15 +387,15 @@ impl IntroWindowView {
             self.browser = picker_frame(cx);
             self.exit = Some(Exit::Timed);
         }
-        let appear = ease_out_cubic(elapsed / APPEAR_IN);
+        let appear = ease::out_cubic(elapsed / APPEAR_IN);
         let (progress, fade) = match self.exit {
             Some(Exit::Timed) => {
                 let t = (elapsed - intro::exit_at()) / self.exit_duration();
-                (t, ease_in_out_quad(t))
+                (t, ease::in_out_quad(t))
             }
             Some(Exit::Skipped(at)) => {
                 let t = now.duration_since(at).as_secs_f32() / SKIP_FADE;
-                (t, ease_out_cubic(t))
+                (t, ease::out_cubic(t))
             }
             None => (0.0, 0.0),
         };
@@ -419,8 +406,10 @@ impl IntroWindowView {
             self.finished = Some(now);
         }
         if self.finished.is_some() && self.handed_over {
+            let was_active = window.is_window_active();
             self.host.close_meadow();
             window.remove_window();
+            self.host.intro_closed(was_active);
             return None;
         }
         let ready = self.ready_at.map_or(0.0, |at| {
@@ -488,9 +477,9 @@ impl Render for IntroWindowView {
         }
         let aspect = f32::from(size.width) / f32::from(size.height).max(1.0);
         let background = if self.night {
-            gpui::black()
+            crate::onboarding::parts::shade(1.)
         } else {
-            gpui::white()
+            crate::onboarding::parts::highlight(1.)
         };
         let poster = (!self.night && (progress <= 0.0 || self.ready_at.is_none())).then(|| {
             let index = nearest_poster(aspect);
@@ -569,6 +558,13 @@ pub fn intro_options(cx: &App) -> WindowOptions {
 
 pub fn open(host: Arc<dyn UiHost>, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
     let handle = cx.open_window(intro_options(cx), move |window, cx| {
+        crate::profiled::watch_window(ardia_profile::FrameSlot::Onboarding, window, cx);
+        crate::window_health::watch_frames(window);
+        crate::press_telemetry::dead_click::watch(
+            window,
+            Some(host.store()),
+            crate::press_telemetry::dead_click::Surface::Onboarding,
+        );
         cx.new(|cx| IntroWindowView::new(host, window, cx))
     })?;
     Ok(handle.into())
@@ -624,7 +620,7 @@ mod tests {
         let target = cx.update(|cx| browser_frame(host.as_ref(), cx)).unwrap();
         assert_eq!(target.bounds, expected);
         let onboarding = cx
-            .update(|cx| crate::open_onboarding_picker(host, cx))
+            .update(|cx| crate::open_onboarding_picker(host, true, cx))
             .unwrap()
             .downcast::<crate::onboarding::OnboardingWindowView>()
             .unwrap();
@@ -687,7 +683,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let host = opened(cx);
-        let due = READY_LIMIT + Duration::from_secs_f32(intro::exit_at()) + CARD_AFTER_WINDOW;
+        let due = READY_TIMEOUT + Duration::from_secs_f32(intro::exit_at()) + CARD_AFTER_WINDOW;
         let step = Duration::from_millis(50);
         let mut waited = Duration::ZERO;
         while waited + step <= due - Duration::from_millis(100) {
@@ -718,10 +714,50 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn the_intro_reports_it_closed_after_handing_off_so_onboarding_can_take_activation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let host = opened(cx);
+        let intro = cx.update(|cx| cx.windows().first().copied()).unwrap();
+        cx.update(|cx| intro.update(cx, |_, window, _| window.activate_window()))
+            .unwrap();
+        cx.executor()
+            .advance_clock(COVER_DEADLINE + Duration::from_millis(500));
+        cx.run_until_parked();
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        assert!(
+            cx.update(|cx| !cx.windows().contains(&intro)),
+            "the intro removes itself once it has handed off"
+        );
+        let calls = host.calls();
+        let handoff = calls
+            .iter()
+            .position(|call| {
+                matches!(
+                    call,
+                    crate::mock::HostCall::Utility(UtilityWindowKind::Onboarding)
+                )
+            })
+            .expect("handed off");
+        let closed: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| matches!(call, crate::mock::HostCall::IntroClosed { .. }))
+            .collect();
+        assert_eq!(closed.len(), 1, "the intro reports closing exactly once");
+        assert!(closed[0].0 > handoff);
+        assert_eq!(
+            closed[0].1,
+            &crate::mock::HostCall::IntroClosed { was_active: true }
+        );
+    }
+
     #[test]
     fn exit_curves_end_where_they_should() {
-        assert_eq!(ease_out_cubic(1.0), 1.0);
-        assert_eq!(ease_in_out_quad(0.5), 0.5);
         assert!((handoff_curve(1.0) - 1.0).abs() < 1e-4);
     }
 }

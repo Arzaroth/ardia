@@ -45,7 +45,7 @@ pub(super) struct TabFace {
     pub(super) active: bool,
     selected: bool,
     pub(super) sleeping: bool,
-    unloaded: bool,
+    pub(super) unloaded: bool,
     audible: bool,
     muted: bool,
     loading: bool,
@@ -180,7 +180,7 @@ impl NativeWidget for PinnedTileWidget {
         };
         let face = TabFace::tile(cx.props);
         let width = face_width(&cx, pinned_grid::MIN_TILE);
-        let tile = tile_element(&face, &kit, cx.id.clone(), width, &cx)
+        let tile = tile_element(&face, &kit, cx.id.clone(), width, &cx, false)
             .debug_selector(|| "shell-pinned-tile".to_owned());
         styled(tile, cx.style).into_any_element()
     }
@@ -200,6 +200,7 @@ pub(super) fn tile_element(
     id: gpui::ElementId,
     width: f32,
     cx: &WidgetContext<'_>,
+    under_folder_badge: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let look = kit.look.ink();
     let style = tile_style(kit);
@@ -243,18 +244,24 @@ pub(super) fn tile_element(
             active: face.active,
             selected: face.selected && !face.active,
             bare,
-            hover: if face.hoverable { None } else { Some(0.0) },
+            hover: if face.hoverable { None } else { Some(false) },
             selection,
             theme,
             glass_group: SHELL_TILE_GLASS_GROUP,
             backdrop: None,
+            transition: None,
         },
     )
     .child(glyph)
-    .children(tile_status(face, look, kit))
+    .children(tile_status(face, look, kit, under_folder_badge))
 }
 
-fn tile_status(face: &TabFace, look: &Look, kit: &ChromeLook) -> Option<AnyElement> {
+fn tile_status(
+    face: &TabFace,
+    look: &Look,
+    kit: &ChromeLook,
+    under_folder_badge: bool,
+) -> Option<AnyElement> {
     let speaker = face.speaker();
     let unread = face
         .shown_unread(&kit.settings)
@@ -263,17 +270,14 @@ fn tile_status(face: &TabFace, look: &Look, kit: &ChromeLook) -> Option<AnyEleme
         return None;
     }
     let (box_w, box_h) = row_look::TILE_STATUS_BOX;
-    let (inset_x, inset_y) = row_look::TILE_STATUS_INSET;
+    let corners = row_look::tile_status_corners(under_folder_badge);
     Some(
         div()
             .absolute()
             .inset_0()
             .when_some(speaker, |this, glyph| {
                 this.child(
-                    div()
-                        .absolute()
-                        .bottom(px(inset_y))
-                        .right(px(inset_x))
+                    row_look::at_tile_corner(div().absolute(), corners.speaker)
                         .w(px(box_w))
                         .h(px(box_h))
                         .flex()
@@ -364,7 +368,11 @@ impl NativeWidget for TabRowWidget {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(glyph, look.points(12.), look.p.text_tab))
+                .child(icon(
+                    glyph,
+                    look.points(crate::primitives::tokens::icon_size::L),
+                    look.p.text_tab,
+                ))
         }))
         .child(tab_row::row_title_label(
             face.title.clone(),
@@ -550,6 +558,13 @@ mod tests {
         drawn.pin = Some(ardia_state::model::TabPin::TILE);
         drawn.pinned_url = Some(notion.to_owned());
         drawn.favicon = Some(notion_icon.to_owned());
+        drawn.pinned_favicon = Some(
+            ardia_state::tabs::PinnedFavicon {
+                host: ardia_state::omnibox::url::host_of(notion),
+                icon: Some(notion_icon.to_owned()),
+            }
+            .into(),
+        );
         assert_eq!(pinned_tile_face(&drawn), None);
         let remembered = favicon_of(notion, Some(notion_icon), None, "");
 
@@ -570,6 +585,12 @@ mod tests {
         assert_eq!(TabFace::tile(&stale).favicon, TabFace::of(&away).favicon);
         let loading = props("tile-9023", notion, None);
         assert_eq!(TabFace::tile(&loading).favicon, remembered);
+        let returning = props("tile-9023", notion, Some(google_icon));
+        assert_eq!(TabFace::tile(&returning).favicon, remembered);
+        assert_eq!(
+            TabFace::of(&returning).favicon,
+            favicon_of(notion, Some(google_icon), None, "")
+        );
         let unseen = props("tile-unseen", google, Some(google_icon));
         assert_eq!(TabFace::tile(&unseen).tile_letter(), "N");
         assert_eq!(TabFace::tile(&unseen).favicon, TabFace::of(&unseen).favicon);

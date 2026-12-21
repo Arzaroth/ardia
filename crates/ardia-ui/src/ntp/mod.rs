@@ -3,6 +3,7 @@ pub mod motion;
 pub mod personalize;
 pub mod power_up;
 
+use crate::primitives::tokens::typography::TextRole;
 use std::sync::{Arc, OnceLock};
 
 use crate::omnibox::CommandPanel;
@@ -12,10 +13,11 @@ use crate::sidebar::motion_clock;
 use ardia_state::TabId;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::WindowKind;
-use ardia_theme::ProfileColor;
 use ardia_theme::layout::command_bar;
 use ardia_theme::motion::Spring;
 use ardia_theme::profile_theme::ThemeFamily;
+use ardia_theme::winter_icon::WinterMarkLayer;
+use ardia_theme::{ProfileColor, RgbaColor};
 use gpui::{
     AnyElement, Image, ImageFormat, IntoElement, ParentElement, RenderOnce, Styled, div, img,
     prelude::*,
@@ -31,17 +33,15 @@ pub const DIA_OFFSET: f32 = 1.0;
 pub const CENTRE_LIFT: f32 = 158.0;
 pub const MIN_CENTRED_TOP: f32 = 100.0;
 pub const BAR_DROP: f32 = 38.0;
-pub const HEADING_GAP_ABOVE_MARK: f32 = 12.0;
-pub const HEADING_EDGE: f32 = 16.0;
+pub const HEADING_GAP_ABOVE_MARK: f32 = ardia_theme::tokens::space::L;
+pub const HEADING_EDGE: f32 = ardia_theme::tokens::space::XL;
 pub const HEADING_HEIGHT: f32 = 74.0;
-pub const HEADING_GAP: f32 = 6.0;
-pub const HEADING_ROW_GAP: f32 = 10.0;
+pub const HEADING_GAP: f32 = ardia_theme::tokens::space::S;
+pub const HEADING_ROW_GAP: f32 = ardia_theme::tokens::space::ML;
 pub const HEADING_ICON: f32 = 24.0;
 pub const HEADING_ICON_WIDTH: f32 = 32.0;
 pub const HEADING_ICON_HEIGHT: f32 = 28.0;
-pub const HEADING_TITLE: f32 = 26.0;
 pub const HEADING_BLURB_WIDTH: f32 = 460.0;
-pub const HEADING_BLURB_LINE: f32 = 18.0;
 pub const INCOGNITO_BLURB: &str = "Pages you visit here aren't saved to your history. Cookies and site data are deleted when you close all Incognito windows.";
 
 pub fn mark_image() -> Arc<Image> {
@@ -65,55 +65,22 @@ impl MarkLayer {
     pub const PAINT_ORDER: [MarkLayer; 3] = [MarkLayer::Sun, MarkLayer::Back, MarkLayer::Front];
 }
 
-macro_rules! mark_bytes {
-    ($($color:ident => $name:literal),+ $(,)?) => {
-        fn mark_bytes(color: ProfileColor, layer: MarkLayer) -> &'static [u8] {
-            match (color, layer) {
-                $(
-                    (ProfileColor::$color, MarkLayer::Sun) => include_bytes!(concat!("../../assets/ntp-mark/", $name, "-sun.png")),
-                    (ProfileColor::$color, MarkLayer::Back) => include_bytes!(concat!("../../assets/ntp-mark/", $name, "-back.png")),
-                    (ProfileColor::$color, MarkLayer::Front) => include_bytes!(concat!("../../assets/ntp-mark/", $name, "-front.png")),
-                )+
-            }
+impl From<MarkLayer> for WinterMarkLayer {
+    fn from(layer: MarkLayer) -> Self {
+        match layer {
+            MarkLayer::Sun => WinterMarkLayer::Sun,
+            MarkLayer::Back => WinterMarkLayer::Back,
+            MarkLayer::Front => WinterMarkLayer::Front,
         }
-    };
-}
-
-mark_bytes! {
-    Plum => "plum",
-    Blue => "blue",
-    Purple => "purple",
-    Pink => "pink",
-    Red => "red",
-    Orange => "orange",
-    Yellow => "yellow",
-    Green => "green",
-    Neutral => "neutral",
+    }
 }
 
 pub fn mark_layer(color: ProfileColor, layer: MarkLayer) -> Arc<Image> {
-    static LAYERS: OnceLock<Vec<(ProfileColor, MarkLayer, Arc<Image>)>> = OnceLock::new();
-    let layers = LAYERS.get_or_init(|| {
-        ProfileColor::ALL
-            .iter()
-            .flat_map(|&color| {
-                MarkLayer::PAINT_ORDER.iter().map(move |&layer| {
-                    (
-                        color,
-                        layer,
-                        Arc::new(Image::from_bytes(
-                            ImageFormat::Png,
-                            mark_bytes(color, layer).to_vec(),
-                        )),
-                    )
-                })
-            })
-            .collect()
-    });
-    layers
-        .iter()
-        .find(|(c, l, _)| *c == color && *l == layer)
-        .map_or_else(mark_image, |(_, _, image)| Arc::clone(image))
+    themed_mark_layer(color.spec().swatch, false, layer)
+}
+
+pub fn themed_mark_layer(accent: RgbaColor, dark: bool, layer: MarkLayer) -> Arc<Image> {
+    crate::winter_icon::themed_mark_layer_svg(accent, dark, layer.into())
 }
 
 pub fn mark_color(family: ThemeFamily, incognito: bool) -> ProfileColor {
@@ -259,7 +226,8 @@ fn fresh(tab: &Tab) -> bool {
 struct Mark {
     tab: TabId,
     fresh: bool,
-    color: ProfileColor,
+    accent: RgbaColor,
+    dark: bool,
     at: Rect,
 }
 
@@ -273,7 +241,8 @@ impl RenderOnce for Mark {
         if seconds < INTRO_LENGTH {
             window.request_animation_frame();
         }
-        let color = self.color;
+        let accent = self.accent;
+        let dark = self.dark;
         div()
             .id("ntp-mark")
             .debug_selector(|| "ntp-mark".into())
@@ -289,7 +258,7 @@ impl RenderOnce for Mark {
                 } else {
                     (0.0, 0.0)
                 };
-                img(mark_layer(color, layer))
+                img(themed_mark_layer(accent, dark, layer))
                     .absolute()
                     .left(px(x))
                     .top(px(y))
@@ -360,11 +329,25 @@ fn power_up(c: &Chrome, tab: &Tab, page: Rect, bar: Rect) -> Option<AnyElement> 
     Some(power_up::PowerUpLayer::new(&tab.id, request, Arc::clone(c.host)).into_any_element())
 }
 
+fn mark_accent(c: &Chrome) -> RgbaColor {
+    if c.window.kind == WindowKind::Incognito {
+        return ProfileColor::Neutral.spec().swatch;
+    }
+    if let Some(custom) = c.look.theme.custom.as_ref() {
+        return custom.resolved(c.look.dark).accent();
+    }
+    if let Some(preset) = c.look.theme.family.preset() {
+        return preset.spec().swatch;
+    }
+    mark_color(c.look.theme.nearest, false).spec().swatch
+}
+
 fn mark(c: &Chrome, tab: &Tab, at: Rect, page: Rect) -> AnyElement {
     Mark {
         tab: tab.id.clone(),
         fresh: fresh(tab),
-        color: mark_color(c.look.theme.nearest, c.window.kind == WindowKind::Incognito),
+        accent: mark_accent(c),
+        dark: c.look.dark,
         at: Rect::new(at.x - page.x, at.y - page.y, at.w, at.h),
     }
     .into_any_element()
@@ -402,30 +385,28 @@ fn incognito_heading(c: &Chrome, bar: Rect) -> AnyElement {
                         .child(icon(Icon::Incognito, HEADING_ICON, c.p.text)),
                 )
                 .child(
-                    div()
+                    TextRole::Hero
+                        .apply(div())
                         .id("ntp-incognito-title")
                         .debug_selector(|| "ntp-incognito-title".into())
                         .a11y(crate::primitives::a11y::Role::Heading, "Incognito")
-                        .text_size(px(HEADING_TITLE))
-                        .line_height(px(ardia_theme::tokens::DISPLAY_LINE_HEIGHT))
                         .when(compact, |this| {
                             this.text_size(px(crate::primitives::tokens::type_size::large()))
                                 .line_height(px(HEADING_ICON_HEIGHT))
                         })
-                        .font_weight(gpui::FontWeight::BOLD)
                         .text_color(c.p.text)
                         .child(crate::i18n::t("Incognito")),
                 ),
         )
         .child(
-            div()
+            TextRole::Body
+                .apply(div())
                 .debug_selector(|| "ntp-incognito-blurb".into())
                 .flex_none()
                 .w_full()
                 .max_w(px(HEADING_BLURB_WIDTH))
                 .text_center()
-                .text_size(px(crate::primitives::tokens::type_size::body()))
-                .line_height(px(HEADING_BLURB_LINE))
+                .line_height(px(crate::primitives::tokens::line_height::PROSE_BODY))
                 .text_color(c.p.text_secondary)
                 .child(INCOGNITO_BLURB),
         )
@@ -552,10 +533,14 @@ mod tests {
     fn every_profile_colour_has_all_three_mark_layers() {
         for color in ProfileColor::ALL {
             for layer in MarkLayer::PAINT_ORDER {
-                let bytes = mark_bytes(color, layer);
-                assert!(bytes.starts_with(b"\x89PNG"), "{color:?} {layer:?}");
+                let image = mark_layer(color, layer);
+                assert_eq!(image.format(), ImageFormat::Svg, "{color:?} {layer:?}");
+                assert!(image.bytes().starts_with(b"<svg "), "{color:?} {layer:?}");
             }
         }
+        let custom_light = themed_mark_layer(RgbaColor::hex(0x4E9F72), false, MarkLayer::Front);
+        let custom_dark = themed_mark_layer(RgbaColor::hex(0x4E9F72), true, MarkLayer::Front);
+        assert_ne!(custom_light.bytes(), custom_dark.bytes());
         assert!(!mark_image().bytes().is_empty());
     }
 

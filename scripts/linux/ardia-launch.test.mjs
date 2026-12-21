@@ -135,6 +135,64 @@ test("the command is found where its installer puts it", HANDS_OVER, (t) => {
   assert.deepEqual(launch(t, ["notes"], { command: "home", env: { XDG_DATA_HOME: "relative" } }), ["command notes"]);
 });
 
+function pluginCommand(dataDir = "data/ardia-gpui", tag = "plugin") {
+  return (root) => {
+    const store = join(root, dataDir, "ProgramsV3/cli");
+    executable(join(store, "0.11.0/bin/ardia"), `printf "${tag} %s\\n" "$@"`);
+    symlinkSync("0.11.0", join(store, "current"));
+  };
+}
+
+test("without an older command, a command word reaches the Command Line plugin's ardia in Ardia's data folder", HANDS_OVER, (t) => {
+  assert.deepEqual(launch(t, ["tabs"], { command: null, setup: pluginCommand() }), ["plugin tabs"]);
+  assert.deepEqual(launch(t, ["--port", "9222", "browse", "snapshot"], { command: null, setup: pluginCommand() }), ["plugin --port", "plugin 9222", "plugin browse", "plugin snapshot"]);
+  assert.deepEqual(launch(t, ["tabs"], { command: null, setup: pluginCommand("scratch"), env: { ARDIA_DATA_DIR: "ROOT/scratch" } }), ["plugin tabs"]);
+  assert.deepEqual(launch(t, ["tabs"], { command: null, setup: pluginCommand("scratch"), env: { ARDIA_DATA_DIR: "ROOT/scratch/" } }), ["plugin tabs"]);
+  assert.deepEqual(launch(t, ["tabs"], { command: null, setup: pluginCommand("home/.local/share/ardia-gpui"), env: { XDG_DATA_HOME: "" } }), ["plugin tabs"]);
+});
+
+test("targeting a scratch ARDIA_DATA_DIR without its own CLI still falls back to the default plugin CLI", HANDS_OVER, (t) => {
+  assert.deepEqual(
+    launch(t, ["skills", "status"], { command: null, setup: pluginCommand(), env: { ARDIA_DATA_DIR: "ROOT/scratch-without-cli" } }),
+    ["plugin skills", "plugin status"],
+  );
+  const both = (root) => {
+    pluginCommand("data/ardia-gpui", "default-plugin")(root);
+    pluginCommand("custom", "custom-plugin")(root);
+  };
+  assert.deepEqual(
+    launch(t, ["tabs"], { command: "data", setup: both, env: { ARDIA_DATA_DIR: "ROOT/custom" } }),
+    ["custom-plugin tabs"],
+  );
+  assert.deepEqual(
+    launch(t, ["tabs"], { command: "own", setup: both, env: { ARDIA_CLI_HOME: "own", ARDIA_DATA_DIR: "ROOT/custom" } }),
+    ["command tabs"],
+  );
+});
+
+test("a writable-state-only ARDIA_CLI_HOME falls back to the plugin CLI while keeping ARDIA_CLI_HOME intact", HANDS_OVER, (t) => {
+  const echoHome = (root) => {
+    const store = join(root, "data/ardia-gpui/ProgramsV3/cli");
+    executable(join(store, "0.11.0/bin/ardia"), 'printf "state=%s %s\\n" "${ARDIA_CLI_HOME:-}" "$*"');
+    symlinkSync("0.11.0", join(store, "current"));
+    mkdirSync(join(root, "state-only"), { recursive: true });
+  };
+  assert.deepEqual(
+    launch(t, ["skills", "status"], { command: null, setup: echoHome, env: { ARDIA_CLI_HOME: "state-only", ARDIA_DATA_DIR: "ROOT/scratch-without-cli" } }),
+    ["state=ROOT/state-only skills status"],
+  );
+});
+
+test("an older command installed the old way still answers before the plugin's copy", HANDS_OVER, (t) => {
+  assert.deepEqual(launch(t, ["tabs"], { setup: pluginCommand() }), ["command tabs"]);
+});
+
+test("with only the plugin's ardia, bare launches, URLs, files and browser switches still open the browser", (t) => {
+  for (const args of [[], ["https://example.com"], ["example.com"], ["page"], ["--incognito"], ["--new-window"], ["--new-window", "https://example.com"], ["--incognito", "tabs"], ["--version"]]) {
+    assert.deepEqual(launch(t, args, { command: null, setup: pluginCommand() }), args.length ? args.map((arg) => `browser ${arg}`) : ["browser"], args.join(" "));
+  }
+});
+
 test("hosts, URLs, switches and files still open in the browser", (t) => {
   for (const argument of ["example.com", "https://example.com", "localhost:3000", "--new-window", "--version", "page"]) {
     assert.deepEqual(launch(t, [argument]), [`browser ${argument}`], argument);
@@ -157,7 +215,7 @@ test("the command's exit status comes back", HANDS_OVER, (t) => {
 
 test("only ASCII command words reach the command, whatever the locale", HANDS_OVER, async (t) => {
   for (const locale of ["C", "C.UTF-8", "en_US.UTF-8"]) {
-    const installed = spawnSync("bash", ["-c", ":"], { env: { PATH: process.env.PATH, LC_ALL: locale }, encoding: "utf8" }).stderr === "";
+    const installed = spawnSync("bash", ["--norc", "-c", ":"], { env: { PATH: process.env.PATH, LC_ALL: locale }, encoding: "utf8" }).stderr === "";
     await t.test(locale, { skip: !installed && `${locale} isn't installed here` }, (st) => {
       assert.deepEqual(launch(st, ["café"], { env: { LC_ALL: locale } }), ["browser café"]);
       assert.deepEqual(launch(st, ["tabs"], { env: { LC_ALL: locale } }), ["command tabs"]);
@@ -271,6 +329,18 @@ test("a Wayland platform chosen by switch or ARDIA_OZONE_PLATFORM shares the dis
     const expected = sharedWayland ? SHARED : unshared;
     assert.deepEqual(launch(t, ["--ozone-platform=wayland"], { appLibrary: true, sharedWayland, env: WAYLAND_SESSION }), expected, `switch, shared ${sharedWayland}`);
     assert.deepEqual(launch(t, [], { appLibrary: true, sharedWayland, env: { ...WAYLAND_SESSION, ARDIA_OZONE_PLATFORM: "wayland" } }), expected, `variable, shared ${sharedWayland}`);
+  }
+});
+
+test("the packaged browser inherits both desktop activation variables for external links", (t) => {
+  for (const appImage of [false, true]) {
+    const env = { XDG_ACTIVATION_TOKEN: "click-123", DESKTOP_STARTUP_ID: "legacy_TIME42", WAYLAND_DISPLAY: "wayland-1" };
+    if (appImage) Object.assign(env, { APPDIR: "ROOT", APPIMAGE: "ROOT/Ardia.AppImage" });
+    const lines = launch(t, ["https://example.com/"], {
+      env, appLibrary: true, sharedWayland: true,
+      setup: (root) => executable(join(root, "lib/ardia/ardia"), 'echo "$XDG_ACTIVATION_TOKEN $DESKTOP_STARTUP_ID"'),
+    });
+    assert.deepEqual(lines, ["click-123 legacy_TIME42"]);
   }
 });
 

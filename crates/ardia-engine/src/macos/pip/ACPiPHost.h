@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSDictionary *)onto:(NSDictionary *)payload;
 @end
 
+@class ArdiaPiPOverlay;
+
 @interface ACPiPSource : NSObject
 @property(nonatomic, weak, nullable) ArdiaCoreTab *tab;
 @property(nonatomic, readonly) uint64_t browserId;
@@ -24,18 +26,22 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong, nullable) ACPiPStamp *requestStamp;
 + (nullable instancetype)forTab:(nullable ArdiaCoreTab *)tab;
 + (nullable instancetype)existingForTab:(nullable ArdiaCoreTab *)tab;
+- (void)attachCaptionOverlay:(ArdiaPiPOverlay *)overlay;
+- (void)receiveCaptions:(NSString *)json frame:(NSString *)frame main:(BOOL)main;
 - (BOOL)leftAppInPictureInPicture;
 - (void)emit:(NSString *)name payload:(nullable NSDictionary *)payload;
 - (void)exitPictureInPicture;
 - (void)seekPictureInPictureBy:(double)seconds;
 - (void)noteMediaFrame:(NSString *)frame main:(BOOL)main;
 - (void)setHostShown:(BOOL)shown;
+- (BOOL)raisePictureInPicture;
 - (void)keepBrowserKeyOnEntry:(NSWindow *)pip;
 - (void)setInPictureInPicture:(BOOL)active;
 - (void)reconsiderSight;
 - (BOOL)seenNow;
 - (BOOL)heldUntilBack;
 - (void)holdAutoPictureInPictureAfterEnd:(BOOL)appAsked;
+- (void)noteAppAsked:(BOOL)asked;
 @end
 
 @interface ACPiPLaunch : NSObject
@@ -55,6 +61,8 @@ extern "C" bool ardia_pip_consume_activation(void);
 namespace ardia_host {
 
 BOOL Background();
+void ChromeAppWindowFrom(NSWindow *_Nullable opener);
+void PreparePagePopup(NSWindow *_Nonnull popup, NSWindow *_Nullable opener);
 void NotePointer(NSEvent *_Nullable event, NSString *_Nonnull why);
 void LogActivation(NSString *_Nonnull what);
 void ReconsiderSight(NSWindow *_Nullable window);
@@ -82,6 +90,9 @@ inline BOOL ACPiPIsChromeFramelessWindow(NSWindow *_Nullable window) {
 
 namespace ardia_pip {
 
+NSDictionary *_Nonnull CaptionPreferences();
+void SetCaptionPreferences(NSDictionary *_Nonnull preferences);
+
 void WatchZoom();
 void RefreshPinchesFromOtherApps();
 NSWindow *_Nullable GrabbedWindow();
@@ -89,6 +100,7 @@ void VideoEntered(ACPiPSource *_Nonnull view, NSString *_Nonnull host, ACPiPStam
 void DocumentEntered(ACPiPSource *_Nonnull view, ACPiPStamp *_Nonnull stamp);
 BOOL TabRequestedActivation(ACPiPSource *_Nonnull view, BOOL chromePictureInPicture, BOOL *_Nonnull fromOtherApp);
 void Install();
+void NoteAutoPictureInPicture(BOOL enabled);
 void NoteHostShown(ArdiaCoreTab *_Nullable tab, BOOL shown);
 void NoteMediaFrame(ArdiaCoreTab *_Nullable tab, NSString *_Nonnull frame, BOOL main);
 void TabChangedPictureInPicture(ArdiaCoreTab *_Nonnull tab, NSDictionary *_Nonnull state);

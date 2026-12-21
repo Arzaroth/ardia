@@ -1,12 +1,12 @@
+use ardia_state::TabId;
 use ardia_state::settings::SettingsPatch;
-use ardia_state::{Action, TabId};
-use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, point, px};
 
 use super::support::{Browser, SteppedClock, tab_selector as selector, top_strip};
 use crate::sidebar::{motion_clock, strip_motion};
 
 fn hover(browser: &Browser, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(at, None, Modifiers::none());
     visual.run_until_parked();
     browser.redraw(cx);
@@ -17,30 +17,23 @@ fn title_and_close(
     cx: &mut TestAppContext,
     tab: &TabId,
 ) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
-    let title = browser
-        .bounds(cx, selector("strip-title", tab))
-        .expect("the chip's title");
+    let title = browser.drawn(cx, selector("strip-title", tab));
     (title, browser.bounds(cx, selector("strip-close", tab)))
 }
 
 #[gpui::test]
-fn interrupted_close_keeps_the_strip_chip_in_place(cx: &mut TestAppContext) {
+fn interrupted_close_drops_the_sliding_strip_chip_at_once(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let browser = top_strip(cx);
-    let a = browser.active();
     let b = browser.new_tab(cx, "https://b.test/");
     let c = browser.new_tab(cx, "https://c.test/");
     let d = browser.new_tab(cx, "https://d.test/");
-    browser.act(cx, Action::ActivateTab { tab: c.clone() });
+    browser.activate_tab(cx, &c);
     browser.redraw(cx);
     motion_clock::advance(strip_motion::SLIDE);
     browser.redraw(cx);
 
-    let chip = |cx: &mut TestAppContext, tab: &TabId| {
-        browser
-            .bounds(cx, selector("strip-tab", tab))
-            .expect("chip")
-    };
+    let chip = |cx: &mut TestAppContext, tab: &TabId| browser.drawn(cx, selector("strip-tab", tab));
     let center = chip(cx, &b).center();
     hover(&browser, cx, center);
     browser.settle_strip(cx);
@@ -48,8 +41,6 @@ fn interrupted_close_keeps_the_strip_chip_in_place(cx: &mut TestAppContext) {
     browser.redraw(cx);
     motion_clock::advance(strip_motion::SLIDE / 2);
     browser.redraw(cx);
-    let origin = chip(cx, &a).left();
-    let moving = chip(cx, &c);
     let neighbor = chip(cx, &d);
     assert_eq!(browser.active(), c);
     strip_motion::with(&browser.window, |m| {
@@ -58,11 +49,16 @@ fn interrupted_close_keeps_the_strip_chip_in_place(cx: &mut TestAppContext) {
     browser.keys(cx, "cmd-w");
     browser.redraw(cx);
     assert_eq!(chip(cx, &d).left(), neighbor.left());
+    assert!(browser.bounds(cx, selector("strip-tab", &c)).is_none());
     strip_motion::with(&browser.window, |m| {
-        let ghost = m.ghosts.iter().find(|g| g.key == c.as_str()).expect("fade");
-        assert!((ghost.x - crate::scale::points(moving.left() - origin)).abs() <= 0.5);
-        assert!((ghost.width - crate::scale::points(moving.size.width)).abs() <= 0.5);
+        assert!(m.offset(d.as_str(), motion_clock::now()) > 1.0);
     });
+    motion_clock::advance(strip_motion::SLIDE);
+    browser.redraw(cx);
+    strip_motion::with(&browser.window, |m| {
+        assert!(!m.structural_running(motion_clock::now()));
+    });
+    assert!(chip(cx, &d).left() < neighbor.left());
 }
 
 #[gpui::test]
@@ -73,10 +69,9 @@ fn a_hovered_strip_tab_clips_its_title_before_the_close_button(cx: &mut TestAppC
         "https://example.org/a-page-with-a-title-long-enough-to-clip",
     );
     let other = browser.new_tab(cx, "https://example.net/");
+    browser.rest_strip(cx);
     for shown in [tab, other] {
-        let chip = browser
-            .bounds(cx, selector("strip-tab", &shown))
-            .expect("the strip chip");
+        let chip = browser.drawn(cx, selector("strip-tab", &shown));
         let (resting, resting_close) = title_and_close(&browser, cx, &shown);
         hover(&browser, cx, chip.center());
         let (title, close) = title_and_close(&browser, cx, &shown);
@@ -111,9 +106,7 @@ fn a_double_click_that_selects_a_strip_tab_does_not_close_it(cx: &mut TestAppCon
     let second = browser.new_tab(cx, "https://example.net/second");
     browser.settle_strip(cx);
     assert_eq!(browser.active(), second);
-    let chip = browser
-        .bounds(cx, selector("strip-tab", &first))
-        .expect("the strip chip");
+    let chip = browser.drawn(cx, selector("strip-tab", &first));
     hover(&browser, cx, chip.center());
     let (_, close) = title_and_close(&browser, cx, &first);
     let at = close
@@ -121,7 +114,7 @@ fn a_double_click_that_selects_a_strip_tab_does_not_close_it(cx: &mut TestAppCon
         .center();
     hover(&browser, cx, point(px(1.), px(400.)));
     assert!(title_and_close(&browser, cx, &first).1.is_none());
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
     visual.run_until_parked();
@@ -131,21 +124,19 @@ fn a_double_click_that_selects_a_strip_tab_does_not_close_it(cx: &mut TestAppCon
         .1
         .expect("the close button now sits under the pointer");
     assert!(close.contains(&at));
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_click(at, Modifiers::none());
     visual.run_until_parked();
     assert!(
         browser.state().tab(first.as_str()).is_some(),
         "the second click of the double click closed the tab it selected"
     );
-    let other = browser
-        .bounds(cx, selector("strip-tab", &second))
-        .expect("the other chip");
+    let other = browser.drawn(cx, selector("strip-tab", &second));
     hover(&browser, cx, other.center());
     let close = title_and_close(&browser, cx, &second)
         .1
         .expect("the other chip's close button");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_click(close.center(), Modifiers::none());
     visual.run_until_parked();
     assert!(
@@ -164,15 +155,12 @@ fn the_selected_strip_tab_meets_its_feet_on_one_device_pixel_at_every_interface_
         .collect();
     for percent in (80..=150).step_by(5) {
         let scale = f64::from(percent) / 100.0;
-        browser.act(
+        browser.patch(
             cx,
-            Action::UpdateSettings {
-                patch: SettingsPatch::new().set("interfaceScale", serde_json::json!(scale)),
-                from_sync: false,
-            },
+            SettingsPatch::new().set("interfaceScale", serde_json::json!(scale)),
         );
         for tab in &tabs {
-            browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+            browser.activate_tab(cx, tab);
             browser.redraw(cx);
             let mut drawn = |name: &'static str| {
                 browser
@@ -199,10 +187,7 @@ fn the_first_selected_strip_tab_lands_its_foot_past_the_cards_corner(cx: &mut Te
     browser.new_tab(cx, "https://second.example/");
     for full_screen in [false, true] {
         if full_screen {
-            browser
-                .handle
-                .update(cx, |_, window, _| window.toggle_fullscreen())
-                .expect("the window is open");
+            browser.update(cx, |_, window, _| window.toggle_fullscreen());
             cx.run_until_parked();
             browser.redraw(cx);
             assert!(
@@ -217,19 +202,16 @@ fn the_first_selected_strip_tab_lands_its_foot_past_the_cards_corner(cx: &mut Te
             for scale in [0.8, 1.0, 1.5] {
                 for minimalism in [false, true] {
                     for zero_in_full_screen in [false, true] {
-                        browser.act(
+                        browser.patch(
                             cx,
-                            Action::UpdateSettings {
-                                patch: SettingsPatch::new()
-                                    .set("pageFrame", serde_json::json!(frame))
-                                    .set("interfaceScale", serde_json::json!(scale))
-                                    .set("minimalismMode", serde_json::json!(minimalism))
-                                    .set(
-                                        "pageFrameZeroInFullScreen",
-                                        serde_json::json!(zero_in_full_screen),
-                                    ),
-                                from_sync: false,
-                            },
+                            SettingsPatch::new()
+                                .set("pageFrame", serde_json::json!(frame))
+                                .set("interfaceScale", serde_json::json!(scale))
+                                .set("minimalismMode", serde_json::json!(minimalism))
+                                .set(
+                                    "pageFrameZeroInFullScreen",
+                                    serde_json::json!(zero_in_full_screen),
+                                ),
                         );
                         let leading = browser
                             .state()
@@ -237,7 +219,7 @@ fn the_first_selected_strip_tab_lands_its_foot_past_the_cards_corner(cx: &mut Te
                             .first()
                             .map(|t| t.id.clone())
                             .unwrap_or_else(|| first.clone());
-                        browser.act(cx, Action::ActivateTab { tab: leading });
+                        browser.activate_tab(cx, &leading);
                         browser.redraw(cx);
                         let config = format!(
                             "full screen {full_screen}, frame {frame}, scale {scale}, minimalism {minimalism}, no frame in full screen {zero_in_full_screen}"

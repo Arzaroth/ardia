@@ -9,8 +9,6 @@ pub mod chromium_search_engine;
 pub mod chromium_secrets;
 pub mod chromium_sessions;
 pub mod csv;
-#[cfg(target_os = "macos")]
-pub mod dia_sidebar;
 #[cfg(windows)]
 pub mod dpapi;
 pub mod extensions;
@@ -19,13 +17,24 @@ pub mod firefox;
 pub mod firefox_logins;
 pub use ardia_fs::opened_file;
 pub mod plist;
-#[cfg(target_os = "macos")]
-pub mod safari;
-#[cfg(target_os = "macos")]
-pub mod safari_cookies;
 pub mod sqlite;
 pub mod zen;
 pub mod zip;
+
+#[cfg(unix)]
+#[path = "platform/unix.rs"]
+mod file;
+#[cfg(windows)]
+#[path = "platform/windows.rs"]
+mod file;
+#[cfg(not(any(unix, windows)))]
+#[path = "platform/unsupported.rs"]
+mod file;
+
+#[cfg_attr(target_os = "macos", path = "platform/macos/mod.rs")]
+mod platform;
+
+pub use platform::*;
 
 use zeroize::Zeroizing;
 
@@ -346,20 +355,7 @@ pub fn payment_cards(data: &[u8]) -> Result<Vec<ImportedCard>, String> {
 pub const PROFILE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn open_regular(path: &std::path::Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
+    let file = file::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(std::io::Error::new(
@@ -410,28 +406,6 @@ pub fn webkit_to_unix_ms(micros: i64) -> Option<f64> {
 pub const FULL_DISK_ACCESS_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 
-pub fn safari_has_access(home: &std::path::Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        safari::has_access(home)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = home;
-        false
-    }
-}
-
-pub fn open_full_disk_access_settings() {
-    if cfg!(target_os = "macos")
-        && let Err(problem) = std::process::Command::new("/usr/bin/open")
-            .arg(FULL_DISK_ACCESS_SETTINGS)
-            .spawn()
-    {
-        log::warn!("Full Disk Access settings didn't open: {problem}");
-    }
-}
-
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn fixture(path: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -459,7 +433,7 @@ fn linked(made: std::io::Result<()>) -> bool {
         Ok(()) => true,
         Err(problem) => {
             assert!(
-                cfg!(windows) && problem.raw_os_error() == Some(1314),
+                file::missing_link_privilege(&problem),
                 "the test link was made: {problem}"
             );
             false
@@ -469,25 +443,22 @@ fn linked(made: std::io::Result<()>) -> bool {
 
 #[cfg(test)]
 pub(crate) fn link_file(target: &std::path::Path, link: &std::path::Path) -> bool {
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(target, link);
-    #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(target, link);
-    linked(made)
+    linked(file::symlink_file(target, link))
 }
 
 #[cfg(feature = "test-hooks")]
 pub fn link_dir(target: &std::path::Path, link: &std::path::Path) -> bool {
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(target, link);
-    #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_dir(target, link);
-    linked(made)
+    linked(file::symlink_dir(target, link))
 }
 
 #[cfg(feature = "test-hooks")]
 pub const WINDOWS_ARC_FOLDER: &str =
     "AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc";
+
+#[cfg(test)]
+fn support(path: &str) -> std::path::PathBuf {
+    fixture(&format!("home/Library/Application Support/{path}"))
+}
 
 #[cfg(test)]
 mod card_tests {

@@ -5,6 +5,7 @@ use ardia_state::windows::WindowKind;
 use ardia_theme::layout::panel::POPOVER_MARGIN;
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowHandle, px, size};
 
+use super::support::OpenWindow;
 use crate::host_data::HostTopics;
 use crate::little_ardia::LittleArdiaWindowView;
 use crate::mock::{HostCall, MockUiHost};
@@ -159,9 +160,7 @@ impl Little {
             .expect("little ardia opens")
             .downcast::<LittleArdiaWindowView>()
             .expect("a little ardia window");
-        handle
-            .update(cx, |_, window, _| window.activate_window())
-            .expect("open");
+        handle.with_view(cx, |_, window, _| window.activate_window());
         cx.run_until_parked();
         Little { host, handle, tab }
     }
@@ -172,18 +171,35 @@ impl Little {
         cx.run_until_parked();
     }
 
+    fn settle_motion(&self, cx: &mut TestAppContext) {
+        let past = crate::primitives::tokens::duration::slow();
+        crate::sidebar::motion_clock::advance(past);
+        cx.executor().advance_clock(past);
+        self.handle
+            .update(cx, |_, window, _| window.refresh())
+            .expect("little ardia is open");
+        cx.run_until_parked();
+    }
+
+    fn visual(&self, cx: &mut TestAppContext) -> VisualTestContext {
+        VisualTestContext::from_window(self.handle.into(), cx)
+    }
+
     fn bounds(&self, cx: &mut TestAppContext, selector: &'static str) -> Option<Bounds<Pixels>> {
-        let mut visual = VisualTestContext::from_window(self.handle.into(), cx);
+        let mut visual = self.visual(cx);
         visual.run_until_parked();
         visual.debug_bounds(selector)
     }
 
+    fn drawn(&self, cx: &mut TestAppContext, selector: &'static str) -> Bounds<Pixels> {
+        self.bounds(cx, selector)
+            .unwrap_or_else(|| panic!("{selector} is on screen in Little Ardia"))
+    }
+
     fn click(&self, cx: &mut TestAppContext, selector: &'static str) {
         cx.executor().advance_clock(CLICK_REACH);
-        let bounds = self
-            .bounds(cx, selector)
-            .unwrap_or_else(|| panic!("{selector} is on screen in Little Ardia"));
-        let mut visual = VisualTestContext::from_window(self.handle.into(), cx);
+        let bounds = self.drawn(cx, selector);
+        let mut visual = self.visual(cx);
         visual.simulate_click(bounds.center(), gpui::Modifiers::none());
         visual.run_until_parked();
     }
@@ -216,12 +232,8 @@ fn little_ardia_shows_the_open_in_app_prompt_below_its_bar_and_answers_it(cx: &m
     let little = Little::open(cx);
     assert!(little.bounds(cx, "site-external-app-prompt").is_none());
     little.ask(cx, external_app("x-cancel"));
-    let prompt = little
-        .bounds(cx, "site-external-app-prompt")
-        .expect("the Open in app prompt shows in Little Ardia");
-    let card = little
-        .bounds(cx, "little-ardia-card")
-        .expect("the page card");
+    let prompt = little.drawn(cx, "site-external-app-prompt");
+    let card = little.drawn(cx, "little-ardia-card");
     let gap = |from: Pixels, to: Pixels| f32::from(to - from);
     assert!(
         (gap(card.top(), prompt.top()) - POPOVER_MARGIN).abs() < 0.5,
@@ -260,6 +272,7 @@ fn little_ardia_shows_the_open_in_app_prompt_below_its_bar_and_answers_it(cx: &m
 fn escape_leaves_little_ardia_open_while_a_prompt_waits_and_closes_it_after(
     cx: &mut TestAppContext,
 ) {
+    let _clock = crate::tests::support::SteppedClock::start();
     let little = Little::open(cx);
     let closes = |little: &Little| {
         little
@@ -285,6 +298,7 @@ fn escape_leaves_little_ardia_open_while_a_prompt_waits_and_closes_it_after(
     little.host.set_site_page(little.tab.clone(), None);
     little.host.signal().emit(HostTopics::SITE);
     cx.run_until_parked();
+    little.settle_motion(cx);
     assert!(little.bounds(cx, "site-external-app-prompt").is_none());
     cx.simulate_keystrokes(little.handle.into(), "escape");
     cx.run_until_parked();
@@ -302,7 +316,7 @@ fn little_ardia_draws_every_page_prompt_the_browser_window_draws(cx: &mut TestAp
     browser.host.set_site_page(tab, Some(every_page_prompt()));
     browser.redraw(cx);
     let in_browser = shown(|selector| {
-        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        let mut visual = browser.visual(cx);
         visual.run_until_parked();
         visual.debug_bounds(selector)
     });
@@ -318,11 +332,9 @@ fn little_ardia_draws_every_page_prompt_the_browser_window_draws(cx: &mut TestAp
         in_little, in_browser,
         "Little Ardia draws every tab prompt the browser window draws"
     );
-    let card = little
-        .bounds(cx, "little-ardia-card")
-        .expect("the page card");
+    let card = little.drawn(cx, "little-ardia-card");
     for selector in PAGE_PROMPTS {
-        let prompt = little.bounds(cx, selector).expect("shown");
+        let prompt = little.drawn(cx, selector);
         assert!(
             prompt.top() >= card.top() && prompt.left() >= card.left(),
             "{selector} sits inside the page card below the bar: {prompt:?} in {card:?}"
@@ -334,25 +346,19 @@ fn little_ardia_draws_every_page_prompt_the_browser_window_draws(cx: &mut TestAp
 fn a_long_device_list_keeps_its_buttons_inside_a_short_little_ardia(cx: &mut TestAppContext) {
     let little = Little::open(cx);
     let resize = |cx: &mut TestAppContext, width: f32, height: f32| {
-        let visual = VisualTestContext::from_window(little.handle.into(), cx);
+        let visual = little.visual(cx);
         visual.simulate_resize(size(px(width), px(height)));
         visual.run_until_parked();
     };
     little.ask(cx, devices(10));
     resize(cx, 900.0, 800.0);
-    let tall = little
-        .bounds(cx, "site-device-chooser")
-        .expect("the chooser in a tall window");
+    let tall = little.drawn(cx, "site-device-chooser");
     let [min_width, min_height] = ardia_theme::layout::LITTLE_ARDIA_MIN_SIZE;
     resize(cx, min_width, min_height);
-    let card = little
-        .bounds(cx, "little-ardia-card")
-        .expect("the page card");
-    let short = little
-        .bounds(cx, "site-device-chooser")
-        .expect("the chooser in the smallest window");
+    let card = little.drawn(cx, "little-ardia-card");
+    let short = little.drawn(cx, "site-device-chooser");
     for button in ["device-connect", "device-cancel"] {
-        let bounds = little.bounds(cx, button).expect("the button is drawn");
+        let bounds = little.drawn(cx, button);
         assert!(
             bounds.bottom() <= card.bottom(),
             "{button} stays inside the {min_height} pt window: {bounds:?} in {card:?}"
@@ -379,13 +385,11 @@ fn every_page_prompt_and_its_buttons_fit_a_little_ardia_at_the_largest_interface
         from_sync: false,
     });
     let [min_width, min_height] = ardia_theme::layout::LITTLE_ARDIA_MIN_SIZE;
-    let visual = VisualTestContext::from_window(little.handle.into(), cx);
+    let visual = little.visual(cx);
     visual.simulate_resize(size(px(min_width), px(min_height)));
     visual.run_until_parked();
     little.ask(cx, every_page_prompt());
-    let card = little
-        .bounds(cx, "little-ardia-card")
-        .expect("the page card");
+    let card = little.drawn(cx, "little-ardia-card");
     let inside = |inner: Bounds<Pixels>| {
         inner.left() >= card.left()
             && inner.right() <= card.right()
@@ -393,14 +397,14 @@ fn every_page_prompt_and_its_buttons_fit_a_little_ardia_at_the_largest_interface
             && inner.bottom() <= card.bottom()
     };
     for selector in PAGE_PROMPTS {
-        let prompt = little.bounds(cx, selector).expect("shown");
+        let prompt = little.drawn(cx, selector);
         assert!(
             inside(prompt),
             "{selector} fits the card at the largest interface scale: {prompt:?} in {card:?}"
         );
     }
     for button in PROMPT_BUTTONS {
-        let bounds = little.bounds(cx, button).expect("the button is drawn");
+        let bounds = little.drawn(cx, button);
         assert!(
             inside(bounds),
             "{button} stays inside the card at the largest interface scale: {bounds:?} in {card:?}"
@@ -408,7 +412,6 @@ fn every_page_prompt_and_its_buttons_fit_a_little_ardia_at_the_largest_interface
     }
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn window_prompt_actions_fit_a_narrow_window_at_maximum_scale(cx: &mut TestAppContext) {
     cx.update(crate::alert::install_prompt_builder);
@@ -419,7 +422,7 @@ fn window_prompt_actions_fit_a_narrow_window_at_maximum_scale(cx: &mut TestAppCo
         from_sync: false,
     });
     let [width, height] = ardia_theme::layout::LITTLE_ARDIA_MIN_SIZE;
-    let mut visual = VisualTestContext::from_window(little.handle.into(), cx);
+    let mut visual = little.visual(cx);
     visual.simulate_resize(size(px(width), px(height)));
     visual.run_until_parked();
     let mut reply = visual.update(|window, cx| {
@@ -474,5 +477,113 @@ fn window_prompt_actions_fit_a_narrow_window_at_maximum_scale(cx: &mut TestAppCo
     assert!(
         message.size.height >= line && last.bottom() < px(height),
         "{message:?} {last:?}"
+    );
+}
+
+#[gpui::test]
+fn little_ardia_runs_pinned_and_unpinned_extensions_on_its_own_tab(cx: &mut TestAppContext) {
+    let little = Little::open(cx);
+    let extension = |name: &str, pinned| crate::host_data::ExtensionItem {
+        id: name.into(),
+        name: name.into(),
+        enabled: true,
+        pinned,
+        has_action: true,
+        action_enabled: true,
+        ..Default::default()
+    };
+    little
+        .host
+        .set_extensions(vec![extension("a", true), extension("b", false)]);
+    cx.run_until_parked();
+    let field = little.bounds(cx, "little-ardia-address").unwrap();
+    let icon = little
+        .bounds(cx, "toolbar-action:a")
+        .expect("pinned action");
+    assert!(field.right() <= icon.left());
+    assert!(little.bounds(cx, "toolbar-action:b").is_none());
+    little.click(cx, "toolbar-action:a");
+    little.click(cx, "toolbar-extensions");
+    little.click(cx, "menu-extension:b");
+    for id in ["a", "b"] {
+        assert!(little.host.calls().contains(&HostCall::Extension {
+            tab: little.tab.clone(),
+            extension: id.into(),
+        }));
+    }
+    let [width, height] = ardia_theme::layout::LITTLE_ARDIA_MIN_SIZE;
+    let mut visual = VisualTestContext::from_window(little.handle.into(), cx);
+    visual.simulate_resize(size(px(width), px(height)));
+    visual.run_until_parked();
+    let field = visual.debug_bounds("little-ardia-address").unwrap();
+    let menu = visual
+        .debug_bounds("toolbar-extensions")
+        .expect("overflow menu");
+    assert!(field.right() <= menu.left());
+}
+
+#[gpui::test]
+fn little_ardia_shows_an_extension_requested_popup_and_dismisses_it_first(cx: &mut TestAppContext) {
+    let little = Little::open(cx);
+    let id = little
+        .handle
+        .read_with(cx, |view, _| view.window_id.clone())
+        .unwrap();
+    let popup = |sized| crate::host_data::ExtensionPopupView {
+        extension_id: "a".into(),
+        name: "Alpha".into(),
+        view: Some(crate::tests::support::handle_of(0x5000)),
+        size: (490., 600.),
+        content_scale: None,
+        sized,
+    };
+    little
+        .host
+        .set_extension_popup(id.clone(), Some(popup(false)));
+    cx.run_until_parked();
+    assert_eq!(
+        little
+            .bounds(cx, "extension-popup")
+            .expect("layout before resize")
+            .size
+            .width,
+        px(26.)
+    );
+    little
+        .host
+        .set_extension_popup(id.clone(), Some(popup(true)));
+    cx.run_until_parked();
+    let card = little
+        .bounds(cx, "extension-popup")
+        .expect("popup after resize");
+    assert_eq!(card.size.width, px(491.));
+    assert!(card.top() >= little.bounds(cx, "little-ardia-bar").unwrap().bottom());
+    cx.executor().advance_clock(CLICK_REACH);
+    cx.run_until_parked();
+    assert!(
+        cx.hit_test_native_view(little.handle.into(), card.center())
+            .is_some(),
+        "the extension view receives clicks"
+    );
+    let [width, height] = ardia_theme::layout::LITTLE_ARDIA_MIN_SIZE;
+    let mut visual = VisualTestContext::from_window(little.handle.into(), cx);
+    visual.simulate_resize(size(px(width), px(height)));
+    visual.run_until_parked();
+    let card = visual.debug_bounds("extension-popup").unwrap();
+    assert!(card.right() <= px(width) && card.bottom() <= px(height));
+    cx.simulate_keystrokes(little.handle.into(), "escape");
+    cx.run_until_parked();
+    assert!(
+        little
+            .host
+            .calls()
+            .contains(&HostCall::CloseExtensionPopup(id))
+    );
+    assert!(
+        !little
+            .host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::CloseWindow(_)))
     );
 }

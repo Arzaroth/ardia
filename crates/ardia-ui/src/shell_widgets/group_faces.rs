@@ -7,8 +7,9 @@ use gpui::{
 use serde_json::json;
 
 use crate::primitives::favicon::favicon_of;
+use crate::primitives::tokens::{line_height, type_size};
 use crate::scale::px;
-use crate::sidebar::{folders, group_list, model, pinned_grid};
+use crate::sidebar::{folders, group_list, model, pinned_grid, row_look};
 
 use super::tab_faces::{
     MAX_FACE_TITLE_BYTES, MAX_FACE_URL_BYTES, SHELL_TILE_GLASS_GROUP, TabFace, face_width, named,
@@ -104,6 +105,7 @@ impl NativeWidget for PinnedFolderWidget {
                     named(&cx.id, "member"),
                     width,
                     &cx,
+                    true,
                 ))
                 .child(folders::folder_badge(look.p.text_secondary)),
             None => pinned_grid::folder_face(
@@ -115,14 +117,25 @@ impl NativeWidget for PinnedFolderWidget {
                 folder.open,
                 (!folder.hoverable).then_some(false),
             )
-            .child(folders::mosaic(&folder.members, width, |member| {
-                favicon_element(
-                    &member.favicon,
-                    folders::MOSAIC_CELL,
-                    &look.p,
-                    cx.image_loader,
-                )
-            })),
+            .child(folders::mosaic(
+                &folder.members,
+                pinned_grid::DeviceScale::in_window(window),
+                |member, cell| {
+                    let closed = !kit.settings.closed_top_app_tiles && member.unloaded;
+                    crate::sidebar::member_icon::faded_icon(
+                        look,
+                        row_look::marks_for(
+                            &kit.settings,
+                            member.unloaded,
+                            member.sleeping,
+                            closed,
+                        ),
+                        &member.favicon,
+                        cell,
+                        favicon_element(&member.favicon, cell, &look.p, cx.image_loader),
+                    )
+                },
+            )),
         };
         let face = face.debug_selector(|| "shell-pinned-folder".to_owned());
         styled(face, cx.style).into_any_element()
@@ -176,7 +189,7 @@ impl NativeWidget for TabGroupWidget {
 
     fn doc(&self) -> Option<&str> {
         Some(
-            "Draws a sidebar tab group exactly as the vertical tab list does, in the window's current theme: the coloured box, the folder or icon, the title and the disclosure chevron. Children are the group's member rows, drawn inside the box in the order given; pass `TabRow`s at depth 0, since the group indents them, or nest another `TabGroup`. The group draws whatever children it is given, so a closed group passes none, or only its active tab as the sidebar does. Clicking the header emits `toggle` with the open state it asks for. An empty title reads as \"New Group\"; `color` takes the same keys as `ardia/tabs` groups, `\"none\"` draws no box and leaving it out draws the neutral box on hover. Without `width` the group fills its container.",
+            "Draws a sidebar tab group exactly as the vertical tab list does, in the window's current theme: the colored box, the folder or icon, the title and the disclosure chevron. Children are the group's member rows, drawn inside the box in the order given; pass `TabRow`s at depth 0, since the group indents them, or nest another `TabGroup`. The group draws whatever children it is given, so a closed group passes none, or only its active tab as the sidebar does. Clicking the header emits `toggle` with the open state it asks for. An empty title reads as \"New Group\"; `color` takes the same keys as `ardia/tabs` groups, `\"none\"` draws no box and leaving it out draws the neutral box on hover. Without `width` the group fills its container.",
         )
     }
 
@@ -222,8 +235,8 @@ impl NativeWidget for TabGroupWidget {
                 group_list::group_title(
                     group.label.clone(),
                     ink,
-                    look.points(13.),
-                    look.points(18.),
+                    look.points(type_size::body()),
+                    look.points(line_height::PROSE_BODY),
                 )
                 .child(group_list::disclosure(
                     ink.alpha(0.5),

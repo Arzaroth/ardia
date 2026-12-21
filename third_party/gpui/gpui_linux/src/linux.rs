@@ -1,8 +1,11 @@
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod desktop_font;
 mod dispatcher;
 mod display_connection;
 mod headless;
 mod host_loop;
 mod keyboard;
+mod main_loop_phases;
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod power;

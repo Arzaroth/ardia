@@ -258,7 +258,14 @@ impl OmniboxState {
 
     #[cfg(test)]
     pub(crate) fn lock_build(&self) -> parking_lot::MutexGuard<'_, ()> {
-        self.build_lock.lock()
+        let build = self.build_lock.lock();
+        drop(self.index.write());
+        build
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_index(&self) -> RwLockReadGuard<'_, Option<IncrementalIndex>> {
+        self.index.read()
     }
 
     #[cfg(test)]
@@ -378,12 +385,15 @@ fn refreshed(inner: &Inner) -> CoreResult<RwLockReadGuard<'_, Option<Incremental
         return Err(CoreError::Closed);
     }
     let pending = std::mem::take(&mut *state.pending.lock());
-    let current = state.index.read();
-    let warm = current.is_some();
+    let slot = state.index.read();
+    let warm = slot.is_some();
     if warm && matches!(&pending, Pending::Pages(urls) if urls.is_empty()) {
-        return Ok(current);
+        if state.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Closed);
+        }
+        return Ok(slot);
     }
-    drop(current);
+    drop(slot);
     let slot = match pending {
         Pending::Pages(urls) if warm => patched(inner, &urls),
         _ => build_index(inner).map(|index| installed(inner, index)),

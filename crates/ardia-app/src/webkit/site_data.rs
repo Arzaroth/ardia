@@ -21,7 +21,9 @@ mod chromium_proof;
 use super::site_sync::WebKitStoreBinding;
 use super::telemetry::{self, SiteDataCarry, SiteDataChromiumWrites, SiteDataSkip};
 use crate::coordinator::AppCoordinator;
-use chromium_proof::{ChromiumDeletionProof, filter_chromium_cookie_writes, restore_base_key};
+use chromium_proof::{
+    ChromiumDeletionProof, CookieWriteContext, filter_chromium_cookie_writes, restore_base_key,
+};
 
 type ChromiumWritten = (u64, u64, u64, HashSet<String>, u64, u64);
 
@@ -589,6 +591,7 @@ struct CarryWrite {
     storage_merges: Vec<(String, Base, Merged<String>)>,
     conflicts: u64,
     moved_page_values: u64,
+    skipped_drm: u64,
     writing: bool,
     present: Vec<PageCookie>,
     still: Option<StillWanted>,
@@ -657,6 +660,7 @@ impl AppCoordinator {
         reach: SiteReach,
     ) -> oneshot::Receiver<ardia_engine::EngineResult<Value>> {
         let (answer, reply) = oneshot::channel();
+        let change = self.begin_site_change();
         let settled = begin_site_data_clear(&carry_profile);
         let guard = SiteClearGuard(Some(carry_profile.clone()));
         let data_dir = self.config().data_dir.clone();
@@ -742,6 +746,7 @@ impl AppCoordinator {
                 }
             }
             drop(_guard);
+            drop(change);
             let _ = answer.send(cleared);
         });
         reply
@@ -942,22 +947,9 @@ impl AppCoordinator {
         if let Some(read) = WEBKIT_READ_FIXTURE.with(|fixture| fixture.borrow_mut().take()) {
             return read(completed, still);
         }
-        #[cfg(target_os = "macos")]
-        {
-            native::read_with_cookie_completion(
-                profile,
-                domains,
-                origins,
-                completed,
-                still,
-                move || liveness.has_foreground_waiter(),
-            )
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (profile, domains, origins, completed, still, liveness);
-            futures::future::ready(None).boxed_local()
-        }
+        read_with_cookie_completion(profile, domains, origins, completed, still, move || {
+            liveness.has_foreground_waiter()
+        })
     }
 
     async fn read_webkit_with_grants(
@@ -1009,15 +1001,7 @@ impl AppCoordinator {
         if let Some(write) = WEBKIT_WRITE_FIXTURE.with(|fixture| fixture.borrow_mut().take()) {
             return write(set, storage, still, submitted);
         }
-        #[cfg(target_os = "macos")]
-        {
-            native::write_tracked(profile, epoch, set, remove, storage, still, Some(submitted))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (profile, epoch, set, remove, storage, still, submitted);
-            futures::future::ready(None).boxed_local()
-        }
+        write_tracked(profile, epoch, set, remove, storage, still, Some(submitted))
     }
 
     async fn write_chromium(&self, plan: &mut CarryWrite) -> Option<ChromiumWritten> {
@@ -1056,12 +1040,14 @@ impl AppCoordinator {
             && (!remove.is_empty() || !set.is_empty())
         {
             filter_chromium_cookie_writes(
-                self,
-                profile,
-                epoch,
-                proof,
-                cookie_base,
-                &present,
+                CookieWriteContext {
+                    app: self,
+                    profile,
+                    epoch,
+                    proof,
+                    cookie_base,
+                    present: &present,
+                },
                 cookie_merge,
                 set,
                 remove,
@@ -1264,24 +1250,24 @@ impl AppCoordinator {
         self.carry_site_while(
             binding,
             site,
-            to,
+            CarryRoute {
+                to,
+                cause: CarryCause::Sync,
+            },
             origin,
             None,
             CarryPriority::Foreground,
-            CarryCause::Sync,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn carry_site_while(
         self: &Arc<Self>,
         binding: WebKitStoreBinding,
         site: String,
-        to: PageEngine,
+        CarryRoute { to, cause }: CarryRoute,
         origin: Option<String>,
         still: Option<StillWanted>,
         priority: CarryPriority,
-        cause: CarryCause,
     ) -> LocalBoxFuture<'static, SiteDataCarry> {
         if !self.carries_site_data() {
             return futures::future::ready(SiteDataCarry::default()).boxed_local();
@@ -1572,6 +1558,7 @@ impl AppCoordinator {
         };
         let mut conflicts = cookies.conflicts;
         let mut held = cookies.held;
+        let mut skipped_drm = 0u64;
         let mut storage: BTreeMap<String, StorageChange> = BTreeMap::new();
         let mut storage_merges: Vec<(String, Base, Merged<String>)> = Vec::new();
         let storage_bases = with_ledger(data_dir.as_deref(), |ledger| {
@@ -1602,29 +1589,24 @@ impl AppCoordinator {
                     checked_origins.push(o.clone());
                 }
             }
-            let (Some(Some(s)), Some(Some(d))) = (source_storage.get(o), dest_storage.get(o))
-            else {
-                continue;
-            };
             let before = storage_bases.get(o).cloned().unwrap_or_default();
-            let merged = merge_site_storage(
-                s,
-                d,
+            let src = source_storage.get(o).and_then(Option::as_ref);
+            let dst = dest_storage.get(o).and_then(Option::as_ref);
+            let Some((change, merged)) = plan_origin_storage_carry(
+                src,
+                dst,
                 &before,
                 wins,
                 to,
                 webkit_origins.storage.contains_key(o),
-            );
+            ) else {
+                continue;
+            };
             conflicts += merged.conflicts;
             held += merged.held;
-            if !merged.put.is_empty() || !merged.drop.is_empty() {
-                storage.insert(
-                    o.clone(),
-                    StorageChange {
-                        set: merged.put.clone(),
-                        remove: merged.drop.iter().map(|(k, _)| k.clone()).collect(),
-                    },
-                );
+            skipped_drm += merged.skipped_drm;
+            if let Some(change) = change {
+                storage.insert(o.clone(), change);
             }
             storage_merges.push((o.clone(), before, merged));
         }
@@ -1663,6 +1645,7 @@ impl AppCoordinator {
             storage_merges,
             conflicts,
             moved_page_values,
+            skipped_drm,
             writing,
             present: chromium.cookies.clone(),
             still: Some(wanted),
@@ -1747,6 +1730,7 @@ impl AppCoordinator {
             storage_merges,
             conflicts,
             moved_page_values,
+            skipped_drm,
             writing,
             still,
             write,
@@ -1810,6 +1794,17 @@ impl AppCoordinator {
         }
         if cookies_landed && moved_page_values > 0 {
             ardia_telemetry::counts::add("site_data_moved_page_values_carried", moved_page_values);
+        }
+        if skipped_drm > 0 {
+            ardia_telemetry::counts::add("site_data_engine_media_storage_skipped", skipped_drm);
+        }
+        let scrubbed_drm: u64 = storage
+            .iter()
+            .filter(|(o, _)| landed.contains(*o))
+            .map(|(_, ch)| ch.remove_if.len() as u64)
+            .sum();
+        if scrubbed_drm > 0 {
+            ardia_telemetry::counts::add("site_data_foreign_drm_storage_removed", scrubbed_drm);
         }
         if to == PageEngine::Chromium {
             telemetry::note_site_data_chromium_writes(SiteDataChromiumWrites {
@@ -1945,11 +1940,13 @@ impl AppCoordinator {
             me.carry_site_while(
                 binding,
                 site,
-                to,
+                CarryRoute {
+                    to,
+                    cause: CarryCause::PageMove,
+                },
                 Some(origin),
                 Some(still),
                 CarryPriority::Foreground,
-                CarryCause::PageMove,
             )
             .await
             .cookies
@@ -2005,9 +2002,9 @@ impl AppCoordinator {
 }
 
 #[derive(Clone, Copy)]
-struct CarryRoute {
-    to: PageEngine,
-    cause: CarryCause,
+pub(super) struct CarryRoute {
+    pub(super) to: PageEngine,
+    pub(super) cause: CarryCause,
 }
 
 fn moved_page_values(
@@ -2488,6 +2485,7 @@ mod tests {
                 base: cookie_base(&put),
                 conflicts: 0,
                 held: 0,
+                skipped_drm: 0,
             };
             self.write_carry(s, cs, st, vec![], still)
         }
@@ -2518,6 +2516,7 @@ mod tests {
                 storage_merges: vec![],
                 conflicts: 0,
                 moved_page_values: 0,
+                skipped_drm: 0,
                 writing: true,
                 present,
                 still,
@@ -2657,6 +2656,7 @@ mod tests {
         let ch = StorageChange {
             set: vec![("k".into(), "v".into())],
             remove: vec![],
+            remove_if: vec![],
         };
         origins.iter().map(|&o| (o.into(), ch.clone())).collect()
     }

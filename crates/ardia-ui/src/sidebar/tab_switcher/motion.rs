@@ -1,21 +1,14 @@
+use ardia_theme::motion::duration;
+use ardia_theme::motion::ease::{lerp, smoothstep_between};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use ardia_theme::RgbaColor;
-use gpui::{
-    Div, Hsla, ParentElement, Rgba, SharedString, Styled, div, linear_color_stop, linear_gradient,
-    prelude::*,
-};
-
-use crate::primitives::glass::{self, GlassState};
-use crate::primitives::glass_glow::gradient_rim;
-use crate::scale::px;
 use crate::sidebar::motion_clock;
 
 pub const OPEN_RESPONSE: f32 = 0.18;
 pub const FOCUS_RESPONSE: f32 = 0.155;
 pub const SCROLL_RESPONSE: f32 = 0.18;
-pub const PULSE_DURATION: Duration = Duration::from_millis(220);
+pub const PULSE_DURATION: Duration = duration::MEDIUM;
 pub const MAX_STEP_DT: f32 = 0.004;
 pub const MAX_FRAME_DT: f32 = 0.05;
 pub const SETTLE_POS_EPS: f32 = 0.001;
@@ -309,21 +302,9 @@ pub fn snap_focus(window: &str, focus: f32) {
     });
 }
 
-pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if (edge1 - edge0).abs() <= f32::EPSILON {
-        return if x >= edge1 { 1.0 } else { 0.0 };
-    }
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
 pub fn focus_proximity(index: usize, focus_pos: f32, radius: f32) -> f32 {
     let dist = (index as f32 - focus_pos).abs();
-    1.0 - smoothstep(0.0, radius.max(0.001), dist)
+    1.0 - smoothstep_between(0.0, radius.max(0.001), dist)
 }
 
 pub fn entrance_scale(open_t: f32, reduced_motion: bool) -> f32 {
@@ -340,93 +321,6 @@ pub fn entrance_offset_y(open_t: f32, reduced_motion: bool) -> f32 {
     } else {
         OPEN_LIFT_PX * (1.0 - open_t)
     }
-}
-
-pub fn liquid_lens(
-    id: impl Into<SharedString>,
-    radius: f32,
-    accent: Hsla,
-    pulse_t: f32,
-    dark: bool,
-    glass_enabled: bool,
-    look: &crate::look::Look,
-) -> Div {
-    let glint = (1.0 - pulse_t).clamp(0.0, 1.0);
-    let top_rim = if glass_enabled {
-        if dark {
-            0.12 + 0.08 * glint
-        } else {
-            0.38 + 0.10 * glint
-        }
-    } else if dark {
-        0.26 + 0.16 * glint
-    } else {
-        0.72 + 0.14 * glint
-    };
-    let bottom_rim = if glass_enabled {
-        if dark { 0.04 } else { 0.14 }
-    } else if dark {
-        0.10 + 0.06 * glint
-    } else {
-        0.30 + 0.10 * glint
-    };
-    let fill = if dark {
-        RgbaColor::new(1.0, 1.0, 1.0, 0.08 + 0.03 * glint)
-    } else {
-        RgbaColor::new(1.0, 1.0, 1.0, 0.42 + 0.10 * glint)
-    };
-    let id_str = id.into();
-    let mut layer = div().absolute().inset_0().rounded(px(radius));
-    if glass_enabled {
-        let tint = glass::control_glass_tint(&look.theme, GlassState::Lit, look.glass_tint);
-        layer = layer
-            .child(glass::clear_glass_plate(
-                Some(id_str),
-                radius,
-                0.32,
-                Rgba {
-                    r: tint.r,
-                    g: tint.g,
-                    b: tint.b,
-                    a: tint.a.max(0.14),
-                },
-            ))
-            .child(gradient_rim(
-                px(radius),
-                gpui::px(0.75),
-                linear_gradient(
-                    180.0,
-                    linear_color_stop(gpui::white().opacity(top_rim), 0.0),
-                    linear_color_stop(gpui::white().opacity(bottom_rim), 1.0),
-                ),
-            ));
-    } else {
-        let accent_rim = accent.opacity(if dark { 0.34 } else { 0.28 });
-        layer = layer.child(glass::surface_glass(fill, dark, radius)).child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .border(px(1.0))
-                .border_color(accent_rim),
-        );
-    }
-    layer.when(glint > 0.01, |this| {
-        this.child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(
-                        gpui::white().opacity((if dark { 0.08 } else { 0.24 }) * glint),
-                        0.0,
-                    ),
-                    linear_color_stop(gpui::white().opacity(0.0), 0.56),
-                )),
-        )
-    })
 }
 
 #[cfg(test)]

@@ -35,7 +35,10 @@ import com.ardia.mobile.Space
 import com.ardia.mobile.StorageCode
 import com.ardia.mobile.SuggestOptions
 import com.ardia.mobile.SuggestResult
+import com.ardia.mobile.Tab
 import com.ardia.mobile.TabAction
+import com.ardia.mobile.TabGroup
+import com.ardia.mobile.TabGroups
 import com.ardia.mobile.Tabs
 import com.ardia.mobile.TabsChange
 import com.ardia.mobile.TabsSnapshot
@@ -43,11 +46,13 @@ import com.ardia.mobile.coreVersion
 import com.ardia.mobile.setLogger
 import com.ardia.mobile.kit.LogcatCoreLogger
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
-class CoreStore private constructor(
+class CoreStore internal constructor(
     val core: Core,
     private val scope: CoroutineScope,
     val expoUpgrade: ExpoUpgradeReport,
+    private val tabsCache: TabsSnapshotCache = TabsSnapshotCache(core.tabs()),
 ) {
     val tabs: Tabs = core.tabs()
     val history: History = core.history()
@@ -56,11 +61,14 @@ class CoreStore private constructor(
     val settings: Settings = core.settings()
     val omnibox: Omnibox = core.omnibox()
     val readingList: ReadingList = core.readingList()
+    val tabGroups: TabGroups = core.tabGroups()
     val version: String = coreVersion()
 
-    private val tabsCache = TabsSnapshotCache(tabs)
     private val snapshotState = MutableStateFlow(tabsCache.current())
     val snapshot: StateFlow<TabsSnapshot> = snapshotState.asStateFlow()
+
+    private val groupState = MutableStateFlow(readGroups())
+    val groups: StateFlow<List<TabGroup>> = groupState.asStateFlow()
 
     private val explicitState = MutableStateFlow<Set<SettingKey>>(emptySet())
     val explicitSettings: StateFlow<Set<SettingKey>> = explicitState.asStateFlow()
@@ -94,12 +102,15 @@ class CoreStore private constructor(
     fun start() {
         configureSearch()
         if (listening != null) return
-        listening = scope.launch(Dispatchers.Main, CoroutineStart.UNDISPATCHED) {
-            val events = core.events()
+        val events = core.events()
+        listening = scope.launch(Dispatchers.IO) {
             while (true) {
                 val event = runCatching { events.next() }.getOrNull() ?: break
                 when (event) {
-                    is CoreEvent.TabsChanged -> refreshTabs()
+                    is CoreEvent.TabsChanged -> {
+                        val patched = event.change?.let(tabsCache::patch)
+                        if (patched != null) publishSnapshot(patched) else refreshTabs()
+                    }
                     is CoreEvent.SettingsChanged -> {
                         settingState.value = readSettings()
                         if (event.keys.contains(SettingKey.SEARCH_ENGINE)) configureSearch()
@@ -118,9 +129,33 @@ class CoreStore private constructor(
 
     fun currentTabsSnapshot(): TabsSnapshot = tabsCache.current()
 
+    private val groupGeneration = AtomicLong(0L)
+
+    private fun publishGroups(generation: Long, groups: List<TabGroup>) {
+        if (groupGeneration.get() == generation) groupState.value = groups
+    }
+
     fun refreshTabs() {
         publishSnapshot(tabsCache.current())
         spaceState.value = tabs.spaces()
+        val gen = groupGeneration.incrementAndGet()
+        publishGroups(gen, readGroups())
+    }
+
+    private fun readGroups(): List<TabGroup> = runCatching { tabGroups.list() }.getOrDefault(emptyList())
+
+    fun changeGroups(change: (TabGroups) -> Boolean): Boolean = attemptGroups(change) ?: false
+
+    fun <T> attemptGroups(change: (TabGroups) -> T): T? {
+        val result = try {
+            change(tabGroups)
+        } catch (error: CoreException) {
+            Log.w(TAG, "tab groups change failed: $error")
+            null
+        }
+        val gen = groupGeneration.incrementAndGet()
+        publishGroups(gen, readGroups())
+        return result
     }
 
     private fun refreshAll() {
@@ -133,9 +168,24 @@ class CoreStore private constructor(
         readingState.value += 1
     }
 
+    @Volatile
+    private var deckOrderCache: Pair<ULong, List<Tab>>? = null
+
+    fun deckOrderFor(snapshot: TabsSnapshot): List<Tab> {
+        val cached = deckOrderCache
+        if (cached != null && cached.first == snapshot.revision) return cached.second
+        val ordered = runCatching { tabs.deckOrder() }.getOrDefault(snapshot.open)
+        deckOrderCache = snapshot.revision to ordered
+        return ordered
+    }
+
     fun apply(action: TabAction): TabsChange? = try {
         val (change, next) = tabsCache.apply(action, System.currentTimeMillis())
         publishSnapshot(next)
+        if (action !is TabAction.Select && action !is TabAction.Update) {
+            val gen = groupGeneration.incrementAndGet()
+            scope.launch(Dispatchers.IO) { publishGroups(gen, readGroups()) }
+        }
         change
     } catch (error: CoreException) {
         Log.w(TAG, "tabs.apply failed: $error")
@@ -150,8 +200,13 @@ class CoreStore private constructor(
 
     private fun readSettings(): Map<SettingKey, SettingValue> {
         val all = settings.all()
-        explicitState.value = all.filter { it.isExplicit }.map { it.key }.toSet()
-        return all.associate { it.key to it.value }
+        val explicit = all.filter { it.isExplicit }.map { it.key }.toSet()
+        explicitState.value = explicit
+        val mapped = all.associate { it.key to it.value }.toMutableMap()
+        if (SettingKey.AUTO_ARCHIVE_INTERVAL !in explicit) {
+            mapped[SettingKey.AUTO_ARCHIVE_INTERVAL] = SettingValue.Text("never")
+        }
+        return mapped
     }
 
     fun isExplicit(key: SettingKey): Boolean = key in explicitState.value
@@ -246,15 +301,20 @@ class CoreStore private constructor(
                 },
                 carryPictures = {
                     val receipt = File(dataDir, ExpoPictureCarry.RECEIPT)
-                    val tabs = core.tabs()
-                    val files = tabs.snapshot().open.mapNotNullTo(mutableListOf()) { it.snapshotFile }
-                    var cursor: ArchiveCursor? = null
-                    do {
-                        val page = tabs.archivePage(cursor, "", null, 100u)
-                        page.mapNotNullTo(files) { it.snapshotFile }
-                        cursor = page.lastOrNull()?.let { ArchiveCursor(it.archivedAtMs ?: 0L, it.id) }
-                    } while (page.size == 100)
-                    ExpoPictureCarry(expo.pictureFolder, File(app.filesDir, TAB_PICTURES), receipt).run(files)
+                    val pictureDir = expo.pictureFolder
+                    if (!pictureDir.isDirectory || pictureDir.list()?.isEmpty() != false) {
+                        0
+                    } else {
+                        val tabs = core.tabs()
+                        val files = tabs.snapshot().open.mapNotNullTo(mutableListOf()) { it.snapshotFile }
+                        var cursor: ArchiveCursor? = null
+                        do {
+                            val page = tabs.archivePage(cursor, "", null, 100u)
+                            page.mapNotNullTo(files) { it.snapshotFile }
+                            cursor = page.lastOrNull()?.let { ArchiveCursor(it.archivedAtMs ?: 0L, it.id) }
+                        } while (page.size == 100)
+                        ExpoPictureCarry(pictureDir, File(app.filesDir, TAB_PICTURES), receipt).run(files)
+                    }
                 },
             )
             Log.i(TAG, "expo upgrade ${describe(report)}")

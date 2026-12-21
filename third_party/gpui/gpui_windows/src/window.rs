@@ -242,13 +242,15 @@ impl WindowsWindowState {
                 .log_err();
             placement
         };
+        let minimized_from_maximized = placement.showCmd == SW_SHOWMINIMIZED.0 as u32
+            && placement.flags.contains(WPF_RESTORETOMAXIMIZED);
         (
             calculate_client_rect(
                 placement.rcNormalPosition,
                 &self.border_offset,
                 self.scale_factor.get(),
             ),
-            placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+            placement.showCmd == SW_SHOWMAXIMIZED.0 as u32 || minimized_from_maximized,
         )
     }
 
@@ -303,6 +305,7 @@ impl WindowsWindowInner {
             context.invalidate_devices.clone(),
             context.draw_coordinator.clone(),
         )?;
+        crate::fast::frame_schedule::watch_idle(&context.directx_devices, &context.executor);
 
         Ok(Rc::new(Self {
             hwnd,
@@ -594,7 +597,7 @@ impl WindowsWindow {
 
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
-        configure_dwm_dark_mode(hwnd, appearance);
+        configure_dwm_dark_mode(hwnd, appearance, crate::window_frame::windows_build());
         if this.extends_frame {
             extend_frame(hwnd);
         }
@@ -640,6 +643,7 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
+        crate::fast::teardown::clear_bounds_callbacks(&self.0.state.callbacks);
         self.0.dialog_owner.close();
         self.0.native_views.detach_all(self.0.hwnd);
         self.0.foreign_shades.clear();
@@ -1101,6 +1105,16 @@ impl PlatformWindow for WindowsWindow {
 
     fn is_fullscreen(&self) -> bool {
         self.state.is_fullscreen()
+    }
+
+    fn set_keep_on_top(&self, on: bool) -> bool {
+        crate::window_frame::set_kept_on_top(self.0.hwnd, on)
+            .log_err()
+            .is_some()
+    }
+
+    fn is_kept_on_top(&self) -> bool {
+        crate::window_frame::is_kept_on_top(self.0.hwnd)
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
@@ -1690,6 +1704,7 @@ unsafe extern "system" fn window_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let _turn = gpui::main_loop::main_loop_turn();
     if msg == WM_NCCREATE {
         let window_params = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
         let window_creation_context = window_params.lpCreateParams as *mut WindowCreateContext;
@@ -1717,7 +1732,10 @@ unsafe extern "system" fn window_procedure(
         if msg == WM_NCDESTROY {
             inner.dialog_owner.close();
         }
-        inner.handle_msg(hwnd, msg, wparam, lparam)
+        match inner.handle_msg(hwnd, msg, wparam, lparam) {
+            Some(result) => LRESULT(result),
+            None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
     } else {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     };
@@ -1929,7 +1947,11 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
 /// minimized, and not cloaked by DWM, which hides windows on other virtual
 /// desktops without changing their visible state.
 pub(crate) fn is_window_presentable(hwnd: HWND) -> bool {
-    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
+    is_shown_and_not_minimized(hwnd) && !is_cloaked(hwnd)
+}
+
+pub(crate) fn is_shown_and_not_minimized(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
 }
 
 fn is_cloaked(hwnd: HWND) -> bool {

@@ -122,6 +122,7 @@ fn slot<'a>(roles: &'a mut ColorRoles, name: &str) -> Option<Slot<'a>> {
         "destructive" => Slot::Color(&mut roles.destructive),
         "warning" => Slot::Color(&mut roles.warning),
         "success" => Slot::Color(&mut roles.success),
+        "done" => Slot::Color(&mut roles.done),
         "searchFlash" => Slot::Color(&mut roles.search_flash),
         "badgeFill" => Slot::Color(&mut roles.badge_fill),
         "chipFill" => Slot::Color(&mut roles.chip_fill),
@@ -415,7 +416,7 @@ pub fn revision() -> u64 {
 }
 
 pub fn base_roles(dark: bool) -> ColorRoles {
-    crate::plugin_overlay::over(dark, unlayered_roles(dark))
+    crate::dev_tokens::overlay_roles(crate::plugin_overlay::over(dark, unlayered_roles(dark)))
 }
 
 fn current_base() -> Option<Arc<Base>> {
@@ -522,6 +523,7 @@ pub const ROLE_NAMES: &[&str] = &[
     "destructive",
     "warning",
     "success",
+    "done",
     "searchFlash",
     "badgeFill",
     "chipFill",
@@ -529,7 +531,7 @@ pub const ROLE_NAMES: &[&str] = &[
     "toastFill",
 ];
 
-fn css_color(color: RgbaColor) -> String {
+pub(crate) fn css_color(color: RgbaColor) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let alpha = byte(color.a);
     let rgb = format!(

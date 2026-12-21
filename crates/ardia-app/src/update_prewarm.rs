@@ -2,14 +2,19 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::{Condvar, Mutex};
 
+#[path = "update_prewarm/claim_guard.rs"]
 mod claim_guard;
+#[path = "update_prewarm/pending.rs"]
+mod pending;
 
 use claim_guard::ClaimGuard;
+pub(crate) use claim_guard::refresh_for_intent;
+pub use claim_guard::{warm, warm_for_prompt};
+pub use pending::*;
 
 pub const TIMEOUT: Duration = Duration::from_secs(90);
 pub const INSTALL_HOLD: Duration = Duration::from_secs(15);
@@ -224,110 +229,6 @@ fn terminate_child(child: &mut std::process::Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InstallOutcome {
-    Proceed,
-    Reject,
-}
-
-type InstallCallback = Box<dyn FnOnce(InstallOutcome) + Send>;
-
-struct PendingSlot {
-    cancelled: AtomicBool,
-    callback: Mutex<Option<InstallCallback>>,
-    hold_ran_out_for: std::sync::OnceLock<String>,
-}
-
-impl PendingSlot {
-    fn new(callback: InstallCallback) -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            callback: Mutex::new(Some(callback)),
-            hold_ran_out_for: std::sync::OnceLock::new(),
-        }
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-    }
-
-    fn mark_hold_ran_out(&self, version: &str) {
-        let _ = self.hold_ran_out_for.set(version.to_owned());
-    }
-
-    fn holds_install_of(&self, version: &str) -> bool {
-        self.hold_ran_out_for
-            .get()
-            .is_some_and(|held| held == version)
-            && self.is_waiting()
-    }
-
-    fn is_waiting(&self) -> bool {
-        !self.is_cancelled() && self.callback.lock().is_some()
-    }
-
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-        let dropped = self.callback.lock().take();
-        drop(dropped);
-    }
-
-    fn take_to_proceed(&self) -> Option<InstallCallback> {
-        if self.is_cancelled() {
-            return None;
-        }
-        self.callback.lock().take()
-    }
-
-    fn take_for_reject(&self) -> Option<InstallCallback> {
-        if self.is_cancelled() {
-            return None;
-        }
-        self.callback.lock().take()
-    }
-
-    #[cfg(test)]
-    fn fire(&self, outcome: InstallOutcome) {
-        if self.is_cancelled() {
-            return;
-        }
-        let Some(run) = self.callback.lock().take() else {
-            return;
-        };
-        if self.is_cancelled() {
-            return;
-        }
-        run(outcome);
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct InstallHold(Option<Arc<PendingSlot>>);
-
-impl InstallHold {
-    pub fn cancel(&self) {
-        if let Some(slot) = &self.0 {
-            slot.cancel();
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct PendingInstall(Arc<Mutex<Option<InstallHold>>>);
-
-impl PendingInstall {
-    pub fn replace(&self, next: Option<InstallHold>) {
-        let previous = std::mem::replace(&mut *self.0.lock(), next);
-        if let Some(previous) = previous {
-            previous.cancel();
-        }
-    }
-
-    pub fn clear(&self) {
-        self.replace(None);
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -716,7 +617,7 @@ impl Attempt {
                 Some(code) => self.inner.lock().leader_status = Some(code),
                 None => {
                     gone = false;
-                    let reaped = crate::counted::thread_under(
+                    let reaped = crate::counted::utility_under(
                         "update-prewarm-reaper",
                         crate::counted::token(),
                         move || group::reap(leader),
@@ -801,6 +702,8 @@ struct State {
     started: BTreeSet<StagedCopy>,
     running: Option<StagedCopy>,
     completed: Option<(StagedCopy, Instant)>,
+    retry_refresh: Option<StagedCopy>,
+    last_intent: Option<Instant>,
     generation: u64,
     epoch: u64,
     attempt: Option<Arc<Attempt>>,
@@ -886,14 +789,6 @@ pub fn start(version: &str) {
     );
 }
 
-pub fn warm(version: &str) {
-    PREWARMER.find_in_background(version, ClaimGuard::default());
-}
-
-pub fn warm_for_prompt(version: &str) {
-    PREWARMER.find_in_background(version, ClaimGuard::prompt(Instant::now()));
-}
-
 pub fn before_install(
     version: &str,
     install: impl FnOnce(InstallOutcome) + Send + 'static,
@@ -916,6 +811,11 @@ struct Claimed {
     rejected: Vec<(Arc<PendingSlot>, InstallCallback)>,
 }
 
+struct PrewarmTarget {
+    staged: StagedApp,
+    copy: StagedCopy,
+}
+
 impl Prewarmer {
     const fn new() -> Self {
         Self::with_group_teardown(GROUP_TEARDOWN)
@@ -927,6 +827,8 @@ impl Prewarmer {
                 started: BTreeSet::new(),
                 running: None,
                 completed: None,
+                retry_refresh: None,
+                last_intent: None,
                 generation: 0,
                 epoch: 0,
                 attempt: None,
@@ -959,8 +861,8 @@ impl Prewarmer {
             return;
         }
         let version = version.to_owned();
-        guard.epoch = Some(self.epoch());
-        let found = crate::counted::thread_under(
+        guard.epoch.get_or_insert_with(|| self.epoch());
+        let found = crate::counted::utility_under(
             "update-prewarm-find",
             crate::counted::token(),
             move || {
@@ -1011,7 +913,7 @@ impl Prewarmer {
         });
         let found_slot = Arc::clone(&slot);
         let wanted = version.to_owned();
-        let found = crate::counted::thread_under(
+        let found = crate::counted::utility_under(
             "update-prewarm-find",
             crate::counted::token(),
             move || {
@@ -1166,8 +1068,7 @@ impl Prewarmer {
         }
         attempt.note_started();
         self.launch(
-            staged,
-            copy,
+            PrewarmTarget { staged, copy },
             claimed.attempt,
             claimed.generation,
             verifier,
@@ -1202,9 +1103,7 @@ impl Prewarmer {
                 .filter_map(|slot| slot.take_for_reject().map(|job| (slot, job)))
                 .collect()
         };
-        state.generation = state.generation.wrapping_add(1);
-        state.running = Some(copy.clone());
-        state.completed = None;
+        state.begin_attempt(copy);
         let replaced = state.attempt.replace(Arc::clone(&attempt));
         if let Some(replaced) = &replaced {
             replaced.request_stop();
@@ -1286,10 +1185,7 @@ impl Prewarmer {
     fn reject(&'static self) {
         let (attempt, rejected) = {
             let mut state = self.state.lock();
-            state.running = None;
-            state.completed = None;
-            state.generation = state.generation.wrapping_add(1);
-            state.epoch = state.epoch.wrapping_add(1);
+            state.invalidate_attempts();
             state.installing = None;
             let waiting = state.drain_waiting();
             let rejected: Vec<(Arc<PendingSlot>, InstallCallback)> = waiting
@@ -1315,10 +1211,7 @@ impl Prewarmer {
     fn stop(&self) {
         let (attempt, waiting) = {
             let mut state = self.state.lock();
-            state.running = None;
-            state.completed = None;
-            state.generation = state.generation.wrapping_add(1);
-            state.epoch = state.epoch.wrapping_add(1);
+            state.invalidate_attempts();
             let waiting = state.drain_waiting();
             (state.attempt.take(), waiting)
         };
@@ -1367,17 +1260,16 @@ impl Prewarmer {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn launch(
         &'static self,
-        staged: StagedApp,
-        copy: StagedCopy,
+        target: PrewarmTarget,
         tried: Arc<Attempt>,
         generation: u64,
         verifier: Verifier,
         timeout: Duration,
         unregister_with: Option<PathBuf>,
     ) {
+        let PrewarmTarget { staged, copy } = target;
         let env = self
             .env
             .get()
@@ -1385,7 +1277,7 @@ impl Prewarmer {
             .unwrap_or_default();
         let token = crate::counted::token();
         let worker = Arc::clone(&tried);
-        let spawned = crate::counted::thread_under("update-prewarm", token, move || {
+        let spawned = crate::counted::utility_under("update-prewarm", token, move || {
             let waited = self.run_attempt(&worker, &staged, &env, verifier, timeout);
             let ended = worker.end_group(self.group_teardown);
             let status = if waited == STATUS_LEADER_EXITED {
@@ -1397,6 +1289,7 @@ impl Prewarmer {
             if status == 0 && ended {
                 let mut state = self.state.lock();
                 if state.generation == generation {
+                    state.retry_refresh = None;
                     state.completed = Some((copy, Instant::now()));
                 }
             }
@@ -2007,7 +1900,7 @@ mod tests {
             epoch,
             install,
             once_per_copy: false,
-            rerun_completed_by: None,
+            ..Default::default()
         }
     }
 
@@ -2268,7 +2161,117 @@ mod tests {
     }
 
     #[test]
-    fn only_a_prompt_reruns_a_completed_copy_and_only_once_it_is_stale() {
+    fn install_intent_only_refreshes_a_stale_completed_build_and_debounces_misses() {
+        let prewarmer = Prewarmer::new();
+        let mut state = prewarmer.state.lock();
+        let done = Instant::now();
+        let stale = done + STALE_AFTER;
+        let copy = parked_copy();
+        assert!(ClaimGuard::intent(&mut state, "146", stale).is_none());
+        state.completed = Some((copy.clone(), done));
+        assert!(ClaimGuard::intent(&mut state, "146", stale - Duration::from_nanos(1)).is_none());
+        assert!(ClaimGuard::intent(&mut state, "147", stale).is_none());
+        let guard = ClaimGuard::intent(&mut state, "146", stale).unwrap();
+        assert!(!guard.blocks(&state, &copy));
+        assert!(ClaimGuard::intent(&mut state, "146", stale + Duration::from_secs(1)).is_none());
+        assert!(ClaimGuard::intent(&mut state, "146", stale + STALE_AFTER).is_some());
+        state.completed = Some((copy.clone(), stale));
+        assert!(guard.blocks(&state, &copy));
+    }
+
+    #[test]
+    fn install_intent_yields_to_install_replacement_or_shutdown_during_discovery() {
+        let prewarmer = Prewarmer::new();
+        let mut state = prewarmer.state.lock();
+        let done = Instant::now();
+        let copy = parked_copy();
+        state.completed = Some((copy.clone(), done));
+        let stale = done + STALE_AFTER;
+        let slot = Arc::new(PendingSlot::new(Box::new(|_| {})));
+        state.scanning.push(slot.clone());
+        assert!(ClaimGuard::intent(&mut state, "146", stale).is_none());
+        state.scanning.clear();
+        let guard = ClaimGuard::intent(&mut state, "146", stale).unwrap();
+        state.scanning.push(slot);
+        assert!(guard.blocks(&state, &copy));
+        state.scanning.clear();
+        state.installing = Some(copy.version.clone());
+        assert!(guard.blocks(&state, &copy));
+        state.installing = None;
+        let mut replacement = copy.clone();
+        replacement.executable_modified += Duration::from_secs(1);
+        assert!(guard.blocks(&state, &replacement));
+        state.running = Some(replacement);
+        assert!(guard.blocks(&state, &copy));
+        state.running = None;
+        assert!(!guard.blocks(&state, &copy));
+        state.epoch += 1;
+        assert!(guard.blocks(&state, &copy));
+    }
+
+    #[test]
+    fn failed_intent_refresh_keeps_only_the_same_copy_eligible_after_cooldown() {
+        let prewarmer = Prewarmer::new();
+        let copy = parked_copy();
+        let done = Instant::now();
+        let stale = done + STALE_AFTER;
+        let intent = |at| ClaimGuard::intent(&mut prewarmer.state.lock(), &copy.version, at);
+        prewarmer.state.lock().completed = Some((copy.clone(), done));
+        let mut refresh = intent(stale).unwrap();
+        let install = Arc::new(PendingSlot::new(Box::new(|_| {})));
+        for attempt in 1..=2 {
+            let claimed = prewarmer
+                .claim(&copy, Attempt::unstarted(copy.version.clone()), refresh)
+                .unwrap();
+            let due = stale + STALE_AFTER * attempt;
+            assert!(intent(due).is_none());
+            prewarmer.finish(claimed.generation, true);
+            assert!(prewarmer.state.lock().completed.is_none());
+            assert!(!guard(None, Some(&install)).blocks(&prewarmer.state.lock(), &copy));
+            assert!(intent(due - Duration::from_nanos(1)).is_none());
+            refresh = intent(due).expect("failed refresh can retry after its cooldown");
+            assert!(!refresh.blocks(&prewarmer.state.lock(), &copy));
+        }
+        let mut replacement = copy.clone();
+        replacement.executable_modified += Duration::from_secs(1);
+        assert!(refresh.blocks(&prewarmer.state.lock(), &replacement));
+        let claimed = prewarmer
+            .claim(
+                &replacement,
+                Attempt::unstarted(copy.version.clone()),
+                ClaimGuard::default(),
+            )
+            .unwrap();
+        prewarmer.finish(claimed.generation, true);
+        assert!(refresh.blocks(&prewarmer.state.lock(), &copy));
+        assert!(intent(stale + STALE_AFTER * 3).is_none());
+    }
+
+    #[test]
+    fn failed_refresh_cannot_revive_after_shutdown_or_rejection() {
+        for reject in [false, true] {
+            let prewarmer = fresh_prewarmer();
+            let copy = parked_copy();
+            let done = Instant::now();
+            prewarmer.state.lock().completed = Some((copy.clone(), done));
+            let intent = |at| ClaimGuard::intent(&mut prewarmer.state.lock(), &copy.version, at);
+            let refresh = intent(done + STALE_AFTER).unwrap();
+            let claimed = prewarmer
+                .claim(&copy, Attempt::unstarted(copy.version.clone()), refresh)
+                .unwrap();
+            prewarmer.finish(claimed.generation, true);
+            if reject {
+                prewarmer.reject();
+            } else {
+                prewarmer.stop();
+            }
+            assert!(intent(done + STALE_AFTER * 2).is_none());
+            assert!(refresh.blocks(&prewarmer.state.lock(), &copy));
+        }
+    }
+
+    #[test]
+    fn a_prompt_reruns_a_completed_copy_only_once_it_is_stale() {
         let prewarmer = Prewarmer::new();
         let copy = parked_copy();
         let finished = Instant::now();
@@ -2302,6 +2305,28 @@ mod tests {
         prewarmer.reject();
         assert_eq!(rx.recv_timeout(EVENTUALLY).unwrap(), InstallOutcome::Reject);
         assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
+        prewarmer.stop();
+    }
+
+    #[test]
+    fn rejecting_pending_install_answers_once_even_after_a_deferred_reject_is_queued() {
+        let pending = PendingInstall::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        pending.replace(Some(hold_for_test(move |outcome| {
+            let _ = tx.send(outcome);
+        })));
+        pending.reject();
+        assert_eq!(rx.try_recv().unwrap(), InstallOutcome::Reject);
+        assert!(rx.try_recv().is_err());
+
+        let prewarmer = fresh_prewarmer();
+        let (slot, rx) = recording_slot();
+        prewarmer.state.lock().after_run.push(Arc::clone(&slot));
+        pending.replace(Some(InstallHold(Some(Arc::clone(&slot)))));
+        prewarmer.reject();
+        pending.reject();
+        assert_eq!(rx.recv_timeout(EVENTUALLY).unwrap(), InstallOutcome::Reject);
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
         prewarmer.stop();
     }
 
@@ -2482,7 +2507,7 @@ sleep 0.2
             epoch: Some(stale),
             install: None,
             once_per_copy: true,
-            rerun_completed_by: None,
+            ..Default::default()
         };
         assert!(
             prewarmer

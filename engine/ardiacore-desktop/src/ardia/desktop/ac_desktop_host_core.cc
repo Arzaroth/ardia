@@ -26,7 +26,9 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/browser/ui/unload_controller.h"
+#include "chrome/common/pref_names.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/browser_context.h"
@@ -46,6 +48,10 @@ namespace ardia::desktop {
 
 DesktopHostCore::DesktopHostCore() = default;
 DesktopHostCore::~DesktopHostCore() = default;
+
+base::AutoReset<bool> DesktopHostCore::ScopedCreatingTab() {
+  return base::AutoReset<bool>(&creating_tab_, true);
+}
 
 Browser* DesktopHostCore::BrowserOf(content::WebContents* contents) {
   return contents
@@ -89,6 +95,8 @@ void DesktopHostCore::TabDestroyed(DesktopTabObserver* observer) {
 
 Browser* DesktopHostCore::CreateHostedBrowser(Profile* profile,
                                               TabStripModelObserver* observer) {
+  profile->GetPrefs()->SetBoolean(prefs::kDownloadBubblePartialViewEnabled,
+                                  false);
   Browser* browser = nullptr;
   {
     base::AutoReset<bool> creating(&creating_browser_, true);
@@ -585,6 +593,7 @@ base::DictValue DesktopHostCore::BuildHostInfo(
     wanted.Append(key);
   }
   result.Set("keyboardWanted", std::move(wanted));
+  result.Set("tabContainers", true);
   return result;
 }
 
@@ -720,11 +729,8 @@ void DesktopHostCore::HandleTabRemoved(
     if (hide_if_shown) {
       hide_if_shown.Run(browser, key);
     }
-    if (!closed_by_host) {
-      observer->Send("windowClose", base::DictValue());
-    }
     observer->set_closed_by_host();
-    observer->ReleaseKey();
+    observer->ReleaseKey(!closed_by_host);
     auto tab = tabs_.find(key);
     if (tab != tabs_.end() && tab->second == removed.contents) {
       tabs_.erase(tab);

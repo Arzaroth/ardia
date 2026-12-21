@@ -478,7 +478,7 @@ impl Writer {
                         && head
                             .scopes
                             .get(name)
-                            .is_some_and(|known| known.rest_value() == state.rest_value());
+                            .is_some_and(|known| known.same_rest(state));
                     if unchanged {
                         return;
                     }
@@ -826,5 +826,41 @@ mod tests {
         meta.clock = Some("t2-DEV1".into());
         meta.folder = Some("/sync/folder".into());
         assert!(doc_changed_lastingly(&meta, &head));
+    }
+
+    #[test]
+    fn concurrent_profile_removal_and_retirement_respect_replacement_links() {
+        use crate::session_marks::retire_deleted_profile;
+        use ardia_state::sync::ProfileLink;
+        let mut base = SyncDoc::default();
+        base.profiles.insert(
+            "p".into(),
+            ProfileLink {
+                sync_id: "first".into(),
+                enabled: true,
+                extra: Default::default(),
+            },
+        );
+        for mine in 0..3 {
+            for theirs in 0..3 {
+                let mut local = base.clone();
+                let mut remote = base.clone();
+                if mine == 1 {
+                    assert!(retire_deleted_profile(&mut local, "p"));
+                    assert!(!retire_deleted_profile(&mut local, "p"));
+                } else if mine == 2 {
+                    local.profiles.clear();
+                }
+                if theirs == 1 {
+                    remote.profiles.clear();
+                } else if theirs == 2 {
+                    remote.profiles["p"].sync_id = "new".into();
+                }
+                let result = replay_edits(&base, &local, &remote);
+                let expected = if theirs == 0 { &local } else { &remote };
+                assert_eq!(&result, expected);
+                assert_eq!(replay_edits(&base, &local, &result), result);
+            }
+        }
     }
 }

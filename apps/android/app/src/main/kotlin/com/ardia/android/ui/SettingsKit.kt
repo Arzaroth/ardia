@@ -1,6 +1,7 @@
 package com.ardia.android.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +30,6 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
@@ -51,11 +51,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
@@ -74,17 +76,21 @@ import com.ardia.design.BadgePalette
 import com.ardia.design.BadgeTone
 import com.ardia.design.Corners
 import com.ardia.design.Radius
+import com.ardia.design.SemanticColors
+import com.ardia.design.Spacing
 
 internal object SettingsLayout {
-    val rowInset = 16.dp
-    val icon = 24.dp
-    val badge = 40.dp
-    val badgeIcon = 22.dp
-    val avatar = 40.dp
-    val heroTile = 56.dp
-    val swatch = 26.dp
+    val rowInset = 14.dp
+    val rowMinHeight = 44.dp
+    val icon = 20.dp
+    val badge = 28.dp
+    val badgeIcon = 16.dp
+    val badgeRadius = 7.dp
+    val avatar = 36.dp
+    val heroTile = 52.dp
+    val swatch = 24.dp
     val swatchRing = 2.dp
-    val swatchGap = 3.dp
+    val swatchGap = 2.5.dp
 }
 
 internal typealias SettingsBadgeTint = BadgeTone
@@ -93,6 +99,10 @@ internal typealias SettingsBadgeTints = BadgePalette
 
 @Immutable
 private data class SegmentPosition(val index: Int, val count: Int)
+
+internal enum class SettingsPaneSide { Single, List, Detail }
+
+internal val LocalSettingsPaneSide = compositionLocalOf { SettingsPaneSide.Single }
 
 private val LocalSegmentPosition = compositionLocalOf { SegmentPosition(0, 1) }
 
@@ -138,11 +148,12 @@ internal fun SettingsFrame(
     title: String,
     back: (() -> Unit)?,
     close: (() -> Unit)?,
-    mediumAppBar: Boolean = false,
+    bottomBar: (@Composable () -> Unit)? = null,
+    scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val scrollBehavior = if (mediumAppBar) TopAppBarDefaults.exitUntilCollapsedScrollBehavior() else TopAppBarDefaults.pinnedScrollBehavior()
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val topColors = TopAppBarDefaults.topAppBarColors(
         containerColor = scheme.surfaceContainer,
         scrolledContainerColor = scheme.surfaceContainer,
@@ -155,29 +166,31 @@ internal fun SettingsFrame(
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = scheme.surfaceContainer,
         topBar = {
-            if (mediumAppBar) {
-                MediumTopAppBar(
-                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = navIcon,
-                    colors = topColors,
-                    scrollBehavior = scrollBehavior,
-                )
-            } else {
-                TopAppBar(
-                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = navIcon,
-                    colors = topColors,
-                    scrollBehavior = scrollBehavior,
-                )
-            }
+            TopAppBar(
+                title = {
+                    Text(
+                        title,
+                        style = MaterialType.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = navIcon,
+                colors = topColors,
+                expandedHeight = 50.dp,
+                scrollBehavior = scrollBehavior,
+            )
         },
+        bottomBar = { bottomBar?.invoke() },
     ) { innerPadding ->
+        val body = Modifier.fillMaxSize()
+        val scrollable = if (bottomBar == null) {
+            body.verticalScroll(scrollState).padding(innerPadding)
+        } else {
+            body.padding(innerPadding).verticalScroll(scrollState)
+        }
         Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(innerPadding)
-                .padding(bottom = 32.dp),
+            scrollable.padding(bottom = 24.dp),
             content = content,
         )
     }
@@ -187,9 +200,9 @@ internal fun SettingsFrame(
 private fun SettingsBarBackButton(onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
-        modifier = Modifier.semantics { contentDescription = "Back" },
+        modifier = Modifier.size(40.dp).semantics { contentDescription = "Back" },
     ) {
-        Symbol(ArdiaSymbols.arrowRight, size = 24.dp, flipped = true)
+        Symbol(ArdiaSymbols.chevronLeft, size = 20.dp)
     }
 }
 
@@ -197,44 +210,57 @@ private fun SettingsBarBackButton(onClick: () -> Unit) {
 private fun hairline(): Dp = with(LocalDensity.current) { 1f.toDp() }
 
 @Composable
-internal fun SettingsGroup(header: String? = null, footer: String? = null, content: SettingsGroupScope.() -> Unit) {
+internal fun Modifier.settingsMargins(): Modifier {
+    val side = LocalSettingsPaneSide.current
+    return padding(
+        start = if (side == SettingsPaneSide.Detail) Spacing.page / 2 else Spacing.page,
+        end = if (side == SettingsPaneSide.List) Spacing.page / 2 else Spacing.page,
+    )
+}
+
+@Composable
+internal fun SettingsGroup(
+    header: String? = null,
+    footer: String? = null,
+    content: SettingsGroupScope.() -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     val items = SettingsGroupScope().apply(content).items
     if (items.isEmpty()) return
-    Column(Modifier.fillMaxWidth().padding(top = 16.dp, start = 16.dp, end = 16.dp)) {
+    Column(Modifier.fillMaxWidth().settingsMargins().padding(top = 12.dp)) {
         if (header != null) {
             Text(
                 header,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).semantics { heading() },
-                style = MaterialType.titleSmall,
-                color = scheme.primary,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 5.dp).semantics { heading() },
+                style = MaterialType.labelMedium,
+                color = scheme.onSurfaceVariant,
             )
         }
-        Column(Modifier.fillMaxWidth()) {
-            items.forEachIndexed { index, (isCustom, row) ->
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(Corners.field)
+                .background(scheme.surfaceBright),
+        ) {
+            items.forEachIndexed { index, (_, row) ->
                 val pos = SegmentPosition(index, items.size)
                 CompositionLocalProvider(LocalSegmentPosition provides pos) {
-                    if (isCustom) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(1.dp)
-                                .clip(customSegmentShape(pos))
-                                .background(scheme.surfaceBright),
-                        ) {
-                            row()
-                        }
-                    } else {
-                        row()
-                    }
+                    row()
+                }
+                if (index < items.lastIndex) {
+                    androidx.compose.material3.HorizontalDivider(
+                        modifier = Modifier.padding(start = 14.dp),
+                        thickness = hairline(),
+                        color = scheme.outlineVariant.copy(alpha = 0.45f),
+                    )
                 }
             }
         }
         if (footer != null) {
             Text(
                 footer,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                style = MaterialType.bodyMedium,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 5.dp),
+                style = MaterialType.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
         }
@@ -242,18 +268,35 @@ internal fun SettingsGroup(header: String? = null, footer: String? = null, conte
 }
 
 @Composable
-internal fun SettingsIconBadge(tint: SettingsBadgeTint, content: @Composable (Color) -> Unit) {
-    Box(
-        Modifier.size(SettingsLayout.badge).clip(CircleShape).background(tint.container),
-        contentAlignment = Alignment.Center,
-    ) {
-        content(tint.content)
+internal fun SettingsIconBadge(tint: SettingsBadgeTint, tonal: Boolean = true, content: @Composable (Color) -> Unit) {
+    val colors = SemanticColors.current
+    val side = SettingsLayout.badge
+    val shape = Corners.of(SettingsLayout.badgeRadius)
+    val fill = if (tonal) tint.container.copy(alpha = 0.22f) else tint.container
+    val ink = if (tonal) lerp(tint.container, colors.text, 0.28f) else tint.content
+    Box(Modifier.size(side).clip(shape).background(fill), contentAlignment = Alignment.Center) {
+        content(ink)
     }
 }
 
 @Composable
 internal fun SettingsIconBadge(vector: ImageVector, tint: SettingsBadgeTint) {
-    SettingsIconBadge(tint) { ink -> Symbol(vector, size = SettingsLayout.badgeIcon, tint = ink) }
+    SettingsIconBadge(tint, tonal = true) { ink -> Symbol(vector, size = SettingsLayout.badgeIcon, tint = ink) }
+}
+
+@Composable
+internal fun SettingsHeroTile(vector: ImageVector, tint: SettingsBadgeTint, side: Dp = SettingsLayout.heroTile) {
+    val top = lerp(tint.container, Color.White, 0.14f)
+    val bottom = lerp(tint.container, Color.Black, 0.14f)
+    Box(
+        Modifier
+            .size(side)
+            .clip(Corners.field)
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(top, bottom))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Symbol(vector, size = side * 0.52f, tint = tint.content)
+    }
 }
 
 @Composable
@@ -275,7 +318,6 @@ internal fun HalfFilledCircle(size: Dp, color: Color = LocalContentColor.current
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SettingsSegmentedRow(
     title: String,
@@ -291,37 +333,42 @@ private fun SettingsSegmentedRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val interactive = enabled && onClick != null
-    val dim = !enabled
-    val alpha = if (dim) 0.38f else 1f
-    val position = LocalSegmentPosition.current
-    SegmentedListItem(
-        modifier = modifier.padding(1.dp),
-        onClick = onClick ?: {},
-        enabled = interactive,
-        selected = selected,
-        shapes = settingsSegmentShapes(position),
-        colors = ListItemDefaults.segmentedColors(
-            containerColor = scheme.surfaceBright,
-            disabledContainerColor = scheme.surfaceBright,
-            disabledContentColor = if (dim) scheme.onSurface.copy(alpha = 0.38f) else scheme.onSurface,
-            disabledSupportingContentColor = if (dim) scheme.onSurfaceVariant.copy(alpha = 0.38f) else scheme.onSurfaceVariant,
-        ),
-        contentPadding = PaddingValues(16.dp),
-        content = {
-            Text(title, style = MaterialType.bodyLarge, color = titleColor?.copy(alpha = alpha) ?: Color.Unspecified)
-        },
-        supportingContent = supporting?.let {
-            {
-                Text(it, style = MaterialType.bodyMedium, color = supportingColor?.copy(alpha = alpha) ?: Color.Unspecified)
+    val alpha = if (!enabled) 0.38f else 1f
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (selected) Modifier.background(scheme.secondaryContainer.copy(alpha = 0.35f)) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.selectable(selected = selected, enabled = interactive, role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
+            .heightIn(min = SettingsLayout.rowMinHeight)
+            .padding(horizontal = SettingsLayout.rowInset, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        leading?.let {
+            Box(Modifier.alpha(alpha)) { it() }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                title,
+                style = MaterialType.bodyMedium,
+                color = (titleColor ?: scheme.onSurface).copy(alpha = alpha),
+            )
+            if (supporting != null) {
+                Text(
+                    supporting,
+                    style = MaterialType.bodySmall,
+                    color = (supportingColor ?: scheme.onSurfaceVariant).copy(alpha = alpha),
+                )
             }
-        },
-        leadingContent = leading?.let {
-            {
-                Box(Modifier.alpha(alpha)) { it() }
-            }
-        },
-        trailingContent = trailing,
-    )
+        }
+        trailing?.invoke()
+    }
 }
 
 @Composable
@@ -330,7 +377,6 @@ internal fun SettingsNavRow(
     detail: String? = null,
     value: String? = null,
     valueActs: Boolean = false,
-    valueWarning: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
     opensOutside: Boolean = false,
     enabled: Boolean = true,
@@ -338,24 +384,23 @@ internal fun SettingsNavRow(
     onClick: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val supporting = value ?: detail
-    val supportingColor = when {
-        valueWarning -> scheme.error
-        valueActs && value != null -> scheme.primary
-        else -> null
-    }
+    val valueColor = if (valueActs) scheme.primary else scheme.onSurfaceVariant
+    val showChevron = onClick != null && !opensOutside && !valueActs
     SettingsSegmentedRow(
         title = title,
         onClick = onClick,
-        supporting = supporting,
+        supporting = detail,
         enabled = enabled,
-        supportingColor = supportingColor,
         leading = leading,
-        trailing = if (dot || opensOutside) {
+        trailing = if (value != null || dot || opensOutside || showChevron) {
             {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (value != null) {
+                        Text(value, style = MaterialType.bodySmall, color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     if (dot) NoticeDot()
-                    if (opensOutside) Symbol(ArdiaSymbols.arrowUpForward, size = 18.dp, tint = LocalContentColor.current)
+                    if (opensOutside) Symbol(ArdiaSymbols.arrowUpForward, size = 16.dp, tint = scheme.onSurfaceVariant)
+                    if (showChevron) Symbol(ArdiaSymbols.chevronRight, size = 14.dp, tint = scheme.onSurfaceVariant.copy(alpha = 0.65f))
                 }
             }
         } else {
@@ -393,7 +438,12 @@ internal fun SettingsToggleRow(
 
 @Composable
 internal fun SettingsSwitch(on: Boolean, enabled: Boolean) {
-    Switch(checked = on, onCheckedChange = null, enabled = enabled)
+    Switch(
+        checked = on,
+        onCheckedChange = null,
+        enabled = enabled,
+        modifier = Modifier.scale(0.8f),
+    )
 }
 
 @Composable
@@ -429,8 +479,15 @@ internal fun <T> SettingsPickerRow(
         title = title,
         onClick = { open = true },
         modifier = Modifier.semantics { stateDescription = chosen },
-        supporting = chosen.ifEmpty { null },
         leading = leading,
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (chosen.isNotEmpty()) {
+                    Text(chosen, style = MaterialType.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
+                }
+                Symbol(ArdiaSymbols.chevronUpChevronDown, size = 13.dp, tint = scheme.onSurfaceVariant.copy(alpha = 0.7f))
+            }
+        },
     )
     if (open) {
         AlertDialog(
@@ -472,6 +529,7 @@ internal fun SettingsButtonRow(
     destructive: Boolean = false,
     enabled: Boolean = true,
     busy: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -481,6 +539,7 @@ internal fun SettingsButtonRow(
         onClick = onClick,
         enabled = enabled && !busy,
         titleColor = if (enabled) color else null,
+        leading = leading,
         trailing = if (busy) {
             { CircularProgressIndicator(Modifier.size(20.dp), color = scheme.primary, strokeWidth = 2.dp) }
         } else {
@@ -490,16 +549,26 @@ internal fun SettingsButtonRow(
 }
 
 @Composable
-internal fun SettingsHero(title: String, subtitle: String, leading: @Composable () -> Unit) {
+internal fun SettingsHero(
+    title: String,
+    subtitle: String? = null,
+    action: (@Composable () -> Unit)? = null,
+    leading: @Composable () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         leading()
-        Text(title, modifier = Modifier.semantics { heading() }, style = MaterialType.headlineSmall, color = scheme.onSurface, textAlign = TextAlign.Center)
-        Text(subtitle, style = MaterialType.bodyMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        Text(title, modifier = Modifier.semantics { heading() }, style = MaterialType.titleMedium, color = scheme.onSurface, textAlign = TextAlign.Center)
+        if (!subtitle.isNullOrBlank()) {
+            Text(subtitle, style = MaterialType.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        }
+        action?.let {
+            Box(Modifier.padding(top = 6.dp), contentAlignment = Alignment.Center) { it() }
+        }
     }
 }
 

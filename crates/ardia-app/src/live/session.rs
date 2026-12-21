@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use ardia_engine::{BrowserEngine, EngineTabId, OpenTab, Rect, WindowCommand};
+use ardia_engine::{BrowserEngine, EngineTabId, OpenTab, Rect};
 use ardia_state::ProfileId;
 use ardia_state::live::github_session::{
     PULLS_PAGE_SCRIPT, PULLS_PAGE_URL, map_pulls_page, parse_pulls_page, session_status,
@@ -78,54 +78,28 @@ async fn run_on_coordinator(
     let engine = coordinator
         .engine()
         .ok_or_else(|| LiveError::new(LiveErrorKind::Other, "Browser engine unavailable"))?;
-    let profile = coordinator
-        .engine_profile(&ProfileId::new(profile_id))
-        .ok_or_else(|| {
-            LiveError::new(
-                LiveErrorKind::Other,
-                "Open a window in this profile to refresh GitHub",
-            )
-        })?;
-    let _reservation = {
-        let made_error = std::cell::RefCell::new(None);
-        coordinator
-            .reserve_hidden(
-                profile,
-                Purpose::Offscreen,
-                || match engine.create_window(Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 400.0,
-                    height: 300.0,
-                }) {
-                    Ok(window) => Some(window),
-                    Err(problem) => {
-                        *made_error.borrow_mut() = Some(problem.to_string());
-                        None
-                    }
-                },
-                |window| match engine
-                    .window_command(window, WindowCommand::SetInternal { on: true })
-                    .and_then(|()| {
-                        engine.window_command(window, WindowCommand::SetAutomation { on: true })
-                    }) {
-                    Ok(()) => true,
-                    Err(problem) => {
-                        *made_error.borrow_mut() = Some(problem.to_string());
-                        false
-                    }
-                },
-            )
-            .ok_or_else(|| {
-                LiveError::new(
-                    LiveErrorKind::Other,
-                    made_error
-                        .into_inner()
-                        .unwrap_or_else(|| "Ardia couldn't make an off-screen window".to_owned()),
-                )
-            })?
-    };
-    let window = _reservation.window;
+    let profile_id = ProfileId::new(profile_id);
+    let profile = coordinator.engine_profile(&profile_id).ok_or_else(|| {
+        LiveError::new(
+            LiveErrorKind::Other,
+            "Open a window in this profile to refresh GitHub",
+        )
+    })?;
+    let reservation = coordinator
+        .reserve_hidden(
+            profile,
+            Purpose::Offscreen,
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            coordinator.clock_now() + SETUP_MARGIN,
+            || {
+                (coordinator.engine_profile(&profile_id) == Some(profile))
+                    .then_some(())
+                    .ok_or_else(|| "profile gone".to_owned())
+            },
+        )
+        .await
+        .map_err(|problem| LiveError::new(LiveErrorKind::Other, problem))?;
+    let window = reservation.window;
     let tab = engine
         .open_tab(
             window,
@@ -262,7 +236,7 @@ mod tests {
     use ardia_engine::desktop::{DesktopEngine, DesktopTransport, Done, HostPayload, Sink};
     use ardia_engine::services::{SecretValue, ServiceArgs, ServiceName};
     use ardia_engine::{EngineBackend, EngineError, NativeWindowHandle, Reply};
-    use ardia_state::BrowserState;
+
     use serde_json::json;
 
     const LINUX_HIDDEN_PARENT: u64 = 1u64 << 62;
@@ -398,11 +372,7 @@ mod tests {
         let engine: Arc<dyn BrowserEngine> =
             Arc::new(DesktopEngine::new(SessionTransport(host.clone())).unwrap());
         engine.run_with_args(&[]).unwrap();
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("live-session"),
         ));
         let app = AppCoordinator::new(

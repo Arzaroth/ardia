@@ -58,13 +58,15 @@ These options are in **Settings › Appearance › Look**:
 
 ## Window buttons (Linux)
 
-On Linux, **Settings › Appearance › Window buttons** lets you choose who draws the window's buttons. **Native** (minimize, maximize and close in your desktop's order) and **Traffic lights** are Ardia's own, on a frame Ardia draws itself. **From the desktop** hands the title bar and its buttons to your desktop, where it draws them: KDE Plasma and most X11 window managers do, while GNOME, Hyprland and tiling desktops draw none, so there the window has no buttons.
+On Linux, choose **Settings › Appearance › Window buttons**. **Native** shows minimize, maximize and close in your desktop's order. **Traffic lights** puts the controls at the top left. Both work on Wayland even when the compositor manages the frame without drawing buttons, as on Hyprland.
+
+**From the desktop** leaves the buttons to your window manager. Choose it for KDE Plasma's own title bar. On desktops that draw no title bar, this option hides the buttons. On X11 without a compositor, the window manager always handles the title bar.
 
 ## Size and text
 
 - **Interface size** resizes Ardia itself, not web pages (Mac).
 - **Sidebar text size**: Default, Large or Larger.
-- **Higher contrast text** makes sidebar text and icons stronger.
+- **Higher contrast sidebar text** makes sidebar text and icons stronger.
 
 The sidebar options appear only when your tabs are in the sidebar.
 
@@ -73,6 +75,8 @@ The sidebar options appear only when your tabs are in the sidebar.
 In **Settings › Appearance › Toolbar**:
 
 - **Address bar**: **In the toolbar** (above the page, with its buttons) or **In the sidebar** (above your tabs, so the page gets more room).
+- **Shrink toolbar while scrolling** reduces the toolbar to a strip as you scroll down.
+- **Show full address** keeps the path visible without hovering.
 - **Compact toolbar**: a shorter toolbar, so pages get more room.
 - **⌘L opens the command bar**: **At the address**, like Chrome, or **In the center**, floating over the page like Arc.
 - **Address bar buttons**: **Always show**, or **Show on hover** to hide them until you point at the address bar.

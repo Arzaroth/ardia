@@ -4,28 +4,30 @@ use ardia_state::TabId;
 use ardia_state::omnibox::url::display_host;
 use ardia_state::tabs::Tab;
 use ardia_theme::layout::panel;
-use ardia_theme::tokens::space;
+use ardia_theme::tokens::{radius, space};
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*};
 
 use crate::msg::{MenuTarget, Msg};
-use crate::primitives::controls::{PillButton, StepperButton, TextButton, TextLook, glass_panel};
+use crate::primitives::controls::{ButtonKind, IconButton, PushButton};
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::Icon;
 use crate::primitives::tokens::type_size;
 use crate::scale::px;
+use crate::settings::SettingsDestination;
 use crate::site::model::{
     self, CertificateView, SecurityLevel, SecurityView, SiteAnswer, SitePanel, SiteSound,
 };
 use crate::site::parts::{
     Chip, Click, ExtensionCell, HIDDEN_ELEMENTS_WIDTH, PanelRow, SECTION_GAP, SECTION_TOP,
-    SETTING_BADGE, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_WIDTH, action_tile, caution, chip_button,
-    emit_click, extension_tile, grid_columns, more_button, panel_header, panel_separator,
-    section_label, setting_row, tile_grid, tile_row,
+    SETTING_BADGE, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_BAR, ZOOM_WIDTH, action_tile, caution,
+    chip_button, emit_click, extension_tile, grid_columns, more_button, panel_header,
+    panel_separator, section_label, setting_row, tile_grid, tile_row,
 };
 use crate::site::prompts::PromptPlace;
 use crate::site::spec::{PanelSpec, Run, panel_spec};
 use crate::site::{PageSurface, SiteMsg, SiteUi};
 use crate::window::chrome::Chrome;
+use ardia_theme::tokens::{bar_button, icon_button};
 
 pub struct ConnectionLook {
     pub chip: &'static str,
@@ -221,22 +223,22 @@ pub fn zoom_stepper(c: &Chrome, tab: &Tab) -> AnyElement {
         .items_center()
         .gap(px(space::XS))
         .child(
-            StepperButton::new(
-                "site-zoom-out",
-                Icon::Minus,
-                with_hint("Zoom Out", "zoomOut"),
-                p,
-            )
-            .on_click(step(-1)),
+            div().debug_selector(|| "site-zoom-out".into()).child(
+                IconButton::new("site-zoom-out", Icon::Minus, p)
+                    .size(icon_button::L)
+                    .glyph(bar_button::ICON_GLYPH)
+                    .tooltip(with_hint("Zoom Out", "zoomOut"), p)
+                    .on_click(step(-1)),
+            ),
         )
         .child(
-            StepperButton::new(
-                "site-zoom-in",
-                Icon::Plus,
-                with_hint("Zoom In", "zoomIn"),
-                p,
-            )
-            .on_click(step(1)),
+            div().debug_selector(|| "site-zoom-in".into()).child(
+                IconButton::new("site-zoom-in", Icon::Plus, p)
+                    .size(icon_button::L)
+                    .glyph(bar_button::ICON_GLYPH)
+                    .tooltip(with_hint("Zoom In", "zoomIn"), p)
+                    .on_click(step(1)),
+            ),
         )
         .into_any_element()
 }
@@ -263,12 +265,8 @@ fn extensions_section(c: &Chrome, spec: &PanelSpec, columns: usize) -> Vec<AnyEl
     let manage = div()
         .debug_selector(|| "site-extensions-manage".into())
         .child(
-            TextButton::new("site-extensions-manage", "Manage", c.p)
-                .look(TextLook::Link)
-                .pad(0.)
-                .pad_y(0.)
-                .height(crate::primitives::tokens::line_height::caption())
-                .text_size(ardia_theme::tokens::TypeSize::Caption)
+            PushButton::new("site-extensions-manage", "Manage", c.p)
+                .kind(ButtonKind::Link)
                 .on_click({
                     let click = emit_click(c, spec.manage.clone());
                     move |event, window, cx| click(event, window, cx)
@@ -299,7 +297,7 @@ pub fn site_controls_panel(
     ui: &SiteUi,
     tab: &Tab,
     data: &SitePanel,
-    place: PanelPlace,
+    max_height: f32,
 ) -> AnyElement {
     let p = c.p;
     let spec = panel_spec(c, ui, tab, data);
@@ -318,7 +316,25 @@ pub fn site_controls_panel(
         })
         .collect();
     let columns = grid_columns(tiles.len());
-    let mut body: Vec<AnyElement> = vec![tile_row(tiles)];
+    let customize = div()
+        .pt(px(space::XS))
+        .child(setting_row(
+            c,
+            "site-customize-address-bar",
+            "pencil",
+            crate::i18n::t("Customize address bar"),
+            crate::i18n::t(crate::settings::rows::address_bar_choice(&c.state.settings).1),
+            false,
+            Some(emit_click(
+                c,
+                vec![
+                    Msg::CloseOverlays,
+                    Msg::SettingsTo(SettingsDestination::address_bar_action()),
+                ],
+            )),
+        ))
+        .into_any_element();
+    let mut body: Vec<AnyElement> = vec![tile_row(tiles), customize];
     body.extend(extensions_section(c, &spec, columns));
     if let Some(rows) = &spec.rows {
         body.push(section_label(
@@ -342,15 +358,12 @@ pub fn site_controls_panel(
     }
     let look = connection_look(spec.level, p.destructive);
     body.push(
-        div()
-            .mx(px(space::XL))
+        crate::primitives::list::divider(p, false, panel::INSET)
             .mt(px(if spec.rows.is_some() {
                 space::M
             } else {
                 space::XL
             }))
-            .h(px(0.5))
-            .bg(p.divider)
             .into_any_element(),
     );
     body.push(
@@ -370,7 +383,6 @@ pub fn site_controls_panel(
                     title: look.chip.into(),
                     color: look.color,
                     open: false,
-                    quiet: false,
                     tooltip: Some("Connection Details".into()),
                 },
                 Some(menu_click(c, spec.connection.clone())),
@@ -379,10 +391,14 @@ pub fn site_controls_panel(
             .into_any_element(),
     );
     let content = div().flex().flex_col().pt(px(panel::INSET)).children(body);
-    let panel = glass_panel("site-controls", c.look.glass, panel::RADIUS, p)
+    p.popover_panel("site-controls", radius::card())
         .debug_selector(|| "site-controls".into())
+        .when(c.look.glass, |panel| {
+            panel.p(px(crate::primitives::controls::POPOVER_BORDER))
+        })
         .w(px(SITE_PANEL_WIDTH))
-        .max_h(px(c.layout.height - place.top - panel::POPOVER_MARGIN))
+        .max_w_full()
+        .max_h(px(max_height))
         .flex()
         .flex_col()
         .text_color(p.text)
@@ -393,12 +409,7 @@ pub fn site_controls_panel(
                 .overflow_y_scroll()
                 .track_scroll(&ui.controls_scroll)
                 .child(content),
-        );
-    div()
-        .absolute()
-        .left(px(place.left))
-        .top(px(place.top))
-        .child(panel)
+        )
         .into_any_element()
 }
 
@@ -431,7 +442,7 @@ fn menu_click(c: &Chrome, target: MenuTarget) -> Click {
 
 pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyElement {
     let p = c.p;
-    let bar = 48.0;
+    let bar = ZOOM_BAR;
     let emit_in = c.emit.clone();
     let row = div()
         .id("site-zoom-panel-row")
@@ -455,14 +466,19 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
         )
         .child(zoom_stepper(c, tab))
         .child(
-            PillButton::new("site-zoom-panel-reset", "Reset", p).on_click(c.emit.click(
-                Msg::Zoom {
-                    tab: tab.id.clone(),
-                    step: 0,
-                },
-            )),
+            div()
+                .debug_selector(|| "site-zoom-panel-reset".into())
+                .child(
+                    PushButton::new("site-zoom-panel-reset", "Reset", p).on_click(c.emit.click(
+                        Msg::Zoom {
+                            tab: tab.id.clone(),
+                            step: 0,
+                        },
+                    )),
+                ),
         );
-    let panel = glass_panel("site-zoom-panel", p.glass, panel::RADIUS, p)
+    let panel = p
+        .command_panel("site-zoom-panel", radius::card())
         .debug_selector(|| "site-zoom-panel".into())
         .w(px(ZOOM_WIDTH))
         .text_color(p.text)
@@ -502,7 +518,7 @@ pub fn hidden_elements_panel(
             .icon("eye.slash")
             .tooltip(tip)
             .accessory(
-                PillButton::new(
+                PushButton::new(
                     gpui::ElementId::Name(format!("hidden-show:{}", element.filter).into()),
                     "Show",
                     p,
@@ -517,7 +533,8 @@ pub fn hidden_elements_panel(
         })
         .collect();
     let all: Vec<String> = elements.iter().map(|e| e.filter.clone()).collect();
-    let panel = glass_panel("site-hidden-elements", c.look.glass, panel::RADIUS, p)
+    let panel = p
+        .popover_panel("site-hidden-elements", radius::card())
         .debug_selector(|| "site-hidden-elements".into())
         .w(px(HIDDEN_ELEMENTS_WIDTH))
         .flex()

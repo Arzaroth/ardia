@@ -24,8 +24,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.remember
 import com.ardia.design.LocalArdiaDarkTheme
 import com.ardia.design.LocalProfileLook
+import com.ardia.design.LocalReduceMotion
 import com.ardia.design.LookRgb
 import com.ardia.design.ProfileLook
+import com.ardia.design.SystemAccessibility
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
 import com.ardia.mobile.StoredTheme
@@ -381,17 +383,24 @@ val LocalSyncedLook = staticCompositionLocalOf<SyncedLook?> { null }
 @Composable
 fun ArdiaRustTheme(choice: ThemeChoice, synced: SyncedLook? = null, incognito: Boolean = false, pageTone: Int? = null, content: @Composable () -> Unit) {
     val context = LocalContext.current
+    val reduceMotion = LocalReduceMotion.current || remember(context) { SystemAccessibility.reduceMotion(context) }
     val system = isSystemInDarkTheme()
     val applied = remember(choice, synced, system) { choice.appliedDark(synced, system) }
     val own = remember(choice, synced, applied) { choice.themeAt(applied, synced) }
     val dark = incognito || applied
     val look = remember(choice, own, synced) { lookOf(choice, own, synced) }
-    val base = if (choice.material) schemeFor(context, choice, dark) else classicScheme(accentOf(own, look, dark), look, dark)
-    val scheme = (if (incognito) base.incognito() else base).withLegibleInverse()
-    val bar = barLookOf(choice, own, look, dark, incognito, pageTone)
+    val scheme = remember(context, choice, own, look, dark, incognito) {
+        val base = if (choice.material) schemeFor(context, choice, dark) else classicScheme(accentOf(own, look, dark), look, dark)
+        (if (incognito) base.incognito() else base).withLegibleInverse()
+    }
+    val bar = remember(choice, own, look, dark, incognito, pageTone) {
+        barLookOf(choice, own, look, dark, incognito, pageTone)
+    }
+    val motionScheme = remember { MotionScheme.expressive() }
     CompositionLocalProvider(
         LocalAppDark provides dark,
         LocalArdiaDarkTheme provides dark,
+        LocalReduceMotion provides reduceMotion,
         LocalProfileLook provides look,
         LocalMaterialDesign provides choice.material,
         LocalBarLook provides bar,
@@ -401,7 +410,7 @@ fun ArdiaRustTheme(choice: ThemeChoice, synced: SyncedLook? = null, incognito: B
         MaterialExpressiveTheme(
             colorScheme = scheme,
             typography = MaterialType.typography,
-            motionScheme = MotionScheme.expressive(),
+            motionScheme = motionScheme,
             content = content,
         )
     }

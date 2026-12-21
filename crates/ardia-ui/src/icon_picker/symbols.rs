@@ -58,7 +58,9 @@ pub fn fallback_icon(name: &str) -> Option<Icon> {
             .copied()
             .find(|icon| icon.key().strip_prefix("ardia-icon:") == Some(key))
     };
-    wanted(name).or_else(|| name.strip_suffix(".fill").and_then(wanted))
+    wanted(name)
+        .or_else(|| name.strip_suffix(".fill").and_then(wanted))
+        .or_else(|| name.strip_suffix(".lefthalf.filled").and_then(wanted))
 }
 
 pub fn symbol(
@@ -100,9 +102,8 @@ pub fn symbol(
 }
 
 #[cfg(test)]
-pub(crate) fn assert_draws_own_bundled_glyph(name: &str) {
+pub(crate) fn assert_draws_bundled_glyph(name: &str) -> Icon {
     let glyph = fallback_icon(name).unwrap_or_else(|| panic!("{name} has no bundled glyph"));
-    assert_eq!(glyph.symbol_name(), name);
     let tree = usvg::Tree::from_str(glyph.svg(), &usvg::Options::default())
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     let mut pixmap = resvg::tiny_skia::Pixmap::new(32, 32).unwrap();
@@ -113,6 +114,13 @@ pub(crate) fn assert_draws_own_bundled_glyph(name: &str) {
     );
     let inked = pixmap.pixels().iter().filter(|px| px.alpha() > 0).count();
     assert!(inked > 32 * 32 / 20, "{name} draws {inked} px");
+    glyph
+}
+
+#[cfg(test)]
+pub(crate) fn assert_draws_own_bundled_glyph(name: &str) {
+    let glyph = assert_draws_bundled_glyph(name);
+    assert_eq!(glyph.symbol_name(), name);
 }
 
 #[cfg(test)]
@@ -133,7 +141,14 @@ mod tests {
         assert_eq!(fallback_icon("eye.fill"), Some(Icon::Eye));
         assert_eq!(fallback_icon("sparkles"), Some(Icon::Sparkles));
         assert_eq!(fallback_icon("house.fill"), Some(Icon::HouseFill));
+        assert_eq!(fallback_icon("shield.lefthalf.filled"), Some(Icon::Shield));
         assert_eq!(fallback_icon("no.such.symbol"), None);
+    }
+
+    #[test]
+    fn bookmarks_bar_overflow_and_import_draw_without_system_symbols() {
+        assert_draws_own_bundled_glyph("chevron.right.2");
+        assert_draws_own_bundled_glyph("rectangle.portrait.and.arrow.right");
     }
 
     #[test]
