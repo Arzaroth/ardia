@@ -82,6 +82,10 @@ import WebKit
     #expect(otherHost.state.security == .none)
     #expect(otherPort.state.security == .none)
     #expect(otherProfile.state.security == .none)
+
+    sibling.load(try #require(otherHost.state.url))
+    #expect(sibling.state.shownSecurity == .none)
+    #expect(sibling.state.spokenAddress == otherHost.state.spokenAddress)
   }
 
   @Test(arguments: [false, true])

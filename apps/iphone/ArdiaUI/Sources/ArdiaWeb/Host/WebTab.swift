@@ -133,6 +133,7 @@ public final class WebTab: NSObject {
       pendingURL = url
       pendingState = nil
       state.url = url
+      updateSecurity(url: url, hasOnlySecureContent: false)
     }
   }
 
