@@ -77,10 +77,10 @@ function run(script, args, env, cwd = repo) {
 
 test("a fake host tool drains the pipe it reads, so a script's pipefail pipeline into it never dies of SIGPIPE", () => {
   const tools = hostTools(fresh("drain"), { sha256sum: 'echo "pinned  -"' });
-  const piped = spawnSync("/bin/bash", ["-c", "set -euo pipefail; digest=$(head -c 1048576 /dev/zero | sha256sum | cut -c1-6); echo \"$digest\""], { env: { PATH: tools, LANG: "C" }, encoding: "utf8" });
+  const piped = spawnSync("/bin/bash", ["--norc", "-c", "set -euo pipefail; digest=$(head -c 1048576 /dev/zero | sha256sum | cut -c1-6); echo \"$digest\""], { env: { PATH: tools, LANG: "C" }, encoding: "utf8" });
   ended(piped, 0);
   assert.equal(piped.stdout, "pinned\n");
-  const bare = spawnSync("/bin/bash", ["-c", 'set -euo pipefail; [ "$(sha256sum file)" = "pinned  -" ]'], { env: { PATH: tools, LANG: "C" }, encoding: "utf8", input: "" });
+  const bare = spawnSync("/bin/bash", ["--norc", "-c", 'set -euo pipefail; [ "$(sha256sum file)" = "pinned  -" ]'], { env: { PATH: tools, LANG: "C" }, encoding: "utf8", input: "" });
   ended(bare, 0);
 });
 
