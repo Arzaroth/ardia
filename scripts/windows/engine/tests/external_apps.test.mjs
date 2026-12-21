@@ -15,15 +15,17 @@ const sources = readdirSync(join(ROOT, WINDOWS), { recursive: true })
   .filter((name) => name.endsWith(".cc"))
   .map((name) => ({ name, text: read(`${WINDOWS}/${name}`) }));
 
+const ASSIGNMENT = new RegExp(`${HOOK}\\s*=(?!=)(?!\\s*nullptr\\b)`, "g");
+
 const takesOverAppLinks = (files) => {
   const installers = files.flatMap(({ text }) =>
     [...text.matchAll(/^void (\w+)\(\) \{\n([\s\S]*?)^\}/gm)]
-      .filter(([, , body]) => body.includes(`${HOOK} = &`))
+      .filter(([, , body]) => body.match(ASSIGNMENT))
       .map(([, name]) => name),
   );
-  const assignments = files.flatMap(({ text }) => text.split(`${HOOK} = &`).slice(1)).length;
+  const assignments = files.flatMap(({ text }) => text.match(ASSIGNMENT) ?? []).length;
   assert.equal(assignments, installers.length, `every ${HOOK} assignment sits in a named installer`);
-  return installers.some((name) => files.some(({ text }) => new RegExp(`^\\s+(?:\\w+::)*${name}\\(\\);`, "m").test(text)));
+  return installers.some((name) => files.some(({ text }) => new RegExp(`(?<!\\bvoid )\\b${name}\\b`).test(text)));
 };
 
 test("Windows leaves app links to Chromium's prompt until the app can answer one", () => {
@@ -34,10 +36,16 @@ test("Windows leaves app links to Chromium's prompt until the app can answer one
   );
 });
 
-test("the check sees an installed hook", () => {
-  const installer = { name: "a.cc", text: `void InstallAsks() {\n  ${HOOK} = &AskApp;\n}\n` };
-  assert.equal(takesOverAppLinks([installer]), false);
-  assert.equal(takesOverAppLinks([installer, { name: "b.cc", text: "void Start() {\n  InstallAsks();\n}\n" }]), true);
+test("the check sees an installed hook however it is written", () => {
+  const installer = (value) => ({ name: "a.cc", text: `void InstallAsks() {\n  ${HOOK} = ${value};\n}\n` });
+  const start = (line) => ({ name: "b.cc", text: `void InstallAsks();\nvoid Start() {\n  ${line}\n}\n` });
+  for (const value of ["&AskApp", "AskApp"]) {
+    assert.equal(takesOverAppLinks([installer(value), start("Other();")]), false);
+    for (const line of ["InstallAsks();", "ardia_win::InstallAsks();", "if (ready) InstallAsks();", "Run(&InstallAsks);"]) {
+      assert.equal(takesOverAppLinks([installer(value), start(line)]), true, `${value} ${line}`);
+    }
+  }
+  assert.equal(takesOverAppLinks([installer("nullptr"), start("InstallAsks();")]), false);
 });
 
 test("Chromium asks before an app link opens whenever no host takes the ask", () => {
