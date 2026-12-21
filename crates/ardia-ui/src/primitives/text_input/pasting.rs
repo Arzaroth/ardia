@@ -52,7 +52,9 @@ pub struct PasteboardLater(pub Arc<dyn Fn() -> BoxFuture<'static, PasteRead> + S
 impl gpui::Global for PasteboardLater {}
 
 #[derive(Clone)]
-pub struct PasteTrouble(pub Rc<dyn Fn(PasteProblem, &mut App)>);
+pub struct PasteTrouble(pub Rc<TellPasteProblem>);
+
+type TellPasteProblem = dyn Fn(PasteProblem, &mut App);
 
 impl gpui::Global for PasteTrouble {}
 

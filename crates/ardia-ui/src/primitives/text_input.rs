@@ -5092,7 +5092,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         #[derive(Clone, Copy, Debug)]
-        enum Step {
+        enum Act {
             Paste,
             Return,
             Type,
@@ -5103,8 +5103,8 @@ mod tests {
             Answer,
             Fail,
         }
-        use Step::*;
-        const STEPS: [Step; 9] = [Paste, Return, Type, Left, Undo, Blur, Reset, Answer, Fail];
+        use Act::*;
+        const STEPS: [Act; 9] = [Paste, Return, Type, Left, Undo, Blur, Reset, Answer, Fail];
         let board = Pasteboard::install(cx);
         let (input, cx) = field(cx, false);
         let histories = STEPS.iter().flat_map(|a| {
