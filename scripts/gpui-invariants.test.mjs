@@ -240,6 +240,44 @@ test("keys a focused page hands to Ardia never wait on or give up for the bridge
   assert.doesNotMatch(bridge, /linux_page_holds/);
 });
 
+test("engine callbacks never give up on a busy bridge: no try_lock, and the read indexes stay mirrored (#12773)", () => {
+  const app = "crates/ardia-app/src";
+  const sources = rust(app).map((path) => [path, production(read(path))]);
+  const trackedTryLocks = new Map([[`${app}/mac_switcher_keys.rs`, "#12789"]]);
+  const tryLocks = sources.filter(([path, code]) => !trackedTryLocks.has(path) && /\bbridge\s*\.\s*try_lock\s*\(/.test(code)).map(([path]) => path);
+  for (const [path] of trackedTryLocks) assert.match(production(read(path)), /\bbridge\s*\.\s*try_lock\s*\(/, `${path} no longer try_locks the bridge: drop it from trackedTryLocks`);
+  assert.deepEqual(tryLocks, [], "bridge.try_lock() drops the person's action whenever a reconcile or another thread holds the bridge: read engine_windows, engine_tabs, engine_profiles or escape_facts instead");
+  const policy = production(read(`${app}/policy.rs`));
+  const callbacks = [
+    [policy, "handle_unclaimed_escape"], [policy, "handle_unclaimed_escape_in_window"], [policy, "window_for_new_tabs"], [policy, "engine_window_closing"],
+    [production(read(`${app}/policy/new_browser.rs`)), "window_hosts_engine_profile"],
+  ];
+  for (const [code, name] of callbacks) {
+    const body = block(code, new RegExp(`(fn ${name}\\([\\s\\S]*?\\n    \\}\\n)`), name);
+    assert.doesNotMatch(body, /\bbridge\b/, `${name} reads the bridge, so a busy bridge drops the Escape or misplaces the tab`);
+  }
+  const mutation = /\.(?:popups\.(?:insert|remove|retain|clear|entry)|gpui\.(?:insert|remove|retain|clear|entry)|chrome_recoverable\.(?:insert|remove|retain|clear)|overlay_holds\.(?:hold|windows\.(?:insert|remove|retain|clear)))\s*\(/;
+  const unmirrored = [];
+  for (const [path, code] of sources) {
+    const lines = code.split("\n");
+    lines.forEach((line, index) => {
+      if (!mutation.test(line) || /\b(?:share|self|page)\.popups\b/.test(line)) return;
+      let start = index;
+      while (start > 0 && !/^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s/.test(lines[start])) start -= 1;
+      const indent = lines[start].match(/^\s*/)[0];
+      let end = index;
+      while (end < lines.length - 1 && lines[end] !== `${indent}}`) end += 1;
+      if (!lines.slice(start, end + 1).join("\n").includes("mirror_escape_facts(")) unmirrored.push(`${path}:${index + 1}`);
+    });
+  }
+  assert.deepEqual(unmirrored, [], "a popup, GPUI window, recoverable chrome or overlay hold changed without bridge.mirror_escape_facts, so Escape reads a stale fact");
+  const reassigned = sources.filter(([, code]) => /\bbridge\s*\.\s*(?:windows|tabs|profiles|closing_windows|escape_facts)\s*=[^=]/.test(code)).map(([path]) => path);
+  assert.deepEqual(reassigned, [], "replacing a mirrored bridge map detaches the coordinator's read index from it");
+  const bridge = production(read(`${app}/coordinator/bridge.rs`));
+  assert.match(bridge, /pub tabs: crate::maps::MirroredBiMap<TabId, EngineTabId>,/);
+  assert.match(bridge, /pub closing_windows: crate::maps::SharedMap<EngineWindowId, crate::counted::Token>,/);
+});
+
 test("the overflow resync names every TabInfo field and re-reads each engine value Ardia mirrors", () => {
   const types = read("crates/ardia-engine/src/types.rs");
   const struct = block(types, /pub struct TabInfo \{([\s\S]*?)\n\}/, "TabInfo");
