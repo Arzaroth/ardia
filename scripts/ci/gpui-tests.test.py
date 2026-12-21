@@ -1889,6 +1889,16 @@ class RunnerTest(unittest.TestCase):
                 else:
                     self.assertIn(line, run())
 
+    def test_only_a_listed_harness_may_test_nothing_and_it_warns(self):
+        self.assertEqual(gpui.IDLE_HARNESSES, {"framework_load": "#13277"}, "this list only shrinks")
+        said = "framework_load: skipped, pass --ignored to load the real Chromium Framework"
+        with patch.dict(os.environ, {"CI": "true"}), patch.object(gpui, "run_logged", return_value=(0, f"{said}\n")):
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                gpui.run_harness_binary(self.scratch / "framework_load-c19e7d43f71f9075", self.scratch, capture_output=True)
+            self.assertIn("::warning::harness framework_load-c19e7d43f71f9075 tested nothing (#13277)", log.getvalue())
+            with self.assertRaisesRegex(ValueError, "without testing anything"):
+                gpui.run_harness_binary(self.scratch / "window_zoom-1", self.scratch, capture_output=True)
+
     def test_linux_draws_the_reference_images_only_when_asked(self):
         shots = gpui.GOLDEN_IMAGES
         self.assertNotIn(shots, gpui.linux_harnesses({"ardia-ui", "ardia-app"}, run_harnesses=True))
