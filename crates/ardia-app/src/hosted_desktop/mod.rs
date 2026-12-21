@@ -302,8 +302,7 @@ mod tests {
                 frame: None,
             })
             .unwrap();
-        let saving = store.clone();
-        std::thread::spawn(move || saving.flush(std::time::Duration::from_secs(60)));
+        std::thread::spawn(move || store.flush(std::time::Duration::from_secs(60)));
         reached
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the session save reached its rename");
