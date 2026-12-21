@@ -34,6 +34,14 @@ node scripts/benchmarks/perf-ratchet.mjs target/vitals/vitals.json
 
 Exit 1 means a paired 95% interval lies entirely beyond the permitted loss. Exit 0 includes noise and exact ties. Incomplete rounds, changed process sets during idle and missing counters invalidate the run with exit 2. PR tests compare the policy to the merge commit’s first parent. Raising a ceiling requires a fresh explanation under the same metric in `justifications`.
 
+
+## Under pressure
+
+`node scripts/benchmarks/desktop/pressure.mjs --app <Ardia.app> --control <Ardia.app>` runs launches and native-bench's
+`feel` phase idle and then with every core busy and memory being compressed, and prints both side by side. `--help` lists
+its limits and what it refuses. Compare rows only within one run on one Mac, and quote the p95 and the longest stall: the
+medians barely move. An input row counts from the socket write to the next presented frame, so it includes the wait for the
+main thread. A sample is dropped when a frame was already on its way, and a missing frame counts as lost, never as fast.
 ## Files
 
 Current desktop benchmarks live in `scripts/benchmarks/desktop/`. The table also documents retired React Native tools for reproducing historical results. Their source is in the legacy desktop snapshot.
