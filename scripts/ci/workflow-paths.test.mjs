@@ -12,6 +12,9 @@ import { LOCK, parseLock } from "./promises.mjs";
 import { globToRegExp, readRootTestGlobs } from "./select-root-tests.mjs";
 import { SUITES } from "./linux-fixture-scope.mjs";
 import { changeFilters, embeddedInputs, globPattern, matched, REPO, tracked, triggerPaths, workflow } from "./workflow-embeds.mjs";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const repoFile = (path) => readFileSync(join(REPO, path), "utf8").replace(/\r\n/g, "\n");
 
@@ -3776,9 +3779,6 @@ print(json.dumps([p for p in paths if not planner.is_gpui_input(packages, p)]))
     input: JSON.stringify(tracked().filter((path) => matched(triggers, path))),
     encoding: "utf8",
   });
-import { requirePackage } from "../lib/packages.cjs";
-
-const YAML = requirePackage("yaml");
   assert.equal(plannerCheck.status, 0, plannerCheck.error?.message ?? plannerCheck.stderr);
   assert.deepEqual(JSON.parse(plannerCheck.stdout), [], "every tracked file that starts gpui.yml is recognized by gpui-plan.py");
   for (const script of ["scripts/build-gpui-macos.sh", "scripts/gpui-checks.sh"]) {
