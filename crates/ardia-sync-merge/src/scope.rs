@@ -3,7 +3,9 @@ pub use super::canon::{log_payload, snapshot_payload};
 use super::hlc::{Clock, Hlc, MOST_CLOCK_LEAD, hlc_wall, is_hlc};
 use crate::Millis;
 use crate::json::Fields;
-pub use crate::outgoing::{as_float, flush, recover_removed_outgoing};
+pub use crate::outgoing::{
+    as_float, flush, recover_removed_outgoing, resequence_journal_before_pull,
+};
 use indexmap::{IndexMap, IndexSet};
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
@@ -438,30 +440,6 @@ pub fn raise_applied(state: &mut ScopeState, device: &str, seq: u64) {
     let mut extra = state.extra.remove(device).unwrap_or_default();
     extra.retain(|s| *s > seq);
     advance_applied(state, device, seq, extra);
-}
-
-pub fn resequence_journal_before_pull(state: &mut ScopeState, server_highest_seq: u64) {
-    if server_highest_seq > state.seq {
-        state.seq = server_highest_seq;
-    }
-    let Some(batches) = state.journal.as_mut() else {
-        return;
-    };
-    let mut moved: Vec<(String, String, u64)> = Vec::new();
-    for batch in batches.iter_mut() {
-        state.seq += 1;
-        batch.seq = state.seq;
-        for op in &batch.ops {
-            moved.push((op.k.clone(), op.h.clone(), batch.seq));
-        }
-    }
-    for (key, hlc, new_seq) in moved {
-        if let Some(record) = state.records.get_mut(&key)
-            && record.h == hlc
-        {
-            record.o.1 = new_seq;
-        }
-    }
 }
 
 fn is_count(v: &Value) -> bool {

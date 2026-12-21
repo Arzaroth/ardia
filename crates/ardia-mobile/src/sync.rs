@@ -26,7 +26,7 @@ pub use records::{
 };
 pub use relay::RelayEnrollment;
 
-use crate::core::Inner;
+use crate::core::{Core, Inner};
 use crate::error::{CoreError, CoreResult, InvalidReason, SyncCode};
 use crate::events::CoreEvent;
 use crate::worker::Lane;
@@ -76,6 +76,38 @@ fn checked_reason(reason: &str) -> CoreResult<()> {
         Ok(())
     } else {
         Err(CoreError::invalid("reason", InvalidReason::NotAllowed))
+    }
+}
+
+#[uniffi::export]
+impl Core {
+    pub async fn start_sync(
+        &self,
+        start: SyncStart,
+        folder: Arc<dyn SyncFolder>,
+        store: Arc<dyn LocalStore>,
+    ) -> CoreResult<SyncStarted> {
+        SyncSession::start(
+            Arc::clone(&self.inner),
+            start,
+            SyncSource::Folder(folder),
+            store,
+        )
+        .await
+    }
+
+    pub async fn start_relay_sync(
+        &self,
+        start: SyncStart,
+        origin: String,
+        signing_seed: Vec<u8>,
+        store: Arc<dyn LocalStore>,
+    ) -> CoreResult<SyncStarted> {
+        let source = SyncSource::Relay {
+            origin,
+            signing_seed: Zeroizing::new(signing_seed),
+        };
+        SyncSession::start(Arc::clone(&self.inner), start, source, store).await
     }
 }
 
