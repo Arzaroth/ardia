@@ -868,6 +868,9 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - `install.sh`.
 - **Running it.** Run the extracted `bin/ardia`. `node scripts/linux/smoke-gpui.mjs --package <tarball> --out <dir>`
   checks the layout, starts it under Xvfb and drives it over `ArdiaControl.sock`.
+  On X11 and on Wayland it also loads a probe extension (`--load-extension`, with
+  `--disable-features=DisableLoadExtensionCommandLineSwitch`), opens it from the page menu through Site Controls, and
+  requires its popup over the page, a click inside it, its own `window.close()` and Ardia still running afterwards.
   With `--wayland` it runs on a headless sway instead (`WLR_BACKENDS=headless`, `WLR_HEADLESS_OUTPUTS=1`, pixman, a private
   `XDG_RUNTIME_DIR`, one 1280x1024 output, no Xwayland and no `DISPLAY`) and also proves the page reached the screen
   and takes input: `grim` must find the smoke page's magenta fill covering exactly the viewport the page reports, with
@@ -1466,11 +1469,14 @@ longer reached from the GPUI app.
     they leave with the sidebar and come back in its peek (as Traffic lights and Hidden always did); in the toolbar
     they fit inside its row (a compact or developer bar lifts them) and fade out with a toolbar that hides while
     scrolling, returning in its peek; a hidden top strip's peek then carries them. While the sidebar or top strip
-    slides, its buttons are clipped to the chrome the page card leaves uncovered, so the sliding page passes over
-    them. No plate cuts a hole in the page for them. Two tests in
+    slides, its buttons are clipped to the chrome the page card leaves uncovered, measured before an extension side
+    panel or a plugin dock rail takes its room (`ChromeLayout::unreserved_card`), so the sliding page, side panel and
+    rails all pass over them. The toolbar's corner buttons move with the card when a right or top rail takes room.
+    No plate cuts a hole in the page for them. Three tests in
     `crates/ardia-ui/src/tests/window_buttons.rs` check every combination:
-    `linux_window_buttons_never_sit_on_the_page_on_any_desktop` and
-    `linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar`.
+    `linux_window_buttons_never_sit_on_the_page_on_any_desktop`,
+    `linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar` and
+    `linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail`.
   - **Who draws the title bar.** The browser, Settings and Little Ardia ask for client decorations for Native and
     Traffic lights and server decorations for From the desktop (`hidden`). A setting change updates every open window
     (`wanted_decorations` and `follow_decorations` in `crates/ardia-ui/src/window/client_frame.rs`). From the desktop
@@ -1936,6 +1942,12 @@ longer reached from the GPUI app.
   so they never keep Ardia running.
 - `engine.cliTabTargets` answers each regular tab's DevTools target id (`DevToolsAgentHost::GetOrCreateFor`) and a
   page generation that rises when the id changes, as the Mac does; a tab without a committed page answers null.
+- **Showing a background tab.** `ardia browse tab <id> --show` sends CDP `Target.activateTarget`, which reaches
+  `BrowserView::Activate` on the hosted page's browser. While the GPUI app runs, `LinuxAppHost` answers that and
+  `Show()` through `g_ardia_linux_present_companion`: it sends the app the `activation` bridge event for the active
+  tab, the event macOS sends from `ActivateContents`, and never maps or activates the parked page window itself.
+  The app selects the tab, raises its window and attaches the page at the window's page size. Calls that don't
+  activate (`ShowInactive`, bounds, minimize, fullscreen) keep Chromium's behaviour.
 - **Unverified.** None of it has run in a built engine. Whether a page in a never-mapped window paints for
   screenshots is unknown.
 
@@ -2095,7 +2107,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
 - **The page menu's search item.** Chrome's own page menu searches with Chrome's default engine, so
   GPUI sends `setDefaultSearchEngine` through `engine.op` at startup and when the search settings change.
   It carries the same `name`, `keyword` and `url` as the legacy shell's `search.setEngineName` and
-  `ac_linux_search_engines.cc` makes it Chrome's default in every regular profile, including ones loaded later.
+  `ac_desktop_search_engines.cc` (shared with Windows) makes it Chrome's default in every regular profile, including ones loaded later.
   "Search … for" then names and uses the same engine as the command bar, custom engines included.
   - A Chrome search engine (one with a search-terms placeholder) with the same name and host is selected as is.
     Otherwise one Ardia-owned engine is added or updated, with `%s` turned into `{searchTerms}`, and it's removed
@@ -2140,6 +2152,20 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   - A window Chrome makes (`chrome.windows.create`) is marked `chromeMade` in its bootstrap and lists its tabs in
     `adoptTabs`. `initialHostSession` seeds the window with them instead of a blank tab, and the window is saved like
     any other instead of waiting for an opener to save it.
+- **Windows as extensions see them (GPUI app).** The GPUI app gives every tab its own hidden `Browser`, so without
+  help `chrome.windows` and `chrome.tabs` would show one window per tab. `chromium-extension-app-windows.patch`
+  adds a registry (`ardia_app_windows`) that `ac_linux_extension_windows.cc` turns on at start.
+  - Extensions see one window per Ardia window and engine profile. Its tabs are listed in sidebar order, pinned
+    first, and the active tab is the one on screen.
+  - The app sends each changed window's tabs, focus and state as `window.op` `extensionWindow` and calls
+    `extensionWindowClosing` before a whole window closes. The registry turns the differences into Chrome's tab and
+    window events in Firefox's order.
+  - `tabs.move`, `windows.create`, `windows.update` (`focused`, `state`) and `windows.remove` come back to the app
+    as request events. Each call answers once a snapshot lists its id in `done`, except `windows.remove`, which is
+    never listed there and answers once its window leaves the registry. A request the app refuses fails with the
+    app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
+  - Bounds requests are refused. `tabs.update({active: true})` doesn't yet switch the app's tab.
+  - A host without the `ArdiaShell.extensionWindows` capability gets no new traffic. Protocol: `spec/engine/api.md`.
 - **Install prompts.** These are never auto-accepted. They show in the window of the tab that asked and end with that
   tab. Nothing installs without Add Extension. Popups size between 25×25 and 800×600, within the window.
 - **Native messaging hosts.** Ardia looks for `<name>.json` in this order:
@@ -2238,18 +2264,9 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     `SurroundingTextTracker` sees a password client's text only as a same-length mask, which keeps delete-surrounding
     offsets right. Outside Chromium, libwayland's message buffers, the compositor and the input method itself still
     hold their own copies.
-  - `scripts/linux/password-heap-check.mjs` types random passwords into the real dialog of a package under Xvfb and
-    scans the browser process's memory, as UTF-8 and UTF-16: while typed the password must exist exactly once, text
-    typed over or erased must be gone while the dialog is still open, and nothing may be left once it closes. With
-    `--wayland` it runs under sway and also acts as the seat's input method (`wayland-input-method.mjs`, the
-    zwp_input_method_v2 wire protocol in Node). It commits one password whole, composes one and commits it, and
-    composes one it then abandons; all three mix ASCII with accented and CJK letters. While that composition is open,
-    the scan must find each of the three somewhere in the browser process's memory as UTF-16. That shows each reached
-    the browser, not which allocation holds it: a committed string could match an earlier preedit copy. Missing
-    evidence gives `ime-not-delivered` once the flow checks pass (a wrong answer or a non-password field purpose gives
-    `flows-wrong` first). The abandoned one must be gone once it's dropped. A run that can't seed its profile, bind
-    the input method or start Ardia reports `setup-failed`, an error after setup reports `run-failed`, and every
-    failure to finish exits 2, never 1.
+  - `scripts/linux/reauth-check.mjs` drives this dialog in CI's tarball and AppImage under the GPUI app
+    ([linux-ci.md](linux-ci.md) › Reauth check). No check scans the browser's memory for copies of a typed password:
+    `password-heap-check.mjs` drove the engine-hosted shell and was retired with it in #6112.
   - Wrong passwords back off 2 s, 5 s, 30 s, then 60 s. The grant window and supersession are polkit's.
   - `ProbeReauth` reports such a system as available (`loginPassword`), and `reauth.requested` says which method ran.
 - **Secret routes.**
@@ -3189,9 +3206,13 @@ These were open at the time of the PR.
   - a shell renderer may send a strip command for another window's strip, which that window's host refuses
     (`The strip is not owned by this window`); the owning window's renderer keeps its own strips in order;
   - that a companion never maps a second toplevel has been confirmed on X11 only, not on Wayland.
-- **Tab drags across windows.** There is no floating drag preview; in-window drags show the ghost row. On Wayland,
-  where windows have no global coordinates, tearing a tab off or dropping it on another window does nothing. On X11 a
-  tab dropped on another window is appended rather than placed at the pointer's row.
+- **Tab drags across windows.** The sidebar and top strip keep reordering local until the pointer leaves the
+  source window. On native Wayland the app then starts a drag on Chromium's shared data device. The compositor
+  supplies the destination surface and local coordinates, including over a hosted page. Dropping outside Ardia
+  tears the tab off. The drag offers an empty private format and leaves the clipboard alone. Wayland reports
+  both an unaccepted drop and cancellation as `cancelled`. GPUI waits for pending keyboard input so an Escape
+  delivered with that event cancels the drag. A compositor that consumes Escape can make it indistinguishable
+  from an empty desktop drop.
 - **Wayland focus.** A keyboard switch right after a window maps can be undone. A quit within about 200 ms of moving
   a fullscreen window to another output can save the old output.
 - **Closing the last window during a download** shows Chromium's own download dialog, not an Ardia dialog.

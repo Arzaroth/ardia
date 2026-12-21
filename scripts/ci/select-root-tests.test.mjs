@@ -86,6 +86,18 @@ test("full runs and unavailable file lists plan four shards", () => {
   assert.deepEqual(chooseShards({ full: false, files: null }), fullShards);
 });
 
+test("a PR changing any file the pipefail lint scans runs that lint, wherever the file sits", () => {
+  for (const file of ["scripts/engine/ci/commit-tables.sh", "engine/patches/build/env.sh", "scripts/agent/guard-git", "crates/ardia-app/resources/ubo.sh", "scripts/windows/engine/toolchain.bash"]) {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    assert.equal(full, false, file);
+    assert.ok(globs.includes("scripts/lint-pipefail-readers.test.mjs"), file);
+  }
+  for (const file of ["scripts/engine/ci/superseded_tables.py", "crates/ardia-app/src/lib.rs", "third_party/gpui/script.sh"]) {
+    const { globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    assert.ok(!globs.includes("scripts/lint-pipefail-readers.test.mjs"), file);
+  }
+});
+
 test("scoped PRs use one shard for small subsets and two for larger or slow subsets", () => {
   const files = Array.from({ length: 20 }, (_, i) => `test-${i}.test.mjs`);
   assert.deepEqual(chooseShards({ full: false, files }), [1]);
@@ -137,7 +149,7 @@ test("Checks forwards the planned matrix and falls back to four free runners", (
   assert.equal(repo.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.repo_shards || '[1, 2, 3, 4]') }}");
   assert.equal(repo["runs-on"], "ubuntu-24.04");
   assert.equal(repo.name, "repository, vouch and stale tests (${{ matrix.shard }}/${{ strategy.job-total }})");
-  const { env } = repo.steps.find((step) => step.run === "node scripts/ci/select-root-tests.mjs --run");
+  const { env } = repo.steps.find((step) => step.run?.includes("node scripts/ci/select-root-tests.mjs --run"));
   assert.equal(env.SHARD, "${{ matrix.shard }}");
   assert.equal(env.SHARDS, "${{ strategy.job-total }}");
 });
@@ -153,7 +165,7 @@ const FIXTURE_NAMES = {
   "scripts/agent/run.test.mjs": [".gitignore"],
   "scripts/agent/warm-main.test.mjs": [".gitignore"],
   "scripts/ci/linux-fixture-scope.test.mjs": ["spec/control-socket.md"],
-  "scripts/ci/workflow-paths.test.mjs": ["AGENTS.md", "LICENSE", "NOTICE", "rustfmt.toml", "sgconfig.yml"],
+  "scripts/ci/workflow-paths.test.mjs": ["AGENTS.md", "LICENSE", "NOTICE", "deny.toml", "pnpm-lock.yaml", "pnpm-workspace.yaml", "rustfmt.toml", "sgconfig.yml", "tsconfig.base.json", "turbo.json"],
   "scripts/lib/worktree-deps.test.mjs": [".gitignore", "pnpm-lock.yaml", "pnpm-workspace.yaml"],
   "scripts/release/site-version.test.mjs": ["README.md"],
 };

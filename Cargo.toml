@@ -5,6 +5,7 @@ members = [
   "crates/ardia-motion",
   "crates/ardia-state",
   "crates/ardia-engine",
+  "crates/ardia-engine-ipc",
   "crates/ardia-import-readers",
   "crates/ardia-fs",
   "crates/ardia-platform",
@@ -26,6 +27,7 @@ members = [
   "crates/ardia-content-rules",
   "crates/ardia-mobile-sync",
   "crates/ardia-mobile-store",
+  "crates/ardia-storage",
   "crates/ardia-mobile-ux",
   "crates/ardia-mobile",
   "crates/ardia-uniffi-bindgen",
@@ -48,7 +50,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(feature, values("boringssl"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(feature, values("boringssl"))', 'cfg(verus_only)', 'cfg(verus_keep_ghost)', 'cfg(pdd_refute, values(any()))'] }
 clashing_extern_declarations = "deny"
 
 [workspace.lints.clippy]
@@ -170,6 +172,9 @@ opt-level = 2
 [profile.test.package.ardia-sync-merge]
 opt-level = 2
 
+[profile.test.package.ardia-storage]
+opt-level = 2
+
 [profile.dev-hot]
 inherits = "dev"
 opt-level = 0
@@ -227,7 +232,12 @@ debug = 0
 opt-level = 2
 
 [profile.mobile-ci]
-inherits = "mobile"
-opt-level = 1
+inherits = "release"
+opt-level = 0
 lto = false
-codegen-units = 16
+codegen-units = 64
+debug = 0
+panic = "unwind"
+
+[profile.mobile-ci.package."*"]
+opt-level = 1
