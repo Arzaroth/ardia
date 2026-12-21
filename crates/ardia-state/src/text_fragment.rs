@@ -1014,9 +1014,9 @@ mod tests {
                 before = format!("{} {before}", words[i].0);
             }
             let mut after = String::new();
-            for i in last..count {
-                after.push_str(&format!(" {}", words[i].0));
-                if words[i].1 {
+            for (word, ends_block) in &words[last..] {
+                after.push_str(&format!(" {word}"));
+                if *ends_block {
                     break;
                 }
             }
