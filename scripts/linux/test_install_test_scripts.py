@@ -402,6 +402,10 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
         self.assertEqual(len(hangs), 2, 'the first run and each Widevine run check their quit')
         for line in hangs:
             self.assertRegex(line, r'quit_hung "\$(box|drm)/[^"]*exited"; fail ')
+        for hang, exit_check in (('still running 30 seconds after quit', 'Ardia exited with $exited after quit'),
+                                 ('still running 30 seconds after the Widevine', 'Ardia exited with $exited after the Widevine')):
+            self.assertLess(script.index(hang), script.index(exit_check),
+                            'a run that keeps going after quit writes no exit marker, so the hang report must come before the exit check')
         self.assertIn('flatpak ps --columns=instance,pid,child-pid,application', script)
         self.assertIn('bash /quit-hang-report.sh', script)
 

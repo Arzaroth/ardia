@@ -409,9 +409,9 @@ PY
     timeout -k 30 900 flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$drm/data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader $extra >\"\$0/$phase-run.log\" 2>&1 & ardia=\$!; python3 \"\$0/drm.py\" $phase \"\$0\" >\"\$0/$phase.log\" 2>&1; driver=\$?; [ \$driver = 0 ] || kill \$ardia 2>/dev/null; wait \$ardia; echo \$? >\"\$0/$phase.exited\"" "$drm" >"/tmp/drm-$phase.log" 2>&1 || true
     for _ in $(seq 1 30); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
     [ -e "$drm/$phase.ok" ] || { cat "$drm/failed" "$drm/$phase.log" 2>/dev/null || true; tail -n 40 "$drm/$phase-run.log" "/tmp/drm-$phase.log" 2>/dev/null || true; fail "Widevine $phase in the Flatpak"; }
+    ! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$drm/$phase-run.log" || true; quit_hung "$drm/$phase.exited"; fail "Ardia was still running 30 seconds after the Widevine $phase run"; }
     exited=$(cat "$drm/$phase.exited" 2>/dev/null || echo unknown)
     [ "$exited" = 0 ] || { tail -40 "$drm/$phase-run.log" || true; fail "Ardia exited with $exited after the Widevine $phase run"; }
-    ! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$drm/$phase-run.log" || true; quit_hung "$drm/$phase.exited"; fail "Ardia was still running 30 seconds after the Widevine $phase run"; }
     echo "ok   $(cat "$drm/$phase.ok")"
   done
 fi

@@ -2049,7 +2049,7 @@ jobs:
       - name: Flag the Flatpak this release leaves out
         if: steps.install.outcome == 'failure'
         run: |
-          reason="the $CPU Flatpak failed scripts/linux/flatpak-install-test.sh on $IMAGE, so the release leaves it out (the FAIL line in the install step names why)"
+          reason="the $CPU Flatpak failed scripts/linux/flatpak-install-test.sh on $IMAGE, so the release leaves it out (the install step log names why)"
           echo "::error title=Flatpak left out of the release::$reason"
           echo "- Linux: $reason" >> "$GITHUB_STEP_SUMMARY"
 
