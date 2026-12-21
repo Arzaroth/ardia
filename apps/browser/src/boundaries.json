@@ -659,9 +659,10 @@
     {
       "id": "search-engine:customEngineFrom",
       "source": "sync",
-      "guard": "Custom engines are rebuilt from their four declared fields; templates must be http(s) with %s; suggestion requests bound to the live extension registry",
+      "guard": "Custom engines are rebuilt from their four declared fields; templates must be http(s) with %s; the desktop app can send only a SuggestRequest, which an engine or an approved provider builds from its own template with a host the typed text can't change",
       "checks": [
-        "packages/core/src/engines.ts#customEngineFrom"
+        "packages/core/src/engines.ts#customEngineFrom",
+        "crates/ardia-omnibox/src/suggest_request.rs#host_is_fixed"
       ],
       "findings": [
         "C2",
