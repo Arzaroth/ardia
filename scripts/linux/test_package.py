@@ -104,8 +104,12 @@ class LinuxGpuiPackageTests(unittest.TestCase):
             package.seed_content_blocker(runtime, blocker, 'x64', run=ok, machine=lambda: 'x86_64')
             self.assertEqual(seen, [['/usr/bin/node', str(package.UBO_SEED), '--if-unseeded', '--chrome', str(runtime / package.BROWSER_NAME), '--blocker', str(blocker)]])
             package.seed_content_blocker(runtime, blocker, 'arm64', run=ok, machine=lambda: 'aarch64')
-            with self.assertRaisesRegex(ValueError, "can't run the arm64 engine on this x86_64 host.*--no-ubo-seed"):
-                package.seed_content_blocker(runtime, blocker, 'arm64', run=ok, machine=lambda: 'x86_64')
+            seen.clear()
+            package.seed_content_blocker(runtime, blocker, 'arm64', run=ok, machine=lambda: 'x86_64')
+            self.assertEqual(seen, [['/usr/bin/node', str(package.UBO_SEED), '--check', '--blocker', str(blocker)]])
+            unseeded = lambda command, **kwargs: subprocess.CompletedProcess(command, 1, '', 'ubo-seed: no readable ardia-seed/storage.json')
+            with self.assertRaisesRegex(ValueError, "can't run the arm64 engine on this x86_64 host.*no readable ardia-seed.*--no-ubo-seed"):
+                package.seed_content_blocker(runtime, blocker, 'arm64', run=unseeded, machine=lambda: 'x86_64')
             failing = lambda command, **kwargs: subprocess.CompletedProcess(command, 1, '', 'ubo-seed: the environment lacks chromium')
             with self.assertRaisesRegex(ValueError, 'precompiling uBlock Origin failed \\(1\\): ubo-seed: the environment lacks chromium'):
                 package.seed_content_blocker(runtime, blocker, 'x64', run=failing, machine=lambda: 'x86_64')

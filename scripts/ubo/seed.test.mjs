@@ -160,6 +160,8 @@ test("the command line names the engine and the blocker", () => {
   assert.throws(() => parse(["--ui", "/u"]), /unknown option --ui/);
   assert.deepEqual(parse(["--chrome", "/c", "--blocker", "/b"]), { chrome: "/c", blocker: "/b" });
   assert.deepEqual(parse(["--if-unseeded", "--chrome", "/c", "--blocker", "/b"]), { ifUnseeded: true, chrome: "/c", blocker: "/b" });
+  assert.deepEqual(parse(["--check", "--blocker", "/b"]), { check: true, blocker: "/b" });
+  assert.throws(() => parse(["--check"]), /--check needs --blocker/);
 });
 
 test("uBlock Origin names its build the way the loader compares it", () => {
@@ -183,6 +185,7 @@ test("a packaged blocker counts as seeded only with the loader and a seed the lo
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ assetCacheRegistry: "UOSC_1" }) })), ["the asset cache registry doesn't list cache/selfie/staticArdia2Main, cache/selfie/staticArdia2NetFilteringEngine, cache/selfie/staticArdia2ExtFilteringEngine, so uBlock Origin would ignore it"]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ selectedFilterLists: ["user-filters"] }) })), ["misses default lists: easylist"]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: "{" })), [`no readable ${SEED_PATH}`]);
+  assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ selectedFilterLists: "all" }) })), ["no selectedFilterLists"]);
 });
 
 test("--if-unseeded keeps a seed that already fits this build and never starts the engine", async (t) => {

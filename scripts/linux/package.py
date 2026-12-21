@@ -59,13 +59,17 @@ def check_content_blocker(source):
 
 
 def seed_content_blocker(runtime, blocker, cpu=runtime_files.TARGET_CPU, run=subprocess.run, machine=platform.machine):
-    host = machine().lower()
-    if host not in HOST_MACHINES[cpu]:
-        raise ValueError(f"can't run the {cpu} engine on this {host} host to precompile uBlock Origin's filters; "
-                         'package on a matching host or pass --no-ubo-seed')
     node = shutil.which('node')
     if node is None:
         raise ValueError('precompiling uBlock Origin needs node on PATH (or pass --no-ubo-seed)')
+    host = machine().lower()
+    if host not in HOST_MACHINES[cpu]:
+        checked = run([node, str(UBO_SEED), '--check', '--blocker', str(blocker)], capture_output=True, text=True, timeout=UBO_SEED_TIMEOUT)
+        if checked.returncode == 0:
+            return
+        raise ValueError(f"can't run the {cpu} engine on this {host} host to precompile uBlock Origin's filters, and the "
+                         f'content blocker carries no seed for this build ({(checked.stderr or checked.stdout).strip()[-500:]}); '
+                         'pass a seeded --content-blocker, package on a matching host or pass --no-ubo-seed')
     command = [node, str(UBO_SEED), '--if-unseeded', '--chrome', str(runtime / BROWSER_NAME), '--blocker', str(blocker)]
     try:
         result = run(command, capture_output=True, text=True, timeout=UBO_SEED_TIMEOUT)

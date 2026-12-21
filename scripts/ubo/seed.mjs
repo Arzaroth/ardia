@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const USAGE = `usage: node scripts/ubo/seed.mjs --chrome FILE --blocker DIR [--if-unseeded] [--timeout-ms N]
+       node scripts/ubo/seed.mjs --check --blocker DIR
 
 Precompiles the packaged uBlock Origin so a new profile filters its first page
 without compiling about 290k filters first. Runs the engine's browser headless
@@ -27,6 +28,8 @@ lacks; any other profile compiles its own lists as before.
   --blocker DIR     the staged uBlock Origin directory to seed (from ubo.sh)
   --if-unseeded     keep DIR's seed when it already seeds this exact build, so a
                     cached seeded directory costs no engine launch
+  --check           exit 0 when DIR already carries a seed the loader would take,
+                    1 with the reasons otherwise, without starting any engine
   --timeout-ms N    deadline for uBlock Origin to save its engine (default 240000)`;
 
 export const SEED_PATH = "ardia-seed/storage.json";
@@ -128,7 +131,8 @@ export function seedFileProblems(seedText, { assets, keys, manifestVersion }) {
   const problems = [...envProblems(seed.env)];
   const wanted = uboAppVersion(manifestVersion);
   if (storage.version !== wanted) problems.push(`the seed is for uBlock Origin ${storage.version ?? "(none)"}, not ${wanted}`);
-  for (const problem of seedProblems({ ...storage, ...Object.fromEntries((storage.selectedFilterLists ?? []).map((key) => [`cache/compiled/${key}`, "dropped"])) }, assets, keys)) {
+  const compiled = Array.isArray(storage.selectedFilterLists) ? Object.fromEntries(storage.selectedFilterLists.map((key) => [`cache/compiled/${key}`, "dropped"])) : {};
+  for (const problem of seedProblems({ ...storage, ...compiled }, assets, keys)) {
     if (problem !== "no version") problems.push(problem);
   }
   return problems;
@@ -399,8 +403,8 @@ export function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
     if (name === "-h" || name === "--help") return { help: true };
-    if (name === "--if-unseeded") {
-      options.ifUnseeded = true;
+    if (name === "--if-unseeded" || name === "--check") {
+      options[name === "--check" ? "check" : "ifUnseeded"] = true;
       continue;
     }
     const value = argv[++i];
@@ -409,6 +413,10 @@ export function parse(argv) {
     else if (name === "--blocker") options.blocker = resolve(value);
     else if (name === "--timeout-ms") options.timeoutMs = Number(value);
     else throw new Error(`unknown option ${name}`);
+  }
+  if (options.check) {
+    if (!options.blocker) throw new Error("--check needs --blocker");
+    return options;
   }
   if (!options.chrome || !options.blocker) throw new Error("--chrome and --blocker are required");
   if (options.timeoutMs !== undefined && !(options.timeoutMs > 0)) throw new Error("--timeout-ms must be a positive number");
@@ -428,6 +436,15 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     process.exit(0);
   }
   try {
+    if (options.check) {
+      const problems = await blockerSeedProblems(options.blocker);
+      if (problems.length) {
+        console.error(`ubo-seed: ${options.blocker} is not seeded for this build: ${problems.join("; ")}`);
+        process.exit(1);
+      }
+      console.log(join(options.blocker, SEED_PATH));
+      process.exit(0);
+    }
     console.log(await seed(options));
     process.exit(0);
   } catch (error) {
