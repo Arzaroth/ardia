@@ -153,6 +153,15 @@ impl HeadlessAppContext {
         test_window(&self.app, window).set_composites_liquid_glass(composites);
     }
 
+    /// Sets whether the window reports that it composites opacity groups.
+    pub fn set_window_composites_opacity_groups(
+        &mut self,
+        window: AnyWindowHandle,
+        composites: bool,
+    ) {
+        test_window(&self.app, window).set_composites_opacity_groups(composites);
+    }
+
     /// Advances the simulated clock.
     pub fn advance_clock(&self, duration: Duration) {
         self.dispatcher.advance_clock(duration);
