@@ -141,10 +141,10 @@ function isCargoTarget(dir) {
   return ["CACHEDIR.TAG", ".rustc_info.json", ".warm-main.json"].some((name) => lstatOrNull(path.join(dir, name)));
 }
 
-export function lastUsedMs(dir) {
+export function lastUsedMs(dir, { statOf = lstatOrNull } = {}) {
   let newest = 0;
   const visit = (file, depth) => {
-    const stat = lstatOrNull(file);
+    const stat = statOf(file);
     if (!stat) return;
     newest = Math.max(newest, stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs);
     if (stat.isDirectory() && depth < 3) for (const entry of entriesOf(file)) visit(path.join(file, entry.name), depth + 1);
@@ -268,11 +268,15 @@ export function reclaimFolders({ home = os.homedir(), idleHours = DEFAULT_IDLE_H
   const folders = listFolders({ home, idleHours, now: now(), open: open(), alive });
   const chosen = folders.filter((folder) => !folder.keep);
   if (dryRun) return { folders, removed: [], unique: chosen.length ? (measure(chosen.map((folder) => folder.path))?.together.unique ?? null) : 0 };
+  const stillIdle = (folder) => {
+    if (now() - lastUsedMs(folder.path) < idleHours * HOUR_MS) throw new BusyTargetError(`used in the last ${idleHours} h`);
+    return true;
+  };
   const aside = [];
   for (const folder of chosen) {
     const to = folder.leftover ? folder.path : path.join(path.dirname(folder.path), `.reclaiming-${process.pid}-${folder.name}`);
     try {
-      if (folder.leftover || withIdleTarget(folder.path, () => setAside(folder, to), { open })) aside.push({ ...folder, aside: to });
+      if (folder.leftover || withIdleTarget(folder.path, () => stillIdle(folder) && setAside(folder, to), { open })) aside.push({ ...folder, aside: to });
       else folder.keep = "its cargo slot is busy";
     } catch (error) {
       if (!(error instanceof BusyTargetError)) throw error;

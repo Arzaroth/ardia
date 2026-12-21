@@ -74,12 +74,26 @@ test("what a killed reclaim set aside goes next time, unless that reclaim still 
 
 test("a write to an old folder's marker or a crate's incremental folder counts as use", () => {
   const dir = folder(fresh(), "ardia-remote/target/wt");
-  const before = lastUsedMs(dir);
   write(path.join(dir, "debug", "incremental", "ui-1", "s-1", "dep"));
-  const built = lastUsedMs(dir);
-  assert.ok(built > before);
   markUsed(dir);
-  assert.ok(lastUsedMs(dir) >= built && fs.existsSync(path.join(dir, LAST_USED)));
+  const usedAt = (touched, field) => lastUsedMs(dir, { statOf: (file) => ({ mtimeMs: 1, ctimeMs: 1, birthtimeMs: 1, isDirectory: () => fs.statSync(file).isDirectory(), ...(file === touched && { [field]: 9 }) }) });
+  assert.equal(usedAt(null), 1);
+  for (const field of ["mtimeMs", "ctimeMs", "birthtimeMs"]) assert.equal(usedAt(path.join(dir, "debug", "incremental", "ui-1"), field), 9);
+  assert.equal(usedAt(path.join(dir, LAST_USED), "mtimeMs"), 9);
+});
+
+test("a short build that starts and ends after the listing keeps the folder", () => {
+  const home = fresh();
+  const dir = folder(home, "ardia-remote/target/wt");
+  let calls = 0;
+  const open = () => {
+    if (++calls === 2) markUsed(dir);
+    return [];
+  };
+  const result = reclaim(home, { open, now: () => Date.now() + (calls < 2 ? 7 : 0) * HOUR });
+  assert.deepEqual(result.removed, []);
+  assert.match(result.folders[0].keep, /used in the last 6 h/);
+  assert.equal(fs.existsSync(path.join(dir, "CACHEDIR.TAG")), true);
 });
 
 test("the idle limit is 6 h, never under 3, and 0 in the environment turns the sweep off", () => {
