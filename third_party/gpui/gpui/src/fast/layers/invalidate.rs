@@ -770,11 +770,6 @@ pub(crate) fn changed(
     changed_but_for(window, cx, dependencies, source, |_| true)
 }
 
-/// Whether `dependencies`, read by a row of a list, changed since they were
-/// recorded, as [`changed`] tells it, but for the entities notified since
-/// the last frame that changed before they were read: a list handing a
-/// row's view what it draws notifies the view's model as it renders the
-/// row, while the frame draws, and the view reads it after.
 pub(crate) fn row_changed(
     window: &Window,
     cx: &App,
@@ -788,7 +783,6 @@ pub(crate) fn row_changed(
     })
 }
 
-/// [`changed`], counting a notified entity only when `counts` does.
 fn changed_but_for(
     window: &Window,
     cx: &App,
@@ -1269,14 +1263,6 @@ pub(crate) fn owner_rerendered_only(
         && owner_change(window, cx, id, source.as_ref()) == OwnerChange::Rerendered
 }
 
-/// Whether the content of the uniform list `id`, whose layer holds
-/// `record`, is as it was but for how its rows may be handed to it: the
-/// view holding the list renders again for something it does not tell (see
-/// [`OwnerChange::Rerendered`]), or something its row renderer read as it
-/// rendered the rows changed ([`LayerRecord::handing`]). Either may hand the
-/// list other rows, which it renders again as they show; a row it renders
-/// as the same view as before is kept as it is (see
-/// `lists::keep_view_rows`).
 pub(crate) fn rows_handed_anew(
     window: &Window,
     cx: &App,

@@ -1,14 +1,5 @@
-//! Which printable keys go to the IME before keybinding matching.
-//!
-//! With a CJK input source active, upstream hands plain printable keys to the
-//! IME first so multi-stroke bindings like `jj` do not steal composition.
-//! gpui-fast also keeps Option (alt) keys out of that path, so Option and
-//! Shift+Option keybindings resolve before AppKit text input (gpui-fast #276).
-
 use gpui::Keystroke;
 
-/// Whether `keystroke` may go to the IME before key dispatch, on top of
-/// upstream's printable-key check.
 pub(crate) fn ime_sees_key_first(keystroke: &Keystroke) -> bool {
     !keystroke.modifiers.alt
 }

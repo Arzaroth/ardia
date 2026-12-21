@@ -24,8 +24,6 @@ pub(crate) struct TestPopupHost {
     pub(crate) places: bool,
     /// Where the host placed popups, by id, until GPUI asks.
     pub(crate) placements: FxHashMap<u64, (Bounds<Pixels>, Bounds<Pixels>)>,
-    /// Asked to show a popup, the host shows nothing and has no room any
-    /// more, as the X11 host when a popup window cannot get a renderer.
     pub(crate) fails_presents: bool,
 }
 
@@ -63,8 +61,6 @@ pub(crate) fn place_popups(window: &mut Window) {
     }
 }
 
-/// The test platform's host of `window` fails to show the next popup and
-/// has no room from then on.
 #[cfg(test)]
 pub(crate) fn fail_presents(window: &mut Window) {
     if let Some(test_window) = window.platform_window.as_test() {

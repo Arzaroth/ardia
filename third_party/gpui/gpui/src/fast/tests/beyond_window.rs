@@ -354,8 +354,6 @@ fn a_popup_the_host_cannot_show_is_drawn_again_in_the_window(cx: &mut TestAppCon
     fixture.read(cx, fail_presents);
     fixture.set_open(cx, true);
 
-    // The host was asked once and showed nothing; the frame drawn again
-    // right after has the menu in the window.
     assert_eq!(fixture.presents_and_hides(cx), (1, 0));
     assert!(fixture.shown(cx).is_empty());
     let orders = fixture.quad_orders(cx, MENU);

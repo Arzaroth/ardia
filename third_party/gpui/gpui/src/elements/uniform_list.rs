@@ -59,7 +59,7 @@ impl crate::fast::layers::lists::RenderedRows for RowStorage {
         RowStorage::len(self)
     }
 
-    fn root_view(&self, ix: usize) -> Option<crate::EntityId> {
+    fn root_view(&self, ix: usize) -> Option<crate::fast::layers::lists::RowView> {
         match self {
             Self::Any(items) => items
                 .get(ix)

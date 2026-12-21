@@ -172,9 +172,6 @@ pub(crate) fn present_popups(window: &mut Window) -> Option<Vec<Range<usize>>> {
             },
             &moved,
         );
-        // A host that could not show the popup may have no room for popups
-        // any more (X11 when the driver rejects a popup window's surface):
-        // the frame is then drawn again with the popup in the window.
         if !places {
             stale_room |= host.popup_room(at) != Some(popup_room);
         }
