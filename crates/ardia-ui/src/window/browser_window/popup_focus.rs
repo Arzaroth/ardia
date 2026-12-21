@@ -52,7 +52,7 @@ impl BrowserWindowView {
                 } else if self.chrome_free_for_popup(view, replaced.as_ref(), window, cx) {
                     window.focus(&keys, cx);
                     ardia_telemetry::counts::count("extension_popups_focused");
-                    self.focus_engine_popup(view, keys, window);
+                    self.focus_engine_popup(view, keys, window, cx);
                 } else {
                     ardia_telemetry::counts::count("extension_popup_focus_left_with_chrome");
                 }
@@ -83,6 +83,7 @@ impl BrowserWindowView {
         cx: &App,
     ) -> bool {
         !self.hero_typed_since_popup_opened(view, window, cx)
+            && !self.menu_or_prompt_holds_keys()
             && (replaced.is_some_and(|replaced| replaced.is_focused(window))
                 || self.chrome_free_for_page(window, cx))
     }
@@ -109,11 +110,21 @@ impl BrowserWindowView {
                 .is_none_or(|focused| focused == self.focus)
     }
 
-    fn focus_engine_popup(&self, view: NativeViewHandle, keys: FocusHandle, window: &mut Window) {
+    fn focus_engine_popup(
+        &self,
+        view: NativeViewHandle,
+        keys: FocusHandle,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) {
         let host = Arc::clone(&self.host);
         let owner = self.window_id.clone();
+        let browser = cx.weak_entity();
         window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let prompt_holds_keys = browser
+                    .read_with(cx, |browser, _| browser.menu_or_prompt_holds_keys())
+                    .unwrap_or(true);
                 let still_shown = host
                     .extension_popup(&owner)
                     .is_some_and(|popup| popup.sized && popup.view == Some(view));
@@ -121,7 +132,7 @@ impl BrowserWindowView {
                     ardia_telemetry::counts::count("extension_popup_focus_dropped_for_replaced");
                 } else if !window.is_window_active() {
                     ardia_telemetry::counts::count("extension_popup_focus_dropped_inactive");
-                } else if keys.is_focused(window) {
+                } else if keys.is_focused(window) && !prompt_holds_keys {
                     host.extension_command(ExtensionCommand::FocusPopup(owner, view.token()));
                 } else {
                     ardia_telemetry::counts::count("extension_popup_focus_dropped_for_chrome");

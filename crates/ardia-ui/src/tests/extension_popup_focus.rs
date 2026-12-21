@@ -374,3 +374,45 @@ fn a_shown_popup_replacing_a_focused_one_takes_the_keyboard(cx: &mut TestAppCont
         "the engine focuses the replacement's web contents once"
     );
 }
+
+fn ask_to_confirm_close(browser: &Browser, cx: &mut TestAppContext) {
+    browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.confirm_close = true;
+            cx.notify();
+        })
+        .expect("the window is open");
+}
+
+#[gpui::test]
+fn a_popup_measuring_itself_leaves_the_keyboard_with_a_close_confirmation(cx: &mut TestAppContext) {
+    let (browser, tab) = shown_page(cx);
+    show_popup(&browser, cx, Some(popup(false)));
+    ask_to_confirm_close(&browser, cx);
+
+    show_popup(&browser, cx, Some(popup(true)));
+    frames(&browser, cx, 6);
+
+    assert!(
+        !popup_holds_focus(&browser, cx),
+        "a popup behind the close confirmation doesn't take the keyboard from it"
+    );
+    assert!(page_holds_focus(&browser, cx, &tab));
+    assert_eq!(engine_focus_asks(&browser), 0);
+}
+
+#[gpui::test]
+fn a_close_confirmation_opened_before_the_engine_focus_lands_drops_it(cx: &mut TestAppContext) {
+    let (browser, _) = shown_page(cx);
+    hand_off_to_popup(&browser, cx);
+
+    ask_to_confirm_close(&browser, cx);
+    frames(&browser, cx, 6);
+
+    assert_eq!(
+        engine_focus_asks(&browser),
+        0,
+        "the popup's web contents don't take the keyboard from a confirmation that opened meanwhile"
+    );
+}
