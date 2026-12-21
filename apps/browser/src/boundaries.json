@@ -1582,6 +1582,18 @@
       "detected": false
     },
     {
+      "id": "iphone-favicons:siteIcon",
+      "source": "page",
+      "guard": "The iPhone app draws a site's icon from the site itself. The host comes from the page's address and must be an http(s) name with a dot that is not .localhost, .local or .internal; only https://<host>/apple-touch-icon.png and /favicon.ico are requested, over an ephemeral session with no cookies or credentials and its own 8 MB cache in Caches/SiteIcons. Incognito views pass isPrivate, which the Favicon initializer requires, and never request or store an icon. Files over 512 KiB and images over 4096 px on a side are refused before decoding, and at most 192 px is decoded. Redirects and DNS answers are not checked yet (#6321)",
+      "checks": [
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#nonisolated static func siteHost",
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#public func load",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#incognitoNeverAsksForAnIcon",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#onlyTheSiteItselfIsAsked"
+      ],
+      "detected": false
+    },
+    {
       "id": "phone-favicons:iconAddresses",
       "source": "page",
       "guard": "Android fetches site icons for the tab favicons, the Space tiles and the Mac tabs widget only through HttpFaviconFetcher, which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap, and only on the public web: each hop's host must pass ResearchAddressPolicy.allowsHost, which on Android takes an IPv4 literal only in canonical dotted decimal with no trailing dot (OkHttp connects to a numeric host without asking ResearchDns, and Android reads 010.0.0.1 as 10.0.0.1 where the policy would read octal), and ResearchDns refuses a name that resolves to any non-public address, so no icon address, redirect or DNS answer reaches a private, loopback, link-local, CGNAT, ULA or metadata address. The tab favicon shows the PNG made from those checked bytes (FaviconModule returns it as a data address), so React Native's image loader never fetches the icon address itself, and a look without that image shows no icon. iPhone's loaders are not covered yet (#6321)",

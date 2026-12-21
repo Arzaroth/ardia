@@ -57,7 +57,17 @@ build scripts and docs aren't shipped and aren't scanned.
 | `chromeuxreport.googleapis.com` | Real-user field metrics for the origin a `devtools.perfTrace` call traced, read from the tab after the trace ends: only the origin, never a path or query, with the caller's own API key; skipped when the page changed origin during the trace | App `fetch` with `credentials: "omit"` | Yes | Never for a private window's page | Not tied to a profile | None (credentials omitted); the API key the caller passed | Only when a control-socket caller sets `includeFieldData` and gives `fieldDataKey`; off otherwise | Don't pass `includeFieldData` | `apps/browser/src/state/automation/devToolsFieldData.ts` |
 
 Sync makes no network request: it writes sealed files to a folder you pick and the folder's own service carries them
-(`packages/sync/sync.md`). The phone app (`apps/phone`) is out of scope here; `apps/phone/ARCHITECTURE.md` covers it.
+(`packages/sync/sync.md`). The phone apps aren't covered here yet, except for their site icons.
+
+### Site icons on phones
+
+Ardia asks the site itself for its icon, never a third party that would learn which sites you open.
+
+- iPhone (`apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift`): `https://<host>/apple-touch-icon.png`, then
+  `https://<host>/favicon.ico`, with no cookies. Answers stay in the app's own `Caches/SiteIcons`, 8 MB at most. In
+  Incognito the app requests no icon and stores none. It shows an icon regular tabs already loaded in this run, or a letter.
+- Android (`apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt`): the icon the page names, or
+  `/favicon.ico` on its host, with no cookies. Incognito icons stay in memory.
 
 ### Private windows and other profiles
 
