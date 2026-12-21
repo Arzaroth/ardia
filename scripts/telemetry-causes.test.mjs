@@ -44,6 +44,13 @@ test("a freeze seen only in the event loop has no cause, however well its frames
   assert.deepEqual(freezeCause(freeze({ frames: "s9 C1 A3 C2" }), name), { label: "ardia_ui::sidebar::layout", actionable: true });
 });
 
+test("an allocator or lock is never the cause: the caller that used it is", () => {
+  const names = { "0x1": "partition_alloc::PartitionRoot::Alloc(unsigned long)", "0x2": "_RNvMs1_NtCskzy3BtwVOo_11parking_lot9raw_mutexNtB5_8RawMutex9lock_slow", "0x3": "content::ContentMainRunnerImpl::Run()", "0x4": "tabs::Restore(int)" };
+  const name = (_, frame) => names[frame.offset];
+  assert.equal(freezeCause(freeze({ frames: "C1 A2 C4 C3" }), name).label, "tabs::Restore");
+  assert.equal(freezeCause(freeze({ frames: "C1 A2 C3" }), name).actionable, false);
+});
+
 test("a function name loses its arguments and templates, never itself", () => {
   for (const [long, short] of [
     ["remote_cocoa::SelectFileDialogBridge::Show(remote_cocoa::mojom::SelectFileDialogType, std::__Cr::basic_string<char16_t, std::a<b>> const&)", "remote_cocoa::SelectFileDialogBridge::Show"],
@@ -52,6 +59,10 @@ test("a function name loses its arguments and templates, never itself", () => {
     ["invocation function for block in armed_panels::Hook(objc_class*)", "armed_panels::Hook"],
     ["PopoverHost.update(json:)", "PopoverHost.update"],
     ["<redacted>", "<redacted>"],
+    ["(anonymous namespace)::Watcher::Notify((anonymous namespace)::Kind)", "Watcher::Notify"],
+    ["decltype(auto) std::invoke<int (*)(int)>(int)", "std::invoke"],
+    ["_RNvNtNtCs1ZcyiaAsg7h_11miniz_oxide7deflate4core14compress_inner", "miniz_oxide::deflate::core::compress_inner"],
+    ["_RNCINvNtNtCsjU7aDwEVQY6_9ardia_app8platform12sync_actions12panel_answerNCNvB4_10save_panel0E0B8_", "ardia_app::platform::sync_actions::panel_answer::save_panel"],
   ]) assert.equal(shortName(long), short);
 });
 

@@ -23,7 +23,8 @@ const COMPACT = /^[ACso][0-9a-f]{1,13}( [ACso][0-9a-f]{1,13})*$/;
 const IMAGES = { A: "Ardia", C: "Chromium Framework", s: "system", o: "other" };
 const THROW = "objc_exception_throw";
 const MACHINERY = /^(__exceptionPreprocess|objc_exception_(throw|rethrow)|[-+]\[NSException |-\[NSAssertionHandler |[-+]\[NSApplication (_crashOnException:|reportException:)|_*pthread_kill|raise$|gsignal$|_*abort|__assert_rtn|_objc_terminate|__cxa_|std::|demangling_)/;
-const EVENT_LOOP = /nextEventMatchingMask|MessagePump|RunLoop|NSApplication run\]|sendEvent:\]|TaskAnnotator|ThreadController|CallWithEHFrame|MainMessageLoop|BrowserMain|\bCallVoid\b|^(ChromeMain|ContentMain|ArdiaCoreMain|main|_start)\b/;
+const EVENT_LOOP = /nextEventMatchingMask|MessagePump|RunLoop|NSApplication run\]|sendEvent:\]|route_send_event|routed_send_event|runWithArgc:|TaskAnnotator|ThreadController|CallWithEHFrame|MainMessageLoop|BrowserMain|ContentMain|ChromeMain|ArdiaCoreMain|\bCallVoid\b|^(main|_start)$/;
+const HELPER = /^(partition_alloc|gwp_asan|ipcz|__alloc_token\w*|allocator_shim|logging|base::(WaitableEvent|ConditionVariable|Lock|internal|Bind|OnceCallback|RepeatingCallback)|std|core|alloc|mojo|smallvec|hashbrown|parking_lot|memchr|miniz_oxide|flate2|sha2|serde|serde_json|objc2\w*|block2|ZombieDealloc|operator (new|delete))\b/;
 const RAW_OFFSET = / \+ 0x[0-9a-f]+$/;
 const VAGUE = new Set(["", "none", "unattributed", "system_other", "unknown", "other"]);
 
@@ -61,14 +62,30 @@ export function freezeStack(text) {
   return Array.isArray(list) ? list.map((f) => ({ image: String(f?.module ?? ""), offset: String(f?.image_offset ?? "") })).reverse() : [];
 }
 
+export function rustPath(symbol) {
+  const names = [];
+  let rest = symbol.replace(/^_*R/, "");
+  while (rest) {
+    const skipped = /^[sB][0-9A-Za-z]*_/.exec(rest);
+    const sized = /^(\d+)_?/.exec(rest);
+    if (skipped) rest = rest.slice(skipped[0].length);
+    else if (sized && /^[A-Za-z_]\w*$/.test(rest.slice(sized[0].length, sized[0].length + Number(sized[1])))) {
+      names.push(rest.slice(sized[0].length, sized[0].length + Number(sized[1])));
+      rest = rest.slice(sized[0].length + Number(sized[1]));
+    } else rest = rest.slice(1);
+  }
+  return names.join("::");
+}
+
 export function shortName(symbol) {
-  let text = symbol.replace(/^invocation function for block in /, "").replace(/ \(identical code folded\)$/, "");
+  if (/^_*R[A-Z]/.test(symbol)) return rustPath(symbol) || symbol;
+  let text = symbol.replace(/^invocation function for block in /, "").replace(/ \(identical code folded\)$/, "").replaceAll("(anonymous namespace)::", "").replace(/^decltype\((?:[^()]|\([^()]*\))*\)\s*/, "");
   if (/^_*(\d+)?[-+]\[/.test(text)) return text;
   for (let before = ""; before !== text; ) {
     before = text;
     text = text.replace(/<[^<>]*>/g, "");
   }
-  return text.replace(/\(.*$/, "").replace(/^(?:[\w:]+[&*]*\s+)+(?=[\w:~]+$)/, "").trim() || symbol;
+  return text.replace(/\(.*$/, "").replace(/\[abi:\w+\]/g, "").replace(/^(?:[\w:]+[&*]*\s+)+(?=[\w:~]+$)/, "").trim() || symbol;
 }
 
 const own = (image) => image === "Ardia" || image === "Chromium Framework";
@@ -76,9 +93,8 @@ const own = (image) => image === "Ardia" || image === "Chromium Framework";
 export function freezeCause(row, name = () => null) {
   const stack = freezeStack(row.late_frames || row.frames);
   const ours = stack.filter((f) => own(f.image));
-  const names = ours.map((f) => name(row.images, f));
-  const at = names.findIndex((found) => found && !EVENT_LOOP.test(found));
-  const place = at >= 0 ? shortName(names[at]) : null;
+  const names = ours.map((f) => name(row.images, f)).map((found) => found && shortName(found));
+  const place = names.find((found) => found && !EVENT_LOOP.test(found) && !HELPER.test(found));
   const frame = ours[0];
   const inOwnCode = ["app_code", "engine_code", "app_wait", "engine_wait"].includes(row.cause);
   const kind = VAGUE.has(row.cause) ? "" : row.cause;
