@@ -319,7 +319,7 @@ test("macOS Clippy runs only in the scoped lint job with Metal and a separate pr
   for (const [id, job] of Object.entries(jobs)) {
     for (const step of job.steps ?? []) {
       if (step.uses === "./.github/actions/rust-env") {
-        assert.equal(step.with.cache_window_hours, id === "macos" || id === "macos-lint" ? "2" : undefined, id);
+        assert.equal(step.with.cache_window_hours, id === "macos-lint" ? "2" : undefined, id);
       }
     }
   }
@@ -584,9 +584,9 @@ test("sticky disk readers discard overlays before post actions and only writers 
       if (file === "linux.yml") {
         assert.equal(writer.id, "sticky_writer");
         const build = steps.find((step) => step.id === "build");
-        assert.match(steps.find(step => step.env?.GPUI_SOURCES).run, /sticky-ready[\s\S]*git index-pack --stdin/);
+        assert.match(steps.find(step => step.env?.GPUI_SOURCES).run, /sticky-ready" \|\| \$SECONDS -ge 12[\s\S]*-s "\$pack"[\s\S]*git index-pack --stdin[\s\S]*git sparse-checkout/);
         assert.match(prepare.run, /touch "\$RUNNER_TEMP\/sticky-ready"/);
-        assert.match(build.run, /STICKY_WRITER == success && \$FAST_CI == 1[\s\S]*ARDIA_CARGO_MESSAGES[\s\S]*prune_stale_artifacts[\s\S]*prune-sticky/);
+        assert.match(build.run, /STICKY_WRITER == success \]\]; then\s+export ARDIA_CARGO_MESSAGES[\s\S]*prune-sticky "\$STICKY_ROOT" --package-messages "\$ARDIA_CARGO_MESSAGES" "\$ARDIA_VERIFY_MESSAGES"/);
         assert.equal(build.env.STICKY_WRITER, "${{ steps.sticky_writer.outcome }}");
         assert.match(build.run, /cp "\$update_verify"[\s\S]*if \[\[ "\$STICKY_WRITER" == success \]\][\s\S]*gpui-cache-times\.py record[\s\S]*gpui-tests\.py prune-sticky[\s\S]*tar -C/);
         assert.equal(steps.at(-2).if, "always() && steps.sticky_writer.outcome == 'success' && steps.build.outputs.maintenance == 'started'");
@@ -1296,7 +1296,9 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     assert.ok(index("metal") < fetch && fetch < setup);
     assert.match(steps[fetch].run, /wait_bg rustup[\s\S]*if \[ -z "\$MATCHED" \][\s\S]*cd "\$GPUI_TREE"[\s\S]*cargo fetch --locked --target "\$target"/);
     assert.match(steps[finish].run, /start_bg symbols scripts\/lib\/engine-symbols-published/);
-    assert.match(steps[finish].run, /wait_bg metal/);
+    assert.doesNotMatch(steps[finish].run, /wait_bg metal/);
+    assert.equal(steps[build].env.ARDIA_WAIT_FOR_METAL, "1");
+    assert.match(repoFile("scripts/release/gpui-archive.sh"), /ARDIA_WAIT_FOR_METAL[\s\S]*wait_bg metal[\s\S]*"\$gpui\/scripts\/build-gpui-macos.sh" "\$\{build_args/);
     const archive = steps.findIndex((step) => step.run?.includes("start_bg archive"));
     const verify = steps.findIndex((step) => step.run?.includes("wait_bg symbols"));
     assert.ok(build < verify && verify < archive && archive < index("prepare-cache"));
@@ -1402,12 +1404,10 @@ test("Linux binary uploads join the writer and propagate record, prune and timeo
 
 test("Linux sticky writes prune superseded Cargo units only with a complete build receipt", (t) => {
   if (spawnSync("python3", ["--version"]).status !== 0) return t.skip("requires python3");
-  const { steps } = YAML.parse(workflow("linux.yml")).jobs["gpui-x64"];
-  const prune = steps.find(step => step.id === "build").run.match(/<<'PY' \|\| rc=\$\?\n([\s\S]*?)\nPY\n/)[1];
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "linux cargo ")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const target = "x86_64-unknown-linux-gnu";
-  const profile = join(dir, target, "ci-package");
+  const profile = join(dir, "target", target, "ci-package");
   const unit = (hash) => {
     const base = join(profile, "build", "example", hash.repeat(16));
     mkdirSync(join(base, "fingerprint"), { recursive: true });
@@ -1418,10 +1418,17 @@ test("Linux sticky writes prune superseded Cargo units only with a complete buil
   const old = unit("a");
   const active = unit("b");
   const messages = join(dir, "app.jsonl");
-  const artifact = { reason: "compiler-artifact", filenames: [join(active, "out", "libexample.rlib")] };
+  const library = join(profile, "libardia_app_host.rlib");
+  const verifier = join(dir, "core-rs-target", "x86_64-unknown-linux-musl", "release", "ardia-update-verify");
+  mkdirSync(dirname(verifier), { recursive: true });
+  writeFileSync(verifier, "binary");
+  writeFileSync(library, "library");
+  const verify = join(dir, "verify.jsonl");
+  writeFileSync(verify, [{ reason: "compiler-artifact", filenames: [verifier] }, { reason: "build-finished", success: true }].map(row => JSON.stringify(row)).join("\n"));
+  const artifact = { reason: "compiler-artifact", filenames: [library, join(active, "out", "libexample.rlib")] };
   for (const success of [false, true]) {
     writeFileSync(messages, [artifact, { reason: "build-finished", success }].map(row => JSON.stringify(row)).join("\n"));
-    const run = spawnSync("python3", ["-I", "-c", prune, messages, dir, target], { cwd: REPO, encoding: "utf8" });
+    const run = spawnSync("python3", ["-I", "scripts/ci/gpui-tests.py", "prune-sticky", dir, "--package-messages", messages, verify], { cwd: REPO, encoding: "utf8" });
     assert.equal(run.status, success ? 0 : 1, run.stderr);
     assert.equal(existsSync(old), !success, run.stdout);
     assert.ok(existsSync(active));
@@ -1465,13 +1472,30 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
     }
     const verify = packages.steps.find((step) => step.id === "release-build").run;
     assert.match(verify, /--external-flatpak/);
-    assert.deepEqual(packages.strategy, { "fail-fast": false, matrix: { lane: ["tar", "deb", "rpm-appimage"] } });
+    const lanes = [...packages.strategy.matrix.lane];
+    if (cpu === "x64") {
+      const rpm = jobs["release-rpm-x64"];
+      assert.equal(rpm.steps, packages.steps);
+      assert.equal(rpm["runs-on"], runner);
+      assert.deepEqual(rpm.needs, packages.needs);
+      assert.deepEqual(rpm.strategy.matrix.lane, ["rpm"]);
+      lanes.push(...rpm.strategy.matrix.lane);
+      const install = jobs["release-rpm-install"];
+      assert.equal(install["runs-on"], runner);
+      assert.deepEqual(install.needs, ["identity", "release-rpm-x64"]);
+      assert.deepEqual(install.strategy.matrix.include.map(row => row.image), ["fedora:43", "almalinux:9", "opensuse/tumbleweed"]);
+      assert.equal(install.strategy["fail-fast"], false);
+      assert.equal(install.steps.find(step => step.uses?.startsWith("actions/download-artifact@")).with.name, "linux-native-x64-rpm");
+      assert.match(install.steps.at(-2).run, /sha256sum -c[\s\S]*rpm-install-test\.sh .* "\$IMAGE"/);
+    }
+    assert.equal(packages.strategy["fail-fast"], false);
+    assert.deepEqual(lanes.sort(), ["appimage", "deb", "rpm", "tar"]);
     assert.match(verify, /--ci-lane "\$LANE"/);
     const native = jobs[`release-native-${cpu}`];
     assert.equal(native["runs-on"], "ubuntu-24.04");
-    assert.deepEqual(native.needs, ["identity", `release-packages-${cpu}`]);
+    assert.deepEqual(native.needs, ["identity", `release-packages-${cpu}`, ...(cpu === "x64" ? ["release-rpm-install"] : [])]);
     assert.ok(native.if.includes(`needs.release-packages-${cpu}.result == 'success'`));
-    for (const lane of packages.strategy.matrix.lane) {
+    for (const lane of lanes) {
       const name = "linux-native-${{ env.CPU }}-" + lane;
       const staged = packages.steps.find((step) => step.with?.name === name);
       assert.ok(staged.if.includes(`matrix.lane == '${lane}'`));
@@ -1480,10 +1504,11 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
       const assets = {
         tar: [".tar.xz", ".src.tar.gz", ".tar.gz", "-symbols.tar.xz"],
         deb: [".deb"],
-        "rpm-appimage": [".rpm", ".AppImage"],
+        rpm: [".rpm"],
+        appimage: [".AppImage"],
       }[lane];
       const paths = staged.with.path.trim().split("\n");
-      const prefix = lane === "tar" ? "" : lane.split("-")[0] + "-";
+      const prefix = lane === "tar" ? "" : lane + "-";
       assert.ok(paths.pop().endsWith("/" + prefix + "provenance.txt"));
       assert.equal(paths.length, assets.length * 2);
       for (const [index, extension] of assets.entries()) {
@@ -1522,7 +1547,7 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
   }
 });
 
-test("Native release checks start on complete formats in either order and keep the release gates", (t) => {
+test("Native release checks start on each completed format and keep the release gates", (t) => {
   const { jobs } = YAML.parse(workflow("linux.yml"));
   const run = jobs["release-packages-x64"].steps.find((step) => step.id === "release-build").run.replace("${{ steps.ubo.outputs.ext_dir }}", "ubo");
   const fixture = `
@@ -1562,9 +1587,11 @@ test("Native release checks start on complete formats in either order and keep t
     ["deb", "deb", "drm deb smoke-deb", "drm", 1],
     ["deb", "deb", "drm deb smoke-deb", "smoke-deb", 1],
     ["deb", "deb", "", "", 0, "arm64"],
-    ["rpm-appimage", "rpm AppImage", "rpm smoke-rpm smoke-appimage", "rpm", 0],
-    ["rpm-appimage", "AppImage rpm", "rpm smoke-rpm smoke-appimage", "smoke-appimage", 1],
-    ["rpm-appimage", "AppImage", "smoke-appimage", "", 0],
+    ["rpm", "rpm", "smoke-rpm", "smoke-rpm", 0],
+    ["rpm", "", "", "", 0],
+    ["rpm", "rpm", "", "", 0, "arm64"],
+    ["appimage", "AppImage", "smoke-appimage", "smoke-appimage", 1],
+    ["appimage", "AppImage", "", "", 0, "arm64"],
   ]) {
     const dir = mkdtempSync(join(tmpdir(), "linux-lane-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1580,9 +1607,9 @@ test("Native release checks start on complete formats in either order and keep t
     const logs = readdirSync(join(dir, "release-verify-logs"));
     assert.deepEqual(logs.filter((name) => name.endsWith(".started")).sort(), expected.split(" ").filter(Boolean).map((kind) => kind + ".started").sort());
     for (const name of ["unit", "flathub-lint.time"]) assert.equal(logs.includes(name), lane === "tar" && cpu === "x64");
-    const provenance = join(dir, "linux", lane === "tar" ? "provenance.txt" : lane.split("-")[0] + "-provenance.txt");
+    const provenance = join(dir, "linux", lane === "tar" ? "provenance.txt" : lane + "-provenance.txt");
     assert.ok(existsSync(provenance));
-    if (fail === "rpm" || fail === "deb") assert.equal(existsSync(join(dir, "linux", "Ardia-1.0.0-linux-x64." + fail)), false);
+    if (fail === "smoke-rpm" || fail === "deb") assert.equal(existsSync(join(dir, "linux", "Ardia-1.0.0-linux-x64." + fail.replace("smoke-", ""))), false);
   }
 });
 
@@ -1608,11 +1635,12 @@ test("Native assembly joins matching provenance and verifies every surviving pac
   };
   const base = "version 1.0.0, stable, linux-x64, gpui\ncommit abc\nengine key e (exact), from /a\nengine source commit s\nchromium 136\napp lib def\n";
   const tail = "flatpak deferred: repo\narch a\ncli b\n";
-  const run = ({ rpm = "rpm d", deb = "deb b  fixture.deb", rpmIdentity = base, debIdentity = base, cli = "cli b", cpu = "x64", omit = "" } = {}) => {
+  const run = ({ rpm = "rpm d", deb = "deb b  fixture.deb", rpmIdentity = base, appIdentity = base, debIdentity = base, cli = "cli b", cpu = "x64", omit = "" } = {}) => {
     const manifests = {
       "provenance.txt": base + "package a\nflatpak deferred: repo\narch a",
       "deb-provenance.txt": debIdentity.replace("/a", "/b") + deb,
-      "rpm-provenance.txt": rpmIdentity.replace("/a", "/c") + rpm + "\nappimage c",
+      "rpm-provenance.txt": rpmIdentity.replace("/a", "/c") + rpm,
+      "appimage-provenance.txt": appIdentity.replace("/a", "/d") + "appimage c",
     };
     for (const [name, text] of Object.entries(manifests)) {
       if (name === omit) rmSync(join(dir, name), { force: true });
@@ -1621,21 +1649,37 @@ test("Native assembly joins matching provenance and verifies every surviving pac
     return spawnSync("bash", ["-c", merge], {
       cwd: dir,
       encoding: "utf8",
-      env: { ...process.env, PATH: pathEnv, CPU: cpu, SUFFIX: cpu === "arm64" ? "-arm64" : "", VERSION: "1.0.0" },
+      env: { ...process.env, PATH: pathEnv, GITHUB_RUN_ID: "42", GITHUB_STEP_SUMMARY: join(dir, "summary"), CPU: cpu, SUFFIX: cpu === "arm64" ? "-arm64" : "", VERSION: "1.0.0" },
     });
   };
   const formats = ["tar.xz", "deb", "AppImage", "rpm"];
   const assets = [...formats.map((format) => "Ardia-1.0.0-linux-x64." + format), "ardia-bin-1.0.0.src.tar.gz", "ardia-cli-1.0.0-linux-x64.tar.gz"];
   for (const name of assets) writeAsset(name);
+  const rpm = "Ardia-1.0.0-linux-x64.rpm";
+  const receipt = readFileSync(join(dir, rpm + ".sha256"));
+  for (const distro of ["fedora", "alma", "opensuse"]) writeFileSync(join(dir, `rpm-${distro}.result`), receipt);
   const result = run();
   assert.equal(result.status, 0, result.stderr);
   const merged = () => readFileSync(join(dir, "provenance.txt"), "utf8");
   const expected = base + "package a\ndeb b  fixture.deb\nrpm d\nappimage c\n" + tail;
   assert.equal(merged(), expected);
-  for (const omit of ["provenance.txt", "deb-provenance.txt", "rpm-provenance.txt"]) {
+  for (const distro of ["fedora", "alma", "opensuse"]) {
+    const proof = join(dir, `rpm-${distro}.result`);
+    rmSync(proof);
+    assert.notEqual(run().status, 0);
+    writeFileSync(proof, "wrong digest");
+    assert.notEqual(run().status, 0);
+    writeFileSync(proof, "failed\n");
+    assert.equal(run().status, 0);
+    assert.ok(merged().includes(`rpm dropped: failed the ${distro} install test`));
+    assert.ok(!existsSync(join(dir, rpm)) && !existsSync(join(dir, rpm + ".sha256")));
+    writeAsset(rpm);
+    writeFileSync(proof, receipt);
+  }
+  for (const omit of ["provenance.txt", "deb-provenance.txt", "rpm-provenance.txt", "appimage-provenance.txt"]) {
     assert.notEqual(run({ omit }).status, 0, omit);
   }
-  for (const lane of ["debIdentity", "rpmIdentity"]) {
+  for (const lane of ["debIdentity", "rpmIdentity", "appIdentity"]) {
     assert.notEqual(run({ [lane]: base.replace("commit s", "commit other") }).status, 0, lane);
   }
   for (const name of assets) {
@@ -2274,8 +2318,14 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
       if (cached !== null) writeFileSync(binary, cached);
       const stub = `
         cargo() {
+          [[ \${CARGO_PROFILE_CI_PACKAGE_STRIP:-} == none ]] || return 44
           mkdir -p "target/$TARGET/$APP_PROFILE"
           echo host > "target/$TARGET/$APP_PROFILE/ardia_app_host.dll"
+          echo symbols > "target/$TARGET/$APP_PROFILE/ardia_app_host.pdb"
+        }
+        node() {
+          [[ $1 == scripts/windows/app-symbols.mjs && $2 == check && $3 == "$RUNNER_TEMP/win-bins/ardia_app_host.dll" && $4 == "$RUNNER_TEMP/win-bins/ardia_app_host.pdb" ]] || return 43
+          echo checked > "$RUNNER_TEMP/symbols-checked"
         }
         pwsh() {
           [[ $3 == scripts/windows/update-verify.ps1 && $5 == "$SLUG" && $6 == -Out ]] || return 42
@@ -2293,6 +2343,8 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
       assert.equal(readFileSync(join(dir, "win-bins/ardia-update-verify.exe"), "utf8").trim(), cached || "built");
       assert.equal(existsSync(join(dir, "win-build/verify.log")), !cached);
       assert.ok(existsSync(join(dir, "win-bins/ardia_app_host.dll")));
+      assert.ok(existsSync(join(dir, "win-bins/ardia_app_host.pdb")));
+      assert.ok(existsSync(join(dir, "symbols-checked")));
     }
   }
 });
@@ -2321,13 +2373,13 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
   };
   assert.equal(build[upload].with.path, "${{ runner.temp }}/win-bins/*.zst");
   assert.equal(build[upload].with["compression-level"], 0);
-  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe");
+  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe");
   for (const id of ["gpui-x64", "gpui-x64-smoke"]) {
     const { steps } = jobs[id];
     const download = artifact(steps);
     assert.equal(steps[download].with.path, "${{ runner.temp }}/win-bins");
     assert.equal(steps[download + 1].if, steps[download].if);
-    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst");
+    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst");
     assert.ok(download + 1 < steps.findIndex((step) => step.id === "assemble"));
   }
 });
@@ -3058,7 +3110,7 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.match(dll.if, /APP_PROFILE == 'ci-package'.*outputs.save == 'true'/);
     assert.ok(dll.run.includes('$profileDir = "target\\$env:TARGET\\$env:APP_PROFILE"'));
     assert.match(dll.run, /if \(Test-Path -LiteralPath \$profileDir\) \{\s+Get-ChildItem -LiteralPath \$profileDir -Recurse/);
-    assert.match(dll.run, /-Filter "ardia_app_host\*\.dll" -File -ErrorAction SilentlyContinue \| Remove-Item -Force/);
+    assert.match(dll.run, /-Include "ardia_app_host\*\.dll", "ardia_app_host\*\.pdb" -File -ErrorAction SilentlyContinue \| Remove-Item -Force/);
     const cratesRestore = steps.find((step) => step.id === "crates-cache");
     assert.match(cratesRestore.uses, /^actions\/cache\/restore@/);
     assert.equal(cratesRestore.with.path, "~/.cargo/registry/cache");
