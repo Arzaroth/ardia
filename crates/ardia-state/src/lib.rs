@@ -4,6 +4,7 @@ mod macros;
 
 pub mod actions;
 pub mod adaptive_dark;
+pub mod agent_forks;
 pub mod air_traffic;
 pub mod arrangement;
 pub mod auto_clean_up;
@@ -71,6 +72,7 @@ pub mod text_fragment;
 pub mod tidy;
 pub mod tile_letters;
 pub mod unread;
+pub mod window_fit;
 pub mod windows;
 pub mod zoom;
 

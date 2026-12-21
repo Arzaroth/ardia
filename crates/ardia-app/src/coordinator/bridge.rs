@@ -8,7 +8,7 @@ use ardia_theme::IconTheme;
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ImportProgress, SyncStatus};
 use gpui::AnyWindowHandle;
 
-use crate::maps::{BiMap, ProfileMap};
+use crate::maps::ProfileMap;
 use crate::prompts::PromptBook;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +28,16 @@ impl Default for Applied {
             pinned: false,
             asleep: false,
             contents_background: None,
+        }
+    }
+}
+
+impl Applied {
+    pub fn for_fresh_page(zoom: f64, kept: Applied) -> Self {
+        Self {
+            zoom,
+            asleep: kept.asleep,
+            ..Self::default()
         }
     }
 }
@@ -102,6 +112,13 @@ pub(crate) enum FirstPage {
     Committed,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PageOrigin {
+    #[default]
+    OwnLoad,
+    EngineCopy,
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct EngineTabState {
     pub applied: Option<Applied>,
@@ -125,6 +142,7 @@ pub(crate) struct TabRuntime {
     pub launch_card: bool,
     pub closing: bool,
     pub scrolled_down: bool,
+    pub page_origin: PageOrigin,
     pub back_to_new_tab: bool,
     pub new_tab_shown: Option<(String, String, Option<String>)>,
     pub action_states: Option<Arc<crate::extensions::TabActions>>,
@@ -201,12 +219,43 @@ impl Bridge {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EscapeFacts {
+    pub popup_tab: Option<EngineTabId>,
+    pub has_gpui: bool,
+    pub chrome_recoverable: bool,
+    pub overlay_generation: Option<u64>,
+}
+
+impl Bridge {
+    pub(crate) fn mark_chrome_recoverable(&mut self, window: WindowId, recoverable: bool) {
+        if recoverable {
+            self.chrome_recoverable.insert(window.clone());
+        } else {
+            self.chrome_recoverable.remove(&window);
+        }
+        self.mirror_escape_facts(&window);
+    }
+
+    pub(crate) fn mirror_escape_facts(&self, window: &WindowId) {
+        let facts = EscapeFacts {
+            popup_tab: self.popups.get(window).map(|popup| popup.engine_tab),
+            has_gpui: self.gpui.contains_key(window),
+            chrome_recoverable: self.chrome_recoverable.contains(window),
+            overlay_generation: self.overlay_holds.current(window),
+        };
+        self.escape_facts.set(
+            window.clone(),
+            (facts != EscapeFacts::default()).then_some(facts),
+        );
+    }
+}
+
 #[derive(Default)]
 pub struct Bridge {
-    pub linux_page_holds: crate::linux_page_keys::PageHolds,
     pub path_pickers: crate::path_picker::PathPickers,
-    pub windows: BiMap<WindowId, EngineWindowId>,
-    pub tabs: BiMap<TabId, EngineTabId>,
+    pub windows: crate::maps::MirroredBiMap<WindowId, EngineWindowId>,
+    pub tabs: crate::maps::MirroredBiMap<TabId, EngineTabId>,
     pub tab_bindings: HashMap<TabId, TabBinding>,
     pub(crate) tab_runtime: HashMap<TabId, TabRuntime>,
     pub(crate) pending_openings:
@@ -303,7 +352,9 @@ pub struct Bridge {
     pub site: crate::site::SiteBook,
     pub translate: crate::translate::TranslateBook,
     pub blocker: crate::content_blocker::BlockerBook,
-    pub closing_windows: HashMap<EngineWindowId, crate::counted::Token>,
+    pub closing_windows: crate::maps::SharedMap<EngineWindowId, crate::counted::Token>,
+    pub(crate) escape_facts: crate::maps::SharedMap<WindowId, EscapeFacts>,
+    pub(crate) extension_windows: crate::extension_windows::ExtensionWindows,
     pub closing_tabs: HashSet<EngineTabId>,
     pub reparenting_tabs: HashSet<EngineTabId>,
     pub leave_states: HashMap<EngineTabId, LeaveState>,
@@ -352,6 +403,7 @@ pub struct Bridge {
     pub unattached: HashMap<WindowId, (u64, ardia_engine::Rect)>,
     pub menu_signature: Option<u64>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
+    pub(crate) pin_links: HashMap<u64, (crate::links::LinkTab, Vec<crate::links::Batch>)>,
     pub pin_moves: Vec<futures::channel::oneshot::Sender<()>>,
     pub tab_pictures: crate::tab_pictures::TabPictures,
     pub capture: crate::capture::Captures,

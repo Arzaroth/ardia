@@ -266,6 +266,7 @@ dependencies = [
 name = "ardia-app"
 version = "0.3.0"
 dependencies = [
+ "anstream",
  "anyhow",
  "ardia-crypto",
  "ardia-dev-dylib",
@@ -341,6 +342,7 @@ dependencies = [
  "windows-registry 0.6.1",
  "windows-sys 0.61.2",
  "x11rb",
+ "xkeysym",
  "zed-reqwest",
  "zeroize",
 ]
@@ -460,6 +462,16 @@ dependencies = [
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "ardia-engine-ipc"
+version = "0.3.0"
+dependencies = [
+ "ardia-platform",
+ "libc",
+ "log",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -703,6 +715,7 @@ dependencies = [
  "arc-swap",
  "ardia-browsing-core",
  "ardia-import-core",
+ "ardia-mobile-store",
  "ardia-omnibox",
  "ardia-platform",
  "ardia-profile",
@@ -733,6 +746,19 @@ dependencies = [
  "url",
  "winapi-util",
  "zeroize",
+]
+
+[[package]]
+name = "ardia-storage"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "parking_lot",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -811,6 +837,7 @@ dependencies = [
 name = "ardia-telemetry"
 version = "0.3.0"
 dependencies = [
+ "ardia-fs",
  "ardia-platform",
  "futures",
  "libc",

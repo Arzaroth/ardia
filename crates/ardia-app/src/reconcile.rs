@@ -393,6 +393,7 @@ impl AppCoordinator {
         self.refresh_profile_bindings(&state);
         self.show_extension_install_notices(&state);
         self.adopt_moved_tabs(&state, &engine);
+        self.announce_vanished_extension_windows(&state, &engine);
         self.close_vanished_tabs(&state, &engine);
         self.close_vanished_windows(&state, &engine);
         self.settle_popup_shares_of_closed_tabs(&state);
@@ -443,6 +444,9 @@ impl AppCoordinator {
         }
         let state = self.store().snapshot();
         self.apply_tab_settings(&state, &engine);
+        self.place_adopted_extension_tabs();
+        let state = self.store().snapshot();
+        self.sync_extension_windows(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);
         self.apply_adaptive_dark(&state, &engine);
@@ -980,6 +984,7 @@ impl AppCoordinator {
         }
         let mut bridge = self.bridge.lock();
         bridge.forget_closed_tabs(state);
+        crate::control_ops::tab_fork::forget_closed_clones(state);
         bridge
             .tab_pictures
             .release_unpainted(!state.windows.is_empty());
@@ -1211,6 +1216,7 @@ impl AppCoordinator {
                 bridge.page_holes.remove(&window);
                 bridge.mounted_viewports.remove(&window);
                 bridge.chrome_recoverable.remove(&window);
+                bridge.mirror_escape_facts(&window);
                 bridge.placed_slots.remove(&window);
                 bridge.page_slot_retries.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -2305,7 +2311,7 @@ impl AppCoordinator {
             self.restore_through_engine(tab, &key, &listed.profile_id, engine);
             return None;
         }
-        if self.restore_saved_history(listed, engine) {
+        if self.restore_saved_history(listed, &listed.id, engine) {
             return None;
         }
         if self.engine_profile(&listed.profile_id) != Some(profile) {
@@ -2376,6 +2382,7 @@ impl AppCoordinator {
         let engine = engine.clone();
         let me = self.weak();
         let tab = tab.clone();
+        let key = TabId::new(key);
         self.spawn(async move {
             let saved = reply.await.ok();
             let entry = saved
@@ -2383,7 +2390,7 @@ impl AppCoordinator {
                 .and_then(|reply| reply.get("entry"))
                 .and_then(Value::as_i64);
             if let Some(me) = me.upgrade()
-                && me.finish_restore(&tab, generation, saved)
+                && me.finish_reopen_restore(&tab, &key, generation, saved, &folder, &engine)
                 && let Some(entry) = entry
             {
                 let _ = engine
@@ -2715,8 +2722,7 @@ impl AppCoordinator {
                     .is_some_and(|info| !info.closed && !info.discarded);
             let applied = page.applied.get_or_insert_default();
             if fresh {
-                applied.zoom = state.settings.page_zoom();
-                applied.muted = ardia_state::mute::EngineMute::FRESH_PAGE;
+                *applied = Applied::for_fresh_page(state.settings.page_zoom(), *applied);
             }
             if woke {
                 applied.asleep = false;
@@ -2936,7 +2942,9 @@ impl AppCoordinator {
             listed.container_id.as_ref().map(|id| id.as_str()),
         ) {
             Ok(Some(engine_tab)) => {
-                self.bind_tab_in(copy, engine_tab, &listed.window_id, Some(profile))
+                self.bind_tab_in(copy, engine_tab, &listed.window_id, Some(profile));
+                self.bridge.lock().runtime_mut(copy).page_origin =
+                    crate::coordinator::PageOrigin::EngineCopy;
             }
             Ok(None) => log::debug!("the engine didn't copy {source}'s history"),
             Err(problem) => log::warn!("{source} couldn't be copied: {problem}"),
@@ -5671,6 +5679,63 @@ mod tests {
     }
 
     #[test]
+    fn a_reserved_linux_page_shortcut_is_taken_while_the_bridge_is_busy() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        let key = |key_code: u16, characters: &str, kind: KeyEventKind| KeyEvent {
+            kind,
+            key_code,
+            characters: String::new(),
+            characters_ignoring_modifiers: characters.to_owned(),
+            modifiers: Modifiers::CONTROL,
+            is_repeat: false,
+        };
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        h.app.take_effects();
+        let ctrl_tab = ardia_state::shortcuts::Modifiers {
+            command: true,
+            ..ardia_state::shortcuts::Modifiers::NONE
+        };
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        let busy = h.app.bridge.lock();
+        assert!(
+            ardia_engine::HostPolicy::pre_handle_key(
+                &policy,
+                engine_window,
+                &key(0x54, "t", KeyEventKind::Down)
+            ),
+            "Ctrl+T in a focused page reaches Ardia even while a reconcile holds the bridge"
+        );
+        assert!(
+            h.app
+                .take_linux_page_shortcut(engine_window, &key(0x09, "\t", KeyEventKind::Down))
+        );
+        assert!(
+            !h.app
+                .take_linux_page_shortcut(engine_window, &key(0x11, "", KeyEventKind::Up))
+        );
+        assert_eq!(h.app.linux_page_keys_held(ctrl_tab), None);
+        drop(busy);
+        let effects = h.app.take_effects();
+        let commands: Vec<_> = effects
+            .iter()
+            .map(|effect| match effect {
+                ShellEffect::RunPageShortcut {
+                    window, command, ..
+                } => (window.clone(), command.clone()),
+                other => panic!("only page shortcuts run: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            vec![
+                (h.window.clone(), "newTab".to_owned()),
+                (h.window.clone(), "tabSwitcher:forward".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn the_safe_mode_chord_is_taken_from_a_focused_mac_page_before_it_can_swallow_it() {
         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
         let key = |characters: &str, modifiers: Modifiers, kind: KeyEventKind| KeyEvent {
@@ -8260,6 +8325,54 @@ mod tests {
         assert!(!world.app.bridge.lock().hard_reload_on_bind(&tab));
         world.pump();
         assert_eq!(hard_reload_count(&world, opening), 1);
+    }
+
+    #[test]
+    fn a_pinned_tab_moved_onto_a_new_engine_page_places_that_page_pinned() {
+        let world = World::new(1);
+        let window = world.app.store().snapshot().window_order[0].clone();
+        let tab = world.hidden[0].clone();
+        world
+            .app
+            .dispatch_action(Action::SetPin {
+                tab: tab.clone(),
+                pin: Some(ardia_state::model::TabPin::Row),
+            })
+            .unwrap();
+        world.pump();
+        let pinned_places = |page: EngineTabId| {
+            world
+                .engine
+                .calls()
+                .into_iter()
+                .filter(|call| {
+                    matches!(
+                        call,
+                        MockCall::Window(_, ardia_engine::WindowCommand::PlaceTab { tab, pinned: true, .. })
+                            if *tab == page
+                    )
+                })
+                .count()
+        };
+        assert_eq!(pinned_places(world.engine_tab(&tab)), 1);
+        let profile = world.app.store().snapshot().tabs[&tab].profile_id.clone();
+        let ep = world.app.engine_profile(&profile).unwrap();
+        let ew = world.app.engine_window(&window).unwrap();
+        let fresh = world
+            .engine
+            .open_tab(
+                ew,
+                OpenTab {
+                    url: "https://hidden-0.example/".into(),
+                    profile: ep,
+                    foreground: false,
+                    container: None,
+                },
+            )
+            .unwrap();
+        world.app.bind_tab_in(&tab, fresh, &window, Some(ep));
+        world.pump();
+        assert_eq!(pinned_places(fresh), 1);
     }
 
     #[test]
