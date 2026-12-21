@@ -1410,10 +1410,18 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     assert.match(repoFile("scripts/release/gpui-archive.sh"), /ARDIA_WAIT_FOR_METAL[\s\S]*wait_bg metal[\s\S]*"\$gpui\/scripts\/build-gpui-macos.sh" "\$\{build_args/);
     const archive = steps.findIndex((step) => step.run?.includes("start_bg archive"));
     const verify = steps.findIndex((step) => step.run?.includes("wait_bg symbols"));
-    assert.ok(build < verify && verify < archive && archive < index("prepare-cache"));
+    assert.ok(build < archive && archive < verify && verify < index("prepare-cache"));
     assert.match(steps[verify].run, /ARDIA_METAL_STATUS_FILE[\s\S]*wait_bg metal[\s\S]*wait_bg symbols[\s\S]*wait_bg dependencies/);
     assert.equal(steps[verify].env.MATCHED, steps[fetch].env.MATCHED);
     assert.ok(build < index("prepare-cache") && index("prepare-cache") < index("enable-fast-zstd") && index("enable-fast-zstd") < index("save-gpui-cache") && index("save-gpui-cache") < index("restore-default-zstd"));
+    if (id === "build") {
+      assert.match(steps[finish].run, /wait_bg sources[\s\S]*engine\/engine-key\.sh" --platform macos > "\$prep\/engine\.key" &[\s\S]*p_times=\$![\s\S]*wait "\$p_times"/);
+      assert.equal(steps[index("enable-fast-zstd")].if, steps[index("save-gpui-cache")].if);
+    } else {
+      assert.ok(index("save-gpui-cache") < index("save-rustup-cache") && index("save-rustup-cache") < index("restore-default-zstd"));
+      assert.match(steps[index("enable-fast-zstd")].if, /steps\.gpui-cache\.outputs\.cache-hit != 'true'/);
+      assert.match(steps[index("enable-fast-zstd")].if, /steps\.rustup-cache\.outputs\.cache-hit != 'true'/);
+    }
     const prepare = steps[index("prepare-cache")];
     assert.match(prepare.run, /gpui-cache-times\.py" record "\$PORT_SHA" "\$GPUI_TARGET_DIR\/gpui-source-times\.json"\) &\s+times_pid=\$!/);
     assert.match(prepare.run, /wait "\$metal_pid"/);
@@ -1423,7 +1431,6 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     assert.match(prepare.run, /find "\$GPUI_TARGET_DIR" -maxdepth 6 -type d \\\( -name deps -o -name \.fingerprint -o -name 'gpui-\*' \\\) -prune/);
     assert.match(prepare.run, /find "\$GPUI_TARGET_DIR" -type d \\\( -name \.fingerprint -o -name 'gpui-\*' \\\) -prune -o -type f \\\( -name '\*\.d' -o -name '\*\.rcgu\.o' \\\) -exec rm -f \{\} \+/);
     assert.equal(prepare.if, steps[index("save-gpui-cache")].if);
-    assert.equal(steps[index("enable-fast-zstd")].if, steps[index("save-gpui-cache")].if);
     assert.match(steps[index("enable-fast-zstd")].run, /exec zstd -T0 -1 "\$@"/);
     assert.equal(steps[index("restore-default-zstd")].if, "always()");
     assert.match(steps[index("restore-default-zstd")].run, /rm -f "\$RUNNER_TEMP\/gpui-release-zstd\/zstdmt"/);
@@ -1433,6 +1440,13 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
       assert.ok(step.run.includes('metal-inputs.py ' + command + ' "$GPUI_TARGET_DIR/gpui-metal-inputs.sha256" --root "$GPUI_TREE" --profile "$METAL_PROFILE"'));
     }
   }
+  const uboUpload = jobs["ubo-seed"].steps.find((s) => s.uses?.startsWith("actions/upload-artifact@") && s.with?.name === "ubo-seeded");
+  assert.equal(uboUpload?.with["compression-level"], 1);
+  const gpuiJobs = YAML.parse(workflow("gpui.yml")).jobs;
+  const dmgUpload = gpuiJobs.bundle.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@") && s.with?.name?.endsWith("-macos-dmg"));
+  assert.equal(dmgUpload?.with["compression-level"], 0);
+  const macReportUpload = gpuiJobs.macos.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@") && s.with?.name === "gpui-report-macos");
+  assert.equal(macReportUpload?.with["compression-level"], 1);
 });
 
 test("Mac release builds hand each unsigned archive to its matching signing job", () => {
@@ -2023,6 +2037,38 @@ test("Linux verifies each recorded display independently and keeps both failure 
     assert.deepEqual(rows.map((row) => row.slice(1)), display === "X11"
       ? [[kind, "41"], ["reauth-tar", "43"], ["reauth-appimage", "44"]] : [[kind, "42"]]);
   }
+});
+
+test("the Linux reauth check allows a dropped question only with an engine that lacks the #13236 fix", (t) => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const { run } = jobs["gpui-verify"].steps.find((step) => step.id === "smoke");
+  const [snippet] = run.match(/^ *reauth_args=\(--package [\s\S]*?^ *fi$/m) ?? [];
+  assert.ok(snippet, "the smoke step builds reauth_args");
+  assert.match(run, /node scripts\/linux\/reauth-check\.mjs "\$\{reauth_args\[@\]\}"/);
+  const source = "engine/ardiacore-linux/src/ardia/linux";
+  assert.ok(existsSync(join(REPO, source, "ac_linux_password_check.h")));
+  const checkout = jobs["gpui-verify"].steps.find((step) => step.with?.["sparse-checkout"]).with["sparse-checkout"];
+  assert.ok(checkout.split("\n").includes("/engine/"));
+  const allows = (exact, files) => {
+    const dir = mkdtempSync(join(tmpdir(), "reauth-args-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, source), { recursive: true });
+    for (const file of files) writeFileSync(join(dir, source, file), "");
+    const result = spawnSync("bash", ["-c", `set -euo pipefail\n${snippet}\nprintf '%s\\n' "\${reauth_args[@]}"`], {
+      cwd: dir, encoding: "utf8", env: { ...process.env, ENGINE_EXACT: exact, RUNNER_TEMP: dir, reauth_package: "a b.tar.xz", format: "tar" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const args = result.stdout.trim().split("\n");
+    assert.deepEqual(args.slice(0, 4), ["--package", "a b.tar.xz", "--out", `${dir}/reauth/tar`]);
+    return args.includes("--allow-lost-answer");
+  };
+  const unfixed = ["ac_linux_password_check.h"];
+  const fixed = [...unfixed, "ac_linux_password_turn.h"];
+  assert.equal(allows("false", unfixed), true, "an older engine, before the fix");
+  assert.equal(allows("false", fixed), true, "an older engine under a commit with the fix");
+  assert.equal(allows("true", unfixed), true, "this commit's engine, before the fix");
+  assert.equal(allows("true", fixed), false, "this commit's engine, with the fix");
+  assert.equal(allows("true", []), false, "a checkout without the engine sources proves nothing");
 });
 
 function sparseSelection(t, checkout) {
