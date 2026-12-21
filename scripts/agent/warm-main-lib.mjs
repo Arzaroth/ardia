@@ -359,6 +359,12 @@ export function forgetRelocatedUnits(dir) {
   return units.length;
 }
 
+function parentsOf(names) {
+  const parents = new Set();
+  for (const name of names) for (let dir = path.posix.dirname(name); dir !== "." && !parents.has(dir); dir = path.posix.dirname(dir)) parents.add(dir);
+  return parents;
+}
+
 export function alignSources({ worktree, target, snapshot, meta, now = Date.now() }) {
   const sourcesFile = path.join(target, SOURCES);
   let sources;
@@ -409,6 +415,12 @@ export function alignSources({ worktree, target, snapshot, meta, now = Date.now(
       fs.utimesSync(file, nowSeconds, nowSeconds);
       touched++;
     }
+  }
+  const oldest = secondsFromNs(Object.values(sources).reduce((least, ns) => (BigInt(ns) < least ? BigInt(ns) : least), BigInt(Math.trunc(meta.builtAtMs)) * 1_000_000n));
+  const changedFolders = parentsOf([...changed, ...untracked]);
+  for (const dir of parentsOf(tracked)) {
+    const folder = path.join(worktree, dir);
+    if (!changedFolders.has(dir) && lstatOrNull(folder)?.isDirectory()) fs.utimesSync(folder, oldest, oldest);
   }
   return { aligned: true, backdated, touched, relocated: relocated.size };
 }

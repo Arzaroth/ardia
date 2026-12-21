@@ -223,6 +223,8 @@ function makeCargoRepo(base) {
   write(path.join(seedRepo, "crates", "paths", "tests", "where.rs"), '#[test]\nfn manifest_dir() {\n    println!("test-manifest-dir={}", env!("CARGO_MANIFEST_DIR"));\n}\n');
   write(path.join(seedRepo, "crates", "stamp", "Cargo.toml"), '[package]\nname = "stamp"\nversion = "0.1.0"\nedition = "2021"\n');
   write(path.join(seedRepo, "crates", "stamp", "build.rs"), 'fn main() {\n    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();\n    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("dir.rs");\n    std::fs::write(out, format!("pub const DIR: &str = {:?};\\n", dir)).unwrap();\n    println!("cargo:rerun-if-changed=build.rs");\n}\n');
+  write(path.join(seedRepo, "crates", "core", "build.rs"), 'fn main() {\n    println!("cargo:rerun-if-changed=assets");\n}\n');
+  for (const name of ["one", "two"]) write(path.join(seedRepo, "crates", "core", "assets", "nested", name), name);
   write(path.join(seedRepo, "crates", "stamp", "src", "lib.rs"), 'include!(concat!(env!("OUT_DIR"), "/dir.rs"));\n');
   write(path.join(seedRepo, "crates", "core", "Cargo.toml"), '[package]\nname = "core"\nversion = "0.1.0"\nedition = "2021"\n');
   write(path.join(seedRepo, "crates", "core", "src", "lib.rs"), "pub fn answer() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn manifest_dir() {\n        println!(\"core-manifest-dir={}\", env!(\"CARGO_MANIFEST_DIR\"));\n    }\n}\n");
@@ -298,7 +300,7 @@ test("sync builds a snapshot from origin/main, and a seeded worktree rebuilds on
   assert.ok(seeded.rebuilt >= 4, `${seeded.rebuilt} units`);
   assert.equal(seeded.alignment.touched, 1, "the changed file with an old mtime is touched so cargo sees it");
   const log = cargoBuild(aligned, path.join(aligned, "target"));
-  assert.equal(status(log, "core"), "fresh", log);
+  assert.equal(status(log, "core"), "fresh", "a build script that watches an unchanged folder doesn't rerun");
   assert.equal(status(log, "app"), "compiled", log);
   assert.equal(status(log, "paths"), "compiled", log);
   assert.equal(status(log, "stamp"), "compiled", log);
@@ -310,6 +312,12 @@ test("sync builds a snapshot from origin/main, and a seeded worktree rebuilds on
   assert.match(unitTest.stdout, new RegExp(`core-manifest-dir=${real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/crates/core\n`), "a unit test that embeds the path is rebuilt even though its library stays fresh");
   assert.match(tested.stdout, new RegExp(`test-manifest-dir=${real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/crates/paths\n`));
   assert.doesNotMatch(tested.stdout + ran.stdout, /warm-worktree/);
+
+  const removed = path.join(base, "wt-removed");
+  git(main, "worktree", "add", "-q", "-b", "removed", removed, "origin/main");
+  fs.rmSync(path.join(removed, "crates", "core", "assets", "nested", "two"));
+  assert.equal(seedTarget({ dest: path.join(removed, "target"), worktree: removed, env, home: base }).seeded, true);
+  assert.equal(status(cargoBuild(removed, path.join(removed, "target")), "core"), "compiled", "a file removed from a watched folder still reruns its build script");
 
   const unaligned = path.join(base, "wt-unaligned");
   git(main, "worktree", "add", "-q", "-b", "control", unaligned, "origin/main");

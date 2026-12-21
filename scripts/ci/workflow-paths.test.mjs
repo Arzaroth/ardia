@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
 import { CHECK_CLIENT_SOURCE } from "../verify-packaged-features.mjs";
 import { citations, DOC } from "./parity-tests.mjs";
 import { LOCK, parseLock } from "./promises.mjs";
@@ -3777,6 +3776,9 @@ print(json.dumps([p for p in paths if not planner.is_gpui_input(packages, p)]))
     input: JSON.stringify(tracked().filter((path) => matched(triggers, path))),
     encoding: "utf8",
   });
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
   assert.equal(plannerCheck.status, 0, plannerCheck.error?.message ?? plannerCheck.stderr);
   assert.deepEqual(JSON.parse(plannerCheck.stdout), [], "every tracked file that starts gpui.yml is recognized by gpui-plan.py");
   for (const script of ["scripts/build-gpui-macos.sh", "scripts/gpui-checks.sh"]) {

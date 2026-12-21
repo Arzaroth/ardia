@@ -66,7 +66,8 @@ What it does to <worktree>:
 --if-missing  links node_modules only when the worktree has none, never installing anything: from the cached tree
            for its install inputs when one exists, else per entry from the main checkout's own install when its inputs
            match (@ardia/* still point into the worktree). A project's own node_modules is refused unless --replace,
-           as in setup. scripts/agent/locked cargo and scripts/agent/run call it. Run plain setup later to move such a worktree onto a read-only cached tree.
+           as in setup. scripts/agent/locked cargo and scripts/agent/run call it, and so does a root Node check whose
+           package is missing (scripts/lib/packages.cjs); callers in one worktree take turns. Run plain setup later to move such a worktree onto a read-only cached tree.
 --status   says which tree the worktree uses and whether it still matches its install inputs.
 --undo     removes the links, the guard, the marker and the worktree's record; the dependency tree is left alone.
 --prune    deletes a cached tree unused for --older-than days (default 7) only when every claim on it is provably
@@ -689,8 +690,13 @@ function mainInstallFor(worktree, key, runtime) {
 }
 
 export function linkIfMissing(worktreeArg, options = {}) {
-  const log = options.log ?? console.log;
   const worktree = fs.realpathSync(worktreeArg);
+  const lockDir = identityOf(worktree).gitDir ?? os.tmpdir();
+  return withKernelLock(path.join(lockDir, "ardia-link-deps.lock"), () => linkMissing(worktree, options));
+}
+
+function linkMissing(worktree, options) {
+  const log = options.log ?? console.log;
   if (lstatOrNull(path.join(worktree, "node_modules"))) return { linked: false, worktree, reason: "node_modules is already there" };
   if (!lstatOrNull(path.join(worktree, "pnpm-lock.yaml"))) return { linked: false, worktree, reason: "no pnpm-lock.yaml" };
   const cacheRoot = path.resolve(options.cacheRoot ?? defaultCacheRoot());
