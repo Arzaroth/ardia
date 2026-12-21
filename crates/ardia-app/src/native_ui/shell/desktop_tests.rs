@@ -212,7 +212,7 @@ mod unix {
                     assert_eq!(folder, expected);
                     os::open_folder_with(
                         folder,
-                        |_| gio.and_then(folder_opener),
+                        |_, _| gio.and_then(folder_opener),
                         |_| {
                             tx.send(()).unwrap();
                             xdg.and_then(folder_opener)
@@ -258,7 +258,10 @@ mod unix {
         let pid = child.id() as libc::pid_t;
         assert!(os::open_folder_with(
             folder,
-            |_| Some(child),
+            |_, deadline| {
+                assert!(deadline <= Instant::now());
+                Some(child)
+            },
             |_| {
                 assert_eq!(
                     unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
@@ -271,7 +274,7 @@ mod unix {
         ));
         assert!(!os::open_folder_with(
             folder,
-            |_| panic!("late gio"),
+            |_, _| panic!("late gio"),
             |_| panic!("late xdg"),
             GIO_TIMEOUT,
             Instant::now()

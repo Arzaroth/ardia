@@ -282,7 +282,7 @@ pub fn reveal(path: &Path) -> super::Opening {
     reveal_with(path, zbus::Address::session(), move |folder| {
         open_folder_with(
             folder,
-            |path| gio_open(path, expires),
+            gio_open,
             |path| xdg_open(path, Some(expires)),
             GIO_TIMEOUT,
             expires,
@@ -431,15 +431,15 @@ fn gio_open(folder: &Path, expires: Instant) -> Option<Child> {
 
 pub(super) fn open_folder_with(
     folder: &Path,
-    gio: impl FnOnce(&Path) -> Option<Child>,
+    gio: impl FnOnce(&Path, Instant) -> Option<Child>,
     xdg: impl FnOnce(&Path) -> Option<Child>,
     gio_timeout: Duration,
     expires: Instant,
 ) -> bool {
+    let deadline = expires.min(Instant::now() + gio_timeout);
     if Instant::now() < expires
-        && let Some(mut child) = gio(folder)
+        && let Some(mut child) = gio(folder, deadline)
     {
-        let deadline = expires.min(Instant::now() + gio_timeout);
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return true,
