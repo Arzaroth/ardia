@@ -1,8 +1,13 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use oo7::zbus;
+
+use crate::native_ui::shell::{
+    BUS_TIMEOUT, FILE_MANAGER_TIMEOUT, GIO_TIMEOUT, PORTAL_TIMEOUT, REVEAL_TIMEOUT,
+};
 
 use super::Trashed;
 
@@ -253,8 +258,9 @@ pub(super) fn open(path: &Path) -> bool {
 }
 
 pub fn reveal(path: &Path) -> super::Opening {
-    reveal_with(path, zbus::Address::session(), |folder| {
-        open_folder_with(folder, gio_open, xdg_open)
+    let expires = Instant::now() + REVEAL_TIMEOUT;
+    reveal_with(path, zbus::Address::session(), move |folder| {
+        open_folder_with(folder, gio_open, xdg_open, GIO_TIMEOUT, expires)
     })
 }
 
@@ -282,11 +288,7 @@ pub(super) fn reveal_with(
     Box::pin(futures_lite::future::or(
         async move { reply.await.unwrap_or(false) },
         async {
-            let _ = crate::counted::sleep_under(
-                "reveal-timeout",
-                crate::native_ui::shell::REVEAL_TIMEOUT,
-            )
-            .await;
+            let _ = crate::counted::sleep_under("reveal-timeout", REVEAL_TIMEOUT).await;
             false
         },
     ))
@@ -340,7 +342,11 @@ fn reveal_on_bus(
     bus: zbus::Result<zbus::Address>,
 ) -> Option<bool> {
     const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
-    const PORTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+    let bus_timeout = if regular_file {
+        BUS_TIMEOUT
+    } else {
+        FILE_MANAGER_TIMEOUT
+    };
     let address = bus.ok()?;
     let connect = || async {
         zbus::connection::Builder::address(address.clone())
@@ -361,24 +367,27 @@ fn reveal_on_bus(
             }
         }
         let uri = super::freedesktop::file_uri(path.as_os_str().as_bytes());
-        connection
-            .call_method(
-                Some(FILE_MANAGER),
-                "/org/freedesktop/FileManager1",
-                Some(FILE_MANAGER),
-                "ShowItems",
-                &(vec![uri], ""),
-            )
-            .await
-            .ok()?;
-        Some(true)
+        let show = async {
+            connection
+                .call_method(
+                    Some(FILE_MANAGER),
+                    "/org/freedesktop/FileManager1",
+                    Some(FILE_MANAGER),
+                    "ShowItems",
+                    &(vec![uri], ""),
+                )
+                .await
+                .ok()?;
+            Some(true)
+        };
+        futures_lite::future::or(show, async {
+            let _ = crate::counted::sleep_under("show-items-timeout", FILE_MANAGER_TIMEOUT).await;
+            None
+        })
+        .await
     };
     async_io::block_on(futures_lite::future::or(request, async {
-        let _ = crate::counted::sleep_under(
-            "show-items-timeout",
-            crate::native_ui::shell::FILE_MANAGER_TIMEOUT + PORTAL_TIMEOUT,
-        )
-        .await;
+        let _ = crate::counted::sleep_under("reveal-bus-timeout", bus_timeout).await;
         None
     }))
 }
@@ -392,9 +401,33 @@ pub(super) fn open_folder_with(
     folder: &Path,
     gio: impl FnOnce(&Path) -> Option<Child>,
     xdg: impl FnOnce(&Path) -> Option<Child>,
+    gio_timeout: Duration,
+    expires: Instant,
 ) -> bool {
-    let succeeded = |mut child: Child| child.wait().is_ok_and(|status| status.success());
-    gio(folder).is_some_and(succeeded) || xdg(folder).is_some_and(succeeded)
+    if Instant::now() < expires
+        && let Some(mut child) = gio(folder)
+    {
+        let deadline = expires.min(Instant::now() + gio_timeout);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return true,
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    let _ = async_io::block_on(crate::counted::sleep_under(
+                        "gio-open",
+                        Duration::from_millis(20),
+                    ));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+            }
+        }
+    }
+    Instant::now() < expires
+        && xdg(folder).is_some_and(|mut child| child.wait().is_ok_and(|status| status.success()))
 }
 
 fn open_parent(path: &Path, open_folder: impl FnOnce(&Path) -> bool) -> bool {

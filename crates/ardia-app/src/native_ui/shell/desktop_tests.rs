@@ -38,7 +38,9 @@ mod windows {
 #[cfg(unix)]
 mod unix {
     use super::super::{Trashed, os};
+    use crate::native_ui::shell::{GIO_TIMEOUT, REVEAL_TIMEOUT};
     use futures::executor::block_on;
+    use std::time::{Duration, Instant};
 
     fn folder_opener(exit: &str) -> Option<std::process::Child> {
         Some(
@@ -215,6 +217,8 @@ mod unix {
                             tx.send(()).unwrap();
                             xdg.and_then(folder_opener)
                         },
+                        GIO_TIMEOUT,
+                        Instant::now() + REVEAL_TIMEOUT,
                     )
                 });
                 assert_eq!(
@@ -227,6 +231,37 @@ mod unix {
         let offline = Err(oo7::zbus::Error::Failure("offline".into()));
         let shown = os::reveal_with(&item.join("missing"), offline, |_| true);
         assert!(!block_on(shown));
+    }
+
+    #[test]
+    fn a_stalled_gio_is_reaped_before_xdg_and_expired_requests_launch_nothing() {
+        let folder = std::path::Path::new("/");
+        let mut child = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _input = child.stdin.take().unwrap();
+        let pid = child.id() as libc::pid_t;
+        assert!(os::open_folder_with(
+            folder,
+            |_| Some(child),
+            |_| {
+                assert_eq!(
+                    unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
+                    -1
+                );
+                folder_opener("exit 0")
+            },
+            Duration::ZERO,
+            Instant::now() + REVEAL_TIMEOUT
+        ));
+        assert!(!os::open_folder_with(
+            folder,
+            |_| panic!("late gio"),
+            |_| panic!("late xdg"),
+            GIO_TIMEOUT,
+            Instant::now()
+        ));
     }
 
     #[test]
