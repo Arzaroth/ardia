@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -388,6 +388,56 @@ test("macOS release builds bundle the seed the release's own Linux job makes, ha
     assert.ok(order.every((at) => at >= 0), `${name} clears, downloads, checks and requires the seed: ${order}`);
     assert.deepEqual([...order].sort((x, y) => x - y), order, `${name} does those in order, before Build`);
   }
+});
+
+function localDependencies(file, text) {
+  const deps = new Set();
+  const dir = dirname(file);
+  const add = (path) => {
+    const rel = relative(root, join(root, path));
+    if (!rel.startsWith("..") && existsSync(join(root, rel)) && statSync(join(root, rel)).isFile()) deps.add(rel);
+  };
+  if (/\.ya?ml$/.test(file)) {
+    for (const [, path] of text.matchAll(/(?:^|[\s"'=(])\.?\/?((?:scripts|crates|packages|engine|apps)\/[\w./-]+\.(?:sh|py|mjs|cjs|js|tsv))\b/g)) add(path);
+    for (const [, action] of text.matchAll(/uses: \.\/(\.github\/actions\/[\w-]+)/g)) add(`${action}/action.yml`);
+  }
+  if (/\.(sh|bash)$/.test(file) || /^#!.*bash/.test(text)) {
+    for (const [, path] of text.matchAll(/\$\{?here\}?\/([\w./-]+)/g)) add(join(dir, path));
+    for (const [, path] of text.matchAll(/\$\{?root\}?\/([\w./-]+)/g)) add(path);
+  }
+  if (file.endsWith(".py")) {
+    for (const [, name] of text.matchAll(/^\s*(?:from|import) (\w+)/gm)) add(join(dir, `${name}.py`));
+    for (const [, name] of text.matchAll(/HERE \/ '([\w./-]+)'/g)) add(join(dir, name));
+  }
+  if (file.endsWith(".mjs")) {
+    for (const [, path] of text.matchAll(/from "(\.{1,2}\/[^"]+)"/g)) add(join(dir, path));
+    for (const [, path] of text.matchAll(/new URL\("(\.{1,2}\/[^"]+)", import\.meta\.url\)/g)) add(join(dir, path));
+  }
+  return deps;
+}
+
+function dependencyClosure(entryText) {
+  const seen = new Set();
+  const queue = [...localDependencies(".github/workflows/release.yml", entryText)];
+  while (queue.length) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const dep of localDependencies(file, readFileSync(join(root, file), "utf8"))) queue.push(dep);
+  }
+  return [...seen].sort();
+}
+
+test("the release's ubo-seed job checks out every local file it runs, down to the engine fetch's Python helpers (#13004)", () => {
+  const release = readFileSync(join(root, ".github/workflows/release.yml"), "utf8");
+  const job = workflowJob(release, "ubo-seed");
+  const sparse = /sparse-checkout: \|\n((?:\s{12}\/.*\n)+)/.exec(job)[1].trim().split(/\s+/).map((path) => path.slice(1));
+  const covered = (path) => sparse.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+  const closure = dependencyClosure(job);
+  for (const needed of ["scripts/linux/runtime_files.py", "scripts/linux/glibc_baseline.py", "scripts/linux/wayland_dispatch_probe.py", "engine/engine-key.sh", "crates/ardia-app/resources/ubo.sh", "scripts/ubo/seed.mjs"]) {
+    assert.ok(closure.includes(needed), `the dependency walk reaches ${needed}: ${closure.join(", ")}`);
+  }
+  assert.deepEqual(closure.filter((path) => !covered(path)), [], "ubo-seed's sparse checkout misses files the job runs");
 });
 
 test("no workflow or action hands the uBlock Origin seed across operating systems through actions/cache (#13004)", () => {
