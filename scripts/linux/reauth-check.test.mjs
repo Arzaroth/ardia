@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,10 +19,33 @@ test("launchPlan runs a foreground Ardia in its own D-Bus session and keyring, w
   const base = { PATH: "/bin", ARDIA_BACKGROUND: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1/bus", XDG_DATA_HOME: "/home/me/.local/share", GNOME_KEYRING_CONTROL: "/run/user/1/keyring", ARDIA_LOG: "warn", [LOGIN_PASSWORD_ENV]: "secret12" };
   const { command, args, env } = launchPlan({ launcher: "/pkg/AppRun", args: ["--no-onboarding"], scratch: "/s", dataDir: "/s/data", marker: "m1", base });
   assert.equal(command, "xvfb-run");
-  assert.deepEqual(args, [...XVFB_ARGS, KEYRING_SESSION, "bash", "/pkg/AppRun", "--no-onboarding"]);
+  assert.deepEqual(args, [...XVFB_ARGS, KEYRING_SESSION, "/pkg/AppRun", "--no-onboarding"]);
   assert.equal(KEYRING_SESSION, fileURLToPath(new URL("./keyring-session", import.meta.url)));
   assert.deepEqual([env.DBUS_SYSTEM_BUS_ADDRESS, env.ARDIA_DATA_DIR, env.ARDIA_TEST_INPUT, env.HOME, env[RUN_MARKER]], ["unix:path=/s/no-system-bus", "/s/data", "1", "/s/home", "m1"]);
   for (const name of ["ARDIA_BACKGROUND", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "GNOME_KEYRING_CONTROL", "ARDIA_LOG", LOGIN_PASSWORD_ENV]) assert.equal(name in env, false, name);
+});
+
+test("launchPlan execs a native launcher and a launcher script alike inside the keyring session", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "reauth-launch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tool = (name, body) => {
+    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  };
+  tool("dbus-run-session", '[ "$1" = -- ] || exit 90\nshift\nexec "$@"');
+  tool("gnome-keyring-daemon", "cat >/dev/null");
+  tool("AppRun", 'printf "script:%s" "$*"');
+  const run = (launcher) => {
+    const { args } = launchPlan({ launcher, args: ["--no-onboarding"], scratch: dir, dataDir: join(dir, "data"), marker: "m1", base: {} });
+    const [session, ...rest] = args.slice(XVFB_ARGS.length);
+    return spawnSync(session, rest, { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}` } });
+  };
+  const native = run("/bin/echo");
+  assert.equal(native.status, 0, native.stderr);
+  assert.equal(native.stdout, "--no-onboarding\n");
+  const script = run(join(dir, "AppRun"));
+  assert.equal(script.status, 0, script.stderr);
+  assert.equal(script.stdout, "script:--no-onboarding");
 });
 
 test("viewableWindow and settingsOrigin read xwininfo", () => {

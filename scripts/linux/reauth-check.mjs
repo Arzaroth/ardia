@@ -49,7 +49,7 @@ export function parseArgs(argv) {
 export function launchPlan({ launcher, args, scratch, dataDir, marker, base = process.env }) {
   const env = { ...base, HOME: join(scratch, "home"), XDG_RUNTIME_DIR: join(scratch, "runtime"), XDG_SESSION_TYPE: "x11", DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(scratch, "no-system-bus")}`, ARDIA_DATA_DIR: dataDir, ARDIA_TEST_INPUT: "1", RUST_LOG: "info", [RUN_MARKER]: marker };
   for (const name of ["ARDIA_BACKGROUND", "ARDIA_LOG", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS", "GNOME_KEYRING_CONTROL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", LOGIN_PASSWORD_ENV]) delete env[name];
-  return { command: "xvfb-run", args: [...XVFB_ARGS, KEYRING_SESSION, "bash", launcher, ...args], env };
+  return { command: "xvfb-run", args: [...XVFB_ARGS, KEYRING_SESSION, launcher, ...args], env };
 }
 
 export function askedAgain({ answers, answered, dialog, window }) {
