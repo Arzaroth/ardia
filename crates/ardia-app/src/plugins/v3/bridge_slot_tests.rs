@@ -37,6 +37,7 @@ impl Frozen {
                 deadline: Instant::now() + AUTH_WINDOW,
                 stream: server,
                 slot: Arc::clone(&slot.held),
+                wake: Arc::clone(&slot.wake),
             },
         );
         self.next += 1;
@@ -168,4 +169,39 @@ fn a_blocked_flush_resumes_once_the_peer_reads_and_then_rests() {
     );
     drop(socket);
     drain.join().unwrap();
+}
+
+#[test]
+fn shutting_a_waiting_handshake_wakes_its_thread_even_when_the_shutdown_is_silent() {
+    let bridge = Frozen::new();
+    let (_client, mut stream) = served_pair();
+    let (mut readiness, wake) = Readiness::register(&mut stream).unwrap();
+    let wake = Arc::new(wake);
+    let slot = HandshakeSlot::acquire(&bridge.shared).expect("a free slot");
+    assert!(slot.wake_on_shut(&wake), "a fresh handshake isn't shut yet");
+    let (other, _other_server) = served_pair();
+    let silent = Waiting {
+        deadline: Instant::now() + AUTH_WINDOW,
+        stream: other,
+        slot: Arc::clone(&slot.held),
+        wake: Arc::clone(&slot.wake),
+    };
+    silent.shut(&bridge.shared);
+    assert!(
+        readiness.wait(Some(Instant::now() + Duration::from_secs(2))),
+        "a handshake thread slept through the shutdown that should end it"
+    );
+    let late = HandshakeSlot::acquire(&bridge.shared).expect("a free slot");
+    let (late_stream, _late_server) = served_pair();
+    let late_entry = Waiting {
+        deadline: Instant::now() + AUTH_WINDOW,
+        stream: late_stream,
+        slot: Arc::clone(&late.held),
+        wake: Arc::clone(&late.wake),
+    };
+    late_entry.shut(&bridge.shared);
+    assert!(
+        !late.wake_on_shut(&wake),
+        "a thread that starts after its handshake was shut must stop at once"
+    );
 }
