@@ -74,7 +74,7 @@ pub fn with_recent_app(recent: &[SourceApp], source: &LinkSource) -> Option<Vec<
 
 #[derive(Default)]
 struct Unsaved {
-    sources: VecDeque<(PathBuf, LinkSource)>,
+    sources: VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>>,
     saving: bool,
 }
 
@@ -84,18 +84,21 @@ impl Unsaved {
             return false;
         };
         let key = source_app_key(&app);
-        self.sources.retain(|(dir, known)| {
+        self.sources.retain(|noted| {
+            let (dir, known) = noted.get();
             dir != data_dir || source_app_of(known).is_some_and(|app| source_app_key(&app) != key)
         });
-        self.sources
-            .push_back((data_dir.to_path_buf(), source.clone()));
+        self.sources.push_back(crate::counted::Counted::new((
+            data_dir.to_path_buf(),
+            source.clone(),
+        )));
         while self.sources.len() > MAX_RECENT_APPS {
             self.sources.pop_front();
         }
         !std::mem::replace(&mut self.saving, true)
     }
 
-    fn take(&mut self) -> VecDeque<(PathBuf, LinkSource)> {
+    fn take(&mut self) -> VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>> {
         let taken = std::mem::take(&mut self.sources);
         self.saving = !taken.is_empty();
         taken
@@ -127,9 +130,10 @@ fn save_noted() {
     }
 }
 
-fn save(noted: VecDeque<(PathBuf, LinkSource)>) {
+fn save(noted: VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>>) {
+    let _counting = noted.back().map(crate::counted::Counted::enter);
     let mut by_dir: Vec<(PathBuf, Vec<LinkSource>)> = Vec::new();
-    for (dir, source) in noted {
+    for (dir, source) in noted.into_iter().map(crate::counted::Counted::into_inner) {
         match by_dir.iter_mut().find(|(known, _)| *known == dir) {
             Some((_, sources)) => sources.push(source),
             None => by_dir.push((dir, vec![source])),
@@ -241,7 +245,7 @@ mod tests {
                     let sources: Vec<LinkSource> = unsaved
                         .take()
                         .into_iter()
-                        .map(|(_, source)| source)
+                        .map(|noted| noted.into_inner().1)
                         .collect();
                     if let Some(next) = with_recent_apps(&batched, &sources) {
                         batched = next;
