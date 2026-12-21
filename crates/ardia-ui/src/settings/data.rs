@@ -1330,6 +1330,22 @@ mod tests {
     }
 
     #[test]
+    fn daily_disclosure_distinguishes_os_name_from_version() {
+        let groups = whats_sent_groups();
+        let daily = &groups[0].1;
+        assert!(
+            daily
+                .iter()
+                .any(|row| row.contains("Windows and Linux report no version"))
+        );
+        for (_, rows) in groups {
+            for item in rows {
+                assert!(!item.contains("this Mac") && !item.contains("React Native Windows shell"));
+            }
+        }
+    }
+
+    #[test]
     fn whats_sent_discloses_individual_performance_reports_and_their_limits() {
         let groups = whats_sent_groups();
         let items = |name| groups.iter().find(|(title, _)| *title == name).unwrap().1;

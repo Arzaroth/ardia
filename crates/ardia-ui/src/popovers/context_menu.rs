@@ -19,7 +19,8 @@ use crate::primitives::icons::{Icon, icon};
 use crate::primitives::list::wrapped_step;
 use crate::window::chrome::Chrome;
 
-pub const MENU_WIDTH: f32 = 240.0;
+use crate::primitives::controls::{MENU_MARGIN, MENU_WIDTH, menu_room, menu_width};
+
 fn submenu_step() -> f32 {
     MENU_WIDTH - crate::primitives::controls::submenu_overlap()
 }
@@ -1417,10 +1418,8 @@ fn note_hover(
     }
 }
 
-const MENU_MARGIN: f32 = ardia_theme::tokens::space::M;
-
 fn submenu_lefts(anchor_x: f32, viewport: f32, scale: f32, depths: usize) -> Vec<f32> {
-    let width = MENU_WIDTH * scale;
+    let width = menu_width(viewport, scale) * scale;
     let margin = MENU_MARGIN * scale;
     let lo = margin;
     let hi = (viewport - margin - width).max(lo);
@@ -1453,10 +1452,6 @@ fn submenu_lefts(anchor_x: f32, viewport: f32, scale: f32, depths: usize) -> Vec
 
 fn panel_height(entries: &[MenuEntry]) -> f32 {
     entries.iter().map(entry_height).sum::<f32>() + 2.0 * panel::LIST_PADDING
-}
-
-fn menu_room(viewport: f32, scale: f32) -> f32 {
-    (viewport / scale - 2.0 * MENU_MARGIN).max(0.0)
 }
 
 fn submenu_tops(
@@ -1656,6 +1651,7 @@ impl RenderOnce for MenuList {
                 .collect(),
             keys: keys.clone(),
             parents,
+            width: menu_width(f32::from(viewport.width), scale),
             room,
         };
         let mut root = div()
@@ -1739,6 +1735,7 @@ struct MenuCtx {
     highlight: Vec<usize>,
     keys: gpui::Entity<MenuKeys>,
     parents: Vec<usize>,
+    width: f32,
     room: f32,
     scrolls: Vec<gpui::ScrollHandle>,
 }
@@ -1814,7 +1811,7 @@ fn level(
     popover(
         SharedString::from(format!("{selector}:{depth}")),
         p.glass,
-        MENU_WIDTH,
+        ctx.width,
         p,
     )
     .debug_selector(move || selector.into())
@@ -2354,7 +2351,7 @@ mod key_tests {
     }
 
     fn drawn_submenus(anchor: f32, viewport: f32, scale: f32, depth: usize) -> Vec<f32> {
-        let width = MENU_WIDTH * scale;
+        let width = menu_width(viewport, scale) * scale;
         let margin = MENU_MARGIN * scale;
         let hi = (viewport - margin - width).max(margin);
         let root_left = anchor.clamp(margin, hi);
@@ -2480,7 +2477,14 @@ mod key_tests {
         let step = submenu_step();
         assert_eq!(submenu_lefts(40.0, 1200.0, 1.0, 2), vec![step, step * 2.0]);
         assert_eq!(submenu_lefts(940.0, 1200.0, 1.0, 1), vec![-step]);
-        assert!(submenu_lefts(8.0, 300.0, 1.0, 1)[0] > 0.0);
+        assert!(submenu_lefts(8.0, MENU_WIDTH + 60.0, 1.0, 1)[0] > 0.0);
+        for scale in [1.0, 1.25, 1.5] {
+            drawn_submenus(8.0, 300.0, scale, 2);
+            assert_eq!(
+                menu_width(300.0, scale),
+                MENU_WIDTH.min(300.0 / scale - 2.0 * MENU_MARGIN)
+            );
+        }
         assert_eq!(
             submenu_lefts(1160.0, 1200.0, 1.0, 2),
             vec![-step, -step * 2.0]

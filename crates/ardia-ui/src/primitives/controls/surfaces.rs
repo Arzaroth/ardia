@@ -304,6 +304,20 @@ pub fn system_flyouts() -> bool {
     crate::window::caption_buttons::platform() == ardia_state::shortcuts::Platform::Windows
 }
 
+pub(crate) const MENU_WIDTH: f32 = match crate::platform_copy::PLATFORM {
+    ardia_state::shortcuts::Platform::Windows => 296.0,
+    _ => 240.0,
+};
+pub(crate) const MENU_MARGIN: f32 = ardia_theme::tokens::space::M;
+
+pub(crate) fn menu_width(viewport: f32, scale: f32) -> f32 {
+    MENU_WIDTH.min(menu_room(viewport, scale))
+}
+
+pub(crate) fn menu_room(viewport: f32, scale: f32) -> f32 {
+    (viewport / scale - 2.0 * MENU_MARGIN).max(0.0)
+}
+
 pub fn submenu_overlap() -> f32 {
     if system_flyouts() {
         0.0

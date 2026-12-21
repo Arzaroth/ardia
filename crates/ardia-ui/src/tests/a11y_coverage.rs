@@ -612,7 +612,10 @@ const OLD: &[Old] = &[
         "accessibilityLabel: label",
         S::Advanced,
         Role::Button,
-        Exactly("Open Chromium Settings"),
+        Exactly(match crate::platform_copy::PLATFORM {
+            ardia_state::shortcuts::Platform::Windows => "Site settings",
+            _ => "Open Chromium Settings",
+        }),
     ),
     old(
         "onboarding/Buttons.tsx",

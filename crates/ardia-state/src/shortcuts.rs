@@ -1,4 +1,4 @@
-use crate::commands::{COMMANDS, Command, DESKTOP_KEYS};
+use crate::commands::{COMMANDS, Command};
 use crate::ids::ProfileId;
 use indexmap::IndexMap;
 use std::collections::HashMap;
@@ -410,18 +410,8 @@ pub struct ShortcutSource {
     pub fixed: bool,
 }
 
-fn parsed(keys: &[&str]) -> Vec<Shortcut> {
-    keys.iter()
-        .filter_map(|k| Shortcut::parse_glyphs(k))
-        .collect()
-}
-
-fn platform_keys(id: &str, mac: &'static [&'static str], platform: Platform) -> Vec<Shortcut> {
-    match DESKTOP_KEYS.iter().find(|(desktop, _)| *desktop == id) {
-        Some((_, keys)) if !platform.is_mac() => parsed(keys),
-        _ => parsed(mac),
-    }
-}
+mod defaults;
+use defaults::platform_keys;
 
 pub const PROFILE_SHORTCUTS: usize = 9;
 
@@ -1156,13 +1146,7 @@ mod tests {
             let map = ShortcutMap::resolve(&default_sources(platform, &[]), &IndexMap::new());
             assert!(map.conflicts("moveTabDown").is_empty());
             assert!(map.conflicts("moveTabUp").is_empty());
-            for id in [
-                "focusNextPane",
-                "focusPreviousPane",
-                "toggleMinimalism",
-                "newGroupWithTabs",
-                "closeTabGroup",
-            ] {
+            for id in ["focusNextPane", "focusPreviousPane", "closeTabGroup"] {
                 let held = labels(platform, id);
                 assert!(
                     held.iter().any(|label| label.contains(mac_key)),
@@ -1170,6 +1154,25 @@ mod tests {
                 );
             }
         }
+        let windows = Platform::Windows;
+        let map = ShortcutMap::resolve(&default_sources(windows, &[]), &IndexMap::new());
+        for (id, combo) in [
+            ("toggleMinimalism", "Ctrl+Alt+M"),
+            ("newGroupWithTabs", "Ctrl+Alt+G"),
+            ("newTabInGroup", "Ctrl+Alt+T"),
+            ("closeTab", "Ctrl+F4"),
+            ("closeTab", "Ctrl+W"),
+        ] {
+            assert_eq!(bound_to(combo, windows), [id]);
+            assert!(map.conflicts(id).is_empty(), "{id}");
+        }
+        for combo in ["Ctrl+Win+M", "Ctrl+Win+N", "Ctrl+Win+C"] {
+            assert!(bound_to(combo, windows).is_empty(), "{combo}");
+        }
+        assert_eq!(
+            labels(Platform::Linux, "toggleMinimalism"),
+            ["Ctrl+Super+M"]
+        );
         assert_eq!(labels(Platform::Mac, "moveTabDown"), ["⌃⇧⇟"]);
         assert_eq!(labels(Platform::Mac, "toggleMinimalism"), ["⌃⌘M"]);
     }
@@ -1185,7 +1188,7 @@ mod tests {
                 assert!(Shortcut::parse_glyphs(key).is_some(), "{key}");
             }
         }
-        for (_, keys) in DESKTOP_KEYS {
+        for (_, keys) in crate::commands::DESKTOP_KEYS {
             for key in *keys {
                 assert!(Shortcut::parse_glyphs(key).is_some(), "{key}");
             }

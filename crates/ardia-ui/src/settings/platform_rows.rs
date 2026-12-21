@@ -8,6 +8,15 @@ pub const APP_ICON_PLACES: &str = crate::platform_copy::APP_ICON_PLACES;
 pub const AUTO_UPDATE_TITLE: &str = crate::platform_copy::AUTO_UPDATE_TITLE;
 pub(super) const AUTO_UPDATE_EXPLAINS: &str = crate::platform_copy::AUTO_UPDATE_EXPLAINS;
 
+pub(super) const WINDOWS_ONLY: When = match Platform::current() {
+    Platform::Windows => When::Always,
+    _ => When::Unavailable,
+};
+pub(super) const CHROMIUM_ROOT: When = match Platform::current() {
+    Platform::Windows => When::Unavailable,
+    _ => When::Always,
+};
+
 pub(super) const MAC_ONLY: When = if PlatformProfile::current().platform.is_mac() {
     When::Always
 } else {

@@ -390,7 +390,9 @@ impl Row {
     }
 }
 
-use super::platform_rows::{ADDRESS_BAR_ACTION, AUTO_UPDATE_EXPLAINS, MAC_ONLY};
+use super::platform_rows::{
+    ADDRESS_BAR_ACTION, AUTO_UPDATE_EXPLAINS, CHROMIUM_ROOT, MAC_ONLY, WINDOWS_ONLY,
+};
 pub use super::platform_rows::{
     APP_ICON_PLACES, AUTO_UPDATE_TITLE, InputCapabilities, keys_for, shown_keys,
 };
@@ -645,12 +647,22 @@ pub const BATTERY_SAVER: &[(&str, &str, &str)] = &[
     (
         "lowBattery",
         "When battery is low",
-        "Pauses busy background tabs at 20% battery or in Low Power Mode.",
+        match crate::platform_copy::PLATFORM {
+            ardia_state::shortcuts::Platform::Windows => {
+                "Pauses busy background tabs at 20% battery or when Energy saver is on."
+            }
+            _ => "Pauses busy background tabs at 20% battery or in Low Power Mode.",
+        },
     ),
     (
         "unplugged",
         "When unplugged",
-        "Pauses busy background tabs on battery or in Low Power Mode.",
+        match crate::platform_copy::PLATFORM {
+            ardia_state::shortcuts::Platform::Windows => {
+                "Pauses busy background tabs on battery or when Energy saver is on."
+            }
+            _ => "Pauses busy background tabs on battery or in Low Power Mode.",
+        },
     ),
     (
         "never",
@@ -1195,7 +1207,16 @@ pub const ROWS: &[Row] = &[
         .keys("scroll wheel mouse wheel command scroll cmd scroll ctrl scroll mouse zoom wheel zoom accidental zoom page zoom pinch bettermouse"),
     row("advanced.chromeSettings", Advanced, "Browsing", "Chromium settings", Button("Open Chromium Settings", Act::Url("chrome://settings")))
         .says("Chrome's own settings, for fonts, languages and more.")
-        .keys("chrome://settings font font size fonts accessibility languages chrome settings"),
+        .keys("chrome://settings font font size fonts accessibility languages chrome settings")
+        .when(CHROMIUM_ROOT, ""),
+    row("advanced.siteSettings", Advanced, "Browsing", "Site permissions and data", Button("Site settings", Act::Url("chrome://settings/content")))
+        .keys("chromium chrome camera microphone cookies location notifications").when(WINDOWS_ONLY, ""),
+    row("advanced.languages", Advanced, "Browsing", "Languages and spell check", Button("Languages", Act::Url("chrome://settings/languages")))
+        .keys("chromium chrome translate").when(WINDOWS_ONLY, ""),
+    row("advanced.fonts", Advanced, "Browsing", "Page fonts and text size", Button("Customize fonts", Act::Url("chrome://settings/fonts")))
+        .keys("chromium chrome font size").when(WINDOWS_ONLY, ""),
+    row("advanced.accessibility", Advanced, "Browsing", "Page accessibility", Button("Accessibility", Act::Url("chrome://settings/accessibility")))
+        .keys("chromium chrome captions").when(WINDOWS_ONLY, ""),
     row("advanced.memorySaver", Advanced, "Performance", "Memory Saver", Control::Custom(C::MemorySaver))
         .explains("How hard Ardia works to free memory.")
         .keys("sleep sleeping tabs tab sleeping discard hibernate memory ram inactive tabs unload suspend performance moderate balanced maximum memory savings profiles launch extensions lazy defer load profiles when opened idle inactive timeout unload inactive profiles"),
