@@ -690,7 +690,16 @@ fn surface(c: &Chrome, variant: Variant, radius: f32) -> gpui::Div {
         .rounded(px(radius))
         .bg(p.ntp_bar)
         .border(px(HAIRLINE))
-        .border_color(p.ntp_bar_border);
+        .border_color(
+            if crate::primitives::controls::system_flyouts()
+                && c.look.theme.custom.is_none()
+                && !c.look.theme.high_contrast_text
+            {
+                crate::primitives::controls::flyout_edge(p)
+            } else {
+                p.ntp_bar_border
+            },
+        );
     if variant.hero() {
         base.p(px(HERO_INSET)).shadow(surface_shadows(p, variant))
     } else {

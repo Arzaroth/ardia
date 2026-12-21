@@ -307,7 +307,8 @@ impl WindowsWindowInner {
 
         self.state.logical_size.set(new_logical_size);
         if should_resize_renderer {
-            crate::fast::device_recovery::resize(self, device_size);
+            self.state.next_draw_size.set(Some(device_size));
+            crate::fast::frame_schedule::FrameRequest::request(&self.state.fast_frame_request);
         }
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(new_logical_size, scale_factor);
@@ -1561,7 +1562,11 @@ impl WindowsWindowInner {
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
         crate::fast::frame_schedule::validate_current_paint(handle);
-        crate::fast::device_recovery::retry_resize(self);
+        if let Some(size) = self.state.next_draw_size.take() {
+            crate::fast::device_recovery::resize(self, size);
+        } else {
+            crate::fast::device_recovery::retry_resize(self);
+        }
         #[cfg(test)]
         crate::fast::native_tests::paint_started(handle);
 

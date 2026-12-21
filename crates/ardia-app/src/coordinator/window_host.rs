@@ -63,6 +63,14 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn state_tab(&self, tab: EngineTabId) -> Option<TabId> {
+        self.bridge.lock().tabs.by_right(&tab).cloned()
+    }
+
+    pub(crate) fn state_window(&self, window: EngineWindowId) -> Option<WindowId> {
+        self.bridge.lock().windows.by_right(&window).cloned()
+    }
+
     pub fn engine_tab(&self, tab: &TabId) -> Option<EngineTabId> {
         self.bridge.lock().tabs.by_left(tab).copied()
     }

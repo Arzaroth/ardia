@@ -1,3 +1,4 @@
+mod page_slots;
 mod reload;
 
 use std::collections::{HashMap, HashSet};
@@ -143,79 +144,13 @@ pub(crate) enum SlotPlacement {
     #[default]
     Hidden,
     Placed(SlotTarget),
+    Refresh,
     Pending {
         target: Option<SlotTarget>,
         attempts: u32,
         waits: u32,
         retry_at: Instant,
     },
-}
-
-impl SlotPlacement {
-    pub(crate) fn is_visible(&self) -> bool {
-        matches!(self, Self::Placed(_))
-    }
-
-    pub(crate) fn retry_at(&self) -> Option<Instant> {
-        match *self {
-            Self::Pending {
-                attempts, retry_at, ..
-            } if attempts < PAGE_SLOT_ATTEMPTS => Some(retry_at),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn needs_retry(&self) -> bool {
-        self.retry_at().is_some()
-    }
-
-    pub(crate) fn try_update(
-        &mut self,
-        target: Option<SlotTarget>,
-        now: Instant,
-        apply: impl FnOnce(Option<Rect>) -> Result<(), EngineError>,
-    ) -> Option<Result<(), EngineError>> {
-        let (attempts, waits) = match self {
-            Self::Hidden if target.is_none() => return None,
-            Self::Placed(placed) if target.as_ref() == Some(placed) => return None,
-            Self::Pending {
-                target: pending,
-                attempts,
-                waits,
-                retry_at,
-            } if *pending == target => {
-                if *attempts >= PAGE_SLOT_ATTEMPTS || now < *retry_at {
-                    return None;
-                }
-                (*attempts, *waits)
-            }
-            _ => (0, 0),
-        };
-        let outcome = apply(target.as_ref().map(|target| target.frame));
-        *self = match (&outcome, target) {
-            (Ok(()), Some(placed)) => Self::Placed(placed),
-            (Ok(()), None) => Self::Hidden,
-            (Err(problem), _) if problem.is_gone() || is_still_opening(problem) => Self::Hidden,
-            (Err(problem), target) if is_waiting_for_attach(problem) => Self::Pending {
-                target,
-                attempts,
-                waits: waits.saturating_add(1),
-                retry_at: now
-                    + if waits < PAGE_SLOT_ATTACH_WAITS {
-                        PAGE_SLOT_RETRY_DELAY
-                    } else {
-                        PAGE_SLOT_SLOW_ATTACH_DELAY
-                    },
-            },
-            (Err(_), target) => Self::Pending {
-                target,
-                attempts: attempts.saturating_add(1),
-                waits,
-                retry_at: now + PAGE_SLOT_RETRY_DELAY,
-            },
-        };
-        Some(outcome)
-    }
 }
 
 pub(crate) enum ExpectedProfile {
@@ -1084,15 +1019,9 @@ impl AppCoordinator {
                 radius,
                 holes: tab_holes.clone(),
             };
-            let overlaid = !tab_holes.is_empty();
             match placement.try_update(Some(target), now, |frame| {
-                let clip = crate::platform::page_corners::engine_clip_radius(
-                    self, window, radius, overlaid,
-                );
-                engine.set_tab_slot_radius(engine_window, tab, clip);
-                let placed = engine.set_tab_slot(engine_window, tab, frame, &tab_holes);
-                crate::platform::page_corners::engine_clip_radius(self, window, radius, overlaid);
-                placed
+                engine.set_tab_slot_radius(engine_window, tab, radius);
+                engine.set_tab_slot(engine_window, tab, frame, &tab_holes)
             }) {
                 Some(Ok(())) => {
                     if !was_visible {

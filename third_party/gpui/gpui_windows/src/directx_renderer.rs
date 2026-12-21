@@ -2461,7 +2461,7 @@ pub(crate) mod shader_resources {
             }
             #[cfg(debug_assertions)]
             {
-                let blob = build_shader_blob(module, target)?;
+                let blob = cached_shader(module, target)?;
                 let inner = unsafe {
                     std::slice::from_raw_parts(
                         blob.GetBufferPointer() as *const u8,
@@ -2518,6 +2518,25 @@ pub(crate) mod shader_resources {
             };
             Self { inner: bytes }
         }
+    }
+
+    #[cfg(debug_assertions)]
+    fn cached_shader(module: ShaderModule, target: ShaderTarget) -> Result<ID3DBlob> {
+        type Shader = (ShaderModule, ShaderTarget, ID3DBlob);
+        thread_local! {
+            static SHADERS: std::cell::RefCell<Vec<Shader>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        if let Some(blob) = SHADERS.with_borrow(|shaders| {
+            shaders
+                .iter()
+                .find(|(m, t, _)| (*m, *t) == (module, target))
+                .map(|(_, _, blob)| blob.clone())
+        }) {
+            return Ok(blob);
+        }
+        let blob = build_shader_blob(module, target)?;
+        SHADERS.with_borrow_mut(|shaders| shaders.push((module, target, blob.clone())));
+        Ok(blob)
     }
 
     #[cfg(debug_assertions)]

@@ -51,6 +51,7 @@ pub struct WindowsWindowState {
     pub appearance: Cell<WindowAppearance>,
     pub background_appearance: Cell<WindowBackgroundAppearance>,
     pub scale_factor: Cell<f32>,
+    pub(crate) next_draw_size: Cell<Option<Size<DevicePixels>>>,
     pub restore_from_minimized: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
 
     pub callbacks: Callbacks,
@@ -179,6 +180,7 @@ impl WindowsWindowState {
             appearance: Cell::new(appearance),
             background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
             scale_factor: Cell::new(scale_factor),
+            next_draw_size: Cell::new(None),
             restore_from_minimized: Cell::new(restore_from_minimized),
             min_size,
             callbacks,

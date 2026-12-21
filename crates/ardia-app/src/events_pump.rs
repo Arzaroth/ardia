@@ -588,10 +588,6 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn state_tab(&self, tab: EngineTabId) -> Option<TabId> {
-        self.bridge.lock().tabs.by_right(&tab).cloned()
-    }
-
     pub(crate) fn note_page_press(&self, payload: &serde_json::Value) {
         let Some(tab) = payload
             .get("tab")
@@ -648,10 +644,6 @@ impl AppCoordinator {
     pub(crate) fn page_pressed_in(&self, window: WindowId) {
         self.bridge.lock().page_presses.insert(window);
         self.signal.emit(HostTopics::PAGE_PRESSED);
-    }
-
-    pub(crate) fn state_window(&self, window: EngineWindowId) -> Option<WindowId> {
-        self.bridge.lock().windows.by_right(&window).cloned()
     }
 
     fn page_update_for(
@@ -765,6 +757,7 @@ impl AppCoordinator {
             }
         }
         if matches!(event, EngineEvent::LoadingChanged { loading: false, .. }) {
+            self.check_loaded_page(&tab, event.tab()?);
             self.flush_deferred_visit(&tab, None);
             self.recheck_missing_page_icon(&tab, batch.waiting_url(&tab));
             if Self::USES_PAGE_SCRIPT_TINT && self.bridge.lock().take_theme_stale(&tab) {

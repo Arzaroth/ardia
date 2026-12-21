@@ -22,6 +22,19 @@ pub(crate) mod conformance;
 #[cfg(test)]
 pub mod fake;
 
+type PageProbe = fn(&AppCoordinator, &WindowId, ardia_engine::Rect) -> bool;
+
+pub(crate) const PAGE_MISSING: Option<PageProbe> = {
+    #[cfg(windows)]
+    {
+        Some(backend::page_missing)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+};
+
 pub const MAX_FRAME_COORDINATE: f64 = 100_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

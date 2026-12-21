@@ -923,7 +923,7 @@ mod tests {
             (5.0, 190.0, 11.0),
             (9.0, 190.0, 7.0),
             (12.0, 193.0, 4.0),
-            (18.0, 199.0, 16.0),
+            (18.0, 199.0, 4.0),
         ] {
             let layout = chrome_layout(input(EffectiveLayout::Sidebar, inset));
             assert_eq!(layout.card.x, left, "{inset}");

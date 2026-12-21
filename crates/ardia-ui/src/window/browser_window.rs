@@ -4274,11 +4274,16 @@ impl BrowserWindowView {
 
     fn inset(&self, window: &Window, menu_bar_shown: bool) -> f32 {
         let full_screen = self.window_full_screen(window);
-        self.state.page_frame_inset_under_menu_bar(
+        let inset = self.state.page_frame_inset_under_menu_bar(
             self.window_id.as_str(),
             full_screen,
             menu_bar_shown,
-        )
+        );
+        if self.host.tracks_page_slots() {
+            crate::scale::snap_to_device(inset, window.scale_factor() * crate::scale::current())
+        } else {
+            inset
+        }
     }
 
     fn menu_bar_shown(&self, window: &Window, page_full: bool) -> bool {
@@ -4359,7 +4364,7 @@ impl BrowserWindowView {
             },
             morph,
         );
-        crate::window::fluent_captions::reserve_title_bar(&mut computed, window);
+        crate::window::fluent_captions::reserve_title_bar(&mut computed, window, now);
         self.layout = Some(computed);
         computed
     }
@@ -6261,7 +6266,7 @@ impl BrowserWindowView {
         );
         let fluent_captions =
             if !page_full && crate::window::fluent_captions::wanted(control_platform, frame) {
-                crate::window::fluent_captions::strip(&chrome, maximized, window, strip_cover)
+                crate::window::fluent_captions::strip(&chrome, maximized, window, strip_cover, now)
             } else {
                 Vec::new()
             };

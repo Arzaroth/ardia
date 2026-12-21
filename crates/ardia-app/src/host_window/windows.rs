@@ -11,13 +11,16 @@ use ardia_platform::{
 use ardia_state::WindowId;
 use ardia_ui::host::UtilityWindowKind;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    ClientToScreen, GetWindowRgnBox, MONITOR_DEFAULTTONULL, MonitorFromRect, NULLREGION,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
-    IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    EnumWindows, GW_OWNER, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindow,
+    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SW_MAXIMIZE, SW_RESTORE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
 };
 
 use crate::coordinator::AppCoordinator;
@@ -99,6 +102,62 @@ pub fn native_handle(coordinator: &AppCoordinator, window: &WindowId) -> Option<
     let handle = coordinator.registered_app_window(window)?;
     let hwnd: HWND = handle.as_ptr();
     (unsafe { IsWindow(hwnd) != 0 }).then_some(handle)
+}
+
+struct PageSearch {
+    owner: HWND,
+    origin: POINT,
+    found: bool,
+}
+
+unsafe extern "system" fn find_page(hwnd: HWND, data: LPARAM) -> i32 {
+    let search = unsafe { &mut *(data as *mut PageSearch) };
+    let mut bounds = RECT::default();
+    if unsafe {
+        GetWindow(hwnd, GW_OWNER) != search.owner
+            || IsWindowVisible(hwnd) == 0
+            || GetWindowRect(hwnd, &mut bounds) == 0
+    } || bounds.left != search.origin.x
+        || bounds.top != search.origin.y
+    {
+        return 1;
+    }
+    let mut class = [0u16; 64];
+    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    search.found = String::from_utf16_lossy(&class[..length.max(0) as usize])
+        .starts_with("Chrome_WidgetWin_")
+        && unsafe { GetWindowRgnBox(hwnd, &mut bounds) != NULLREGION };
+    i32::from(!search.found)
+}
+
+pub(crate) fn page_missing(
+    app: &AppCoordinator,
+    window: &WindowId,
+    frame: ardia_engine::Rect,
+) -> bool {
+    let Some(handle) = native_handle(app, window) else {
+        return false;
+    };
+    let owner = handle.as_ptr();
+    let mut origin = POINT {
+        x: frame.x as i32,
+        y: frame.y as i32,
+    };
+    if unsafe {
+        IsWindowVisible(owner) == 0
+            || IsIconic(owner) != 0
+            || ClientToScreen(owner, &mut origin) == 0
+    } {
+        return false;
+    }
+    let mut search = PageSearch {
+        owner,
+        origin,
+        found: false,
+    };
+    unsafe {
+        EnumWindows(Some(find_page), &mut search as *mut PageSearch as LPARAM) != 0 && !search.found
+    }
 }
 
 pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<WindowGeometry> {

@@ -141,25 +141,17 @@ impl PageFrame {
     }
 }
 
-fn swallows_the_window_corner(window_radius: f32, inset: f32) -> bool {
-    inset > 0.0 && window_radius.max(0.0) <= inset
-}
-
 pub fn page_corner_radius(window_radius: f32, inset: f32) -> f32 {
-    if swallows_the_window_corner(window_radius, inset) {
-        window_radius.max(0.0)
-    } else {
-        concentric_radius(window_radius, inset)
+    if inset <= 0.0 {
+        return 0.0;
     }
+    let outer = window_radius.max(0.0);
+    let minimum = (outer / 2.0).min(4.0);
+    concentric_radius(outer, inset).max(minimum)
 }
 
 pub fn peek_corner_radius(window_radius: f32, inset: f32) -> f32 {
-    let inset = inset.max(0.0);
-    let window_radius = window_radius.max(0.0);
-    if swallows_the_window_corner(window_radius, inset) {
-        return window_radius;
-    }
-    (window_radius - inset.max(MIN_PEEK_GAP)).max(0.0)
+    page_corner_radius(window_radius, inset.max(MIN_PEEK_GAP))
 }
 
 pub fn concentric_radius(outer_radius: f32, gap: f32) -> f32 {
@@ -772,7 +764,7 @@ mod tests {
         assert_eq!(radius(12.0, 16.0), 4.0);
         assert_eq!(radius(9.0, 26.0), 17.0);
         assert_eq!(radius(9.0, 0.0), 0.0);
-        assert_eq!(radius(20.0, 16.0), 16.0);
+        assert_eq!(radius(20.0, 16.0), 4.0);
         for frame in PAGE_FRAME_MIN..=PAGE_FRAME_MAX {
             let inset = f32::from(frame);
             let page = PageFrame::concentric(inset, 16.0);
@@ -787,15 +779,15 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_wider_than_the_window_corner_gives_the_page_that_corner() {
+    fn widening_the_frame_never_makes_the_inner_corner_larger() {
         let windows_11 = 8.0;
         for frame in PAGE_FRAME_MIN..=PAGE_FRAME_MAX {
             let inset = f32::from(frame);
             let page = PageFrame::concentric(inset, windows_11);
             let (radius, peek) = match frame {
                 0 => (0.0, 7.0),
-                1..=7 => (windows_11 - inset, windows_11 - inset),
-                _ => (windows_11, windows_11),
+                1..=4 => (windows_11 - inset, windows_11 - inset),
+                _ => (4.0, 4.0),
             };
             assert_eq!(
                 (page.radius, page.peek.radius),

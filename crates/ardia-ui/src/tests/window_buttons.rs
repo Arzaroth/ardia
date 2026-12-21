@@ -95,8 +95,31 @@ fn sidebar_right(browser: &Browser, cx: &mut TestAppContext) -> Pixels {
 }
 
 #[gpui::test]
+fn native_page_insets_match_on_opposite_edges_at_fractional_dpi(cx: &mut TestAppContext) {
+    let _windows = super::support::DrawnPlatform::on(cx, Platform::Windows);
+    let browser = Browser::open_with(cx, |host| host.enable_page_slots());
+    browser.new_tab(cx, "https://example.com/");
+    let visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+    visual.simulate_scale_factor_change(1.5);
+    hide_sidebar(&browser, cx, true);
+    for inset in 0..=12 {
+        browser.patch(cx, SettingsPatch::new().set("pageFrame", inset));
+        browser.redraw(cx);
+        let card = browser.view(cx, |view| view.layout.expect("laid out").card);
+        let gap = (inset as f32 * 1.5).floor();
+        for edge in [card.x, card.y, 1280. - card.right(), 820. - card.bottom()] {
+            assert!((edge * 1.5 - gap).abs() < 0.001, "{inset}: {card:?}");
+        }
+    }
+}
+
+#[gpui::test]
 fn windows_reveals_a_draggable_row_without_covering_the_page(cx: &mut TestAppContext) {
+    use crate::sidebar::motion_clock;
     use crate::window::fluent_captions::{BUTTON_HEIGHT, BUTTON_WIDTH};
+    use crate::window::motion::PEEK_IN;
+    let _clock = super::support::SteppedClock::start();
     use gpui::{point, px};
 
     let _windows = super::support::DrawnPlatform::on(cx, Platform::Windows);
@@ -118,6 +141,12 @@ fn windows_reveals_a_draggable_row_without_covering_the_page(cx: &mut TestAppCon
         let page = page_rect(&browser, cx);
         assert!(browser.bounds(cx, "fluent-captions").is_none());
         move_to(cx, 620., 2.);
+        motion_clock::advance(PEEK_IN / 3);
+        browser.redraw(cx);
+        let middle = page_rect(&browser, cx).top();
+        assert!(page.top() < middle && middle < px(BUTTON_HEIGHT));
+        motion_clock::advance(PEEK_IN);
+        browser.redraw(cx);
         let bar = browser.drawn(cx, "fluent-captions");
         assert_eq!(bar.size.height, px(BUTTON_HEIGHT));
         assert!(bar.bottom() <= page_rect(&browser, cx).top());
@@ -127,6 +156,12 @@ fn windows_reveals_a_draggable_row_without_covering_the_page(cx: &mut TestAppCon
         assert_eq!(close.right(), bar.right());
         assert_eq!(close.size.width, px(BUTTON_WIDTH));
         move_to(cx, 720., 100.);
+        motion_clock::advance(PEEK_IN / 4);
+        browser.redraw(cx);
+        let closing = page_rect(&browser, cx).top();
+        assert!(closing < bar.bottom() && closing > page.top());
+        motion_clock::advance(PEEK_IN);
+        browser.redraw(cx);
         assert!(browser.bounds(cx, "fluent-captions").is_none());
         assert_eq!(page, page_rect(&browser, cx));
     }

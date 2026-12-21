@@ -8,10 +8,12 @@ use crate::look::Palette;
 use crate::primitives::a11y::Accessible;
 use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
+use crate::sidebar::motion_clock;
 use crate::window::caption_buttons::{
     CloseWith, Control, MenuLook, WindowFrame, close_hover_fill, close_pressed_fill, press_caption,
 };
 use crate::window::chrome::Chrome;
+use crate::window::motion::{Motion, PEEK_MOVE, begin_chrome_motion};
 
 pub const BUTTON_WIDTH: f32 = 46.0;
 pub const WIDTH: f32 = BUTTON_WIDTH * 3.0;
@@ -21,10 +23,19 @@ pub const REVEAL_BAND: f32 = 6.0;
 pub const GLYPH_FONT: &str = "Segoe Fluent Icons";
 pub const EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1200);
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Reveal {
-    shown: bool,
+    slide: Motion,
     moves: u64,
+}
+
+impl Default for Reveal {
+    fn default() -> Self {
+        Self {
+            slide: Motion::rest(0.0),
+            moves: 0,
+        }
+    }
 }
 
 thread_local! {
@@ -48,20 +59,30 @@ pub fn wanted(platform: Platform, frame: WindowFrame) -> bool {
     platform == Platform::Windows && !frame.full_screen
 }
 
-pub fn revealed(window: &Window) -> bool {
+fn slide(window: &Window) -> Motion {
     let id = window.window_handle().window_id();
-    REVEALED.with_borrow(|revealed| revealed.get(&id).is_some_and(|reveal| reveal.shown))
+    REVEALED.with_borrow(|states| states.get(&id).copied().unwrap_or_default().slide)
 }
 
 fn reveal(window: &mut Window, shown: bool) {
     let id = window.window_handle().window_id();
-    let was = REVEALED.with_borrow_mut(|revealed| {
-        let reveal = revealed.entry(id).or_default();
-        std::mem::replace(&mut reveal.shown, shown)
-    });
-    if was != shown {
-        window.refresh();
+    let target = if shown { 1.0 } else { 0.0 };
+    if slide(window).target() == target {
+        return;
     }
+    let still = motion_clock::still();
+    REVEALED.with_borrow_mut(|states| {
+        let slide = &mut states.entry(id).or_default().slide;
+        if still {
+            slide.snap(target);
+        } else {
+            slide.go(target, PEEK_MOVE.0, PEEK_MOVE.1, motion_clock::now());
+        }
+    });
+    if !still {
+        begin_chrome_motion(window);
+    }
+    window.refresh();
 }
 
 fn moved_inside(window: &Window) -> u64 {
@@ -217,8 +238,12 @@ fn spoken_only(
         .into_any_element()
 }
 
-pub(super) fn reserve_title_bar(layout: &mut super::layout::ChromeLayout, window: &Window) {
-    if super::caption_buttons::platform() != Platform::Windows || !revealed(window) {
+pub(super) fn reserve_title_bar(
+    layout: &mut super::layout::ChromeLayout,
+    window: &Window,
+    now: std::time::Instant,
+) {
+    if super::caption_buttons::platform() != Platform::Windows {
         return;
     }
     if layout.page_full_screen
@@ -228,7 +253,8 @@ pub(super) fn reserve_title_bar(layout: &mut super::layout::ChromeLayout, window
         forget(window.window_handle().window_id());
         return;
     }
-    layout.card = crate::sidebar::tab_strip::peeked_card(layout.card, BUTTON_HEIGHT);
+    let height = (slide(window).value(now) * BUTTON_HEIGHT).round();
+    layout.card = crate::sidebar::tab_strip::peeked_card(layout.card, height);
 }
 
 pub fn strip(
@@ -236,6 +262,7 @@ pub fn strip(
     maximized: bool,
     window: &mut Window,
     strip_cover: f32,
+    now: std::time::Instant,
 ) -> Vec<AnyElement> {
     let close_with = crate::window::caption_buttons::closes_the_browser_window(c);
     if c.layout.layout == ardia_state::model::EffectiveLayout::TopStrip {
@@ -266,7 +293,11 @@ pub fn strip(
         .map_or(0.0, |sidebar| sidebar.right())
         .clamp(0.0, (viewport - WIDTH).max(0.0));
     let rect = strip_rect(viewport);
-    let shown = revealed(window);
+    let slide = slide(window);
+    if slide.running(now) {
+        window.request_interactive_frame();
+    }
+    let height = (slide.value(now) * BUTTON_HEIGHT).round();
     let watcher = canvas(
         |_, _, _| {},
         move |_, _, window, _| {
@@ -313,7 +344,7 @@ pub fn strip(
     .absolute()
     .size_0()
     .into_any_element();
-    if !shown {
+    if height == 0.0 {
         return vec![watcher, spoken_only(rect, maximized, close_with)];
     }
     let strip = div()
@@ -322,7 +353,7 @@ pub fn strip(
         .absolute()
         .left(px(left))
         .right_0()
-        .top_0()
+        .top(px(height - BUTTON_HEIGHT))
         .h(px(BUTTON_HEIGHT))
         .when(c.layout.trailing || c.layout.peek.is_some(), |bar| {
             bar.bg(crate::primitives::controls::flyout_fill(c.p))

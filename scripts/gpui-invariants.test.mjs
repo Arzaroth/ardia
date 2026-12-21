@@ -827,6 +827,18 @@ test("Mac preflight yields only the default Copy URL binding to focused docked D
   assert.match(mac, /fn docked_devtools_focused[\s\S]*?hosted\.get\(&window\)[\s\S]*?firstResponder\(\)[\s\S]*?devtools\.values\(\)[\s\S]*?isDescendantOf/);
 });
 
+test("Windows page windows stay undecorated so their shadows cannot cross overlaid menus", () => {
+  const host = read("scripts/windows/engine/src/ardia/win/host.cc");
+  assert.match(host, /void MakeBare\(HWND window\)[^}]*DWMWCP_DONOTROUND[^}]*DWMWA_WINDOW_CORNER_PREFERENCE/);
+  assert.match(production(read(app + "/reconcile.rs")), /engine\.set_tab_slot_radius\(engine_window, tab, radius\)/);
+  for (const path of rust(app)) {
+    const code = production(read(path));
+    if (code.includes("Chrome_WidgetWin_")) {
+      assert.doesNotMatch(code, /\bDWMWCP_ROUND(?:SMALL)?\b/, path);
+    }
+  }
+});
+
 test("Windows hosted pages resolve Copy URL with Chromium's docked DevTools focus", () => {
   const hook = production(read(`${app}/page_keys.rs`));
   const host = read("scripts/windows/engine/src/ardia/win/host.cc");

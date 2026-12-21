@@ -164,8 +164,6 @@ pub(crate) mod notifications;
 pub(crate) mod offscreen;
 #[path = "../os_secrets/mod.rs"]
 pub mod os_secrets;
-#[path = "../page_corners/clipped.rs"]
-pub(crate) mod page_corners;
 #[cfg(test)]
 #[path = "../webkit/host/page_save_tests.rs"]
 mod page_save_tests;
