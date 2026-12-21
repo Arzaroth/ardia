@@ -27,7 +27,6 @@ fn watch_channel(paths: &[PathBuf]) -> (FolderWatcher, mpsc::Receiver<Vec<String
     (watcher, rx, roots)
 }
 
-#[cfg(not(windows))]
 fn changed_paths_channel(paths: &[PathBuf]) -> (FolderWatcher, mpsc::Receiver<Vec<String>>) {
     let (tx, rx) = mpsc::channel();
     let watcher = FolderWatcher::with_changed_paths(
