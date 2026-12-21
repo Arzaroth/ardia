@@ -7190,6 +7190,28 @@ mod tests {
     }
 
     #[test]
+    fn a_page_view_chromium_destroyed_is_never_handed_out_again() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let page = |h: &SlotApp| {
+            h.app
+                .tab_views(&h.tab)
+                .and_then(|views| views.page_view)
+                .expect("the tab hands out its page view")
+        };
+        let first = page(&h);
+        h.app
+            .forget_gone_view(ardia_engine::NativeViewHandle(std::ptr::dangling_mut()));
+        assert_eq!(page(&h), first, "another page's end leaves this one alone");
+        h.app.forget_gone_view(first);
+        let second = page(&h);
+        assert_ne!(second, first, "the freed address is never attached again");
+        assert_eq!(page(&h), second);
+    }
+
+    #[test]
     fn an_adopted_tab_counts_only_once_chromium_has_moved_it() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let _telemetry = crate::telemetry::test_client::start_isolated(true);

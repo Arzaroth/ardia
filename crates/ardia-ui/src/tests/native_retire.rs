@@ -1,5 +1,5 @@
 use ardia_state::Action;
-use gpui::TestAppContext;
+use gpui::{Focusable as _, TestAppContext};
 
 use super::support::{Browser, handle_of};
 use crate::window::native_views::{NativeViews, page_retired};
@@ -65,4 +65,34 @@ fn closing_another_page_leaves_this_one_attached(cx: &mut TestAppContext) {
         Some(me),
         "closing a different page leaves this one attached"
     );
+}
+
+#[gpui::test]
+fn a_new_page_at_a_closed_pages_address_is_attached_as_a_new_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let page = handle_of(0x4000_0330);
+    browser.update(cx, |_, window, cx| {
+        let mut views = NativeViews::default();
+        let attach = |views: &mut NativeViews, window: &mut gpui::Window, cx: &mut gpui::App| {
+            views
+                .attach(&tab, false, Some(page), gpui::black(), window, cx)
+                .expect("the test window attaches pages")
+                .focus_handle(cx)
+        };
+        let first = attach(&mut views, window, cx);
+        assert_eq!(attach(&mut views, window, cx), first);
+        page_retired(page);
+        let second = attach(&mut views, window, cx);
+        assert_ne!(second, first);
+        assert_eq!(attach(&mut views, window, cx), second);
+        let me = window.window_handle().window_id();
+        views.release_retired(me, cx);
+        let kept = views.focus_handle(&tab, cx);
+        assert_eq!(
+            kept,
+            Some(second),
+            "the sweep for the closed page keeps its successor"
+        );
+    });
 }
