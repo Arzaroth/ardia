@@ -13,7 +13,19 @@ const FIXTURE_DIRS = {
 };
 const NATIVE = /\.(?:cc|cpp|cxx|c|mm|m)$/;
 const NATIVE_NAMES = /[\w./+-]+\.(?:cc|cpp|cxx|c|mm|m)\b/g;
-const RUNS_PYTHON = /(?:^|\s|\/)python3?(?=\s|$)/;
+const CARGO_RUNNER = "scripts/ci/gpui-tests.py";
+const PREFIX = String.raw`^\s*(?:[{(!'"]\s*|(?:if|then|else|do|exec|env)\s+|timeout\s+\d+\s+|\w+=(?:"[^"]*"|'[^']*'|[^\s"'(]*)\s+|bash\s+-c\s+|launch\s+\S+\s+)*`;
+const PYTHON = new RegExp(`${PREFIX}python3?\\s+(.*)$`);
+const COMPILER = new RegExp(`${PREFIX}(?:c\\+\\+|g\\+\\+|clang\\+\\+)\\s`);
+const FIXTURE_RUNNER = new RegExp(`${PREFIX}(?:bash\\s+)?${FIXTURES.replace(".", "\\.")}(?=\\s|$)`);
+const CARGO_TEST = new RegExp(`${PREFIX}cargo\\s+(?:test|nextest\\s+run)\\s`);
+export const KNOWN_WAYS = [
+  "python3 <file> when the file calls unittest.main(), python3 -m unittest <file or module>, or python3 -m unittest discover -s <its folder>",
+  "a compiler command with -o <binary>, then <binary> itself later in the same script",
+  "launch and launch_cc, while the wrapper's own body runs what it is given or built",
+  "a test already run this way that names the C++ file",
+  `cargo test or cargo nextest run -p <crate> without --no-run, or ${CARGO_RUNNER} macos, linux or windows, for a C++ file a crate's test names`,
+];
 
 const isPythonTest = (path) => /^(?:test_.*|.*_test|.*\.test)\.py$/.test(posix.basename(path));
 const isNativeTest = (path) => NATIVE.test(path) && (/(?:^|\/)tests?\//.test(path) || /_(?:unit|browser)?tests?\.\w+$/.test(path));
@@ -60,60 +72,90 @@ export function runBlocks(yaml) {
   return blocks;
 }
 
-const parsedBlocks = new Map();
+const perText = (compute) => {
+  const known = new Map();
+  return (text) => {
+    if (!known.has(text)) known.set(text, compute(text));
+    return known.get(text);
+  };
+};
 
-function commandsIn(shell) {
-  if (parsedBlocks.has(shell)) return parsedBlocks.get(shell);
+const commandsIn = perText((shell) => {
   const block = [];
-  parsedBlocks.set(shell, block);
   for (const line of shell.replace(/\\\n\s*/g, " ").split("\n")) {
     let dir = ".";
     for (const command of line.replace(/(?:^|\s)#.*$/, "").split(/&&|\|\||[;|]/)) {
       const moved = command.match(/(?:^|[\s'"({])cd\s+["']?([\w./-]+)/);
       if (moved) dir = posix.join(dir, moved[1]);
-      block.push({ command, dir, block });
+      block.push({ command, dir, block, shell, at: block.length });
     }
   }
   return block;
-}
+});
 
-const words = (command) => command.match(/[^\s'"`(){}<>=,]+/g) ?? [];
+const words = perText((command) => command.match(/[^\s'"`(){}<>=,]+/g) ?? []);
+const nativeNames = perText((text) => [...new Set(text.match(NATIVE_NAMES) ?? [])]);
+const importedModules = perText((text) => [...text.matchAll(/^\s*(?:from|import)\s+(\w+)/gm)].map(([, module]) => module));
 
 const globMatches = (glob, name) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`).test(name);
 
-const compiles = (command) => /(?:^|\s|\/)(?:c\+\+|g\+\+|clang\+\+)(?=\s)/.test(command);
-
-function runsItsBinary({ command, block }) {
-  const binary = words(command)[words(command).indexOf("-o") + 1];
-  return words(command).includes("-o") && block.some((other) => words(other.command)[0] === binary);
+function wrapperBody(shell, name) {
+  const body = shell.match(new RegExp(`^( *)${name}\\(\\) \\{\\n([\\s\\S]*?)\\n\\1\\}`, "m"))?.[2];
+  return body ? commandsIn(body) : [];
 }
 
-const runsNativeTest = (entry) => /^\s*launch_cc\s/.test(entry.command)
-  ? entry.block.some((other) => compiles(other.command) && other.command.includes('"$src"') && runsItsBinary(other))
-  : compiles(entry.command) && runsItsBinary(entry);
+function runsItsBinary({ command, block, at }) {
+  const args = words(command);
+  const binary = args.includes("-o") ? args[args.indexOf("-o") + 1] : null;
+  return binary !== null && block.slice(at + 1).some((later) => words(later.command)[0] === binary);
+}
+
+function runsNativeTest(entry) {
+  if (!/^\s*launch_cc\s/.test(entry.command)) return COMPILER.test(entry.command) && runsItsBinary(entry);
+  return wrapperBody(entry.shell, "launch_cc").some((inner) => COMPILER.test(inner.command) && inner.command.includes('"$src"') && runsItsBinary(inner));
+}
 
 function named(word, dir, files) {
   const tail = word.replace(/^\$\{?\w+\}?\//, "").replace(/^\.\//, "");
   return [posix.normalize(tail), posix.join(dir, tail)].find((path) => files.has(path));
 }
 
-function pythonTestsRunBy({ command, dir }, tests, read) {
-  if (!RUNS_PYTHON.test(command)) return [];
-  const args = words(command);
-  const throughUnittest = args.includes("unittest");
-  if (args.includes("discover")) {
+function pythonTestsRunBy({ command, dir, shell }, tests, read) {
+  const python = command.match(PYTHON);
+  if (!python) return [];
+  if (/^\s*launch\s/.test(command) && !wrapperBody(shell, "launch").some((inner) => /^\s*"\$@"/.test(inner.command))) return [];
+  const args = [...words(python[1])];
+  while (/^-[A-Zuv]+$/.test(args[0])) args.shift();
+  if (args[0] !== "-m") {
+    const path = named(args[0] ?? "", dir, new Set(tests));
+    return path && /\bunittest\.main\(/.test(read(path)) ? [path] : [];
+  }
+  if (args[1] !== "unittest") return [];
+  if (args[2] === "discover") {
     const option = (flag) => args[args.indexOf(flag) + 1];
     const start = posix.join(dir, args.includes("-s") ? option("-s") : ".");
     const pattern = args.includes("-p") ? option("-p") : "test*.py";
     return tests.filter((path) => posix.dirname(path) === start && globMatches(pattern, posix.basename(path)));
   }
-  return args.flatMap((word) => {
-    const path = named(word, dir, new Set(tests));
-    if (path) return throughUnittest || /\bunittest\.main\(/.test(read(path)) ? [path] : [];
-    if (word.includes("*")) return tests.filter((test) => globMatches(posix.join(dir, word), test));
+  return args.slice(2).flatMap((word) => {
     const module = posix.join(dir, `${word.split(".")[0]}.py`);
-    return throughUnittest && tests.includes(module) ? [module] : [];
+    return named(word, dir, new Set(tests)) ?? (tests.includes(module) ? [module] : []);
   });
+}
+
+const runsWholeFixtureSuite = ({ command }) => FIXTURE_RUNNER.test(command) && !/--(?:list|pure-python|only)\b/.test(command);
+
+function platformsTestingCrate(crate, commands, read) {
+  const name = read(`${crate}/Cargo.toml`).match(/^name\s*=\s*"([^"]+)"/m)?.[1];
+  return new Set(commands.flatMap(({ command, block }) => {
+    const args = words(command);
+    if (command.match(PYTHON)?.[1].split(/\s+/).find((word) => !word.startsWith("-")) === CARGO_RUNNER) {
+      return [args, ...block.map((other) => words(other.command)).filter(([first]) => first === "args")]
+        .flatMap((list) => list.filter((word) => ["macos", "linux", "windows"].includes(word)));
+    }
+    const runs = CARGO_TEST.test(command) && !/--(?:no-run|doc)\b/.test(command);
+    return runs && args.some((word, at) => word === name && args[at - 1] === "-p") ? ["any"] : [];
+  }));
 }
 
 function reachedCommands({ files, read }) {
@@ -131,7 +173,7 @@ function reachedCommands({ files, read }) {
       commands.push(...commandsIn(text));
     }
   }
-  return { commands, scripts };
+  return commands;
 }
 
 function fixtureTests(tasks, tests) {
@@ -145,7 +187,7 @@ function fixtureTests(tasks, tests) {
 function withImports(python, { files, read }) {
   const reached = new Set(python);
   for (const path of reached) {
-    for (const [, module] of read(path).matchAll(/^\s*(?:from|import)\s+(\w+)/gm)) {
+    for (const module of importedModules(read(path))) {
       const imported = posix.join(posix.dirname(path), `${module}.py`);
       if (files.has(imported)) reached.add(imported);
     }
@@ -179,7 +221,7 @@ const sharedDepth = (left, right) => {
 };
 
 function nativeTestsNamedIn(path, text, tests) {
-  return (text.match(NATIVE_NAMES) ?? []).flatMap((mention) => {
+  return nativeNames(text).flatMap((mention) => {
     const tail = `/${mention.replace(/^(?:\.{0,2}\/)+/, "")}`;
     const ending = tests.filter((test) => `/${test}`.endsWith(tail));
     const nearest = Math.max(...ending.map((test) => sharedDepth(path, test)));
@@ -193,9 +235,9 @@ export function testFilesNothingRuns(repo) {
   const tests = [...repo.files].filter(isStandaloneTest).sort();
   const pythonTests = tests.filter(isPythonTest);
   const nativeTests = tests.filter(isNativeTest);
-  const { commands, scripts } = reachedCommands(repo);
+  const commands = reachedCommands(repo);
   const python = commands.flatMap((command) => pythonTestsRunBy(command, pythonTests, repo.read));
-  if (scripts.has(FIXTURES)) python.push(...fixtureTests(repo.fixtureTasks(), pythonTests));
+  if (commands.some(runsWholeFixtureSuite)) python.push(...fixtureTests(repo.fixtureTasks(), pythonTests));
   const run = new Set(python);
   for (const entry of commands) {
     if (!runsNativeTest(entry)) continue;
@@ -206,7 +248,18 @@ export function testFilesNothingRuns(repo) {
     }
   }
   const crates = new Set(nativeTests.filter((path) => path.startsWith("crates/")).map((path) => path.split("/").slice(0, 2).join("/")));
-  const runners = [...withImports(python, repo), ...[...crates].flatMap((crate) => [...cargoTestSources(crate, repo)])];
+  const cargo = [...crates].flatMap((crate) => {
+    const platforms = platformsTestingCrate(crate, commands, repo.read);
+    const covered = (path) => platforms.has("any") || (path.includes("/macos/") ? platforms.has("macos") : platforms.size > 0);
+    return [...cargoTestSources(crate, repo)].filter(covered);
+  });
+  const runners = [...withImports(python, repo), ...cargo];
   for (const path of runners) nativeTestsNamedIn(path, repo.read(path), nativeTests).forEach((test) => run.add(test));
   return tests.filter((path) => !run.has(path));
+}
+
+export function describeOrphan(repo, path) {
+  const name = posix.basename(path);
+  const naming = reachedCommands(repo).find(({ command }) => words(command).some((word) => word === name || word.endsWith(`/${name}`)));
+  return naming ? `${path}: \`${naming.command.trim()}\` names it, but not in a way known to run it` : `${path}: no command a workflow reaches names it`;
 }

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { ignoredTestSources, isStandaloneTest, repository, runBlocks, testFilesNothingRuns } from "./test-files-run.mjs";
+import { describeOrphan, ignoredTestSources, isStandaloneTest, KNOWN_WAYS, repository, runBlocks, testFilesNothingRuns } from "./test-files-run.mjs";
 
 const DORMANT_SHELL = "covers only the Windows WebUI shell, which no package starts (scripts/windows/windows.md); #5077 deletes both";
 const NOT_RUN = {
@@ -29,7 +29,7 @@ const newOrphans = (edited) => testFilesNothingRuns(edited).filter((path) => !or
 
 test("a workflow, script or Cargo target runs every standalone C++ and Python test", () => {
   const unlisted = orphans.filter((path) => !NOT_RUN[path]);
-  assert.deepEqual(unlisted, [], "nothing runs these tests: run each from a workflow, or from a script, test or Cargo target a workflow runs");
+  assert.deepEqual(unlisted.map((path) => describeOrphan(repo, path)), [], `nothing is known to run these tests. Known ways:\n${KNOWN_WAYS.map((way) => `- ${way}`).join("\n")}\nTeach scripts/ci/test-files-run.mjs a new way rather than listing a test that runs`);
   const stale = Object.keys(NOT_RUN).filter((path) => !orphans.includes(path));
   assert.deepEqual(stale, [], "these are gone or run now, so take them off the list");
 });
@@ -42,6 +42,11 @@ test("unhooking any test the Windows engine inputs workflow launches is reported
     const lost = newOrphans(changed(workflow, (text) => text.replace(`${line}\n`, "")));
     assert.ok(lost.length > 0, `nothing noticed the loss of${line}`);
   }
+});
+
+test("a launcher that drops the Python command it is given is reported", () => {
+  const dropped = changed(".github/workflows/windows-engine-inputs.yml", (text) => text.replace('"$@" >"$logs', 'echo "$@" >"$logs'));
+  assert.ok(newOrphans(dropped).includes("scripts/windows/engine/series_win_test.py"));
 });
 
 test("a launcher that compiles tests without running them is reported", () => {
@@ -78,6 +83,12 @@ test("losing the fixture runner, a suite, an include or a Cargo module is report
   const unhooked = changed(".github/workflows/linux-engine-fixtures.yml", (text) => text.replaceAll("scripts/engine/linux-fixtures.sh", "true"));
   assert.ok(newOrphans(unhooked).length > 200);
 
+  const listed = changed(".github/workflows/linux-engine-fixtures.yml", (text) => text.replaceAll('linux-fixtures.sh --logs "$RUNNER_TEMP/checks"', "linux-fixtures.sh --list"));
+  assert.deepEqual(newOrphans(listed), newOrphans(unhooked), "listing the fixtures doesn't run them");
+
+  const built = changed(".github/workflows/gpui.yml", (text) => text.replace('args=(macos "$RUNNER_TEMP', 'args=(macos-build "$RUNNER_TEMP'));
+  assert.ok(newOrphans(built).includes("crates/ardia-engine/tests/pip_click.cc"), "building a crate's tests doesn't run them");
+
   const token = "engine/chromium/src/chrome/browser/ardia/tests/test_token_policy.py";
   const withoutToken = { ...repo, fixtureTasks: () => fixtureTasks.split("\n").filter((line) => !line.includes("test_token_policy.py")).join("\n") };
   assert.deepEqual(newOrphans(withoutToken), [token, token.replace("test_token_policy.py", "token_policy/scenarios.cc")].sort());
@@ -104,6 +115,10 @@ test("a test file runs only when a command names it, discovers it or enters its 
   assert.ok(!runs("python3 -m unittest discover -s scripts/tool -p 'check_*.py'"));
   assert.ok(!runs("python3 -m unittest discover -s scripts"));
   assert.ok(!runs("cat scripts/tool/test_tool.py"));
+  assert.ok(!runs("echo python3 scripts/tool/test_tool.py"));
+  assert.ok(!runs("python3 -m py_compile scripts/tool/test_tool.py"));
+  assert.ok(!runs("python3 -m pytest --collect-only scripts/tool/test_tool.py"));
+  assert.ok(!runs("python3 scripts/tool/tool.py scripts/tool/test_tool.py"));
   assert.ok(!runs("true # python3 scripts/tool/test_tool.py"));
   assert.ok(!runs("python3 scripts/tool/test_tool.py", "import unittest\n"), "a file with no unittest.main() runs no test on its own");
   assert.ok(runs("python3 -m unittest scripts/tool/test_tool.py", "import unittest\n"));
@@ -119,6 +134,32 @@ test("a test runs through a script only while a workflow reaches that script", (
   assert.deepEqual(testFilesNothingRuns(fixture({ ...files, ".github/workflows/a.yml": step("true") })), ["scripts/tool/thing_test.cc"]);
   const compileOnly = { ...files, "scripts/tool/check.sh": files["scripts/tool/check.sh"].replace(' && "$out"', "") };
   assert.deepEqual(testFilesNothingRuns(fixture(compileOnly)), ["scripts/tool/thing_test.cc"]);
+});
+
+test("a crate's C++ test needs Cargo to run its tests, not only build them", () => {
+  const files = {
+    "crates/tool/Cargo.toml": '[package]\nname = "tool"\n',
+    "crates/tool/tests/probe.rs": 'const SOURCE: &str = "tests/probe.cc";\n',
+    "crates/tool/tests/probe.cc": "",
+  };
+  const orphansOf = (run) => testFilesNothingRuns(fixture({ ...files, ".github/workflows/a.yml": step(run) }));
+  assert.deepEqual(orphansOf("cargo test --locked -p tool"), []);
+  assert.deepEqual(orphansOf("cargo nextest run -p tool"), []);
+  for (const run of ["cargo test -p tool --no-run", "cargo nextest run --no-run -p tool", "cargo test --doc -p tool", "cargo test -p other", "echo cargo test -p tool", "cargo build -p tool"]) {
+    assert.deepEqual(orphansOf(run), ["crates/tool/tests/probe.cc"], run);
+  }
+});
+
+test("a native test's binary has to run after the compile that makes it", () => {
+  const path = "scripts/tool/thing_test.cc";
+  const orphansOf = (run) => testFilesNothingRuns(fixture({ [path]: "", ".github/workflows/a.yml": step(run) }));
+  assert.deepEqual(orphansOf(`c++ ${path} -o /tmp/thing && /tmp/thing`), []);
+  for (const run of [`c++ ${path} -o /tmp/thing`, `/tmp/thing && c++ ${path} -o /tmp/thing`, `c++ ${path} -o /tmp/thing && echo /tmp/thing`, `c++ -fsyntax-only ${path}`, `my_wrapper ${path} /tmp/thing`]) {
+    assert.deepEqual(orphansOf(run), [path], run);
+  }
+  const unknown = fixture({ [path]: "", ".github/workflows/a.yml": step(`my_wrapper ${path} /tmp/thing`) });
+  assert.equal(describeOrphan(unknown, path), `${path}: \`my_wrapper ${path} /tmp/thing\` names it, but not in a way known to run it`);
+  assert.match(describeOrphan(fixture({ [path]: "", ".github/workflows/a.yml": step("true") }), path), /no command a workflow reaches names it/);
 });
 
 test("run blocks end where their indentation does", () => {

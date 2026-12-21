@@ -65,8 +65,10 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   watches is checked too (`scripts/gpui-invariants.test.mjs` runs in `checks.yml` `repo` / `test:root`).
   It also runs `scripts/ci/test-files-run.test.mjs`, which fails when a C++ or Python test under `engine/`, `scripts/` or
   `crates/` isn't run by a workflow, by a script or test a workflow reaches, or by a Cargo target. A path filter, a
-  sparse checkout, a compile whose binary never runs, or `python3 x_test.py` on a file without `unittest.main()` doesn't
-  count as running it. It also fails on a source in a test folder that git ignores (a stub under `build/`, say), since a
+  sparse checkout, a compile whose binary never runs, `cargo test --no-run`, `py_compile`, or `python3 x_test.py` on a
+  file without `unittest.main()` doesn't count as running it. Neither does a command form it doesn't know: the failure
+  prints the forms it knows, and a new wrapper is added to `scripts/ci/test-files-run.mjs`. For a C++ file that a Python
+  or Rust test names, it checks that the naming test runs, not that the test executes what it compiled. It also fails on a source in a test folder that git ignores (a stub under `build/`, say), since a
   test that reads it passes only in your checkout: write that file to a scratch folder from the test. Wire a new
   test up rather than adding it to that file's `NOT_RUN` list, which takes a reason per entry and rejects stale ones.
   `scripts/ci/apt-update.test.mjs` beside it wants `--allow-releaseinfo-change` on every `sudo apt-get update`.
