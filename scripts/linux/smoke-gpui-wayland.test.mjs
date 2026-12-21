@@ -526,7 +526,7 @@ test("a refused full screen fails the Wayland smoke with the page's reason", asy
 });
 
 test("a page that leaves full screen as soon as it enters fails the Wayland smoke", async (t) => {
-  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { fullScreen: "dropped" }) }), /full screen: Enter in the page's field called requestFullscreen\(\), and the page left full screen at once/);
+  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { fullScreen: "dropped" }) }), /full screen: Enter in the page's field called requestFullscreen\(\), and the page left full screen at once \(sway holds Ardia's window out of full screen \(fullscreen_mode 0\) at 1280x1024, focused; page events: viewport 1000x900 -> fullscreen true -> fullscreen false\)/);
 });
 
 test("a full-screen page that stays at its windowed size fails the Wayland smoke", async (t) => {
