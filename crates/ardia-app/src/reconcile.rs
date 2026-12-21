@@ -6320,6 +6320,116 @@ mod tests {
     }
 
     #[test]
+    fn a_key_a_linux_page_leaves_alone_that_ardia_runs_nothing_for_never_reaches_chromiums_hidden_window()
+     {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        let press = |key_code: u16, characters: &str, modifiers: Modifiers| KeyEvent {
+            kind: KeyEventKind::Down,
+            key_code,
+            characters: String::new(),
+            characters_ignoring_modifiers: characters.to_owned(),
+            modifiers,
+            is_repeat: false,
+        };
+        let ctrl = Modifiers::CONTROL;
+        let shift = Modifiers::SHIFT;
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        h.app.take_effects();
+        let handle = |event: &KeyEvent| {
+            ardia_engine::HostPolicy::handle_key(&policy, engine_window, event)
+        };
+        for (event, what) in [
+            (press(0x4B, "k", ctrl), "Ctrl+K, Chromium's search box"),
+            (press(0x75, "", shift), "Shift+F6"),
+            (press(0x70, "", Modifiers::NONE), "F1, Chromium's help tab"),
+            (press(0x79, "", Modifiers::NONE), "F10"),
+            (press(0x73, "", ctrl), "Ctrl+F4, which closes Chromium's tab"),
+            (press(0x24, "", Modifiers::OPTION), "Alt+Home, Chromium's home page"),
+            (press(0x46, "f", Modifiers::OPTION), "Alt+F, Chromium's menu"),
+        ] {
+            assert!(
+                handle(&event),
+                "{what} is answered here, so Chromium runs nothing in the hidden window"
+            );
+            assert!(h.app.take_effects().is_empty(), "{what} runs no command");
+        }
+        let mut released = press(0x4B, "k", ctrl);
+        released.kind = KeyEventKind::Up;
+        for (event, what) in [
+            (press(0x43, "c", ctrl), "Ctrl+C"),
+            (press(0x58, "x", ctrl), "Ctrl+X"),
+            (press(0x56, "v", ctrl), "Ctrl+V"),
+            (press(0x56, "V", ctrl | shift), "Ctrl+Shift+V"),
+            (press(0x41, "a", ctrl), "Ctrl+A"),
+            (press(0x46, "f", ctrl), "Ctrl+F"),
+            (press(0x47, "g", ctrl), "Ctrl+G"),
+            (press(0x47, "G", ctrl | shift), "Ctrl+Shift+G"),
+            (press(0x72, "", Modifiers::NONE), "F3"),
+            (press(0x72, "", shift), "Shift+F3"),
+            (press(0x50, "p", ctrl), "Ctrl+P"),
+            (press(0x50, "P", ctrl | shift), "Ctrl+Shift+P"),
+            (press(0x45, "e", ctrl), "Ctrl+E"),
+            (press(0x74, "", ctrl), "Ctrl+F5"),
+            (press(0x76, "", Modifiers::NONE), "F7"),
+            (press(0x6B, "", ctrl), "Ctrl+numpad plus, Chromium's zoom in"),
+            (press(0x6D, "", ctrl), "Ctrl+numpad minus, Chromium's zoom out"),
+            (press(0x43, "\u{441}", ctrl), "Ctrl+C on a Cyrillic layout"),
+            (press(0x4B, "k", Modifiers::NONE), "a plain K"),
+            (press(0x10, "", shift), "Shift alone"),
+            (released, "a key release"),
+        ] {
+            assert!(
+                !handle(&event),
+                "{what} stays with the page and Chromium's own commands"
+            );
+        }
+        assert!(h.app.take_effects().is_empty());
+    }
+
+    #[test]
+    fn a_cleared_shortcut_a_linux_page_leaves_alone_is_not_chromiums_to_run() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        let ctrl_d = KeyEvent {
+            kind: KeyEventKind::Down,
+            key_code: 0x44,
+            characters: String::new(),
+            characters_ignoring_modifiers: "d".to_owned(),
+            modifiers: Modifiers::CONTROL,
+            is_repeat: false,
+        };
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        h.app.take_effects();
+        assert!(ardia_engine::HostPolicy::handle_key(
+            &policy,
+            engine_window,
+            &ctrl_d
+        ));
+        let effects = h.app.take_effects();
+        let [ShellEffect::RunPageShortcut { command, .. }] = effects.as_slice() else {
+            panic!("Ctrl+D runs Ardia's bookmark command: {effects:?}");
+        };
+        assert_eq!(command, "bookmarkPage");
+        h.app
+            .dispatch_action(Action::SetShortcut {
+                id: "bookmarkPage".into(),
+                shortcut: None,
+            })
+            .expect("the shortcut can be cleared");
+        h.app.take_effects();
+        assert!(
+            ardia_engine::HostPolicy::handle_key(&policy, engine_window, &ctrl_d),
+            "a cleared Ctrl+D is not Chromium's bookmark bubble in the hidden window"
+        );
+        assert!(h.app.take_effects().is_empty());
+    }
+
+    #[test]
     fn a_windows_page_hands_unhandled_reload_and_find_keys_to_its_window() {
         use ardia_engine::Modifiers;
 

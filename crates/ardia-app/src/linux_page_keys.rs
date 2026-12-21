@@ -212,6 +212,45 @@ pub fn chromium_keeps_unhandled(command: &str) -> bool {
         || CHROMIUM_RUNS_ON_LINUX_PAGES.contains(&command)
 }
 
+const CTRL: Modifiers = Modifiers::CONTROL;
+const CTRL_SHIFT: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
+const SHIFT: Modifiers = Modifiers::SHIFT;
+const BARE: Modifiers = Modifiers::NONE;
+
+const CHROMIUM_KEEPS_KEYS: &[(u16, Modifiers)] = &[
+    (0x43, CTRL),
+    (0x58, CTRL),
+    (0x56, CTRL),
+    (0x56, CTRL_SHIFT),
+    (0x41, CTRL),
+    (0x46, CTRL),
+    (0x47, CTRL),
+    (0x47, CTRL_SHIFT),
+    (0x72, BARE),
+    (0x72, SHIFT),
+    (0x50, CTRL),
+    (0x50, CTRL_SHIFT),
+    (0x53, CTRL),
+    (0x76, BARE),
+    (0x74, CTRL),
+    (0x6B, CTRL),
+    (0x6D, CTRL),
+];
+
+pub fn chromium_keeps_key(event: &KeyEvent) -> bool {
+    CHROMIUM_KEEPS_KEYS.contains(&(event.key_code, event.modifiers.chord()))
+}
+
+pub fn claims_unbound_key(
+    platform: ardia_state::shortcuts::Platform,
+    reach: ardia_ui::keybindings::PageKeyReach,
+    event: &KeyEvent,
+) -> bool {
+    platform == ardia_state::shortcuts::Platform::Linux
+        && reach == ardia_ui::keybindings::PageKeyReach::Unhandled
+        && !chromium_keeps_key(event)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

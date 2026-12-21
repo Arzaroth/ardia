@@ -428,7 +428,7 @@ impl AppCoordinator {
             little_ardia,
             reach,
         ) else {
-            return false;
+            return crate::linux_page_keys::claims_unbound_key(platform, reach, event);
         };
         if platform == Platform::Windows {
             if ardia_ui::keybindings::is_reserved_on(platform, &command) {
