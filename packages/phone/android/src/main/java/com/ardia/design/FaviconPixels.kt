@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import com.ardia.research.ResearchAddressPolicy
 import com.ardia.research.ResearchDns
 import com.ardia.research.ResearchFetch
+import com.ardia.research.ResponseTooLarge
 import java.io.ByteArrayOutputStream
 import javax.net.SocketFactory
 import kotlinx.coroutines.CancellationException
@@ -73,17 +74,19 @@ class HttpFaviconFetcher(
     private val timeoutMillis: Long = TIMEOUT_MILLIS,
     cache: Cache? = null,
 ) {
-    private val publicWeb = ResearchFetch(ResearchDns(names), sockets, cache)
+    private val publicWeb = ResearchFetch(ResearchDns(names), sockets, cache, MAX_BYTES.toLong())
 
     suspend fun fetch(url: String): ByteArray? = (answer(url) as? FaviconAnswer.Found)?.bytes
 
     suspend fun answer(url: String): FaviconAnswer {
         val icon = runCatching { url.toHttpUrlOrNull() }.getOrNull() ?: return FaviconAnswer.Gone
-        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").build() }.getOrNull() ?: return FaviconAnswer.Gone
+        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").header("Accept-Encoding", "identity").build() }.getOrNull() ?: return FaviconAnswer.Gone
         return try {
             publicWeb.exchange(request, timeoutMillis, ::isPublicWeb, ::read)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: ResponseTooLarge) {
+            FaviconAnswer.Gone
         } catch (_: Exception) {
             FaviconAnswer.Unreachable
         }
@@ -93,7 +96,7 @@ class HttpFaviconFetcher(
         (url.scheme == "http" || url.scheme == "https") && url.username.isEmpty() && url.password.isEmpty() && ResearchAddressPolicy.allowsHost(url.host)
 
     private fun read(response: Response): FaviconAnswer {
-        if (response.code in 400..499) return FaviconAnswer.Gone
+        if (response.code in 400..499 && response.code !in RETRYABLE) return FaviconAnswer.Gone
         if (!response.isSuccessful) return FaviconAnswer.Unreachable
         val body = response.body ?: return FaviconAnswer.Unreachable
         if (body.contentLength() > MAX_BYTES) return FaviconAnswer.Gone
@@ -113,6 +116,7 @@ class HttpFaviconFetcher(
     companion object {
         const val TIMEOUT_MILLIS = 8_000L
         const val MAX_BYTES = 1_048_576
+        private val RETRYABLE = setOf(408, 425, 429)
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36"
     }

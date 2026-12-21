@@ -41,12 +41,16 @@ import com.ardia.browser.ImageTrim
 import com.ardia.design.FaviconAnswer
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import androidx.compose.ui.platform.LocalDensity
@@ -114,20 +118,30 @@ fun BarIconButton(
     }
 }
 
-class PageImageCache(fetcher: () -> HttpFaviconFetcher) {
+class PageImageCache(
+    private val decode: (ByteArray, Int) -> ImageBitmap? = { bytes, side -> FaviconPixels.decode(bytes, side)?.asImageBitmap() },
+    private val newFetcher: () -> HttpFaviconFetcher,
+) {
+    private class Session(newFetcher: () -> HttpFaviconFetcher) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val fetcher by lazy(newFetcher)
+        val missing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    }
+
     private val memory = LruCache<String, ImageBitmap>(128)
     private val images = ImageTrim(memory::evictAll)
-    private val missing = HashSet<String>()
-    private val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val fetcher by lazy(fetcher)
+
+    @Volatile
+    private var session = Session(newFetcher)
 
     fun trimImages(level: Int) = images.trim(level)
 
     fun forget() {
+        val ended = session
+        session = Session(newFetcher)
+        ended.scope.cancel()
         trimImages(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
-        synchronized(missing) { missing.clear() }
-        inFlight.clear()
     }
 
     private fun keyOf(url: String, longestSide: Int): String = "$url#$longestSide"
@@ -137,37 +151,46 @@ class PageImageCache(fetcher: () -> HttpFaviconFetcher) {
     suspend fun load(url: String, longestSide: Int): ImageBitmap? {
         val key = keyOf(url, longestSide)
         cached(url, longestSide)?.let { return it }
-        if (synchronized(missing) { url in missing }) return null
         val started = images.generation
-        val deferred = inFlight.computeIfAbsent(key) {
-            ioScope.async(start = CoroutineStart.LAZY) { fetch(url, longestSide, started) }
+        val owner = session
+        if (url in owner.missing) return null
+        val deferred = owner.inFlight.computeIfAbsent(key) {
+            owner.scope.async(start = CoroutineStart.LAZY) { fetch(owner, url, longestSide, started) }
         }
-        deferred.invokeOnCompletion { inFlight.remove(key, deferred) }
-        return deferred.await()
-    }
-
-    private suspend fun fetch(url: String, longestSide: Int, started: Long): ImageBitmap? = when (val answer = fetcher.answer(url)) {
-        is FaviconAnswer.Found -> runCatching { FaviconPixels.decode(answer.bytes, longestSide)?.asImageBitmap() }.getOrNull()
-            ?.also { image -> images.retain(started) { memory.put(keyOf(url, longestSide), image) } }
-        FaviconAnswer.Gone -> {
-            images.retain(started) { synchronized(missing) { missing.add(url) } }
+        deferred.invokeOnCompletion { owner.inFlight.remove(key, deferred) }
+        val image = try {
+            deferred.await()
+        } catch (ended: CancellationException) {
+            currentCoroutineContext().ensureActive()
             null
         }
-        FaviconAnswer.Unreachable -> null
+        return image.takeIf { owner === session }
+    }
+
+    private suspend fun fetch(owner: Session, url: String, longestSide: Int, started: Long): ImageBitmap? {
+        val answer = owner.fetcher.answer(url)
+        currentCoroutineContext().ensureActive()
+        return when (answer) {
+            is FaviconAnswer.Found -> runCatching { decode(answer.bytes, longestSide) }.getOrNull()
+                ?.also { image -> images.retain(started) { memory.put(keyOf(url, longestSide), image) } }
+            FaviconAnswer.Gone -> {
+                owner.missing.add(url)
+                null
+            }
+            FaviconAnswer.Unreachable -> null
+        }
     }
 }
 
 object FaviconCache {
     @Volatile
     private var diskCacheDir: File? = null
-
-    @Volatile
     private var httpCache: Cache? = null
-    private val regular = PageImageCache {
-        httpCache = diskCacheDir?.let { Cache(it, 8L * 1024 * 1024) }
-        HttpFaviconFetcher(cache = httpCache)
-    }
+    private val regular = PageImageCache { HttpFaviconFetcher(cache = disk()) }
     private val privately = PageImageCache { HttpFaviconFetcher() }
+
+    @Synchronized
+    private fun disk(): Cache? = httpCache ?: diskCacheDir?.let { Cache(it, 8L * 1024 * 1024) }?.also { httpCache = it }
 
     private fun imagesFor(isPrivate: Boolean): PageImageCache = if (isPrivate) privately else regular
 
@@ -185,14 +208,7 @@ object FaviconCache {
     suspend fun clear() {
         regular.forget()
         privately.forget()
-        withContext(Dispatchers.IO) {
-            val active = httpCache
-            if (active != null) {
-                runCatching { active.evictAll() }
-            } else {
-                runCatching { diskCacheDir?.listFiles()?.forEach { it.deleteRecursively() } }
-            }
-        }
+        withContext(Dispatchers.IO) { runCatching { disk()?.evictAll() } }
     }
 
     fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)

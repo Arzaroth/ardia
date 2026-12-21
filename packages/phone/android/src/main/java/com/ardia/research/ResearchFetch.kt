@@ -1,5 +1,6 @@
 package com.ardia.research
 
+import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.ProtocolException
@@ -18,11 +19,40 @@ import okhttp3.Call
 import okhttp3.CookieJar
 import okhttp3.Dns
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 
 class ResearchAddressRefused : UnknownHostException("refused: not a public address")
+
+class ResponseTooLarge : IOException("refused: the response is too large")
+
+private class BodyLimit(private val mostBytes: Long) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val response = chain.proceed(chain.request())
+        val body = response.body ?: return response
+        val limited = object : ForwardingSource(body.source()) {
+            private var left = if (body.contentLength() > mostBytes) -1 else mostBytes
+
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                val read = if (left < 0) 0 else super.read(sink, minOf(byteCount, left + 1))
+                if (read > left) {
+                    left = -1
+                    chain.call().cancel()
+                    throw ResponseTooLarge()
+                }
+                if (read > 0) left -= read
+                return read
+            }
+        }
+        return response.newBuilder().body(limited.buffer().asResponseBody(body.contentType(), body.contentLength())).build()
+    }
+}
 
 class ResearchDns(private val resolver: Dns = Dns.SYSTEM) : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
@@ -33,7 +63,7 @@ class ResearchDns(private val resolver: Dns = Dns.SYSTEM) : Dns {
     }
 }
 
-class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketFactory? = null, cache: Cache? = null) {
+class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketFactory? = null, cache: Cache? = null, mostBytes: Long? = null) {
     private val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
         .cache(cache)
@@ -42,6 +72,7 @@ class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketF
         .followSslRedirects(false)
         .dns(dns)
         .apply { if (socketFactory != null) socketFactory(socketFactory) }
+        .apply { if (mostBytes != null) addNetworkInterceptor(BodyLimit(mostBytes)) }
         .build()
 
     suspend fun <T> exchange(request: Request, timeoutMillis: Long, allowsHop: (HttpUrl) -> Boolean = ResearchAddressPolicy::allowsUrl, read: (Response) -> T): T = coroutineScope {

@@ -1,10 +1,12 @@
 package com.ardia.android.ui
 
+import androidx.compose.ui.graphics.ImageBitmap
 import com.ardia.design.FaviconAnswer
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
 import java.io.File
 import java.io.IOException
+import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -14,17 +16,26 @@ import java.net.UnknownHostException
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.Cache
 import okhttp3.Dns
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -105,6 +116,24 @@ class PageImageFetchTest {
     }
 
     @Test
+    fun anOversizedImageIsCutOffBeforeTheCacheCanStoreTheRest() {
+        val folder = Files.createTempDirectory("icons").toFile()
+        try {
+            Cache(folder, 64L shl 20).use { cache ->
+                for (declaresLength in listOf(true, false)) {
+                    web.serve("icons.example/huge", ByteArray(HUGE), declaresLength = declaresLength)
+                    assertEquals(FaviconAnswer.Gone, answer("http://icons.example/huge", cache))
+                    assertEquals("declared $declaresLength", 0, cache.writeSuccessCount())
+                    assertFalse(cache.urls().hasNext())
+                    assertTrue("declared $declaresLength", web.sent.poll(5, TimeUnit.SECONDS)!! < HUGE)
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun hugeDimensionsAreRefusedBeforeDecoding() {
         assertNotNull(FaviconPixels.sampleFor(FaviconPixels.MAXIMUM_SIDE, FaviconPixels.MAXIMUM_SIDE, 96))
         for ((width, height) in listOf(FaviconPixels.MAXIMUM_SIDE + 1 to 16, 16 to FaviconPixels.MAXIMUM_SIDE + 1, Int.MAX_VALUE to Int.MAX_VALUE, -1 to -1, 0 to 0)) {
@@ -121,6 +150,10 @@ class PageImageFetchTest {
         web.serve("icons.example/broken", icon, status = "503 Unavailable")
         assertEquals(FaviconAnswer.Gone, answer("http://icons.example/none"))
         assertEquals(FaviconAnswer.Unreachable, answer("http://icons.example/broken"))
+        for (status in listOf(408, 425, 429, 500, 502, 503, 504)) {
+            web.serve("icons.example/$status", icon, status = "$status Later")
+            assertEquals("$status", FaviconAnswer.Unreachable, answer("http://icons.example/$status"))
+        }
         assertEquals(FaviconAnswer.Unreachable, answer("http://unknown.example/a.png"))
     }
 
@@ -162,7 +195,106 @@ class PageImageFetchTest {
     }
 }
 
+class PageImageCacheTest {
+    private val url = "http://icons.example/a.png"
+    private val icon = "icon bytes".toByteArray()
+    private val image = Proxy.newProxyInstance(ImageBitmap::class.java.classLoader, arrayOf(ImageBitmap::class.java)) { _, _, _ -> null } as ImageBitmap
+    private val web = LoopbackWeb()
+    private val decoded = AtomicInteger()
+    private var whileDecoding = {}
+    private val cache = PageImageCache({ _, _ -> image.also { decoded.incrementAndGet(); whileDecoding() } }) {
+        HttpFaviconFetcher(names = web.names, sockets = web.sockets, timeoutMillis = 30_000)
+    }
+
+    @After
+    fun close() = web.close()
+
+    @Test
+    fun aLoadDeliversItsImage() = runBlocking {
+        web.serve("icons.example/a.png", icon)
+        assertSame(image, cache.load(url, 96))
+    }
+
+    @Test
+    fun endingIncognitoDuringARequestStopsIt() = runBlocking {
+        web.serve("icons.example/a.png", icon)
+        val answers = web.hold("icons.example/a.png")
+        val loads = List(3) { async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { cache.load(url, 96) } }
+        assertTrue(answers.arrived.await(5, TimeUnit.SECONDS))
+        cache.forget()
+        withTimeout(5_000) { for (load in loads) assertNull(load.await()) }
+        answers.release.countDown()
+        assertEquals(listOf("icons.example/a.png"), web.requested)
+        assertEquals(0, decoded.get())
+    }
+
+    @Test
+    fun endingIncognitoBeforeARedirectArrivesNeverFollowsIt() = runBlocking {
+        web.redirect("icons.example/a.png", "http://cdn.example/a.png")
+        web.serve("cdn.example/a.png", icon)
+        val answers = web.hold("icons.example/a.png")
+        val load = async(Dispatchers.IO) { cache.load(url, 96) }
+        assertTrue(answers.arrived.await(5, TimeUnit.SECONDS))
+        cache.forget()
+        answers.release.countDown()
+        withTimeout(5_000) { assertNull(load.await()) }
+        assertEquals(listOf("icons.example/a.png"), web.requested)
+        assertEquals(0, decoded.get())
+    }
+
+    @Test
+    fun endingIncognitoWhileARedirectIsResolvedNeverConnects() = runBlocking {
+        web.redirect("icons.example/a.png", "http://cdn.example/a.png")
+        web.serve("cdn.example/a.png", icon)
+        web.beforeLookup = { host -> if (host == "cdn.example") cache.forget() }
+        withTimeout(5_000) { assertNull(cache.load(url, 96)) }
+        assertEquals(listOf("icons.example/a.png"), web.requested)
+        assertEquals(1, web.connections.get())
+        assertEquals(0, decoded.get())
+    }
+
+    @Test
+    fun anImageDecodedAsIncognitoEndsIsNotDelivered() = runBlocking {
+        web.serve("icons.example/a.png", icon)
+        whileDecoding = cache::forget
+        assertNull(withTimeout(5_000) { cache.load(url, 96) })
+        whileDecoding = {}
+        assertSame(image, cache.load(url, 96))
+    }
+
+    @Test
+    fun aTemporaryRefusalIsAskedAgainAndAMissingIconIsNot() = runBlocking {
+        for (status in listOf("408 Request Timeout", "429 Too Many Requests", "503 Service Unavailable")) {
+            web.serve("icons.example/a.png", icon, status = status)
+            assertNull(status, cache.load(url, 96))
+            web.serve("icons.example/a.png", icon)
+            assertSame(status, image, cache.load(url, 96))
+        }
+        assertNull(cache.load("http://icons.example/none", 96))
+        web.serve("icons.example/none", icon)
+        assertNull(cache.load("http://icons.example/none", 48))
+        assertEquals(1, web.requested.count { it == "icons.example/none" })
+        cache.forget()
+        assertSame(image, cache.load("http://icons.example/none", 96))
+    }
+}
+
+private const val HUGE = 32 shl 20
+
 private class LoopbackWeb : AutoCloseable {
+    class Held {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+    }
+
+    private val held = ConcurrentHashMap<String, Held>()
+    val sent = LinkedBlockingQueue<Int>()
+
+    @Volatile
+    var beforeLookup: (String) -> Unit = {}
+
+    fun hold(address: String): Held = Held().also { held[address] = it }
+
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     private val replies = ConcurrentHashMap<String, ByteArray>()
     private val turns = AtomicInteger()
@@ -170,7 +302,7 @@ private class LoopbackWeb : AutoCloseable {
     val connections = AtomicInteger()
 
     val names = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> = when (hostname) {
+        override fun lookup(hostname: String): List<InetAddress> = when (hostname.also(beforeLookup)) {
             "icons.example", "cdn.example" -> listOf(public)
             "private.example" -> listOf(InetAddress.getByName("10.0.0.5"))
             "mixed.example" -> listOf(public, InetAddress.getByName("127.0.0.1"))
@@ -219,7 +351,21 @@ private class LoopbackWeb : AutoCloseable {
         val headers = generateSequence { reader.readLine()?.takeIf(String::isNotEmpty) }.toList()
         val address = headers.first { line -> line.startsWith("Host:", ignoreCase = true) }.substringAfter(':').trim() + path
         requested += address
-        it.getOutputStream().write(replies[address] ?: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+        held[address]?.run {
+            arrived.countDown()
+            release.await(20, TimeUnit.SECONDS)
+        }
+        val reply = replies[address] ?: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()
+        var written = 0
+        try {
+            while (written < reply.size) {
+                val part = minOf(16_384, reply.size - written)
+                it.getOutputStream().write(reply, written, part)
+                written += part
+            }
+        } finally {
+            sent += written
+        }
     }
 
     override fun close() {
