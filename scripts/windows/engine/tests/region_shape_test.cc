@@ -299,6 +299,19 @@ void TestARegionTheWindowRefusesIsDeletedAndThePageLeftWhole() {
   assert(gdi.window_region == 0);
 }
 
+void TestARegionTheWindowRefusesIsReportedEvenWhenTheWindowKeepsItsOldRegion() {
+  FakeGdi gdi;
+  assert(Apply(gdi, 800, 600, Even(12), Cuts(2)));
+  const int previous = gdi.window_region;
+  assert(previous != 0);
+  gdi.fail_set = true;
+  gdi.fail_clear = true;
+  assert(!Apply(gdi, 800, 600, Even(12), Cuts(2)));
+  assert(gdi.live.empty());
+  assert(gdi.clears == 1);
+  assert(gdi.window_region == previous);
+}
+
 void TestAThousandRefusedPlacementsLeakNoRegion() {
   FakeGdi gdi;
   gdi.fail_set = true;
@@ -381,6 +394,7 @@ int main() {
   TestOnlyTheSharedCornersOfThePageAreCutAway();
   TestAShapeIsHandedToTheWindowOnceAndNothingIsLeftOver();
   TestARegionTheWindowRefusesIsDeletedAndThePageLeftWhole();
+  TestARegionTheWindowRefusesIsReportedEvenWhenTheWindowKeepsItsOldRegion();
   TestAThousandRefusedPlacementsLeakNoRegion();
   TestAFailedBaseRegionIsReportedAndTheStaleShapeDropped();
   TestAFailedCutNeverReachesTheWindowHalfMade();
