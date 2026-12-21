@@ -1,8 +1,11 @@
+mod activity;
 mod counters;
+mod limits;
 mod waits;
 
 use super::{Deciding, began_in_period, current_period, ns_at};
 use crate::FrameSlot;
+pub use activity::FrameActivity;
 pub(crate) use counters::fps_totals;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -13,104 +16,8 @@ use std::time::{Duration, Instant};
 const CAPACITY: usize = 128;
 const IN_FLIGHT: usize = 8;
 const MAX_INTERVAL_NS: u64 = 2_000_000_000;
-const REPORT_WINDOW_NS: u64 = 60_000_000_000;
-const REPORTS_PER_WINDOW: usize = 6;
 static REPORTING: AtomicBool = AtomicBool::new(false);
 static EVENTS: Mutex<VecDeque<DropEvent>> = Mutex::new(VecDeque::new());
-static LIMITS: Mutex<[ReportLimit; 2]> = Mutex::new([ReportLimit::EMPTY; 2]);
-
-#[derive(Clone, Copy)]
-struct ReportLimit {
-    at_ns: [u64; REPORTS_PER_WINDOW],
-    next: usize,
-    filled: usize,
-    skipped: u64,
-}
-
-impl ReportLimit {
-    const EMPTY: Self = Self {
-        at_ns: [0; REPORTS_PER_WINDOW],
-        next: 0,
-        filled: 0,
-        skipped: 0,
-    };
-
-    fn admit(&mut self, at_ns: u64) -> Option<u64> {
-        if self.filled == REPORTS_PER_WINDOW
-            && at_ns.saturating_sub(self.at_ns[self.next]) < REPORT_WINDOW_NS
-        {
-            self.skipped = self.skipped.saturating_add(1);
-            return None;
-        }
-        self.at_ns[self.next] = at_ns;
-        self.next = (self.next + 1) % REPORTS_PER_WINDOW;
-        self.filled = (self.filled + 1).min(REPORTS_PER_WINDOW);
-        Some(std::mem::take(&mut self.skipped))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Enqueued {
-    Queued,
-    Capped,
-    Lost,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FrameActivity {
-    ProfileSwipe,
-    TabDrag,
-    Scroll,
-    Animation,
-    Keyboard,
-    Click,
-    Pointer,
-    Gesture,
-    Drag,
-    Redraw,
-}
-
-impl FrameActivity {
-    const ALL: [Self; 10] = [
-        Self::ProfileSwipe,
-        Self::TabDrag,
-        Self::Scroll,
-        Self::Animation,
-        Self::Keyboard,
-        Self::Click,
-        Self::Pointer,
-        Self::Gesture,
-        Self::Drag,
-        Self::Redraw,
-    ];
-
-    pub fn from_input(kind: &str) -> Option<Self> {
-        Some(match kind {
-            "key_down" | "key_up" | "modifiers_changed" => Self::Keyboard,
-            "mouse_down" | "mouse_up" | "mouse_pressure" | "long_press" => Self::Click,
-            "mouse_move" | "mouse_exited" => Self::Pointer,
-            "scroll" => Self::Scroll,
-            "pinch" | "back_gesture" | "touch" => Self::Gesture,
-            "drag" | "touch_drag" | "file_drop" => Self::Drag,
-            _ => return None,
-        })
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::ProfileSwipe => "profile_swipe",
-            Self::TabDrag => "tab_drag",
-            Self::Scroll => "scroll",
-            Self::Animation => "animation",
-            Self::Keyboard => "keyboard",
-            Self::Click => "click",
-            Self::Pointer => "pointer",
-            Self::Gesture => "gesture",
-            Self::Drag => "drag",
-            Self::Redraw => "redraw",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FpsTotals {
@@ -207,7 +114,7 @@ pub(super) fn cadence_bytes() -> usize {
     counters::bytes()
         + std::mem::size_of_val(&REPORTING)
         + std::mem::size_of_val(&EVENTS)
-        + std::mem::size_of_val(&LIMITS)
+        + limits::bytes()
 }
 
 #[derive(Clone, Copy)]
@@ -315,7 +222,7 @@ pub(crate) fn report_fps(enabled: bool) {
         queue.reserve(additional);
     } else {
         queue.clear();
-        *LIMITS.lock() = [ReportLimit::EMPTY; 2];
+        limits::reset();
     }
     REPORTING.store(enabled, Ordering::Release);
 }
@@ -563,7 +470,7 @@ impl FrameCadence {
                 && prev.budget_ns == budget_ns
                 && prev.activity == activity
                 && stamp.saturating_sub(submitted) < 100_000_000
-        }) && self.enqueue(demand, activity, false, 0, 0) != Enqueued::Lost
+        }) && self.enqueue(demand, activity, false, 0, 0)
         {
             stream.last_slow_report = Some((demand, stamp));
         }
@@ -656,16 +563,16 @@ impl FrameCadence {
         displayed: bool,
         gap_us: u64,
         missed: u64,
-    ) -> Enqueued {
+    ) -> bool {
         if !REPORTING.load(Ordering::Acquire) {
-            return Enqueued::Lost;
+            return false;
         }
         if let Some(mut events) = EVENTS.try_lock()
             && REPORTING.load(Ordering::Relaxed)
             && events.len() < CAPACITY
         {
-            let Some(skipped) = LIMITS.lock()[usize::from(gap_us != 0)].admit(frame.at_ns) else {
-                return Enqueued::Capped;
+            let Some(skipped) = limits::admit(gap_us != 0, frame.at_ns) else {
+                return true;
             };
             let wake = events.is_empty();
             events.push_back(DropEvent {
@@ -681,9 +588,9 @@ impl FrameCadence {
             if wake {
                 crate::wake_reporter();
             }
-            return Enqueued::Queued;
+            return true;
         }
-        Enqueued::Lost
+        false
     }
 }
 
