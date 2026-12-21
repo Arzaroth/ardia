@@ -122,6 +122,23 @@ pub struct BillingSubscription {
     pub updated_at_ms: i64,
 }
 
+impl BillingSubscription {
+    pub fn has_ended(&self) -> bool {
+        matches!(self.status.as_str(), "canceled" | "incomplete_expired")
+    }
+
+    pub fn accepts_event(&self, subscription_id: &str, created: i64, can_replace: bool) -> bool {
+        if created < self.last_event_created {
+            return false;
+        }
+        match self.stripe_subscription_id.as_deref() {
+            None => true,
+            Some(id) if id == subscription_id => !self.has_ended(),
+            Some(_) => can_replace && self.has_ended(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PairConfirmInput {
     pub chain_tag: String,
@@ -2151,59 +2168,27 @@ impl RelayStore {
 
     pub async fn find_billing_chain_tag(
         &self,
-        subscription_id: Option<&str>,
-        customer_id: Option<&str>,
+        subscription_id: &str,
     ) -> Result<Option<String>, StoreError> {
         match self {
-            RelayStore::Memory(mem) => {
-                let state = mem.state.read();
-                if let Some(sub_id) = subscription_id
-                    && let Some(found) = state
-                        .billing_subscriptions
-                        .values()
-                        .find(|b| b.stripe_subscription_id.as_deref() == Some(sub_id))
-                {
-                    return Ok(Some(found.chain_tag.clone()));
-                }
-                if let Some(cus_id) = customer_id
-                    && let Some(found) = state
-                        .billing_subscriptions
-                        .values()
-                        .find(|b| b.stripe_customer_id.as_deref() == Some(cus_id))
-                {
-                    return Ok(Some(found.chain_tag.clone()));
-                }
-                Ok(None)
-            }
+            RelayStore::Memory(mem) => Ok(mem
+                .state
+                .read()
+                .billing_subscriptions
+                .values()
+                .find(|b| b.stripe_subscription_id.as_deref() == Some(subscription_id))
+                .map(|b| b.chain_tag.clone())),
             RelayStore::Postgres(pg) => {
                 let conn = pg
                     .pool
                     .get()
                     .await
                     .map_err(|e| StoreError::Internal(e.to_string()))?;
-                if let Some(sub_id) = subscription_id
-                    && let Some(row) = conn
-                        .query_opt(
-                            "SELECT chain_tag FROM billing_subscriptions WHERE stripe_subscription_id = $1 LIMIT 1",
-                            &[&sub_id],
-                        )
-                        .await
-                        .map_err(|e| StoreError::Internal(e.to_string()))?
-                {
-                    return Ok(Some(row.get(0)));
-                }
-                if let Some(cus_id) = customer_id
-                    && let Some(row) = conn
-                        .query_opt(
-                            "SELECT chain_tag FROM billing_subscriptions WHERE stripe_customer_id = $1 ORDER BY updated_at_ms DESC LIMIT 1",
-                            &[&cus_id],
-                        )
-                        .await
-                        .map_err(|e| StoreError::Internal(e.to_string()))?
-                {
-                    return Ok(Some(row.get(0)));
-                }
-                Ok(None)
+                let row = conn.query_opt(
+                    "SELECT chain_tag FROM billing_subscriptions WHERE stripe_subscription_id = $1 LIMIT 1",
+                    &[&subscription_id],
+                ).await.map_err(|e| StoreError::Internal(e.to_string()))?;
+                Ok(row.map(|r| r.get(0)))
             }
         }
     }
@@ -2211,21 +2196,24 @@ impl RelayStore {
     pub async fn upsert_billing_subscription(
         &self,
         mut record: BillingSubscription,
+        can_replace: bool,
     ) -> Result<bool, StoreError> {
+        let Some(subscription_id) = record.stripe_subscription_id.as_deref() else {
+            return Ok(false);
+        };
         match self {
             RelayStore::Memory(mem) => {
                 let mut state = mem.state.write();
                 if let Some(existing) = state.billing_subscriptions.get(&record.chain_tag) {
-                    if record.last_event_created > 0
-                        && existing.last_event_created > record.last_event_created
-                    {
+                    if !existing.accepts_event(
+                        subscription_id,
+                        record.last_event_created,
+                        can_replace,
+                    ) {
                         return Ok(false);
                     }
                     if record.stripe_customer_id.is_none() {
                         record.stripe_customer_id = existing.stripe_customer_id.clone();
-                    }
-                    if record.stripe_subscription_id.is_none() {
-                        record.stripe_subscription_id = existing.stripe_subscription_id.clone();
                     }
                     if record.quota_bytes.is_none() {
                         record.quota_bytes = existing.quota_bytes;
@@ -2251,16 +2239,22 @@ impl RelayStore {
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
                          ON CONFLICT (chain_tag) DO UPDATE SET \
                            stripe_customer_id = COALESCE(EXCLUDED.stripe_customer_id, billing_subscriptions.stripe_customer_id), \
-                           stripe_subscription_id = COALESCE(EXCLUDED.stripe_subscription_id, billing_subscriptions.stripe_subscription_id), \
+                           stripe_subscription_id = EXCLUDED.stripe_subscription_id, \
                            status = EXCLUDED.status, \
                            tier = EXCLUDED.tier, \
                            current_period_end_ms = EXCLUDED.current_period_end_ms, \
                            cancel_at_period_end = EXCLUDED.cancel_at_period_end, \
                            quota_bytes = COALESCE(EXCLUDED.quota_bytes, billing_subscriptions.quota_bytes), \
                            max_devices = COALESCE(EXCLUDED.max_devices, billing_subscriptions.max_devices), \
-                           last_event_created = GREATEST(billing_subscriptions.last_event_created, EXCLUDED.last_event_created), \
+                           last_event_created = EXCLUDED.last_event_created, \
                            updated_at_ms = EXCLUDED.updated_at_ms \
-                         WHERE EXCLUDED.last_event_created = 0 OR EXCLUDED.last_event_created >= billing_subscriptions.last_event_created",
+                         WHERE EXCLUDED.last_event_created >= billing_subscriptions.last_event_created \
+                           AND CASE \
+                             WHEN billing_subscriptions.stripe_subscription_id IS NULL THEN TRUE \
+                             WHEN billing_subscriptions.stripe_subscription_id = EXCLUDED.stripe_subscription_id \
+                               THEN billing_subscriptions.status NOT IN ('canceled', 'incomplete_expired') \
+                             ELSE $12 AND billing_subscriptions.status IN ('canceled', 'incomplete_expired') \
+                           END",
                         &[
                             &record.chain_tag,
                             &record.stripe_customer_id,
@@ -2273,6 +2267,7 @@ impl RelayStore {
                             &record.max_devices,
                             &record.last_event_created,
                             &record.updated_at_ms,
+                            &can_replace,
                         ],
                     )
                     .await

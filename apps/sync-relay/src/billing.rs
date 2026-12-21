@@ -1,5 +1,6 @@
 use crate::auth::{
-    EntitlementClaims, constant_time_eq, hmac_sha256, is_tag, now_ms, sign_entitlement_token,
+    EntitlementClaims, constant_time_eq, hmac_sha256, is_tag, now_ms, sha256_hex,
+    sign_entitlement_token,
 };
 use crate::config::StripeConfig;
 use crate::store::{BillingSubscription, RelayStore, StoreError};
@@ -10,7 +11,6 @@ use serde_json::Value;
 use std::time::Duration;
 
 pub const STRIPE_WEBHOOK_TOLERANCE_SECS: i64 = 300;
-const FALLBACK_PERIOD_MS: i64 = 31 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckoutReply {
@@ -74,7 +74,7 @@ impl StripeClient {
     pub async fn create_checkout_session(
         &self,
         chain_tag: &str,
-        existing_customer_id: Option<&str>,
+        previous: Option<&BillingSubscription>,
     ) -> Result<CheckoutReply, BillingError> {
         let mut form = vec![
             ("mode", "subscription".to_owned()),
@@ -90,15 +90,20 @@ impl StripeClient {
             ("success_url", self.config.success_url.clone()),
             ("cancel_url", self.config.cancel_url.clone()),
         ];
-        if let Some(customer) = existing_customer_id
+        if let Some(customer) = previous.and_then(|s| s.stripe_customer_id.as_deref())
             && !customer.is_empty()
         {
             form.push(("customer", customer.to_owned()));
         }
+        let previous_id = previous
+            .and_then(|s| s.stripe_subscription_id.as_deref())
+            .unwrap_or_default();
+        let key = sha256_hex(format!("checkout:{chain_tag}:{previous_id}").as_bytes());
         let endpoint = format!("{}/v1/checkout/sessions", self.config.api_base);
         let resp = self
             .http
             .post(&endpoint)
+            .header("Idempotency-Key", key)
             .bearer_auth(&self.config.secret_key)
             .form(&form)
             .send()
@@ -340,171 +345,117 @@ pub async fn process_stripe_webhook(
     event: &Value,
 ) -> Result<bool, BillingError> {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-    let event_created = event.get("created").and_then(Value::as_i64).unwrap_or(0);
     let Some(obj) = event.pointer("/data/object") else {
         return Ok(false);
     };
-    let tier = stripe.config().tier.clone();
-    let now = now_ms();
-
-    match event_type {
-        "checkout.session.completed" => {
-            let chain_tag = extract_chain_tag(obj);
-            let customer_id = json_id(obj.get("customer"));
-            let subscription_id = json_id(obj.get("subscription"));
-            let resolved_chain = match chain_tag {
-                Some(tag) => Some(tag),
-                None => {
-                    store
-                        .find_billing_chain_tag(subscription_id.as_deref(), customer_id.as_deref())
-                        .await?
-                }
-            };
-            let Some(chain_tag) = resolved_chain else {
-                return Ok(false);
-            };
-            let mut status = "active".to_owned();
-            let mut period_end_ms = now.saturating_add(FALLBACK_PERIOD_MS);
-            let mut cancel_at_period_end = false;
-            if let Some(sub_id) = &subscription_id
-                && let Ok(sub_obj) = stripe.fetch_subscription(sub_id).await
-            {
-                if let Some(s) = sub_obj.get("status").and_then(Value::as_str) {
-                    status = s.to_owned();
-                }
-                let (end_ms, cancel) = subscription_period(&sub_obj);
-                period_end_ms = end_ms.unwrap_or(period_end_ms);
-                cancel_at_period_end = cancel;
-            }
-            let record = BillingSubscription {
-                chain_tag,
-                stripe_customer_id: customer_id,
-                stripe_subscription_id: subscription_id,
-                status,
-                tier,
-                current_period_end_ms: period_end_ms,
-                cancel_at_period_end,
-                quota_bytes: None,
-                max_devices: None,
-                last_event_created: event_created,
-                updated_at_ms: now,
-            };
-            store.upsert_billing_subscription(record).await?;
-            Ok(true)
-        }
+    let invoice = matches!(event_type, "invoice.paid" | "invoice.payment_failed");
+    let subscription_id = match event_type {
+        "checkout.session.completed" => json_id(obj.get("subscription")),
         "customer.subscription.created"
         | "customer.subscription.updated"
-        | "customer.subscription.deleted" => {
-            let subscription_id = json_id(obj.get("id"));
-            let customer_id = json_id(obj.get("customer"));
-            let chain_tag = match extract_chain_tag(obj) {
-                Some(tag) => Some(tag),
-                None => {
-                    store
-                        .find_billing_chain_tag(subscription_id.as_deref(), customer_id.as_deref())
-                        .await?
-                }
-            };
-            let Some(chain_tag) = chain_tag else {
-                return Ok(false);
-            };
-            let status = if event_type == "customer.subscription.deleted" {
-                "canceled".to_owned()
-            } else {
-                obj.get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("active")
-                    .to_owned()
-            };
-            let (end_ms, cancel_at_period_end) = subscription_period(obj);
-            let period_end_ms = end_ms.unwrap_or_else(|| now.saturating_add(FALLBACK_PERIOD_MS));
-            let record = BillingSubscription {
-                chain_tag,
-                stripe_customer_id: customer_id,
-                stripe_subscription_id: subscription_id,
-                status,
-                tier,
-                current_period_end_ms: period_end_ms,
-                cancel_at_period_end,
-                quota_bytes: None,
-                max_devices: None,
-                last_event_created: event_created,
-                updated_at_ms: now,
-            };
-            store.upsert_billing_subscription(record).await?;
-            Ok(true)
-        }
+        | "customer.subscription.deleted" => json_id(obj.get("id")),
         "invoice.paid" | "invoice.payment_failed" => {
-            let subscription_id = json_id(obj.get("subscription"))
-                .or_else(|| json_id(obj.pointer("/parent/subscription_details/subscription")));
-            let customer_id = json_id(obj.get("customer"));
-            let chain_tag = match extract_chain_tag(obj).or_else(|| {
-                obj.pointer("/parent/subscription_details/metadata/chain_tag")
-                    .and_then(Value::as_str)
-                    .filter(|s| is_tag(s))
-                    .map(str::to_owned)
-            }) {
-                Some(tag) => Some(tag),
-                None => {
-                    store
-                        .find_billing_chain_tag(subscription_id.as_deref(), customer_id.as_deref())
-                        .await?
-                }
-            };
-            let Some(chain_tag) = chain_tag else {
+            let Some(id) = json_id(obj.get("subscription"))
+                .or_else(|| json_id(obj.pointer("/parent/subscription_details/subscription")))
+            else {
                 return Ok(false);
             };
-            let existing = store.get_billing_subscription(&chain_tag).await?;
-            let mut status = if event_type == "invoice.paid" {
-                "active".to_owned()
-            } else {
-                "past_due".to_owned()
-            };
-            let mut period_end_ms = existing
-                .as_ref()
-                .map(|s| s.current_period_end_ms)
-                .or_else(|| {
-                    obj.pointer("/lines/data/0/period/end")
-                        .and_then(Value::as_i64)
-                        .map(|secs| secs.saturating_mul(1000))
-                })
-                .unwrap_or_else(|| now.saturating_add(FALLBACK_PERIOD_MS));
-            let mut cancel_at_period_end = existing
-                .as_ref()
-                .map(|s| s.cancel_at_period_end)
-                .unwrap_or(false);
-            if let Some(sub_id) = &subscription_id
-                && let Ok(sub_obj) = stripe.fetch_subscription(sub_id).await
-            {
-                if let Some(s) = sub_obj.get("status").and_then(Value::as_str) {
-                    status = s.to_owned();
-                }
-                let (end_ms, cancel) = subscription_period(&sub_obj);
-                period_end_ms = end_ms.unwrap_or(period_end_ms);
-                if sub_obj.get("cancel_at").is_some()
-                    || sub_obj.get("cancel_at_period_end").is_some()
-                {
-                    cancel_at_period_end = cancel;
-                }
-            }
-            let record = BillingSubscription {
-                chain_tag,
-                stripe_customer_id: customer_id,
-                stripe_subscription_id: subscription_id,
-                status,
-                tier,
-                current_period_end_ms: period_end_ms,
-                cancel_at_period_end,
-                quota_bytes: existing.as_ref().and_then(|s| s.quota_bytes),
-                max_devices: existing.as_ref().and_then(|s| s.max_devices),
-                last_event_created: event_created,
-                updated_at_ms: now,
-            };
-            store.upsert_billing_subscription(record).await?;
-            Ok(true)
+            Some(id)
         }
-        _ => Ok(false),
+        _ => return Ok(false),
+    };
+    let tag = extract_chain_tag(obj).or_else(|| {
+        obj.pointer("/parent/subscription_details/metadata/chain_tag")
+            .and_then(Value::as_str)
+            .filter(|s| is_tag(s))
+            .map(str::to_owned)
+    });
+    let Some(subscription_id) = subscription_id else {
+        if tag.is_none() {
+            return Ok(false);
+        }
+        return Err(BillingError::Upstream("missing subscription id".to_owned()));
+    };
+    let can_replace = tag.is_some()
+        && matches!(
+            event_type,
+            "checkout.session.completed" | "customer.subscription.created"
+        );
+    let chain_tag = match tag {
+        Some(tag) => tag,
+        None => {
+            let Some(tag) = store.find_billing_chain_tag(&subscription_id).await? else {
+                return Ok(false);
+            };
+            tag
+        }
+    };
+    let event_created = event
+        .get("created")
+        .and_then(Value::as_i64)
+        .filter(|&t| t > 0)
+        .ok_or_else(|| BillingError::Upstream("missing event timestamp".to_owned()))?;
+    let existing = store.get_billing_subscription(&chain_tag).await?;
+    if let Some(current) = &existing
+        && !current.accepts_event(&subscription_id, event_created, can_replace)
+    {
+        return Ok(false);
     }
+    let current = existing
+        .as_ref()
+        .filter(|s| s.stripe_subscription_id.as_deref() == Some(subscription_id.as_str()));
+    let fetched;
+    let sub = if invoice || event_type == "checkout.session.completed" {
+        fetched = stripe.fetch_subscription(&subscription_id).await?;
+        if fetched.get("id").and_then(Value::as_str) != Some(subscription_id.as_str()) {
+            return Err(BillingError::Upstream(
+                "subscription id mismatch".to_owned(),
+            ));
+        }
+        &fetched
+    } else {
+        obj
+    };
+    let status = if event_type == "customer.subscription.deleted" {
+        "canceled"
+    } else {
+        sub.get("status")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| BillingError::Upstream("missing subscription status".to_owned()))?
+    };
+    let (period, mut cancel_at_period_end) = subscription_period(sub);
+    let current_period_end_ms = match (period, current) {
+        (Some(end), _) => end,
+        (None, _) if matches!(status, "canceled" | "incomplete_expired") => 0,
+        (None, Some(previous)) if event_type == "customer.subscription.updated" => {
+            previous.current_period_end_ms
+        }
+        _ => {
+            return Err(BillingError::Upstream(
+                "missing subscription period".to_owned(),
+            ));
+        }
+    };
+    if invoice && sub.get("cancel_at").is_none() && sub.get("cancel_at_period_end").is_none() {
+        cancel_at_period_end = current.is_some_and(|s| s.cancel_at_period_end);
+    }
+    let record = BillingSubscription {
+        chain_tag,
+        stripe_customer_id: json_id(obj.get("customer")).or_else(|| json_id(sub.get("customer"))),
+        stripe_subscription_id: Some(subscription_id),
+        status: status.to_owned(),
+        tier: stripe.config().tier.clone(),
+        current_period_end_ms,
+        cancel_at_period_end,
+        quota_bytes: None,
+        max_devices: None,
+        last_event_created: event_created,
+        updated_at_ms: now_ms(),
+    };
+    Ok(store
+        .upsert_billing_subscription(record, can_replace)
+        .await?)
 }
 
 fn extract_chain_tag(obj: &Value) -> Option<String> {
@@ -528,7 +479,9 @@ fn subscription_period(obj: &Value) -> (Option<i64>, bool) {
         == Some(true)
         || cancel_at.is_some_and(|secs| secs > 0 && Some(secs) == end_secs);
     (
-        end_secs.map(|secs| secs.saturating_mul(1000)),
+        end_secs
+            .filter(|&secs| secs > 0)
+            .and_then(|secs| secs.checked_mul(1000)),
         cancel_at_period_end,
     )
 }

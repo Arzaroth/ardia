@@ -1296,11 +1296,11 @@ async fn billing_checkout(
         Ok(sub) => sub,
         Err(err) => return store_err_response(err),
     };
-    let existing_customer = existing
-        .as_ref()
-        .and_then(|s| s.stripe_customer_id.as_deref());
+    if existing.as_ref().is_some_and(|sub| !sub.has_ended()) {
+        return error_json(StatusCode::CONFLICT, "subscription_exists");
+    }
     match stripe
-        .create_checkout_session(&chain_tag, existing_customer)
+        .create_checkout_session(&chain_tag, existing.as_ref())
         .await
     {
         Ok(reply) => (StatusCode::OK, Json(reply)).into_response(),
