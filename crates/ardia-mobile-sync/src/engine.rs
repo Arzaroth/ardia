@@ -1,6 +1,7 @@
 mod actions;
 mod host;
 mod journal;
+mod stop;
 
 use crate::cancel::{CancelToken, CycleTicket};
 use crate::companion::adapters::{LocalTab, LocalVisit};
@@ -162,6 +163,7 @@ pub struct SyncEngine {
     relay_history: bool,
     loaded: bool,
     retired: bool,
+    stopped: bool,
     cancel: CancelToken,
     options: EngineOptions,
     token: u64,
@@ -209,7 +211,7 @@ impl SyncEngine {
             }
             live.insert(device_id.to_owned(), token);
         }
-        Ok(SyncEngine {
+        let engine = SyncEngine {
             device: device_id.to_owned(),
             keys,
             folder,
@@ -221,9 +223,15 @@ impl SyncEngine {
             relay_history: false,
             loaded: false,
             retired: false,
+            stopped: false,
             cancel: CancelToken::new(),
             options,
             token,
+        };
+        Ok(if engine.folder.relay().is_some() {
+            engine.with_relay_history()
+        } else {
+            engine
         })
     }
 
@@ -340,6 +348,14 @@ impl SyncEngine {
     }
 
     fn load(&mut self) -> Result<(), SyncError> {
+        self.load_for_stop()?;
+        if self.leave_pending() {
+            return Err(SyncError::Retired);
+        }
+        Ok(())
+    }
+
+    fn load_for_stop(&mut self) -> Result<(), SyncError> {
         if self.loaded {
             return Ok(());
         }
@@ -534,63 +550,6 @@ impl SyncEngine {
 
     pub fn forget_view(&mut self) {
         self.companion.forget_view();
-    }
-
-    pub fn stop(
-        &mut self,
-        local: &LocalBrowsing,
-        deadline: Option<Instant>,
-    ) -> Result<bool, SyncError> {
-        self.check_live()?;
-        let outcome = match self.cycle(local, true, deadline) {
-            Err(SyncError::Cancelled) => {
-                self.retire();
-                return Ok(false);
-            }
-            other => other?,
-        };
-        if outcome.status == ChainStatus::Unavailable {
-            self.retire();
-            return Ok(false);
-        }
-        if self
-            .companion
-            .state()
-            .is_some_and(|state| state.pending_history().next().is_some())
-        {
-            return Err(SyncError::Sync("history is still waiting to send".into()));
-        }
-        self.forget();
-        Ok(true)
-    }
-
-    pub fn forget(&mut self) {
-        self.retire();
-        for file in [
-            LocalFile::State,
-            LocalFile::Journal,
-            LocalFile::Snapshot,
-            LocalFile::Fresh,
-        ] {
-            self.store.remove(file).ok();
-        }
-        *self.journal.borrow_mut() = SyncJournal::default();
-    }
-
-    pub fn set_aside(&mut self, reason: &str) {
-        self.retire();
-        self.set_aside_files(reason, true, true);
-    }
-
-    pub fn retire(&mut self) {
-        if self.retired {
-            return;
-        }
-        self.retired = true;
-        self.cancel.cancel();
-        self.companion.unload();
-        self.loaded = false;
-        self.release();
     }
 }
 

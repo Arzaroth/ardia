@@ -35,7 +35,7 @@ pub fn checked_origin(origin: &str) -> Result<String, SyncError> {
 pub(super) struct Http {
     client: Client,
     base: String,
-    device_id: String,
+    pub(super) device_id: String,
     signing_key: SigningKey,
     entitlement: Option<HeaderValue>,
 }

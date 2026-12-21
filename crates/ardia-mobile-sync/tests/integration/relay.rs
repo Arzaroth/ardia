@@ -3,12 +3,17 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use crate::common::START;
 use ardia_mobile_sync::relay::{RelayFolder, checked_origin};
 use ardia_mobile_sync::vault::Vault;
-use ardia_mobile_sync::{CancelToken, FolderError, Limits, SyncFolder, SyncKeys};
+use ardia_mobile_sync::{
+    CancelToken, EngineOptions, FolderError, Limits, LocalBrowsing, LocalFile, MemoryStore,
+    SyncEngine, SyncError, SyncFolder, SyncKeys,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, SigningKey};
@@ -74,13 +79,22 @@ fn signed_request(socket: &TcpStream) -> Request {
 }
 
 fn relay(responses: Vec<(u16, Vec<u8>)>) -> (RelayFolder, Receiver<Request>) {
+    let mut responses = responses.into_iter();
+    serve(move |_| (responses.next().unwrap(), responses.len() == 0))
+}
+
+fn serve(
+    mut respond: impl FnMut(&Request) -> ((u16, Vec<u8>), bool) + Send + 'static,
+) -> (RelayFolder, Receiver<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let (send, received) = channel();
     std::thread::spawn(move || {
-        for (status, bytes) in responses {
+        loop {
             let (mut stream, _) = listener.accept().unwrap();
-            send.send(signed_request(&stream)).unwrap();
+            let request = signed_request(&stream);
+            let ((status, bytes), last) = respond(&request);
+            send.send(request).unwrap();
             write!(
                 stream,
                 "HTTP/1.1 {status} Relay\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -88,6 +102,9 @@ fn relay(responses: Vec<(u16, Vec<u8>)>) -> (RelayFolder, Receiver<Request>) {
             )
             .unwrap();
             stream.write_all(&bytes).unwrap();
+            if last {
+                break;
+            }
         }
     });
     (
@@ -247,7 +264,7 @@ fn failed_pages_and_missing_blobs_do_not_become_empty_or_damaged_listings() {
     assert!(vault.read("app", &[]).is_err());
     let requests: Vec<_> = received.try_iter().collect();
     assert_eq!(requests.len(), 8);
-    assert!(!requests[3].headers.contains_key("x-ardia-cursor-seq"));
+    assert_eq!(requests[3].headers["x-ardia-cursor-seq"], "0");
     assert!(requests[4].target.contains("since=0&"));
     assert!(requests[7].target.ends_with(&format!("/blobs/{FIRST}")));
 }
@@ -272,4 +289,186 @@ fn relay_origins_require_tls_or_loopback_and_no_extra_url_components() {
         checked_origin("http://127.0.0.1:48317").unwrap(),
         "http://127.0.0.1:48317"
     );
+}
+
+#[test]
+fn catch_up_never_retries_without_a_cursor_and_only_a_complete_pull_advances_it() {
+    let keys = SyncKeys::from_entropy(&ROOT).unwrap();
+    let scope = keys.scope_tag("app");
+    let dir = format!("{}/{scope}", keys.chain_tag());
+    let path = format!("{dir}/{SECOND}.nns");
+    let stale = json_reply(409, &json!({"error":"catch_up_required","floor_seq":8}));
+    let (folder, received) = relay(vec![
+        hello(&scope),
+        page(&[], false),
+        stale.clone(),
+        stale.clone(),
+        page(&[], true),
+        stale,
+        json_reply(
+            200,
+            &json!({"log_epoch":3,"head_seq":8,"floor_seq":8,"snapshot_id":FIRST,"has_more":false,"ops":[]}),
+        ),
+        json_reply(201, &json!({"server_seq":9,"file_id":SECOND})),
+    ]);
+    folder.list(&dir).unwrap();
+    assert!(folder.write(&path, b"sealed").is_err());
+    assert!(folder.write(&path, b"sealed").is_err());
+    assert!(folder.list(&dir).is_err());
+    assert!(folder.write(&path, b"sealed").is_err());
+    folder.list(&dir).unwrap();
+    folder.write(&path, b"sealed").unwrap();
+    let cursors: Vec<_> = received
+        .try_iter()
+        .filter(|request| request.target.starts_with("POST "))
+        .map(|request| request.headers["x-ardia-cursor-seq"].clone())
+        .collect();
+    assert_eq!(cursors, ["7", "7", "7", "8"]);
+}
+
+const PROFILE: &str = "personalaaaaaaaaaaaaaaaa";
+
+fn retirement_relay() -> (RelayFolder, Receiver<Request>) {
+    let keys = SyncKeys::from_entropy(&ROOT).unwrap();
+    let app = keys.scope_tag("app");
+    let profile = keys.scope_tag(&format!("p:{PROFILE}"));
+    let mac = "macaaaaaaaaaaaaaaaaaaaaaaa";
+    let data = json!({
+        "v":1, "kind":"log", "device":mac, "seq":1, "at":START,
+        "ops":[{"k":format!("prof:{PROFILE}"),"h":format!("0muorpc00.0001.{mac}"),"v":{"n":"Personal","d":true}}]
+    });
+    let sealed = keys.seal(data.to_string().as_bytes(), &app, FIRST).unwrap();
+    let mut scopes = BTreeMap::from([(app.clone(), vec![op(1, FIRST, &sealed, true)])]);
+    let mut leaves = [
+        json_reply(503, &json!({"error":"unavailable"})),
+        json_reply(401, &json!({"error":"invalid_signature"})),
+        json_reply(200, &json!({"ok":true,"enrolled_children":[]})),
+        json_reply(401, &json!({"error":"unauthorized"})),
+    ]
+    .into_iter();
+    let mut conflict = true;
+    serve(move |request| {
+        if request.target.ends_with("/hello") {
+            return (hello(&app), false);
+        }
+        if request.target.starts_with("DELETE ") {
+            return (leaves.next().unwrap(), leaves.len() == 0);
+        }
+        let (_, rest) = request.target.split_once("/scopes/").unwrap();
+        let (scope, _) = rest.split_once('/').unwrap();
+        let ops = scopes.entry(scope.to_owned()).or_default();
+        if request.target.starts_with("GET ") {
+            return (page(ops, false), false);
+        }
+        let id = &request.headers["x-ardia-file-id"];
+        if scope == profile && conflict {
+            conflict = false;
+            return (
+                json_reply(409, &json!({"error":"catch_up_required"})),
+                false,
+            );
+        }
+        let seq = ops.len() as u64 + 1;
+        ops.push(op(seq, id, &request.body, true));
+        (
+            json_reply(201, &json!({"server_seq":seq,"file_id":id})),
+            false,
+        )
+    })
+}
+
+#[test]
+fn stop_publishes_edits_and_retirement_then_retries_only_signed_leave_after_restart() {
+    let (folder, received) = retirement_relay();
+    let folder = Arc::new(folder);
+    let store = Arc::new(MemoryStore::new());
+    SyncEngine::prepare_fresh(&*store, "test-phone", &[]).unwrap();
+    let open = || {
+        SyncEngine::new(
+            "test-phone",
+            &ROOT,
+            folder.clone(),
+            "relay:test",
+            store.clone(),
+            EngineOptions {
+                now: Arc::new(|| START),
+                ..EngineOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let local = LocalBrowsing::default();
+    let mut engine = open();
+    engine.cycle(&local, false, None).unwrap();
+    engine
+        .add_bookmark("https://queued.example/", "Saved", PROFILE)
+        .unwrap();
+    engine
+        .send(
+            "https://sent.example/",
+            "Sent",
+            "desktop",
+            PROFILE,
+            "queued",
+            None,
+        )
+        .unwrap();
+    assert!(engine.stop(&local, None).is_err());
+    assert!(store.raw(LocalFile::Journal.name()).is_some());
+    assert!(engine.stop(&local, None).is_err());
+    assert!(store.raw(LocalFile::State.name()).is_some());
+    assert_eq!(
+        engine.cycle(&local, false, None).unwrap_err(),
+        SyncError::Retired
+    );
+    drop(engine);
+    let mut resumed = open();
+    assert!(resumed.stop(&local, None).is_err());
+    assert!(store.raw(LocalFile::State.name()).is_some());
+    assert!(resumed.stop(&local, None).unwrap());
+    assert!(resumed.stop(&local, None).unwrap());
+    assert!(store.raw(LocalFile::State.name()).is_some());
+    drop(resumed);
+    assert!(open().stop(&local, None).unwrap());
+    let keys = SyncKeys::from_entropy(&ROOT).unwrap();
+    let requests: Vec<_> = received.try_iter().collect();
+    let (sync, leaves) = requests.split_at(requests.len() - 4);
+    for request in leaves {
+        assert_eq!(
+            request.target,
+            format!("DELETE /v1/chains/{}/devices/test-phone", keys.chain_tag())
+        );
+        assert!(request.body.is_empty());
+    }
+    let mut written = BTreeMap::new();
+    let profile = keys.scope_tag(&format!("p:{PROFILE}"));
+    let mut rejected = false;
+    for request in sync.iter().filter(|r| r.target.starts_with("POST ")) {
+        let scope = request
+            .target
+            .split("/scopes/")
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        if scope == profile && !rejected {
+            rejected = true;
+            continue;
+        }
+        let data = keys
+            .open(&request.body, scope, &request.headers["x-ardia-file-id"])
+            .unwrap();
+        let log: ardia_sync_merge::LogFile = serde_json::from_slice(&data).unwrap();
+        for op in log.ops {
+            written.insert(op.k, op.v);
+        }
+    }
+    assert!(written["dev:test-phone"].is_null());
+    assert!(
+        written
+            .iter()
+            .any(|(k, v)| k.starts_with("bm:") && v["u"] == "https://queued.example/")
+    );
+    assert_eq!(written["send:queued"]["u"], "https://sent.example/");
 }

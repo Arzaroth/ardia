@@ -11,7 +11,7 @@ use crate::companion::state::{CompanionState, Num};
 use crate::companion::view::{data_owner, default_profile_id, live_profiles};
 use crate::host::{Host, HostTransport};
 use crate::js;
-use ardia_sync_merge::scope::log_payload;
+use ardia_sync_merge::scope::{log_payload, pull};
 use ardia_sync_merge::{
     Adapter, Clock, IndexMap, LogFile, Millis, ScopeOptions, SyncScopeArgs, TransportError,
     pull_settled, recover_removed_outgoing, sync_scope,
@@ -70,6 +70,18 @@ impl Run<'_> {
         };
         let transport = HostTransport { host: self.host };
         let now = self.now;
+        if self.host.split_history() && owes_outgoing(state) {
+            let changed = pull(
+                state,
+                &transport,
+                scope,
+                &mut self.clock,
+                now,
+                &ScopeOptions::default(),
+            )?;
+            self.changed += changed.len();
+            state.unapplied.extend(changed);
+        }
         if is_history_scope(scope) && state.journal.is_some() {
             self.recovered |= recover_removed_outgoing(
                 state,
@@ -233,6 +245,7 @@ pub(super) fn scopes_run(
     )?;
     prune_queued_logins(c, work, now);
     if run.retiring {
+        let profiles = live_profiles(c.scopes.get(APP));
         let profile_scopes: Vec<String> = c
             .scopes
             .keys()
@@ -240,7 +253,7 @@ pub(super) fn scopes_run(
             .cloned()
             .collect();
         for scope in profile_scopes {
-            let adapters: Vec<Box<dyn Adapter>> = vec![
+            let mut adapters: Vec<Box<dyn Adapter>> = vec![
                 Box::new(DeviceTabsAdapter::new(
                     &device,
                     &input.name,
@@ -253,6 +266,22 @@ pub(super) fn scopes_run(
                     work: Arc::clone(work),
                 }),
             ];
+            if run.host.split_history()
+                && let Some(id) = scope
+                    .strip_prefix("p:")
+                    .filter(|id| profiles.contains_key(*id))
+            {
+                adapters.push(Box::new(SendsAdapter {
+                    scope: scope.clone(),
+                    work: Arc::clone(work),
+                }));
+                if data_owner(c.scopes.get(APP), id) == id {
+                    adapters.push(Box::new(BookmarksAdapter {
+                        scope: scope.clone(),
+                        work: Arc::clone(work),
+                    }));
+                }
+            }
             run.scope(c, &scope, adapters)?;
         }
         let pending: Vec<_> = c.pending_history().cloned().collect();

@@ -82,6 +82,7 @@ pub type Stamps = IndexMap<String, Num>;
 #[derive(Debug, Clone, Default)]
 pub struct CompanionState {
     pub device: String,
+    pub(crate) relay_leave_pending: bool,
     pub folder: Option<String>,
     pub clock: Option<String>,
     pub scopes: IndexMap<String, ScopeState>,
@@ -174,6 +175,7 @@ impl CompanionState {
         };
         Ok(CompanionState {
             device: device.to_owned(),
+            relay_leave_pending: field(&mut fields, "relayLeavePending")?,
             folder,
             clock,
             scopes: parsed,
@@ -197,6 +199,9 @@ impl CompanionState {
         let mut out = Map::new();
         out.insert("v".into(), json!(1));
         out.insert("device".into(), Value::String(self.device.clone()));
+        if self.relay_leave_pending {
+            out.insert("relayLeavePending".into(), Value::Bool(true));
+        }
         if let Some(folder) = &self.folder {
             out.insert("folder".into(), Value::String(folder.clone()));
         }
@@ -340,6 +345,9 @@ impl Companion {
             Some(Value::Null) | None => CompanionState::fresh(&input.device),
             Some(value) => CompanionState::from_value(value, &input.device)?,
         };
+        if state.relay_leave_pending && state.folder != input.folder {
+            return Err(CompanionError::WrongOwner);
+        }
         for scope in state.scopes.values_mut() {
             let Some(old) = scope
                 .other

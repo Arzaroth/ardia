@@ -127,6 +127,23 @@ impl RelayFolder {
         Ok(())
     }
 
+    pub(crate) fn leave(&self) -> Result<(), FolderError> {
+        let mut session = self.session.lock();
+        let path = format!("devices/{}", session.http.device_id);
+        let reply = session
+            .http
+            .request(&Method::DELETE, &path, &[], &[], MAX_METADATA)?;
+        if (reply.status == StatusCode::UNAUTHORIZED && reply.error_is("unauthorized"))
+            || (reply.status == StatusCode::NOT_FOUND && reply.error_is("not_found"))
+        {
+            return Ok(());
+        }
+        if !reply.decode::<Removed>()?.ok {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn file<'a>(&self, path: &'a str) -> Result<(&'a str, String), FolderError> {
         let Some((scope, name)) = path
             .strip_prefix(&self.chain)
@@ -143,6 +160,10 @@ impl RelayFolder {
 }
 
 impl SyncFolder for RelayFolder {
+    fn relay(&self) -> Option<&Self> {
+        Some(self)
+    }
+
     fn requires_complete_reads(&self) -> bool {
         true
     }
@@ -284,6 +305,7 @@ impl Session {
             }
             let page: Page = reply.decode()?;
             if page.log_epoch != epoch
+                || i64::try_from(page.head_seq).is_err()
                 || page.head_seq < since
                 || page.floor_seq > page.head_seq
                 || page.ops.len() > 200
@@ -369,20 +391,20 @@ impl Session {
     fn push(&mut self, scope: &str, id: &str, body: &[u8]) -> Result<(), FolderError> {
         let hello = self.current()?;
         let previous = hello.scopes.get(scope).map_or(0, |h| h.device_highest_seq);
+        let key_epoch = hello.key_epoch;
         let seq = previous.checked_add(1).ok_or_else(invalid)?;
-        let mut headers = vec![
+        let cursor = self.cursors.get(scope).copied().unwrap_or(0);
+        let headers = [
             ("x-ardia-file-id", id.to_owned()),
             ("x-ardia-client-seq", seq.to_string()),
-            ("x-ardia-key-epoch", hello.key_epoch.to_string()),
+            ("x-ardia-key-epoch", key_epoch.to_string()),
+            ("x-ardia-cursor-seq", cursor.to_string()),
         ];
-        if let Some(cursor) = self.cursors.get(scope) {
-            headers.push(("x-ardia-cursor-seq", cursor.to_string()));
-        }
         let path = format!("scopes/{scope}/ops");
         let reply = self
             .http
             .request(&Method::POST, &path, body, &headers, MAX_METADATA)?;
-        if reply.status == StatusCode::CONFLICT {
+        if reply.status == StatusCode::CONFLICT && !reply.error_is("catch_up_required") {
             self.hello = None;
             self.cursors.remove(scope);
         }

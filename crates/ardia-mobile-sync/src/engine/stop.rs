@@ -1,0 +1,132 @@
+use super::{LocalBrowsing, SyncEngine, SyncJournal};
+use crate::{ChainStatus, LocalFile, SyncError};
+use std::time::Instant;
+
+impl SyncEngine {
+    pub(super) fn leave_pending(&self) -> bool {
+        self.companion
+            .state()
+            .is_some_and(|state| state.relay_leave_pending)
+    }
+
+    fn prepare_leave(&mut self) -> Result<(), SyncError> {
+        let state = self.companion.state().ok_or(SyncError::StateUnavailable)?;
+        if state.has_pending_edits() || !self.journal.borrow().entries.is_empty() {
+            return Err(SyncError::Sync("Changes are still waiting to send.".into()));
+        }
+        let (saved, _) = self.with_host(|companion, host, _| {
+            let Some(state) = companion.loaded.as_mut() else {
+                return false;
+            };
+            state.relay_leave_pending = true;
+            if companion.save(true, host) {
+                return true;
+            }
+            if let Some(state) = companion.loaded.as_mut() {
+                state.relay_leave_pending = false;
+            }
+            false
+        });
+        if saved {
+            Ok(())
+        } else {
+            Err(SyncError::CouldNotSave)
+        }
+    }
+
+    pub fn stop(
+        &mut self,
+        local: &LocalBrowsing,
+        deadline: Option<Instant>,
+    ) -> Result<bool, SyncError> {
+        self.stop_with_drain(local, deadline, |_| Ok(true))
+    }
+
+    pub fn stop_with_drain<E: From<SyncError>>(
+        &mut self,
+        local: &LocalBrowsing,
+        deadline: Option<Instant>,
+        mut drain: impl FnMut(&mut Self) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        if self.stopped {
+            return Ok(true);
+        }
+        self.check_live()?;
+        self.load_for_stop()?;
+        let relay = self.folder.relay().is_some();
+        if !self.leave_pending() {
+            if relay {
+                drain(self)?;
+            }
+            let outcome = match self.cycle(local, true, deadline) {
+                Err(SyncError::Cancelled) => {
+                    if !relay {
+                        self.retire();
+                    }
+                    return Ok(false);
+                }
+                other => other?,
+            };
+            if relay {
+                if outcome.status != ChainStatus::Ok
+                    || outcome.pending != 0
+                    || self.cancel.is_cancelled()
+                    || !drain(self)?
+                {
+                    return Ok(false);
+                }
+                self.prepare_leave()?;
+            } else {
+                if outcome.status == ChainStatus::Unavailable {
+                    self.retire();
+                    return Ok(false);
+                }
+                if self
+                    .companion
+                    .state()
+                    .is_some_and(|state| state.pending_history().next().is_some())
+                {
+                    return Err(SyncError::Sync("history is still waiting to send".into()).into());
+                }
+            }
+        }
+        if self.leave_pending() {
+            let folder = self.folder.relay().ok_or(SyncError::StateUnavailable)?;
+            folder.leave().map_err(SyncError::from)?;
+            self.retire();
+        } else {
+            self.forget();
+        }
+        self.stopped = true;
+        Ok(true)
+    }
+
+    pub fn forget(&mut self) {
+        self.retire();
+        for file in [
+            LocalFile::State,
+            LocalFile::Journal,
+            LocalFile::Snapshot,
+            LocalFile::Fresh,
+        ] {
+            self.store.remove(file).ok();
+        }
+        *self.journal.borrow_mut() = SyncJournal::default();
+    }
+
+    pub fn set_aside(&mut self, reason: &str) {
+        self.retire();
+        self.set_aside_files(reason, true, true);
+    }
+
+    pub fn retire(&mut self) {
+        if self.retired {
+            return;
+        }
+        self.retired = true;
+        self.cancel.cancel();
+        self.companion.unload();
+        self.loaded = false;
+        self.release();
+    }
+}

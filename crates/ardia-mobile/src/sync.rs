@@ -154,7 +154,6 @@ impl SyncSession {
         let lane = Lane::new("ardia-sync")?;
         let (engine, cached) = lane
             .run(move || {
-                let relay = matches!(source, SyncSource::Relay { .. });
                 let folder: Arc<dyn ardia_mobile_sync::SyncFolder> = match source {
                     SyncSource::Folder(folder) => Arc::new(FolderBridge(folder)),
                     SyncSource::Relay {
@@ -178,11 +177,6 @@ impl SyncSession {
                     Arc::new(StoreBridge(store)),
                     options,
                 )?;
-                let engine = if relay {
-                    engine.with_relay_history()
-                } else {
-                    engine
-                };
                 let cached = engine.cached_snapshot();
                 Ok((engine, cached))
             })
@@ -431,8 +425,13 @@ impl SyncSession {
     pub async fn stop(&self, local: LocalBrowsing) -> CoreResult<bool> {
         self.cancel.cancel();
         let deadline = cycle_deadline(None);
-        self.with_engine(move |engine| Ok(engine.stop(&local, Some(deadline))?))
-            .await
+        let desk = self.inner.desk.clone();
+        self.with_engine(move |engine| {
+            engine.stop_with_drain(&local, Some(deadline), |engine| {
+                Ok(desk.drain(Some(engine), now_ms())?.waiting == 0)
+            })
+        })
+        .await
     }
 
     pub async fn forget(&self) -> CoreResult<()> {

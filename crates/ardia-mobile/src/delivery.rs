@@ -65,7 +65,11 @@ impl Desk {
         }
     }
 
-    fn drain(&self, engine: Option<&mut SyncEngine>, now: i64) -> CoreResult<OutboxReport> {
+    pub(crate) fn drain(
+        &self,
+        engine: Option<&mut SyncEngine>,
+        now: i64,
+    ) -> CoreResult<OutboxReport> {
         let Some(group) = self.group.as_deref() else {
             return Ok(OutboxReport::default());
         };

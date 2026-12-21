@@ -27,6 +27,10 @@ pub enum FolderError {
 }
 
 pub trait SyncFolder: Send + Sync {
+    fn relay(&self) -> Option<&crate::relay::RelayFolder> {
+        None
+    }
+
     fn list(&self, path: &str) -> Result<Vec<FolderEntry>, FolderError>;
     fn read(&self, path: &str, max_bytes: u64) -> Result<Vec<u8>, FolderError>;
     fn write(&self, path: &str, bytes: &[u8]) -> Result<(), FolderError>;

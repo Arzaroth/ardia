@@ -89,6 +89,23 @@ fn owes_outgoing(state: &ScopeState) -> bool {
 }
 
 impl CompanionState {
+    pub(crate) fn has_pending_edits(&self) -> bool {
+        !self.bookmarks.is_empty()
+            || !self.logins.is_empty()
+            || !self.acks.is_empty()
+            || self
+                .scopes
+                .values()
+                .any(|scope| owes_outgoing(scope) || !scope.skipped_oversized.is_empty())
+            || self.sends.iter().any(|send| {
+                !self.published_sends.contains_key(&send.key)
+                    && !self
+                        .scopes
+                        .get(&send.scope)
+                        .is_some_and(|scope| scope.records.contains_key(&send.key))
+            })
+    }
+
     pub(crate) fn pending_history(&self) -> impl Iterator<Item = &String> {
         self.scopes
             .iter()
