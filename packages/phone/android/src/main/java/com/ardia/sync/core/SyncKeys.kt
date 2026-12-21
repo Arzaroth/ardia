@@ -121,7 +121,6 @@ class SyncKeys(entropy: ByteArray) {
         const val PASSWORD_KEY_BYTES = 32
         const val BINDING_BYTES = 32
         const val KEY_WRAP = "RSA/ECB/OAEPPadding"
-        const val ENTROPY_BYTES = 32
         val KEY_WRAP_PARAMETERS: javax.crypto.spec.OAEPParameterSpec =
             javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT)
         private val random = SecureRandom()
@@ -163,16 +162,6 @@ class SyncKeys(entropy: ByteArray) {
         fun newFileId(): String = Base32.encode(ByteArray(16).also { random.nextBytes(it) })
 
         internal fun newNonce(): ByteArray = ByteArray(NONCE_BYTES).also { random.nextBytes(it) }
-
-        fun deriveRecoverySeed(entropy: ByteArray): ByteArray {
-            require(entropy.size == ENTROPY_BYTES)
-            return hkdf(entropy, "relay-recovery-ed25519")
-        }
-
-        fun relaySyncRoot(entropy: ByteArray): ByteArray {
-            require(entropy.size == ENTROPY_BYTES)
-            return hkdf(entropy, "relay-sync-root/v2")
-        }
 
         private fun hkdf(entropy: ByteArray, info: String): ByteArray {
             val prk = hmac(SALT, entropy)

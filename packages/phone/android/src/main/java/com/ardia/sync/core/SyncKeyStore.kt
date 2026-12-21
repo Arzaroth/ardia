@@ -50,26 +50,3 @@ class FileKeyStore(val directory: File) : SyncKeyStore {
         file(account).delete()
     }
 }
-
-internal object SyncKeyRecord {
-    private val relayMarker = "CDK2".toByteArray()
-    const val RELAY_ROOT_BYTES = 32
-
-    fun encodeRelayRoot(root: ByteArray): ByteArray {
-        require(root.size == RELAY_ROOT_BYTES)
-        return relayMarker + root
-    }
-
-    fun encode(material: ByteArray, relay: Boolean): ByteArray = if (relay) encodeRelayRoot(material) else material.also { require(it.size == RecoveryPhrase.ENTROPY_BYTES) }
-
-    fun keyMaterial(secret: ByteArray, relay: Boolean): ByteArray? = if (relay) relayRoot(secret) else folderEntropy(secret)
-
-    private fun folderEntropy(secret: ByteArray): ByteArray? = secret.takeIf { it.size == RecoveryPhrase.ENTROPY_BYTES }?.copyOf()
-
-    private fun relayRoot(secret: ByteArray): ByteArray? =
-        if (secret.size == relayMarker.size + RELAY_ROOT_BYTES && secret.copyOf(relayMarker.size).contentEquals(relayMarker)) {
-            secret.copyOfRange(relayMarker.size, secret.size)
-        } else {
-            null
-        }
-}

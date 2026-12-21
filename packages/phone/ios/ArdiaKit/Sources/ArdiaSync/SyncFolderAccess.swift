@@ -5,20 +5,12 @@ public struct SyncFolderLocation: Codable, Equatable, Sendable {
   public var bookmark: Data
   public var subfolder: String?
   public var name: String
-  public var relayURL: String?
 
-  public init(bookmark: Data, subfolder: String?, name: String, relayURL: String? = nil) {
+  public init(bookmark: Data, subfolder: String?, name: String) {
     self.bookmark = bookmark
     self.subfolder = subfolder
     self.name = name
-    self.relayURL = relayURL
   }
-
-  public static func relay(url: String = RelaySyncClient.defaultURL) -> SyncFolderLocation {
-    SyncFolderLocation(bookmark: Data(), subfolder: nil, name: "Ardia Sync", relayURL: url)
-  }
-
-  public var isRelay: Bool { relayURL != nil }
 }
 
 public final class SyncFolderGrant: @unchecked Sendable {

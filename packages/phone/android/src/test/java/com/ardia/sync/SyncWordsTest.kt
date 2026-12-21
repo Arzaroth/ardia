@@ -36,16 +36,6 @@ class SyncWordsTest {
     }
 
     @Test
-    fun aRelayResetAsksForANewRecoveryKitAndPairing() {
-        assertEquals(
-            "Set up Ardia Sync on your computer with a new Recovery Kit, then pair this phone again.",
-            SyncStatusText.of(SyncPhase.Reset, null, 0, now, relay = true),
-        )
-        assertEquals(SyncStatusText.RESET_MESSAGE, SyncStatusText.of(SyncPhase.Reset, null, 0, now, googleDrive = true))
-        assertEquals("Off", SyncStatusText.of(SyncPhase.Off, null, 0, now, relay = true))
-    }
-
-    @Test
     fun relativeTimeUsesTheLargestWholeUnit() {
         val cases = listOf(
             1_000L to "1 second ago",

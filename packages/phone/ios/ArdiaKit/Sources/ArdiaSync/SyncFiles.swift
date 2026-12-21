@@ -14,8 +14,6 @@ struct SyncMeta: Codable, Equatable, Sendable {
   var visitsSyncedThrough: Date?
   var chainSeen = false
   var loginsAwaitFolderRead: Bool?
-  var pendingRelay: PendingRelayEnrollment?
-  var relayNeedsRecovery: Bool?
 
   static let defaultDeviceName = deviceName(forModel: hardwareModel())
 
@@ -28,11 +26,6 @@ struct SyncMeta: Codable, Equatable, Sendable {
     uname(&system)
     return withUnsafeBytes(of: system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
   }
-}
-
-struct PendingRelayEnrollment: Codable, Equatable, Sendable {
-  var deviceId: String
-  var chainTag: String
 }
 
 struct SyncJournal: Codable, Equatable, Sendable {

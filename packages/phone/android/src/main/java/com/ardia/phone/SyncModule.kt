@@ -7,7 +7,6 @@ import android.content.Intent
 import com.ardia.sync.ConnectResult
 import com.ardia.sync.DriveAccessRequired
 import com.ardia.sync.GoogleDriveAuthorization
-import com.ardia.sync.RelayPairingJoin
 import com.ardia.sync.SyncFiles
 import com.ardia.sync.SyncFolderLocation
 import com.ardia.sync.SyncController
@@ -23,7 +22,6 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,7 +34,6 @@ import kotlinx.coroutines.launch
 
 class SyncModule : Module() {
     private var scope: CoroutineScope? = null
-    private val pairing = AtomicReference<RelayPairingJoin?>()
     private var picking: ((String?) -> Unit)? = null
     private var authorizingDrive: ((AuthorizationResult?) -> Unit)? = null
 
@@ -94,7 +91,6 @@ class SyncModule : Module() {
         }
 
         OnDestroy {
-            pairing.getAndSet(null)?.cancel()
             route?.close()
             route = null
             scope?.cancel()
@@ -139,25 +135,11 @@ class SyncModule : Module() {
 
         Function("deviceId") { -> PhoneSync.ownDeviceId(context) }
 
-        AsyncFunction("connect") Coroutine { phrase: String ->
-            SyncPayloads.connect(controller.connect(phrase, SyncFolderPick.Relay()))
-        }
-
-        AsyncFunction("joinWithPairingCode") Coroutine { code: String ->
-            val join = RelayPairingJoin()
-            if (!pairing.compareAndSet(null, join)) throw CodedException("ERR_SYNC_BUSY", "Pairing is already in progress.", null)
-            try {
-                join.join(controller, code)
-            } catch (_: RelayPairingJoin.Expired) {
-                throw CodedException("ERR_SYNC_CODE_EXPIRED", "Check the code or get a new one on your other device.", null)
-            } catch (_: Exception) {
-                throw CodedException("ERR_SYNC_PAIRING", "Couldn’t connect to Ardia Sync. Try a new code.", null)
-            } finally {
-                pairing.compareAndSet(join, null)
+        AsyncFunction("connect") { phrase: String, promise: Promise ->
+            pickFolder(promise) { tree ->
+                SyncPayloads.connect(tree?.let { controller.connect(phrase, SyncFolderPick.Tree(it)) })
             }
-        }
-
-        Function("cancelPairingJoin") { -> pairing.getAndSet(null)?.cancel() }
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("pickFolder") { promise: Promise ->
             requestTree(onBusy = { promise.resolve(null) }) { tree ->
@@ -189,7 +171,6 @@ class SyncModule : Module() {
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("stopSyncing") Coroutine { ->
-            pairing.getAndSet(null)?.cancel()
             controller.stopSyncing()
             PhoneSync.pins.clear()
         }

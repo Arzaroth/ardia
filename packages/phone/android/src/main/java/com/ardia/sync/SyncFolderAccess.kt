@@ -20,10 +20,6 @@ sealed interface SyncFolderLocation {
     data class Drive(val account: String, override val name: String = "Google Drive") : SyncFolderLocation
 
     @Serializable
-    @SerialName("relay")
-    data class Relay(val url: String = RelaySyncClient.DEFAULT_URL, override val name: String = "Ardia Sync") : SyncFolderLocation
-
-    @Serializable
     @SerialName("tree")
     data class Tree(val treeUri: String, val subfolder: String?, override val name: String) : SyncFolderLocation
 }
@@ -34,8 +30,6 @@ sealed interface SyncFolderPick {
     data class Tree(val treeUri: String) : SyncFolderPick
 
     data class Drive(val account: String) : SyncFolderPick
-
-    data class Relay(val url: String = RelaySyncClient.DEFAULT_URL) : SyncFolderPick
 }
 
 class SyncFolderGrant(val storage: SyncStorage, val location: SyncFolderLocation)
@@ -76,11 +70,9 @@ open class LocalFolderAccess : SyncFolderAccess {
         return SyncFolderGrant(FolderStorage(File(path.path)), path)
     }
 
-    override fun hasAccess(location: SyncFolderLocation): Boolean =
-        location is SyncFolderLocation.Path || location is SyncFolderLocation.Relay
+    override fun hasAccess(location: SyncFolderLocation): Boolean = location is SyncFolderLocation.Path
 
-    override fun keep(location: SyncFolderLocation): Boolean =
-        location is SyncFolderLocation.Path || location is SyncFolderLocation.Relay
+    override fun keep(location: SyncFolderLocation): Boolean = location is SyncFolderLocation.Path
 
     override fun release(location: SyncFolderLocation, keeping: SyncFolderLocation?) {}
 }

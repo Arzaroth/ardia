@@ -5,7 +5,7 @@ import java.security.SecureRandom
 
 object RecoveryPhrase {
     const val WORD_COUNT = 24
-    const val ENTROPY_BYTES = SyncKeys.ENTROPY_BYTES
+    const val ENTROPY_BYTES = 32
 
     sealed class Problem(message: String) : Exception(message) {
         data class WordCount(val count: Int) : Problem("expected $WORD_COUNT words, got $count")

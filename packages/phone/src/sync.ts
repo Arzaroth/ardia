@@ -118,8 +118,6 @@ type SyncNative = {
   incoming(): Promise<ReceivedTab[]>;
   check(phrase: string): PhraseCheck;
   deviceId?(): string | null;
-  joinWithPairingCode(code: string): Promise<void>;
-  cancelPairingJoin(): Promise<void> | void;
   connect(phrase: string): Promise<ConnectResult>;
   pickFolder?(): Promise<SyncFolderPick | null>;
   connectWithFolder?(phrase: string, folder: string): Promise<ConnectResult>;
@@ -155,8 +153,6 @@ export const sync = {
   incoming: () => native().incoming(),
   check: (phrase: string) => native().check(phrase),
   deviceId: (): string | null => native().deviceId?.() ?? null,
-  joinWithPairingCode: (code: string) => native().joinWithPairingCode(code),
-  cancelPairingJoin: async () => native().cancelPairingJoin(),
   canPickFolderFirst: (): boolean => typeof native().pickFolder === "function" && typeof native().connectWithFolder === "function",
   pickFolder: async (): Promise<SyncFolderPick | null> => (native().pickFolder ? native().pickFolder!() : null),
   connect: (phrase: string, folder?: SyncFolderPick | null): Promise<ConnectResult> =>

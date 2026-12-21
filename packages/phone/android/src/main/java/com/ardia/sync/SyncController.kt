@@ -113,7 +113,6 @@ class SyncController(
     private val device: SyncDevice
         get() = made ?: makeDevice().also { created ->
             created.source = source
-            created.onRemoteWake = { requestCycle() }
             made = created
         }
 
@@ -173,17 +172,10 @@ class SyncController(
     suspend fun syncNow() = onSyncThread { cycle() }
 
     suspend fun connect(phrase: String, pick: SyncFolderPick): ConnectResult =
-        onSyncThread { current -> connected(current, current.connect(phrase, pick)) }
+        onSyncThread { current -> connected(current, phrase, pick) }
 
-    internal suspend fun connectPaired(pairing: RelayPairingJoin, client: RelaySyncClient, cdk: ByteArray, seed: ByteArray): ConnectResult =
-        withContext(NonCancellable) {
-            onSyncThread { current ->
-                if (current !is SyncService || current.isEnabled || !pairing.beginActivation()) return@onSyncThread ConnectResult.Busy
-                connected(current, current.connectPaired(client, cdk, seed))
-            }
-        }
-
-    private fun connected(current: SyncDevice, result: ConnectResult): ConnectResult {
+    private fun connected(current: SyncDevice, phrase: String, pick: SyncFolderPick): ConnectResult {
+        val result = current.connect(phrase, pick)
         current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
         updateBackground()
