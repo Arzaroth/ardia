@@ -1,8 +1,22 @@
-use super::{as_chromium_reads, split_at_terminator};
+use super::{LaunchOptions, as_chromium_reads, split_at_terminator};
 
 const SWITCH: &str = "remote-allow-origins";
 
-pub(super) fn named(extra: &[String], passthrough: &[String]) -> bool {
+pub(super) fn debugging_switches(options: &LaunchOptions) -> Vec<String> {
+    let Some(port) = options
+        .remote_debugging_port
+        .filter(|_| options.mock_keychain)
+    else {
+        return Vec::new();
+    };
+    let mut switches = vec![format!("--remote-debugging-port={port}")];
+    if !named(&options.extra_switches, &options.passthrough) {
+        switches.push(format!("--{SWITCH}=*"));
+    }
+    switches
+}
+
+fn named(extra: &[String], passthrough: &[String]) -> bool {
     let (extra, _) = split_at_terminator(extra);
     let (passthrough, _) = split_at_terminator(passthrough);
     extra.iter().chain(passthrough).any(|arg| names_switch(arg))
