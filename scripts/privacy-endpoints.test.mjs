@@ -48,14 +48,23 @@ const RUST_CONNECTS = /\b(?:reqwest|tungstenite|http_client|TcpStream::connect|C
 
 const read = (path) => readFileSync(join(ROOT, path), "utf8");
 
-const TEST_ONLY = /^#\[cfg\((?:test|(?:all|any)\([^)\n]*\btest\b[^\n]*\))\)\]\n(?:#\[[^\n]*\]\n)*/;
-const TEST_BLOCK = new RegExp(`${TEST_ONLY.source}[^\\n;]*\\{\\n[\\s\\S]*?\\n\\}$`, "gm");
-const TEST_FILE = new RegExp(`${TEST_ONLY.source}(?:pub(?:\\([^)]*\\))? )?mod (\\w+);`, "gm");
+const CFG = /^#\[cfg\((.+)\)\]\n(?:#\[[^\n]*\]\n)*/;
+const CFG_BLOCK = new RegExp(`${CFG.source}[^\\n;]*\\{\\n[\\s\\S]*?\\n\\}$`, "gm");
+const CFG_FILE = new RegExp(`${CFG.source}(?:pub(?:\\([^)]*\\))? )?mod (\\w+);`, "gm");
+
+function needsTest(predicate) {
+  if (!predicate.startsWith("all(")) return predicate === "test";
+  let flat = predicate.slice(4, -1);
+  while (/\w+\([^()]*\)/.test(flat)) flat = flat.replace(/\w+\([^()]*\)/g, "");
+  return flat.split(",").some((part) => part.trim() === "test");
+}
+
+const withoutTests = (rust) => rust.replace(CFG_BLOCK, (block, predicate) => (needsTest(predicate) ? "" : block));
 
 function testModules(path, text) {
   const own = posix.basename(path, ".rs");
   const dir = ["mod", "lib", "main"].includes(own) ? posix.dirname(path) : posix.join(posix.dirname(path), own);
-  return [...text.matchAll(TEST_FILE)].flatMap(([, name]) => [`${dir}/${name}.rs`, `${dir}/${name}/`]);
+  return [...text.matchAll(CFG_FILE)].filter(([, predicate]) => needsTest(predicate)).flatMap(([, , name]) => [`${dir}/${name}.rs`, `${dir}/${name}/`]);
 }
 
 function shippedFiles() {
@@ -69,7 +78,7 @@ function shippedFiles() {
 
 function shippedText(path) {
   const text = read(path);
-  if (path.endsWith(".rs")) return text.replace(TEST_BLOCK, "");
+  if (path.endsWith(".rs")) return withoutTests(text);
   if (!path.endsWith(".patch")) return text;
   const hunks = text.slice(Math.max(0, text.indexOf("\n@@")));
   return hunks
@@ -205,9 +214,16 @@ test("the scan skips Rust test code and keeps everything around it", () => {
     '#[cfg(all(test, target_os = "macos"))]\n#[path = "x.rs"]\npub(crate) mod probes;',
     'const LIVE: &str = "https://live.vendor.io";',
     '#[cfg(test)]\nmod tests {\n    const FAKE: &str = "https://fake.vendor.io";\n}',
-    '#[cfg(not(test))]\nmod wire {\n    const REAL: &str = "https://real.vendor.io";\n}\n',
+    '#[cfg(not(test))]\nmod wire {\n    const REAL: &str = "https://real.vendor.io";\n}',
+    '#[cfg(any(windows, test))]\nfn wire() {\n    get("https://windows.vendor.io");\n}',
+    '#[cfg(any(windows, test))]\nmod folders;\n',
   ].join("\n");
-  assert.deepEqual(hostsInText(source.replace(TEST_BLOCK, ""), false), ["live.vendor.io", "real.vendor.io"]);
+  assert.deepEqual(hostsInText(withoutTests(source), false), ["live.vendor.io", "real.vendor.io", "windows.vendor.io"]);
   assert.deepEqual(testModules("crates/a/src/net.rs", source), ["crates/a/src/net/cases.rs", "crates/a/src/net/cases/", "crates/a/src/net/probes.rs", "crates/a/src/net/probes/"]);
   assert.deepEqual(testModules("crates/a/src/net/mod.rs", source)[0], "crates/a/src/net/cases.rs");
+});
+
+test("only a cfg that can't hold outside tests counts as test code", () => {
+  for (const predicate of ["test", "all(test, unix)", 'all(target_os = "macos", test)', "all(any(unix, windows), test)"]) assert.ok(needsTest(predicate), predicate);
+  for (const predicate of ["any(windows, test)", "not(test)", "all(unix, any(windows, test))", "all(unix, not(test))", 'feature = "test-support"']) assert.ok(!needsTest(predicate), predicate);
 });
