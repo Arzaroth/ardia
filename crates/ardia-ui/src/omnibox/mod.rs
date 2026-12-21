@@ -41,7 +41,6 @@ use ardia_state::omnibox::suggest::{
 use ardia_state::omnibox::typed_redirects::TypedRedirects;
 use ardia_state::omnibox::url::{preserve_chrome_scheme, resolve_input};
 use ardia_state::settings::{NewTabCommandBar, Settings};
-use ardia_state::shortcuts::Platform;
 use ardia_state::windows::{CommandBarPlacementState, NewTabTarget};
 use ardia_state::{BrowserState, TabId, WindowId};
 use gpui::{AppContext, Entity, Pixels, Point, Window};
@@ -365,12 +364,11 @@ fn needs_a_window(command: Command) -> bool {
     )
 }
 
-fn base_actions(platform: Platform, incognito: bool) -> Vec<CommandAction> {
+fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<CommandAction> {
     COMMANDS
         .iter()
-        .filter(|spec| spec.offered_on(platform))
         .filter(|spec| !spec.command.id().starts_with("std:"))
-        .filter(|spec| !needs_a_window(spec.command))
+        .filter(|spec| spec.offered_on(platform) && !needs_a_window(spec.command))
         .filter(|spec| !incognito || spec.command != Command::ToggleAdaptiveDarkModeForSite)
         .filter(|spec| spec.variants.is_empty() || spec.chooses.is_some())
         .flat_map(|spec| {
@@ -1981,6 +1979,7 @@ pub fn other_open_tabs(state: &BrowserState, window: &WindowId) -> Vec<(TabId, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Platform;
     use ardia_state::omnibox::built_in_engines;
     use ardia_state::persistence::session::{LoadOptions, SessionData};
 
