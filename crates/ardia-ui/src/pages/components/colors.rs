@@ -75,6 +75,8 @@ fn color_roles(theme: &Theme) -> Vec<Swatch> {
         ("hud_close_glyph", r.hud_close_glyph),
         ("group_fill", r.group_fill),
         ("group_border", r.group_border),
+        ("tab_group_fill", r.tab_group_fill),
+        ("tab_group_stroke", r.tab_group_stroke),
         ("control", r.control),
         ("control_hover", r.control_hover),
         ("control_pressed", r.control_pressed),
@@ -382,7 +384,7 @@ mod tests {
                     assert!(roles.insert(name));
                 }
             }
-            assert_eq!(roles.len(), 86);
+            assert_eq!(roles.len(), 88);
             assert!(values.len() < roles.len());
         }
     }

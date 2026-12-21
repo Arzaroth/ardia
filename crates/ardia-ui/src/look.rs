@@ -333,8 +333,8 @@ impl Palette {
             badge_fill: c(roles.badge_fill),
             progress_track: c(roles.progress_track),
             scrim: c(roles.scrim),
-            group_box: c(dia.tab_group_neutral_background),
-            group_stroke: c(dia.tab_group_sidebar_stroke),
+            group_box: c(roles.tab_group_fill),
+            group_stroke: c(roles.tab_group_stroke),
             downloads_tint: c(themed(|r| r.icon, dia.downloads_button_tint)),
             prompt_fill: c(roles.prompt_fill),
             prompt_fill_hover: c(roles.prompt_fill_hover),
@@ -919,6 +919,52 @@ mod tests {
                 13.,
             );
             assert_eq!([field.text, field.placeholder], [given[1], given[2]]);
+        }
+    }
+
+    #[test]
+    fn a_theme_file_recolours_the_neutral_group_box_and_leaves_stock_palettes_on_dias_tokens() {
+        const FILL: [&str; 2] = ["#2A6F4E66", "#C9A22733"];
+        const STROKE: [&str; 2] = ["#2A6F4E", "#C9A227"];
+        let stock = |dark: bool| {
+            let dia = tokens::dia(dark);
+            [
+                hsla(dia.tab_group_neutral_background),
+                hsla(dia.tab_group_sidebar_stroke),
+            ]
+        };
+        {
+            let _theme = ardia_theme::theme_file::base_theme_here(None);
+            let state = state();
+            for (appearance, dark) in appearances() {
+                let look = Look::new(&state, "missing", appearance);
+                assert_eq!(
+                    [look.p.group_box, look.p.group_stroke],
+                    stock(dark),
+                    "dark {dark}"
+                );
+            }
+        }
+        let text = serde_json::json!({
+            "dark": {"tabGroupFill": FILL[0], "tabGroupStroke": STROKE[0]},
+            "light": {"tabGroupFill": FILL[1], "tabGroupStroke": STROKE[1]},
+        })
+        .to_string();
+        let parsed = ardia_theme::theme_file::parse_theme_file("custom.json", &text);
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        let _theme = ardia_theme::theme_file::base_theme_here(parsed.roles);
+        let state = state();
+        for (appearance, dark) in appearances() {
+            let look = Look::new(&state, "missing", appearance);
+            let index = usize::from(!dark);
+            let given = [FILL[index], STROKE[index]]
+                .map(|ink| hsla(RgbaColor::parse(ink).expect("a colour")));
+            assert_eq!(
+                [look.p.group_box, look.p.group_stroke],
+                given,
+                "dark {dark}"
+            );
+            assert_ne!(given, stock(dark), "dark {dark}");
         }
     }
 
