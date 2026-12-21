@@ -73,6 +73,7 @@ const EXPECTED_SCENARIOS = [
   "page-loading",
   "tab-clone",
   "close-last-tab-home",
+  "settings-rule-drag",
   "cmd-t-pinned",
 ];
 
