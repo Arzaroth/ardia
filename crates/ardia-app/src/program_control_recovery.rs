@@ -115,8 +115,18 @@ impl Launch {
         person(&self.app, true);
         self.pump();
         self.engine_says("on", None);
-        self.engine_says("off", Some(DEADLINE));
+        self.misses_every_start();
         assert!(stopped_itself(&self.app));
+    }
+
+    fn misses_every_start(&self) {
+        for _ in 0..=super::SLOW_START_RETRIES {
+            self.engine_says("off", Some(DEADLINE));
+        }
+    }
+
+    fn starts_asked(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     fn counts(&self) -> serde_json::Map<String, Value> {
@@ -160,7 +170,7 @@ fn the_engine_stopping_control_itself_is_not_the_persons_off_and_is_counted_by_c
     run.pump();
     run.engine_says("on", None);
     run.counts();
-    run.engine_says("off", Some(DEADLINE));
+    run.misses_every_start();
     run.engine_says("off", Some(DEADLINE));
     assert!(!run.control_on(), "the setting follows the engine");
     assert!(run.inferred(), "the Off is the app's own");
@@ -188,6 +198,89 @@ fn the_engine_stopping_control_itself_is_not_the_persons_off_and_is_counted_by_c
         0,
         "Stop from the pill is never a self-stop"
     );
+}
+
+#[test]
+fn a_slow_start_asks_the_engine_again_instead_of_turning_control_off() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let dir = tempfile::tempdir().expect("data");
+    let run = launch(dir.path(), true);
+    person(&run.app, true);
+    run.pump();
+    run.counts();
+    for round in 0..3 {
+        for retry in 0..super::SLOW_START_RETRIES {
+            let asked = run.starts_asked();
+            run.engine_says("off", Some(DEADLINE));
+            assert!(
+                run.control_on(),
+                "round {round}, retry {retry}: a slow start turned control off"
+            );
+            assert!(!run.inferred(), "round {round}, retry {retry}");
+            assert_eq!(
+                run.starts_asked(),
+                asked + 1,
+                "round {round}, retry {retry}: the engine is asked to start again"
+            );
+        }
+        run.engine_says("on", None);
+        assert!(run.control_on(), "round {round}");
+    }
+    let counts = run.counts();
+    assert_eq!(
+        count(&counts, "cli_control_slow_start_retries"),
+        3 * u64::from(super::SLOW_START_RETRIES)
+    );
+    assert_eq!(count(&counts, "cli_control_self_stop_deadline"), 0);
+    assert_eq!(count(&counts, "cli_control_failures"), 0);
+}
+
+#[test]
+fn a_server_that_never_starts_still_stops_control_after_its_retries() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let dir = tempfile::tempdir().expect("data");
+    let run = launch(dir.path(), true);
+    person(&run.app, true);
+    run.pump();
+    run.counts();
+    let asked = run.starts_asked();
+    run.misses_every_start();
+    assert!(stopped_itself(&run.app));
+    assert_eq!(
+        run.starts_asked(),
+        asked + u64::from(super::SLOW_START_RETRIES)
+    );
+    let counts = run.counts();
+    assert_eq!(count(&counts, "cli_control_self_stop_deadline"), 1);
+    person(&run.app, true);
+    run.pump();
+    let asked = run.starts_asked();
+    run.engine_says("off", Some(DEADLINE));
+    assert!(
+        run.control_on(),
+        "the person's next On gets its own retries"
+    );
+    assert_eq!(run.starts_asked(), asked + 1);
+}
+
+#[test]
+fn only_a_missed_start_deadline_is_retried() {
+    for reason in [
+        "Couldn't listen on 127.0.0.1.",
+        "The control server stopped.",
+        "Remote debugging is turned off by your administrator.",
+        "Couldn't write ArdiaControl.json.",
+    ] {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("data");
+        let run = launch(dir.path(), false);
+        person(&run.app, true);
+        run.pump();
+        let asked = run.starts_asked();
+        run.engine_says("off", Some(reason));
+        assert!(stopped_itself(&run.app), "{reason:?} is a real failure");
+        assert_eq!(run.starts_asked(), asked, "{reason:?} was retried");
+    }
 }
 
 #[test]
