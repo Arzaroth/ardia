@@ -3388,11 +3388,14 @@ import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("gpui_plan", sys.argv[1])
 planner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(planner)
-paths = json.loads(sys.argv[2])
+paths = json.load(sys.stdin)
 packages = planner.cargo_packages()
 print(json.dumps([p for p in paths if not planner.is_gpui_input(packages, p)]))
-`, join(REPO, "scripts/ci/gpui-plan.py"), JSON.stringify(tracked().filter((path) => matched(triggers, path)))], { encoding: "utf8" });
-  assert.equal(plannerCheck.status, 0, plannerCheck.stderr);
+`, join(REPO, "scripts/ci/gpui-plan.py")], {
+    input: JSON.stringify(tracked().filter((path) => matched(triggers, path))),
+    encoding: "utf8",
+  });
+  assert.equal(plannerCheck.status, 0, plannerCheck.error?.message ?? plannerCheck.stderr);
   assert.deepEqual(JSON.parse(plannerCheck.stdout), [], "every tracked file that starts gpui.yml is recognized by gpui-plan.py");
   for (const script of ["scripts/build-gpui-macos.sh", "scripts/gpui-checks.sh"]) {
     const sourced = [...readFileSync(join(REPO, script), "utf8").matchAll(/^\. "\$repo\/(scripts\/lib\/[\w.-]+)"$/gm)].map(([, path]) => path);
