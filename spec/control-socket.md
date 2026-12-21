@@ -813,7 +813,15 @@ four calls in `engine/ardiacore-linux` (an engine change, so a new engine), and 
 `debug.windows` (read-only, no params) answers `{windows: [...]}` with one row per open window, private ones included:
 `category` (`main`, `little`, `private`, `settings`, `onboarding`, `import`, `intro`, `inspector`), `platform_key`, `platform_main`, `gpui_active`, `ardia_focused`,
 `visible`, `display_link_attached`, `drawables_parked`, `pending_presents`, `first_frame_drawn`, `frame_count`,
-`last_frame_age_ms`, `queued_keys` and `renderer`. On the Mac `renderer` says which presentation path the window's
+`last_frame_age_ms`, `queued_keys`, `stall_recoveries`, `stalled_with` and `renderer`. `stall_recoveries` counts how often
+the window restarted its frame source because it stayed dirty for several refreshes (at least 250 ms) while input kept
+arriving: GPUI checks after each input it dispatches, so an idle window adds no timer or wakeup, and a window restarts at
+most once per stall, at most every 2 s, and never while hidden, occluded or parked (macOS restarts the display link the way
+a tab switch does; other platforms don't restart and report 0). `stalled_with` is a comma-separated list of the fixed
+names of the presentation flags set at the last restart (`display_link_attached`, `display_link_paused`,
+`frame_demand_pending`, `gesture_mode`, `pending_material_motion`, `presents_with_transaction`, `uses_chrome_surfaces`,
+`chrome_surfaces_bound`, `observing_commit`, `deferred_presents_pending`), empty when it never restarted. Both ride on
+`app_stuck` too. On the Mac `renderer` says which presentation path the window's
 Metal renderer is on and what it holds back: `presentation` (`idle_detached`, `animated_display_link`, or
 `cv_display_link` while a `CVDisplayLink` drives it instead of `CAMetalDisplayLink`: before macOS 15, while the frame tap
 films a hidden window, or with `ARDIA_GPUI_METAL_DISPLAY_LINK=0`), `gesture_mode`, `pending_material_motion`,

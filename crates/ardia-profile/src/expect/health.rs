@@ -15,6 +15,49 @@ pub struct Presenting {
     pub drawables_parked: bool,
     pub pending_presents: u32,
     pub renderer: Option<Renderer>,
+    pub stall_recoveries: u64,
+    pub stalled_with: StalledWith,
+}
+
+pub const STALL_FLAG_NAMES: [&str; 10] = [
+    "display_link_attached",
+    "display_link_paused",
+    "frame_demand_pending",
+    "gesture_mode",
+    "pending_material_motion",
+    "presents_with_transaction",
+    "uses_chrome_surfaces",
+    "chrome_surfaces_bound",
+    "observing_commit",
+    "deferred_presents_pending",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StalledWith(pub [Option<&'static str>; 10]);
+
+impl StalledWith {
+    pub fn from_names(names: impl IntoIterator<Item = &'static str>) -> Self {
+        let mut slots = [None; 10];
+        let known = names.into_iter().filter_map(|name| {
+            STALL_FLAG_NAMES
+                .iter()
+                .copied()
+                .find(|fixed| *fixed == name)
+        });
+        for (slot, name) in slots.iter_mut().zip(known) {
+            *slot = Some(name);
+        }
+        Self(slots)
+    }
+
+    fn joined(&self) -> String {
+        self.0
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(",")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -248,6 +291,14 @@ fn describe(row: &Row, now_ns: u64) -> Map<String, Value> {
         (
             "pending_presents".into(),
             presenting.pending_presents.into(),
+        ),
+        (
+            "stall_recoveries".into(),
+            presenting.stall_recoveries.into(),
+        ),
+        (
+            "stalled_with".into(),
+            presenting.stalled_with.joined().into(),
         ),
         ("first_frame_drawn".into(), drawn.into()),
         ("frame_count".into(), row.frames.count.into()),

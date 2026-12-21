@@ -91,6 +91,8 @@ pub(crate) mod hosted;
 pub(crate) mod key_appearance;
 pub(crate) mod layout_writes;
 use layout_writes::Writer;
+#[cfg(test)]
+mod frame_liveness;
 pub mod glass_controls;
 mod liquid_glass;
 pub(crate) mod native_views;
@@ -846,6 +848,8 @@ pub(crate) struct MacWindowState {
     pending_drawable_size: Option<Size<DevicePixels>>,
     zoom_drawable_size: Option<Size<DevicePixels>>,
     link_frames_deferred_for_groups: u64,
+    stall_recoveries: u64,
+    stalled_with: gpui::StallFlags,
     deferred_presents:
         deferred_presents::DeferredPresents<renderer::DeferredPresent, native_views::Layout>,
     deferred_present_delivery: Option<deferred_presents::DeferredPresentDelivery>,
@@ -2034,6 +2038,8 @@ impl MacWindow {
                 pending_drawable_size: None,
                 zoom_drawable_size: None,
                 link_frames_deferred_for_groups: 0,
+                stall_recoveries: 0,
+                stalled_with: gpui::StallFlags::default(),
                 deferred_presents: Default::default(),
                 deferred_present_delivery: None,
                 cached_view_frame: Cell::new(None),
@@ -3664,6 +3670,22 @@ impl PlatformWindow for MacWindow {
 
     fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>) {
         self.0.lock().native_views.key_down_before_callback = Some(callback);
+    }
+
+    fn recover_frame_source(&self) -> bool {
+        let mut lock = self.0.lock();
+        if !renderer_health::may_recover(&lock) {
+            return false;
+        }
+        lock.stalled_with = renderer_health::stall_flags(&lock);
+        lock.stall_recoveries += 1;
+        lock.exit_gesture_mode();
+        lock.deferred_presents.invalidate_geometry();
+        lock.renderer.release_chrome_surfaces();
+        lock.frame_demand.request();
+        lock.stop_display_link();
+        lock.start_display_link(&self.0);
+        true
     }
 
     fn liquid_glass_available(&self) -> bool {

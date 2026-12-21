@@ -13,7 +13,7 @@ const MS: u64 = 1_000_000;
 const T0: u64 = 1_000 * MS;
 const ON: Delivery<'static> = Delivery::On("epoch");
 
-const STUCK_FIELDS: [&str; 17] = [
+const STUCK_FIELDS: [&str; 19] = [
     "kind",
     "stage",
     "held_bucket_ms",
@@ -31,6 +31,8 @@ const STUCK_FIELDS: [&str; 17] = [
     "frame_count",
     "last_frame_age_ms",
     "queued_keys",
+    "stall_recoveries",
+    "stalled_with",
 ];
 
 fn sharing() -> Watchdog {
@@ -66,6 +68,11 @@ fn only_allowed_fields(fields: &Map<String, Value>) {
 }
 
 fn name_is_enum(name: &str, value: &Value) -> bool {
+    if name == "stalled_with" {
+        return value.as_str().is_some_and(|text| {
+            text.is_empty() || text.split(',').all(|flag| STALL_FLAG_NAMES.contains(&flag))
+        });
+    }
     let allowed: &[&str] = match name {
         "kind" => &["window_first_frame", "focus_follow", "submit_navigate"],
         "stage" => &["started", "queued", "provider"],
@@ -703,5 +710,36 @@ fn renderer_detail_reaches_debug_windows_but_never_the_app_stuck_event() {
     assert!(
         !stuck.contains_key("renderer"),
         "app_stuck keeps its existing fields"
+    );
+}
+
+#[test]
+fn a_stall_reports_only_fixed_flag_names_and_drops_anything_else() {
+    let stalled = StalledWith::from_names([
+        "display_link_paused",
+        "a typed title",
+        "frame_demand_pending",
+    ]);
+    let mut watchdog = sharing();
+    watchdog.window_opened(5, Category::Main, T0);
+    watchdog.health.update(5, |health| {
+        health.presenting.stall_recoveries = 2;
+        health.presenting.stalled_with = stalled;
+    });
+    let row = watchdog.health.snapshot(5, T0).unwrap();
+    assert_eq!(row["stall_recoveries"], 2);
+    assert_eq!(
+        row["stalled_with"],
+        "display_link_paused,frame_demand_pending"
+    );
+    assert!(name_is_enum("stalled_with", &row["stalled_with"]));
+    assert!(!name_is_enum(
+        "stalled_with",
+        &Value::from("display_link_paused,title")
+    ));
+    let quiet = watchdog.health.all(T0);
+    assert_eq!(
+        quiet[0]["stalled_with"],
+        "display_link_paused,frame_demand_pending"
     );
 }
