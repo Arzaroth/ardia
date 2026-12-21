@@ -5103,14 +5103,23 @@ mod tests {
             Answer,
             Fail,
         }
-        use Act::*;
-        const STEPS: [Act; 9] = [Paste, Return, Type, Left, Undo, Blur, Reset, Answer, Fail];
+        const STEPS: [Act; 9] = [
+            Act::Paste,
+            Act::Return,
+            Act::Type,
+            Act::Left,
+            Act::Undo,
+            Act::Blur,
+            Act::Reset,
+            Act::Answer,
+            Act::Fail,
+        ];
         let board = Pasteboard::install(cx);
         let (input, cx) = field(cx, false);
         let histories = STEPS.iter().flat_map(|a| {
             STEPS
                 .iter()
-                .flat_map(move |b| STEPS.iter().map(move |c| [Paste, *a, *b, *c]))
+                .flat_map(move |b| STEPS.iter().map(move |c| [Act::Paste, *a, *b, *c]))
         });
         for history in histories {
             input.update(cx, |i, cx| i.reset_text("ab", cx));
@@ -5139,22 +5148,24 @@ mod tests {
             };
             for step in history {
                 match step {
-                    Paste => {
-                        input.update_in(cx, |i, window, cx| i.paste(&super::Paste, window, cx));
+                    Act::Paste => {
+                        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
                         pasted += 1;
                     }
-                    Return => {
+                    Act::Return => {
                         input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
                     }
-                    Type => input.update(cx, |i, cx| i.edit(i.selection.clone(), "t", false, cx)),
-                    Left => input.update(cx, |i, cx| i.move_to(0, cx)),
-                    Undo => {
+                    Act::Type => {
+                        input.update(cx, |i, cx| i.edit(i.selection.clone(), "t", false, cx))
+                    }
+                    Act::Left => input.update(cx, |i, cx| i.move_to(0, cx)),
+                    Act::Undo => {
                         input.update(cx, |i, cx| i.undo(cx));
                     }
-                    Blur => cx.update(|window, cx| window.blur(cx)),
-                    Reset => input.update(cx, |i, cx| i.reset_text("new", cx)),
-                    Answer => read(false, cx),
-                    Fail => read(true, cx),
+                    Act::Blur => cx.update(|window, cx| window.blur(cx)),
+                    Act::Reset => input.update(cx, |i, cx| i.reset_text("new", cx)),
+                    Act::Answer => read(false, cx),
+                    Act::Fail => read(true, cx),
                 }
                 cx.run_until_parked();
             }
@@ -5163,7 +5174,7 @@ mod tests {
             }
             told += board.told().len();
             assert!(landed.len() + told <= pasted, "{history:?}: told twice");
-            let resets = history.iter().any(|step| matches!(step, Reset));
+            let resets = history.iter().any(|step| matches!(step, Act::Reset));
             assert!(
                 landed.len() + told == pasted || (resets && told > 0),
                 "{history:?}: {landed:?} landed, {told} told of {pasted}"
