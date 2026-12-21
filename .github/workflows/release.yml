@@ -810,9 +810,16 @@ jobs:
           wait "$p_elig"
           echo "- GPUI port: \`$(git -C "$GPUI_TREE" rev-parse HEAD)\`, engine \`${key:0:12}\`" >> "$GITHUB_STEP_SUMMARY"
       - *release-videos
+      - name: Restore the precompiled uBlock Origin
+        if: steps.paths.outcome == 'success'
+        uses: ./.github/actions/ubo-seed-restore
+        with:
+          vendor_dir: ${{ env.GPUI_TARGET_DIR }}/gpui-ubo
+          tree: ${{ needs.preflight.outputs.port_sha != github.sha && 'gpui/' || '' }}
       - name: Build
         env:
           GPUI_BUNDLE_MESSAGES: ${{ runner.temp }}/release-cargo.jsonl
+          ARDIA_REQUIRE_UBO_SEED: "1"
         run: |
           . .github/release/mac-setup.sh
           wait_bg feed
@@ -1619,10 +1626,17 @@ jobs:
           wait "$p_elig"
           echo "- Intel Mac: GPUI port \`$(git -C "$GPUI_TREE" rev-parse HEAD)\`, engine \`${key:0:12}\` (mac-x64)" >> "$GITHUB_STEP_SUMMARY"
       - *release-videos
+      - name: Restore the precompiled uBlock Origin
+        if: steps.engine.outputs.available == 'true'
+        uses: ./.github/actions/ubo-seed-restore
+        with:
+          vendor_dir: ${{ env.GPUI_TARGET_DIR }}/gpui-ubo
+          tree: ${{ needs.preflight.outputs.port_sha != github.sha && 'gpui/' || '' }}
       - name: Build
         if: steps.engine.outputs.available == 'true'
         env:
           GPUI_BUNDLE_MESSAGES: ${{ runner.temp }}/release-cargo.jsonl
+          ARDIA_REQUIRE_UBO_SEED: "1"
         run: |
           . .github/release/mac-setup.sh
           wait_bg feed

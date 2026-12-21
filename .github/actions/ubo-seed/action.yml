@@ -23,3 +23,20 @@ runs:
       with:
         path: ${{ inputs.out_dir }}
         key: gpui-ubo-v2-${{ hashFiles('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs') }}
+    - name: Stage the seed for macOS
+      id: shared
+      if: ${{ inputs.save == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      shell: bash
+      env:
+        OUT_DIR: ${{ inputs.out_dir }}
+      run: |
+        set -euo pipefail
+        rm -rf /tmp/ardia-gpui-ubo-seeded
+        mkdir -p /tmp/ardia-gpui-ubo-seeded
+        cp -R "$OUT_DIR/ubo" /tmp/ardia-gpui-ubo-seeded/ubo
+        rm -f /tmp/ardia-gpui-ubo-seeded/ubo/.lock
+    - if: ${{ steps.shared.outcome == 'success' && inputs.save == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: /tmp/ardia-gpui-ubo-seeded
+        key: gpui-ubo-seeded-v1-${{ hashFiles('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs') }}

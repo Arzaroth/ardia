@@ -1,0 +1,36 @@
+name: Restore the precompiled uBlock Origin
+description: Restores the seeded uBlock Origin directory Linux CI saves (.github/actions/ubo-seed) into a macOS build's uBlock Origin vendor folder, so build-gpui-macos.sh bundles the seed instead of a blocker that compiles every default list on a new profile's first launch. The seed is the same on every platform, and the cache path is fixed so a macOS runner can restore what a Linux runner saved.
+inputs:
+  vendor_dir:
+    description: the folder build-gpui-macos.sh prepares uBlock Origin in (<CARGO_TARGET_DIR>/gpui-ubo)
+    required: true
+  tree:
+    description: the GPUI checkout the app is built from, relative to the workspace with a trailing slash ('' for the workspace itself)
+    default: ""
+outputs:
+  cache_hit:
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: /tmp/ardia-gpui-ubo-seeded
+        key: gpui-ubo-seeded-v1-${{ hashFiles(format('{0}crates/ardia-app/resources/ubo.sh', inputs.tree), format('{0}scripts/ubo/seed.mjs', inputs.tree)) }}
+    - name: Use the precompiled uBlock Origin
+      shell: bash
+      env:
+        VENDOR: ${{ inputs.vendor_dir }}
+        TREE: ${{ inputs.tree }}
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        if [ "$HIT" != true ] || [ ! -f /tmp/ardia-gpui-ubo-seeded/ubo/ext/manifest.json ]; then
+          echo "::error::no seeded uBlock Origin is cached for this ubo.sh and seed.mjs; run Linux CI on main (its X11 package job saves gpui-ubo-seeded-v1) before releasing"
+          exit 1
+        fi
+        node "./${TREE}scripts/ubo/seed.mjs" --check --blocker /tmp/ardia-gpui-ubo-seeded/ubo/ext
+        mkdir -p "$VENDOR"
+        rm -rf "$VENDOR/ubo"
+        cp -R /tmp/ardia-gpui-ubo-seeded/ubo "$VENDOR/ubo"

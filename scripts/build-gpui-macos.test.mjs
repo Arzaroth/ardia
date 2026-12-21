@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { fixtureSeed, writeSeededBlocker } from "./ubo/fixture.mjs";
+import { SEED_PATH } from "./ubo/seed.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const bundler = join(root, "scripts/build-gpui-macos.sh");
@@ -74,6 +76,14 @@ done`);
   }
 }
 
+function preparedUbo(target, seed) {
+  const script = readFileSync(join(root, "crates/ardia-app/resources/ubo.sh"), "utf8");
+  const setting = (name) => new RegExp(`^${name}="([^"]+)"`, "m").exec(script)[1];
+  const ubo = join(target, "gpui-ubo/ubo");
+  writeSeededBlocker(join(ubo, "ext"), { seed });
+  writeFileSync(join(ubo, ".version"), `${setting("UBO_VERSION")}-${setting("UBO_PATCH")}\n`);
+}
+
 function realPackage(t, extra, opts = {}) {
   const work = mkdtempSync(join(tmpdir(), "gpui-real-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
@@ -86,11 +96,16 @@ function realPackage(t, extra, opts = {}) {
   writeFileSync(join(debugDir, "ardia"), "stub-ardia");
   chmodSync(join(debugDir, "ardia"), 0o755);
   makeFakeTools(binDir, opts);
+  if (opts.ubo !== undefined) preparedUbo(target, opts.ubo);
   const result = spawnSync("bash", [bundler, "--no-framework", ...(opts.build ? [] : ["--skip-build"]), "--out", out, ...extra], {
     cwd: root,
     encoding: "utf8",
-    env: { ...process.env, CI: "1", CARGO_TARGET_DIR: target, PATH: `${binDir}:${process.env.PATH}` },
+    env: { ...process.env, CI: "1", CARGO_TARGET_DIR: target, PATH: `${binDir}:${process.env.PATH}`, ...(opts.env ?? {}) },
   });
+  if (opts.expectFailure) {
+    assert.notEqual(result.status, 0, "the bundler should refuse");
+    return { app: join(out, "Ardia.app"), target, stderr: result.stderr };
+  }
   assert.equal(result.status, 0, result.stderr);
   return { app: join(out, "Ardia.app"), target, stderr: result.stderr };
 }
@@ -314,6 +329,43 @@ test("the swap lock lives outside the output folder, keyed by the folder's real 
   assert.equal(lockIn(relative(root, out), root), direct);
   assert.equal(lockIn(`${out}/`, root), direct);
   assert.notEqual(lockIn(join(work, "other-out"), root), direct);
+});
+
+test("--require-ubo-seed bundles a seeded uBlock Origin and its seed, so a new profile's first page skips compiling every list (#13004)", onMac, (t) => {
+  for (const extra of [["--require-ubo-seed"], []]) {
+    const env = extra.length ? {} : { ARDIA_REQUIRE_UBO_SEED: "1" };
+    const { app } = realPackage(t, extra, { ubo: fixtureSeed(), env });
+    const bundled = join(app, "Contents/Resources/Extensions/ublock");
+    assert.deepEqual(JSON.parse(readFileSync(join(bundled, SEED_PATH), "utf8")), fixtureSeed());
+    assert.ok(existsSync(join(app, "Contents/Resources/Extensions/ublock.fingerprint")));
+  }
+});
+
+test("--require-ubo-seed refuses a bundle whose uBlock Origin has no seed or a stale one, and a plain build still ships it unseeded (#13004)", onMac, (t) => {
+  for (const seed of [null, fixtureSeed({ version: "1.77.4b46" })]) {
+    const { stderr } = realPackage(t, ["--require-ubo-seed"], { ubo: seed, expectFailure: true });
+    assert.match(stderr, /the bundled uBlock Origin has no seed for this build/);
+  }
+  const { app } = realPackage(t, [], { ubo: null });
+  assert.ok(existsSync(join(app, "Contents/Resources/Extensions/ublock/manifest.json")));
+  assert.ok(!existsSync(join(app, "Contents/Resources/Extensions/ublock", SEED_PATH)));
+});
+
+test("--require-ubo-seed refuses a bundle when uBlock Origin could not be prepared at all (#13004)", onMac, (t) => {
+  const { stderr } = realPackage(t, ["--require-ubo-seed"], { build: true, expectFailure: true });
+  assert.match(stderr, /uBlock Origin could not be prepared, and --require-ubo-seed needs a seeded content blocker/);
+});
+
+test("macOS release builds restore the seed Linux CI saves under one path every runner shares, and require it in the bundle (#13004)", () => {
+  const save = readFileSync(join(root, ".github/actions/ubo-seed/action.yml"), "utf8");
+  const restore = readFileSync(join(root, ".github/actions/ubo-seed-restore/action.yml"), "utf8");
+  const release = readFileSync(join(root, ".github/workflows/release.yml"), "utf8");
+  const shared = "/tmp/ardia-gpui-ubo-seeded";
+  assert.match(save, new RegExp(`path: ${shared}\\n\\s+key: gpui-ubo-seeded-v1-\\$\\{\\{ hashFiles\\('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs'\\) \\}\\}`));
+  assert.match(restore, new RegExp(`path: ${shared}\\n\\s+key: gpui-ubo-seeded-v1-\\$\\{\\{ hashFiles\\(format\\('\\{0\\}crates/ardia-app/resources/ubo.sh', inputs.tree\\), format\\('\\{0\\}scripts/ubo/seed.mjs', inputs.tree\\)\\) \\}\\}`));
+  const builds = [...release.matchAll(/- name: Restore the precompiled uBlock Origin\n(?:.*\n){1,6}?\s+- name: Build\n(?:.*\n){1,4}?\s+ARDIA_REQUIRE_UBO_SEED: "1"\n/g)];
+  assert.equal(builds.length, 2, "the Apple Silicon and Intel release builds both restore and require the seed");
+  for (const [block] of builds) assert.match(block, /vendor_dir: \$\{\{ env.GPUI_TARGET_DIR \}\}\/gpui-ubo/);
 });
 
 test("a real build leaves nothing but Ardia.app in its output folder", onMac, (t) => {
