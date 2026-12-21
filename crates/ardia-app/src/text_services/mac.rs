@@ -272,11 +272,6 @@ impl TextFieldServices for MacTextServices {
         responder::pasteboard_has_text()
     }
 
-    fn pasteboard_text(&self) -> Option<String> {
-        MainThreadMarker::new()?;
-        super::remote_paste::board_text(super::remote_paste::general_pasteboard())
-    }
-
     fn misspelled_ranges(&self, text: &str) -> Vec<Range<usize>> {
         misspellings(text)
     }

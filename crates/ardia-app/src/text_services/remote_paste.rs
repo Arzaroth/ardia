@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use futures::future::BoxFuture;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
@@ -5,13 +7,14 @@ use objc2::{class, msg_send};
 use objc2_foundation::NSString;
 
 pub const REMOTE_CLIPBOARD: &str = "com.apple.is-remote-clipboard";
+const LOCAL_READ_GRACE: Duration = Duration::from_millis(30);
 const TEXT_TYPES: [&str; 2] = ["public.utf8-plain-text", "public.url"];
 
-pub fn general_pasteboard() -> *mut AnyObject {
+fn general_pasteboard() -> *mut AnyObject {
     unsafe { msg_send![class!(NSPasteboard), generalPasteboard] }
 }
 
-pub fn is_remote(board: *mut AnyObject) -> bool {
+fn is_remote(board: *mut AnyObject) -> bool {
     if board.is_null() {
         return false;
     }
@@ -22,7 +25,7 @@ pub fn is_remote(board: *mut AnyObject) -> bool {
     })
 }
 
-pub fn board_text(board: *mut AnyObject) -> Option<String> {
+fn board_text(board: *mut AnyObject) -> Option<String> {
     if board.is_null() {
         return None;
     }
@@ -54,24 +57,44 @@ fn read_revision(name: &str, expected: isize) -> Option<String> {
     (revision(board)? == expected).then_some(text)
 }
 
-pub fn read_later(board: *mut AnyObject) -> Option<BoxFuture<'static, Option<String>>> {
-    let expected = revision(board)?;
-    if !is_remote(board) {
-        return None;
+fn grace_for(board: *mut AnyObject) -> Duration {
+    if is_remote(board) {
+        Duration::ZERO
+    } else {
+        LOCAL_READ_GRACE
     }
-    let name: Option<Retained<NSString>> = unsafe { msg_send![board, name] };
-    let name = name?.to_string();
-    let (send, receive) = futures::channel::oneshot::channel();
+}
+
+fn read_within(
+    grace: Duration,
+    read: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Option<BoxFuture<'static, Option<String>>> {
+    let (send, mut receive) = futures::channel::oneshot::channel();
+    let (done, finished) = std::sync::mpsc::sync_channel(1);
     let carried = crate::counted::carried();
     std::thread::Builder::new()
         .name("ardia-pasteboard-read".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let text = autoreleasepool(|_| read_revision(&name, expected));
-            let _ = send.send(text);
+            ardia_platform::scheduling::ThreadRole::Interactive.apply();
+            let _ = send.send(autoreleasepool(|_| read()));
+            let _ = done.send(());
         })
         .ok()?;
+    if !grace.is_zero() {
+        let _ = finished.recv_timeout(grace);
+    }
+    if let Ok(Some(text)) = receive.try_recv() {
+        return Some(Box::pin(std::future::ready(text)));
+    }
     Some(Box::pin(async move { receive.await.ok().flatten() }))
+}
+
+fn read_later(board: *mut AnyObject) -> Option<BoxFuture<'static, Option<String>>> {
+    let expected = revision(board)?;
+    let name: Option<Retained<NSString>> = unsafe { msg_send![board, name] };
+    let name = name?.to_string();
+    read_within(grace_for(board), move || read_revision(&name, expected))
 }
 
 pub fn install(cx: &mut gpui::App) {
@@ -104,13 +127,54 @@ mod tests {
     }
 
     #[test]
-    fn a_local_pasteboard_pastes_at_once_and_a_continuity_one_reads_off_the_main_thread() {
+    fn a_source_app_that_never_answers_holds_the_paste_and_not_the_main_thread() {
+        let (answer, asked) = std::sync::mpsc::channel::<String>();
+        let mut reading =
+            read_within(Duration::from_millis(1), move || asked.recv().ok()).expect("a reading");
+        assert!(futures::FutureExt::now_or_never(&mut reading).is_none());
+        answer.send("at last".to_owned()).unwrap();
+        assert_eq!(
+            futures::executor::block_on(reading).as_deref(),
+            Some("at last")
+        );
+    }
+
+    #[test]
+    fn an_answer_within_the_grace_is_ready_when_the_paste_returns() {
+        let reading =
+            read_within(Duration::from_secs(60), || Some("at once".to_owned())).expect("a reading");
+        assert_eq!(
+            futures::FutureExt::now_or_never(reading)
+                .flatten()
+                .as_deref(),
+            Some("at once")
+        );
+    }
+
+    #[test]
+    fn a_source_app_that_dies_mid_read_pastes_nothing() {
+        let reading = read_within(Duration::from_secs(60), || None).expect("a reading");
+        assert_eq!(futures::executor::block_on(reading), None);
+    }
+
+    #[test]
+    fn only_a_local_pasteboard_gets_a_moment_on_the_main_thread() {
         let local = board_with(&[("public.utf8-plain-text", "typed here")]);
         assert!(!is_remote(local));
-        assert!(read_later(local).is_none());
-        assert_eq!(board_text(local).as_deref(), Some("typed here"));
+        assert_eq!(grace_for(local), LOCAL_READ_GRACE);
+        let reading = read_later(local).expect("a local pasteboard reads on its own thread");
+        assert_eq!(
+            futures::executor::block_on(reading).as_deref(),
+            Some("typed here")
+        );
         release(local);
+        let remote = board_with(&[(TEXT_TYPES[0], "from the phone"), (REMOTE_CLIPBOARD, "")]);
+        assert_eq!(grace_for(remote), Duration::ZERO);
+        release(remote);
+    }
 
+    #[test]
+    fn a_continuity_pasteboard_reads_off_the_main_thread() {
         let remote = board_with(&[
             ("public.utf8-plain-text", "from the phone"),
             (REMOTE_CLIPBOARD, ""),
