@@ -402,7 +402,7 @@ impl RenderOnce for WiggleTitle {
             .min_w_0()
             .flex()
             .items_center()
-            .rotate(gpui::radians((value * WIGGLE_DEGREES).to_radians()))
+            .rotate(gpui::degrees(value * WIGGLE_DEGREES))
             .child(self.child)
     }
 }
@@ -661,6 +661,8 @@ fn header(c: &Chrome, group: &Arc<TabGroup>, state: HeaderState) -> AnyElement {
                 }
             }
         })
+        .on_drag_move(crate::sidebar::drag::link_left_rows(c))
+        .on_drop(crate::sidebar::drag::folder_link_drop(c, &group.id))
         .when(into_now, |this| this.bg(p.tab_pressed))
         .child(folder_or_icon_ajar(
             c,

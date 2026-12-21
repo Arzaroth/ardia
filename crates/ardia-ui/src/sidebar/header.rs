@@ -242,6 +242,10 @@ pub fn move_window_natively(window: &gpui::Window) {
     hand_window_drag_to_system(window, gpui::Window::start_window_move);
 }
 
+pub fn move_window_after_drag(window: &gpui::Window) {
+    hand_window_drag_to_system(window, gpui::Window::start_held_window_move);
+}
+
 pub fn hand_window_drag_to_system(window: &gpui::Window, start: impl FnOnce(&gpui::Window)) {
     if !window.is_fullscreen() {
         ardia_telemetry::counts::count("window_drags_native");
@@ -817,6 +821,7 @@ pub fn header(c: &Chrome) -> AnyElement {
     let base = window_drag(div())
         .id("sidebar-header")
         .debug_selector(|| "sidebar-header".into())
+        .on_drag_move(crate::sidebar::drag::link_left_rows(c))
         .flex_none()
         .relative()
         .mx(px(-sidebar::INSET))

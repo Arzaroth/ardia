@@ -40,12 +40,20 @@ public final class WebSession {
   @ObservationIgnored public var summarizer: (any PageSummarizing)?
   @ObservationIgnored public var sites: SiteStore?
   @ObservationIgnored public var configureWebView: ((WKWebView, Bool) -> Void)?
+  @ObservationIgnored public var prepareNavigation: ((WKWebView, String?, Bool) -> Void)?
   @ObservationIgnored public var opensAppLinks: () -> Bool = { false }
   @ObservationIgnored public internal(set) var neverSave = NeverSaveList()
   @ObservationIgnored private var pendingSaves: [UUID: PendingSave] = [:]
   @ObservationIgnored public var background: any BackgroundWork = ImmediateBackgroundWork()
   @ObservationIgnored private var keptTabIDs: Set<String>?
   @ObservationIgnored private var warmView: WKWebView?
+  @ObservationIgnored private lazy var preferences: WKPreferences = {
+    let preferences = WKPreferences()
+    preferences.isFraudulentWebsiteWarningEnabled = true
+    preferences.javaScriptCanOpenWindowsAutomatically = false
+    preferences.isElementFullscreenEnabled = true
+    return preferences
+  }()
   @ObservationIgnored public var pageStyle: UIUserInterfaceStyle = .unspecified {
     didSet { tabs.values.forEach { $0.webView?.overrideUserInterfaceStyle = pageStyle } }
   }
@@ -172,7 +180,7 @@ public final class WebSession {
   }
 
   public func parkLive(owner: UUID? = nil) {
-    if let owner, liveOwnerID != owner { return }
+    guard liveOwnerID == owner else { return }
     liveTab?.park()
     liveOwnerID = nil
   }
@@ -260,11 +268,11 @@ public final class WebSession {
   }
 
   private func returnToTab(_ id: String) {
-    guard let model, let tab = tabs[id], model.selectedTab?.id != id || model.shell.surface != .browsing,
+    guard let model, let tab = tabs[id],
       tab.isPrivate == (model.shell.surface == .browsing ? model.selectedTab?.isPrivate ?? false : model.isIncognito),
       let core = model.tabs.tabs.first(where: { $0.id == id }), model.miniPlayerEverySpace || model.spaceScope.contains(core)
     else { return }
-    model.selectTab(id: id)
+    model.returnFromPictureInPicture(to: id)
   }
 
   public func sceneDidEnterBackground() {
@@ -309,9 +317,7 @@ public final class WebSession {
     configuration.allowsAirPlayForMediaPlayback = true
     configuration.mediaTypesRequiringUserActionForPlayback = .audio
     configuration.upgradeKnownHostsToHTTPS = true
-    configuration.preferences.isFraudulentWebsiteWarningEnabled = true
-    configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-    configuration.preferences.isElementFullscreenEnabled = true
+    configuration.preferences = preferences
     configuration.dataDetectorTypes = [.phoneNumber, .address, .calendarEvent, .trackingNumber, .flightNumber]
     #if DEBUG
     if skipDataDetection { configuration.dataDetectorTypes = [] }
@@ -351,6 +357,8 @@ public final class WebSession {
 
   func allowCertificate(_ site: UntrustedSite, isPrivate: Bool) {
     certificateExceptions.allow(site, isPrivate: isPrivate)
+    for tab in tabs.values where tab.isPrivate == isPrivate { tab.refreshPendingSecurity() }
+    if let peek, peek.isPrivate == isPrivate { peek.tab.refreshPendingSecurity() }
   }
 
   func pageMoved(_ tab: WebTab) {
@@ -467,8 +475,11 @@ extension WebSession {
     else { return }
     let vault = loginVault
     Task { [weak self] in
-      let saved = await vault.save(origin: pending.origin, username: pending.username, password: pending.password)
-      if saved { self?.haptics?.play(.success) } else { self?.model?.toasts.show(Toast(key: "password-save-failed", title: "Ardia couldn’t save this password.", tone: .warning, outcome: .error)) }
+      switch await vault.save(origin: pending.origin, username: pending.username, password: pending.password) {
+      case .saved: self?.haptics?.play(.success)
+      case .cancelled: break
+      case .failed: self?.model?.toasts.show(Toast(key: "password-save-failed", title: "Ardia couldn’t save this password.", tone: .warning, outcome: .error))
+      }
     }
   }
 

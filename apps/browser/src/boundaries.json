@@ -1933,7 +1933,7 @@
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/drag.rs",
       "source": "other-app",
-      "guard": "Drops on the sidebar: files_drop (reached from sidebar_file_drop, tab rows and the tab strip) hands file drops to file_drop::open_dropped_files, which keeps only regular files as hostless file:// URLs and sends extensions to the installer (see rust-external-drop:ardia-ui/src/window/file_drop.rs); items_drop and pinned_items_drop (reached from sidebar_link_drop and tile_link_drop) turn files into file:// URLs with file_url (absolute paths only, percent-encoded) and links into http(s) URLs with is_web_drop, read the drag's plain text only when it carries no link, drop repeats with distinct_urls, at most MAX_DROPPED_TABS, and open them as tabs",
+      "guard": "Drops on the sidebar: files_drop (reached from sidebar_file_drop, tab rows and the tab strip) hands file drops to file_drop::open_dropped_files, which keeps only regular files as hostless file:// URLs and sends extensions to the installer (see rust-external-drop:ardia-ui/src/window/file_drop.rs); dropped_item_urls turns dropped files into file:// URLs with file_url (absolute paths only, percent-encoded), keeps http(s) links that pass is_web_drop, reads the drag's plain text only when it carries no link, and distinct_urls drops repeats and keeps at most MAX_DROPPED_TABS; link drops open them through rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs",
       "checks": [
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn dropped_file_urls",
@@ -1941,48 +1941,49 @@
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn distinct_urls",
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
       ],
-      "count": 12
+      "count": 8
+    },
+    {
+      "id": "rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs",
+      "source": "other-app",
+      "guard": "Link drops on the sidebar and the top strip (items_drop, row_items_drop, folder_link_drop, strip_link_drop, sidebar_link_drop and tile_link_drop) take their URLs only from drag::dropped_item_urls (see rust-external-drop:ardia-ui/src/sidebar/drag.rs), and urls_drop opens them as background tabs after distinct_urls",
+      "checks": [
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub(super) fn urls_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn items_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn row_items_drop"
+      ],
+      "count": 10
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/mod.rs",
       "source": "other-app",
-      "guard": "The empty sidebar area only tracks where a link drag would land (drag::external_moved); link drops on the docked and floating sidebar panels go through drag::sidebar_link_drop and drag::items_drop, and file drops through drag::sidebar_file_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "The empty sidebar area only tracks where a link drag would land (drag::external_moved); link drops on the docked and floating sidebar panels go through drag::sidebar_link_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs), and file drops through drag::sidebar_file_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
       "checks": [
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_link_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_file_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn sidebar_link_drop",
+        "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_file_drop"
       ],
       "count": 1
     },
     {
-      "id": "rust-external-drop:ardia-ui/src/sidebar/pinned_grid.rs",
-      "source": "other-app",
-      "guard": "Link drops on Top Apps go through drag::tile_link_drop and drag::pinned_items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs); its drag move only clears the rows' landing spot",
-      "checks": [
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn tile_link_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn pinned_items_drop"
-      ],
-      "count": 2
-    },
-    {
       "id": "rust-external-drop:ardia-ui/src/sidebar/tab_row.rs",
       "source": "other-app",
-      "guard": "Drops on a tab row go through drag::files_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "Drops on a tab row go through drag::files_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs) and drag::items_drop and drag::row_items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs)",
       "checks": [
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn items_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn row_items_drop"
       ],
       "count": 4
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/tab_strip.rs",
       "source": "other-app",
-      "guard": "Drops on the top tab strip go through drag::files_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "Drops on the top tab strip go through drag::files_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs) and drag::strip_link_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs)",
       "checks": [
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn strip_link_drop"
       ],
-      "count": 3
+      "count": 2
     },
     {
       "id": "rust-external-drop:ardia-ui/src/window/page_overlays.rs",
@@ -2104,6 +2105,14 @@
       "guard": "Wraps another adapter and adds no decoding of its own",
       "checks": [
         "crates/ardia-sync/src/adapters/mod.rs#impl Adapter for FromSession"
+      ]
+    },
+    {
+      "id": "rust-sync-adapter:ardia-sync/src/adapters/mod.rs#UntilJoined",
+      "source": "sync",
+      "guard": "Wraps another adapter and adds no decoding of its own",
+      "checks": [
+        "crates/ardia-sync/src/adapters/mod.rs#impl Adapter for UntilJoined"
       ]
     },
     {
@@ -2368,9 +2377,10 @@
         "crates/ardia-engine/src/bridge_event.rs#pub fn valid_token",
         "crates/ardia-app/src/instance/mod.rs#a_token_crosses_the_socket_once_without_changing_legacy_params",
         "crates/ardia-app/src/launch_open.rs#a_launch_batch_counts_only_the_links_it_opens_and_rejects_bad_lists",
-        "crates/ardia-app/src/control_ops/handoff.rs#fn one_line"
+        "crates/ardia-app/src/control_ops/handoff.rs#fn one_line",
+        "crates/ardia-app/src/control_ops/focus.rs#fn focus"
       ],
-      "count": 38
+      "count": 39
     },
     {
       "id": "rust-socket-area:test",
@@ -2803,6 +2813,18 @@
       "count": 4
     },
     {
+      "id": "rust-socket-area:remote",
+      "source": "socket",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against its SocketMethod schema (schema::schema_problem) before it runs, refusing wrong types and unknown fields; remote.revoke validates clientId with remote_control::valid_id and remote.devices never returns pairing secrets",
+      "checks": [
+        "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+        "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+        "crates/ardia-app/src/control_ops/schema.rs#pub fn schema_problem",
+        "crates/ardia-app/src/remote_control.rs#pub fn valid_id"
+      ],
+      "count": 4
+    },
+    {
       "id": "rust-socket-area:sharedFolders",
       "source": "socket",
       "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against its SocketMethod schema (schema::schema_problem) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
@@ -3049,10 +3071,12 @@
     {
       "id": "phone-blocking:listRegex",
       "source": "filter-list",
-      "guard": "Android compiles a filter list's /regex/ network rules with RE2J, whose matching runs with an explicit stack and a step budget per request (MeteredRegex). ListRegex.check takes a rule only when it is 1 to 8,192 characters with no \\Q or \\E, then parses it with RE2J's own parser (ArdiaRegexCosts, in RE2J's package, with the same flags Pattern.compile uses) and walks the parsed tree with an explicit stack, before anything is simplified or compiled, to get two numbers: the depth the simplified tree will have, where x{n,m} with m > n nests its optional copies 2(m - n) - 1 levels below x, plus one level when n > 0 for the leading copies (x{n,} counts 2 levels, x* x+ x? and each group 1), and the expansion, the nodes the compiler will visit with every repeat multiplied out. A rule deeper than 1,536 or expanding past 16,384 is left out as over budget, so the hand-written scan that once read \\p{L}{0,1000} as shallow is gone and a nested-repeat rule worth a billion visits is refused in microseconds. RE2J's parser, simplifier and compiler recurse over that tree, so all list parsing and engine building runs on one blocking worker thread with an explicit 32 MB stack (BlockingWorker, #6236: Android 11 overflowed a 1 MB worker at every cold start), and a StackOverflowError while a rule is parsed, measured or compiled is still caught as the backstop and counted as over budget. Each installed engine reports the distinct rules it left out (blocker_regex_rules_over_budget, keyed by rule across lines, lists and the compiled cache); the parser marks them REGEX_OVER_BUDGET when the list is read. The compiled cache carries ListRegex.POLICY, a fingerprint of these budgets and the check's version, so a cache written under another policy is parsed again instead of reused. A compiled program over 4,096 instructions is refused. RegexCostTest checks the numbers against RE2J's real simplified tree; RegexEquivalenceTest keeps every default-list rule",
+      "guard": "Android compiles a filter list's /regex/ network rules with RE2J, whose matching runs with an explicit stack and a step budget per request (MeteredRegex). ListRegex.check takes a rule only when it is 1 to 8,192 characters with no \\Q or \\E, rejects class-heavy rules before RE2J parses them (exceedsParseBudget: at most 16 \\p/\\P Unicode escapes, 256 character classes or shorthand escapes, 128 items per class, and 2,048 class items total), then parses once with RE2J's own parser (ArdiaRegexCosts, in RE2J's package, with the same flags Pattern.compile uses) and walks the parsed tree with an explicit stack, before anything is simplified or compiled, to get two upper bounds: at most the depth the simplified tree can reach, where x{n,m} with m > n nests its optional copies 2(m - n) - 1 levels below x, plus one level when n > 0 for the leading copies (x{n,} for n >= 2 counts 2 levels, x{0,} x{1,} x* x+ x? and each group 1), and at most the expansion, the nodes the compiler can visit with every repeat multiplied out. A rule deeper than 1,536 or expanding past 16,384 is left out as over budget, so the hand-written scan that once read \\p{L}{0,1000} as shallow is gone and a nested-repeat rule worth a billion visits is refused in microseconds; rules within budget reuse that same parsed tree directly in ArdiaProgramBridge.compile without parsing twice. RE2J's parser, simplifier and compiler recurse over that tree, so all list parsing and engine building runs on one blocking worker thread with an explicit 32 MB stack (BlockingWorker, #6236: Android 11 overflowed a 1 MB worker at every cold start), and a StackOverflowError while a rule is parsed, measured or compiled is still caught as the backstop and counted as over budget. Each installed engine reports the distinct rules it left out (blocker_regex_rules_over_budget, keyed by rule across lines, lists and the compiled cache); the parser marks them REGEX_OVER_BUDGET when the list is read. The compiled cache carries ListRegex.POLICY, a fingerprint of these budgets and the check's version, so a cache written under another policy is parsed again instead of reused. A compiled program over 4,096 instructions is refused. RegexCostTest checks the numbers against RE2J's real simplified tree; RegexEquivalenceTest keeps every default-list rule",
       "checks": [
         "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#fun check(source: String, matchCase: Boolean): Checked",
+        "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#internal fun exceedsParseBudget(source: String): Boolean",
         "packages/phone/android/src/main/java/com/google/re2j/ArdiaRegexCost.kt#fun of(root: Regexp): ArdiaRegexCost",
+        "packages/phone/android/src/main/java/com/google/re2j/ArdiaProgramBridge.kt#fun compile(root: Regexp, maxProgramSize: Int): Program?",
         "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#catch (overflow: StackOverflowError)",
         "packages/phone/android/src/main/java/com/ardia/blocking/BlockingWorker.kt#Thread(null, task, \"blocking-worker\", STACK_BYTES)",
         "packages/phone/android/src/main/java/com/ardia/blocking/NetworkMatcher.kt#ListRegex.check(filter.pattern, filter.matchCase)",
@@ -3953,7 +3977,7 @@
       "guard": "Reading list entries keep only clean http(s) URLs under the URL length cap with no control or bidi characters, titles pass through clean_title, and the list keeps the newest 5000 entries",
       "checks": [
         "crates/ardia-mobile-store/src/reading_list.rs#fn checked_url(",
-        "crates/ardia-mobile-store/src/reading_list.rs#pub const MOST_READING_ITEMS",
+        "crates/ardia-browsing-core/src/reading_list.rs#pub const MOST_READING_ITEMS",
         "crates/ardia-mobile-store/tests/integration/sites.rs#fn the_reading_list_adds_marks_and_removes_pages("
       ],
       "detected": false

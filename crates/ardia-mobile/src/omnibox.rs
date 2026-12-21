@@ -264,6 +264,11 @@ impl OmniboxState {
     }
 
     #[cfg(test)]
+    pub(crate) fn read_index(&self) -> RwLockReadGuard<'_, Option<IncrementalIndex>> {
+        self.index.read()
+    }
+
+    #[cfg(test)]
     pub(crate) fn index_is(&self, other: &IncrementalIndex) -> bool {
         self.index.read().as_ref() == Some(other)
     }
@@ -366,7 +371,9 @@ fn patched<'a>(inner: &'a Inner, urls: &[String]) -> CoreResult<IndexSlot<'a>> {
     {
         return Ok(slot);
     }
+    let partial = slot.take();
     drop(slot);
+    drop(partial);
     Ok(installed(inner, build_index(inner)?))
 }
 
@@ -378,7 +385,15 @@ fn refreshed(inner: &Inner) -> CoreResult<RwLockReadGuard<'_, Option<Incremental
         return Err(CoreError::Closed);
     }
     let pending = std::mem::take(&mut *state.pending.lock());
-    let warm = state.index.read().is_some();
+    let slot = state.index.read();
+    let warm = slot.is_some();
+    if warm && matches!(&pending, Pending::Pages(urls) if urls.is_empty()) {
+        if state.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Closed);
+        }
+        return Ok(slot);
+    }
+    drop(slot);
     let slot = match pending {
         Pending::Pages(urls) if warm => patched(inner, &urls),
         _ => build_index(inner).map(|index| installed(inner, index)),
@@ -628,3 +643,7 @@ fn suggest_with_index(
         completion: result.completion,
     }
 }
+
+#[cfg(test)]
+#[path = "omnibox_tests.rs"]
+mod tests;

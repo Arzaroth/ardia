@@ -293,6 +293,7 @@ pub enum EngineEvent {
     TabOffered {
         offer: TabOffer,
     },
+    ExtensionWindowRequest(crate::commands::ExtensionWindowRequest),
     PageScroll {
         view: ViewToken,
         ack: PageScrollAck,
@@ -493,6 +494,7 @@ impl EngineEvent {
             PermissionRequested { request, .. } => serialized_weight(request),
             ExtensionInstallPrompt { prompt, .. } => serialized_weight(prompt),
             TabOffered { offer } => offer.id.len() + offer.url.len() + offer.profile.len(),
+            ExtensionWindowRequest(request) => request.weight(),
             DeviceChooser { chooser, .. } => serialized_weight(chooser),
             PasswordPrompt { prompt, .. } => serialized_weight(prompt),
             AutofillPrompt { prompt, .. } => serialized_weight(prompt),
@@ -575,6 +577,7 @@ pub const DEFAULT_EVENT_CAPACITY: usize = 8192;
 const DOWNLOAD_PROGRESS_STATES: [&str; 3] = ["downloading", "in_progress", ""];
 pub const DEFAULT_EVENT_BYTES: usize = 16 * 1024 * 1024;
 pub const OPEN_PROMPT_LIMIT: usize = 256;
+pub const EXTENSION_ACTIVATION: &str = "extension";
 pub const REFUSAL_LIMIT: usize = 256;
 const SMALL_EVENT_BYTES: usize = 64 * 1024;
 const REFUSED_ID_LIMIT: usize = 128;
@@ -1588,6 +1591,27 @@ mod tests {
             (ins.tab(), ins.window(), E::Started.tab()),
             (Some(t(3)), Some(w(2)), None)
         );
+    }
+
+    #[test]
+    fn extension_window_requests_count_against_the_byte_budget() {
+        let (bus, ev) = sub(EventBus::with_limits(10, 1024));
+        bus.publish(E::ExtensionWindowRequest(
+            crate::commands::ExtensionWindowRequest::CreateWindow {
+                request: "c1".into(),
+                tabs: Vec::new(),
+                urls: vec![format!("https://a.test/{}", "x".repeat(16 * 1024))],
+                focused: true,
+                state: crate::commands::ExtensionWindowState::Normal,
+                popup: false,
+                profile: None,
+                incognito: false,
+            },
+        ));
+        assert!(matches!(
+            ev.drain().as_slice(),
+            [E::EventsDropped { count: 1, .. }]
+        ));
     }
 
     #[test]
