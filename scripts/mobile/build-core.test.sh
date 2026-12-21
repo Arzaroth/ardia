@@ -47,6 +47,7 @@ failed=0
 FAIL_BUILD=1 "$build" --force --device-only && exit 1
 "$build" --check
 [[ -f "$framework/simulator" ]] || { echo "failed build replaced the cached simulator slice"; failed=1; }
+[[ "$("$build" --print-hash)" == "$(cat "$package/.inputs-hash")" ]] || { echo "--print-hash differs from the hash a build saves"; failed=1; }
 NESTED_BUILD="$build" "$build" --force
 "$build" --check
 [[ -f "$framework/simulator" && ! -f "$framework/device-only" ]] || { echo "overlapping builds mixed their slices"; failed=1; }
