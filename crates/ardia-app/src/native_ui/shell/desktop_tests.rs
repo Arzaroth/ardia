@@ -234,6 +234,20 @@ mod unix {
     }
 
     #[test]
+    fn a_busy_opener_cannot_retry_after_expiration() {
+        use std::io::ErrorKind;
+        let expired = std::cell::Cell::new(false);
+        let result = os::start_opener(
+            || expired.get(),
+            || {
+                assert!(!expired.replace(true));
+                Err(ErrorKind::ExecutableFileBusy.into())
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+    }
+
+    #[test]
     fn a_stalled_gio_is_reaped_before_xdg_and_expired_requests_launch_nothing() {
         let folder = std::path::Path::new("/");
         let mut child = std::process::Command::new("/bin/cat")
