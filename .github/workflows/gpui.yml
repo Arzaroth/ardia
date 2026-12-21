@@ -239,7 +239,7 @@ jobs:
                   "$BEFORE" =~ ^[0-9a-f]{40}$ && ! "$BEFORE" =~ ^0+$ ]] &&
                (git cat-file -e "$BEFORE^{commit}" 2>/dev/null ||
                 GIT_TERMINAL_PROMPT=0 timeout 45 git fetch --no-tags --depth=1 origin "$BEFORE"); then
-            python3 -I scripts/ci/gpui-plan.py --base "$BEFORE" --land
+            python3 -I scripts/ci/gpui-plan.py --base "$BEFORE" --land --push
           else
             python3 -I scripts/ci/gpui-plan.py --full
           fi

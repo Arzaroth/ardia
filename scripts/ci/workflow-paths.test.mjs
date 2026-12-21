@@ -904,7 +904,7 @@ test("GPUI runs planner tests alongside builds on pushes and relevant pull reque
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr.trim(), local ? "" : "45 git fetch --no-tags --depth=1 origin " + sha);
-    assert.equal(result.stdout.trim(), "-I scripts/ci/gpui-plan.py " + (scoped ? "--base " + sha + " --land" : "--full"));
+    assert.equal(result.stdout.trim(), "-I scripts/ci/gpui-plan.py " + (scoped ? "--base " + sha + " --land --push" : "--full"));
   }
   const commands = [
     'git() { case "$*" in "rev-parse --verify HEAD^2") ;; "diff --name-only HEAD^1 HEAD") echo "$CHANGED" ;; *) return 1 ;; esac; }',
@@ -3198,6 +3198,7 @@ PYTHON
           tar -xf cache.zst -P -C "$PWD" --force-local --use-compress-program "zstd -d" 2>> native.log
           test -d .cargo-cache-restore/ready/target
           test -z "$(find .cargo-cache-restore/ready -maxdepth 1 -name 'stage.*')"
+          test -z "$(find .cargo-cache-restore -maxdepth 1 -name 'stage.*')"
         else
           grep -F "Extracting outer Cargo cache with zstd.exe" native.log
         fi

@@ -280,6 +280,14 @@ class MacosLintTest(unittest.TestCase):
         for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle", "run_windows_tests"):
             self.assertFalse(clippy[flag], flag)
 
+        for path in ("rustfmt.toml", "clippy.toml", "tools/lint-rules/sample.yml", "sgconfig.yml",
+                     "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs"):
+            pushed = planner.plan(packages, [path], land=True, allow_lint_only=False)
+            self.assertTrue(pushed["full"], path)
+            for flag in ("run_lint", "run_linux_clippy", "run_linux_portable", "run_linux_os",
+                         "run_macos", "run_macos_lint", "run_windows_lint", "run_windows_tests"):
+                self.assertTrue(pushed[flag], (path, flag))
+
         for path in (".github/actions/rust-env/windows/zstd", ".github/actions/rust-env/windows-cache.sh",
                      ".github/actions/rust-cache-save/windows/zstd"):
             scope = planner.plan(packages, [path])
