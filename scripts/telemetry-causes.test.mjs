@@ -105,7 +105,7 @@ test("the same known crash at another offset is one cause, compared across build
 
 test("a crash belongs to the version that crashed, and rates count everyone seen on a build", () => {
   const crashes = crashesSql(["0.2.53-nightly.3"], 24);
-  assert.equal(crashes.split("if(properties['crashed_version'] != '', properties['crashed_version'], app_version)").length, 3);
+  assert.equal(crashes.split("multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', app_version)").length, 3, "a browser crash with no version stays unknown, never the build that sent it");
   for (const sql of [buildsSql(24), peopleSql(["0.2.53-nightly.3"], 24)]) assert.doesNotMatch(sql, /event\s*=/);
 });
 

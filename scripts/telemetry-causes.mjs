@@ -201,7 +201,7 @@ export const freezesSql = (versions, hours) => `SELECT app_version, os, distinct
 FROM telemetry.events
 WHERE event = 'app_freeze' AND ${since(hours)} AND app_version IN (${quoted(versions)})`;
 
-const CRASHED = "if(properties['crashed_version'] != '', properties['crashed_version'], app_version)";
+const CRASHED = "multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', app_version)";
 
 export const crashesSql = (versions, hours) => `SELECT ${CRASHED}, os, distinct_id, properties['crash_process'], properties['crash_signal'],
   properties['crash_fatal_at'], properties['crash_layout_exception'], properties['objc_exception'],
