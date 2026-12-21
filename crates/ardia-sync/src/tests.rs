@@ -1707,7 +1707,6 @@ fn stopping_with_queued_relay_history_requires_confirmed_access_loss() {
         assert!(super::owes_outgoing(&a.engine.inner.lock().scopes[&scope]));
         let refused = Some((denial, denial != "entitlement_expired"));
         *response.lock() = refused;
-        assert!(a.engine.stop_checked(true).is_err(), "{denial}");
         for code in [
             "invalid_signature",
             "entitlement_invalid",
@@ -1736,7 +1735,7 @@ fn stopping_with_queued_relay_history_requires_confirmed_access_loss() {
 
 #[cfg(unix)]
 #[test]
-fn stopping_relay_sync_drops_its_stream_and_keys_and_queues_no_chain_delete() {
+fn stopping_relay_sync_drops_its_stream_and_keys_and_leaves_the_chain() {
     use super::relay::stub::StubRelay;
     let stub = StubRelay::start();
     let location = ardia_state::sync_api::relay_location(&stub.url);
@@ -1752,7 +1751,7 @@ fn stopping_relay_sync_drops_its_stream_and_keys_and_queues_no_chain_delete() {
     ];
     kept.sort();
     assert_eq!(stored_keys(&a), kept);
-    assert_eq!(a.engine.stop_checked(true), Ok(()));
+    assert_eq!(a.engine.stop_checked(false), Ok(()));
     assert!(a.engine.relay_stream.lock().is_none());
     assert!(a.engine.relay_clients.lock().is_empty());
     assert_eq!(stored_keys(&a), Vec::<String>::new());
@@ -1765,6 +1764,53 @@ fn stopping_relay_sync_drops_its_stream_and_keys_and_queues_no_chain_delete() {
     assert_eq!(revoked.len(), 1);
     assert_eq!(revoked[0].headers["x-ardia-device"], device);
     assert!(!revoked[0].headers["x-ardia-signature"].is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_relay_data_keeps_sync_on_until_the_relay_confirms_it() {
+    use super::relay::stub::{Reply, StubRelay};
+    use serde_json::json;
+
+    let answer = Arc::new(parking_lot::Mutex::new((502, "stripe_unavailable")));
+    let scripted = answer.clone();
+    let chain = Arc::new(std::sync::OnceLock::<String>::new());
+    let route = chain.clone();
+    let stub = StubRelay::scripted(move |request| {
+        if !request.is("DELETE", route.get()?) {
+            return None;
+        }
+        let (status, code) = *scripted.lock();
+        Some(Reply::Json(
+            status,
+            json!({ "error": code, "ok": status == 200 }),
+        ))
+    });
+    let (a, _) = relay_mac("Desktop");
+    a.engine
+        .turn_on(&ardia_state::sync_api::relay_location(&stub.url))
+        .unwrap();
+    a.cycles(1);
+    let keys = stored_keys(&a);
+    let path = format!("/v1/chains/{}", a.engine.keys().keys().unwrap().chain_tag());
+    chain.set(path.clone()).unwrap();
+    for (reply, reason) in [
+        ((502, "stripe_unavailable"), "wasn’t deleted"),
+        ((401, "unauthorized"), "was removed from sync"),
+    ] {
+        *answer.lock() = reply;
+        let problem = a.engine.stop_checked(true).unwrap_err();
+        assert!(problem.contains(reason), "{problem}");
+        assert!(a.engine.enabled());
+        assert_eq!(stored_keys(&a), keys);
+    }
+    *answer.lock() = (404, "chain_not_found");
+    assert_eq!(a.engine.stop_checked(true), Ok(()));
+    assert!(!a.engine.enabled());
+    assert!(stored_keys(&a).is_empty());
+    let asked = stub.seen("DELETE", &path);
+    assert_eq!(asked.len(), 3);
+    assert!(!asked[2].headers["x-ardia-signature"].is_empty());
 }
 
 #[cfg(unix)]

@@ -116,6 +116,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/chains/{chain_tag}/bootstrap", post(bootstrap_chain))
         .route("/v1/chains/{chain_tag}/recover", post(recover_chain))
+        .route("/v1/chains/{chain_tag}", delete(delete_chain))
         .route("/v1/chains/{chain_tag}/hello", get(hello_chain))
         .route(
             "/v1/chains/{chain_tag}/scopes/{scope_tag}/ops",
@@ -885,6 +886,41 @@ async fn revoke_device(
     }
 }
 
+async fn delete_chain(
+    State(state): State<AppState>,
+    Path(chain_tag): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/v1/chains/{chain_tag}");
+    let caller = match authenticate_device(&state, &chain_tag, &headers, "DELETE", &path, &[]).await
+    {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let subscription = match state.store.get_billing_subscription(&chain_tag).await {
+        Ok(sub) => sub.filter(|sub| !sub.has_ended()),
+        Err(err) => return store_err_response(err),
+    };
+    if let Some(id) = subscription.and_then(|sub| sub.stripe_subscription_id) {
+        let Some(stripe) = &state.stripe else {
+            return error_json(StatusCode::NOT_IMPLEMENTED, "billing_not_configured");
+        };
+        if let Err(err) = stripe.cancel_subscription(&id).await {
+            tracing::warn!("sync data stays until its subscription can be canceled: {err}");
+            return error_json(StatusCode::BAD_GATEWAY, "stripe_unavailable");
+        }
+    }
+    if let Err(err) = state.store.delete_chain(&chain_tag, &caller).await {
+        return store_err_response(err);
+    }
+    state.pubkey_cache.evict_chain(&chain_tag);
+    state.hub.disconnect_chain(&chain_tag);
+    if let Err(err) = state.store.purge_deleted_blobs(now_ms()).await {
+        tracing::warn!("deleted sync data purge will retry: {err}");
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
 #[derive(Deserialize)]
 struct RotateKeyRequest {
     expected_key_epoch: i64,
@@ -1255,6 +1291,14 @@ async fn authenticate_billing_caller(
         .map_err(store_err_response)?;
     if exists {
         return authenticate_device(state, chain_tag, headers, "POST", path, body).await;
+    }
+    if state
+        .store
+        .chain_deleted(chain_tag)
+        .await
+        .map_err(store_err_response)?
+    {
+        return Err(error_json(StatusCode::NOT_FOUND, "chain_not_found"));
     }
     let ip = client_ip(state, headers, Some(peer));
     if let Err(wait) = state.pair_limiter.allow(&format!("billing:{ip}")) {

@@ -175,6 +175,12 @@ impl Hub {
         }
     }
 
+    pub fn disconnect_chain(&self, chain_tag: &str) {
+        for handle in self.chains.lock().remove(chain_tag).unwrap_or_default() {
+            let _ = handle.terminal.send(ServerFrame::Revoked);
+        }
+    }
+
     pub fn broadcast_goaway(&self) {
         let mut chains = self.chains.lock();
         let mut idx = 0u64;

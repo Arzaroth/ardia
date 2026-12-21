@@ -107,4 +107,30 @@ impl BlobStore {
             }
         }
     }
+
+    pub async fn delete_chain(&self, chain_tag: &str) -> Result<(), BlobError> {
+        match self {
+            BlobStore::Memory(map) => {
+                let prefix = format!("{chain_tag}/");
+                map.write().retain(|key, _| !key.starts_with(&prefix));
+                Ok(())
+            }
+            BlobStore::Seaweed { base_url, client } => {
+                let url = format!("{base_url}/buckets/sync-blobs/{chain_tag}?recursive=true");
+                let resp = client
+                    .delete(url)
+                    .send()
+                    .await
+                    .map_err(|e| BlobError::Failed(e.to_string()))?;
+                if resp.status().is_success() || resp.status() == reqwest::StatusCode::NOT_FOUND {
+                    Ok(())
+                } else {
+                    Err(BlobError::Failed(format!(
+                        "seaweed delete chain {}",
+                        resp.status()
+                    )))
+                }
+            }
+        }
+    }
 }

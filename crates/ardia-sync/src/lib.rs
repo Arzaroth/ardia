@@ -2429,10 +2429,16 @@ impl SyncEngine {
             .as_deref()
             .and_then(google_drive_account)
             .map(str::to_owned);
-        if self.status().state != SyncState::Locked {
+        if let Some(url) = shown.as_deref().and_then(relay_url).filter(|_| delete_data) {
+            if let Err(problem) = self.delete_relay_data(url) {
+                self.stopping.store(false, Ordering::Release);
+                self.schedule(Duration::from_millis(AFTER_EDIT_MS));
+                return Err(problem);
+            }
+        } else if self.status().state != SyncState::Locked {
             let refusal = self.run_cycle_exclusively(true, false);
             if shown.as_deref().and_then(relay_url).is_some()
-                && (delete_data || refusal.is_none())
+                && refusal.is_none()
                 && self.inner.lock().scopes.iter().any(|(scope, state)| {
                     scope.starts_with("p:") && scope.ends_with(":h") && owes_outgoing(state)
                 })
@@ -2555,6 +2561,22 @@ impl SyncEngine {
         } else {
             Ok(())
         }
+    }
+
+    fn delete_relay_data(&self, url: &str) -> Result<(), String> {
+        let device = self.doc.lock().device_id.clone();
+        let Some((keys, device)) = self.keys.keys().zip(device) else {
+            return Err(
+                "Enter your recovery phrase before deleting your synced data. Nothing was deleted."
+                    .to_owned(),
+            );
+        };
+        self.relay_for(url, &keys, &device)
+            .and_then(|relay| relay.delete_chain())
+            .map_err(|problem| match problem {
+                relay::RelayError::Unauthorized => "This device was removed from sync, so it can’t delete your synced data. Delete it from a device that’s still syncing.".to_owned(),
+                problem => format!("Your synced data wasn’t deleted, and sync is still on. {problem}"),
+            })
     }
 
     fn confirm_saved(&self) -> Result<(), String> {

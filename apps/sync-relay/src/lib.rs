@@ -41,7 +41,21 @@ pub async fn build_state(config: RelayConfig) -> Result<AppState, Box<dyn std::e
         }
         None => RelayStore::memory(blobs, config.clone()),
     };
+    spawn_deleted_blob_purge(store.clone());
     Ok(AppState::with_cache(config, store, hub, pubkey_cache))
+}
+
+fn spawn_deleted_blob_purge(store: RelayStore) {
+    tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(60));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            if let Err(err) = store.purge_deleted_blobs(crate::auth::now_ms()).await {
+                tracing::warn!("deleted sync data purge will retry: {err}");
+            }
+        }
+    });
 }
 
 fn spawn_pg_notify_listener(
@@ -166,6 +180,10 @@ fn dispatch_ctrl_notify(hub: &Hub, pubkey_cache: &PubKeyCache, val: &serde_json:
                 pubkey_cache.evict(chain_tag, device_id);
                 hub.disconnect_device(chain_tag, device_id);
             }
+        }
+        "chain_deleted" => {
+            pubkey_cache.evict_chain(chain_tag);
+            hub.disconnect_chain(chain_tag);
         }
         "key_changed" => {
             if let Some(device_id) = val.get("d").and_then(|v| v.as_str()) {

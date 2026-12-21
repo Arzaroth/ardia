@@ -1446,9 +1446,7 @@ pub fn stop_subtitle_on(platform: Platform) -> String {
     )
 }
 
-fn offers_data_deletion(location: Option<&str>) -> bool {
-    location.and_then(crate::sync_api::relay_url).is_none()
-}
+const RELAY_DELETE_SUBTITLE: &str = "This permanently deletes your synced data from Ardia Sync and stops sync on all your devices. It also cancels your subscription now, without a refund for unused time. Your data on each device stays.";
 
 fn relay_unreachable(info: Option<&FolderInfo>) -> bool {
     info.is_some_and(|info| crate::sync_api::relay_url(&info.path).is_some() && !info.exists)
@@ -1506,13 +1504,7 @@ fn stop_sheet(view: &SettingsWindowView) -> AnyElement {
                     "Stop Syncing",
                     ButtonKind::Destructive,
                     false,
-                    cmd(
-                        if offers_data_deletion(view.sync_status.folder.as_deref()) {
-                            "stopConfirm"
-                        } else {
-                            "keepData"
-                        },
-                    ),
+                    cmd("stopConfirm"),
                 ),
             ],
             &p,
@@ -1529,6 +1521,8 @@ fn delete_sheet(view: &SettingsWindowView, understood: bool, busy: bool) -> AnyE
             "Delete Sync Data?",
             Some(if view.sync_status.folder.as_deref().and_then(crate::sync_api::google_drive_account).is_some() {
                 "Remove the shared sync from Google Drive? This stops sync on all devices. Uploads that were already in progress can leave encrypted files in Drive. Your data on each device stays.".into()
+            } else if view.sync_status.folder.as_deref().and_then(crate::sync_api::relay_url).is_some() {
+                RELAY_DELETE_SUBTITLE.into()
             } else {
                 delete_subtitle().into()
             }),
@@ -2216,9 +2210,6 @@ mod tests {
             writable: exists,
             ..FolderInfo::default()
         };
-        assert!(!offers_data_deletion(Some(&relay(true).path)));
-        assert!(offers_data_deletion(Some("/Users/me/Ardia Sync")));
-        assert!(offers_data_deletion(None));
         assert!(relay_unreachable(Some(&relay(false))));
         assert!(!relay_unreachable(Some(&relay(true))));
         assert_eq!(

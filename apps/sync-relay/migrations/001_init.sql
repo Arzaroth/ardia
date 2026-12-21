@@ -94,5 +94,13 @@ CREATE TABLE IF NOT EXISTS billing_subscriptions (
   updated_at_ms BIGINT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS deleted_chains (
+  chain_tag TEXT PRIMARY KEY,
+  deleted_at_ms BIGINT NOT NULL,
+  blobs_purged BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE INDEX IF NOT EXISTS deleted_chains_unpurged_idx ON deleted_chains (deleted_at_ms) WHERE NOT blobs_purged;
+
 CREATE INDEX IF NOT EXISTS billing_subscriptions_sub_idx ON billing_subscriptions (stripe_subscription_id);
 CREATE INDEX IF NOT EXISTS billing_subscriptions_cus_idx ON billing_subscriptions (stripe_customer_id);

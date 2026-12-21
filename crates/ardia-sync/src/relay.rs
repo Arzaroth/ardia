@@ -309,6 +309,18 @@ impl Relay {
         }
     }
 
+    pub fn delete_chain(&self) -> Result<(), RelayError> {
+        let path = format!("/v1/chains/{}", self.chain_tag);
+        let resp = self.signed_request(Method::DELETE, &path, "", Vec::new(), &[], None)?;
+        if resp.status.is_success() {
+            return Ok(());
+        }
+        match classify_error(resp.status, &resp.body, &resp.retry_after) {
+            RelayError::ChainMissing => Ok(()),
+            problem => Err(problem),
+        }
+    }
+
     pub fn remove_files(&self, scope_tag: &str, ids: &[String]) -> Result<(), RelayError> {
         if ids.is_empty() {
             return Ok(());

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 pub const NOTIFY_INLINE_MAX_BYTES: usize = 5 * 1024;
+pub const LATE_UPLOAD_WINDOW_MS: i64 = 10 * 60 * 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScopeSummary {
@@ -224,6 +225,12 @@ struct MemState {
     pairing_slots: HashMap<String, MemPairingSlot>,
     pairing_by_hash: HashMap<String, String>,
     billing_subscriptions: HashMap<String, BillingSubscription>,
+    deleted_chains: HashMap<String, DeletedChain>,
+}
+
+struct DeletedChain {
+    deleted_at_ms: i64,
+    blobs_purged: bool,
 }
 
 struct MemChain {
@@ -433,6 +440,9 @@ impl RelayStore {
         match self {
             RelayStore::Memory(mem) => {
                 let mut state = mem.state.write();
+                if state.deleted_chains.contains_key(chain_tag) {
+                    return Err(StoreError::ChainNotFound);
+                }
                 if let Some(chain) = state.chains.get_mut(chain_tag) {
                     if let Some(dev) = chain.devices.get(device_id)
                         && dev.ed25519_pub == ed25519_pub
@@ -497,6 +507,16 @@ impl RelayStore {
                         return Ok(false);
                     }
                     return Err(StoreError::Conflict("chain already exists".to_owned()));
+                }
+                let deleted = tx
+                    .query_opt(
+                        "SELECT 1 FROM deleted_chains WHERE chain_tag = $1",
+                        &[&chain_tag],
+                    )
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                if deleted.is_some() {
+                    return Err(StoreError::ChainNotFound);
                 }
                 let quota = quota_override
                     .filter(|&q| q > 0)
@@ -1767,6 +1787,183 @@ impl RelayStore {
                 Ok(rows.into_iter().map(|r| r.get(0)).collect())
             }
         }
+    }
+
+    pub async fn delete_chain(&self, chain_tag: &str, device_id: &str) -> Result<(), StoreError> {
+        let now = now_ms();
+        match self {
+            RelayStore::Memory(mem) => {
+                let mut state = mem.state.write();
+                let chain = state
+                    .chains
+                    .get(chain_tag)
+                    .ok_or(StoreError::ChainNotFound)?;
+                if !chain.devices.contains_key(device_id) {
+                    return Err(StoreError::Unauthorized);
+                }
+                state.chains.remove(chain_tag);
+                state
+                    .pairing_slots
+                    .retain(|_, slot| slot.chain_tag != chain_tag);
+                let MemState {
+                    pairing_slots,
+                    pairing_by_hash,
+                    ..
+                } = &mut *state;
+                pairing_by_hash.retain(|_, slot| pairing_slots.contains_key(slot));
+                state.deleted_chains.insert(
+                    chain_tag.to_owned(),
+                    DeletedChain {
+                        deleted_at_ms: now,
+                        blobs_purged: false,
+                    },
+                );
+                Ok(())
+            }
+            RelayStore::Postgres(pg) => {
+                let mut conn = pg
+                    .pool
+                    .get()
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                let tx = conn
+                    .transaction()
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                tx.query_opt(
+                    "SELECT 1 FROM chains WHERE chain_tag = $1 FOR UPDATE",
+                    &[&chain_tag],
+                )
+                .await
+                .map_err(|e| StoreError::Internal(e.to_string()))?
+                .ok_or(StoreError::ChainNotFound)?;
+                tx.query_opt(
+                    "SELECT 1 FROM devices WHERE chain_tag = $1 AND device_id = $2",
+                    &[&chain_tag, &device_id],
+                )
+                .await
+                .map_err(|e| StoreError::Internal(e.to_string()))?
+                .ok_or(StoreError::Unauthorized)?;
+                tx.execute(
+                    "INSERT INTO deleted_chains (chain_tag, deleted_at_ms) VALUES ($1, $2)",
+                    &[&chain_tag, &now],
+                )
+                .await
+                .map_err(|e| StoreError::Internal(e.to_string()))?;
+                tx.execute(
+                    "DELETE FROM device_seqs WHERE chain_tag = $1",
+                    &[&chain_tag],
+                )
+                .await
+                .map_err(|e| StoreError::Internal(e.to_string()))?;
+                tx.execute("DELETE FROM chains WHERE chain_tag = $1", &[&chain_tag])
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                let ctrl = serde_json::json!({
+                    "t": "chain_deleted",
+                    "o": pg.replica_id,
+                    "c": chain_tag,
+                })
+                .to_string();
+                tx.execute("SELECT pg_notify('ardia_sync_ctrl', $1)", &[&ctrl])
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                tx.commit()
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))
+            }
+        }
+    }
+
+    pub async fn chain_deleted(&self, chain_tag: &str) -> Result<bool, StoreError> {
+        match self {
+            RelayStore::Memory(mem) => Ok(mem.state.read().deleted_chains.contains_key(chain_tag)),
+            RelayStore::Postgres(pg) => {
+                let conn = pg
+                    .pool
+                    .get()
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                let row = conn
+                    .query_opt(
+                        "SELECT 1 FROM deleted_chains WHERE chain_tag = $1",
+                        &[&chain_tag],
+                    )
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                Ok(row.is_some())
+            }
+        }
+    }
+
+    pub async fn purge_deleted_blobs(&self, now: i64) -> Result<(), StoreError> {
+        let blobs = match self {
+            RelayStore::Memory(mem) => &mem.blobs,
+            RelayStore::Postgres(pg) => &pg.blobs,
+        };
+        let mut failure = None;
+        for (chain_tag, deleted_at_ms) in self.unpurged_chains().await? {
+            if let Err(err) = blobs.delete_chain(&chain_tag).await {
+                failure = Some(StoreError::Internal(err.to_string()));
+                continue;
+            }
+            if now.saturating_sub(deleted_at_ms) >= LATE_UPLOAD_WINDOW_MS {
+                self.mark_blobs_purged(&chain_tag).await?;
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    async fn unpurged_chains(&self) -> Result<Vec<(String, i64)>, StoreError> {
+        match self {
+            RelayStore::Memory(mem) => Ok(mem
+                .state
+                .read()
+                .deleted_chains
+                .iter()
+                .filter(|(_, chain)| !chain.blobs_purged)
+                .map(|(tag, chain)| (tag.clone(), chain.deleted_at_ms))
+                .collect()),
+            RelayStore::Postgres(pg) => {
+                let conn = pg
+                    .pool
+                    .get()
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                let rows = conn
+                    .query(
+                        "SELECT chain_tag, deleted_at_ms FROM deleted_chains WHERE NOT blobs_purged ORDER BY deleted_at_ms",
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+            }
+        }
+    }
+
+    async fn mark_blobs_purged(&self, chain_tag: &str) -> Result<(), StoreError> {
+        match self {
+            RelayStore::Memory(mem) => {
+                if let Some(chain) = mem.state.write().deleted_chains.get_mut(chain_tag) {
+                    chain.blobs_purged = true;
+                }
+            }
+            RelayStore::Postgres(pg) => {
+                let conn = pg
+                    .pool
+                    .get()
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                conn.execute(
+                    "UPDATE deleted_chains SET blobs_purged = TRUE WHERE chain_tag = $1",
+                    &[&chain_tag],
+                )
+                .await
+                .map_err(|e| StoreError::Internal(e.to_string()))?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn rotate_key(

@@ -616,10 +616,22 @@ fn escape_and_sync_changes_close_only_the_in_window_sync_menu(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn stopping_asks_whether_to_delete_the_data(cx: &mut TestAppContext) {
+fn stopping_a_folder_asks_whether_to_delete_the_data(cx: &mut TestAppContext) {
+    stopping_asks_whether_to_delete_the_data(cx, on(SyncState::Updated));
+}
+
+#[gpui::test]
+fn stopping_ardia_sync_asks_whether_to_delete_the_data(cx: &mut TestAppContext) {
+    use crate::sync_api::{DEFAULT_RELAY_URL, relay_location};
+    let mut status = on(SyncState::Updated);
+    status.folder = Some(relay_location(DEFAULT_RELAY_URL));
+    stopping_asks_whether_to_delete_the_data(cx, status);
+}
+
+fn stopping_asks_whether_to_delete_the_data(cx: &mut TestAppContext, status: SyncStatus) {
     let host = MockUiHost::fresh();
     let handle = open(cx, &host);
-    host.set_sync_status(on(SyncState::Updated));
+    host.set_sync_status(status);
     cx.run_until_parked();
     run(cx, handle, "stop");
     assert_eq!(sheet(cx, handle), Some("stop"));

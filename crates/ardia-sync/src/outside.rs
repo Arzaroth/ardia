@@ -126,7 +126,9 @@ impl EngineOutside {
 
     fn delete_chain(&self, folder: &str, device: &str) -> EffectOutcome {
         if ardia_state::sync_api::relay_url(folder).is_some() {
-            log::warn!("[sync] the sync relay keeps its data, so nothing is deleted there");
+            log::warn!(
+                "[sync] the sync relay deletes its data before sync stops, so nothing is left to do"
+            );
             return EffectOutcome::Done;
         }
         let Some(keys) = self.key_for(device, Some(folder)) else {

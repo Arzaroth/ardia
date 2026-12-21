@@ -7,7 +7,7 @@ mod windows;
 use super::drive::{Credentials, Drive, MEDIA_LIMIT};
 use super::relay::RelayError;
 pub(super) use relay::RELAY_PAYLOAD_BYTES;
-use relay::{RELAY_KEEPS_CHAINS, RELAY_NAMES_ITS_FILES, RelayLink};
+use relay::{RELAY_NAMES_ITS_FILES, RelayLink};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -215,11 +215,8 @@ impl Vault {
     }
 
     pub fn delete_chain(&self) -> std::io::Result<()> {
-        if self.relay.is_some() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                RELAY_KEEPS_CHAINS,
-            ));
+        if let Some(relay) = self.relay_link().map_err(std::io::Error::other)? {
+            return relay.delete_chain().map_err(std::io::Error::other);
         }
         if let Some(drive) = &self.drive {
             return drive

@@ -178,6 +178,29 @@ impl StripeClient {
         Ok(CheckoutReply { session_id, url })
     }
 
+    pub async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
+        let endpoint = format!(
+            "{}/v1/subscriptions/{}",
+            self.config.api_base, subscription_id
+        );
+        let resp = self
+            .http
+            .delete(&endpoint)
+            .bearer_auth(&self.config.secret_key)
+            .send()
+            .await
+            .map_err(|e| BillingError::Upstream(e.to_string()))?;
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        let refused = resp.status();
+        let current = self.fetch_subscription(subscription_id).await?;
+        match current.get("status").and_then(Value::as_str) {
+            Some("canceled" | "incomplete_expired") => Ok(()),
+            _ => Err(BillingError::Upstream(format!("cancel refused: {refused}"))),
+        }
+    }
+
     pub async fn fetch_subscription(&self, subscription_id: &str) -> Result<Value, BillingError> {
         let endpoint = format!(
             "{}/v1/subscriptions/{}",
@@ -449,6 +472,11 @@ pub async fn process_stripe_webhook(
     };
     if invoice && sub.get("cancel_at").is_none() && sub.get("cancel_at_period_end").is_none() {
         cancel_at_period_end = current.is_some_and(|s| s.cancel_at_period_end);
+    }
+    if !matches!(status, "canceled" | "incomplete_expired")
+        && store.chain_deleted(&chain_tag).await?
+    {
+        stripe.cancel_subscription(&subscription_id).await?;
     }
     let record = BillingSubscription {
         chain_tag,

@@ -10,7 +10,6 @@ use crate::relay::{HelloReply, RELAY_MAX_BLOB_BYTES, Relay, RelayError, RelayRef
 use crate::vault_parallel::hide_legacy_passwords;
 
 pub(crate) const RELAY_PAYLOAD_BYTES: usize = RELAY_MAX_BLOB_BYTES - 4096;
-pub(super) const RELAY_KEEPS_CHAINS: &str = "The sync relay has no way to delete a sync chain.";
 pub(super) const RELAY_NAMES_ITS_FILES: &str = "Sync relay uploads choose their own file ids.";
 
 pub(super) struct RelayLink {
