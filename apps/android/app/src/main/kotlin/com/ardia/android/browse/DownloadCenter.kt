@@ -46,7 +46,7 @@ class DownloadCenter(
 
     fun confirm(download: PageDownload): Boolean = prompts.takeIfHead(download)?.let(::start) ?: false
 
-    fun decline(download: PageDownload): Boolean = prompts.takeIfHead(download) != null
+    fun decline(download: PageDownload): Boolean = prompts.decline(download)
 
     init {
         scope.launch {
@@ -125,12 +125,17 @@ class PendingDownloads(private val most: Int = MOST_WAITING) {
 
     val size: Int @Synchronized get() = waiting.size
 
-    @Synchronized
     fun offer(download: PageDownload): Boolean {
-        if (waiting.size >= most || waiting.any { it.url == download.url && it.isPrivate == download.isPrivate }) return false
-        waiting.addLast(download)
-        headState.value = waiting.first()
-        return true
+        val accepted = synchronized(this) {
+            val fits = waiting.size < most && waiting.none { it.url == download.url && it.isPrivate == download.isPrivate }
+            if (fits) {
+                waiting.addLast(download)
+                headState.value = waiting.first()
+            }
+            fits
+        }
+        if (!accepted) download.source?.release()
+        return accepted
     }
 
     @Synchronized
@@ -146,10 +151,21 @@ class PendingDownloads(private val most: Int = MOST_WAITING) {
         return take()
     }
 
-    @Synchronized
+    fun decline(download: PageDownload): Boolean {
+        val declined = takeIfHead(download) ?: return false
+        declined.source?.release()
+        return true
+    }
+
     fun dropWhere(drop: (PageDownload) -> Boolean) {
-        waiting.removeAll(drop)
-        headState.value = waiting.firstOrNull()
+        val dropped = synchronized(this) {
+            val (gone, staying) = waiting.partition(drop)
+            waiting.clear()
+            waiting.addAll(staying)
+            headState.value = waiting.firstOrNull()
+            gone
+        }
+        dropped.forEach { it.source?.release() }
     }
 
     companion object {
