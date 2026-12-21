@@ -336,10 +336,16 @@ and system authentication). It launches Ardia in the foreground (a background in
 own D-Bus session with an unlocked gnome-keyring (Sync's key store, from [`keyring-session`](keyring-session)) and `DBUS_SYSTEM_BUS_ADDRESS` pointing at a
 missing socket, turns Sync on through Settings search and opens Connect Another Device. Then Show Code must open
 "Confirm It's You" (`xwininfo -name`) three times: its Cancel button must log the engine's `Denied` and leave the
-code's box dark; a wrong password must make it ask again in a new window, then Escape must log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the
+code's box dark; a wrong password must make it ask again in a new window, which must stay open until the engine's last page has closed
+(uBlock Origin's, 10 s after its last use; read from `/json/list` on the DevTools port, waiting 20 s at most), then Escape must
+log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the
 password must log `Granted` and draw the code. CI gives its throwaway runner user a random password for that last case
-(`chpasswd`); never set it for a real account, since it is typed for real. Without it the case reports `SKIP`. That case runs in a second launch with its own profile: after a wrong password, a
-later reauth in the same launch can lose its answer (#12259).
+(`chpasswd`); never set it for a real account, since it is typed for real. Without it the case reports `SKIP`. That case runs in a second launch with its own profile.
+
+An engine that drops the question without an answer (`ac_sync_owner_confirm: no reply` in the log) fails the check, even where
+the app then logs `Denied`. With only New Tab open, uBlock Origin's hidden page is the profile's last Chromium window, and
+engines before #13236 unloaded the profile, and the open question with it, when that page closed. CI passes
+`--allow-lost-answer` when the package doesn't carry its key's exact engine, which reports that one symptom as `GAP`.
 
 Engines without the fix for #13236 can drop an open question when their last page closes, and the app then refuses. CI passes
 `--allow-lost-answer` for them: when the package's engine isn't this commit's own, or this commit's engine sources lack
@@ -351,7 +357,7 @@ result line, or the run fails as incomplete.
 
 A Show Code that opens no window fails, saying whether the owner check answered without asking (the app asking
 polkit alone, or an engine that can't show the dialog: #10233) or never ran (the click missed because the Settings
-layout moved). It writes a capture per step beside `reauth-check.md`, `results.json` and `ardia.log`. Not covered: a
+layout moved). It writes a capture per step, and with `--record` a video per launch, beside `reauth-check.md`, `results.json` and `ardia.log`. Not covered: a
 system bus with polkit running but no policy, the polkit prompt of a `.deb` or `.rpm` install, closing the dialog
 through a window manager, and a mounted AppImage (the check runs the extracted `AppRun`).
 

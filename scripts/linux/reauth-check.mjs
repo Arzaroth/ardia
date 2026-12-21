@@ -193,7 +193,9 @@ export async function runCheck(options, env = process.env) {
   let launches = 0;
   let shots = 0;
   let finished = null;
+  const recording = recordingSlot(results);
   const stop = async () => {
+    await recording.settle(false);
     client?.close();
     client = null;
     await family?.stop();
@@ -253,6 +255,12 @@ export async function runCheck(options, env = process.env) {
       if (!display) throw new Error("found no X display for Ardia");
       results.push(`PASS  launch ${launches}: Ardia ${hello.version} (${layout.format}) started with the system bus unreachable`);
 
+      if (options.record) {
+        const file = join(options.out, `reauth-${launches}.mp4`);
+        const env = { ...process.env, DISPLAY: display.DISPLAY, ...(display.XAUTHORITY ? { XAUTHORITY: display.XAUTHORITY } : {}) };
+        await startRecorder({ ...recorderCommand({ display: display.DISPLAY, size: XVFB_SCREEN, file }), env, file, log: join(options.out, `recorder-${launches}.log`), onSpawn: recording.hold })
+          .catch((error) => results.push(`INFO  ${error.message}`));
+      }
       const capture = (label) => {
         const image = captureX11Frame(display, join(scratch, "frame.ppm"));
         writeFileSync(join(options.out, `${String(++shots).padStart(2, "0")}-${label}.png`), encodePng(image));
@@ -329,6 +337,11 @@ export async function runCheck(options, env = process.env) {
       }
       await call("quit");
     };
+    const orGap = (step) => step().catch((error) => {
+      const gap = lostAnswerLine(error, options.allowLostAnswer);
+      if (!gap) throw error;
+      results.push(gap);
+    });
 
     let { display, alive, call, capture, dialog, answers, type, ask, settle, failIfDropped } = await launch();
     await quitUnlessGap(async () => {
