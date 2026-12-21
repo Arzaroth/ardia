@@ -40,7 +40,8 @@ class DesktopPageChannel
  public:
   ~DesktopPageChannel() override;
 
-  static void InstallBinder();
+  static void RegisterBinder(content::RenderFrameHost& frame,
+                             blink::AssociatedInterfaceRegistry& registry);
   static bool SetPageScript(std::string_view script);
   static std::string FrameId(content::RenderFrameHost* frame);
 
@@ -62,8 +63,6 @@ class DesktopPageChannel
   friend class content::WebContentsUserData<DesktopPageChannel>;
   explicit DesktopPageChannel(content::WebContents* contents);
 
-  static void Register(content::RenderFrameHost& frame,
-                       blink::AssociatedInterfaceRegistry& registry);
   static void Bind(
       content::RenderFrameHost* frame,
       mojo::PendingAssociatedReceiver<desktop_page::mojom::PageHost> receiver);

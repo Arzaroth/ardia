@@ -6,10 +6,6 @@
 
 #include "ardia/desktop/ac_desktop_page_channel.h"
 
-void (*g_ardia_linux_page_host_binder)(
-    content::RenderFrameHost&,
-    blink::AssociatedInterfaceRegistry&) = nullptr;
-
 #define CHECK(condition)                                             \
   do {                                                               \
     if (!(condition)) {                                              \
@@ -28,11 +24,9 @@ using content::WebContents;
 using Host = ardia::desktop_page::mojom::PageHost;
 using Receivers = content::RenderFrameHostReceiverSet<Host>;
 
-int host_binds = 0;
-
 void Connect(RenderFrameHost& frame) {
   blink::AssociatedInterfaceRegistry registry;
-  g_ardia_linux_page_host_binder(frame, registry);
+  DesktopPageChannel::RegisterBinder(frame, registry);
   registry.bind();
 }
 
@@ -419,13 +413,6 @@ void Lifecycle() {
 }
 
 int main() {
-  g_ardia_linux_page_host_binder = [](RenderFrameHost&, blink::AssociatedInterfaceRegistry&) { ++host_binds; };
-  DesktopPageChannel::InstallBinder();
-  DesktopPageChannel::InstallBinder();
-  {
-    Tab tab("tab-1");
-    CHECK(host_binds == 3);
-  }
   RoundTrip();
   ForgedMessages();
   SizeAndRateLimits();

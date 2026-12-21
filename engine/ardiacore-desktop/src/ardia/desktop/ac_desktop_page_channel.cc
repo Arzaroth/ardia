@@ -24,10 +24,6 @@
 #include "url/gurl.h"
 #include "url/origin.h"
 
-extern void (*g_ardia_linux_page_host_binder)(
-    content::RenderFrameHost& render_frame_host,
-    blink::AssociatedInterfaceRegistry& associated_registry);
-
 namespace ardia::desktop {
 
 namespace {
@@ -86,23 +82,7 @@ DesktopPageChannel::DesktopPageChannel(content::WebContents* contents)
 
 DesktopPageChannel::~DesktopPageChannel() = default;
 
-void DesktopPageChannel::InstallBinder() {
-  static bool installed = false;
-  if (!installed) {
-    installed = true;
-    static auto* const host_binder = g_ardia_linux_page_host_binder;
-    g_ardia_linux_page_host_binder =
-        [](content::RenderFrameHost& frame,
-           blink::AssociatedInterfaceRegistry& registry) {
-          if (host_binder) {
-            host_binder(frame, registry);
-          }
-          Register(frame, registry);
-        };
-  }
-}
-
-void DesktopPageChannel::Register(
+void DesktopPageChannel::RegisterBinder(
     content::RenderFrameHost& frame,
     blink::AssociatedInterfaceRegistry& registry) {
   registry.AddInterface<desktop_page::mojom::PageHost>(

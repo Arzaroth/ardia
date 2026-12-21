@@ -9,6 +9,28 @@ import unittest
 TESTS = pathlib.Path(__file__).resolve().parent
 SOURCE = TESTS.parent / 'src'
 CHANNEL = SOURCE / 'ardia/desktop/ac_desktop_page_channel.cc'
+REPO = TESTS.parents[2]
+LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
+WIN = REPO / 'scripts/windows/engine/src/ardia/win'
+
+
+class PageHostBinderTests(unittest.TestCase):
+    def test_the_binder_each_os_installs_registers_the_shared_channel_itself(self):
+        for path, name, installer, install in (
+                (LINUX / 'ac_linux_page_channel.cc', 'RegisterLinuxPageHostBinder', LINUX / 'ac_linux_host.cc',
+                 'g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;'),
+                (WIN / 'page_links_session.cc', 'PageLinks::RegisterHostBinder', WIN / 'main.cc',
+                 'g_ardia_linux_page_host_binder = &PageLinks::RegisterHostBinder;')):
+            with self.subTest(os=path.name):
+                text = path.read_text()
+                body = text[text.index(f'void {name}('):]
+                self.assertIn('DesktopPageChannel::RegisterBinder(frame, registry);', body[:body.index('\n}\n')])
+                self.assertEqual(re.findall(r'g_ardia_linux_page_host_binder = [^;]*;', installer.read_text()), [install])
+
+    def test_the_shared_layer_never_replaces_the_binder(self):
+        for path in SOURCE.rglob('*.cc'):
+            with self.subTest(path=path.name):
+                self.assertNotIn('g_ardia_linux_page_host_binder', path.read_text())
 
 
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')

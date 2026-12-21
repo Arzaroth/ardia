@@ -103,10 +103,7 @@ CommittedQuitState CommittedQuitWatch::Read(
   return state;
 }
 
-DesktopHostCore::DesktopHostCore() {
-  DesktopPageChannel::InstallBinder();
-}
-
+DesktopHostCore::DesktopHostCore() = default;
 DesktopHostCore::~DesktopHostCore() = default;
 
 base::AutoReset<bool> DesktopHostCore::ScopedCreatingTab() {
