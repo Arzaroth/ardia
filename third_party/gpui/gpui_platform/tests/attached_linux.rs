@@ -1061,6 +1061,8 @@ mod linux_host {
         window_manager_focuses(xid);
         key_reaches_page(true, "and still does once the window is focused again");
         window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(20));
+        window_manager_focuses(xid);
         key_reaches_page(false, "GPUI takes the keys back from the page");
         for button in [1, 3] {
             window.set_focused_native_view(None);
