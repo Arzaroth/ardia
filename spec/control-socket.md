@@ -815,7 +815,8 @@ four calls in `engine/ardiacore-linux` (an engine change, so a new engine), and 
 `visible`, `display_link_attached`, `drawables_parked`, `pending_presents`, `first_frame_drawn`, `frame_count`,
 `last_frame_age_ms`, `queued_keys` and `renderer`. On the Mac `renderer` says which presentation path the window's
 Metal renderer is on and what it holds back: `presentation` (`idle_detached`, `animated_display_link`, or
-`cv_display_link` while a pre-macOS 14 `CVDisplayLink` drives it), `gesture_mode`, `pending_material_motion`,
+`cv_display_link` while a `CVDisplayLink` drives it instead of `CAMetalDisplayLink`: before macOS 15, while the frame tap
+films a hidden window, or with `ARDIA_GPUI_METAL_DISPLAY_LINK=0`), `gesture_mode`, `pending_material_motion`,
 `presents_with_transaction` (whether the layer presents with the Core Animation transaction, which a chrome transaction or
 bound chrome surfaces also turn on), `uses_chrome_surfaces`, `chrome_surfaces_bound`,
 `observing_commit` (a deferred present waits for the next Core Animation commit), `unpresented_frames`,
