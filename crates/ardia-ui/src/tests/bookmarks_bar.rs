@@ -466,6 +466,93 @@ fn check_folder_menu_cover(cx: &mut TestAppContext, into_folder: bool) {
     visual.run_until_parked();
 }
 
+fn check_bar_cover(cx: &mut TestAppContext, into_folder: bool, moves: bool) {
+    let browser = Browser::open(cx);
+    let work = seed(&browser);
+    show_bar(&browser, cx);
+    let source = browser.bounds(cx, "bookmarks-bar-item:Alpha").unwrap();
+    let ui = cx.update(|cx| crate::bookmarks_bar::ui_for(&browser.window, cx));
+    let target = browser.bounds(cx, "bookmarks-bar-item:Work").unwrap();
+    let at = if into_folder {
+        target.center()
+    } else {
+        gpui::point(target.right() - gpui::px(2.), target.center().y)
+    };
+    let drag_to = |cx: &mut TestAppContext, at: gpui::Point<gpui::Pixels>| {
+        let mut visual = browser.visual(cx);
+        visual.simulate_mouse_move(at, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+        visual.run_until_parked();
+    };
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_down(
+        source.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    drag_to(
+        cx,
+        source.center() + gpui::point(gpui::px(12.), gpui::px(0.)),
+    );
+    drag_to(cx, at);
+    browser.redraw(cx);
+    browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    browser.redraw(cx);
+    assert!(cx.update(|cx| cx.has_active_drag()));
+    let aimed = cx.update(|cx| ui.read(cx).spot.clone());
+    assert_eq!(
+        matches!(&aimed, Some(crate::bookmarks_bar::fit::Spot::Into(id)) if *id == work),
+        into_folder,
+        "the drag aims at the bar before the overlay arrives: {aimed:?}"
+    );
+    assert!(aimed.is_some());
+    browser.update(cx, |view, window, cx| {
+        view.handle(
+            crate::msg::Msg::Menu(Some((
+                crate::msg::MenuTarget::App,
+                at - gpui::point(gpui::px(20.), gpui::px(10.)),
+            ))),
+            window,
+            cx,
+        )
+    });
+    browser.redraw(cx);
+    assert!(
+        browser
+            .bounds(cx, "context-menu")
+            .expect("the overlay is drawn")
+            .contains(&at)
+    );
+    if moves {
+        drag_to(cx, at + gpui::point(gpui::px(1.), gpui::px(0.)));
+    } else {
+        browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    }
+    browser.redraw(cx);
+    assert_eq!(
+        cx.update(|cx| ui.read(cx).spot.clone()),
+        None,
+        "a drag over an overlay aims at nothing on the bar under it"
+    );
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn bar_slot_clears_when_a_menu_covers_a_still_pointer(cx: &mut TestAppContext) {
+    check_bar_cover(cx, false, false);
+}
+
+#[gpui::test]
+fn bar_ring_clears_when_a_menu_covers_a_still_pointer(cx: &mut TestAppContext) {
+    check_bar_cover(cx, true, false);
+}
+
+#[gpui::test]
+fn bar_shows_no_marker_for_a_drag_that_moves_over_a_menu(cx: &mut TestAppContext) {
+    check_bar_cover(cx, false, true);
+}
+
 #[gpui::test]
 fn folder_menu_slot_clears_when_a_menu_covers_a_still_pointer(cx: &mut TestAppContext) {
     check_folder_menu_cover(cx, false);
