@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -37,4 +37,28 @@ test("a folder that names no OS, or holds no images, is refused", (t) => {
   mkdirSync(join(root, "downloads"));
   assert.throws(() => acceptFrom(join(root, "downloads"), root), /name the folder/);
   assert.throws(() => acceptFrom(join(root, "ui-goldens-macos"), root), /no after images/);
+});
+
+test("accept replaces a planted symlink instead of writing through it", (t) => {
+  const root = scratch(t, "ui-goldens-linux", ["a.after.png"]);
+  const references = join(root, "crates/ardia-ui/tests/shots/goldens/linux");
+  mkdirSync(references, { recursive: true });
+  writeFileSync(join(root, "victim"), "untouched");
+  symlinkSync(join(root, "victim"), join(references, "a.png"));
+  acceptFrom(join(root, "ui-goldens-linux"), root);
+  assert.equal(readFileSync(join(root, "victim"), "utf8"), "untouched");
+  assert.ok(lstatSync(join(references, "a.png")).isFile());
+});
+
+test("accept refuses a linked folder, a linked image and an odd name", (t) => {
+  const linked = scratch(t, "ui-goldens-linux", ["a.after.png"]);
+  mkdirSync(join(linked, "elsewhere"));
+  mkdirSync(join(linked, "crates/ardia-ui/tests/shots/goldens"), { recursive: true });
+  symlinkSync(join(linked, "elsewhere"), join(linked, "crates/ardia-ui/tests/shots/goldens/linux"));
+  assert.throws(() => acceptFrom(join(linked, "ui-goldens-linux"), linked), /isn't a plain folder/);
+  const named = scratch(t, "ui-goldens-linux", [".after.png"]);
+  assert.throws(() => acceptFrom(join(named, "ui-goldens-linux"), named), /isn't a reference image name/);
+  const source = scratch(t, "ui-goldens-linux", []);
+  symlinkSync("/etc/hosts", join(source, "ui-goldens-linux/a.after.png"));
+  assert.throws(() => acceptFrom(join(source, "ui-goldens-linux"), source), /isn't a regular file/);
 });

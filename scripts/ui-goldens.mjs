@@ -9,7 +9,7 @@
 // compares them with crates/ardia-ui/tests/shots/goldens/<os>. Each changed image gets a before, an after and a diff
 // PNG in the output folder (default target/ui-goldens) and a row in its index.html. References are per OS because text
 // and blending differ between Metal and Vulkan; use accept for an OS you can't run.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,18 @@ import { fileURLToPath } from "node:url";
 const REPO = fileURLToPath(new URL("../", import.meta.url));
 const REFERENCES = "crates/ardia-ui/tests/shots/goldens";
 const OPERATING_SYSTEMS = ["linux", "macos", "windows"];
+
+const IMAGE_NAME = /^[a-z0-9]+(?:-[a-z0-9.]+)*$/;
+
+function plainFolder(root, path) {
+  let folder = root;
+  for (const part of path.split("/")) {
+    folder = join(folder, part);
+    if (!lstatSync(folder, { throwIfNoEntry: false })) mkdirSync(folder);
+    if (!lstatSync(folder).isDirectory()) throw new Error(`${folder} isn't a plain folder, so nothing is written through it`);
+  }
+  return folder;
+}
 
 const escape = (text) => text.replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
 
@@ -48,9 +60,16 @@ export function acceptFrom(dir, root = REPO) {
   if (!os) throw new Error(`name the folder ui-goldens-<${OPERATING_SYSTEMS.join("|")}>, as CI names the artifact, so its images go to the right OS`);
   const images = changedImages(dir);
   if (!images.length) throw new Error(`${dir} holds no after images`);
-  const target = join(root, REFERENCES, os);
-  mkdirSync(target, { recursive: true });
-  for (const { name } of images) copyFileSync(join(dir, `${name}.after.png`), join(target, `${name}.png`));
+  for (const { name } of images) {
+    if (!IMAGE_NAME.test(name)) throw new Error(`${JSON.stringify(name)} isn't a reference image name`);
+    if (!lstatSync(join(dir, `${name}.after.png`)).isFile()) throw new Error(`${name}.after.png isn't a regular file`);
+  }
+  const target = plainFolder(root, `${REFERENCES}/${os}`);
+  for (const { name } of images) {
+    const reference = join(target, `${name}.png`);
+    rmSync(reference, { force: true });
+    copyFileSync(join(dir, `${name}.after.png`), reference, constants.COPYFILE_EXCL);
+  }
   return images.map(({ name }) => `${REFERENCES}/${os}/${name}.png`);
 }
 
