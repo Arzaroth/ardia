@@ -13,6 +13,8 @@ function extractedPackage(t) {
   mkdirSync(join(root, "bin"), { recursive: true });
   writeFileSync(join(root, "bin/ardia"), "#!/bin/sh\n");
   chmodSync(join(root, "bin/ardia"), 0o755);
+  mkdirSync(join(root, "lib/ardia"), { recursive: true });
+  writeFileSync(join(root, "lib/ardia/libardia_app.so"), "");
   return { dir, root };
 }
 
@@ -31,8 +33,12 @@ test("the recorder films exactly the window film-flow seeds, inside the private 
 });
 
 test("the app opens on the private screen, never on the person's display or Wayland session", () => {
-  const env = linuxEnvironment({ ARDIA_DATA_DIR: "/d", ARDIA_FRAME_TAP: "/d/tap" }, ":7", { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", PATH: "/bin" });
-  assert.deepEqual(env, { DISPLAY: ":7", PATH: "/bin", ARDIA_DATA_DIR: "/d", ARDIA_BACKGROUND: "1", XDG_SESSION_TYPE: "x11" });
+  const person = { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", PATH: "/bin", HOME: "/home/person", XDG_CONFIG_HOME: "/home/person/.config" };
+  const env = linuxEnvironment({ ARDIA_DATA_DIR: "/d", ARDIA_FRAME_TAP: "/d/tap" }, ":7", person);
+  assert.equal(env.DISPLAY, ":7");
+  assert.equal(env.WAYLAND_DISPLAY, undefined);
+  assert.equal(env.ARDIA_BACKGROUND, "1");
+  for (const name of ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) assert.match(env[name], /^\/d\/home/, name);
 });
 
 test("a Linux package is copied to scratch and its launcher found", (t) => {
@@ -40,6 +46,12 @@ test("a Linux package is copied to scratch and its launcher found", (t) => {
   const deps = linuxDeps();
   assert.equal(deps.prepareAppCopy(root, join(dir, "copy")), join(dir, "copy", "Ardia-1.2.3"));
   assert.throws(() => deps.prepareAppCopy(join(dir, "copy"), join(dir, "nested")), /holds no bin\/ardia/);
+});
+
+test("a build that ignores ARDIA_DATA_DIR is refused before it can open the real profile", (t) => {
+  const { dir, root } = extractedPackage(t);
+  rmSync(join(root, "lib/ardia/libardia_app.so"));
+  assert.throws(() => linuxDeps().prepareAppCopy(root, join(dir, "copy")), /opens the real profile/);
 });
 
 test("each OS takes its own kind of build, and never an installed one", (t) => {

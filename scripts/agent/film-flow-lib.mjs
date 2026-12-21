@@ -22,6 +22,7 @@ export const DEFAULT_FRAME = [80, 80, 1280, 800];
 export const MODES = ["dark", "light", "both"];
 export const LAUNCHSERVICES_HELPER = fileURLToPath(new URL("../lib/launchservices.sh", import.meta.url));
 
+const filmPlatform = () => process.env.ARDIA_FILM_PLATFORM || process.platform;
 const DECIDED_TELEMETRY = Object.freeze({ sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 });
 const UNDECIDED_TELEMETRY = Object.freeze({ sharing: false, installId: null });
 
@@ -1028,7 +1029,7 @@ export function isPathInsideOrEqual(candidatePath, containerDir) {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-export function checkAppPath(appPath, { real = realizePath, home = homedir(), requireExists = false, platform = process.platform } = {}) {
+export function checkAppPath(appPath, { real = realizePath, home = homedir(), requireExists = false, platform = filmPlatform() } = {}) {
   if (!appPath) throw new UsageError("app path must not be empty");
   const resolved = real(resolve(appPath));
   for (const candidate of [resolve(appPath), resolved]) {
@@ -2009,7 +2010,7 @@ export function defaultDeps() {
     stopFilming: async () => {},
     finishRecording: async () => {},
     keepRejected: (videoPath, keptPath) => copyFileSync(videoPath, keptPath),
-    ...(process.platform === "linux" ? linuxDeps() : {}),
+    ...(filmPlatform() === "linux" ? linuxDeps() : {}),
   };
 }
 
@@ -2076,7 +2077,7 @@ export function bundleShortVersion(infoPlist) {
 }
 
 function seedSeenReleaseNotes(side, copy, deps) {
-  if (process.platform === "linux") throw new Error("this scenario marks release notes as seen, which needs a Mac build");
+  if (filmPlatform() === "linux") throw new Error("this scenario marks release notes as seen, which needs a Mac build");
   const version = bundleShortVersion(deps.readFile(join(copy, "Contents", "Info.plist")));
   if (!version) throw new Error(`${copy} has no CFBundleShortVersionString to mark its release notes seen`);
   deps.writeFile(join(side.dataDir, "release-notes.json"), JSON.stringify({ version: 1, lastVersion: version, versionSource: "app" }));

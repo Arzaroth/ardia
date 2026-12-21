@@ -80,6 +80,8 @@ const EXPECTED_SCENARIOS = [
   "cmd-t-pinned",
 ];
 
+process.env.ARDIA_FILM_PLATFORM = "darwin";
+
 test("a step with a fallback asks the older method when the newer one fails, and renames what it answers", async () => {
   const asked = [];
   const client = {

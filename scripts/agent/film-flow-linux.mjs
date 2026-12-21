@@ -8,6 +8,7 @@ const RECORD_FPS = 30;
 const PAINTED_RANGE = 24;
 const STILL_GRABS = 3;
 const LAUNCHER = "bin/ardia";
+const GPUI_APP = "lib/ardia/libardia_app.so";
 const USER_NAMESPACES = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 
 export const isLinuxPackage = (path) => path.endsWith(".tar.xz") || existsSync(join(path, LAUNCHER));
@@ -53,7 +54,9 @@ function grabScreen(display) {
 }
 
 export function linuxEnvironment(env, display, base = process.env) {
-  const merged = { ...base, ...env, ARDIA_BACKGROUND: "1", DISPLAY: display, XDG_SESSION_TYPE: "x11" };
+  const home = join(env.ARDIA_DATA_DIR, "home");
+  const folders = { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local/share"), XDG_CACHE_HOME: join(home, ".cache"), XDG_STATE_HOME: join(home, ".local/state") };
+  const merged = { ...base, ...env, ...folders, ARDIA_BACKGROUND: "1", DISPLAY: display, XDG_SESSION_TYPE: "x11" };
   for (const name of ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "ARDIA_FRAME_TAP"]) delete merged[name];
   return merged;
 }
@@ -98,6 +101,9 @@ export function linuxDeps() {
       if (run.status !== 0) throw new Error(`${command} couldn't copy ${source}: ${run.error?.message ?? run.stderr.trim()}`);
       const root = readdirSync(copyDir).map((name) => join(copyDir, name)).find((path) => existsSync(join(path, LAUNCHER)));
       if (!root) throw new Error(`${source} holds no ${LAUNCHER}`);
+      if (!existsSync(join(root, GPUI_APP))) {
+        throw new Error(`${source} has no ${GPUI_APP}: a build this old ignores ARDIA_DATA_DIR and opens the real profile, so film-flow won't start it`);
+      }
       return root;
     },
     listPids(root) {
@@ -118,9 +124,11 @@ export function linuxDeps() {
       recording.recorder = ffmpeg;
       const startMs = recordingStartMs(await whenPrinted(ffmpeg, ffmpeg.stderr, /\bstart: \d+\.\d+,/, "The screen recorder"));
       writeFileSync(join(tapDir, "window-0-0.frames.txt"), `0.000 slot 0 dropped 0 capture_unix_ms ${startMs}\n`);
-      const flags = ["--no-onboarding", "--ozone-platform=x11", ...(restrictsUserNamespaces() ? ["--no-sandbox"] : [])];
+      const flags = ["--no-onboarding", "--ozone-platform=x11", "--password-store=basic", ...(restrictsUserNamespaces() ? ["--no-sandbox"] : [])];
+      const appEnv = linuxEnvironment(env, display);
+      mkdirSync(appEnv.HOME, { recursive: true, mode: 0o700 });
       const app = spawn("sh", ["-c", 'log="$1"; shift; exec "$@" >"$log" 2>&1', "sh", logPath, join(appCopy, LAUNCHER), ...flags], {
-        env: linuxEnvironment(env, display), detached: true, stdio: "ignore",
+        env: appEnv, detached: true, stdio: "ignore",
       });
       app.unref();
     },
