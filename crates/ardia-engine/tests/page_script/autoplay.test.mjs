@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const script = readFileSync(new URL("../../../../packages/ardiacore/ios/page_script.js", import.meta.url), "utf8");
+const script = readFileSync(process.env.PAGE_SCRIPT_PATH || new URL("../../src/page_script.js", import.meta.url), "utf8");
 const source = script.match(/const pauseUnasked = (\(media, activated\) => \{[\s\S]*?\n {2}\});\n/)?.[1];
 assert.ok(source, "page_script.js defines pauseUnasked");
 const nativePaused = function () {

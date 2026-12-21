@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
-const script = readFileSync(new URL("../../../../crates/ardia-engine/src/page_script.js", import.meta.url), "utf8");
+const script = readFileSync(process.env.PAGE_SCRIPT_PATH || new URL("../../src/page_script.js", import.meta.url), "utf8");
 const start = script.indexOf("  const apply = Reflect.apply;");
 const end = script.indexOf("  const asNative = ", start);
 assert.ok(start > 0 && end > start, "the page script installs the picker clock");

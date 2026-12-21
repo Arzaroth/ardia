@@ -2156,7 +2156,7 @@ test("GPUI Linux shards keep runtime source scans, harness manifests and fixture
     ...files.filter((path) => /^crates\/[^/]+\/src\/.*\.rs$|^crates\/ardia-app\/tests\/.*\.rs$/.test(path)),
     ".github/actions/tune-runner/action.yml", "scripts/ci/tune-runner.sh", "scripts/ci/gpui-plan.py", "scripts/ci/gpui-tests.py",
     "scripts/linux/apt-install.sh", "scripts/linux/install.sh", "scripts/linux/package.py", "scripts/linux/linux_formats.py",
-    "scripts/security/hostile-inputs.mjs", "crates/ardia-engine/tests/page_script.test.mjs", "crates/ardia-engine/src/page_script.js",
+    "scripts/security/hostile-inputs.mjs", "crates/ardia-engine/tests/page_script.test.mjs", "crates/ardia-engine/tests/page_script/link_clicks.test.mjs", "crates/ardia-engine/src/page_script.js",
     "crates/ardia-app/tests/capture_target/target.test.mjs", "crates/ardia-app/src/control_ops/fixtures/challenge_dom.mjs",
     "crates/ardia-app/tests/fixtures_calendar.json", "crates/ardia-app/assets/capture/target.js", "crates/ardia-webkit/assets/webkit/page_media.js",
     "crates/ardia-state/src/live/fixtures/github.json", "crates/ardia-state/tests/fixtures/sync-js-interop.json",

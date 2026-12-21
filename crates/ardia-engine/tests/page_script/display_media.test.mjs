@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const script = readFileSync(new URL("../../../../packages/ardiacore/ios/page_script.js", import.meta.url), "utf8");
+const script = readFileSync(process.env.PAGE_SCRIPT_PATH || new URL("../../src/page_script.js", import.meta.url), "utf8");
 const slice = (from, to) => {
   const start = script.indexOf(from);
   const end = script.indexOf(to, start);
@@ -82,14 +82,14 @@ function page({ active = false, policyAllows = true, window = {}, stream = null 
   };
 }
 
-const rejection = async (promise) => {
-  try {
-    await promise;
-  } catch (e) {
-    return `${e.name}: ${e.message}`;
-  }
-  return "resolved";
-};
+const rejection = (promise) =>
+  Promise.race([
+    promise.then(
+      () => "resolved",
+      (e) => `${e.name}: ${e.message}`,
+    ),
+    new Promise((resolve) => setTimeout(resolve, 0, "pending")),
+  ]);
 
 test("Castle's tamper probe (new, then a call on the prototype) asks nothing and leaves no stray rejection, as in Chrome (#903)", async () => {
   const p = page();
@@ -148,7 +148,7 @@ test("a request blocked by permissions policy goes to Chrome, which refuses it",
 
 test("a page's own request without a click is refused; with a click it opens the picker", async () => {
   const quiet = page();
-  assert.equal(await rejection(quiet.devices.getDisplayMedia({ video: true })), "InvalidStateError: getDisplayMedia() requires transient activation (user gesture).");
+  assert.equal(await rejection(quiet.devices.getDisplayMedia({ video: true })), "InvalidStateError: getDisplayMedia() requires a user gesture.");
   assert.deepEqual(quiet.sent, []);
   const clicked = page({ active: true });
   clicked.devices.getDisplayMedia({ video: true, audio: true });
@@ -159,7 +159,7 @@ test("a page's own request without a click is refused; with a click it opens the
 test("the shim is in place as soon as the page script runs, before Ardia's config arrives (#914)", async () => {
   const p = page();
   assert.notEqual(p.shim, p.native);
-  assert.equal(await rejection(p.devices.getDisplayMedia()), "InvalidStateError: getDisplayMedia() requires transient activation (user gesture).");
+  assert.equal(await rejection(p.devices.getDisplayMedia()), "InvalidStateError: getDisplayMedia() requires a user gesture.");
   assert.deepEqual(p.nativeCalls, []);
 });
 

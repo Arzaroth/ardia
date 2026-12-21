@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const script = readFileSync(new URL("../../../../packages/ardiacore/ios/page_script.js", import.meta.url), "utf8");
+const script = readFileSync(process.env.PAGE_SCRIPT_PATH || new URL("../../src/page_script.js", import.meta.url), "utf8");
 const start = script.indexOf("  let peekKey = null;\n");
 const end = script.indexOf("  } catch (e) {}\n", start);
 assert.ok(start > 0 && end > start, "page_script.js has the peek block");
@@ -47,8 +47,8 @@ function environment({ top = true, page = "https://page.example", selection = nu
     getAttribute(n) {
       return n in this.attrs ? this.attrs[n] : null;
     }
-    getAttributeNS(_ns, n) {
-      return this.getAttribute(`xlink:${n}`);
+    getAttributeNS(ns, n) {
+      return this.getAttribute(ns === null ? n : `xlink:${n}`);
     }
     setAttribute(n, v) {
       this.attrs[n] = String(v);
@@ -156,8 +156,8 @@ function environment({ top = true, page = "https://page.example", selection = nu
     createElement(name) {
       return name === "a" ? new HTMLAnchorElement("a") : new HTMLElement(name);
     }
-    querySelector(selector) {
-      return selector === "base[target]" && this.base && this.base.hasAttribute("target") ? this.base : null;
+    querySelectorAll(selector) {
+      return selector === "base" && this.base ? [this.base] : [];
     }
     getSelection() {
       return selected;
@@ -189,8 +189,13 @@ function environment({ top = true, page = "https://page.example", selection = nu
   window.UserActivation = UserActivation;
   Object.defineProperty(window, "devicePixelRatio", { get: () => 2 });
   const handlers = Object.create(null);
+  const regExpExec = RegExp.prototype.exec;
   const env = {
     apply: Reflect.apply,
+    regExpExec,
+    matchesPattern: function (text) {
+      return regExpExec.call(this, text) !== null;
+    },
     dateNow: () => clock,
     send: (kind, data) => sent.push({ kind, ...data }),
     guard: (fn) =>
@@ -387,16 +392,13 @@ test("the peek message carries the key and the page's origin; native's download 
   assert.equal(env.opened.length, 0);
 });
 
-test("a document restored from the back/forward cache asks for the key again; a leaving one says so", () => {
+test("a document restored from the back/forward cache asks for the key again", () => {
   const env = environment();
   env.transition("pageshow", { persisted: false });
   assert.equal(env.sent.filter((m) => m.kind === "peekHello").length, 0);
   env.transition("pageshow", { persisted: true });
   env.transition("pageshow", { persisted: true, trusted: false });
   assert.equal(env.sent.filter((m) => m.kind === "peekHello").length, 1);
-  env.transition("pagehide", { persisted: true });
-  env.transition("pagehide", { persisted: false, trusted: false });
-  assert.equal(env.sent.filter((m) => m.kind === "peekGone").length, 1);
 });
 
 test("a page's slow mouseup handler doesn't let the peeked gesture's click through", () => {

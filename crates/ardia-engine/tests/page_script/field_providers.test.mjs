@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const script = readFileSync(new URL("../../../../packages/ardiacore/ios/page_script.js", import.meta.url), "utf8");
+const script = readFileSync(process.env.PAGE_SCRIPT_PATH || new URL("../../src/page_script.js", import.meta.url), "utf8");
 const START = "  const fieldProviderKit = ";
 const END = "  const nativeMutationObserver = ";
 const start = script.indexOf(START);
 const end = script.indexOf(END, start);
-assert.ok(start > 0 && end > start, "page_script.js has the field provider kit where WebKitPageScript.swift slices it");
+assert.ok(start > 0 && end > start, "page_script.js has the field provider kit where ardia-webkit slices it");
 const fieldProviderKit = new Function(`${script.slice(start, end)}\nreturn fieldProviderKit;`)();
 
 const LOGIN = { login: true, oneTimeCode: true, codeSetup: true, generation: 1 };
@@ -65,7 +65,7 @@ function link(href) {
   return { localName: "a", getAttribute: (name) => (name === "href" ? href : null) };
 }
 
-const INTRINSICS = { charCodeAt: String.prototype.charCodeAt, promiseThen: Promise.prototype.then, imul: Math.imul };
+const INTRINSICS = { Set, WeakSet, WeakMap, charCodeAt: String.prototype.charCodeAt, promiseThen: Promise.prototype.then, imul: Math.imul };
 
 const KEY_BOX = { left: 286, top: 47, size: 24, width: 34, color: "black" };
 

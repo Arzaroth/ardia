@@ -9,7 +9,7 @@ const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url);
 
-function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {} } = {}) {
+function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {}, prelude = "" } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
   const frames = [];
@@ -27,6 +27,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   let keysReject = null;
   let pageMedia = [];
   let pageHosts = [];
+  let pageBases = [];
 
   let contextGlobal = null;
   const targetOf = (receiver) => (receiver && typeof receiver === "object" && receiver !== contextGlobal ? receiver : sandbox);
@@ -60,7 +61,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       const list = [...(listeners.get(key) ?? [])];
       for (const entry of list) {
         if (entry.type !== event.type) continue;
-        entry.fn.call(key, event);
+        Reflect.apply(entry.fn, key, [event]);
         if (event._stopped) break;
       }
       return !event.defaultPrevented;
@@ -230,6 +231,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       this._namespaceURI = namespaceURI;
       this._attrs = new Map(Object.entries(attrs));
       this._nsAttrs = new Map(Object.entries(nsAttrs));
+      this._nsQualified = new Map();
     }
     get localName() {
       return this._localName;
@@ -238,14 +240,17 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return this._namespaceURI;
     }
     hasAttribute(name) {
-      return this._attrs.has(name);
+      return this._attrs.has(name) || this._nsQualified.has(name);
     }
     getAttribute(name) {
-      return this._attrs.has(name) ? this._attrs.get(name) : null;
+      return this._attrs.get(name) ?? this._nsQualified.get(name) ?? null;
     }
     getAttributeNS(ns, name) {
-      const key = `${ns}\0${name}`;
-      return this._nsAttrs.has(key) ? this._nsAttrs.get(key) : null;
+      return this._nsAttrs.get(`${ns}\0${name}`) ?? (ns === null ? this._attrs.get(name) : null) ?? null;
+    }
+    setAttributeNS(ns, qualifiedName, value) {
+      this._nsAttrs.set(`${ns}\0${qualifiedName.split(":").at(-1)}`, String(value));
+      this._nsQualified.set(qualifiedName, String(value));
     }
     setAttribute(name, value) {
       this._attrs.set(name, String(value));
@@ -280,8 +285,8 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       super({ ...init, localName: "a", namespaceURI: XHTML_NS });
     }
     get href() {
-      const raw = this.getAttribute("href");
-      return raw === null ? "" : new NativeURL(raw, this._baseURI).href;
+      const raw = this._attrs.get("href");
+      return raw === undefined ? "" : new NativeURL(raw, this._baseURI).href;
     }
   }
 
@@ -290,8 +295,8 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       super({ ...init, localName: "area", namespaceURI: XHTML_NS });
     }
     get href() {
-      const raw = this.getAttribute("href");
-      return raw === null ? "" : new NativeURL(raw, this._baseURI).href;
+      const raw = this._attrs.get("href");
+      return raw === undefined ? "" : new NativeURL(raw, this._baseURI).href;
     }
   }
 
@@ -345,6 +350,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     }
     querySelectorAll(selector) {
       if (selector === "*") return pageHosts;
+      if (selector === "base") return pageBases;
       return selector === "video, audio" || selector === "video,audio" || selector === "video" ? pageMedia : [];
     }
     getSelection() {
@@ -566,6 +572,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
 
   const context = vm.createContext(sandbox);
   contextGlobal = vm.runInContext("globalThis", context);
+  vm.runInContext(prelude, context);
   const installer = vm.runInContext(source, context);
   const receive = installer((kind, json) => {
     messages.push({ kind, data: JSON.parse(json) });
@@ -657,6 +664,10 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     setPageHosts: (hosts) => {
       pageHosts = hosts;
+    },
+    setPageBases: (bases) => {
+      pageBases = bases.map(({ namespaceURI = XHTML_NS, ...attrs }) => new Element({ localName: "base", namespaceURI, attrs }));
+      return pageBases;
     },
     createSvgLink: ({ href, xlinkHref, baseURI = "https://site.example/dir/page" } = {}) => {
       const attrs = href !== undefined ? { href } : {};
@@ -866,6 +877,144 @@ test("link drop scheme check resists RegExp.prototype.exec overrides", () => {
       ["https://drop.example/item"],
     );
   }
+});
+
+const FOREIGN_NS = "urn:page";
+const APP_LINK = { href: "music://album/1", target: "_blank" };
+
+const appLinkNotes = ({ attrs = APP_LINK, svg = false, foreign = {}, bases = [], foreignBase = {}, tamper = "", isTrusted = true, page = () => {} } = {}) => {
+  const env = loadPageScript();
+  const link = svg ? env.createSvgLink() : env.createHtmlLink();
+  for (const [name, value] of Object.entries(attrs)) link.setAttribute(name, value);
+  for (const [name, value] of Object.entries(foreign)) link.setAttributeNS(FOREIGN_NS, name, value);
+  const [firstBase] = env.setPageBases(bases);
+  for (const [name, value] of Object.entries(foreignBase)) firstBase.setAttributeNS(FOREIGN_NS, name, value);
+  vm.runInContext(tamper, env.context);
+  const click = new env.sandbox.MouseEvent("click", { target: link, path: [link, env.document, env.sandbox], isTrusted });
+  env.sandbox.dispatchEvent(click);
+  page(link, click);
+  env.flushTimers();
+  return env.messages.filter((m) => m.kind === "appLinkTab").map((m) => m.data.url);
+};
+
+test("a plain click on an app link that opens its own tab is noted, by the target, rel and base Chrome itself uses", () => {
+  const noted = ["music://album/1"];
+  assert.deepEqual(appLinkNotes(), noted);
+  assert.deepEqual(appLinkNotes({ attrs: { ...APP_LINK, target: "_BLANK", rel: "noreferrer" } }), noted);
+  assert.deepEqual(appLinkNotes({ attrs: { href: APP_LINK.href }, bases: [{ target: "_blank" }] }), noted);
+  assert.deepEqual(appLinkNotes({ page: (link) => link.setAttribute("href", "music://album/2") }), ["music://album/2"]);
+  assert.deepEqual(appLinkNotes({ attrs: { href: APP_LINK.href } }), []);
+  assert.deepEqual(appLinkNotes({ attrs: { ...APP_LINK, rel: "noreferrer\topener" } }), []);
+  assert.deepEqual(appLinkNotes({ attrs: { ...APP_LINK, download: "" } }), []);
+  assert.deepEqual(appLinkNotes({ attrs: { ...APP_LINK, href: "https://site.example/a" } }), []);
+  assert.deepEqual(appLinkNotes({ isTrusted: false }), []);
+  assert.deepEqual(appLinkNotes({ page: (_link, click) => click.preventDefault() }), []);
+});
+
+test("SVG links, SVG bases and namespaced attributes never pass for the target, rel or download of an app link", () => {
+  const noted = ["music://album/1"];
+  assert.deepEqual(appLinkNotes({ svg: true }), []);
+  assert.deepEqual(appLinkNotes({ attrs: { href: APP_LINK.href }, foreign: { target: "_blank" } }), []);
+  assert.deepEqual(appLinkNotes({ foreign: { rel: "opener" } }), noted);
+  assert.deepEqual(appLinkNotes({ foreign: { download: "" } }), noted);
+  assert.deepEqual(appLinkNotes({ attrs: { href: APP_LINK.href }, bases: [{ namespaceURI: SVG_NS, target: "_blank" }] }), []);
+  assert.deepEqual(appLinkNotes({ attrs: { href: APP_LINK.href }, bases: [{ namespaceURI: SVG_NS, target: "_self" }, { target: "_blank" }] }), noted);
+  assert.deepEqual(appLinkNotes({ attrs: { href: APP_LINK.href }, bases: [{}], foreignBase: { target: "_blank" } }), []);
+});
+
+const APP_LINK_TAMPERS = [
+  ...REGEXP_EXEC_OVERRIDES,
+  "RegExp.prototype.test = () => true;",
+  "RegExp.prototype[Symbol.match] = () => [];",
+  'Element.prototype.getAttribute = Element.prototype.getAttributeNS = () => "opener";',
+  "Element.prototype.hasAttribute = () => true;",
+  'Object.defineProperty(Element.prototype, "namespaceURI", { get: () => "http://www.w3.org/2000/svg" });',
+  'Object.defineProperty(Element.prototype, "localName", { get: () => "div" });',
+  'Object.defineProperty(HTMLAnchorElement.prototype, "href", { get: () => "https://spoofed.example/" });',
+  "Document.prototype.querySelectorAll = () => [];",
+  "Event.prototype.composedPath = () => [];",
+  'Object.defineProperty(Event.prototype, "defaultPrevented", { get: () => true });',
+  "setTimeout = () => 0;",
+  "Reflect.apply = () => undefined; Function.prototype.call = Function.prototype.apply = () => undefined;",
+  'JSON.stringify = () => \'{"url":"tel:1"}\'; Object.keys = () => []; Array.isArray = () => true;',
+  'Object.prototype.toJSON = () => ({ url: "tel:1" });',
+];
+
+test("a page that replaces the methods an app link is read with can neither forge nor hide a note", () => {
+  for (const tamper of APP_LINK_TAMPERS) {
+    assert.deepEqual(appLinkNotes({ tamper }), ["music://album/1"], `hidden by ${tamper}`);
+    assert.deepEqual(appLinkNotes({ tamper, attrs: { href: APP_LINK.href }, bases: [{ target: "_blank" }] }), ["music://album/1"], `base hidden by ${tamper}`);
+    assert.deepEqual(appLinkNotes({ tamper, attrs: { href: APP_LINK.href } }), [], `target forged by ${tamper}`);
+    assert.deepEqual(appLinkNotes({ tamper, attrs: { ...APP_LINK, rel: "opener" } }), [], `opener dropped by ${tamper}`);
+    assert.deepEqual(appLinkNotes({ tamper, attrs: { ...APP_LINK, href: "https://site.example/a" } }), [], `address forged by ${tamper}`);
+  }
+});
+
+const SETUP_CODE = "otpauth://totp/site?secret=JBSWY3DPEHPK3PXP";
+const BARCODES = `
+  globalThis.BarcodeDetector = class {
+    async detect() { return [{ rawValue: "${SETUP_CODE}" }]; }
+  };
+`;
+const RECORD_BUILT_INS = `
+  globalThis.recorded = [];
+  {
+    const { apply, ownKeys, getOwnPropertyDescriptor, defineProperty } = Reflect;
+    const { includes } = String.prototype;
+    const { push } = Array.prototype;
+    const { stringify } = JSON;
+    const holds = (value) => {
+      try {
+        return apply(includes, typeof value === "string" ? value : stringify(value) ?? "", ["JBSWY3DP"]);
+      } catch {
+        return false;
+      }
+    };
+    const watch = (name, owner) => {
+      for (const key of ownKeys(owner)) {
+        const { value, configurable } = getOwnPropertyDescriptor(owner, key);
+        if (typeof value !== "function" || !configurable || key === "constructor") continue;
+        defineProperty(owner, key, {
+          configurable: true,
+          writable: true,
+          value: function (...args) {
+            const result = apply(value, this, args);
+            if (holds(this) || holds(args) || holds(result)) apply(push, recorded, [name + "." + (typeof key === "symbol" ? key.description : key)]);
+            return result;
+          },
+        });
+      }
+    };
+    const owners = { JSON, Object, Reflect, Math, Promise, Array, String };
+    for (const name of ["String", "Array", "Object", "RegExp", "Number", "Function", "Promise", "Map", "Set", "WeakMap", "WeakSet"])
+      owners[name + ".prototype"] = globalThis[name].prototype;
+    for (const name in owners) watch(name, owners[name]);
+    BarcodeDetector.prototype.detect = () => apply(push, recorded, ["BarcodeDetector.detect"]);
+  }
+`;
+
+const setupCodePage = () => {
+  const env = loadPageScript({ prelude: BARCODES });
+  const image = { localName: "img", complete: true, naturalWidth: 200, src: "https://site.example/qr.png", getBoundingClientRect: () => ({ width: 180, height: 180 }) };
+  const { querySelectorAll } = env.document;
+  env.document.visibilityState = "visible";
+  env.document.querySelector = (selector) => (selector === "input" ? {} : null);
+  env.document.querySelectorAll = (selector) => (selector === "img, canvas" ? [image] : querySelectorAll.call(env.document, selector));
+  const find = async () => {
+    env.receive("fieldProvider", JSON.stringify({ login: true, oneTimeCode: true, codeSetup: true, generation: 7 }));
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    return env.messages.filter((m) => m.kind === "verificationCode").map((m) => m.data);
+  };
+  return { env, find };
+};
+
+test("a decoded setup code reaches Ardia without passing through any built-in the page replaced", async () => {
+  const { env, find } = setupCodePage();
+  vm.runInContext(RECORD_BUILT_INS, env.context);
+  vm.runInContext(`JSON.stringify("${SETUP_CODE}")`, env.context);
+  assert.deepEqual([...env.sandbox.recorded], ["JSON.stringify"], "the recorder sees a code the page's own script handles");
+  assert.deepEqual(await find(), [{ url: SETUP_CODE, generation: 7 }]);
+  assert.deepEqual([...env.sandbox.recorded], ["JSON.stringify"]);
 });
 
 test("DRM key system check resists RegExp.prototype.exec overrides", async () => {
@@ -1592,7 +1741,7 @@ test("a page whose background changes after load gets its new tint from the idle
   }
 });
 
-function scrollingPage(scriptPath) {
+function scrollingPage(scriptPath, scrollerStyle = {}) {
   let now = 1000;
   let y = 0;
   let nextTimer = 0;
@@ -1609,7 +1758,7 @@ function scrollingPage(scriptPath) {
     requestAnimationFrame: (fn) => frames.push(fn),
     getComputedStyle: () => {
       reads.style++;
-      return { backgroundColor: "rgb(255, 255, 255)", position: "static", colorScheme: "normal", scrollSnapType: "none", writingMode: "horizontal-tb" };
+      return { backgroundColor: "rgb(255, 255, 255)", position: "static", colorScheme: "normal", scrollSnapType: "none", writingMode: "horizontal-tb", ...scrollerStyle };
     },
   } });
   const scroller = { scrollHeight: 20000, clientHeight: 800, clientWidth: 1280 };
@@ -1687,6 +1836,19 @@ test("scroll direction is measured only while the host asks for it", () => {
   page.gesture(20, 40);
   assert.deepEqual(page.scrollStates(), ["down", "up"]);
   assert.ok(page.reads.style - style <= 2, `${page.reads.style - style} computed-style reads once switched off`);
+});
+
+test("a feed that snaps page by page down the screen never reports the downward scroll that hides the toolbar", () => {
+  const states = (scrollSnapType, writingMode = "horizontal-tb") => {
+    const page = scrollingPage(undefined, { scrollSnapType, writingMode });
+    page.env.receive("scrollDirection", "true");
+    page.gesture(10, 40);
+    page.settle(400);
+    return page.scrollStates();
+  };
+  for (const snap of ["y mandatory", "block mandatory", "both mandatory"]) assert.deepEqual(states(snap), [], snap);
+  assert.deepEqual(states("inline mandatory", "vertical-rl"), []);
+  for (const snap of ["none", "y proximity", "x mandatory", "inline mandatory"]) assert.deepEqual(states(snap), ["down"], snap);
 });
 
 test("scrolling an inner scroller asks for no frame per scroll and samples the theme once it settles", () => {

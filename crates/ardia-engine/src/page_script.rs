@@ -121,14 +121,19 @@ assert.equal(listeners.size, 0);
     }
 
     #[test]
-    fn page_script_resists_url_href_and_regexp_exec_overrides() {
-        let test_path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/page_script.test.mjs");
+    fn page_script_survives_every_suite_in_tests_page_script() {
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let suites: Vec<_> = std::fs::read_dir(tests.join("page_script"))
+            .expect("the page script suites are checked out")
+            .map(|entry| entry.expect("a page script suite").path())
+            .collect();
+        assert!(!suites.is_empty());
         let output = std::process::Command::new("node")
-            .args(["--test"])
-            .arg(&test_path)
+            .arg("--test")
+            .arg(tests.join("page_script.test.mjs"))
+            .args(suites)
             .output()
-            .expect("node runs page_script override regression tests");
+            .expect("node runs the page script suites");
         assert!(
             output.status.success(),
             "stdout:\n{}\nstderr:\n{}",
