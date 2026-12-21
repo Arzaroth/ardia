@@ -12,6 +12,6 @@ ignores:
 rule:
   any:
     - kind: macro_invocation
-      regex: '^(objc2::)?msg_send!.*\b(stringForType|dataForType|propertyListForType|readObjectsForClasses)\b'
+      regex: '(?s)^(objc2::)?msg_send!.*\b(stringForType|dataForType|propertyListForType|readObjectsForClasses)\b'
     - pattern: $BOARD.stringForType($$$)
     - pattern: $BOARD.dataForType($$$)

@@ -3,7 +3,9 @@ valid:
   - "fn f(cx: &mut App) { let reading = later(); }"
   - "fn f(board: &AnyObject) -> bool { unsafe { msg_send![board, setString: &*ns(text), forType: &*ns(PLAIN_TEXT)] } }"
   - "fn f(board: &AnyObject) -> isize { unsafe { msg_send![board, changeCount] } }"
+  - "fn f(board: &AnyObject) -> bool { unsafe { msg_send![\n    board,\n    setString: &*ns(text),\n    forType: &*ns(PLAIN_TEXT)\n] } }"
 invalid:
   - "fn f(board: &AnyObject) { let text: *mut AnyObject = unsafe { msg_send![board, stringForType: &*ns(PLAIN_TEXT)] }; }"
   - "fn f(board: &NSPasteboard) { let data = unsafe { board.dataForType(kind) }; }"
   - "fn f(board: &AnyObject) { let items: *mut AnyObject = unsafe { msg_send![board, readObjectsForClasses: classes, options: none] }; }"
+  - "fn f(board: &AnyObject) { let text: *mut AnyObject = unsafe { msg_send![\n    board,\n    stringForType: kind\n] }; }"

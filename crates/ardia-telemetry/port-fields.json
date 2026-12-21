@@ -545,6 +545,7 @@
     "usage_counts.tab_switch_pages_held_until_drawn": "Of those held tab switches, the ones whose new page drew its first frame within half a second, so it came into view in that same frame",
     "usage_counts.tab_switcher_dismissed_by_click": "Tab Switchers closed without switching by a click outside the panel, on the page or elsewhere in the window",
     "usage_counts.tab_switcher_dismissed_by_leaving": "Tab Switchers closed without switching because their window stopped being the key window (another app or window took the keyboard)",
+    "usage_counts.field_pastes_failed": "Pastes into one of Ardia's own text fields that could not land because the app that copied the text did not answer, something else was copied first or the field was gone, one per paste, never what was pasted",
     "usage_counts.extension_new_tab_pastes": "Times pasting on an extension's new-tab page opened the omnibar with the clipboard, one per paste, never what was pasted",
     "usage_counts.tab_switcher_hidden_empty_left_out": "Recent-tab switcher presses that left out a hidden empty card and had only one eligible tab",
     "usage_counts.tab_switcher_profile_switches": "Tab Switcher picks that landed on a tab in another profile",

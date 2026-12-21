@@ -1,172 +1,192 @@
-use std::ops::Range;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
+use futures::FutureExt;
+use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
 use gpui::{App, Context, Window};
 
 use super::{
-    EngineClipboard, InlineText, PASTE_HOLDS_RETURN_FOR, PasteboardLater, SubmitKind, TextInput,
-    clamp_to_boundary, clipboard_text, engine_answer_or,
+    EngineClipboard, InlineText, SubmitKind, TextInput, clamp_to_boundary, clipboard_text,
 };
 
+mod queue;
+
+use queue::selection_after;
+pub(super) use queue::{PasteQueue, Seen};
+
+pub(super) const PASTE_GIVES_UP_AFTER: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteProblem {
+    NoAnswer,
+    ClipboardChanged,
+    TooManyWaiting,
+    NoReader,
+    FieldGone,
+}
+
+impl PasteProblem {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NoAnswer => "Couldn't paste. The app you copied from didn't answer.",
+            Self::ClipboardChanged => "Couldn't paste. Something else was copied first.",
+            Self::TooManyWaiting => "Couldn't paste. Earlier pastes are still waiting.",
+            Self::NoReader => "Couldn't paste. Try again.",
+            Self::FieldGone => "Couldn't paste. The text field closed or changed first.",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PasteRead {
+    Text(String),
+    Nothing,
+    Failed(PasteProblem),
+}
+
+#[derive(Clone)]
+pub struct PasteboardLater(pub Arc<dyn Fn() -> BoxFuture<'static, PasteRead> + Send + Sync>);
+
+impl gpui::Global for PasteboardLater {}
+
+#[derive(Clone)]
+pub struct PasteTrouble(pub Rc<dyn Fn(PasteProblem, &mut App)>);
+
+impl gpui::Global for PasteTrouble {}
+
+fn tell(problem: PasteProblem, cx: &mut App) {
+    log::info!("a paste didn't land: {problem:?}");
+    if let Some(trouble) = cx.try_global::<PasteTrouble>().cloned() {
+        (trouble.0)(problem, cx);
+    }
+}
+
+type Reading = LocalBoxFuture<'static, Option<PasteRead>>;
+
 #[derive(Default)]
-pub(super) struct PasteSession {
-    pub(super) generation: u64,
-    pub(super) held_returns: Option<Vec<SubmitKind>>,
-    place: Option<Range<usize>>,
-    arrived: Option<String>,
+pub(super) struct Pasting {
+    pub(super) queue: PasteQueue<SubmitKind>,
+    readings: VecDeque<(u64, Reading)>,
+    arrived: VecDeque<(u64, Option<String>)>,
+    reading: bool,
+    landing: bool,
 }
 
-fn place_after(place: Range<usize>, edit: Range<usize>, inserted: usize) -> Range<usize> {
-    if edit.start >= place.end {
-        place
-    } else if edit.end <= place.start {
-        let moved = |at: usize| at - edit.len() + inserted;
-        moved(place.start)..moved(place.end)
+fn read_text(text: String) -> PasteRead {
+    if text.is_empty() {
+        PasteRead::Nothing
     } else {
-        let start = place.start.min(edit.start);
-        start..start
-    }
-}
-
-fn selection_after(selection: Range<usize>, place: &Range<usize>, landed: usize) -> Range<usize> {
-    let moved = |at: usize| {
-        if at >= place.end {
-            at - place.len() + landed
-        } else {
-            at.min(place.start)
-        }
-    };
-    let end = if selection.end <= place.start && !selection.is_empty() {
-        selection.end
-    } else {
-        moved(selection.end)
-    };
-    moved(selection.start).min(end)..end
-}
-
-impl PasteSession {
-    pub(super) fn begin(&mut self, place: Range<usize>) -> u64 {
-        self.generation += 1;
-        self.held_returns.get_or_insert_default();
-        self.place = Some(place);
-        self.arrived = None;
-        self.generation
-    }
-
-    pub(super) fn cancel(&mut self) {
-        self.generation += 1;
-        self.held_returns = None;
-        self.place = None;
-        self.arrived = None;
-    }
-
-    pub(super) fn drop_returns(&mut self) {
-        self.held_returns = None;
-    }
-
-    pub(super) fn edited(&mut self, edit: Range<usize>, inserted: usize) {
-        if let Some(place) = self.place.take() {
-            self.place = Some(place_after(place, edit, inserted));
-        }
-    }
-
-    pub(super) fn text_replaced(&mut self, old: &str, new: &str) {
-        let (old, new) = (old.as_bytes(), new.as_bytes());
-        let shorter = old.len().min(new.len());
-        let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-        let tail = old
-            .iter()
-            .rev()
-            .zip(new.iter().rev())
-            .take(shorter - head)
-            .take_while(|(a, b)| a == b)
-            .count();
-        self.edited(head..old.len() - tail, new.len() - tail - head);
+        PasteRead::Text(text)
     }
 }
 
 impl TextInput {
-    pub(super) fn paste_clipboard(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(engine) = cx.try_global::<EngineClipboard>().cloned() else {
-            let later = cx
-                .try_global::<PasteboardLater>()
-                .and_then(|later| (later.0)());
-            if let Some(reading) = later {
-                self.paste_when_ready(reading, None, window, cx);
-            } else if let Some(text) = clipboard_text(cx) {
-                self.paste.cancel();
+    pub(super) fn paste_clipboard(&mut self, _: &Window, cx: &mut Context<Self>) {
+        let mut reading: Reading = if let Some(engine) = cx.try_global::<EngineClipboard>() {
+            let answer = (engine.0)();
+            async move { answer.await.map(read_text) }.boxed_local()
+        } else if let Some(later) = cx.try_global::<PasteboardLater>() {
+            (later.0)().map(Some).boxed_local()
+        } else {
+            if let Some(text) = clipboard_text(cx) {
                 self.insert_pasted(&text, cx);
             }
             return;
         };
-        self.paste_when_ready((engine.0)(), Some(clipboard_text), window, cx);
+        if !self.pasting.reading
+            && let Some(answer) = (&mut reading).now_or_never()
+        {
+            match Self::settled_read(answer, cx) {
+                PasteRead::Text(text) => self.insert_pasted(&text, cx),
+                PasteRead::Nothing => {}
+                PasteRead::Failed(problem) => tell(problem, cx),
+            }
+            return;
+        }
+        let place = self.selection.clone();
+        let Some(id) = self.pasting.queue.ask(&self.text, place) else {
+            tell(PasteProblem::TooManyWaiting, cx);
+            return;
+        };
+        self.pasting.readings.push_back((id, reading));
+        if !std::mem::replace(&mut self.pasting.reading, true) {
+            self.read_waiting_pastes(cx);
+        }
     }
 
-    pub(super) fn paste_when_ready(
+    fn settled_read(answer: Option<PasteRead>, cx: &mut App) -> PasteRead {
+        answer.unwrap_or_else(|| clipboard_text(cx).map_or(PasteRead::Nothing, read_text))
+    }
+
+    fn next_reading(&mut self) -> Option<(u64, Reading)> {
+        let next = self.pasting.readings.pop_front();
+        self.pasting.reading = next.is_some();
+        next
+    }
+
+    fn read_waiting_pastes(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |input, cx| {
+            while let Ok(Some((id, reading))) = input.update(cx, |input, _| input.next_reading()) {
+                let gave_up = cx.background_executor().timer(PASTE_GIVES_UP_AFTER);
+                let answer = match select(reading, gave_up).await {
+                    Either::Left((answer, _)) => answer,
+                    Either::Right(_) => Some(PasteRead::Failed(PasteProblem::NoAnswer)),
+                };
+                let settled = input.update(cx, |input, cx| input.paste_was_read(id, answer, cx));
+                if settled.is_err() {
+                    cx.update(|cx| tell(PasteProblem::FieldGone, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn paste_was_read(&mut self, id: u64, answer: Option<PasteRead>, cx: &mut Context<Self>) {
+        if !self.pasting.queue.has(id) {
+            return;
+        }
+        match Self::settled_read(answer, cx) {
+            PasteRead::Failed(problem) => {
+                let seen = self.seen();
+                self.pasting.queue.take(id);
+                self.pasting.queue.settled(false, &seen, seen.clone());
+                tell(problem, cx);
+            }
+            PasteRead::Text(text) => self.pasting.arrived.push_back((id, Some(text))),
+            PasteRead::Nothing => self.pasting.arrived.push_back((id, None)),
+        }
+        self.land_arrived_pastes(cx);
+    }
+
+    pub(super) fn land_arrived_pastes(&mut self, cx: &mut Context<Self>) {
+        if self.pasting.landing {
+            return;
+        }
+        while self.inline.marked().is_none()
+            && let Some((id, text)) = self.pasting.arrived.pop_front()
+        {
+            let before = self.seen();
+            let Some(place) = self.pasting.queue.take(id) else {
+                continue;
+            };
+            self.pasting.landing = true;
+            let landed = text.is_none_or(|text| self.insert_pasted_at(place, &text, cx));
+            self.pasting.landing = false;
+            let after = self.seen();
+            if let Some(kind) = self.pasting.queue.settled(landed, &before, after) {
+                self.press_return(kind, cx);
+            }
+        }
+    }
+
+    fn insert_pasted_at(
         &mut self,
-        mut reading: futures::future::LocalBoxFuture<'static, Option<String>>,
-        fallback: Option<fn(&mut App) -> Option<String>>,
-        window: &Window,
+        place: std::ops::Range<usize>,
+        text: &str,
         cx: &mut Context<Self>,
-    ) {
-        let text_of =
-            move |answer, cx: &mut App| engine_answer_or(answer, || fallback.and_then(|f| f(cx)));
-        if let Some(answer) = futures::FutureExt::now_or_never(&mut reading) {
-            self.paste.cancel();
-            if let Some(text) = text_of(answer, cx) {
-                self.insert_pasted(&text, cx);
-            }
-            return;
-        }
-        let engine_paste = fallback.is_some();
-        let session = self.paste.begin(self.selection.clone());
-        cx.spawn_in(window, async move |input, cx| {
-            let answer = reading.await;
-            input
-                .update_in(cx, |input, window, cx| {
-                    if input.paste.generation != session {
-                        return;
-                    }
-                    let revision = input.text_revision;
-                    input.paste.arrived = text_of(answer, cx);
-                    input.land_arrived_paste(cx);
-                    let landed = input.text_revision != revision;
-                    let replay = input.focus.is_focused(window) && (engine_paste || landed);
-                    input.release_held_returns(replay, cx);
-                })
-                .ok();
-        })
-        .detach();
-        cx.spawn_in(window, async move |input, cx| {
-            cx.background_executor().timer(PASTE_HOLDS_RETURN_FOR).await;
-            input
-                .update_in(cx, |input, window, cx| {
-                    if input.paste.generation != session {
-                        return;
-                    }
-                    let held = input.paste.held_returns.as_ref();
-                    let submits = engine_paste && held.is_some_and(|held| !held.is_empty());
-                    let replay = submits && input.focus.is_focused(window);
-                    if replay {
-                        input.paste.place = None;
-                        input.paste.generation += 1;
-                    }
-                    input.release_held_returns(replay, cx);
-                })
-                .ok();
-        })
-        .detach();
-    }
-
-    pub(super) fn land_arrived_paste(&mut self, cx: &mut Context<Self>) {
-        if self.inline.marked().is_some() {
-            return;
-        }
-        let Some(text) = self.paste.arrived.take() else {
-            return;
-        };
-        let Some(place) = self.paste.place.take() else {
-            return;
-        };
+    ) -> bool {
         if self.inline == InlineText::Completion && self.selection != place {
             self.text.truncate(self.selection.start);
             self.selection.end = self.selection.start;
@@ -175,104 +195,40 @@ impl TextInput {
         }
         let start = clamp_to_boundary(&self.text, place.start);
         let place = start..clamp_to_boundary(&self.text, place.end.max(start));
-        if self.selection == place {
-            self.insert_pasted(&text, cx);
-            return;
-        }
         let selection = std::mem::replace(&mut self.selection, place.clone());
         let reversed = self.reversed;
         let (length, revision) = (self.text.len(), self.text_revision);
-        self.insert_pasted(&text, cx);
-        self.selection = if self.text_revision == revision {
-            selection
-        } else {
-            selection_after(selection, &place, self.text.len() + place.len() - length)
-        };
-        self.reversed = reversed;
-        cx.notify();
-    }
-
-    pub(super) fn release_held_returns(&mut self, replay: bool, cx: &mut Context<Self>) {
-        if let Some(held) = self.paste.held_returns.take()
-            && replay
-        {
-            for kind in held {
-                self.press_return(kind, cx);
-            }
+        self.insert_pasted(text, cx);
+        let landed = self.text_revision != revision;
+        if selection != place || !landed {
+            self.selection = if landed {
+                selection_after(selection, &place, self.text.len() + place.len() - length)
+            } else {
+                selection
+            };
+            self.reversed = reversed;
+            cx.notify();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const LATER: u32 = u32::MAX;
-
-    fn edits(length: usize) -> impl Iterator<Item = (Range<usize>, usize)> {
-        (0..=length).flat_map(move |start| {
-            (start..=length)
-                .flat_map(move |end| (0..=2).map(move |inserted| (start..end, inserted)))
-        })
+        landed
     }
 
-    fn check(letters: &[u32], place: &Range<usize>, asked: &Range<usize>) {
-        assert!(place.start <= place.end && place.end <= letters.len());
-        assert!(
-            letters[place.clone()].iter().all(|&letter| letter != LATER),
-            "a paste never replaces text typed after it"
-        );
-        for (at, &letter) in letters.iter().enumerate().filter(|(_, l)| **l != LATER) {
-            let letter = letter as usize;
-            if letter < asked.start {
-                assert!(at < place.start, "text before the paste stays before it");
-            } else if letter >= asked.end {
-                assert!(at >= place.end, "text after the paste stays after it");
-            }
+    pub(super) fn seen(&self) -> Seen {
+        Seen {
+            typed: self.typed().to_owned(),
+            selection: if self.has_completion() {
+                self.selection.start..self.selection.start
+            } else {
+                self.selection.clone()
+            },
         }
     }
 
-    #[test]
-    fn a_waiting_paste_keeps_its_place_through_every_pair_of_edits() {
-        const LENGTH: usize = 4;
-        for start in 0..=LENGTH {
-            for end in start..=LENGTH {
-                let asked = start..end;
-                for (first, first_inserted) in edits(LENGTH) {
-                    let mut letters: Vec<u32> = (0..LENGTH as u32).collect();
-                    letters.splice(first.clone(), std::iter::repeat_n(LATER, first_inserted));
-                    let place = place_after(asked.clone(), first, first_inserted);
-                    check(&letters, &place, &asked);
-                    for (second, second_inserted) in edits(letters.len()) {
-                        let mut letters = letters.clone();
-                        letters.splice(second.clone(), std::iter::repeat_n(LATER, second_inserted));
-                        let place = place_after(place.clone(), second, second_inserted);
-                        check(&letters, &place, &asked);
-                    }
-                }
-            }
+    pub(super) fn call_off_pastes(&mut self, cx: &mut Context<Self>) {
+        if self.pasting.queue.is_waiting() {
+            tell(PasteProblem::FieldGone, cx);
         }
-    }
-
-    #[test]
-    fn the_selection_keeps_its_text_when_a_paste_lands_elsewhere() {
-        assert_eq!(selection_after(5..5, &(0..0), 3), 8..8);
-        assert_eq!(selection_after(1..1, &(4..6), 3), 1..1);
-        assert_eq!(selection_after(2..4, &(2..2), 3), 5..7);
-        assert_eq!(selection_after(0..4, &(4..4), 3), 0..4);
-        assert_eq!(selection_after(0..6, &(2..4), 1), 0..5);
-        assert_eq!(selection_after(3..3, &(2..5), 1), 2..2);
-    }
-
-    #[test]
-    fn undo_moves_the_place_by_what_changed() {
-        let mut paste = PasteSession::default();
-        paste.begin(5..5);
-        paste.text_replaced("ab xy", "ab");
-        assert_eq!(paste.place, Some(2..2));
-        paste.text_replaced("ab", "__ab");
-        assert_eq!(paste.place, Some(4..4));
-        paste.text_replaced("__ab", "__ab");
-        assert_eq!(paste.place, Some(4..4));
+        self.pasting.queue.call_off();
+        self.pasting.readings.clear();
+        self.pasting.arrived.clear();
     }
 }
