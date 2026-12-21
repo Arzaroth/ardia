@@ -181,15 +181,17 @@ class SyncPairingStore(directory: File) {
         leave: suspend () -> Boolean,
         files: suspend () -> LocalStore?,
         deleteKeys: () -> Boolean,
+        forgetLocally: Boolean = false,
     ): Boolean {
         if (!pairing.usesRelay || pairing.folderIdentity != SyncLocation.Relay.identity) return false
+        if (forgetLocally && (pairing.relayStop != RelayStop.PENDING || withContext(Dispatchers.IO) { load() } != pairing)) return false
         if (pairing.relayStop == null) {
             val pending = pairing.copy(relayStop = RelayStop.PENDING)
             if (!withContext(Dispatchers.IO) { save(pending) }) return false
             saved(pending)
         }
         if (pairing.relayStop != RelayStop.CLEANUP) {
-            if (!leave()) return false
+            if (!forgetLocally && !leave()) return false
             val left = pairing.copy(relayStop = RelayStop.CLEANUP)
             if (!withContext(Dispatchers.IO) { save(left) }) return false
             saved(left)

@@ -729,3 +729,81 @@ fn stale_share_cleanup_only_targets_the_confirmed_version() {
     assert!(ignores_share(&scopes[APP_SCOPE]));
     assert!(!super::links::removed_record_keys(&doc, &scopes, &state).contains(&share));
 }
+
+#[cfg(unix)]
+#[test]
+fn relay_snapshot_uploads_do_not_skip_log_origins() {
+    use ardia_state::sync_engine::{ScopeOptions, compact};
+    let stub = super::relay::stub::StubRelay::start();
+    let a = mac("snapshot-counter");
+    a.engine
+        .turn_on(&ardia_state::sync_api::relay_location(&stub.url))
+        .unwrap();
+    a.cycles(2);
+    let device = a.dev_id();
+    for appearance in ["dark", "light"] {
+        let keys = a.engine.keys().keys().unwrap();
+        let client = a.engine.relay_for(&stub.url, &keys, &device).unwrap();
+        let vault = super::vault::Vault::relay(keys, Some(client));
+        let mut scope = a.engine.inner.lock().scopes[APP_SCOPE].clone();
+        let before = scope.seq;
+        assert_eq!(scope.vv[&device], before);
+        assert!(
+            compact(
+                &mut scope,
+                &vault,
+                APP_SCOPE,
+                &device,
+                super::now_ms(),
+                &mut ScopeOptions::default(),
+                true
+            )
+            .unwrap()
+        );
+        a.engine.relay_clients.lock().clear();
+        a.store
+            .dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("appearance", appearance),
+                from_sync: false,
+            })
+            .unwrap();
+        a.cycles(1);
+        let inner = a.engine.inner.lock();
+        let after = &inner.scopes[APP_SCOPE];
+        assert!(after.seq > before);
+        assert_eq!(after.vv[&device], after.seq);
+        assert!(!after.extra.contains_key(&device));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn relay_readding_a_dormant_profile_rebases_both_scopes() {
+    let stub = super::relay::stub::StubRelay::start();
+    let mut a = mac("relay-readd");
+    let work = create_profile(&a.store, "Work");
+    a.engine
+        .turn_on(&ardia_state::sync_api::relay_location(&stub.url))
+        .unwrap();
+    a.cycles(2);
+    let sid = sync_id(&a, &work).unwrap();
+    let history = super::history_scope(&sid);
+    assert!(a.engine.inner.lock().scopes.contains_key(&history));
+    let missing = without(&session(&a), &work);
+    relaunch(&mut a, missing, "relay-readd-2");
+    a.cycles(1);
+    assert!(has_remote(&a, "Work"));
+    assert_eq!(a.engine.add_remote_profile(&sid), Some(work.clone()));
+    let inner = a.engine.inner.lock();
+    let doc = inner.doc.lock();
+    let generation = doc.profiles[work.as_str()].extra[super::commits::SCOPE_GEN]
+        .as_str()
+        .unwrap();
+    for name in [profile_scope(&sid), history] {
+        assert_eq!(
+            super::commits::sgen_of(&inner.scopes[&name]),
+            Some(generation)
+        );
+        assert!(inner.scopes[&name].rebase.is_some());
+    }
+}

@@ -132,6 +132,7 @@ public final class LiveSettings: SettingsServices {
     return SyncSummary(
       isEnabled: coordinator.isEnabled,
       isRelay: coordinator.isRelay,
+      canForgetRelay: coordinator.pairing?.relayStop == .pending && !coordinator.isStopping,
       attention: Self.attention(coordinator.health),
       statusText: coordinator.pairing?.relayStop != nil
         ? String(localized: "Waiting to finish disconnecting. Ardia will retry automatically.")
@@ -310,6 +311,8 @@ public final class LiveSettings: SettingsServices {
       return await busy(.syncing) { await self.coordinator.cycleNow() }
     case .stopSyncing:
       return await busy(.stopping) { await self.coordinator.stop() }
+    case .forgetRelayPairing:
+      return await busy(.stopping) { await self.coordinator.stop(forgetRelayLocally: true) }
     case .removePasswordsFromPhone:
       return vault.removeFromPhone()
     case .chooseFolder:

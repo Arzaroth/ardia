@@ -223,9 +223,6 @@ public final class RelaySyncClient: @unchecked Sendable {
        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        let serverSeq = (json["server_seq"] as? NSNumber)?.int64Value
     {
-      lock.withLock {
-        scopeCursors[scopeTag] = max(scopeCursors[scopeTag] ?? 0, serverSeq)
-      }
       return serverSeq
     }
     let err = classifyError(status: status, data: data, retryAfter: retry)
@@ -356,7 +353,8 @@ public final class RelaySyncClient: @unchecked Sendable {
     }
     let removed = Set(fileIDs)
     lock.withLock {
-      scopeMirrors[scopeTag]?.files = scopeMirrors[scopeTag]?.files.filter { !removed.contains($0.value) } ?? [:]
+      guard let files = scopeMirrors[scopeTag]?.files else { return }
+      scopeMirrors[scopeTag]?.files = files.filter { !removed.contains($0.value) }
     }
   }
 

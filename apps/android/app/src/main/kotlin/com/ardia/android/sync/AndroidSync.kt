@@ -481,7 +481,7 @@ class AndroidSync(
         return lastCycleSucceeded
     }
 
-    fun stop() {
+    fun stop(forgetRelayLocally: Boolean = false) {
         val state = stateFlow.value
         if (state.pairing == null || state.stopping || state.connecting || state.health == SyncHealth.Connecting) return
         stateFlow.update { it.copy(stopping = true) }
@@ -491,16 +491,20 @@ class AndroidSync(
                 cycleJob?.join()
                 renaming?.join()
                 starting?.join()
-                stateFlow.value.pairing?.let { finishStop(it) }
+                stateFlow.value.pairing?.let {
+                    if (!forgetRelayLocally || (it == state.pairing && it.relayStop == RelayStop.PENDING)) {
+                        finishStop(it, forgetRelayLocally)
+                    }
+                }
             } finally {
                 stateFlow.update { it.copy(stopping = false) }
             }
         }
     }
 
-    private suspend fun finishStop(pairing: SyncPairing) {
+    private suspend fun finishStop(pairing: SyncPairing, forgetRelayLocally: Boolean = false) {
         if (pairing.usesRelay) {
-            if (!stopRelay(pairing)) {
+            if (!stopRelay(pairing, forgetRelayLocally)) {
                 stateFlow.update { it.copy(health = SyncHealth.Offline) }
                 return
             }
@@ -535,7 +539,7 @@ class AndroidSync(
         SyncJobs.update(app, wanted = io { wantsBackground() }, flush = false)
     }
 
-    private suspend fun stopRelay(pairing: SyncPairing): Boolean {
+    private suspend fun stopRelay(pairing: SyncPairing, forgetLocally: Boolean): Boolean {
         return try {
             pairingStore.stopRelay(
                 pairing,
@@ -547,6 +551,7 @@ class AndroidSync(
                 },
                 files = { stateStore(relay = true) },
                 deleteKeys = { relaySeeds.delete(pairing.deviceId) && relayRoots.delete(pairing.deviceId) },
+                forgetLocally = forgetLocally,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled

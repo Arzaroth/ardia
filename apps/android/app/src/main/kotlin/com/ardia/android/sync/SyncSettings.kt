@@ -562,6 +562,7 @@ private fun PairedPage(sync: AndroidSync, state: SyncState, choose: () -> Unit, 
     val scope = rememberCoroutineScope()
     val now by rememberMinuteClock()
     var confirmStop by remember { mutableStateOf(false) }
+    var confirmForget by remember(state.pairing?.deviceId) { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
     val pairing = state.pairing ?: return
     val scheme = MaterialTheme.colorScheme
@@ -684,6 +685,30 @@ private fun PairedPage(sync: AndroidSync, state: SyncState, choose: () -> Unit, 
                 onClick = { confirmStop = true },
             )
         }
+        if (pairing.relayStop == RelayStop.PENDING && !state.stopping) {
+            item {
+                SettingsButtonRow(
+                    title = "Forget pairing on this phone…",
+                    destructive = true,
+                    leading = { SettingsIconBadge(ArdiaSymbols.stopCircleFill, SettingsBadgeTints.pink) },
+                    onClick = { confirmForget = true },
+                )
+            }
+        }
+    }
+    if (confirmForget && pairing.relayStop == RelayStop.PENDING && !state.stopping) {
+        AlertDialog(
+            onDismissRequest = { confirmForget = false },
+            title = { Text("Forget pairing on this phone?") },
+            text = { Text("Your tabs stay here, but unsent changes will be lost. Remove this phone from Sync on your computer. To keep retrying instead, cancel.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmForget = false
+                    sync.stop(forgetRelayLocally = true)
+                }) { Text("Forget pairing", color = scheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Cancel") } },
+        )
     }
     if (confirmStop) {
         AlertDialog(

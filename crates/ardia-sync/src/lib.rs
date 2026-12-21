@@ -1437,10 +1437,7 @@ impl SyncEngine {
         let was_offline = self.inner.lock().status.state == SyncState::Offline;
         let (chain, relay_problem) = match vault.relay_hello() {
             None => (vault.status(), None),
-            Some(Ok(hello)) => {
-                self.resequence_after_hello(&hello);
-                (ChainStatus::Ok, None)
-            }
+            Some(Ok(_)) => (ChainStatus::Ok, None),
             Some(Err(relay::RelayError::ChainMissing)) => (ChainStatus::Missing, None),
             Some(Err(problem)) => (ChainStatus::Unavailable, Some(problem.to_string())),
         };
@@ -1542,24 +1539,6 @@ impl SyncEngine {
                     }
                 }
             },
-        }
-    }
-
-    fn resequence_after_hello(&self, hello: &relay::HelloReply) {
-        let Some(keys) = self.keys.keys() else {
-            return;
-        };
-        let mut inner = self.inner.lock();
-        for (scope_name, scope_state) in inner.scopes.iter_mut() {
-            let tag = keys.scope_tag(scope_name);
-            if let Some(head) = hello.scopes.get(&tag)
-                && head.device_highest_seq > scope_state.seq as i64
-            {
-                ardia_state::sync_engine::resequence_journal_before_pull(
-                    scope_state,
-                    head.device_highest_seq as u64,
-                );
-            }
         }
     }
 

@@ -39,6 +39,7 @@ nonisolated public struct SyncDeviceRow: Hashable, Sendable, Identifiable {
 nonisolated public struct SyncSummary: Hashable, Sendable {
   public var isEnabled: Bool
   public var isRelay: Bool
+  public var canForgetRelay: Bool
   public var attention: SyncAttention
   public var statusText: String
   public var hasOversized: Bool
@@ -47,9 +48,10 @@ nonisolated public struct SyncSummary: Hashable, Sendable {
   public var devices: [SyncDeviceRow]
   public var passwordsLeftOnPhone: Bool
 
-  public init(isEnabled: Bool = false, isRelay: Bool = false, attention: SyncAttention = .none, statusText: String = "", hasOversized: Bool = false, deviceName: String = "iPhone", folderName: String? = nil, devices: [SyncDeviceRow] = [], passwordsLeftOnPhone: Bool = false) {
+  public init(isEnabled: Bool = false, isRelay: Bool = false, canForgetRelay: Bool = false, attention: SyncAttention = .none, statusText: String = "", hasOversized: Bool = false, deviceName: String = "iPhone", folderName: String? = nil, devices: [SyncDeviceRow] = [], passwordsLeftOnPhone: Bool = false) {
     self.isEnabled = isEnabled
     self.isRelay = isRelay
+    self.canForgetRelay = canForgetRelay
     self.attention = attention
     self.statusText = statusText
     self.hasOversized = hasOversized
@@ -216,6 +218,7 @@ nonisolated public enum SettingsCommand: Hashable, Sendable {
   case joinRelay(SyncPairingCode)
   case syncNow
   case stopSyncing
+  case forgetRelayPairing
   case removePasswordsFromPhone
   case chooseFolder
   case setDeviceName(String)

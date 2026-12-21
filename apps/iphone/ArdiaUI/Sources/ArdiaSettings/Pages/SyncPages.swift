@@ -7,6 +7,7 @@ struct SyncPage: View {
   @Environment(\.settingsActions) private var actions
   @Environment(\.haptics) private var haptics
   @State private var confirmingStop = false
+  @State private var confirmingForget = false
   @State private var stopFailed = false
   @State private var name: String?
   @State private var nameTask: Task<Void, Never>?
@@ -171,6 +172,16 @@ struct SyncPage: View {
             Text("To sync again, you’ll need your Mac’s code or your recovery phrase.")
           }
         }
+      if sync.canForgetRelay {
+        SettingsActionRow(title: String(localized: "Forget Pairing on This iPhone…"), systemImage: "trash.fill", role: .destructive) { confirmingForget = true }
+          .confirmationDialog(String(localized: "Forget Pairing on This iPhone?"), isPresented: $confirmingForget, titleVisibility: .visible) {
+            Button("Forget Pairing", role: .destructive) {
+              Task { stopFailed = !(await actions.runAndWait(.forgetRelayPairing)) }
+            }
+          } message: {
+            Text("Your tabs stay here, but unsent changes will be lost. Remove this iPhone from Sync on your computer. To keep retrying instead, cancel.")
+          }
+      }
     } footer: {
       Text("This iPhone stops syncing. Its tabs stay here.")
         .textRole(.tiny)

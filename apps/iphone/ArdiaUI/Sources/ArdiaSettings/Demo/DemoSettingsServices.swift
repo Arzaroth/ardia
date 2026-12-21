@@ -98,7 +98,7 @@ public final class DemoSettingsServices: SettingsServices {
     case .setOfferToSave(let on): passwords.offerToSave = on
     case .clearNeverSaved: passwords.neverSaved = 0
     case .setDeviceName(let name): sync.deviceName = name
-    case .stopSyncing: sync = .off
+    case .stopSyncing, .forgetRelayPairing: sync = .off
     case .usePhrase, .scannedCode: connect.phraseAdded = true
     case .setNotifications(let kind, let on):
       switch kind {

@@ -26,6 +26,17 @@ struct RelayPullTests {
     #expect(result.items.map(\.data) == [Data([1]), Data([2]), Data([3]), Data([4])])
   }
 
+  @Test func pushDoesNotSkipInterveningRemoteUpload() async throws {
+    let relay = try client()
+    let first = try await relay.pull(scopeTag: "interleaved")
+    #expect(first.present == ["op1"])
+    let uploaded = try await relay.push(scopeTag: "interleaved", fileID: "op3", sealed: Data([3]))
+    #expect(uploaded == 3)
+    let next = try await relay.pull(scopeTag: "interleaved", skipIDs: ["op3"])
+    #expect(next.present == ["op1", "op2", "op3"])
+    #expect(next.items.map(\.data) == [Data([2])])
+  }
+
   @Test func repeatedPageWithNoCursorProgressFails() async throws {
     let relay = try client()
     await #expect(throws: RelaySyncError.invalidResponse) {
@@ -44,7 +55,9 @@ private final class PageProtocol: URLProtocol {
       return
     }
     let body: Data
-    if url.path.contains("/stuck/") {
+    if request.httpMethod == "POST" {
+      body = Data(#"{"server_seq":3}"#.utf8)
+    } else if url.path.contains("/stuck/") {
       body = Data(#"{"has_more":true,"ops":[]}"#.utf8)
     } else if url.path.hasSuffix("/blobs/op2") {
       body = Data([2])
@@ -53,7 +66,8 @@ private final class PageProtocol: URLProtocol {
       let since = query?.first { $0.name == "since" }?.value.flatMap { Int($0) } ?? 0
       let seq = since + 1
       let inline = seq == 2 ? "" : #","inline_b64":"\#(Data([UInt8(seq)]).base64EncodedString())""#
-      body = Data(#"{"has_more":\#(seq < 4),"ops":[{"server_seq":\#(seq),"file_id":"op\#(seq)"\#(inline)}]}"#.utf8)
+      let more = url.path.contains("/interleaved/") ? seq == 2 : seq < 4
+      body = Data(#"{"has_more":\#(more),"ops":[{"server_seq":\#(seq),"file_id":"op\#(seq)"\#(inline)}]}"#.utf8)
     }
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: body)

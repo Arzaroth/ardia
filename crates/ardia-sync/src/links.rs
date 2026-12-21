@@ -18,7 +18,7 @@ use super::adapters::{
 };
 use super::host::SyncHost;
 use super::store::Scopes;
-use super::{APP_SCOPE, profile_scope};
+use super::{APP_SCOPE, history_scope, profile_scope};
 
 pub const PAIRING_WAIT_MS: i64 = 86_400_000;
 const RETIRE: &str = "retire";
@@ -104,12 +104,26 @@ pub fn retiring_link(doc: &SyncDoc, state: &BrowserState, sync_id: &str) -> bool
 
 use super::commits::SCOPE_GEN;
 
-fn new_scope(link: &mut ProfileLink, scope: ScopeState) -> ScopeState {
+fn replace_link_scopes(doc: &mut SyncDoc, scopes: &mut Scopes, link: &mut ProfileLink) {
     let generation = Value::String(super::store::new_sgen());
     link.extra.insert(SCOPE_GEN.to_owned(), generation.clone());
-    let mut scope = scope;
-    scope.other.insert(SCOPE_GEN.to_owned(), generation);
-    scope
+    let profile = profile_scope(&link.sync_id);
+    let history = history_scope(&link.sync_id);
+    let mut replaced = Vec::new();
+    for name in [profile, history.clone()] {
+        let previous = scopes.shift_remove(&name);
+        if previous.is_some() {
+            replaced.push(name.clone());
+        } else if name == history {
+            continue;
+        }
+        let mut fresh = fresh_scope_after(previous, doc.device_id.as_deref().unwrap_or_default());
+        fresh.other.insert(SCOPE_GEN.to_owned(), generation.clone());
+        scopes.insert(name, fresh);
+    }
+    if !replaced.is_empty() {
+        super::session_marks::owe_rebase(doc, scopes, &replaced);
+    }
 }
 
 pub fn scope_for_link(link: &ProfileLink) -> ScopeState {
@@ -324,14 +338,7 @@ pub fn link_profiles(doc: &mut SyncDoc, scopes: &mut Scopes, host: &SyncHost) {
             .get(id.as_str())
             .cloned()
             .unwrap_or_else(|| link_for(&sync_id));
-        let fresh = new_scope(
-            &mut link,
-            ScopeState {
-                await_remote: Some(true),
-                ..ScopeState::default()
-            },
-        );
-        scopes.insert(profile_scope(&sync_id), fresh);
+        replace_link_scopes(doc, scopes, &mut link);
         pair_theme(scopes.get(APP_SCOPE), id, &mut link, None, host);
         doc.profiles.insert(id.as_str().to_owned(), link);
     }
@@ -424,16 +431,8 @@ fn add_linked_profile(
     if let Some(missing) = missing.filter(|m| m != id.as_str()) {
         doc.profiles.shift_remove(&missing);
     }
-    let name = profile_scope(sync_id);
-    let device = doc.device_id.clone().unwrap_or_default();
-    let previous = scopes.shift_remove(&name);
-    let had_one = previous.is_some();
-    let fresh = new_scope(&mut link, fresh_scope_after(previous, &device));
+    replace_link_scopes(doc, scopes, &mut link);
     doc.profiles.insert(id.as_str().to_owned(), link);
-    scopes.insert(name.clone(), fresh);
-    if had_one {
-        super::session_marks::owe_rebase(doc, scopes, &[name]);
-    }
     adds.push(Adding {
         profile: id.clone(),
         sync_id: sync_id.to_owned(),

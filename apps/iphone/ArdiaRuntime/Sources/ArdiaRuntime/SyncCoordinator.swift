@@ -889,7 +889,7 @@ public final class SyncCoordinator {
     Task { await cycleNow() }
   }
 
-  public func stop() async -> Bool {
+  public func stop(forgetRelayLocally: Bool = false) async -> Bool {
     guard !isStopping, !isConnecting || session != nil else { return false }
     isStopping = true
     defer { isStopping = false }
@@ -897,10 +897,11 @@ public final class SyncCoordinator {
     await starting?.value
     await cycleTask?.value
     guard let pairing else { return true }
-    return await finishStop(pairing)
+    if forgetRelayLocally && pairing.relayStop != .pending { return false }
+    return await finishStop(pairing, forgetRelayLocally: forgetRelayLocally)
   }
 
-  private func finishStop(_ pairing: SyncPairing) async -> Bool {
+  private func finishStop(_ pairing: SyncPairing, forgetRelayLocally: Bool = false) async -> Bool {
     if pairing.relayOrigin != nil {
       let stopped = await SyncRelay.stop(
         pairing, store: pairingStore, files: relayStore, saved: { self.pairing = $0 },
@@ -911,7 +912,8 @@ public final class SyncCoordinator {
           guard let session = self.session else { return false }
           return try await session.stop(LocalBrowsing(deviceName: pairing.deviceName, tabs: nil, visits: nil, fetchedDue: []))
         },
-        deleteKeys: { KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin).delete() })
+        deleteKeys: { KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin).delete() },
+        forgetLocally: forgetRelayLocally)
       guard stopped else {
         if self.pairing?.relayStop != nil { session = nil }
         health = pairing.relayOrigin == SyncRelay.origin ? .offline : .needsReset

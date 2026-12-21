@@ -63,6 +63,36 @@ class RelayPairingTest {
     }
 
     @Test
+    fun explicitLocalResetOnlyForgetsThePendingRelayPairing() = runBlocking {
+        val store = SyncPairingStore(directory.root)
+        val relay = SyncPairing.relay("phone", "Phone")
+        assertTrue(store.save(relay))
+        val folder = SyncPairing("folder", "Phone", "content://tree", "Sync", "Docs", "folder")
+        assertTrue(SyncStopping.record(folder, directory.root))
+        val files = syncStoreAt(directory.newFolder("relay-state").absolutePath)
+        val damaged = "unreadable".toByteArray()
+        files.write(LocalFile.STATE, damaged)
+        suspend fun reset(current: SyncPairing) = store.stopRelay(
+            current,
+            saved = { assertEquals(RelayStop.CLEANUP, it.relayStop) },
+            leave = { error("Local reset cannot open damaged credentials") },
+            files = { files },
+            deleteKeys = { store.load()?.relayStop == RelayStop.CLEANUP },
+            forgetLocally = true,
+        )
+        assertFalse(reset(relay))
+        assertFalse(store.stopRelay(relay, {}, { false }, { files }, { error("Automatic stop cannot discard changes") }))
+        val pending = requireNotNull(store.load())
+        assertEquals(RelayStop.PENDING, pending.relayStop)
+        assertFalse(reset(pending.copy(deviceId = "previous")))
+        assertArrayEquals(damaged, files.read(LocalFile.STATE))
+        assertTrue(reset(pending))
+        assertNull(store.load())
+        assertNull(files.read(LocalFile.STATE))
+        assertEquals(folder, SyncStopping.load(directory.root)?.pending)
+    }
+
+    @Test
     fun failedStopWriteDoesNotContactRelayOrDeleteKeys() = runBlocking {
         val store = SyncPairingStore(directory.newFile())
         val relay = SyncPairing.relay("phone", "Phone")

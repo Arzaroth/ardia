@@ -6,7 +6,7 @@ use crate::auth::{
 use crate::billing::{PortalReply, StripeClient, evaluate_entitlement, process_stripe_webhook};
 use crate::cache::PubKeyCache;
 use crate::config::RelayConfig;
-use crate::hub::{Hub, ServerFrame};
+use crate::hub::{Hub, Notifications, ServerFrame};
 use crate::rate::RateLimiter;
 use crate::store::{CompactInput, PairConfirmInput, PushInput, RelayStore, StoreError};
 use axum::body::Bytes;
@@ -989,6 +989,16 @@ async fn stream_ws(
     })
 }
 
+async fn send_ws(
+    sink: &mut futures::stream::SplitSink<WebSocket, Message>,
+    message: Message,
+) -> bool {
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_ws(
     socket: WebSocket,
@@ -1000,7 +1010,7 @@ async fn handle_ws(
     relay_url: String,
     log_epoch: i64,
     key_epoch: i64,
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<ServerFrame>,
+    mut rx: Notifications,
 ) {
     let (mut sink, mut stream) = socket.split();
     let hello = ServerFrame::Hello {
@@ -1011,7 +1021,7 @@ async fn handle_ws(
         session_id: session_id.clone(),
     };
     if let Ok(text) = serde_json::to_string(&hello)
-        && sink.send(Message::Text(text.into())).await.is_err()
+        && !send_ws(&mut sink, Message::Text(text.into())).await
     {
         hub.unregister(&chain_tag, &device_id, conn_id);
         return;
@@ -1021,14 +1031,14 @@ async fn handle_ws(
         tokio::select! {
             frame = rx.recv() => {
                 let Some(frame) = frame else { break };
-                let terminal = matches!(frame, ServerFrame::Revoked | ServerFrame::Goaway { .. });
-                if let Ok(text) = serde_json::to_string(&frame)
-                    && sink.send(Message::Text(text.into())).await.is_err()
+                let terminal = matches!(*frame, ServerFrame::Revoked | ServerFrame::Goaway { .. });
+                if let Ok(text) = serde_json::to_string(frame.as_ref())
+                    && !send_ws(&mut sink, Message::Text(text.into())).await
                 {
                     break;
                 }
                 if terminal {
-                    let _ = sink.send(Message::Close(None)).await;
+                    let _ = send_ws(&mut sink, Message::Close(None)).await;
                     break;
                 }
             }
@@ -1038,14 +1048,14 @@ async fn handle_ws(
                         if text.as_str().contains("\"ping\"") {
                             let pong = ServerFrame::Pong { server_time_ms: now_ms() };
                             if let Ok(raw) = serde_json::to_string(&pong)
-                                && sink.send(Message::Text(raw.into())).await.is_err()
+                                && !send_ws(&mut sink, Message::Text(raw.into())).await
                             {
                                 break;
                             }
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
-                        if sink.send(Message::Pong(payload)).await.is_err() {
+                        if !send_ws(&mut sink, Message::Pong(payload)).await {
                             break;
                         }
                     }

@@ -244,6 +244,7 @@ struct MemScope {
     floor_seq: i64,
     snapshot_id: Option<String>,
     snapshot_seq: i64,
+    snapshot_size_bytes: i64,
     cutoff_hlc: Option<String>,
     ops: Vec<MemOp>,
     device_seqs: HashMap<(String, i64), (String, i64, String)>,
@@ -283,6 +284,108 @@ pub struct PostgresBackend {
     blobs: BlobStore,
     config: RelayConfig,
     replica_id: String,
+}
+
+struct Enrollment<'a> {
+    device_id: &'a str,
+    ed25519_pub: &'a str,
+    enrolled_by: Option<String>,
+    wrapped_cdk: Option<String>,
+    max_devices_override: Option<usize>,
+}
+
+impl MemChain {
+    fn enroll(&mut self, entry: Enrollment<'_>, limit: usize) -> Result<(), StoreError> {
+        let cap = entry
+            .max_devices_override
+            .filter(|&n| n > 0)
+            .unwrap_or(limit);
+        if !self.devices.contains_key(entry.device_id) && self.devices.len() >= cap {
+            return Err(StoreError::QuotaExceeded);
+        }
+        let now = now_ms();
+        self.devices.insert(
+            entry.device_id.to_owned(),
+            DeviceRecord {
+                device_id: entry.device_id.to_owned(),
+                ed25519_pub: entry.ed25519_pub.to_owned(),
+                enrolled_by: entry.enrolled_by,
+                wrapped_cdk: entry.wrapped_cdk,
+                created_at_ms: now,
+                last_seen_ms: now,
+            },
+        );
+        self.last_active_ms = now;
+        Ok(())
+    }
+}
+
+impl PostgresBackend {
+    async fn enroll(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        chain_tag: &str,
+        entry: Enrollment<'_>,
+    ) -> Result<(), StoreError> {
+        let Enrollment {
+            device_id: new_device_id,
+            ed25519_pub,
+            enrolled_by,
+            wrapped_cdk,
+            max_devices_override,
+        } = entry;
+        let now = now_ms();
+        let exists = tx
+            .query_opt(
+                "SELECT 1 FROM chains WHERE chain_tag = $1 FOR UPDATE",
+                &[&chain_tag],
+            )
+            .await
+            .map_err(|e| StoreError::Internal(e.to_string()))?;
+        if exists.is_none() {
+            return Err(StoreError::ChainNotFound);
+        }
+        let already = tx
+            .query_opt(
+                "SELECT 1 FROM devices WHERE chain_tag = $1 AND device_id = $2",
+                &[&chain_tag, &new_device_id],
+            )
+            .await
+            .map_err(|e| StoreError::Internal(e.to_string()))?;
+        if already.is_none() {
+            let count: i64 = tx
+                .query_one(
+                    "SELECT COUNT(*) FROM devices WHERE chain_tag = $1",
+                    &[&chain_tag],
+                )
+                .await
+                .map_err(|e| StoreError::Internal(e.to_string()))?
+                .get(0);
+            let device_cap = max_devices_override
+                .filter(|&n| n > 0)
+                .unwrap_or(self.config.max_devices);
+            if count as usize >= device_cap {
+                return Err(StoreError::QuotaExceeded);
+            }
+        }
+        tx.execute(
+            "INSERT INTO devices (chain_tag, device_id, ed25519_pub, enrolled_by, wrapped_cdk, created_at_ms, last_seen_ms) VALUES ($1, $2, $3, $4, $5, $6, $6) ON CONFLICT (chain_tag, device_id) DO UPDATE SET ed25519_pub = EXCLUDED.ed25519_pub, enrolled_by = EXCLUDED.enrolled_by, wrapped_cdk = EXCLUDED.wrapped_cdk, last_seen_ms = EXCLUDED.last_seen_ms",
+            &[&chain_tag, &new_device_id, &ed25519_pub, &enrolled_by, &wrapped_cdk, &now],
+        )
+        .await
+        .map_err(|e| StoreError::Internal(e.to_string()))?;
+        let ctrl = serde_json::json!({
+            "t": "key_changed",
+            "o": self.replica_id,
+            "c": chain_tag,
+            "d": new_device_id,
+        })
+        .to_string();
+        tx.execute("SELECT pg_notify('ardia_sync_ctrl', $1)", &[&ctrl])
+            .await
+            .map_err(|e| StoreError::Internal(e.to_string()))?;
+        Ok(())
+    }
 }
 
 impl RelayStore {
@@ -1267,9 +1370,11 @@ impl RelayStore {
                     {
                         return Err(StoreError::Conflict("compaction CAS failed".to_owned()));
                     }
-                    let mut freed = 0i64;
+                    let mut freed = scope.snapshot_size_bytes;
                     let mut old_blobs = Vec::new();
-                    if let Some(old_snap) = &scope.snapshot_id {
+                    if let Some(old_snap) = &scope.snapshot_id
+                        && old_snap != &input.snapshot_file_id
+                    {
                         old_blobs.push(format!(
                             "{}/{}/snap-{old_snap}",
                             input.chain_tag, input.scope_tag
@@ -1289,6 +1394,7 @@ impl RelayStore {
                     scope.floor_seq = input.new_floor;
                     scope.snapshot_id = Some(input.snapshot_file_id);
                     scope.snapshot_seq = input.new_floor;
+                    scope.snapshot_size_bytes = snap_size;
                     scope.cutoff_hlc = input.cutoff_hlc;
                     chain.used_bytes = (chain.used_bytes - freed + snap_size).max(0);
                     chain.last_active_ms = now;
@@ -1319,7 +1425,7 @@ impl RelayStore {
                         .map_err(|e| StoreError::Internal(e.to_string()))?;
                     let prev = tx
                         .query_opt(
-                            "SELECT floor_seq, head_seq, snapshot_id FROM scopes WHERE chain_tag = $1 AND scope_tag = $2 FOR UPDATE",
+                            "SELECT floor_seq, head_seq, snapshot_id, snapshot_size_bytes FROM scopes WHERE chain_tag = $1 AND scope_tag = $2 FOR UPDATE",
                             &[&input.chain_tag, &input.scope_tag],
                         )
                         .await
@@ -1328,6 +1434,8 @@ impl RelayStore {
                     let cur_floor: i64 = prev.get(0);
                     let cur_head: i64 = prev.get(1);
                     let old_snap: Option<String> = prev.get(2);
+                    let old_size: Option<i64> = prev.get(3);
+                    let legacy_snapshot = old_snap.is_some() && old_size.is_none();
                     if cur_floor != input.expected_floor
                         || input.new_floor <= cur_floor
                         || input.new_floor > cur_head
@@ -1335,13 +1443,14 @@ impl RelayStore {
                         return Err(StoreError::Conflict("compaction CAS failed".to_owned()));
                     }
                     tx.execute(
-                        "UPDATE scopes SET floor_seq = $3, snapshot_id = $4, snapshot_seq = $3, cutoff_hlc = $5 WHERE chain_tag = $1 AND scope_tag = $2",
+                        "UPDATE scopes SET floor_seq = $3, snapshot_id = $4, snapshot_seq = $3, cutoff_hlc = $5, snapshot_size_bytes = $6 WHERE chain_tag = $1 AND scope_tag = $2",
                         &[
                             &input.chain_tag,
                             &input.scope_tag,
                             &input.new_floor,
                             &input.snapshot_file_id,
                             &input.cutoff_hlc,
+                            &snap_size,
                         ],
                     )
                     .await
@@ -1356,10 +1465,17 @@ impl RelayStore {
                     let mut freed = 0i64;
                     let mut old_blobs = Vec::new();
                     if let Some(old_id) = old_snap {
-                        old_blobs.push(format!(
-                            "{}/{}/snap-{old_id}",
-                            input.chain_tag, input.scope_tag
-                        ));
+                        let old_key = format!("{}/{}/snap-{old_id}", input.chain_tag, input.scope_tag);
+                        freed = match old_size {
+                            Some(size) => size,
+                            None => pg.blobs.get(&old_key)
+                                .await
+                                .map_err(|e| StoreError::Internal(e.to_string()))?
+                                .len() as i64,
+                        };
+                        if old_key != snap_key {
+                            old_blobs.push(old_key);
+                        }
                     }
                     for row in deleted_rows {
                         freed += row.get::<_, i64>(0);
@@ -1373,6 +1489,19 @@ impl RelayStore {
                     )
                     .await
                     .map_err(|e| StoreError::Internal(e.to_string()))?;
+                    if legacy_snapshot {
+                        tx.execute(
+                            "UPDATE chains SET used_bytes =
+                                COALESCE((SELECT SUM(size_bytes) FROM ops WHERE chain_tag = $1), 0) +
+                                COALESCE((SELECT SUM(snapshot_size_bytes) FROM scopes WHERE chain_tag = $1), 0)
+                             WHERE chain_tag = $1 AND NOT EXISTS (
+                                SELECT 1 FROM scopes WHERE chain_tag = $1 AND snapshot_id IS NOT NULL AND snapshot_size_bytes IS NULL
+                             )",
+                            &[&input.chain_tag],
+                        )
+                        .await
+                        .map_err(|e| StoreError::Internal(e.to_string()))?;
+                    }
                     let ctrl = serde_json::json!({
                         "t": "compacted",
                         "o": pg.replica_id,
@@ -1538,34 +1667,21 @@ impl RelayStore {
         wrapped_cdk: Option<String>,
         max_devices_override: Option<usize>,
     ) -> Result<(), StoreError> {
-        let now = now_ms();
+        let entry = Enrollment {
+            device_id: new_device_id,
+            ed25519_pub,
+            enrolled_by,
+            wrapped_cdk,
+            max_devices_override,
+        };
         match self {
-            RelayStore::Memory(mem) => {
-                let mut state = mem.state.write();
-                let chain = state
-                    .chains
-                    .get_mut(chain_tag)
-                    .ok_or(StoreError::ChainNotFound)?;
-                let device_cap = max_devices_override
-                    .filter(|&n| n > 0)
-                    .unwrap_or(mem.config.max_devices);
-                if !chain.devices.contains_key(new_device_id) && chain.devices.len() >= device_cap {
-                    return Err(StoreError::QuotaExceeded);
-                }
-                chain.devices.insert(
-                    new_device_id.to_owned(),
-                    DeviceRecord {
-                        device_id: new_device_id.to_owned(),
-                        ed25519_pub: ed25519_pub.to_owned(),
-                        enrolled_by,
-                        wrapped_cdk,
-                        created_at_ms: now,
-                        last_seen_ms: now,
-                    },
-                );
-                chain.last_active_ms = now;
-                Ok(())
-            }
+            RelayStore::Memory(mem) => mem
+                .state
+                .write()
+                .chains
+                .get_mut(chain_tag)
+                .ok_or(StoreError::ChainNotFound)?
+                .enroll(entry, mem.config.max_devices),
             RelayStore::Postgres(pg) => {
                 let mut conn = pg
                     .pool
@@ -1576,55 +1692,7 @@ impl RelayStore {
                     .transaction()
                     .await
                     .map_err(|e| StoreError::Internal(e.to_string()))?;
-                let exists = tx
-                    .query_opt(
-                        "SELECT 1 FROM chains WHERE chain_tag = $1 FOR UPDATE",
-                        &[&chain_tag],
-                    )
-                    .await
-                    .map_err(|e| StoreError::Internal(e.to_string()))?;
-                if exists.is_none() {
-                    return Err(StoreError::ChainNotFound);
-                }
-                let already = tx
-                    .query_opt(
-                        "SELECT 1 FROM devices WHERE chain_tag = $1 AND device_id = $2",
-                        &[&chain_tag, &new_device_id],
-                    )
-                    .await
-                    .map_err(|e| StoreError::Internal(e.to_string()))?;
-                if already.is_none() {
-                    let count: i64 = tx
-                        .query_one(
-                            "SELECT COUNT(*) FROM devices WHERE chain_tag = $1",
-                            &[&chain_tag],
-                        )
-                        .await
-                        .map_err(|e| StoreError::Internal(e.to_string()))?
-                        .get(0);
-                    let device_cap = max_devices_override
-                        .filter(|&n| n > 0)
-                        .unwrap_or(pg.config.max_devices);
-                    if count as usize >= device_cap {
-                        return Err(StoreError::QuotaExceeded);
-                    }
-                }
-                tx.execute(
-                    "INSERT INTO devices (chain_tag, device_id, ed25519_pub, enrolled_by, wrapped_cdk, created_at_ms, last_seen_ms) VALUES ($1, $2, $3, $4, $5, $6, $6) ON CONFLICT (chain_tag, device_id) DO UPDATE SET ed25519_pub = EXCLUDED.ed25519_pub, enrolled_by = EXCLUDED.enrolled_by, wrapped_cdk = EXCLUDED.wrapped_cdk, last_seen_ms = EXCLUDED.last_seen_ms",
-                    &[&chain_tag, &new_device_id, &ed25519_pub, &enrolled_by, &wrapped_cdk, &now],
-                )
-                .await
-                .map_err(|e| StoreError::Internal(e.to_string()))?;
-                let ctrl = serde_json::json!({
-                    "t": "key_changed",
-                    "o": pg.replica_id,
-                    "c": chain_tag,
-                    "d": new_device_id,
-                })
-                .to_string();
-                let _ = tx
-                    .execute("SELECT pg_notify('ardia_sync_ctrl', $1)", &[&ctrl])
-                    .await;
+                pg.enroll(&tx, chain_tag, entry).await?;
                 tx.commit()
                     .await
                     .map_err(|e| StoreError::Internal(e.to_string()))?;
@@ -1934,47 +2002,58 @@ impl RelayStore {
 
     pub async fn pair_confirm(&self, input: PairConfirmInput) -> Result<(), StoreError> {
         let now = now_ms();
+        let enrollment = |ed25519_pub| Enrollment {
+            device_id: &input.new_device_id,
+            ed25519_pub,
+            enrolled_by: Some(input.opener_device_id.clone()),
+            wrapped_cdk: input.wrapped_cdk,
+            max_devices_override: input.max_devices_override,
+        };
         match self {
             RelayStore::Memory(mem) => {
-                let joiner_pub = {
-                    let mut state = mem.state.write();
-                    let slot = state
-                        .pairing_slots
-                        .get_mut(&input.slot_id)
-                        .ok_or(StoreError::NotFound)?;
-                    if slot.chain_tag != input.chain_tag
-                        || slot.opener_device_id != input.opener_device_id
-                        || slot.consumed
-                        || now > slot.expires_at_ms
-                    {
-                        return Err(StoreError::Unauthorized);
-                    }
-                    let joiner_pub = slot
-                        .joiner_ed25519_pub
-                        .clone()
-                        .ok_or(StoreError::Conflict("joiner not ready".to_owned()))?;
-                    slot.confirm_bundle = Some(input.confirm_bundle);
-                    joiner_pub
-                };
-                self.enroll_device(
-                    &input.chain_tag,
-                    &input.new_device_id,
-                    &joiner_pub,
-                    Some(input.opener_device_id),
-                    input.wrapped_cdk,
-                    input.max_devices_override,
-                )
-                .await
+                let mut state = mem.state.write();
+                let MemState {
+                    chains,
+                    pairing_slots,
+                    ..
+                } = &mut *state;
+                let slot = pairing_slots
+                    .get_mut(&input.slot_id)
+                    .ok_or(StoreError::NotFound)?;
+                if slot.chain_tag != input.chain_tag
+                    || slot.opener_device_id != input.opener_device_id
+                    || slot.consumed
+                    || now >= slot.expires_at_ms
+                {
+                    return Err(StoreError::Unauthorized);
+                }
+                if slot.confirm_bundle.is_some() {
+                    return Err(StoreError::Conflict("pairing slot unavailable".to_owned()));
+                }
+                let joiner_pub = slot
+                    .joiner_ed25519_pub
+                    .as_deref()
+                    .ok_or_else(|| StoreError::Conflict("joiner not ready".to_owned()))?;
+                chains
+                    .get_mut(&input.chain_tag)
+                    .ok_or(StoreError::ChainNotFound)?
+                    .enroll(enrollment(joiner_pub), mem.config.max_devices)?;
+                slot.confirm_bundle = Some(input.confirm_bundle);
+                Ok(())
             }
             RelayStore::Postgres(pg) => {
-                let conn = pg
+                let mut conn = pg
                     .pool
                     .get()
                     .await
                     .map_err(|e| StoreError::Internal(e.to_string()))?;
-                let row = conn
+                let tx = conn
+                    .transaction()
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))?;
+                let row = tx
                     .query_opt(
-                        "UPDATE pairing_slots SET confirm_bundle = $4 WHERE slot_id = $1 AND chain_tag = $2 AND opener_device_id = $3 AND NOT consumed AND expires_at_ms > $5 AND joiner_ed25519_pub IS NOT NULL RETURNING joiner_ed25519_pub",
+                        "UPDATE pairing_slots SET confirm_bundle = $4 WHERE slot_id = $1 AND chain_tag = $2 AND opener_device_id = $3 AND NOT consumed AND expires_at_ms > $5 AND joiner_ed25519_pub IS NOT NULL AND confirm_bundle IS NULL RETURNING joiner_ed25519_pub",
                         &[&input.slot_id, &input.chain_tag, &input.opener_device_id, &input.confirm_bundle, &now],
                     )
                     .await
@@ -1982,16 +2061,11 @@ impl RelayStore {
                 let Some(row) = row else {
                     return Err(StoreError::Conflict("pairing slot unavailable".to_owned()));
                 };
-                let joiner_pub: String = row.get(0);
-                self.enroll_device(
-                    &input.chain_tag,
-                    &input.new_device_id,
-                    &joiner_pub,
-                    Some(input.opener_device_id),
-                    input.wrapped_cdk,
-                    input.max_devices_override,
-                )
-                .await
+                pg.enroll(&tx, &input.chain_tag, enrollment(row.get(0)))
+                    .await?;
+                tx.commit()
+                    .await
+                    .map_err(|e| StoreError::Internal(e.to_string()))
             }
         }
     }

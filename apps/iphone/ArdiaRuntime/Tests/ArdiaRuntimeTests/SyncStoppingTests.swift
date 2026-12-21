@@ -93,6 +93,39 @@ struct SyncStoppingTests {
     #expect(SyncStopping.load(directory: sync)?.pending == folder)
   }
 
+  @Test func explicitLocalResetOnlyForgetsThePendingRelayPairing() async throws {
+    defer { scratch.remove() }
+    let store = SyncPairingStore(directory: sync)
+    var relay = SyncPairing(deviceId: "phone", deviceName: "iPhone", relayOrigin: SyncRelay.origin)
+    let files = ProtectedLocalStore(directory: sync.appending(path: "Relay"))
+    let damaged = Data("unreadable".utf8)
+    try files.write(file: .state, bytes: damaged)
+    try store.save(relay)
+    let folder = pairing("folder")
+    try SyncStopping.record(folder, directory: sync)
+    func reset(_ current: SyncPairing) async -> Bool {
+      await SyncRelay.stop(
+        current, store: store, files: files, saved: { saved in #expect(saved.relayStop == .cleanup) },
+        leave: { Issue.record("Local reset cannot open damaged credentials"); return false },
+        deleteKeys: { store.load()?.relayStop == .cleanup }, forgetLocally: true)
+    }
+    #expect(await reset(relay) == false)
+    let pending = await SyncRelay.stop(
+      relay, store: store, files: files, saved: { _ in }, leave: { throw KeychainProblem.missing },
+      deleteKeys: { Issue.record("Automatic stop cannot discard changes"); return false })
+    #expect(!pending)
+    relay = try #require(store.load())
+    #expect(relay.relayStop == .pending)
+    var stale = relay
+    stale.deviceId = "previous"
+    #expect(await reset(stale) == false)
+    #expect(try files.read(file: .state) == damaged)
+    #expect(await reset(relay))
+    #expect(store.load() == nil)
+    #expect(try files.read(file: .state) == nil)
+    #expect(SyncStopping.load(directory: sync)?.pending == folder)
+  }
+
   @Test func relayCleanupRequiresConfirmedLeaveAndResumesWithoutKeys() async throws {
     defer { scratch.remove() }
     let store = SyncPairingStore(directory: sync)

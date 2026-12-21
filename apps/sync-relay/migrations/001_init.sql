@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS scopes (
   PRIMARY KEY (chain_tag, scope_tag)
 );
 
+ALTER TABLE scopes ADD COLUMN IF NOT EXISTS snapshot_size_bytes BIGINT;
+
 CREATE TABLE IF NOT EXISTS ops (
   chain_tag TEXT NOT NULL,
   scope_tag TEXT NOT NULL,

@@ -213,12 +213,7 @@ internal class RelaySyncClient(
         if (cursor != null) extra["x-ardia-cursor-seq"] = cursor.toString()
         val path = "/v1/chains/$chainTag/scopes/$scopeTag/ops"
         val (status, body) = signedRequest("POST", path, "", sealed, extra)
-        if (status in 200..299) {
-            val json = JSONObject(String(body))
-            val serverSeq = json.optLong("server_seq", 0L)
-            scopeCursors.compute(scopeTag) { _, prev -> maxOf(prev ?: 0L, serverSeq) }
-            return
-        }
+        if (status in 200..299) return
         if (status == 409) {
             val err = runCatching { JSONObject(String(body)) }.getOrNull()
             if (err?.optString("error") == "seq_reused") {
