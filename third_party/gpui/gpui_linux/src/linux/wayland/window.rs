@@ -2309,7 +2309,7 @@ impl PlatformWindow for WaylandWindow {
         .map(|v| f32::from(v) as i32)
         .map_size(|v| if v <= 0 { 1 } else { v });
 
-        if size != state.bounds.size {
+        if size != state.bounds.size || state.redraw_requested {
             self.0.native_views.stage_parent_geometry();
         }
         state.surface_state.set_geometry(
