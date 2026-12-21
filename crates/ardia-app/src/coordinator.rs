@@ -34,6 +34,7 @@ mod host_commands;
 mod launch;
 mod links;
 mod new_tab;
+mod profile_waits;
 use crate::platform::coordinator_platform as platform;
 mod pump;
 mod quit;
@@ -145,6 +146,14 @@ pub struct AppCoordinator {
     pub(crate) web_notifier: OnceLock<Arc<dyn crate::notifications::Notifier>>,
     pub(crate) side: MainThread<RefCell<EngineSide>>,
     pub(crate) bridge: ardia_profile::strict::Mutex<Bridge>,
+    pub(crate) engine_windows: crate::maps::RightIndex<WindowId, EngineWindowId>,
+    pub(crate) engine_tabs: crate::maps::RightIndex<ardia_state::TabId, ardia_engine::EngineTabId>,
+    pub(crate) engine_profiles: crate::maps::ProfileReader,
+    pub(crate) escape_facts: crate::maps::SharedMap<WindowId, bridge::EscapeFacts>,
+    pub(crate) closing_engine_windows:
+        crate::maps::SharedMap<EngineWindowId, crate::counted::Token>,
+    pub(crate) linux_page_holds: Mutex<crate::linux_page_keys::PageHolds>,
+    pub(crate) capture_possible: AtomicBool,
     pub(crate) platform: platform::State,
     effects: Mutex<Vec<ShellEffect>>,
     pub(crate) key_history: Mutex<crate::undo_reopen::KeyHistory>,
@@ -188,6 +197,7 @@ pub struct AppCoordinator {
     theme_bell: Arc<crate::plugins::v3::ThemeBell>,
     pub(crate) plugin_ui: Arc<crate::plugins::v3::ui::ChannelSink>,
     pub(crate) user_scripts: Mutex<Option<Arc<crate::user_scripts::UserScripts>>>,
+    pub(crate) control_gate: Arc<crate::control_doorbell::ControlGate>,
     control_socket: control_socket::ControlSocket,
     pub(crate) file_arms: Arc<crate::file_arms::FileArms>,
     pub(crate) retiring_owner: u64,
@@ -226,6 +236,7 @@ impl AppCoordinator {
             .release_notes_launch
             .clone()
             .map(crate::counted::Counted::new);
+        let bridge = Bridge::default();
         let coordinator = Arc::new_cyclic(|me: &Weak<AppCoordinator>| AppCoordinator {
             icon_disk: config.favicon_dir.clone().and_then(|dir| {
                 let me = me.clone();
@@ -251,7 +262,14 @@ impl AppCoordinator {
                 spawner: None,
                 parked: Vec::new(),
             })),
-            bridge: ardia_profile::strict::Mutex::new(Bridge::default()),
+            engine_windows: bridge.windows.right_index(),
+            engine_tabs: bridge.tabs.right_index(),
+            engine_profiles: bridge.profiles.reader(),
+            escape_facts: bridge.escape_facts.clone(),
+            closing_engine_windows: bridge.closing_windows.clone(),
+            bridge: ardia_profile::strict::Mutex::new(bridge),
+            linux_page_holds: Mutex::default(),
+            capture_possible: AtomicBool::new(false),
             platform: platform::State::default(),
             effects: Mutex::new(Vec::new()),
             key_history: Mutex::default(),
@@ -293,6 +311,7 @@ impl AppCoordinator {
             theme_bell: Arc::default(),
             plugin_ui: Arc::default(),
             user_scripts: Mutex::new(None),
+            control_gate: Arc::default(),
             control_socket: Default::default(),
             file_arms: Arc::default(),
         });
@@ -335,6 +354,10 @@ impl AppCoordinator {
 
     pub fn backend(&self) -> EngineBackend {
         self.backend
+    }
+
+    pub fn engine_serves_page_views(&self) -> bool {
+        matches!(self.backend, EngineBackend::Mac | EngineBackend::Linux)
     }
 
     pub fn hands_out_page_views(&self) -> bool {

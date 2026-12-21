@@ -589,7 +589,7 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
         "general.separateDownloadFolders" if settings.separate_download_folders => Some("Turning this off uses the default profile’s folder for all profiles.".to_owned()),
         "tabs.newTabUrl" if invalid_tab_address(&view.new_tab_typed) => Some("Enter a valid address, such as example.com. Your previous address is still in use.".to_owned()),
         "tabs.buttons" if top_tabs(&view.state) => Some("Hide Tabs in the toolbar.".to_owned()),
-        "tabs.newTabOpens" if settings.minimalism_mode => Some(
+        "tabs.newTabOpens" | "appearance.newTabOpens" if settings.minimalism_mode => Some(
             "Minimalism mode opens the command bar. Your choice here comes back when you turn it off."
                 .to_owned(),
         ),
@@ -1199,7 +1199,11 @@ fn toggle_in(
 }
 
 pub(crate) fn setting_toggle(view: &SettingsWindowView, key: &'static str) -> AnyElement {
-    let on = bool_value(&view.state.settings, key);
+    let settings = &view.state.settings;
+    let on = match key {
+        "commandBarShowPinned" => settings.command_bar_shows_pinned(),
+        _ => bool_value(settings, key),
+    };
     toggle_in(
         view,
         key,
@@ -1353,21 +1357,17 @@ fn card_picture(
             "auto" => div()
                 .size_full()
                 .flex()
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .child(mw::mode(false, (mw::CARD_INNER_RADIUS, 0.))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .child(mw::mode(true, (0., mw::CARD_INNER_RADIUS))),
-                )
+                .child(div().flex_1().h_full().child(mw::mode(
+                    &view.look.theme_in(false),
+                    (mw::CARD_INNER_RADIUS, 0.),
+                )))
+                .child(div().flex_1().h_full().child(mw::mode(
+                    &view.look.theme_in(true),
+                    (0., mw::CARD_INNER_RADIUS),
+                )))
                 .into_any_element(),
             other => mw::mode(
-                other == "dark",
+                &view.look.theme_in(other == "dark"),
                 (mw::CARD_INNER_RADIUS, mw::CARD_INNER_RADIUS),
             ),
         },
@@ -1376,6 +1376,7 @@ fn card_picture(
         "tabs.tabSwitcherView" => mw::switcher_view(p, value),
         "tabs.afterClosingTab" => mw::after_closing(p, value, top, right),
         "appearance.addressBar" => mw::address_bar(p, value),
+        "appearance.newTabCommandBar" => mw::new_tab_command_bar(p, value == "expanded"),
         "appearance.commandBarPlacement" => {
             let address = if top {
                 "toolbar".to_owned()
@@ -3470,7 +3471,13 @@ fn standalone(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             };
             let is_bool = matches!(settings.get(key), Some(Value::Bool(_)));
             cards(view, row, true, &current, options, move |value| {
-                if is_bool {
+                if key == "newTabCommandBar" && value == "expanded" {
+                    patch(
+                        SettingsPatch::new()
+                            .set(key, value.to_owned())
+                            .set("commandBarShowPinned", Value::Null),
+                    )
+                } else if is_bool {
                     set(key, value == "true")
                 } else {
                     set(key, value.to_owned())

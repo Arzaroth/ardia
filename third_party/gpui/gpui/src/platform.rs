@@ -122,6 +122,17 @@ impl WindowVisibility {
     }
 }
 
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PresentationHealth {
+    pub key: bool,
+    pub main: bool,
+    pub on_screen: bool,
+    pub display_link_attached: bool,
+    pub drawables_parked: bool,
+    pub pending_presents: u32,
+}
+
 /// A change to the connected displays, reported through
 /// [`App::observe_displays`](crate::App::observe_displays).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -850,6 +861,13 @@ impl Debug for DisplayId {
     }
 }
 
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMoveRequest {
+    OnPress,
+    Held,
+}
+
 /// Which part of the window to resize
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeEdge {
@@ -1422,6 +1440,16 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         serde_json::Value::Null
     }
     #[allow(missing_docs)]
+    fn presentation_health(&self) -> PresentationHealth {
+        let active = self.is_active();
+        PresentationHealth {
+            key: active,
+            main: active,
+            on_screen: self.visibility().is_visible(),
+            ..PresentationHealth::default()
+        }
+    }
+    #[allow(missing_docs)]
     fn begin_material_motion(&self) {}
     #[allow(missing_docs)]
     fn continue_gesture_motion(&self) {}
@@ -1664,7 +1692,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn request_decorations(&self, _decorations: WindowDecorations) {}
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn start_window_move(&self) {}
-    fn pointer_after_release(&self) -> Option<oneshot::Receiver<Option<PointerTarget>>> {
+    fn start_held_window_move(&self) {
+        self.start_window_move()
+    }
+    fn start_tab_drag(&self) -> Option<oneshot::Receiver<Option<PointerTarget>>> {
         None
     }
     fn can_start_external_drag(&self) -> bool {

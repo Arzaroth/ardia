@@ -37,12 +37,32 @@
   },
   "rows": [
     {
+      "id": "socket:doctor-hello",
+      "source": "socket",
+      "guard": "Doctor sends only hello when cliControl is enabled. It accepts a framed reply of up to 4096 bytes and emits a fixed status. No peer metadata, error messages or paths enter the local snapshot.",
+      "checks": [
+        "crates/ardia-doctor/src/tests.rs#socket_protocol_and_framing",
+        "crates/ardia-doctor/src/tests.rs#report_never_copies_untrusted_text"
+      ],
+      "detected": false
+    },
+    {
+      "id": "plugin-extension:doctor-status",
+      "source": "plugin-extension",
+      "guard": "Doctor accepts four exact bridge status words. All other bytes become unknown. The snapshot never includes extension names, identifiers or free text.",
+      "checks": [
+        "crates/ardia-doctor/src/tests.rs#bridge_accepts_only_whole_status_words",
+        "crates/ardia-doctor/src/proofs.rs#only_exact_status_words_survive_scrubbing"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:ui-response-diagnostics",
       "source": "native",
-      "guard": "Native GPUI input and display callbacks produce only fixed activity, control, window and source categories, code line numbers, counts and timings. No event text, control labels, page content, positions or identifiers. Skip private browser windows. Require the same sharing period to report an outcome. The local reporting CLI independently validates categories and numbers before printing.",
+      "guard": "Native GPUI input and display callbacks produce only fixed activity, control, window and source categories, code line numbers, counts and timings. No event text, control labels, page content, positions or identifiers. Private browser windows count only under the fixed category private (spec/privacy.md: a private window adds to counts, never a URL or a title), and windows the store doesn't know stay unreported. Require the same sharing period to report an outcome. The local reporting CLI independently validates categories and numbers before printing.",
       "checks": [
         "crates/ardia-profile/src/record/cadence.rs#a_dip_wakes_the_reporter_on_the_first_missed_refresh_and_counts_each_loss",
-        "crates/ardia-ui/src/press_telemetry/dead_click.rs#private_and_missing_windows_are_not_reportable",
+        "crates/ardia-ui/src/press_telemetry/dead_click.rs#private_windows_report_as_private_and_missing_windows_stay_quiet",
         "crates/ardia-ui/src/press_telemetry/dead_click.rs#real_clicks_wait_for_delayed_effects_recheck_consent_and_limit_reports",
         "scripts/fps-drops.test.mjs#untrusted labels, misleading numeric strings and terminal escapes cannot reach the reporter"
       ],
@@ -497,7 +517,7 @@
       "guard": "On Linux a GPUI text field's Paste and Paste and Match Style, the address bar menu's paste check and a plugin's clipboard read take the copy-and-paste clipboard (another app's selection, a page's copy or the app's own) through engine.op readClipboardText, which answers only ui::Clipboard's plain text; a field's text goes through the same insert_pasted path as any paste (newline folding where the field asks for it), the menu only classifies it with classify_paste, a plugin gets it as a string, it is never parsed or run, an empty answer is final, and only an engine that cannot answer falls back to GPUI's own clipboard",
       "detected": false,
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#static void ReadClipboardText",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_clipboard.cc#void ReadDesktopClipboardText",
         "crates/ardia-engine/src/desktop.rs#fn linux_reads_clipboard_text_through_the_engine",
         "crates/ardia-ui/src/primitives/text_input.rs#fn paste_reads_the_engine_clipboard_and_falls_back_only_when_the_engine_cannot_answer",
         "crates/ardia-ui/src/primitives/text_input.rs#fn url_bar_menus_and_plugins_read_the_engine_clipboard_not_gpuis_own"
@@ -780,6 +800,7 @@
       "guard": "Rust Chromium bookmarks parser behind libardia_import, which the Mac reads every Chrome-family Bookmarks and AccountBookmarks file through (ChromiumBookmarks.swift, linked as libardia_apple in ArdiaCoreRS.xcframework): a Bookmarks file over 64 MiB is refused before it is read, RFC JSON only with at most 200 nested containers, 64 folder levels and 250,000 nodes; titles and URLs reach the tree verbatim and scheme policy stays with import:bookmarks; the shared hostile list runs through the static library and every vector through the Swift caller",
       "checks": [
         "packages/core-rs/crates/ardia-import-core/src/chromium_bookmarks.rs",
+        "packages/core-rs/crates/ardia-import-core/tests/input_boundaries.rs#fn damaged_bookmark_exports_preserve_import_contracts",
         "packages/import/ios/Core/ChromiumBookmarks.swift",
         "packages/core-rs/tests/import-bookmarks/test_import_bookmarks.py"
       ],
@@ -910,6 +931,7 @@
       "guard": "Rust Netscape HTML bookmarks parser behind libardia_import, not linked by any host yet: a file over 64 MiB is refused before it is read, 64 folder levels and 250,000 nodes with each folder reserved before its contents, no recursion on the input, and one slot per attribute the parser reads whatever a tag carries; entities decode once and titles and URLs reach the tree verbatim, place: queries are skipped and scheme policy stays with import:bookmarks; the shared hostile list runs through the static library",
       "checks": [
         "packages/core-rs/crates/ardia-import-core/src/netscape_bookmarks.rs",
+        "packages/core-rs/crates/ardia-import-core/tests/input_boundaries.rs#fn damaged_bookmark_exports_preserve_import_contracts",
         "packages/core-rs/tests/import-netscape/test_import_netscape.py"
       ],
       "detected": false
@@ -1428,7 +1450,7 @@
     {
       "id": "linux-control-socket:peerIdentity",
       "source": "other-app",
-      "guard": "Linux GPUI app: a control-socket peer that isn't admitted launch-only is identified for the doorbell by the file it runs. After SO_PEERCRED and its start time (the peer token), control_peer::resolve opens /proc/<pid>/exe itself (the inode the process runs, not a path that can be swapped), requires a regular file with at least one link and at most 512 MiB, hashes that open file with SHA-256 in 64 KiB reads, and keeps the hash only when the file's device, inode, size, mtime and ctime didn't change while it was read, every byte up to its size was read, /proc/<pid>/exe still names the same absolute path afterwards and that path is still the same device and inode (so a process that exec'd, a file replaced or renamed over, or a path swapped meanwhile gets none), and the peer token is still alive after all of it (so a reused pid is an unknown program). That hash is the peer's cdhash, so the approval key is code:<sha256>:<path> and the doorbell offers Allow for 30 Minutes and Always Allow, saved in ArdiaControlApprovals.json as on macOS; a changed file hashes differently and is asked about again. A deleted, replaced or memfd executable, one this user can't open (unreadable or a non-dumpable process), a special or oversized file, the app's own install (launched_from_own_install, admitted launch-only by path and never read) and a program that acts for others (acts_for_others: a shell, env, busybox or toybox; an interpreter such as python, node, bun, perl, ruby, php, java, mono, dotnet or osascript; a code host such as gdb, gdb-multiarch, lldb, valgrind, electron, box64, box86, FEX, rosetta, wine, the dynamic loader ld-* or ld.so, qemu-*; a relay such as socat, nc, ncat, netcat, websocat, curl, ssh, sshd, sshd-session, dropbear or systemd-socket-proxyd; matched case-insensitively on the name before its first dot as a listed root followed by nothing or a version suffix of digits, separators, at most two ABI letters and -dbg, so nc.openbsd, python3.13t, python3.12m, python3.12-dbg, lldb-18 and box64-1.0 count and box does not), whose hash says nothing about what it runs or forwards, are checked by name before anything is opened and have no cdhash, so they can only be allowed once. After hashing, a renamed copy or hard link of a runner installed under a runner's name on PATH or in /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin or /bin is refused the same way (copies_a_runner: only same-size files are compared, by device and inode, then by SHA-256); a runner Ardia can't find there is keyed like any other program. That scan reads folders named by PATH, which may sit on a stalled network mount, so it runs on its own thread (within) and admission waits for it at most 2 s; with 16 scans already running (a stuck one keeps its slot) none is started, so stalled folders can't pile up threads, and a peer whose scan didn't finish in time is left unkeyed (Allow Once) and counted like an unreadable one. Only a peer whose file couldn't be read, named or hashed is counted as unhashed, deleted executables included, not one left unkeyed on purpose. Not stopped, as spec/automation.md says: Linux keeps no exec generation for a socket peer, so a process of the user's that connects and then execs an allowed program (or hands it the socket) is keyed as that program, and LD_PRELOAD or ptrace run code inside an allowed one; none of that reaches further than writing ArdiaControlApprovals.json, which the user's processes already can. Each such live peer adds one consent-gated count (control_linux_peer_unhashed) with no path, name or pid.",
+      "guard": "Linux GPUI app: a control-socket peer that isn't admitted launch-only is identified for the doorbell by the file it runs. After SO_PEERCRED and its start time (the peer token), control_peer::resolve opens /proc/<pid>/exe itself (the inode the process runs, not a path that can be swapped), requires a regular file with at least one link and at most 512 MiB, hashes that open file with SHA-256 in 64 KiB reads, and keeps the hash only when the file's device, inode, size, mtime and ctime didn't change while it was read, every byte up to its size was read, /proc/<pid>/exe still names the same absolute path afterwards and that path is still the same device and inode (so a process that exec'd, a file replaced or renamed over, or a path swapped meanwhile gets none), and the peer token is still alive after all of it (so a reused pid is an unknown program). That hash is the peer's cdhash, so the approval key is code:<sha256>:<path> and the doorbell offers Allow for 30 Minutes and Always Allow, saved in ArdiaControlApprovals.json as on macOS; a changed file hashes differently and is asked about again. An approval saved for a program inside a plugin's version folder (<data dir>/ProgramsV3/<plugin>/<version>/<path>) still lets that program in after a plugin update moves it to another version folder only when the new file hashes the same, the plugin and the path inside the version folder are the same, and the plugin's current link names the folder it now runs from (control_peer::carries_over); the grant stays under the saved key, so revoking it still ends it, and each such admission adds one consent-gated count (cli_socket_approvals_carried_over) with no path, name or pid. A deleted, replaced or memfd executable, one this user can't open (unreadable or a non-dumpable process), a special or oversized file, the app's own install (launched_from_own_install, admitted launch-only by path and never read) and a program that acts for others (acts_for_others: a shell, env, busybox or toybox; an interpreter such as python, node, bun, perl, ruby, php, java, mono, dotnet or osascript; a code host such as gdb, gdb-multiarch, lldb, valgrind, electron, box64, box86, FEX, rosetta, wine, the dynamic loader ld-* or ld.so, qemu-*; a relay such as socat, nc, ncat, netcat, websocat, curl, ssh, sshd, sshd-session, dropbear or systemd-socket-proxyd; matched case-insensitively on the name before its first dot as a listed root followed by nothing or a version suffix of digits, separators, at most two ABI letters and -dbg, so nc.openbsd, python3.13t, python3.12m, python3.12-dbg, lldb-18 and box64-1.0 count and box does not), whose hash says nothing about what it runs or forwards, are checked by name before anything is opened and have no cdhash, so they can only be allowed once. After hashing, a renamed copy or hard link of a runner installed under a runner's name on PATH or in /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin or /bin is refused the same way (copies_a_runner: only same-size files are compared, by device and inode, then by SHA-256); a runner Ardia can't find there is keyed like any other program. That scan reads folders named by PATH, which may sit on a stalled network mount, so it runs on its own thread (within) and admission waits for it at most 2 s; with 16 scans already running (a stuck one keeps its slot) none is started, so stalled folders can't pile up threads, and a peer whose scan didn't finish in time is left unkeyed (Allow Once) and counted like an unreadable one. Only a peer whose file couldn't be read, named or hashed is counted as unhashed, deleted executables included, not one left unkeyed on purpose. Not stopped, as spec/automation.md says: Linux keeps no exec generation for a socket peer, so a process of the user's that connects and then execs an allowed program (or hands it the socket) is keyed as that program, and LD_PRELOAD or ptrace run code inside an allowed one; none of that reaches further than writing ArdiaControlApprovals.json, which the user's processes already can. Each such live peer adds one consent-gated count (control_linux_peer_unhashed) with no path, name or pid.",
       "checks": [
         "crates/ardia-app/src/control_peer/linux.rs#pub(super) fn executable_digest(",
         "crates/ardia-app/src/control_peer/linux.rs#fn fingerprint(",
@@ -1911,7 +1933,7 @@
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/drag.rs",
       "source": "other-app",
-      "guard": "Drops on the sidebar: files_drop (reached from sidebar_file_drop, tab rows and the tab strip) hands file drops to file_drop::open_dropped_files, which keeps only regular files as hostless file:// URLs and sends extensions to the installer (see rust-external-drop:ardia-ui/src/window/file_drop.rs); items_drop and pinned_items_drop (reached from sidebar_link_drop and tile_link_drop) turn files into file:// URLs with file_url (absolute paths only, percent-encoded) and links into http(s) URLs with is_web_drop, read the drag's plain text only when it carries no link, drop repeats with distinct_urls, at most MAX_DROPPED_TABS, and open them as tabs",
+      "guard": "Drops on the sidebar: files_drop (reached from sidebar_file_drop, tab rows and the tab strip) hands file drops to file_drop::open_dropped_files, which keeps only regular files as hostless file:// URLs and sends extensions to the installer (see rust-external-drop:ardia-ui/src/window/file_drop.rs); dropped_item_urls turns dropped files into file:// URLs with file_url (absolute paths only, percent-encoded), keeps http(s) links that pass is_web_drop, reads the drag's plain text only when it carries no link, and distinct_urls drops repeats and keeps at most MAX_DROPPED_TABS; link drops open them through rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs",
       "checks": [
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn dropped_file_urls",
@@ -1919,48 +1941,49 @@
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn distinct_urls",
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
       ],
-      "count": 12
+      "count": 8
+    },
+    {
+      "id": "rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs",
+      "source": "other-app",
+      "guard": "Link drops on the sidebar and the top strip (items_drop, row_items_drop, folder_link_drop, strip_link_drop, sidebar_link_drop and tile_link_drop) take their URLs only from drag::dropped_item_urls (see rust-external-drop:ardia-ui/src/sidebar/drag.rs), and urls_drop opens them as background tabs after distinct_urls",
+      "checks": [
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub(super) fn urls_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn items_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn row_items_drop"
+      ],
+      "count": 10
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/mod.rs",
       "source": "other-app",
-      "guard": "The empty sidebar area only tracks where a link drag would land (drag::external_moved); link drops on the docked and floating sidebar panels go through drag::sidebar_link_drop and drag::items_drop, and file drops through drag::sidebar_file_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "The empty sidebar area only tracks where a link drag would land (drag::external_moved); link drops on the docked and floating sidebar panels go through drag::sidebar_link_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs), and file drops through drag::sidebar_file_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
       "checks": [
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_link_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_file_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn sidebar_link_drop",
+        "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_file_drop"
       ],
       "count": 1
     },
     {
-      "id": "rust-external-drop:ardia-ui/src/sidebar/pinned_grid.rs",
-      "source": "other-app",
-      "guard": "Link drops on Top Apps go through drag::tile_link_drop and drag::pinned_items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs); its drag move only clears the rows' landing spot",
-      "checks": [
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn tile_link_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn pinned_items_drop"
-      ],
-      "count": 2
-    },
-    {
       "id": "rust-external-drop:ardia-ui/src/sidebar/tab_row.rs",
       "source": "other-app",
-      "guard": "Drops on a tab row go through drag::files_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "Drops on a tab row go through drag::files_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs) and drag::items_drop and drag::row_items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs)",
       "checks": [
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn items_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn row_items_drop"
       ],
       "count": 4
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/tab_strip.rs",
       "source": "other-app",
-      "guard": "Drops on the top tab strip go through drag::files_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "Drops on the top tab strip go through drag::files_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs) and drag::strip_link_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs)",
       "checks": [
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn strip_link_drop"
       ],
-      "count": 3
+      "count": 2
     },
     {
       "id": "rust-external-drop:ardia-ui/src/window/page_overlays.rs",
@@ -2082,6 +2105,14 @@
       "guard": "Wraps another adapter and adds no decoding of its own",
       "checks": [
         "crates/ardia-sync/src/adapters/mod.rs#impl Adapter for FromSession"
+      ]
+    },
+    {
+      "id": "rust-sync-adapter:ardia-sync/src/adapters/mod.rs#UntilJoined",
+      "source": "sync",
+      "guard": "Wraps another adapter and adds no decoding of its own",
+      "checks": [
+        "crates/ardia-sync/src/adapters/mod.rs#impl Adapter for UntilJoined"
       ]
     },
     {
@@ -2331,7 +2362,7 @@
     {
       "id": "rust-socket-area:tabs",
       "source": "socket",
-      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); the new_tab and navigate aliases take the same schema and openable_url as tabs.navigate; Linux open_url and open_urls accept optional top-level activationToken and focus metadata. Only 1 to 1024 visible ASCII bytes reach Wayland and focus false suppresses activation. Other methods ignore the metadata. open_urls (launch_open) takes 1 to 64 strings and opens only those admit_incoming_url admits, as one link batch; tabs.handoff shows its reason and doneHint on Ardia's own card only after one_line drops control and bidi-override characters, folds whitespace and cuts each to 200 characters",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); the new_tab and navigate aliases take the same schema and openable_url as tabs.navigate; Linux open_url and open_urls accept optional top-level activationToken and focus metadata. Only 1 to 1024 visible ASCII bytes reach Wayland and focus false suppresses activation. Other methods ignore the metadata. open_urls (launch_open) takes 1 to 64 strings and opens only those admit_incoming_url admits, as one link batch; tabs.handoff shows its reason and doneHint on Ardia's own card only after one_line drops control and bidi-override characters, folds whitespace and cuts each to 200 characters; tabs.clone and tabs.closeClone take a session matching ^[A-Za-z0-9._-]{1,64}$, refuse private, Peek and non-browsing tabs through agent_forks::ForkSource::refusal, and close only a copy the same session or connection recorded in the ForkLedger",
       "checks": [
         "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
         "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
@@ -2342,12 +2373,13 @@
         "crates/ardia-app/src/control_ops/tab_engine_act.rs#pub fn checked_act_params",
         "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
         "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked",
+        "crates/ardia-app/tests/integration/socket_methods/tab_clone.rs#a_clone_opens_behind_the_persons_tab_and_only_the_clone_can_be_closed",
         "crates/ardia-engine/src/bridge_event.rs#pub fn valid_token",
         "crates/ardia-app/src/instance/mod.rs#a_token_crosses_the_socket_once_without_changing_legacy_params",
         "crates/ardia-app/src/launch_open.rs#a_launch_batch_counts_only_the_links_it_opens_and_rejects_bad_lists",
         "crates/ardia-app/src/control_ops/handoff.rs#fn one_line"
       ],
-      "count": 36
+      "count": 38
     },
     {
       "id": "rust-socket-area:test",
@@ -2721,6 +2753,22 @@
         "crates/ardia-app/tests/integration/dev_hot_tokens.rs#fn dev_tokens_set_applies_and_reloads_windows_within_the_ceiling"
       ],
       "count": 3
+    },
+    {
+      "id": "rust-socket-area:debug",
+      "source": "socket",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks params against debug.windows' empty schema before it runs. debug.windows only reads ardia_profile's window health table and changes nothing: each row is a fixed category (main, little, private, settings) plus booleans and counts (platform key and main, GPUI active, Ardia focused, on screen, display link, parked drawables, pending presents, first frame, frame count, last frame age, queued keys). The table is keyed by GPUI's window number internally and never serializes it, so no window id, tab, URL, title or profile reaches the socket, and a private window shows up only as the category private. Plugins never reach it: plugins::v3::host::browser::call_refusal refuses every debug.* method whatever the plugin's grants",
+      "checks": [
+        "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+        "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+        "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+        "crates/ardia-app/src/control_ops/debug.rs#fn windows",
+        "crates/ardia-profile/src/expect/health.rs#fn describe",
+        "crates/ardia-profile/src/expect/tests.rs#fn health_rows_list_every_window_by_category_without_ids",
+        "crates/ardia-app/src/plugins/v3/host/browser.rs#pub fn call_refusal",
+        "crates/ardia-app/src/control_ops/debug.rs#pub fn socket_only"
+      ],
+      "count": 1
     },
     {
       "id": "rust-socket-area:features",
@@ -3653,12 +3701,13 @@
     {
       "id": "programmable-plugin:bridge",
       "source": "plugin-extension",
-      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or the accept loop shuts the socket at that deadline even if the handshake or frame is still trickling in; no timer is scheduled per arrival. The handshake polls a non-blocking socket, so a slow handshake keeps waiting until that deadline on every platform. At most 32 connections wait to authenticate: when another arrives the oldest waiting socket is shut, and waiting sockets hold no client slot: one of the 8 client slots is claimed only once the secret checks out, so silent sockets from another extension can never lock the plugin out. 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret, and only it, extension pages and ISOLATED-world content scripts get ardiaPluginBridge: content scripts reach the worker through chrome.runtime ports from content.js, which adds no window listener and never posts to the page, and every port message is reported as source content. MAIN-world scripts run in the page's own JavaScript, so they get no bridge, no shim and no window.postMessage relay at all (as with WebKit and Chrome's own chrome.runtime), and a frame claiming source main is reported as background, so page JavaScript can never reach or speak for a plugin. Each extension's content core is keyed by a marker scoped to the plugin and the extension, so two bundled extensions never share one. Before the secret is written, every web_accessible_resources entry is percent-decoded until stable (at most 8 rounds), lowercased and stripped of leading / and ./ and doubled slashes; one that mentions __ardia, or whose glob (* spans folders, ? any one character) matches a shim file, refuses the extension. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
+      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or the accept loop shuts the socket at that deadline even if the handshake or frame is still trickling in; no timer is scheduled per arrival. The handshake waits for socket readiness until that deadline. Connected clients wait for I/O or an explicit wake. Each script caps pending requests at 256 and retires them on disconnect, ignoring callbacks from replaced sockets and ports. At most 32 connections wait to authenticate: when another arrives the oldest waiting socket is shut, and waiting sockets hold no client slot: one of the 8 client slots is claimed only once the secret checks out, so silent sockets from another extension can never lock the plugin out. 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret, and only it, extension pages and ISOLATED-world content scripts get ardiaPluginBridge: content scripts reach the worker through chrome.runtime ports from content.js, which adds no window listener and never posts to the page, and every port message is reported as source content. MAIN-world scripts run in the page's own JavaScript, so they get no bridge, no shim and no window.postMessage relay at all (as with WebKit and Chrome's own chrome.runtime), and a frame claiming source main is reported as background, so page JavaScript can never reach or speak for a plugin. Each extension's content core is keyed by a marker scoped to the plugin and the extension, so two bundled extensions never share one. Before the secret is written, every web_accessible_resources entry is percent-decoded until stable (at most 8 rounds), lowercased and stripped of leading / and ./ and doubled slashes; one that mentions __ardia, or whose glob (* spans folders, ? any one character) matches a shim file, refuses the extension. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
       "checks": [
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn handshake_refusal(",
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn same_secret(",
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn extension_origin(",
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn handshake<",
+        "crates/ardia-app/src/plugins/v3/bridge_wire_tests.rs#fn socket_and_port_disconnect_retire_only_their_own_bounded_requests(",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_CLIENTS",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_WAITING",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_QUEUE_BYTES",

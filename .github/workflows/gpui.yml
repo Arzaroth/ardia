@@ -44,6 +44,7 @@ on:
       - "scripts/lib/current-copy.sh"
       - "scripts/lib/releases.sh"
       - "scripts/lint-patterns.sh"
+      - "scripts/lint-render-reach.mjs"
       - "sgconfig.yml"
       - "tools/lint-rules/**"
       - "scripts/agent/deadline"
@@ -61,6 +62,9 @@ on:
       - "engine/chromium/src/chrome/browser/ardia/**"
       - "engine/ardiacore/src/ardia/core/**"
       - "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
+      - "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_crash.h"
+      - "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_observer.cc"
+      - "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_status.cc"
       - "engine/patches/build/env.sh"
       - "apps/browser/official-plugins.json"
       - "packages/core/src/tlds.ts"
@@ -68,6 +72,9 @@ on:
       - "extras/plugins/opencode-sidechat/plugin.json"
       - "extras/plugins/zen-tiling-shell/plugin.json"
       - ".github/workflows/gpui.yml"
+      - "!crates/ardia-mobile/**"
+      - "!crates/ardia-mobile-store/**"
+      - "!crates/ardia-uniffi-bindgen/**"
   push:
     branches: [main]
     tags: ["v*"]
@@ -162,6 +169,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Cargo.toml
+            /crates/**/Cargo.toml
+            /third_party/gpui/**/Cargo.toml
+            /scripts/ci/gpui-plan.py
       - id: draft
         name: Resolve draft and full-ci overrides
         env:
@@ -245,6 +259,7 @@ jobs:
             crates
             engine/ardiacore
             engine/ardiacore-desktop/src/ardia/desktop/renderer
+            engine/ardiacore-linux/src/ardia/linux
             engine/chromium/src/chrome/browser/ardia
             extras
             packages/ardiacore
@@ -272,6 +287,7 @@ jobs:
       CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       CARGO_TARGET_DIR: /home/runner/.gpui-cache/lint/target
       CARGO_HOME: /home/runner/.gpui-cache/lint/cargo
+      RUSTUP_HOME: /home/runner/.gpui-cache/lint/rustup
       GPUI_CRATES: >-
         ${{ (needs.plan.outputs.full == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         && needs.plan.outputs.main_lint_crates_csv || needs.plan.outputs.crates_csv }}
@@ -362,8 +378,16 @@ jobs:
           commit: "true"
       - name: Prepare sticky disk writes
         run: scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
-      - name: Prepare lint cache directories
-        run: mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME"
+      - name: Prepare lint cache directories and dev packages
+        run: |
+          set -euo pipefail
+          sticky="${CARGO_TARGET_DIR%/target}"
+          mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME/bin" "$RUSTUP_HOME" "$sticky/gpui-apt"
+          if [ -d "$HOME/.rustup" ] && [ ! -L "$HOME/.rustup" ] && [ -z "$(ls -A "$RUSTUP_HOME" 2>/dev/null)" ]; then
+            cp -a "$HOME/.rustup/." "$RUSTUP_HOME/"
+          fi
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          scripts/ci/gpui-linux-dev-packages.sh "$sticky/gpui-apt"
       - id: env
         uses: ./.github/actions/rust-env
         with:
@@ -373,7 +397,6 @@ jobs:
           restore_times: "false"
           times_file: /home/runner/.gpui-cache/lint/target/gpui-source-times.json
           components: clippy rustfmt
-          linux_packages: "true"
           use_mold: "true"
       - &finish-linux-sources
         name: Finish Linux checkout and restore source timestamps
@@ -474,6 +497,7 @@ jobs:
       GPUI_TEST_PROFILE: --config profile.test.package.gpui.opt-level=1 --config profile.test.package.ardia-state.opt-level=2 --config profile.test.package.ardia-sync.opt-level=2 --config profile.test.package.ardia-sync-merge.opt-level=2
       CARGO_TARGET_DIR: /home/runner/.gpui-cache/linux/target
       CARGO_HOME: /home/runner/.gpui-cache/linux/cargo
+      RUSTUP_HOME: /home/runner/.gpui-cache/linux/rustup
       GPUI_CRATES: ${{ needs.plan.outputs.linux_crates_csv }}
     steps:
       - name: Parallel checkout
@@ -485,7 +509,23 @@ jobs:
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: *linux-bootstrap
-      - *start-linux-sources
+      - name: Expand Linux sources using main's cached blobs
+        env:
+          GPUI_SOURCES: *gpui-sources
+          EXPAND_SOURCES: *expand-sources
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/sticky-ready" "$RUNNER_TEMP/sources.status"
+          nohup bash -s >"$RUNNER_TEMP/source-pack.log" 2>&1 <<'BASH' &
+          if [[ $(git config --get remote.origin.promisor) == true ]]; then
+            until [[ -f "$RUNNER_TEMP/sticky-ready" || $SECONDS -ge 3 ]]; do sleep 0.05; done
+            pack="${CARGO_TARGET_DIR%/target}/sources.pack"
+            if [[ -f "$RUNNER_TEMP/sticky-ready" && -s "$pack" ]]; then
+              timeout 10 git index-pack --stdin <"$pack" || echo "Source pack unavailable, fetching from origin"
+            fi
+          fi
+          bash -ec "$EXPAND_SOURCES" || echo 1 > "$RUNNER_TEMP/sources.status"
+          BASH
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
@@ -507,13 +547,26 @@ jobs:
           path: /home/runner/.gpui-cache/linux
           commit: "true"
       - name: Prepare sticky disk writes
-        run: scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
-      - name: Prepare Linux build cache directories
-        run: mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME"
+        run: |
+          scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
+          touch "$RUNNER_TEMP/sticky-ready"
+      - name: Prepare Linux build cache directories and dev packages
+        run: |
+          set -euo pipefail
+          sticky="${CARGO_TARGET_DIR%/target}"
+          mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME/bin" "$RUSTUP_HOME" "$sticky/gpui-apt"
+          if [ -d "$HOME/.rustup" ] && [ ! -L "$HOME/.rustup" ] && [ -z "$(ls -A "$RUSTUP_HOME" 2>/dev/null)" ]; then
+            cp -a "$HOME/.rustup/." "$RUSTUP_HOME/"
+          fi
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          PATH="$CARGO_HOME/bin:$PATH" bash .github/actions/rust-env/toolchain.sh --start
+          scripts/ci/gpui-linux-dev-packages.sh "$sticky/gpui-apt"
       - id: env
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-linux-v3
+          toolchain_started: "true"
+          cache_toolchain: "false"
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           cache_path: |
             ~/.cargo/registry/index
@@ -523,9 +576,10 @@ jobs:
           restore_cargo_cache: "false"
           restore_times: "false"
           times_file: /home/runner/.gpui-cache/linux/target/gpui-source-times.json
-          linux_packages: "true"
           use_mold: "true"
       - *finish-linux-sources
+      - name: Show source pack reuse
+        run: cat "$RUNNER_TEMP/source-pack.log"
       - name: Build and archive Linux tests
         env:
           HARNESSES: ${{ needs.plan.outputs.run_linux_os == 'true' && '--harnesses' || '' }}
@@ -537,6 +591,9 @@ jobs:
           [ -n "$UNIFY_CRATES" ] && args+=(--unify-crates "$UNIFY_CRATES")
           [ -n "$PRUNE_STALE" ] && args+=("$PRUNE_STALE")
           python3 -I scripts/ci/gpui-tests.py "${args[@]}"
+      - name: Discard Linux build writes during upload
+        if: steps.sticky_reader.outcome == 'success'
+        run: scripts/ci/gpui-linux-sticky.sh start-discard "${CARGO_TARGET_DIR%/target}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpui-linux-tests
@@ -549,6 +606,14 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env: *sticky-lock
         run: *record-sticky-cache
+      - name: Cache checked-out source blobs for the next sparse checkout
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          pack="${CARGO_TARGET_DIR%/target}/sources.pack"
+          git ls-files -ts | awk '$1 == "H" && $2 != "160000" {print $3}' |
+            git pack-objects --window=0 --stdout >"$pack.part"
+          mv "$pack.part" "$pack"
       - name: Bound sticky disk usage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: python3 -I scripts/ci/gpui-tests.py prune-sticky "${CARGO_TARGET_DIR%/target}"
@@ -810,6 +875,46 @@ jobs:
         env:
           GPUI_SOURCES: *gpui-sources
         run: *expand-sources
+      - id: selectors
+        name: Discover focused macOS tests during cache restore
+        if: needs.plan.outputs.macos_all_tests != 'true'
+        run: |
+          path="$(mktemp -d "$RUNNER_TEMP/mac-selectors.XXXXXX")/selectors.json"
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+          cat > "$RUNNER_TEMP/mac-selectors.sh" <<'BASH'
+          status="$RUNNER_TEMP/sources.status"
+          until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
+          [[ -f "$status" && $(<"$status") == 0 ]] || exit 1
+          exec python3 -I scripts/ci/gpui-tests.py macos-selectors "$1" --crates "$GPUI_CRATES"
+          BASH
+          nohup bash "$RUNNER_TEMP/mac-selectors.sh" "$path" > "$RUNNER_TEMP/mac-selectors.log" 2>&1 </dev/null &
+      - id: env
+        uses: ./.github/actions/rust-env
+        with:
+          cache_prefix: gpui-macos-v3
+          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          metal: "if-needed"
+          restore_times: "false"
+      - &finish-macos-sources
+        name: Finish macOS checkout and restore source timestamps
+        run: |
+          set -euo pipefail
+          status="$RUNNER_TEMP/sources.status"
+          until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
+          cat "$RUNNER_TEMP/sources.log"
+          [[ -f "$status" ]] || { echo "::error::macOS source checkout timed out"; exit 1; }
+          [[ $(<"$status") == 0 ]] || { echo "::error::macOS source checkout failed"; exit 1; }
+          python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
+      - name: Check cached Metal shaders
+        env:
+          XCODE: ${{ steps.env.outputs.xcode_build }}
+          METAL_STAMP: ${{ steps.env.outputs.metal_stamp }}
+        run: &check-metal |
+          if [[ ! -x scripts/ci/metal-fallback/xcrun ]] || ! python3 -I scripts/ci/metal-inputs.py cached "$METAL_STAMP"; then
+            scripts/ci/metal-toolchain.sh
+          else
+            echo "$GITHUB_WORKSPACE/scripts/ci/metal-fallback" >> "$GITHUB_PATH"
+          fi
       - id: brew-meta
         if: needs.plan.outputs.macos_attached == 'true'
         run: |
@@ -818,10 +923,13 @@ jobs:
           fi
       - id: brew-cache
         if: steps.brew-meta.outputs.week != ''
+        continue-on-error: true
+        timeout-minutes: 1
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/gpui-film-tools
           key: homebrew-ffmpeg-v3-macos-arm64-${{ steps.brew-meta.outputs.week }}
+          restore-keys: homebrew-ffmpeg-v3-macos-arm64-
       - name: Start film tools install
         if: needs.plan.outputs.macos_attached == 'true'
         env:
@@ -850,42 +958,19 @@ jobs:
           mv "$2.part" "$2"
           EOF
           nohup bash "$runner" "$log" "$status" >/dev/null 2>&1 </dev/null &
-      - id: env
-        uses: ./.github/actions/rust-env
-        with:
-          cache_prefix: gpui-macos-v3
-          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          metal: "if-needed"
-          restore_times: "false"
-      - &finish-macos-sources
-        name: Finish macOS checkout and restore source timestamps
-        run: |
-          set -euo pipefail
-          status="$RUNNER_TEMP/sources.status"
-          until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
-          cat "$RUNNER_TEMP/sources.log"
-          [[ -f "$status" ]] || { echo "::error::macOS source checkout timed out"; exit 1; }
-          [[ $(<"$status") == 0 ]] || { echo "::error::macOS source checkout failed"; exit 1; }
-          python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
-      - name: Check cached Metal shaders
-        env:
-          XCODE: ${{ steps.env.outputs.xcode_build }}
-          METAL_STAMP: ${{ steps.env.outputs.metal_stamp }}
-        run: &check-metal |
-          if [[ ! -x scripts/ci/metal-fallback/xcrun ]] || ! python3 -I scripts/ci/metal-inputs.py cached "$METAL_STAMP"; then
-            scripts/ci/metal-toolchain.sh
-          else
-            echo "$GITHUB_WORKSPACE/scripts/ci/metal-fallback" >> "$GITHUB_PATH"
-          fi
       - name: Native tests
         env:
+          GPUI_MACOS_SELECTORS: ${{ steps.selectors.outputs.path }}
           GPUI_TESTS_DEADLINE: 2400
           ALL_TESTS: ${{ needs.plan.outputs.macos_all_tests == 'true' && '--all-tests' || '' }}
           VISUAL: ${{ needs.plan.outputs.macos_visual == 'true' && '--visual' || '' }}
           ATTACHED: ${{ needs.plan.outputs.macos_attached == 'true' && '--attached' || '' }}
           GPUI_FFMPEG_STATUS: ${{ needs.plan.outputs.macos_attached == 'true' && format('{0}/ffmpeg-install.status', runner.temp) || '' }}
           GPUI_FFMPEG_LOG: ${{ needs.plan.outputs.macos_attached == 'true' && format('{0}/ffmpeg-install.log', runner.temp) || '' }}
-          UNIFY_CRATES: ${{ steps.env.outputs.main_lock_hit == 'true' && needs.plan.outputs.full != 'true' && needs.plan.outputs.macos_unify_crates_csv || '' }}
+          UNIFY_CRATES: >-
+            ${{ needs.plan.outputs.full != 'true' && (steps.env.outputs.main_lock_hit == 'true' ||
+            (needs.plan.outputs.macos_all_tests != 'true' && contains(format(',{0},', env.GPUI_CRATES), ',ardia-app,')))
+            && needs.plan.outputs.macos_unify_crates_csv || '' }}
           PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
         run: |
           . scripts/lib/releases.sh
@@ -906,9 +991,15 @@ jobs:
           overwrite: true
           retention-days: 7
       - id: film-bundle
-        if: ${{ steps.brew-meta.outputs.week != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.brew-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.brew-meta.outputs.week != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.brew-cache.outcome == 'success' && steps.brew-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
-        run: bash scripts/ci/gpui-film-tools.sh
+        run: |
+          cached="$HOME/.cache/gpui-film-tools"
+          if [[ /opt/homebrew/bin/ffmpeg -ef "$cached/ffmpeg" && /opt/homebrew/bin/ffprobe -ef "$cached/ffprobe" ]]; then
+            exit 0
+          fi
+          rm -rf "$cached"
+          bash scripts/ci/gpui-film-tools.sh
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.film-bundle.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -924,29 +1015,52 @@ jobs:
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
           crates: ${{ env.GPUI_CRATES }}
-      - id: bundle-cache
+      - id: bundle-probe
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_macos_bundle == 'true'
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           lookup-only: true
-          path: |
+          path: &bundle-paths |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-${{ steps.env.outputs.lock }}-bundle
+          key: &bundle-key gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-${{ steps.env.outputs.lock }}-bundle
+      - id: isolate-native
+        if: steps.bundle-probe.outcome == 'success' && steps.bundle-probe.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: mv target "$RUNNER_TEMP/native-target"
+      - id: bundle-cache
+        if: steps.isolate-native.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *bundle-paths
+          key: *bundle-key
+          restore-keys: gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-
       - id: warm-bundle
         name: Warm the default app features for PR bundles
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-cache.outcome == 'success' && steps.bundle-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         timeout-minutes: 10
+        env:
+          MATCHED: ${{ steps.bundle-cache.outputs.cache-matched-key }}
         run: |
+          if [[ -z "$MATCHED" ]]; then
+            if [[ -d target ]]; then mv target "$RUNNER_TEMP/incomplete-target"; fi
+            mv "$RUNNER_TEMP/native-target" target
+          else
+            find . \( -path ./.git -o -path ./target \) -prune -o -exec touch -ch {} +
+            python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
+          fi
           . scripts/lib/releases.sh
           MACOSX_DEPLOYMENT_TARGET="$(app_version_setting ARDIA_MIN_MACOS)"
           export MACOSX_DEPLOYMENT_TARGET
-          ARDIA_LINK_CHROMIUM_FRAMEWORK="" cargo build --locked -p ardia-app
+          ARDIA_LINK_CHROMIUM_FRAMEWORK="" cargo build --locked -p ardia-app --message-format=json-render-diagnostics > "$RUNNER_TEMP/bundle.jsonl"
+          python3 -I scripts/ci/gpui-tests.py prune-bundle "$RUNNER_TEMP/bundle.jsonl"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.warm-bundle.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 5
@@ -968,7 +1082,7 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_INCREMENTAL: "false"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       GPUI_CRATES: >-
@@ -998,8 +1112,12 @@ jobs:
         run: *check-metal
       - name: macOS Clippy
         env:
-          GPUI_CRATES: *warm-lint-crates
+          GPUI_CRATES: ${{ github.event_name == 'pull_request' && needs.plan.outputs.full != 'true' && steps.env.outputs.matched_key != '' && env.WARM_LINT_CRATES || env.GPUI_CRATES }}
+          GPUI_MACOS_CLIPPY_INCREMENTAL: "1"
         run: |
+          if [[ -d target/clippy-incremental ]]; then
+            mv target/clippy-incremental target/debug/incremental
+          fi
           . scripts/lib/releases.sh
           MACOSX_DEPLOYMENT_TARGET="$(app_version_setting ARDIA_MIN_MACOS)"
           export MACOSX_DEPLOYMENT_TARGET
@@ -1042,7 +1160,10 @@ jobs:
           XCODE: ${{ steps.env.outputs.xcode_build }}
           METAL_STAMP: ${{ steps.env.outputs.metal_stamp }}
         run: *check-metal
-      - run: GPUI_CHECKS_OUT="$RUNNER_TEMP/gpui-app" scripts/gpui-checks.sh bundle
+      - name: Build the app bundle
+        env:
+          GPUI_BUNDLE_MESSAGES: ${{ steps.env.outputs.save == 'true' && format('{0}/bundle.jsonl', runner.temp) || '' }}
+        run: GPUI_CHECKS_OUT="$RUNNER_TEMP/gpui-app" scripts/gpui-checks.sh bundle
       - name: Package the app as a dmg
         if: github.event_name == 'pull_request'
         env:
@@ -1054,8 +1175,9 @@ jobs:
           set -euo pipefail
           volume="Ardia-PR-$PR"
           built=$(git rev-parse HEAD)
-          mkdir -p "$RUNNER_TEMP/dmg-notes"
-          readme="$RUNNER_TEMP/dmg-notes/README.txt"
+          stage=$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")
+          mv "$RUNNER_TEMP/gpui-app/Ardia.app" "$stage/"
+          readme="$stage/README.txt"
           cat > "$readme" <<EOF
           Ardia Dev for pull request $PR: built from $built, its head
           $HEAD_SHA merged into its base branch
@@ -1079,12 +1201,21 @@ jobs:
             xattr -d com.apple.quarantine Ardia-$HEAD_SHA.dmg
           EOF
           for attempt in 1 2 3; do
-            hdiutil create -quiet -volname "$volume" -srcfolder "$RUNNER_TEMP/gpui-app/Ardia.app" -srcfolder "$readme" -ov -format UDZO -imagekey zlib-level=1 "$DMG" && break
-            [ "$attempt" = 3 ] && { echo "::error::hdiutil create failed 3 times"; exit 1; }
-            echo "::warning::hdiutil create failed on attempt $attempt, retrying"
+            if [[ "$attempt" == 1 ]]; then
+              diskutil image create from --format ULFO --volumeName "$volume" "$stage" "$DMG" && break
+            else
+              hdiutil create -quiet -volname "$volume" -srcfolder "$stage/Ardia.app" -srcfolder "$readme" -ov -format ULFO "$DMG" && break
+            fi
+            [ "$attempt" = 3 ] && { echo "::error::DMG creation failed 3 times"; exit 1; }
+            echo "::warning::DMG creation failed on attempt $attempt, retrying"
             sleep $((attempt * 5))
           done
           hdiutil verify -quiet "$DMG"
+          mount=$(mktemp -d "$RUNNER_TEMP/mount.XXXXXX")
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mount" "$DMG"
+          trap 'hdiutil detach -quiet "$mount"' EXIT
+          cmp "$readme" "$mount/README.txt"
+          codesign --verify --deep --strict "$mount/Ardia.app"
           {
             echo "### macOS dmg: $ARTIFACT, $(du -h "$DMG" | awk '{ print $1 }')"
             echo
@@ -1101,6 +1232,9 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 14
+      - name: Prune the bundle cache
+        if: steps.env.outputs.save == 'true'
+        run: python3 -I scripts/ci/gpui-tests.py prune-bundle "$RUNNER_TEMP/bundle.jsonl"
       - uses: ./.github/actions/rust-cache-save
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
@@ -1123,6 +1257,7 @@ jobs:
       CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       CARGO_TARGET_DIR: /home/runner/.gpui-cache/windows-lint/target
       CARGO_HOME: /home/runner/.gpui-cache/windows-lint/cargo
+      RUSTUP_HOME: /home/runner/.gpui-cache/windows-lint/rustup
       XWIN_CACHE_DIR: /home/runner/.gpui-cache/windows-lint/cargo-xwin
       GPUI_CRATES: >-
         ${{ (needs.plan.outputs.full == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
@@ -1163,7 +1298,11 @@ jobs:
         name: Prepare Windows lint cache directories
         run: |
           set -euo pipefail
-          mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME/bin" "$XWIN_CACHE_DIR"
+          sticky="${CARGO_TARGET_DIR%/target}"
+          mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME/bin" "$RUSTUP_HOME" "$XWIN_CACHE_DIR" "$sticky/xwin-apt"
+          if [ -d "$HOME/.rustup" ] && [ ! -L "$HOME/.rustup" ] && [ -z "$(ls -A "$RUSTUP_HOME" 2>/dev/null)" ]; then
+            cp -a "$HOME/.rustup/." "$RUSTUP_HOME/"
+          fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           if [ -n "$(find "$XWIN_CACHE_DIR" -maxdepth 4 -type d -name crt 2>/dev/null)" ]; then
             echo "xwin_warm=true" >> "$GITHUB_OUTPUT"
@@ -1179,6 +1318,9 @@ jobs:
       - name: Start cross-compile tools install for cargo-xwin
         env:
           ARDIA_APT_EATMYDATA: "1"
+          ARDIA_APT_CACHE: /home/runner/.gpui-cache/windows-lint/xwin-apt
+          ARDIA_APT_OFFLINE: "1"
+          ARDIA_APT_CACHE_READ_ONLY: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && 'true' || 'false' }}
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/xwin-tools.log"
@@ -1204,7 +1346,7 @@ jobs:
         if: steps.cache-prep.outputs.xwin_warm != 'true' && steps.xwin-cache.outputs.cache-hit == 'true'
         run: cp -a "$RUNNER_TEMP/cargo-xwin/." "$XWIN_CACHE_DIR/"
       - if: steps.cache-prep.outputs.cargo_xwin_warm != 'true'
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112
         with:
           tool: cargo-xwin@0.23.1
       - name: Persist cargo-xwin binary in sticky disk
@@ -1233,7 +1375,7 @@ jobs:
           log="$RUNNER_TEMP/xwin-tools.log"
           status="$RUNNER_TEMP/xwin-tools.status"
           deadline=$((SECONDS + 600))
-          until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 1; done
+          until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 0.25; done
           [ -f "$log" ] && cat "$log"
           if [ ! -f "$status" ]; then
             echo "::error::cross-compile tools install did not finish in 10 minutes"
@@ -1372,6 +1514,13 @@ jobs:
             /scripts/ci/gpui-tests.py
             /scripts/ci/rustup.sh
             /scripts/ci/tune-runner.sh
+      - name: Start minimal Rust before source checkout and cache action downloads
+        id: windows-rust
+        run: |
+          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          [[ $channel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          TOOLCHAIN="$channel" bash .github/actions/rust-env/toolchain.sh --start
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - name: Check out Windows sources during Rust cache restore
         env:
           WINDOWS_SOURCES: |
@@ -1436,6 +1585,8 @@ jobs:
         with:
           cache_prefix: gpui-windows-v4
           cache_toolchain: "false"
+          toolchain: ${{ steps.windows-rust.outputs.channel }}
+          toolchain_started: "true"
           skip_defender: "true"
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           use_lld: "true"
@@ -1471,6 +1622,12 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 7
+      - name: Enable long-distance compression for the Windows Cargo cache
+        if: steps.env.outputs.save == 'true'
+        run: |
+          if command -v zstd.exe >/dev/null; then
+            echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"
+          fi
       - uses: ./.github/actions/rust-cache-save
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
@@ -1562,6 +1719,7 @@ jobs:
             try { Add-MpPreference -ExclusionPath @($buildRoot) -ErrorAction Stop } catch {}
           }
       - name: Tests and harnesses
+        timeout-minutes: 18
         env:
           GPUI_TESTS_DEADLINE: 900
           GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures

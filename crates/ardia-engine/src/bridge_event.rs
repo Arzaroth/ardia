@@ -39,6 +39,13 @@ fn number(event: &Value, field: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn positive(event: &Value, field: &str) -> Option<f64> {
+    event
+        .get(field)
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n > 0.0)
+}
+
 fn integer(event: &Value, field: &str) -> i32 {
     event
         .get(field)
@@ -309,7 +316,14 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             url: Some(text(event, "url")).filter(|url| !url.is_empty())?,
         },
         "reopen" => EngineEvent::DockReopen,
-        "openWindow" => EngineEvent::WindowRequested,
+        "openWindow" => EngineEvent::WindowRequested {
+            private: flag(event, "private"),
+            urls: list(event, "urls")
+                .iter()
+                .filter_map(|url| url.as_str().map(str::to_owned))
+                .collect(),
+            activation: LinkActivation::from_wire(event.get("activationToken"), event.get("focus")),
+        },
         "menuCommand" => EngineEvent::MenuCommand {
             command: text(event, "command"),
             arg: optional_text(event, "arg"),
@@ -490,6 +504,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
                 width: number(event, "width"),
                 height: number(event, "height"),
             },
+            content_scale: positive(event, "scale"),
         },
         "resizeAck" => EngineEvent::ResizeAcked {
             tab,
@@ -573,6 +588,27 @@ mod tests {
 
     fn decoded(value: Value) -> Option<EngineEvent> {
         decode_bridge_event(&value.to_string())
+    }
+
+    #[test]
+    fn a_preferred_size_carries_the_scale_the_engine_draws_it_at() {
+        let size = |event: Value| match decoded(event) {
+            Some(EngineEvent::PreferredSizeChanged {
+                size,
+                content_scale,
+                ..
+            }) => (size.width, size.height, content_scale),
+            other => panic!("not a preferred size: {other:?}"),
+        };
+        let event = |scale: Value| json!({ "event": "preferredSize", "tab": 7, "width": 320, "height": 480, "scale": scale });
+        assert_eq!(size(event(json!(1.1))), (320.0, 480.0, Some(1.1)));
+        for unusable in [json!(0), json!(-1.5), json!("1.1"), Value::Null] {
+            assert_eq!(size(event(unusable)), (320.0, 480.0, None));
+        }
+        assert_eq!(
+            size(json!({ "event": "preferredSize", "tab": 7, "width": 320, "height": 480 })),
+            (320.0, 480.0, None)
+        );
     }
 
     #[test]
@@ -910,7 +946,31 @@ mod tests {
         );
         assert_eq!(
             decoded(json!({"event": "openWindow"})),
-            Some(EngineEvent::WindowRequested)
+            Some(EngineEvent::WindowRequested {
+                private: false,
+                urls: Vec::new(),
+                activation: Default::default()
+            })
+        );
+        assert_eq!(
+            decoded(json!({
+                "event": "openWindow",
+                "private": true,
+                "urls": ["https://a", 3, "https://b"]
+            })),
+            Some(EngineEvent::WindowRequested {
+                private: true,
+                urls: vec!["https://a".into(), "https://b".into()],
+                activation: Default::default()
+            })
+        );
+        assert_eq!(
+            decoded(json!({"event": "openWindow", "private": "yes"})),
+            Some(EngineEvent::WindowRequested {
+                private: false,
+                urls: Vec::new(),
+                activation: Default::default()
+            })
         );
         assert_eq!(
             decoded(json!({"event": "openUrls", "urls": ["https://a", 3]})),

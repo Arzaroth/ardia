@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use crate::platform::profiling as platform;
 
 pub fn start(data_dir: &Path) {
+    attach_main_loop();
     let mode = ardia_profile::Mode::from_env(std::env::var(ardia_profile::ENV).ok().as_deref());
     if !ardia_profile::start(mode, Some(data_dir)) {
         return;
@@ -17,6 +18,15 @@ pub fn start(data_dir: &Path) {
         Arc::new(submit),
     );
     ardia_profile::set_action_in_flight(action_in_flight);
+}
+
+fn attach_main_loop() {
+    if let Some(hooks) = ardia_profile::host_main_loop_hooks() {
+        gpui::main_loop::observe_main_loop(gpui::main_loop::MainLoopObserver {
+            woke: hooks.woke,
+            waiting: hooks.waiting,
+        });
+    }
 }
 
 pub fn action_in_flight() -> &'static str {
@@ -57,7 +67,11 @@ fn submit(event: &'static str, mut fields: Map<String, Value>, epoch: &str) {
         return;
     }
     match event {
-        ardia_profile::report::FPS_EVENT | ardia_profile::report::SLOW_FRAME_EVENT => {
+        ardia_profile::report::FPS_EVENT
+        | ardia_profile::report::SLOW_FRAME_EVENT
+        | ardia_profile::expect::STUCK_EVENT
+        | ardia_profile::expect::GATE_EVENT
+        | ardia_profile::expect::FRUSTRATION_EVENT => {
             ardia_telemetry::capture_urgent_for(event, fields, &gathered);
             return;
         }
@@ -81,11 +95,11 @@ fn submit(event: &'static str, mut fields: Map<String, Value>, epoch: &str) {
 }
 
 pub fn observe_keys(cx: &mut App) {
+    platform::watch_app_active(cx.background_executor());
     if !ardia_profile::ENABLED {
         return;
     }
     platform::watch_input_waits();
-    platform::watch_app_active();
     cx.intercept_keystrokes(|_, window, _| {
         ardia_profile::keystroke_began();
         ardia_profile::note_window_input(window.window_handle().window_id().as_u64());

@@ -37,6 +37,7 @@ chromium chromium-capture-wake-lock-awake-only.patch
 chromium chromium-fullscreen-ignores-own-capture.patch
 chromium chromium-device-emulation-size-reset.patch
 chromium chromium-devtools-find-detach-keeps-selection.patch
+chromium chromium-devtools-device-mode-first-fit.patch
 chromium chromium-extension-install-prompt-hook.patch
 chromium chromium-action-popup-hook.patch
 chromium chromium-linux-settings-overrides.patch linux,win
@@ -130,6 +131,7 @@ chromium chromium-background-instance-no-default-handlers.patch mac
 chromium chromium-apple-passwords-host-skipped.patch mac
 chromium chromium-extension-renderer-relaunch.patch mac
 chromium chromium-extension-tab-move-closing-window.patch
+chromium chromium-extension-app-windows.patch linux
 chromium chromium-webstore-icon-optional.patch
 chromium chromium-enterprise-context-info.patch
 chromium chromium-password-store-conditional-writes.patch
@@ -166,6 +168,7 @@ chromium chromium-linux-ime-password-copies.patch linux
 chromium chromium-linux-floating-windows.patch linux
 chromium chromium-linux-hosted-browser-windows.patch linux
 chromium chromium-linux-wayland-hosted-pages.patch linux
+chromium chromium-linux-wayland-tab-drag.patch linux
 
 chromium chromium-blink-page-snapshot.patch
 chromium chromium-agent-tab-interceptors.patch
@@ -175,6 +178,7 @@ chromium chromium-ardia-container-partitions.patch
 chromium chromium-adaptive-dark-web-content.patch
 chromium chromium-hidden-document-pip-focus.patch
 chromium chromium-extension-tab-opener.patch
+chromium chromium-extension-tab-activation.patch linux
 chromium chromium-hidden-window-navigate.patch
 chromium chromium-hosted-link-preview.patch linux
 chromium chromium-idle-timers-off.patch mac,linux

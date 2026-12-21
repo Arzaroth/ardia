@@ -10,7 +10,6 @@ use ardia_ui::look::system_dark;
 use ardia_ui::primitives::theme_bridge::hsla;
 use ardia_ui::primitives::tokens::typography::TextRole;
 use ardia_ui::{OpenWindowTarget, UiHost, UtilityWindowKind};
-use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, ExternalWindowHandle, IntoElement,
     ParentElement, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds,
@@ -25,6 +24,7 @@ mod downloads;
 mod effects;
 mod images;
 mod pump;
+pub(crate) use pump::{WakeReceiver, wake_channel};
 mod utility;
 
 pub(crate) use backend::ShellBackend;
@@ -140,7 +140,8 @@ fn open_placeholder_with_focus(
         window,
         title: SharedString::from(title.to_owned()),
     };
-    let handle = cx.open_window(options, move |_, cx| {
+    let handle = cx.open_window(options, move |window, cx| {
+        ardia_ui::window_health::watch_frames(window);
         cx.new(move |cx| {
             cx.on_release(|view: &mut PlaceholderView, _| {
                 crate::window_roles::forget_floating(view.window.as_ref())
@@ -154,6 +155,8 @@ fn open_placeholder_with_focus(
 
 fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
     cx.on_window_closed(move |cx, closed| {
+        crate::window_watch::closed(closed);
+        crate::mouse_shortcuts::forget_settings_window(closed);
         Shell::window_closed(&coordinator, closed);
         if let Some(window) = coordinator.state_window_for_gpui(closed) {
             coordinator.unregister_gpui_window(window);
@@ -179,6 +182,7 @@ pub struct Shell {
     onboarding_waits: Option<UtilityWindowKind>,
     pending_focus: Option<(WindowId, Option<String>)>,
     interface_scale: f32,
+    health_refreshed: Option<std::time::Instant>,
 }
 
 pub(crate) const INPUT_WINDOWS: [&str; 5] = [
@@ -204,6 +208,7 @@ impl Shell {
             onboarding_waits: None,
             pending_focus: None,
             interface_scale: ardia_ui::scale::current(),
+            health_refreshed: None,
         }
     }
 
@@ -246,7 +251,9 @@ impl Shell {
 
     pub fn run_pump(&mut self, cx: &mut App) -> bool {
         follow_platform_focus(&self.coordinator, cx);
+        crate::window_watch::pumped(&self.coordinator, &mut self.health_refreshed, cx);
         self.follow_key_utility(cx);
+        crate::window_looks::follow_window_looks(&self.coordinator, cx);
         self.follow_interface_scale(cx);
         if self.apply_effects(cx) {
             return true;
@@ -369,6 +376,7 @@ impl Shell {
                 }
             }
         };
+        crate::window_watch::opened(handle, crate::window_watch::category(kind), cx);
         crate::window_roles::mark_browser_window(handle, &window, kind, cx);
         self.coordinator
             .register_gpui_window(window.clone(), handle);
@@ -429,10 +437,13 @@ pub const WINDOWS_APP_NAME: &str = "Ardia";
 pub fn install(
     cx: &mut App,
     coordinator: Arc<AppCoordinator>,
-    wakes: UnboundedReceiver<()>,
+    wakes: WakeReceiver,
     mode: ShellMode,
 ) {
     Shell::install_identity(cx);
+    if !ardia_platform::scheduling::ThreadRole::Interactive.apply() {
+        log::debug!("the host kept the UI thread at its existing priority");
+    }
     images::install(cx);
     let icons = coordinator.weak();
     ardia_ui::primitives::favicon::start_data_uri_decoder(cx, move |uri, theme| {

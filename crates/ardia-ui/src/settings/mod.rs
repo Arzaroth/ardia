@@ -347,6 +347,7 @@ impl SettingsWindowView {
                 crate::scale::sync(&this.state, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.host.window_activation_changed();
                 this.report_pane(window.is_window_active());
                 this.window_active = crate::window::looks_active(window);
                 if window.is_window_active() && this.pane == Pane::Automations {
@@ -2689,6 +2690,7 @@ impl SettingsWindowView {
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
         self.menu_viewport = window.viewport_size();
+        extras::pairing_probe::ensure_pairing_probe(self, cx);
         let blocks = panes::content(self);
         div()
             .id("settings-window")

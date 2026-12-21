@@ -291,6 +291,10 @@ pub fn main() {
             link_drop::shoot_a_link_dropped_on_the_sidebar,
         ),
         ("chrome-file-drop", link_drop::film_files_dropped_on_chrome),
+        (
+            "sidebar-link-drop-folders",
+            link_drop::shoot_link_drops_on_folders_and_dividers,
+        ),
         ("sidebar-text-size", sidebar_text::film_sidebar_text_sizes),
         (
             "little-ardia-app-link",
@@ -299,6 +303,10 @@ pub fn main() {
         (
             "settings-languages",
             settings::shoot_settings_in_each_language,
+        ),
+        (
+            "new-tab-command-bar-settings",
+            settings::shoot_new_tab_command_bar,
         ),
         (
             "browser-languages",
@@ -510,6 +518,10 @@ pub fn main() {
         (
             "on-launch-settings",
             settings::shoot_the_on_launch_choices_in_settings,
+        ),
+        (
+            "look-previews",
+            settings::shoot_the_look_previews_per_profile_color,
         ),
         ("pip-caption-settings", settings::shoot_pip_caption_settings),
         (

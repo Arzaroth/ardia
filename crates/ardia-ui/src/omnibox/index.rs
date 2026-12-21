@@ -1,5 +1,7 @@
 use super::{CommandPanel, HostsCache, IndexCache, IndexKey, IndexedState};
 use super::{OpenTabRow, PanelKey};
+use ardia_profile::expect::{self, Kind};
+use ardia_profile::gate::{Gate, Held, hold};
 use ardia_state::history::History;
 use ardia_state::{BrowserState, WindowId};
 use std::sync::{Arc, OnceLock};
@@ -11,8 +13,41 @@ impl gpui::EventEmitter<IndexReady> for super::TextInput {}
 #[derive(Default)]
 pub(super) struct PendingIndex {
     keys: Vec<PanelKey>,
+    held: Option<Held>,
+    submit: SubmitWait,
     pub selection: Option<usize>,
     pub keyword: Option<ardia_state::omnibox::site_search::KeywordBySpace>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SubmitWait(Option<u64>);
+
+impl SubmitWait {
+    pub(super) fn settled(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Clone for SubmitWait {
+    fn clone(&self) -> Self {
+        SubmitWait(None)
+    }
+}
+
+impl PartialEq for SubmitWait {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SubmitWait {}
+
+impl Drop for SubmitWait {
+    fn drop(&mut self) {
+        if let Some(window) = self.0.take() {
+            expect::cancel_window(Kind::SubmitNavigate, window);
+        }
+    }
 }
 
 const BACKGROUND_ROWS: usize = 256;
@@ -157,7 +192,7 @@ impl CommandPanel {
         static PREWARM: std::sync::Once = std::sync::Once::new();
         PREWARM.call_once(|| {
             cx.background_executor()
-                .spawn(async {
+                .spawn_with_priority(gpui::Priority::Low, async {
                     let _ = super::Bangs::bundled();
                 })
                 .detach();
@@ -199,7 +234,7 @@ impl CommandPanel {
         let (cache, old) = self.prepare_index(state, window);
         if let Some(old) = old {
             cx.background_executor()
-                .spawn(async move { drop(old) })
+                .spawn_with_priority(gpui::Priority::Low, async move { drop(old) })
                 .detach();
         }
         if let Some(data) = cache.data.get() {
@@ -224,11 +259,13 @@ impl CommandPanel {
         }
         let data = Arc::clone(&cache.data);
         let source = state.clone();
-        let build = cx.background_executor().spawn(async move {
-            if Arc::strong_count(&data) > 1 {
-                let _ = data.set(IndexedState::build(&source, &profile));
-            }
-        });
+        let build = cx
+            .background_executor()
+            .spawn_with_priority(gpui::Priority::Low, async move {
+                if Arc::strong_count(&data) > 1 {
+                    let _ = data.set(IndexedState::build(&source, &profile));
+                }
+            });
         cx.spawn(async move |cx| {
             build.await;
             let _ = input.update(cx, |_, cx| cx.emit(IndexReady));
@@ -253,7 +290,32 @@ impl CommandPanel {
             return false;
         };
         pending.keys.push(key);
+        pending.held.get_or_insert_with(|| hold(Gate::OmniboxIndex));
         true
+    }
+
+    pub(crate) fn await_submit(&mut self, window: u64) {
+        if let Some(pending) = self.pending_index.as_mut().filter(|p| !p.keys.is_empty()) {
+            pending.submit.0 = Some(window);
+        } else if let Some(provider) = &mut self.provider_enter {
+            provider.submit.0 = Some(window);
+        }
+    }
+
+    pub(crate) fn submit_waiting(&self) -> Option<expect::Stage> {
+        if self.queued_keys() > 0 {
+            Some(expect::Stage::Queued)
+        } else {
+            self.provider_enter
+                .as_ref()
+                .map(|_| expect::Stage::Provider)
+        }
+    }
+
+    pub(crate) fn queued_keys(&self) -> usize {
+        self.pending_index
+            .as_ref()
+            .map_or(0, |pending| pending.keys.len())
     }
 
     pub(crate) fn resume_index(
@@ -268,6 +330,8 @@ impl CommandPanel {
         self.prepare_suggestions(state, window, cx)?;
         let pending = self.pending_index.as_mut()?;
         let keys = std::mem::take(&mut pending.keys);
+        pending.held = None;
+        pending.submit.settled();
         let selection = pending.selection;
         let now = ardia_state::store::now_ms();
         if pending.keyword.is_some() {
@@ -287,5 +351,97 @@ impl CommandPanel {
         self.pending_index
             .as_ref()
             .is_some_and(|p| p.keyword.is_some())
+    }
+}
+
+#[cfg(test)]
+mod submit_wait_tests {
+    use super::*;
+    use ardia_profile::expect::{Category, Surface};
+
+    const ENTER: PanelKey = PanelKey::Enter {
+        meta: false,
+        alt: false,
+        shift: false,
+        ctrl: false,
+    };
+
+    fn queued_submit(panel: &mut CommandPanel, window: u64) {
+        expect::expect(
+            Kind::SubmitNavigate,
+            Surface {
+                category: Category::Private,
+                window,
+            },
+        )
+        .expect("the registry has room");
+        panel.defer_rows();
+        assert!(panel.queue_key(ENTER));
+        panel.await_submit(window);
+    }
+
+    #[gpui::test]
+    fn a_second_enter_while_a_provider_answers_keeps_the_first_submit_waiting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let window = u64::MAX - 10;
+            let mut panel = CommandPanel::new(cx);
+            panel.scope = Some(ardia_state::omnibox::site_search::SearchScope {
+                kind: ardia_state::omnibox::site_search::ScopeKind::Provider,
+                name: "provider".into(),
+                host: String::new(),
+                url: String::new(),
+                engine_id: None,
+                provider_id: Some("provider".into()),
+                custom_site_id: None,
+                brand_color: None,
+            });
+            panel.typed = "query".into();
+            let surface = Surface {
+                category: Category::Main,
+                window,
+            };
+            for _ in 0..2 {
+                expect::expect(Kind::SubmitNavigate, surface).expect("the registry has room");
+                assert!(panel.wait_for_provider_on_enter(super::super::Disposition::Current));
+                assert_eq!(panel.submit_waiting(), Some(expect::Stage::Provider));
+                panel.await_submit(window);
+            }
+            assert_eq!(
+                expect::cancel_window(Kind::SubmitNavigate, window),
+                1,
+                "replacing the provider wait must not cancel the submit it carries"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn dismissing_or_resetting_the_bar_cancels_the_submit_its_queue_held(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut panel = CommandPanel::new(cx);
+            queued_submit(&mut panel, u64::MAX - 1);
+            panel.close();
+            assert_eq!(expect::cancel_window(Kind::SubmitNavigate, u64::MAX - 1), 0);
+
+            queued_submit(&mut panel, u64::MAX - 2);
+            panel.reset_bar();
+            assert_eq!(expect::cancel_window(Kind::SubmitNavigate, u64::MAX - 2), 0);
+
+            queued_submit(&mut panel, u64::MAX - 3);
+            panel.pending_index = None;
+            assert_eq!(expect::cancel_window(Kind::SubmitNavigate, u64::MAX - 3), 0);
+
+            queued_submit(&mut panel, u64::MAX - 4);
+            panel.pending_index.as_mut().unwrap().submit.0 = None;
+            panel.close();
+            assert_eq!(
+                expect::cancel_window(Kind::SubmitNavigate, u64::MAX - 4),
+                1,
+                "a submit the index already replayed stays with the replay"
+            );
+        });
     }
 }

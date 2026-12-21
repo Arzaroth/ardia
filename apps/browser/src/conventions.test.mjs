@@ -24,7 +24,7 @@ import {
 } from "../scripts/conventions/houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "expiring-skip"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
 const GENERATED = new Set([
   "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-core.js",
@@ -513,6 +513,13 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   const sourced = new Set([...src.matchAll(SOURCES_HELP)].map((match) => match[1]).filter((name) => helpPrinters.has(name)));
   const { stray, codeAndStrings, code, parts } = scanFile(src, lang, { codeInStrings: structural, helpPrinters: sourced, path });
   add("comments", path, stray.length);
+  if (lang === "docker") {
+    const stages = new Set(["scratch"]);
+    for (const [, image, alias] of src.matchAll(/^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim)) {
+      if (!stages.has(image.toLowerCase()) && !/@sha256:[a-f0-9]{64}$/.test(image)) add("docker-digest", path, 1);
+      if (alias) stages.add(alias.toLowerCase());
+    }
+  }
   houseRules(path, src, lang, parts, add, markers);
   if (ANDROID_SOURCE.test(path) && !HOUSE_TEST_FILE.test(path) && lineCount(src) > SIZE_CAP.native) add("size", path, 1);
   if (!structural) return;
@@ -798,6 +805,20 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\n// a note\nimport PackageDescription\n"), { comments: 1 });
   });
 
+  for (const path of [
+    "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchProxy.swift",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchProxy.swift",
+  ]) {
+    test(`ResearchProxy listener binds IPv4 loopback without acceptLocalOnly in ${path}`, () => {
+      const { code } = scanFile(repoFile(path), "swift");
+      assert.doesNotMatch(code, /\.\s*acceptLocalOnly\b/);
+      assert.match(
+        code,
+        /\b(\w+)\.requiredLocalEndpoint = \.hostPort\(host: \.ipv4\(\.loopback\), port: \.any\)\s+let \w+ = try NWListener\(using: \1\)/,
+      );
+    });
+  }
+
   test("a closing JSX tag doesn't hide a comment after it", () => {
     assert.deepEqual(violationsOf("packages/phone/src/Hello.tsx", "<Text>Hello</Text>; // comment\n"), { comments: 1 });
   });
@@ -984,6 +1005,12 @@ if (ARGS.includes("--expired")) {
     assert.equal(house(".github/workflows/hello.yml", 'jobs:\n  a:\n    steps:\n      - run: "echo preparing\\nsleep 1"\n').sleeps, 1);
     const jobs = ["jobs:", "  a:", "    defaults:", "      run:", "        shell: pwsh", "    steps:", "      - run: Start-Sleep 1", "  b:", "    steps:", "      - run: Start-Sleep 1", ""].join("\n");
     assert.equal(house(".github/workflows/hello.yml", jobs).sleeps, 1);
+  });
+  test("each external Dockerfile base image needs a SHA-256 digest", () => {
+    const check = (src) => violationsOf("apps/hello/Dockerfile", src);
+    assert.deepEqual(check("FROM node:24-alpine AS builder\nFROM node:24-alpine AS runner"), { "docker-digest": 2 });
+    assert.deepEqual(check("from --platform=linux/arm64 node:26@sha256:abc"), { "docker-digest": 1 });
+    assert.deepEqual(check("FROM node@sha256:" + "a".repeat(64) + " AS builder\nFROM builder\nFROM scratch"), {});
   });
   test("TOML, GN, Ruby and Dockerfile comments count outside strings", () => {
     assert.equal(house("packages/hello/Cargo.toml", 'name = "a#b" # c\nlit = \'#d\'\n').comments, 1);

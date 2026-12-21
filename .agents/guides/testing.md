@@ -26,6 +26,8 @@ holds the rest.
 | Engine patches | `python3 engine/patches/series.py check` | The patch series reproduces the Chromium tree (`spec/engine/build.md`) |
 | Native perf | `node scripts/benchmarks/desktop/native-bench.mjs --app <Release app> --out <dir>` | Launch, idle, memory, tab and window latency; the release perf gate (`scripts/benchmarks/perf/README.md`) |
 
+For plugin restore measurements, add `--control <baseline app> --only launch --seed big --seed-plugin-journal` to the native benchmark. Both sides start each launch with an identical synthetic journal of 10,000 tab changes. Measure the regular one-tab template separately with `--only launch,idle --idle-one-tab --idle 15`. Run `--only launch --sample-startup --trace-startup startup,toplevel,loading,benchmark` separately to capture the first two seconds of native stacks from process discovery alongside the Chromium startup trace. Exclude instrumented launches from timing comparisons.
+
 ## CI
 
 - `checks.yml` starts only on the paths one of its jobs reads. The `which checks run` job uses a local Git diff
@@ -63,7 +65,8 @@ holds the rest.
 - CI runs on GitHub's free hosted runners; the [runner allowlist](ci-runners.md) names the Blacksmith exceptions.
   On fresh Mac releases, `gpui-smoke` and `gpui-invariants` consume the signed ZIP while `appcast-deltas` builds
   Sparkle updates on `macos-26`. Both `gpui-update-smoke` and `publish` require that feed.
-  `intel-launch` stays on `blacksmith-6vcpu-macos-27` for Rosetta 2 (#10622).
+  `intel-launch` stays on `blacksmith-6vcpu-macos-27` for Rosetta 2 (#10622). `engine-ci.yml` `main-mac` runs on
+  `blacksmith-6vcpu-macos-27` and overlaps `publish.sh` (using `AC_LOCK_ROOT=$dest/.locks`) with `mac_tree.sh pack`.
   Linux x64 uses 8 vCPUs for all `ci-package` builds, including full CI, and 16 vCPUs for versioned releases.
   Each non-release Linux display smoke runs on its own free runner.
   Versioned Linux builds fan out to three free native packaging jobs per CPU. The tar lane runs X11 and
@@ -326,14 +329,18 @@ On the 8-vCPU Windows runner, `GPUI Windows (x64) build` compiles the test binar
 once (`gpui-tests.py windows-build`), packs every test, harness and non-test binary, workspace cdylib and
 workspace build-script `OUT_DIR` (the `gpui_windows` debug shaders, the `fake_engine` DLL) into one zstd tar beside a
 `manifest.json` of their repo-relative paths, uploads the archive as `gpui-windows-tests`, and saves the cache.
-Windows and Linux pack the built executables while Cargo runs doctests. Both operations must finish before
-pruning the target or writing the manifest. The `GPUI Windows (x64) shard k` matrix jobs then run no Rust toolchain: each unpacks the archive
+Windows and Linux pack the built executables while Cargo runs doctests. Linux stages stripped copies as Cargo
+reports linked test executables. The final archive list still comes from the selected tests, harnesses and shared
+libraries. Both packing and doctests must finish before pruning the target or writing the manifest. Linux readers
+unmount the disposable overlay during upload and check the unmount result before sticky disk post actions.
+The `GPUI Windows (x64) shard k` matrix jobs run without a Rust toolchain. Each unpacks the archive
 into the same `D:\a\ardia\ardia` checkout (the binaries carry compiled-in `CARGO_MANIFEST_DIR` and `OUT_DIR`
 paths, so the manifest refuses any other root), lists the same chunks and runs chunk `k` of every `n`
 (`--archive ... --shard k/n`). Shard 1 reports the build's doctests, the second shard (or a lone one) runs the
 `gpui_windows` checks (window icon, foreign window shade, window frame, taskbar icon, file dialogs, shadow knockout,
 `GPUI_WINDOWS_CHECKS` in `gpui-tests.py`, each with its exact passing count) from the built lib test binary
-whenever `gpui_windows` is tested, and the last shard runs the attached harnesses. The `GPUI Windows shards` job
+whenever `gpui_windows` is tested. With two shards, the first runs `attached_windows` and the second runs the
+other harnesses. Larger matrices use `windows_shard_harnesses` to distribute them. The `GPUI Windows shards` job
 fails when the build or any shard failed, and checks the shard reports: one report from every shard, one shared
 test inventory, and every listed test passed on exactly one shard. A chunk that takes a minute or more prints its
 test names.
@@ -341,9 +348,12 @@ Every test process `gpui-tests.py` starts prints `==> start <label>` (the chunk'
 before it runs, and a heartbeat names each one still running every `GPUI_TESTS_HEARTBEAT` seconds (60). The
 Windows and Linux shard test steps and the macOS test step set `GPUI_TESTS_DEADLINE` well below their job's
 `timeout-minutes`. The budget counts from the job's first step (`GPUI_TESTS_JOB_STARTED`, set by the shared
-`job-clock` step), so setup time is included, and every child wait is capped by what remains of it. A hang therefore fails the step with
-`TIMEOUT ... hung in <test>`, the hung process tree, and the captured output, instead of a cancelled job whose
-log GitHub drops. nextest runs report slow tests by name and stop a test after five 60-second periods.
+`job-clock` step), so setup time is included. Ordinary timeouts report `TIMEOUT ... hung in <test>`, the process tree
+and captured output. Independent timers dump Python stacks and active children ten seconds after the deadline
+and force exit 124 after thirty seconds, even if cleanup stalls. Windows shards put Python in a kill-on-close
+Job Object before creating children. Only Python owns its handle, so exiting also terminates surviving descendants.
+The Windows step has its own 18-minute timeout covering shell setup and interpreter stalls.
+nextest runs report slow tests by name and stop a test after five 60-second periods.
 `gpui-tests.test.py` checks that each GPUI test step keeps its deadline at least 5 minutes under the job limit.
 The planner compares the Windows and Linux crate sets for each run. In `focused` mode, Linux covers
 all portable crates and Windows runs native tests, including `gpui_windows`. In `mixed` mode, Windows
