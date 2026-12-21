@@ -93,15 +93,24 @@ public struct Favicon: View {
 }
 
 #if canImport(UIKit)
-private enum FaviconLoader {
+public enum FaviconLoader {
   private static let cache: NSCache<NSString, UIImage> = {
     let cache = NSCache<NSString, UIImage>()
     cache.countLimit = 256
     return cache
   }()
   private static var failed = Set<String>()
+  private static var generation = 0
   private static var inFlight: [String: Task<UIImage?, Never>] = [:]
   private static let maxBytes = 512 * 1024
+
+  public static func forget() {
+    generation &+= 1
+    cache.removeAllObjects()
+    failed.removeAll()
+    inFlight.removeAll()
+    URLCache.shared.removeAllCachedResponses()
+  }
 
   static func cached(for pageURL: String?) -> UIImage? {
     guard let host = publicHost(for: pageURL) else { return nil }
@@ -124,7 +133,12 @@ private enum FaviconLoader {
       return nil
     }
     inFlight[host] = task
+    let started = generation
     let result = await task.value
+    guard started == generation else {
+      URLCache.shared.removeAllCachedResponses()
+      return nil
+    }
     inFlight[host] = nil
     if let result {
       cache.setObject(result, forKey: host as NSString)

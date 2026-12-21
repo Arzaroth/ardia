@@ -29,6 +29,14 @@ public final class SpotlightTabIndexer {
     }
   }
 
+  public func forgetAll() async -> Bool {
+    guard CSSearchableIndex.isIndexingAvailable() else { return true }
+    pending?.cancel()
+    await pending?.value
+    await reindex()
+    return SpotlightFingerprints.load(from: defaults)?.values.isEmpty ?? true
+  }
+
   func reindex() async {
     let current = SpotlightFingerprints.indexable(tabs())
     let fingerprints = SpotlightFingerprints.of(current)

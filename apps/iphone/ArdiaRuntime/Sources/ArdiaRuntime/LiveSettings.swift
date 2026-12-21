@@ -1,4 +1,5 @@
 import ArdiaCoreKit
+import ArdiaDesign
 import ArdiaSettings
 import ArdiaShell
 import Foundation
@@ -441,6 +442,7 @@ public final class LiveSettings: SettingsServices {
     if !types.isEmpty {
       await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: since ?? .distantPast)
     }
+    if choice.cache { FaviconLoader.forget() }
     return ok
   }
 }
