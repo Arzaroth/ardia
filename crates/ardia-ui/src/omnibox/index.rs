@@ -209,7 +209,9 @@ impl CommandPanel {
                 &indexed.index,
                 &state.tabs,
                 tab_rows(state, &profile),
-                Self::shown_tab(state, window),
+                self.came_from
+                    .as_ref()
+                    .or_else(|| Self::shown_tab(state, window)),
             );
         }
     }

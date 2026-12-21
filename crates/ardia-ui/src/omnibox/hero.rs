@@ -119,6 +119,7 @@ impl BrowserWindowView {
             .is_some_and(|w| w.kind == WindowKind::Incognito);
         let style = field_style(&self.look, Variant::Hero);
         let state = std::sync::Arc::clone(&self.state);
+        self.panel.came_from = self.fresh_tab_returns_to();
         self.panel.warm_index(&state, &self.window_id, cx);
         self.panel.open_hero(&state, &tab, style, window, cx);
         let opened = ardia_telemetry::ids::now_ms();

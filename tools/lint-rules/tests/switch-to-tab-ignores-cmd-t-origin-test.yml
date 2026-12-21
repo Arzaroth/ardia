@@ -1,0 +1,30 @@
+id: switch-to-tab-ignores-cmd-t-origin
+valid:
+  - |
+    fn suggest(&self, state: &BrowserState, window: &WindowId) {
+        options.current_tab = self.came_from.as_ref().or_else(|| Self::shown_tab(state, window));
+    }
+  - |
+    fn warm(&mut self, state: &BrowserState, window: &WindowId) {
+        self.session.prepare(&index, tabs, rows, self.came_from.as_ref().or_else(|| Self::shown_tab(state, window)));
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn shown(state: &BrowserState, window: &WindowId) -> Option<&TabId> {
+            CommandPanel::shown_tab(state, window)
+        }
+    }
+invalid:
+  - |
+    fn suggest(&self, state: &BrowserState, window: &WindowId) {
+        options.current_tab = Self::shown_tab(state, window);
+    }
+  - |
+    fn warm(&mut self, state: &BrowserState, window: &WindowId) {
+        self.session.prepare(&index, tabs, rows, Self::shown_tab(state, window));
+    }
+  - |
+    fn other(&self, state: &BrowserState, window: &WindowId) {
+        options.current_tab = other.as_ref().or_else(|| Self::shown_tab(state, window));
+    }

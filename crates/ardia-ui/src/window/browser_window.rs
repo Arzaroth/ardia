@@ -1067,6 +1067,7 @@ impl BrowserWindowView {
                 .fresh_tab
                 .take()
                 .filter(|fresh| fresh.untouched(&self.state, &self.window_id));
+            self.panel.came_from = self.fresh_tab_returns_to();
         }
         if let Some(before) = shown_before {
             let shown_now = self.shown_page_ids();
@@ -2326,6 +2327,7 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        self.panel.came_from = self.fresh_tab_returns_to();
         self.panel.warm_index(&state, &self.window_id, cx);
         if self.panel.idle() {
             self.panel.refresh(
@@ -3146,6 +3148,7 @@ impl BrowserWindowView {
             &self.window_id,
             previous,
         );
+        self.panel.came_from = self.fresh_tab_returns_to();
     }
 
     pub(crate) fn fresh_tab_returns_to(&self) -> Option<TabId> {
