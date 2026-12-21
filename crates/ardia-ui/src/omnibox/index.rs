@@ -119,15 +119,24 @@ impl CommandPanel {
         state.shown_page(window.as_str()).map(|t| &t.id)
     }
 
+    pub(crate) fn forget_origin_unless_shown(&mut self, state: &BrowserState, window: &WindowId) {
+        if self
+            .came_from
+            .as_ref()
+            .is_some_and(|origin| !origin_holds(origin, state, window))
+        {
+            self.came_from = None;
+        }
+    }
+
     pub(super) fn switch_exempt<'a>(
         came_from: &'a Option<super::CommandTOrigin>,
         state: &'a BrowserState,
         window: &WindowId,
     ) -> Option<&'a TabId> {
-        let shown = Self::shown_tab(state, window);
         match came_from {
-            Some(origin) if shown == Some(&origin.opened) => Some(&origin.from),
-            _ => shown,
+            Some(origin) if origin_holds(origin, state, window) => Some(&origin.from),
+            _ => Self::shown_tab(state, window),
         }
     }
 
@@ -364,6 +373,15 @@ impl CommandPanel {
             .as_ref()
             .is_some_and(|p| p.keyword.is_some())
     }
+}
+
+fn origin_holds(origin: &super::CommandTOrigin, state: &BrowserState, window: &WindowId) -> bool {
+    state
+        .shown_page(window.as_str())
+        .is_some_and(|shown| shown.id == origin.opened)
+        && state.tab(origin.opened.as_str()).is_some_and(|opened| {
+            opened.url.is_empty() || ardia_state::tabs::is_new_tab_url(&opened.url)
+        })
 }
 
 #[cfg(test)]

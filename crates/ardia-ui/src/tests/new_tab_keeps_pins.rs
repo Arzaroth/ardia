@@ -44,6 +44,7 @@ fn command_t_from_a_pinned_tab(
     }
     let label = format!("newTabOpens={opens} pin={pin:?} before={before:?} typed={typed}");
     let already = navigations(&browser).len();
+    let existing: Vec<TabId> = browser.state().tabs.keys().cloned().collect();
     browser.keys(cx, "cmd-t");
     let opened = browser.active();
     if opened != pinned {
@@ -78,21 +79,26 @@ fn command_t_from_a_pinned_tab(
             pinned_now.url
         ));
     }
+    let active = browser.active();
     let landed = state.tabs.values().find(|tab| {
-        tab.id != pinned
+        !existing.contains(&tab.id)
             && (tab.url.starts_with(typed)
                 || went
                     .iter()
                     .any(|(id, input)| id == &tab.id && input.starts_with(typed)))
     });
     match landed {
-        Some(tab) if tab.pin.is_none() => Ok(()),
-        Some(tab) => Err(format!(
-            "{label}: the typed address opened in another pinned tab {:?}",
+        Some(tab) if tab.pin.is_some() => Err(format!(
+            "{label}: the typed address opened in a pinned tab {:?}",
             tab.id
         )),
+        Some(tab) if tab.id != active => Err(format!(
+            "{label}: the typed address opened in {:?}, but {active:?} is shown",
+            tab.id
+        )),
+        Some(_) => Ok(()),
         None => Err(format!(
-            "{label}: the typed address never reached a new tab: {went:?}"
+            "{label}: the typed address never reached a tab Cmd+T opened: {went:?}"
         )),
     }
 }
@@ -122,4 +128,51 @@ fn command_t_then_an_address_opens_a_new_tab_and_never_the_pinned_one(cx: &mut T
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[gpui::test]
+fn a_new_tab_that_left_the_new_tab_page_never_offers_to_switch_to_itself(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    apply_settings(
+        &browser,
+        cx,
+        SettingsPatch::new().set("newTabOpens", "page"),
+    );
+    let pinned = browser.new_tab(cx, "https://pinned.example/");
+    browser.set_pin(cx, &pinned, Some(TabPin::Row));
+    browser.activate_tab(cx, &pinned);
+    browser.keys(cx, "cmd-t");
+    let opened = browser.active();
+    assert_ne!(opened, pinned);
+    browser.typed(cx, "https://other.example/");
+    browser.keys(cx, "enter");
+    browser.act(
+        cx,
+        Action::UpdatePage {
+            tab: opened.clone(),
+            update: PageUpdate {
+                url: Some("https://other.example/".into()),
+                title: Some("Other".into()),
+                loading: Some(false),
+                ..PageUpdate::default()
+            },
+        },
+    );
+    assert_eq!(browser.active(), opened);
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, "other.example");
+    let switches = browser.view(cx, |view| {
+        view.panel
+            .result
+            .items
+            .iter()
+            .map(crate::omnibox::labels::suggestion_labels)
+            .filter(|(_, hint)| hint.as_deref() == Some("Switch to Tab"))
+            .map(|(title, _)| title)
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        switches.is_empty(),
+        "Cmd+L on the page Cmd+T opened offers to switch to it: {switches:?}"
+    );
 }

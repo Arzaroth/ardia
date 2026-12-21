@@ -1070,18 +1070,8 @@ impl BrowserWindowView {
                 .fresh_tab
                 .take()
                 .filter(|fresh| fresh.untouched(&self.state, &self.window_id));
-            let shown = self
-                .state
-                .shown_page(self.window_id.as_str())
-                .map(|t| &t.id);
-            if self
-                .panel
-                .came_from
-                .as_ref()
-                .is_some_and(|origin| Some(&origin.opened) != shown)
-            {
-                self.panel.came_from = None;
-            }
+            self.panel
+                .forget_origin_unless_shown(&self.state, &self.window_id);
         }
         if let Some(before) = shown_before {
             let shown_now = self.shown_page_ids();
