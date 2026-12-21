@@ -162,7 +162,9 @@ jobs:
           --newest-only engine-win-x64-v1-
           --main-only engine-win-arm64-v1-
           --newest-only engine-win-arm64-v1-
-          --newest-only engine-overlay-
+          --newest-only 'engine-overlay-*-linux-x64-'
+          --newest-only 'engine-overlay-*-linux-arm64-'
+          --newest-only 'engine-overlay-*-win-x64-'
           --newest-only frame-symbols-
           --newest-only series-base-
           --newest-only gpui-ubuntu-2404-dev-packages-X64-

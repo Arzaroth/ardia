@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { GB, openCachedPulls, parse, plan, pullNumberOf, sweep } from "./prune-caches.mjs";
+import { GB, matchesPrefix, openCachedPulls, parse, plan, pullNumberOf, sweep } from "./prune-caches.mjs";
 
 const cache = (id, key, ref, createdAt) => ({ id, key, ref, size: 100, createdAt });
 const MAIN = "refs/heads/main";
@@ -14,13 +14,14 @@ const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const FREE_CACHE_GB = 10;
 const read = (path) => readFileSync(join(REPO, path), "utf8").replace(/\r\n/g, "\n");
 const cachesWorkflow = read(".github/workflows/caches.yml");
+const stripShellQuotes = (token) => token.replace(/^(['"])(.*)\1$/, "$2");
 const cachesOptions = () =>
   parse(
     cachesWorkflow
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.startsWith("--"))
-      .flatMap((line) => line.split(" | ")[0].split(/\s+/)),
+      .flatMap((line) => line.split(" | ")[0].split(/\s+/).map(stripShellQuotes)),
     {},
   );
 
@@ -400,7 +401,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "apt-v2-ubuntu-24.04-aarch64-linux-release-flatpak-",
     "apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-ostree-", "apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-flatpak-",
     "windows-cargo-crates-v1-", "update-helper-debs-v1-", "update-verify-Linux-",
-    "core-rs-rustup-v1-macOS-", "engine-overlay-", "frame-symbols-", "node-cache-",
+    "core-rs-rustup-v1-macOS-", "frame-symbols-", "node-cache-",
   ];
   for (const drop of options.dropPrefixes) {
     for (const keep of options.newestOnly) {
@@ -443,6 +444,22 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     const doomed = plan({ caches: kept, openPulls: [], newestOnly: options.newestOnly, mainOnly: options.mainOnly, dropPrefixes: options.dropPrefixes });
     assert.deepEqual(doomed, [], `${first} and ${second} keep separate newest-only slots`);
   }
+});
+
+test("engine-overlay keeps separate newest-only slots per platform on the same PR while pruning older attempts of each platform", () => {
+  const options = cachesOptions();
+  const prRef = "refs/pull/42/merge";
+  const platforms = ["linux-x64", "linux-arm64", "win-x64"];
+  for (const platform of platforms) {
+    assert.ok(options.newestOnly.includes(`engine-overlay-*-${platform}-`), `${platform} has its own engine-overlay slot`);
+  }
+  assert.ok(!options.newestOnly.includes("engine-overlay-"), "a single catch-all engine-overlay- prefix would evict sibling platforms");
+  const caches = platforms.flatMap((platform, i) => [
+    cache(2 * i + 1, `engine-overlay-pr-42-${platform}-146.0-abc-100-1`, prRef, "2026-12-20T01:00:00Z"),
+    cache(2 * i + 2, `engine-overlay-pr-42-${platform}-146.0-abc-101-1`, prRef, "2026-12-20T02:00:00Z"),
+  ]);
+  const doomed = plan({ caches, openPulls: [42], newestOnly: options.newestOnly, mainOnly: options.mainOnly, dropPrefixes: options.dropPrefixes });
+  assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), [1, 3, 5]);
 });
 
 function expressionRunnerLabels(value) {
@@ -546,7 +563,7 @@ function resolveSaveTemplates(step, steps, jobId) {
 }
 
 function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
-  const isCovered = (key) => coveredPrefixes.some((prefix) => key.startsWith(prefix));
+  const isCovered = (key) => coveredPrefixes.some((prefix) => matchesPrefix(key, prefix));
   const problems = [];
   for (const [name, doc] of Object.entries(workflows)) {
     for (const [jobId, job] of Object.entries((doc && doc.jobs) || {})) {
@@ -645,14 +662,14 @@ test("every GitHub-hosted actions/cache save across workflows and actions is cov
   assert.match(flagged[0], /brand-new-prefix-v1-/);
 });
 
-test("linux-update-verify splits restore and main-only save instead of saving on PRs", () => {
+test("linux-update-verify uses main-only actions/cache for post-build save and actions/cache/restore elsewhere", () => {
   const doc = YAML.parse(read(".github/actions/linux-update-verify/action.yml"));
   const steps = doc.runs.steps;
-  assert.ok(!steps.some((step) => /^actions\/cache@/.test(step.uses || "")));
-  const restore = steps.find((step) => /^actions\/cache\/restore@/.test(step.uses || ""));
-  const save = steps.find((step) => /^actions\/cache\/save@/.test(step.uses || ""));
-  assert.ok(restore && save);
-  assert.equal(restore.id, "cache");
-  assert.equal(save.if, "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'");
-  assert.equal(save.with.key, "${{ steps.cache.outputs.cache-primary-key }}");
+  assert.ok(!steps.some((step) => /^actions\/cache\/save@/.test(step.uses || "")));
+  const mainCache = steps.find((step) => /^actions\/cache@/.test(step.uses || ""));
+  const nonMainRestore = steps.find((step) => /^actions\/cache\/restore@/.test(step.uses || ""));
+  assert.ok(mainCache && nonMainRestore);
+  assert.equal(mainCache.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.equal(nonMainRestore.if, "github.event_name != 'push' || github.ref != 'refs/heads/main'");
+  assert.deepEqual(mainCache.with, nonMainRestore.with);
 });
