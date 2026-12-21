@@ -1017,8 +1017,8 @@ bool& QuitPending() {
 }
 
 ardia::desktop::CommittedQuitStall& QuitStall() {
-  static base::NoDestructor<ardia::desktop::CommittedQuitStall> stall;
-  return *stall;
+  static ardia::desktop::CommittedQuitStall stall;
+  return stall;
 }
 
 std::unique_ptr<ardia::desktop::CommittedQuitWatch>& QuitWatch() {
@@ -1030,8 +1030,8 @@ std::unique_ptr<ardia::desktop::CommittedQuitWatch>& QuitWatch() {
 constexpr bool kWindowsAsksAboutDownloadsItself = false;
 
 base::TimeTicks& QuitStallChecked() {
-  static base::NoDestructor<base::TimeTicks> checked;
-  return *checked;
+  static base::TimeTicks checked;
+  return checked;
 }
 
 void QuitWasCancelled() {

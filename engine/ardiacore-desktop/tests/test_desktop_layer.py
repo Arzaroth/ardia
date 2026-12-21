@@ -1580,6 +1580,7 @@ WIN_QUIT_HARNESS = r'''#include <cassert>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1613,10 +1614,17 @@ struct TimeTicks {
   TimeDelta operator-(const TimeTicks& other) const { return {ms - other.ms}; }
 };
 template <class T> struct NoDestructor {
+  static_assert(!std::is_trivially_destructible_v<T>,
+                "T is trivially destructible; please use a function-local static of type T directly instead");
   T value{};
   T& operator*() { return value; }
 };
-struct CallbackListSubscription {};
+struct CallbackListSubscription {
+  CallbackListSubscription() = default;
+  CallbackListSubscription(CallbackListSubscription&&) = default;
+  CallbackListSubscription& operator=(CallbackListSubscription&&) = default;
+  ~CallbackListSubscription() {}
+};
 inline std::function<void()> BindRepeating(void (*fn)()) { return fn; }
 inline std::function<void(bool)> BindRepeating(void (*fn)(bool)) { return fn; }
 struct RepeatingTimer {
