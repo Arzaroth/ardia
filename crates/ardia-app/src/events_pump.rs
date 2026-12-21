@@ -25,8 +25,10 @@ use crate::tab_offers::is_chromium_new_tab_page;
 use ardia_ui::UiHost;
 use ardia_ui::host_data::HostTopics;
 
+mod activation;
 mod downloads;
 mod new_tab_home;
+mod recovery;
 
 use downloads::download_failure_reason;
 
@@ -690,10 +692,12 @@ impl AppCoordinator {
                     ..PageUpdate::default()
                 }
             }
-            EngineEvent::UrlChanged { url, .. } => PageUpdate {
-                url: Some(url.clone()),
-                ..PageUpdate::default()
-            },
+            EngineEvent::UrlChanged { tab, url } if !self.keeps_pin_address(*tab, url) => {
+                PageUpdate {
+                    url: Some(url.clone()),
+                    ..PageUpdate::default()
+                }
+            }
             EngineEvent::LoadingChanged { loading, .. } => PageUpdate {
                 loading: Some(*loading),
                 ..PageUpdate::default()
@@ -1008,18 +1012,7 @@ impl AppCoordinator {
             EngineEvent::WillShutDown => self.engine_will_shut_down(),
             EngineEvent::QuitCancelled => self.quit_cancelled_by_engine(),
             EngineEvent::EventsDropped { count, resync } => {
-                log::warn!("the engine dropped {count} events");
-                self.invalidate_autoplay();
-                if resync {
-                    self.resync();
-                }
-                self.invalidate_resize_acks_after_overflow(resync);
-                self.hidden_reconcile();
-                self.post(|coordinator| {
-                    crate::control_ops::devtools::reconcile(coordinator);
-                    coordinator.reconcile_control_status();
-                    coordinator.relist_engine_downloads();
-                });
+                self.recover_dropped_events(count, resync);
             }
             EngineEvent::WindowCreatedByEngine {
                 window,
@@ -1056,30 +1049,10 @@ impl AppCoordinator {
             EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested {
-                tab: engine_tab, ..
-            } => {
-                {
-                    let mut bridge = self.bridge.lock();
-                    if bridge.leave_states.get(&engine_tab)
-                        == Some(&crate::coordinator::LeaveState::Asking)
-                    {
-                        bridge
-                            .leave_states
-                            .insert(engine_tab, crate::coordinator::LeaveState::Prompting);
-                    }
-                }
-                if let Some(tab) = self.state_tab(engine_tab) {
-                    self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
-                    if let Some(window) = self.window_of(&tab) {
-                        if !self.store.read(|state| focused_already(state, &window)) {
-                            self.dispatch_quietly(Action::FocusWindow {
-                                window: window.clone(),
-                            });
-                        }
-                        self.effect(ShellEffect::FocusWindow { window });
-                    }
-                }
-            }
+                tab: engine_tab,
+                reason,
+                ..
+            } => self.on_activation_requested(engine_tab, &reason),
             EngineEvent::TabWillClose { tab } => {
                 self.finish_adopting_offer(tab, false);
                 self.hidden_tab_will_close(tab);
@@ -1256,6 +1229,9 @@ impl AppCoordinator {
                     let changed =
                         std::mem::replace(&mut bridge.runtime_mut(&tab).media_access, access)
                             != access;
+                    if changed {
+                        self.note_capture_activity(&bridge, any);
+                    }
                     drop(bridge);
                     if changed {
                         self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
@@ -1437,7 +1413,11 @@ impl AppCoordinator {
                 self.open_url_at(&url, crate::links::Batch::SINGLE);
             }
             EngineEvent::DockReopen => self.effect(ShellEffect::DockReopened),
-            EngineEvent::WindowRequested => self.open_relaunch_window(),
+            EngineEvent::WindowRequested {
+                private,
+                urls,
+                activation,
+            } => self.open_relaunch_window(private, &urls, activation),
             EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
             }
@@ -1529,7 +1509,7 @@ impl AppCoordinator {
                 }
                 ardia_engine::ServiceTopic::HistoryChanged => self.engine_history_changed(&service),
                 ardia_engine::ServiceTopic::BookmarksChanged => {
-                    self.engine_bookmarks_changed(&service)
+                    self.refresh_engine_bookmarks(Some(&service))
                 }
                 ardia_engine::ServiceTopic::CliControl => self.control_server_changed(&service),
                 ardia_engine::ServiceTopic::CliDevTools => {
@@ -1577,8 +1557,12 @@ impl AppCoordinator {
             EngineEvent::ShareFromContextMenu { tab, share } => {
                 self.share_from_context_menu(tab, &share);
             }
-            EngineEvent::PreferredSizeChanged { tab, size } => {
-                self.popup_resized(tab, size.width, size.height);
+            EngineEvent::PreferredSizeChanged {
+                tab,
+                size,
+                content_scale,
+            } => {
+                self.popup_resized(tab, size.width, size.height, content_scale);
             }
             EngineEvent::ResizeAcked { tab, latency_ms } => {
                 self.note_resize_ack(tab, latency_ms);
@@ -2239,7 +2223,7 @@ impl AppCoordinator {
                     self.route_page_link(
                         tab,
                         &state_window,
-                        opener.as_ref(),
+                        opener.as_ref().map(|id| (id, container.as_ref())),
                         disposition,
                         &info.url,
                         None,
@@ -3652,15 +3636,6 @@ impl Drop for RestoreAhead<'_> {
 
 fn trims_after_close(ours: bool, shutting_down: bool) -> bool {
     !ours && !shutting_down
-}
-
-fn focused_already(state: &ardia_state::BrowserState, window: &WindowId) -> bool {
-    state.focus_order.first() == Some(window)
-        && state.window(window.as_str()).is_some_and(|listed| {
-            listed.kind != WindowKind::Main
-                || listed.profile_id.is_incognito()
-                || state.last_profile_id.as_ref() == Some(&listed.profile_id)
-        })
 }
 
 fn touches_the_ledger(event: &EngineEvent) -> bool {

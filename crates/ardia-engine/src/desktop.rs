@@ -1117,15 +1117,24 @@ impl DesktopShared {
     }
 
     fn deliver_relaunch(&self, json: &str) {
-        let urls = serde_json::from_str::<Value>(json)
-            .ok()
+        let payload = serde_json::from_str::<Value>(json).ok();
+        let urls = payload
+            .as_ref()
             .and_then(|payload| payload.get("urls").cloned())
             .filter(Value::is_array);
         let Some(urls) = urls else {
             return self.reject("a relaunch without a list of urls");
         };
-        let event = if urls.as_array().is_some_and(Vec::is_empty) {
-            json!({ "event": "openWindow" })
+        let asked = |field: &str| {
+            payload
+                .as_ref()
+                .and_then(|payload| payload.get(field))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        let private = asked("private");
+        let event = if private || asked("newWindow") || urls.as_array().is_some_and(Vec::is_empty) {
+            json!({ "event": "openWindow", "private": private, "urls": urls })
         } else {
             json!({ "event": "openUrls", "urls": urls })
         };
@@ -1498,7 +1507,11 @@ impl DesktopShared {
                 }),
                 "crashed" => events.push(EngineEvent::RendererGone {
                     tab,
-                    status: text("status"),
+                    status: data["status"]
+                        .as_str()
+                        .or_else(|| data["reason"].as_str())
+                        .unwrap_or("unknown")
+                        .to_owned(),
                     code: number("code") as i32,
                 }),
                 "loadError" => events.push(EngineEvent::LoadFailed {
@@ -1639,6 +1652,13 @@ impl DesktopShared {
                     opener,
                     disposition,
                 });
+                if entry.info.loading {
+                    events.push(EngineEvent::LoadingChanged { tab, loading: true });
+                    events.push(EngineEvent::ProgressChanged {
+                        tab,
+                        progress: entry.info.progress,
+                    });
+                }
                 Settled::Inserted {
                     show: frame.filter(|_| show).map(|frame| DeferredShow {
                         key,
@@ -3788,6 +3808,41 @@ mod tests {
     }
 
     #[test]
+    fn crash_status_accepts_named_and_legacy_desktop_events() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let events = engine.subscribe();
+        for (data, status, code) in [
+            (
+                json!({"status":"launchFailed", "code":-9}),
+                "launchFailed",
+                -9,
+            ),
+            (
+                json!({"status":139, "reason":"oom", "code":139}),
+                "oom",
+                139,
+            ),
+            (json!({"status":3}), "unknown", 0),
+        ] {
+            send(
+                &host,
+                "tab",
+                json!({"key":key,"name":"crashed","data":data}),
+            );
+            assert_eq!(
+                events.drain(),
+                [EngineEvent::RendererGone {
+                    tab,
+                    status: status.into(),
+                    code
+                }]
+            );
+        }
+    }
+
+    #[test]
     fn tabs_open_with_keys_and_follow_host_events() {
         let (engine, host, window, profile) = desktop();
         let events = engine.subscribe();
@@ -4437,6 +4492,77 @@ mod tests {
     }
 
     #[test]
+    fn a_load_that_starts_while_opening_reports_loading_once_live() {
+        let (engine, host, window, profile) = desktop();
+        *host.defer.lock() = true;
+        let events = engine.subscribe();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        navigate(
+            &host,
+            &key,
+            json!({ "url": "https://a.test/", "title": "a.test/", "canGoBack": false, "canGoForward": false, "isLoading": true }),
+        );
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "progress", "data": { "progress": 0.3 } }),
+        );
+        assert!(events.drain().is_empty());
+        let done = host.deferred.lock().pop().unwrap();
+        done(Ok(json!({ "tab": 9 })));
+        assert_eq!(
+            events.drain(),
+            vec![
+                EngineEvent::TabInserted {
+                    window,
+                    tab,
+                    opener: None,
+                    disposition: "foreground".into()
+                },
+                EngineEvent::LoadingChanged { tab, loading: true },
+                EngineEvent::ProgressChanged { tab, progress: 0.3 },
+            ]
+        );
+        navigate(
+            &host,
+            &key,
+            json!({ "url": "https://a.test/", "title": "A", "canGoBack": false, "canGoForward": false, "isLoading": false }),
+        );
+        assert!(events.drain().contains(&EngineEvent::LoadingChanged {
+            tab,
+            loading: false
+        }));
+    }
+
+    #[test]
+    fn a_load_that_ends_while_opening_reports_no_loading_once_live() {
+        let (engine, host, window, profile) = desktop();
+        *host.defer.lock() = true;
+        let events = engine.subscribe();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        for loading in [true, false] {
+            navigate(
+                &host,
+                &key,
+                json!({ "url": "https://a.test/", "title": "A", "canGoBack": false, "canGoForward": false, "isLoading": loading }),
+            );
+        }
+        let done = host.deferred.lock().pop().unwrap();
+        done(Ok(json!({ "tab": 9 })));
+        assert_eq!(
+            events.drain(),
+            vec![EngineEvent::TabInserted {
+                window,
+                tab,
+                opener: None,
+                disposition: "foreground".into()
+            }]
+        );
+    }
+
+    #[test]
     fn a_deferred_open_shows_its_frame_once_live() {
         let (engine, host, window, profile) = desktop();
         *host.defer.lock() = true;
@@ -4745,10 +4871,61 @@ mod tests {
         assert_eq!(
             events.drain(),
             [
-                EngineEvent::WindowRequested,
+                EngineEvent::WindowRequested {
+                    private: false,
+                    urls: Vec::new(),
+                    activation: Default::default(),
+                },
                 EngineEvent::OpenUrls {
                     activation: Default::default(),
                     urls: vec!["https://ardia.dev/".to_owned()],
+                    sender: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_private_or_new_window_relaunch_asks_for_that_window_with_its_links() {
+        let (engine, host, _window, _profile) = desktop();
+        let events = engine.subscribe();
+        send(&host, "relaunch", json!({ "urls": [], "private": true }));
+        send(
+            &host,
+            "relaunch",
+            json!({ "urls": ["https://ardia.dev/"], "private": true, "newWindow": true }),
+        );
+        send(
+            &host,
+            "relaunch",
+            json!({ "urls": ["https://a.test/", "https://b.test/"], "newWindow": true }),
+        );
+        send(
+            &host,
+            "relaunch",
+            json!({ "urls": ["https://c.test/"], "private": "yes" }),
+        );
+        assert_eq!(
+            events.drain(),
+            [
+                EngineEvent::WindowRequested {
+                    private: true,
+                    urls: Vec::new(),
+                    activation: Default::default(),
+                },
+                EngineEvent::WindowRequested {
+                    private: true,
+                    urls: vec!["https://ardia.dev/".to_owned()],
+                    activation: Default::default(),
+                },
+                EngineEvent::WindowRequested {
+                    private: false,
+                    urls: vec!["https://a.test/".to_owned(), "https://b.test/".to_owned()],
+                    activation: Default::default(),
+                },
+                EngineEvent::OpenUrls {
+                    activation: Default::default(),
+                    urls: vec!["https://c.test/".to_owned()],
                     sender: None,
                 },
             ]

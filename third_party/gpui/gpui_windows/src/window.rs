@@ -305,6 +305,7 @@ impl WindowsWindowInner {
             context.invalidate_devices.clone(),
             context.draw_coordinator.clone(),
         )?;
+        crate::fast::frame_schedule::watch_idle(&context.directx_devices, &context.executor);
 
         Ok(Rc::new(Self {
             hwnd,
@@ -1703,6 +1704,7 @@ unsafe extern "system" fn window_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let _turn = gpui::main_loop::main_loop_turn();
     if msg == WM_NCCREATE {
         let window_params = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
         let window_creation_context = window_params.lpCreateParams as *mut WindowCreateContext;

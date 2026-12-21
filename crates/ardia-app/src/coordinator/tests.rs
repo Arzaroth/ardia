@@ -44,6 +44,53 @@ fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
 }
 
 #[test]
+fn service_overflow_requeries_loaded_projections_without_another_change() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let profile = ProfileId::default_profile();
+    app.fetch_extensions(&profile);
+    app.pump();
+    mock.set_service_handler("ac_history_query", |_, _| {
+        Ok(serde_json::json!({"entries":[{"u":"https://recovered.test/","t":"Fresh","v":[100]}]}))
+    });
+    mock.take_calls();
+    for i in 0..ardia_engine::DEFAULT_EVENT_CAPACITY {
+        mock.emit(EngineEvent::TabWillClose {
+            tab: EngineTabId::from_raw(100_000 + i as u64).unwrap(),
+        });
+    }
+    for topic in ["bookmarks.changed", "history.changed", "extensions.changed"] {
+        mock.emit(EngineEvent::Service(ardia_engine::ServiceEvent {
+            topic: topic.into(),
+            profile: None,
+            off_the_record: false,
+            payload: serde_json::Value::Null,
+        }));
+    }
+    app.pump();
+    let calls = mock.take_calls();
+    assert!(
+        app.store()
+            .snapshot()
+            .history_of(&profile)
+            .and_then(|history| history.get("https://recovered.test/"))
+            .is_some_and(|entry| entry.title == "Fresh")
+    );
+    for service in [
+        "ac_bookmarks_tree",
+        "ac_history_query",
+        "ac_extensions_list",
+    ] {
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, MockCall::Service { name, .. } if name == service)),
+            "{service}"
+        );
+    }
+}
+
+#[test]
 fn host_commands_route_find_to_the_bound_page_and_reset_the_tab() {
     use ardia_engine::TabCommand;
 
@@ -1517,6 +1564,55 @@ fn pump_skips_reconcile_and_profile_info_on_scroll_and_progress_events() {
 }
 
 #[test]
+fn a_page_activation_of_a_background_tab_switches_to_it_and_counts_once() {
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = crate::tab_lifecycle::tests::World::new(2);
+    let app = &world.app;
+    let wanted = world.hidden[1].clone();
+    let period = crate::counted::current_period();
+    ardia_telemetry::counts::take(period.as_ref());
+    assert_eq!(app.active_tab(), Some(world.front.clone()));
+
+    world.engine.emit(EngineEvent::ActivationRequested {
+        tab: world.engine_tab(&wanted),
+        reason: "page".into(),
+        from_other_app: false,
+    });
+    world.pump();
+    assert_eq!(app.active_tab(), Some(wanted.clone()));
+    assert_eq!(
+        world.engine.active_tab(first_engine_window(app)),
+        Some(world.engine_tab(&wanted)),
+        "the engine is told to show the tab the page asked for"
+    );
+
+    world.engine.emit(EngineEvent::ActivationRequested {
+        tab: world.engine_tab(&wanted),
+        reason: "page".into(),
+        from_other_app: false,
+    });
+    world.pump();
+    assert_eq!(app.active_tab(), Some(wanted));
+
+    world.engine.emit(EngineEvent::ActivationRequested {
+        tab: world.engine_tab(&world.hidden[0]),
+        reason: "pictureInPicture".into(),
+        from_other_app: false,
+    });
+    world.pump();
+    assert_eq!(app.active_tab(), Some(world.hidden[0].clone()));
+    let counts = ardia_telemetry::counts::take(period.as_ref());
+    assert_eq!(
+        counts
+            .get("engine_page_activations")
+            .and_then(serde_json::Value::as_u64),
+        Some(1),
+        "only page activations that switch tabs count; an active tab asked again and picture in picture do not"
+    );
+}
+
+#[test]
 fn a_tab_switch_reconciles_once_however_it_is_asked() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let world = crate::tab_lifecycle::tests::World::new(1);
@@ -2326,5 +2422,57 @@ fn a_repeated_favicon_report_redraws_the_row_whose_missing_page_icon_it_cleared(
     assert!(
         app.pump().refresh.contains(&window),
         "the row redraws, so it asks for the page icon right away"
+    );
+}
+
+#[test]
+fn a_pinned_tab_keeps_its_home_over_a_blank_address_only_until_a_document_commits() {
+    use ardia_engine::EngineEvent;
+    use ardia_state::model::TabPin;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let tab = app.active_tab().expect("active tab");
+    let page = app.engine_tab(&tab).expect("bound tab");
+    let home = "https://chat.example/channels/@me";
+    let report = |url: &str| {
+        mock.emit(EngineEvent::UrlChanged {
+            tab: page,
+            url: url.into(),
+        });
+        app.pump();
+        app.store()
+            .snapshot()
+            .tab(tab.as_str())
+            .expect("tab")
+            .url
+            .clone()
+    };
+    assert_eq!(report(home), home);
+    app.dispatch_action(Action::SetPin {
+        tab: tab.clone(),
+        pin: Some(TabPin::TILE),
+    })
+    .unwrap();
+    app.pump();
+
+    mock.set_awaiting_first_document(page, true);
+    for blank in ["about:blank", ""] {
+        assert_eq!(
+            report(blank),
+            home,
+            "a pin still loading its first document keeps its home over {blank:?}"
+        );
+    }
+
+    mock.set_awaiting_first_document(page, false);
+    assert_eq!(
+        report("https://trusted.example/"),
+        "https://trusted.example/"
+    );
+    assert_eq!(
+        report("about:blank"),
+        "about:blank",
+        "a committed about:blank replaces the trusted address it navigated away from"
     );
 }

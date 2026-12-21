@@ -12,6 +12,7 @@ use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 use serde_json::{Map, Value, json};
 
+use super::homes::{member_home, row_home};
 use super::small::arrange_window;
 use super::{
     GROUP_LOOK, PIN_GROUP, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_ORDER, PIN_ROW, PIN_TAB, ROW,
@@ -209,10 +210,10 @@ pub fn park_back(
             match before.and_then(|b| b.tabs.iter().find(|p| p.id == t.pin_key())) {
                 Some(was) => {
                     let mut kept = was.clone();
-                    if kept.snapshot.url != t.url {
+                    if kept.snapshot.url != t.saved_url() {
                         kept.restore_from = None;
                     }
-                    kept.snapshot.url = t.url.clone();
+                    kept.snapshot.copy_link_from(t);
                     kept.snapshot.title = t.title.clone();
                     kept.snapshot.pin = t.pin.clone();
                     kept.snapshot.pinned_url = t.pinned_url.clone();
@@ -843,17 +844,14 @@ pub fn pinned_state(
                 })
             };
             tab.pinned_url = if group.is_some() {
-                let first = if pinned_member.contains(id.as_str()) {
-                    old.pinned_url
-                        .clone()
-                        .filter(|u| !u.is_empty())
-                        .or(home_synced)
-                } else {
-                    home_synced.or_else(|| old.pinned_url.clone().filter(|u| !u.is_empty()))
-                };
-                first.or_else(|| Some(v.u.clone()).filter(|u| !u.is_empty()))
+                member_home(
+                    old.pinned_url.as_deref(),
+                    home_synced,
+                    pinned_member.contains(id.as_str()),
+                    &v.u,
+                )
             } else {
-                Some(v.u.clone())
+                row_home(&v.u, old.pinned_url.as_deref())
             };
             tab.custom_title = v.t.clone();
             tab.custom_icon = v.i.clone();
@@ -861,7 +859,7 @@ pub fn pinned_state(
                 if old.url != v.u {
                     tab.page.wake = None;
                 }
-                tab.url = v.u.clone();
+                tab.replace_synced_url(&v.u);
                 tab.title = v.ti.clone();
             }
             let key = tab.pin_key().to_owned();
@@ -902,7 +900,7 @@ pub fn pinned_state(
         } else {
             None
         };
-        tab.pinned_url = home_synced.or_else(|| Some(v.u.clone()).filter(|u| !u.is_empty()));
+        tab.pinned_url = member_home(None, home_synced, false, &v.u);
         tab.page = TabPage::ASLEEP;
         note(key, id);
         Arc::make_mut(&mut s.tabs).insert(TabId::new(id.as_str()), Arc::new(tab));

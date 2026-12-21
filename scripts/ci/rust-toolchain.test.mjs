@@ -288,8 +288,17 @@ test("GPUI Windows starts retried rustup alongside Cargo without a serial toolch
   assert.match(step(/- id: rustup-key\n/).text, /if: inputs.cache_toolchain == 'true'/);
   assert.doesNotMatch(ACTION, /rust-toolchain\.tar|windows_toolchain_archive/);
   const start = step(/name: Start the Rust toolchain install\n/);
-  assert.doesNotMatch(start.text, /pwsh|Start-Process|^      if:/im);
-  assert.match(start.text, /nohup bash "\$GITHUB_ACTION_PATH\/toolchain\.sh" >\/dev\/null 2>&1 <\/dev\/null &$/m);
+  assert.doesNotMatch(start.text, /pwsh|Start-Process/i);
+  assert.match(start.text, /if: inputs.toolchain_started != 'true'/);
+  const builder = YAML.parse(workflow).jobs["windows-build"].steps;
+  const launch = builder.findIndex((step) => step.id === "windows-rust");
+  assert.ok(launch > 0 && launch < builder.findIndex((step) => step.env?.WINDOWS_SOURCES));
+  assert.match(builder[launch].run, /TOOLCHAIN="\$channel" bash \.github\/actions\/rust-env\/toolchain.sh --start/);
+  const settings = builder.find((step) => step.id === "env").with;
+  assert.equal(settings.toolchain_started, "true");
+  assert.equal(settings.toolchain, "${{ steps.windows-rust.outputs.channel }}");
+  assert.match(start.text, /bash "\$GITHUB_ACTION_PATH\/toolchain\.sh" --start/);
+  assert.match(readFileSync(SCRIPT, "utf8"), /nohup bash .* >\/dev\/null 2>&1 <\/dev\/null &$/m);
   const env = { RUNNER_OS: "Windows" };
   const cold = run({ env, fails: { install: 1 } });
   assert.equal(cold.status, "0", cold.log);
@@ -337,7 +346,11 @@ test("rust-env restores the pinned nextest binary and only saves main push misse
   const [restore, install, stage, save] = steps.slice(index, index + 4);
   assert.match(restore.uses, /^actions\/cache\/restore@/);
   assert.equal(restore.if, "inputs.nextest == 'true'");
-  assert.match(install.uses, /^taiki-e\/install-action@/);
+  assert.equal(install.uses, "./.github/actions/rust-env/install-nextest");
+  assert.doesNotMatch(ACTION, /taiki-e\/install-action/);
+  const [installer] = YAML.parse(readFileSync(join(REPO, install.uses, "action.yml"), "utf8")).runs.steps;
+  assert.match(installer.uses, /^taiki-e\/install-action@[0-9a-f]{40}$/);
+  assert.equal(installer.with.tool, "${{ inputs.tool }}");
   assert.match(install.with.tool, /^cargo-nextest@\d+\.\d+\.\d+$/);
   assert.equal(restore.with.key, "nextest-v1-${{ runner.os }}-${{ runner.arch }}-" + install.with.tool.split("@")[1]);
   assert.equal(install.if, "inputs.nextest == 'true' && steps.nextest-cache.outputs.cache-hit != 'true'");
@@ -515,7 +528,7 @@ test("GitHub-hosted main keys rotate at UTC window boundaries and default to dai
   const dir = mkdtempSync(join(tmpdir(), "rust-env-utc-"));
   try {
     const action = YAML.parse(ACTION);
-    assert.equal(action.inputs.cache_window_hours.default, "24");
+    assert.equal(action.inputs.cache_window_hours.default, "");
     assert.equal(action.runs.steps.find((step) => step.id === "key").env.CACHE_WINDOW_HOURS, "${{ inputs.cache_window_hours }}");
     const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
     const lint = jobs["macos-lint"].steps.find((step) => step.id === "env").with;
@@ -523,23 +536,26 @@ test("GitHub-hosted main keys rotate at UTC window boundaries and default to dai
 [ "$*" = "-u +%Y%m%d%H" ] || exit 2
 echo "$STAMP"
 `, { mode: 0o755 });
-    const scope = (stamp, hours = action.inputs.cache_window_hours.default) => mainScopeOutputs(dir, {
-      RUNNER_ENVIRONMENT: "github-hosted", CACHE_WINDOW_HOURS: hours, STAMP: stamp, PATH: dir + ":" + process.env.PATH,
+    const scope = (stamp, hours = action.inputs.cache_window_hours.default, environment = "github-hosted", components = "") => mainScopeOutputs(dir, {
+      RUNNER_ENVIRONMENT: environment, COMPONENTS: components, CACHE_WINDOW_HOURS: hours, STAMP: stamp, PATH: dir + ":" + process.env.PATH,
     }).main_scope;
     for (const [stamp, bucket] of [["2026121908", "08"], ["2026121909", "08"], ["2026121910", "10"], ["2026121923", "22"], ["2026122000", "00"]]) {
       const daily = "main-deadbeef-" + stamp.slice(0, 8);
       assert.equal(scope(stamp), daily);
-      assert.equal(scope(stamp, lint.cache_window_hours), daily + "-" + bucket);
+      assert.equal(scope(stamp, lint.cache_window_hours, "github-hosted", lint.components), daily + "-" + bucket);
+      assert.equal(scope(stamp, "2", "self-hosted"), daily + "-" + bucket);
     }
-    for (const invalid of ["", "0", "-1", "5", "25", "02", "1+1"]) {
-      assert.throws(() => scope("2026121909", invalid), /positive divisor of 24/);
+    for (const environment of ["github-hosted", "self-hosted"]) {
+      for (const invalid of ["0", "-1", "5", "25", "02", "1+1"]) {
+        assert.throws(() => scope("2026121909", invalid, environment), /positive divisor of 24/);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("rust-env keys Blacksmith main caches by Rust workspace git tree OIDs and keeps GitHub-hosted daily", () => {
+test("rust-env rotates Blacksmith and GitHub-hosted Clippy main keys with the Rust workspace", () => {
   const dir = mkdtempSync(join(tmpdir(), "rust-env-scope-"));
   try {
     const git = (...args) => {
@@ -565,7 +581,19 @@ test("rust-env keys Blacksmith main caches by Rust workspace git tree OIDs and k
     git("add", "rust-toolchain.toml", "Cargo.toml", "crates/demo/lib.rs", "apps/site/index.html");
     git("commit", "-qm", "initial");
 
-    const first = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted" });
+    const clippyScopes = () => ["clippy", "clippy rustfmt"].map((COMPONENTS) => mainScopeOutputs(dir, {
+      RUNNER_ENVIRONMENT: "github-hosted", COMPONENTS, CACHE_WINDOW_HOURS: "2",
+    }).main_scope);
+    const windowedSelfHosted = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted", CACHE_WINDOW_HOURS: "2" });
+    assert.match(windowedSelfHosted.main_scope, /^main-deadbeef-\d{8}-\d{2}$/, "explicit cache_window_hours throttles Blacksmith inside a git repo");
+    const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
+    const native = jobs.macos.steps.find((step) => step.id === "env").with;
+    const nativeScope = () => mainScopeOutputs(dir, {
+      RUNNER_ENVIRONMENT: "self-hosted", PREFIX: native.cache_prefix,
+      CACHE_WINDOW_HOURS: native.cache_window_hours ?? YAML.parse(ACTION).inputs.cache_window_hours.default,
+    });
+    const first = nativeScope();
+    assert.deepEqual(clippyScopes(), [first.main_scope, first.main_scope]);
     assert.match(first.main_scope, /^main-deadbeef-[0-9a-f]{12}$/, "Blacksmith hashes git tree/blob OIDs into a 12-char hex suffix");
     const ghInRepo = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "github-hosted" });
     assert.match(ghInRepo.main_scope, /^main-deadbeef-\d{8}$/, "github-hosted still uses daily scope in a git repo");
@@ -573,19 +601,22 @@ test("rust-env keys Blacksmith main caches by Rust workspace git tree OIDs and k
     writeFileSync(join(dir, "apps/site/index.html"), "v2\n");
     git("add", "apps/site/index.html");
     git("commit", "-qm", "site only");
-    const afterSite = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted" });
+    const afterSite = nativeScope();
     assert.equal(afterSite.main_scope, first.main_scope, "unrelated changes outside Rust workspace inputs keep the same scope");
 
     git("sparse-checkout", "init", "--cone");
     git("sparse-checkout", "set", "crates");
-    const sparse = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted" });
+    const sparse = nativeScope();
+    assert.deepEqual(clippyScopes(), [first.main_scope, first.main_scope]);
     assert.equal(sparse.main_scope, first.main_scope, "sparse checkouts resolve the same HEAD:<path> OIDs");
 
     writeFileSync(join(dir, "crates/demo/lib.rs"), "pub fn b() {}\n");
     git("add", "crates/demo/lib.rs");
     git("commit", "-qm", "crate change");
-    const afterCrate = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted" });
+    const afterCrate = nativeScope();
     assert.match(afterCrate.main_scope, /^main-deadbeef-[0-9a-f]{12}$/);
+    assert.deepEqual(clippyScopes(), [afterCrate.main_scope, afterCrate.main_scope]);
+    assert.equal(YAML.parse(ACTION).runs.steps.find((step) => step.id === "key").env.COMPONENTS, "${{ inputs.components }}");
     assert.notEqual(afterCrate.main_scope, first.main_scope, "a crate change immediately rotates Blacksmith main_scope");
   } finally {
     rmSync(dir, { recursive: true, force: true });
