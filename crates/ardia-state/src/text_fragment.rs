@@ -84,9 +84,10 @@ fn to_word_boundaries(context: &SelectionContext) -> SelectionContext {
     }
 }
 
-fn split_blocks(selected: &str) -> Vec<String> {
-    selected
-        .split('\n')
+const BLOCK_BREAKS: [char; 2] = ['\n', '\t'];
+
+fn split_blocks(text: &str) -> Vec<String> {
+    text.split(BLOCK_BREAKS)
         .map(normalize)
         .filter(|b| !b.is_empty())
         .collect()
@@ -190,32 +191,40 @@ fn locate(
     best.map(|(_, at, end)| (at, end))
 }
 
+fn first_adjacent(layout: &str, from: usize, left: &str, right: &str) -> Option<usize> {
+    [' ', '\n']
+        .into_iter()
+        .filter_map(|gap| layout[from..].find(&format!("{left}{gap}{right}")))
+        .min()
+        .map(|found| from + found)
+}
+
 fn start_match(
-    page: &str,
+    layout: &str,
     at: usize,
     context_words: usize,
     start: &str,
 ) -> Option<(Option<String>, usize)> {
     let lower = start.to_lowercase();
-    if !page[at..].starts_with(&lower) {
+    if !layout[at..].starts_with(&lower) {
         return None;
     }
     let end = at + lower.len();
-    let head = page[..at].trim_end();
-    let words: Vec<&str> = head.split_whitespace().collect();
+    if context_words == 0 {
+        return (layout.find(&lower) == Some(at)).then_some((None, end));
+    }
+    let head = layout[..at].trim_end();
+    let block = head.rsplit('\n').next().unwrap_or(head);
+    let words: Vec<&str> = block.split_whitespace().collect();
     let prefix = words
         .get(words.len().checked_sub(context_words)?..)?
         .join(" ");
-    let begin = if context_words == 0 {
-        at
-    } else {
-        head.len() - prefix.len()
-    };
-    (page.find(&page[begin..end]) == Some(begin)).then(|| (non_empty(prefix), end))
+    let begin = head.len() - prefix.len();
+    (first_adjacent(layout, 0, &prefix, &lower) == Some(begin)).then(|| (Some(prefix), end))
 }
 
 fn end_matches(
-    page: &str,
+    layout: &str,
     from: usize,
     finish: usize,
     end: &str,
@@ -223,29 +232,27 @@ fn end_matches(
 ) -> Option<Option<String>> {
     let lower = end.to_lowercase();
     let begin = finish.checked_sub(lower.len()).filter(|&b| b >= from)?;
-    if !page[..finish].ends_with(&lower) {
+    if !layout[..finish].ends_with(&lower) {
         return None;
     }
-    let tail = &page[finish..];
-    let trimmed = tail.trim_start();
-    let (stop, suffix) = if suffix_words == 0 {
-        (finish, None)
-    } else {
-        let taken: Vec<&str> = trimmed.split(' ').take(suffix_words).collect();
-        if taken.len() < suffix_words || taken.contains(&"") {
-            return None;
-        }
-        let suffix = taken.join(" ");
-        (
-            finish + (tail.len() - trimmed.len()) + suffix.len(),
-            Some(suffix),
-        )
-    };
-    (page[from..].find(&page[begin..stop]) == Some(begin - from)).then_some(suffix)
+    if suffix_words == 0 {
+        return (layout[from..].find(&lower) == Some(begin - from)).then_some(None);
+    }
+    let block = layout[finish..]
+        .trim_start()
+        .split('\n')
+        .next()
+        .unwrap_or_default();
+    let taken: Vec<&str> = block.split_whitespace().take(suffix_words).collect();
+    if taken.len() < suffix_words {
+        return None;
+    }
+    let suffix = taken.join(" ");
+    (first_adjacent(layout, from, &lower, &suffix) == Some(begin)).then_some(Some(suffix))
 }
 
 fn range_fragment(
-    page: &str,
+    layout: &str,
     first: &[String],
     last: &[String],
     one_block: bool,
@@ -256,7 +263,7 @@ fn range_fragment(
     let with_context = (1..=MAX_CONTEXT_WORDS).map(|context_words| (context_words, shortest));
     for (context_words, n) in grown.chain(with_context) {
         let start = first[..n].join(" ");
-        let Some((prefix, from)) = start_match(page, at, context_words, &start) else {
+        let Some((prefix, from)) = start_match(layout, at, context_words, &start) else {
             continue;
         };
         let room = if one_block {
@@ -272,7 +279,7 @@ fn range_fragment(
                 continue;
             }
             let end = last[last.len() - m..].join(" ");
-            if let Some(suffix) = end_matches(page, from, finish, &end, suffix_words) {
+            if let Some(suffix) = end_matches(layout, from, finish, &end, suffix_words) {
                 return Some(TextFragment {
                     prefix,
                     start,
@@ -296,7 +303,8 @@ pub fn choose_text_fragment(context: &SelectionContext) -> Option<TextFragment> 
     if blocks.is_empty() {
         return None;
     }
-    let page = normalize(&page_text).to_lowercase();
+    let layout = split_blocks(&page_text).join("\n").to_lowercase();
+    let page = layout.replace('\n', " ");
     let is_repeated = |text: &str| has_multiple_matches(&page, &text.to_lowercase());
     let all: Vec<String> = blocks.iter().flat_map(|b| words_of(b)).collect();
     let before_words = words_of(&before);
@@ -334,7 +342,7 @@ pub fn choose_text_fragment(context: &SelectionContext) -> Option<TextFragment> 
     }
     let target = locate(&page, &blocks, &before_words, &after_words)?;
     range_fragment(
-        &page,
+        &layout,
         &words_of(&blocks[0]),
         &words_of(&blocks[blocks.len() - 1]),
         blocks.len() == 1,
@@ -553,23 +561,63 @@ mod tests {
     }
 
     fn highlighted(page: &str, fragment: &TextFragment) -> Option<(usize, usize)> {
-        let page = normalize(page).to_lowercase();
+        let blocks: Vec<String> = page
+            .split(['\n', '\t'])
+            .map(normalize)
+            .filter(|block| !block.is_empty())
+            .collect();
+        let flat = blocks.join(" ").to_lowercase();
+        let mut joins = Vec::new();
+        let mut offset = 0;
+        for block in &blocks {
+            offset += block.to_lowercase().len();
+            joins.push(offset);
+            offset += 1;
+        }
+        let in_block = |at: usize, term: &str| {
+            flat.get(at..).is_some_and(|rest| rest.starts_with(term))
+                && !joins
+                    .iter()
+                    .any(|&join| join >= at && join < at + term.len())
+        };
+        let found = |term: &str| -> Vec<usize> {
+            (0..flat.len()).filter(|&at| in_block(at, term)).collect()
+        };
+        let next_word =
+            |after: usize| (flat.as_bytes().get(after) == Some(&b' ')).then_some(after + 1);
         let start = fragment.start.to_lowercase();
-        let lead = fragment
-            .prefix
-            .as_deref()
-            .map(|prefix| format!("{} ", prefix.to_lowercase()))
-            .unwrap_or_default();
-        let at = page.find(&format!("{lead}{start}"))? + lead.len();
-        let from = at + start.len();
-        let Some(end) = fragment.end.as_deref().map(str::to_lowercase) else {
-            return Some((at, from));
+        let prefix = fragment.prefix.as_deref().map(str::to_lowercase);
+        let end = fragment.end.as_deref().map(str::to_lowercase);
+        let suffix = fragment.suffix.as_deref().map(str::to_lowercase);
+        let suffix_follows = |after: usize| {
+            suffix
+                .as_deref()
+                .is_none_or(|suffix| next_word(after).is_some_and(|at| in_block(at, suffix)))
         };
-        let closed = match fragment.suffix.as_deref() {
-            Some(suffix) => format!("{end} {}", suffix.to_lowercase()),
-            None => end.clone(),
+        let starts: Vec<usize> = match &prefix {
+            Some(prefix) => found(prefix)
+                .into_iter()
+                .filter_map(|at| next_word(at + prefix.len()))
+                .filter(|&at| in_block(at, &start))
+                .collect(),
+            None => found(&start),
         };
-        Some((at, from + page[from..].find(&closed)? + end.len()))
+        for at in starts {
+            let from = at + start.len();
+            let Some(end) = &end else {
+                if suffix_follows(from) {
+                    return Some((at, from));
+                }
+                continue;
+            };
+            let closes = found(end)
+                .into_iter()
+                .find(|&begin| begin >= from && suffix_follows(begin + end.len()));
+            if let Some(begin) = closes {
+                return Some((at, begin + end.len()));
+            }
+        }
+        None
     }
 
     #[test]
@@ -625,6 +673,47 @@ mod tests {
         assert_eq!(
             highlighted(&page, &fragment),
             Some(span_of(&page, &selected)),
+            "{fragment:?}"
+        );
+    }
+
+    #[test]
+    fn a_prefix_never_takes_words_from_two_blocks() {
+        let body = "one two three four five six seven eight nine ten eleven";
+        let page = format!(
+            "Chapter one\nThe end.\nFunction\n{body} tail one.\n\n\
+             Chapter two\nThe end.\nFunction\n{body} tail two."
+        );
+        let selected = format!("Function\n{body}");
+        let fragment = choose_text_fragment(&context(&selected, "", " tail two.", &page));
+        assert_eq!(fragment, None, "{fragment:?}");
+    }
+
+    #[test]
+    fn a_suffix_never_takes_words_from_two_blocks() {
+        let lead: Vec<String> = (0..12).map(|n| format!("s{n}")).collect();
+        let selected = format!(
+            "{} x tail {}\nx",
+            lead[..10].join(" "),
+            lead[10..].join(" ")
+        );
+        let page = format!("{selected}\ntail\nagain\nzzz");
+        let fragment = choose_text_fragment(&context(&selected, "", "", &page)).expect("fragment");
+        assert_eq!(
+            highlighted(&page, &fragment),
+            Some(span_of(&page, &selected)),
+            "{fragment:?}"
+        );
+    }
+
+    #[test]
+    fn a_selection_across_table_cells_is_a_range_of_its_cells() {
+        let page = "Name\tRole\nAda Lovelace\tProgrammer\nAda Byron\tWriter";
+        let selected = "Ada Lovelace\tProgrammer";
+        let fragment = choose_text_fragment(&context(selected, "", "", page)).expect("fragment");
+        assert_eq!(
+            highlighted(page, &fragment),
+            Some(span_of(page, selected)),
             "{fragment:?}"
         );
     }

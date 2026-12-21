@@ -23,16 +23,44 @@ function spanOf(page: string, selected: string): [number, number] {
   return [at, at + lowered(selected).length];
 }
 
-function highlighted(page: string, { prefix, start, end, suffix }: Fragment): [number, number] | null {
-  const text = lowered(page);
-  const lead = prefix ? `${prefix.toLowerCase()} ` : "";
-  const found = text.indexOf(`${lead}${start.toLowerCase()}`);
-  if (found === -1) return null;
-  const at = found + lead.length;
-  const from = at + start.length;
-  if (!end) return [at, from];
-  const last = text.indexOf(`${end.toLowerCase()}${suffix ? ` ${suffix.toLowerCase()}` : ""}`, from);
-  return last === -1 ? null : [at, last + end.length];
+function highlighted(page: string, fragment: Fragment): [number, number] | null {
+  const blocks = page.split(/[\n\t]/).map(lowered).filter(Boolean);
+  const flat = blocks.join(" ");
+  const joins: number[] = [];
+  let offset = 0;
+  for (const block of blocks) {
+    offset += block.length;
+    joins.push(offset++);
+  }
+  const inBlock = (at: number, term: string) =>
+    flat.startsWith(term, at) && !joins.some((join) => join >= at && join < at + term.length);
+  const found = (term: string) => Array.from({ length: flat.length }, (_, at) => at).filter((at) => inBlock(at, term));
+  const nextWord = (after: number) => (flat[after] === " " ? after + 1 : null);
+  const start = fragment.start.toLowerCase();
+  const end = fragment.end?.toLowerCase();
+  const suffix = fragment.suffix?.toLowerCase();
+  const suffixFollows = (after: number) => {
+    if (suffix === undefined) return true;
+    const at = nextWord(after);
+    return at !== null && inBlock(at, suffix);
+  };
+  const prefix = fragment.prefix?.toLowerCase();
+  const starts =
+    prefix === undefined
+      ? found(start)
+      : found(prefix)
+          .map((at) => nextWord(at + prefix.length))
+          .filter((at): at is number => at !== null && inBlock(at, start));
+  for (const at of starts) {
+    const from = at + start.length;
+    if (end === undefined) {
+      if (suffixFollows(from)) return [at, from];
+      continue;
+    }
+    const begin = found(end).find((position) => position >= from && suffixFollows(position + end.length));
+    if (begin !== undefined) return [at, begin + end.length];
+  }
+  return null;
 }
 
 const context = (selected: string, before: string, after: string, pageText: string): SelectionContext => ({
@@ -78,6 +106,30 @@ test("a last block that repeats inside the selection takes the words after it", 
   const fragment = chooseTextFragment(context(selected, "", "", page));
   assert.ok(fragment);
   assert.equal(fragment.suffix, "tail");
+  assert.deepEqual(highlighted(page, fragment), spanOf(page, selected), JSON.stringify(fragment));
+});
+
+test("a prefix never takes words from two blocks", () => {
+  const body = "one two three four five six seven eight nine ten eleven";
+  const page = `Chapter one\nThe end.\nFunction\n${body} tail one.\n\nChapter two\nThe end.\nFunction\n${body} tail two.`;
+  const fragment = chooseTextFragment(context(`Function\n${body}`, "", " tail two.", page));
+  assert.equal(fragment, null, JSON.stringify(fragment));
+});
+
+test("a suffix never takes words from two blocks", () => {
+  const lead = Array.from({ length: 12 }, (_, n) => `s${n}`);
+  const selected = `${lead.slice(0, 10).join(" ")} x tail ${lead.slice(10).join(" ")}\nx`;
+  const page = `${selected}\ntail\nagain\nzzz`;
+  const fragment = chooseTextFragment(context(selected, "", "", page));
+  assert.ok(fragment);
+  assert.deepEqual(highlighted(page, fragment), spanOf(page, selected), JSON.stringify(fragment));
+});
+
+test("a selection across table cells is a range of its cells", () => {
+  const page = "Name\tRole\nAda Lovelace\tProgrammer\nAda Byron\tWriter";
+  const selected = "Ada Lovelace\tProgrammer";
+  const fragment = chooseTextFragment(context(selected, "", "", page));
+  assert.ok(fragment);
   assert.deepEqual(highlighted(page, fragment), spanOf(page, selected), JSON.stringify(fragment));
 });
 

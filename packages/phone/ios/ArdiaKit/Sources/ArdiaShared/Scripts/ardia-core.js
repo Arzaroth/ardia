@@ -4547,6 +4547,7 @@ const LOCATE_STEPS = 20_000_000;
 
 const normalize = (s        ) => s.replace(/\s+/g, " ").trim();
 const wordsOf = (s        ) => normalize(s).split(" ").filter(Boolean);
+const splitBlocks = (text        ) => text.split(/[\n\t]/).map(normalize).filter(Boolean);
 
 function hasMultipleMatches(haystack        , needle        )          {
   if (!needle) return false;
@@ -4571,9 +4572,10 @@ function toWordBoundaries({ selected, before, after, pageText }                 
 
 function chooseTextFragment(context                  )                      {
   const { selected, before, after, pageText } = toWordBoundaries(context);
-  const blocks = selected.split(/\s*\n\s*/).map(normalize).filter(Boolean);
+  const blocks = splitBlocks(selected);
   if (!blocks.length) return null;
-  const page = normalize(pageText).toLowerCase();
+  const layout = splitBlocks(pageText).join("\n").toLowerCase();
+  const page = layout.replaceAll("\n", " ");
   const isRepeated = (text        ) => hasMultipleMatches(page, text.toLowerCase());
   const all = blocks.flatMap(wordsOf);
   const beforeWords = wordsOf(before);
@@ -4591,7 +4593,7 @@ function chooseTextFragment(context                  )                      {
     }
   }
   const target = locate(page, blocks, beforeWords, afterWords);
-  return target && rangeFragment(page, wordsOf(blocks[0] ), wordsOf(blocks[blocks.length - 1] ), blocks.length === 1, target);
+  return target && rangeFragment(layout, wordsOf(blocks[0] ), wordsOf(blocks[blocks.length - 1] ), blocks.length === 1, target);
 }
 
 const isWord = (char        ) => char !== "" && WORD_CHAR.test(char);
@@ -4665,45 +4667,37 @@ function locate(page        , blocks          , beforeWords          , afterWord
   return best ? [best.at, best.end] : null;
 }
 
-function startMatch(page        , at        , contextWords        , start        )                                                     {
-  const lower = start.toLowerCase();
-  if (!page.startsWith(lower, at)) return null;
-  const end = at + lower.length;
-  const head = page.slice(0, at).trimEnd();
-  let begin = at;
-  let prefix                    ;
-  if (contextWords) {
-    let limit = head.length;
-    for (let n = 0; n < contextWords; n++) {
-      if (limit <= 0) return null;
-      const space = head.lastIndexOf(" ", limit - 1);
-      begin = space + 1;
-      limit = space;
-    }
-    prefix = head.slice(begin);
-  }
-  return page.indexOf(page.slice(begin, end)) === begin ? { prefix, end } : null;
+function firstAdjacent(layout        , from        , left        , right        )         {
+  const found = [" ", "\n"].map((gap) => layout.indexOf(`${left}${gap}${right}`, from)).filter((at) => at !== -1);
+  return found.length ? Math.min(...found) : -1;
 }
 
-function endMatches(page        , from        , finish        , end        , suffixWords        )                                        {
+function startMatch(layout        , at        , contextWords        , start        )                                                     {
+  const lower = start.toLowerCase();
+  if (!layout.startsWith(lower, at)) return null;
+  const end = at + lower.length;
+  if (!contextWords) return layout.indexOf(lower) === at ? { prefix: undefined, end } : null;
+  const head = layout.slice(0, at).trimEnd();
+  const words = head.slice(head.lastIndexOf("\n") + 1).split(" ").filter(Boolean);
+  if (words.length < contextWords) return null;
+  const prefix = words.slice(-contextWords).join(" ");
+  return firstAdjacent(layout, 0, prefix, lower) === head.length - prefix.length ? { prefix, end } : null;
+}
+
+function endMatches(layout        , from        , finish        , end        , suffixWords        )                                        {
   const lower = end.toLowerCase();
   const begin = finish - lower.length;
-  if (begin < from || !page.startsWith(lower, begin)) return null;
-  let stop = finish;
-  let suffix                    ;
-  if (suffixWords) {
-    const tail = page.slice(finish);
-    const trimmed = tail.trimStart();
-    const taken = trimmed.split(" ", suffixWords);
-    if (taken.length < suffixWords || taken.includes("")) return null;
-    suffix = taken.join(" ");
-    stop = finish + (tail.length - trimmed.length) + suffix.length;
-  }
-  return page.indexOf(page.slice(begin, stop), from) === begin ? { suffix } : null;
+  if (begin < from || !layout.startsWith(lower, begin)) return null;
+  if (!suffixWords) return layout.indexOf(lower, from) === begin ? { suffix: undefined } : null;
+  const block = layout.slice(finish).trimStart().split("\n", 1)[0] ;
+  const taken = block.split(" ").filter(Boolean).slice(0, suffixWords);
+  if (taken.length < suffixWords) return null;
+  const suffix = taken.join(" ");
+  return firstAdjacent(layout, from, lower, suffix) === begin ? { suffix } : null;
 }
 
 function rangeFragment(
-  page        ,
+  layout        ,
   first          ,
   last          ,
   oneBlock         ,
@@ -4715,7 +4709,7 @@ function rangeFragment(
   for (let contextWords = 1; contextWords <= MAX_CONTEXT_WORDS; contextWords++) tries.push([contextWords, shortest]);
   for (const [contextWords, n] of tries) {
     const start = first.slice(0, n).join(" ");
-    const matched = startMatch(page, at, contextWords, start);
+    const matched = startMatch(layout, at, contextWords, start);
     if (!matched) continue;
     const room = oneBlock ? first.length - n : last.length;
     const shortestEnd = Math.max(1, Math.min(RANGE_WORDS, room));
@@ -4725,7 +4719,7 @@ function rangeFragment(
     for (const [m, suffixWords] of ends) {
       if (m > room) continue;
       const end = last.slice(-m).join(" ");
-      const closed = endMatches(page, matched.end, finish, end, suffixWords);
+      const closed = endMatches(layout, matched.end, finish, end, suffixWords);
       if (closed)
         return { ...(matched.prefix && { prefix: matched.prefix }), start, end, ...(closed.suffix && { suffix: closed.suffix }) };
     }
