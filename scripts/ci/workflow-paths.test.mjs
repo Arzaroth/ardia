@@ -830,7 +830,13 @@ test("native macOS discovers focused tests after source checkout during cache re
   assert.ok(start < scan && scan < restore);
   assert.equal(steps[scan].if, "needs.plan.outputs.macos_all_tests != 'true'");
   assert.match(steps[scan].run, /sources\.status[\s\S]*== 0[\s\S]*gpui-tests\.py macos-selectors .*--crates "\$GPUI_CRATES"[\s\S]*nohup .*&\s*$/);
-  assert.equal(steps.find((step) => step.name === "Native tests").env.GPUI_MACOS_SELECTORS, "${{ steps.selectors.outputs.path }}");
+  const native = steps.find((step) => step.name === "Native tests");
+  assert.equal(native.env.GPUI_MACOS_SELECTORS, "${{ steps.selectors.outputs.path }}");
+  assert.equal(
+    native.env.FOCUSED_ONLY,
+    "${{ needs.plan.outputs.macos_all_tests != 'true' && needs.plan.outputs.run_linux_portable != 'true' && '--focused-only' || '' }}",
+  );
+  assert.match(native.run, /\[ -n "\$FOCUSED_ONLY" \] && args\+=\("\$FOCUSED_ONLY"\)/);
 });
 
 test("GPUI macOS and Windows prune every Cargo cache save, including focused test scopes", () => {
@@ -1932,13 +1938,13 @@ test("Linux verifies each recorded display independently and keeps both failure 
           touch "$RUNNER_TEMP/reauth-started"
           if [[ "$*" == *AppImage* ]]; then
             touch "$RUNNER_TEMP/reauth-appimage-started"
-            until [[ -f "$RUNNER_TEMP/reauth-tar-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
-            test -f "$RUNNER_TEMP/reauth-tar-started" || return 46
+            test -f "$RUNNER_TEMP/reauth-tar-done" || return 46
             return 44
           fi
-          touch "$RUNNER_TEMP/reauth-tar-started"
-          until [[ -f "$RUNNER_TEMP/reauth-appimage-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
-          test -f "$RUNNER_TEMP/reauth-appimage-started" || return 47
+          deadline=$((SECONDS + 1))
+          until [[ -f "$RUNNER_TEMP/reauth-appimage-started" || $SECONDS -ge $deadline ]]; do sleep 0.01; done
+          test ! -f "$RUNNER_TEMP/reauth-appimage-started" || return 47
+          touch "$RUNNER_TEMP/reauth-tar-done"
           return 43
         fi
         if [[ "$SMOKE_DISPLAY" == X11 ]]; then
@@ -3148,6 +3154,50 @@ test("Windows Defender timeout only terminates the matching native worker tree",
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test("Windows Defender join deducts elapsed setup time from the 15-second wait budget", () => {
+  const { steps } = YAML.parse(workflow("windows.yml")).jobs["gpui-arm64"];
+  const wait = steps.find((step) => step.name === "Wait for Windows Defender exclusions").run;
+  const expired = mkdtempSync(join(tmpdir(), "defender-expired-"));
+  try {
+    writeFileSync(join(expired, "defender.started"), `${Math.floor(Date.now() / 1000) - 20}\n`);
+    writeFileSync(join(expired, "defender.pid"), "1234 5678\n");
+    const mock = `
+      sleep() { echo slept > slept; return 1; }
+      cat() { [[ $1 == /proc/1234/winpid ]] && echo 5678; }
+      taskkill.exe() { echo "$*" > killed; }
+    `;
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + wait], {
+      encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: expired },
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(!existsSync(join(expired, "slept")));
+    assert.equal(readFileSync(join(expired, "killed"), "utf8"), "//PID 5678 //T //F\n");
+    assert.match(result.stdout, /::warning::Defender setup timed out after 15 seconds \(waited 0 seconds after setup\)/);
+  } finally {
+    rmSync(expired, { recursive: true, force: true });
+  }
+  const partial = mkdtempSync(join(tmpdir(), "defender-partial-"));
+  try {
+    writeFileSync(join(partial, "defender.started"), "1000\n");
+    writeFileSync(join(partial, "defender.pid"), "1234 5678\n");
+    const mock = `
+      date() { echo 1010; }
+      sleep() { echo tick >> ticks; SECONDS=$((SECONDS + 5)); }
+      cat() { [[ $1 == /proc/1234/winpid ]] && echo 5678; }
+      taskkill.exe() { echo "$*" > killed; }
+    `;
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + wait], {
+      encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: partial },
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(readFileSync(join(partial, "ticks"), "utf8"), "tick\n");
+    assert.equal(readFileSync(join(partial, "killed"), "utf8"), "//PID 5678 //T //F\n");
+    assert.match(result.stdout, /::warning::Defender setup timed out after 15 seconds \(waited 5 seconds after setup\)/);
+  } finally {
+    rmSync(partial, { recursive: true, force: true });
   }
 });
 
