@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, link, mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -19,7 +19,11 @@ the seed into a profile only when the profile is empty, runs the same uBlock
 Origin build in the same environment, and its languages select no list the seed
 lacks; any other profile compiles its own lists as before.
 
-  --chrome FILE     the engine's browser executable (lib/ardia/ardia, ardia.exe)
+  --chrome FILE     the engine's browser executable (lib/ardia/ardia, chrome.exe). Windows
+                    opens a DevTools port only for a marked test build on a scratch
+                    ARDIA_DATA_DIR, so there it runs a hard-linked copy of the engine
+                    folder beside it with Ardia.test-build added; the staged folder
+                    never gets the marker
   --blocker DIR     the staged uBlock Origin directory to seed (from ubo.sh)
   --if-unseeded     keep DIR's seed when it already seeds this exact build, so a
                     cached seeded directory costs no engine launch
@@ -32,6 +36,7 @@ const START_ANCHOR = "µb.isReadyPromise = (async function start() {\n    try {\
 const REQUIRED_ENV = ["chromium"];
 const REFUSED_ENV = ["mobile", "firefox", "safari"];
 const OFFLINE_RULES = "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1";
+export const WINDOWS_TEST_BUILD_MARKER = "Ardia.test-build";
 
 export function selfieKeys(storageSource) {
   const keys = [...storageSource.matchAll(/\bio\.toCache\('(selfie\/static[\w/-]+)',/g)].map(([, key]) => `cache/${key}`);
@@ -192,6 +197,35 @@ export function browserArguments({ profile, extension = null, userAgent = null, 
   ];
 }
 
+export function launchPlan({ chrome, scratch, name, extension = null, userAgent = null, platform = process.platform }) {
+  if (platform !== "win32") return { executable: chrome, args: browserArguments({ profile: join(scratch, name), extension, userAgent, platform }), env: {} };
+  const data = join(scratch, `${name}-data`);
+  return {
+    executable: chrome,
+    args: browserArguments({ profile: join(data, "Chromium"), extension, userAgent, platform }),
+    env: { ARDIA_DATA_DIR: data, ARDIA_REMOTE_DEBUGGING_PORT: "0" },
+  };
+}
+
+async function linkTree(from, to) {
+  await mkdir(to, { recursive: true });
+  for (const entry of await readdir(from, { withFileTypes: true })) {
+    const source = join(from, entry.name);
+    const target = join(to, entry.name);
+    if (entry.isDirectory()) await linkTree(source, target);
+    else if (entry.isFile()) await link(source, target).catch(() => copyFile(source, target));
+  }
+}
+
+export async function testEngine(chrome, platform = process.platform) {
+  if (platform !== "win32") return { chrome, remove: async () => {} };
+  const engine = dirname(chrome);
+  const copy = await mkdtemp(join(dirname(engine), ".ardia-ubo-seed-engine-"));
+  await linkTree(engine, copy);
+  await writeFile(join(copy, WINDOWS_TEST_BUILD_MARKER), "");
+  return { chrome: join(copy, basename(chrome)), remove: () => rm(copy, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }) };
+}
+
 const STORAGE_SUMMARY = (keys) => `chrome.storage.local.get(null).then((all) => JSON.stringify({ ready: self.µBlock?.readyToFilter === true, version: all.version ?? null, selfie: ${JSON.stringify(keys)}.map((key) => typeof all[key] === "string" ? all[key].length : 0), registered: ${JSON.stringify(keys)}.map((key) => typeof all.assetCacheRegistry === "string" && all.assetCacheRegistry.includes(key.slice("cache/".length))) }))`;
 const STORAGE_DUMP = "chrome.storage.local.get(null).then((all) => JSON.stringify({ env: vAPI.webextFlavor.env, storage: all }))";
 
@@ -263,8 +297,8 @@ async function evaluate(url, expression) {
   }
 }
 
-async function startBrowser(chrome, args, { label, timeout = 60000 }) {
-  const child = spawn(chrome, args, { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32", env: { ...process.env, LANG: "en_US.UTF-8", LANGUAGE: "en_US:en", LC_ALL: "en_US.UTF-8" } });
+async function startBrowser({ executable, args, env }, { label, timeout = 60000 }) {
+  const child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32", env: { ...process.env, LANG: "en_US.UTF-8", LANGUAGE: "en_US:en", LC_ALL: "en_US.UTF-8", ...env } });
   let log = "";
   child.stderr.on("data", (chunk) => {
     log = (log + chunk).slice(-8192);
@@ -319,15 +353,16 @@ export async function seed({ chrome, blocker, timeoutMs = 240000, ifUnseeded = f
   const assets = JSON.parse(await readFile(join(blocker, "assets/assets.json"), "utf8"));
   const keys = selfieKeys(await readFile(join(blocker, "js/storage.js"), "utf8"));
   await rm(join(blocker, "ardia-seed"), { recursive: true, force: true });
-  const scratch = await mkdtemp(join(tmpdir(), "ardia-ubo-seed-"));
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "ardia-ubo-seed-")));
+  const engine = await testEngine(chrome);
   let browser;
   try {
-    browser = await startBrowser(chrome, browserArguments({ profile: join(scratch, "probe") }), { label: "the engine" });
+    browser = await startBrowser(launchPlan({ chrome: engine.chrome, scratch, name: "probe" }), { label: "the engine" });
     const userAgent = headfulUserAgent((await browser.json("/json/version"))["User-Agent"]);
     await browser.close();
     const extension = join(scratch, "ublock");
     await cp(blocker, extension, { recursive: true });
-    browser = await startBrowser(chrome, browserArguments({ profile: join(scratch, "profile"), extension, userAgent }), { label: "the engine with uBlock Origin" });
+    browser = await startBrowser(launchPlan({ chrome: engine.chrome, scratch, name: "profile", extension, userAgent }), { label: "the engine with uBlock Origin" });
     let target = null;
     let last = null;
     let stable = 0;
@@ -354,6 +389,7 @@ export async function seed({ chrome, blocker, timeoutMs = 240000, ifUnseeded = f
     return join(blocker, SEED_PATH);
   } finally {
     await browser?.close().catch(() => {});
+    await engine.remove().catch(() => {});
     await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
   }
 }

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { FIXTURE_APP_VERSION, fixtureSeed, writeSeededBlocker } from "./fixture.mjs";
-import { blockerSeedProblems, browserArguments, defaultLists, envProblems, headfulUserAgent, loaderProblems, parse, patchStart, saved, seed, SEED_LOADER_CALL, SEED_PATH, seedDocument, seedLoaderPatch, seedProblems, seedStorage, selfieKeys, UBO_SCRIPT, uboAppVersion } from "./seed.mjs";
+import { blockerSeedProblems, browserArguments, launchPlan, testEngine, WINDOWS_TEST_BUILD_MARKER, defaultLists, envProblems, headfulUserAgent, loaderProblems, parse, patchStart, saved, seed, SEED_LOADER_CALL, SEED_PATH, seedDocument, seedLoaderPatch, seedProblems, seedStorage, selfieKeys, UBO_SCRIPT, uboAppVersion } from "./seed.mjs";
 
 const UBO_SCRIPTS = [UBO_SCRIPT, fileURLToPath(new URL("../../packages/ardiacore/scripts/ubo.sh", import.meta.url))];
 const UBO = readFileSync(UBO_SCRIPT, "utf8");
@@ -191,4 +191,36 @@ test("--if-unseeded keeps a seed that already fits this build and never starts t
   assert.equal(await seed({ chrome: "/nonexistent/engine", blocker, ifUnseeded: true, log: (line) => logged.push(line) }), join(blocker, SEED_PATH));
   assert.match(logged.join("\n"), /already seeds this uBlock Origin build/);
   await assert.rejects(seed({ chrome: "/nonexistent/engine", blocker: blockerDir(t, { seed: fixtureSeed({ version: "1.77.4b46" }) }), ifUnseeded: true, timeoutMs: 1000, log: () => {} }), /DevTools port|ENOENT|exited/);
+});
+
+test("Windows launches open their DevTools port through the engine's test gate: a scratch ARDIA_DATA_DIR whose Chromium folder is the profile", () => {
+  const windows = launchPlan({ chrome: "C:\\a\\engine-copy\\chrome.exe", scratch: "/s", name: "profile", extension: "/e", userAgent: "UA", platform: "win32" });
+  assert.equal(windows.executable, "C:\\a\\engine-copy\\chrome.exe");
+  assert.deepEqual(windows.env, { ARDIA_DATA_DIR: join("/s", "profile-data"), ARDIA_REMOTE_DEBUGGING_PORT: "0" });
+  assert.ok(windows.args.includes(`--user-data-dir=${join("/s", "profile-data", "Chromium")}`));
+  assert.ok(!windows.args.includes("--no-sandbox"));
+  const linux = launchPlan({ chrome: "/e/ardia", scratch: "/s", name: "profile", platform: "linux" });
+  assert.deepEqual(linux.env, {});
+  assert.ok(linux.args.includes(`--user-data-dir=${join("/s", "profile")}`));
+});
+
+test("Windows seeds through a marked, hard-linked copy of the engine and never marks the staged folder", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ubo-seed-engine-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const staged = join(dir, "ArdiaGPUI");
+  mkdirSync(join(staged, "locales"), { recursive: true });
+  writeFileSync(join(staged, "chrome.exe"), "exe");
+  writeFileSync(join(staged, "locales", "en-US.pak"), "pak");
+  const engine = await testEngine(join(staged, "chrome.exe"), "win32");
+  assert.notEqual(dirname(engine.chrome), staged);
+  assert.equal(dirname(dirname(engine.chrome)), dir);
+  assert.ok(existsSync(join(dirname(engine.chrome), WINDOWS_TEST_BUILD_MARKER)));
+  assert.ok(!existsSync(join(staged, WINDOWS_TEST_BUILD_MARKER)));
+  assert.equal(statSync(engine.chrome).ino, statSync(join(staged, "chrome.exe")).ino);
+  assert.equal(readFileSync(join(dirname(engine.chrome), "locales", "en-US.pak"), "utf8"), "pak");
+  await engine.remove();
+  assert.ok(!existsSync(dirname(engine.chrome)));
+  assert.ok(existsSync(join(staged, "chrome.exe")));
+  const linux = await testEngine(join(staged, "chrome.exe"), "linux");
+  assert.equal(linux.chrome, join(staged, "chrome.exe"));
 });

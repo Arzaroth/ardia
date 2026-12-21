@@ -1116,6 +1116,7 @@ jobs:
             /crates/ardia-app/src/linux_update_kind.rs
             /crates/ardia-app/src/sync_engine/actions/platform/linux_reauth.rs
             /crates/ardia-app/tests/refusal_dialog_attached.rs
+            /crates/ardia-app/resources/ubo.sh
             /crates/ardia-ui/preview.rs
             /engine/ardiacore-linux/content-blocker/
             /engine/ardiacore-linux/src/ardia/linux/ac_linux_import_readers.cc
