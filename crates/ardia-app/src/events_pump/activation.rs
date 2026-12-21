@@ -1,11 +1,23 @@
 use ardia_engine::{EXTENSION_ACTIVATION, EngineTabId, EngineWindowId};
 use ardia_state::actions::Action;
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, WindowId};
+use ardia_state::{BrowserState, TabId, WindowId};
 
 use crate::coordinator::{AppCoordinator, LeaveState, ShellEffect};
 
 impl AppCoordinator {
+    pub(crate) fn rehome_tab(&self, tab: TabId, engine_tab: EngineTabId, window: WindowId) {
+        let now = self.clock_now();
+        let mut bridge = self.bridge.lock();
+        if let Some(old) = bridge.tab_home(&tab).filter(|old| **old != window).cloned()
+            && bridge.engine_active.get(&old) == Some(&engine_tab)
+        {
+            bridge.engine_active.remove(&old);
+            bridge.strip_follow.shown_tab_closing(&old, now);
+        }
+        bridge.set_tab_home(tab, window);
+    }
+
     pub(super) fn on_tab_activated(&self, engine_window: EngineWindowId, tab: EngineTabId) {
         let Some(window) = self.state_window(engine_window) else {
             return;

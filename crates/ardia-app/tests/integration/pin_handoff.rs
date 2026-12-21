@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ardia_app::control_scope::ControlScope;
+use ardia_app::control_scope::{ControlScope, Entered};
 use ardia_app::{AppCoordinator, CoordinatorConfig};
-use ardia_engine::{BrowserEngine, MockBrowserEngine};
-use ardia_state::actions::Action;
+use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId, MockBrowserEngine};
+use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::IdGen;
 use ardia_state::model::{PageKind, TabPage, TabPin};
 use ardia_state::tabs::Tab;
@@ -85,6 +85,83 @@ fn pump(app: &AppCoordinator) {
         if app.pump().rounds == 0 && app.poll_parked() == 0 {
             break;
         }
+    }
+}
+
+struct SharedPin {
+    app: Arc<AppCoordinator>,
+    engine: Arc<MockBrowserEngine>,
+    first: WindowId,
+    second: WindowId,
+    neighbour: TabId,
+    live: EngineTabId,
+    _scope: Entered,
+}
+
+impl SharedPin {
+    fn new() -> Self {
+        let scope = ControlScope::isolated();
+        let (state, first, second) = shared_pin_state();
+        let store = Arc::new(BrowserStore::in_memory(state, IdGen::with_launch("pin")));
+        let engine = Arc::new(MockBrowserEngine::started());
+        let shared: Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+        let clicked = Instant::now();
+        app.set_clock(move || clicked);
+        app.set_waker(|| {});
+        app.start();
+        pump(&app);
+        let neighbour = app
+            .dispatch_action(Action::NewTab {
+                window: first.clone(),
+                tab: NewTab {
+                    url: Some("https://beta.example.com/".into()),
+                    background: true,
+                    ..NewTab::default()
+                },
+            })
+            .expect("a neighbour opens")
+            .tab
+            .expect("the neighbour");
+        pump(&app);
+        let live = app
+            .engine_tab(&TabId::new("pin-a"))
+            .expect("the pin has a page");
+        assert!(app.engine_tab(&neighbour).is_some());
+        app.set_clock(move || clicked + Duration::from_secs(10));
+        Self {
+            app,
+            engine,
+            first,
+            second,
+            neighbour,
+            live,
+            _scope: scope,
+        }
+    }
+
+    fn active(&self, window: &WindowId) -> TabId {
+        self.app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .map(|t| t.id.clone())
+            .expect("an active tab")
+    }
+
+    fn open_the_copy_in(&self, tab: &str) {
+        self.app.dispatch(Action::ActivateTab {
+            tab: TabId::new(tab),
+        });
+        pump(&self.app);
+    }
+
+    fn chromium_selects_the_neighbour_in_the_first_window(&self) {
+        self.engine.emit(EngineEvent::TabActivated {
+            window: self.app.engine_window(&self.first).unwrap(),
+            tab: self.app.engine_tab(&self.neighbour).unwrap(),
+        });
+        pump(&self.app);
     }
 }
 
@@ -196,4 +273,62 @@ fn a_copy_of_a_frozen_pin_clones_the_tab_holding_its_page() {
     assert_eq!(urls(copied), urls(live));
     assert!(urls(copied).len() > 1, "the history comes along");
     assert_eq!(app.store().snapshot().tabs[&copy].window_id, w1);
+}
+
+#[test]
+fn the_window_that_gave_its_pin_away_keeps_showing_the_frozen_copy() {
+    let h = SharedPin::new();
+    h.open_the_copy_in("pin-b");
+    let frozen = TabId::new("pin-b");
+    assert_eq!(h.active(&h.first), frozen);
+    assert_eq!(h.active(&h.second), TabId::new("pin-a"));
+
+    h.chromium_selects_the_neighbour_in_the_first_window();
+
+    assert_eq!(
+        h.active(&h.first),
+        frozen,
+        "Chromium picks a neighbour when the page leaves its strip, and the window stays on the frozen copy"
+    );
+    assert!(matches!(
+        h.app.store().snapshot().tabs[&frozen].page.kind,
+        PageKind::Frozen { .. }
+    ));
+    assert_eq!(h.active(&h.second), TabId::new("pin-a"));
+}
+
+#[test]
+fn opening_the_pin_in_the_first_window_again_brings_the_live_page_back() {
+    let h = SharedPin::new();
+    h.open_the_copy_in("pin-b");
+    assert_eq!(h.active(&h.first), TabId::new("pin-b"));
+
+    h.open_the_copy_in("pin-b");
+
+    let state = h.app.store().snapshot();
+    assert_eq!(state.tabs[&TabId::new("pin-a")].window_id, h.first);
+    assert_eq!(h.active(&h.first), TabId::new("pin-a"));
+    assert_eq!(h.app.engine_tab(&TabId::new("pin-a")), Some(h.live));
+    assert_eq!(
+        h.engine.active_tab(h.app.engine_window(&h.first).unwrap()),
+        Some(h.live),
+        "the page that came back is the one the first window's strip shows"
+    );
+}
+
+#[test]
+fn the_pin_comes_back_live_after_chromium_picked_a_neighbour_meanwhile() {
+    let h = SharedPin::new();
+    h.open_the_copy_in("pin-b");
+    h.chromium_selects_the_neighbour_in_the_first_window();
+    assert_eq!(h.active(&h.first), TabId::new("pin-b"));
+
+    h.open_the_copy_in("pin-b");
+
+    assert_eq!(h.active(&h.first), TabId::new("pin-a"));
+    assert_eq!(
+        h.engine.active_tab(h.app.engine_window(&h.first).unwrap()),
+        Some(h.live)
+    );
+    assert_eq!(h.active(&h.second), TabId::new("pin-b"));
 }
