@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use super::{InstalledApp, ShimsFolder};
 use crate::control_scope::PerScope;
 
-pub(crate) const SHIMS_RECHECK_AFTER: Duration = Duration::from_secs(2);
+const SHIMS_RECHECK_AFTER: Duration = Duration::from_secs(2);
 const MULTI_PROFILE_DIR: &str = "-";
 
 type ShimProfiles = HashMap<String, Vec<String>>;
@@ -52,7 +52,7 @@ struct ShimPlist {
 
 static CACHE: PerScope<ShimsCache> = PerScope::new();
 
-pub(crate) fn installed_app_matching(
+pub(super) fn installed_app_matching(
     folder: &ShimsFolder,
     url: &str,
     now: Instant,
@@ -304,7 +304,7 @@ fn unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-pub(crate) fn origin_of(url: &str) -> Option<String> {
+fn origin_of(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url.trim()).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
@@ -317,7 +317,7 @@ pub(crate) fn origin_of(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(crate) fn clear_injected_shims() {
+fn clear_injected_shims() {
     CACHE.with(|cache| *cache = ShimsCache::default());
 }
 
@@ -325,6 +325,7 @@ pub(crate) fn clear_injected_shims() {
 mod tests {
     use super::super::{captured_profile, captures_link_for_app};
     use super::*;
+    use crate::coordinator::AppCoordinator;
 
     fn write_shim(dir: &Path, name: &str, start_url: &str, data_dir: &Path) {
         write_shim_with(dir, name, start_url, data_dir, None, None);

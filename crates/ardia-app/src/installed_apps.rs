@@ -7,9 +7,7 @@ use crate::coordinator::AppCoordinator;
 
 mod shims;
 
-#[cfg(test)]
-pub(crate) use shims::clear_injected_shims;
-pub(crate) use shims::{SHIMS_RECHECK_AFTER, installed_app_matching, origin_of};
+use shims::installed_app_matching;
 
 pub const SHIMS_SUBPATH: &str = "Applications/Chromium Apps.localized";
 
@@ -30,28 +28,22 @@ pub(crate) struct ShimsFolder {
 impl AppCoordinator {
     pub fn installed_app_for(&self, tab: &TabId) -> Option<InstalledApp> {
         let state = self.store.snapshot();
-        let page = Self::page_with_shims(&state, tab)?;
-        self.read_shims_once(&state, &page.profile_id);
+        let page = state.tab(tab.as_str())?;
+        if Self::SUPPORTS_APP_SHIMS && !page.profile_id.is_incognito() {
+            self.read_shims_once(&state, &page.profile_id);
+        }
         self.shown_installed_app(tab)
     }
 
     pub fn shown_installed_app(&self, tab: &TabId) -> Option<InstalledApp> {
         let state = self.store.snapshot();
-        let page = Self::page_with_shims(&state, tab)?;
-        if self.runs_in_webkit(tab) {
+        let page = state
+            .tab(tab.as_str())
+            .filter(|page| !page.profile_id.is_incognito())?;
+        if !Self::SUPPORTS_APP_SHIMS || self.runs_in_webkit(tab) {
             return None;
         }
         self.match_app_shim(&state, &page.profile_id, &page.url)
-    }
-
-    fn page_with_shims<'a>(
-        state: &'a ardia_state::BrowserState,
-        tab: &TabId,
-    ) -> Option<&'a ardia_state::Tab> {
-        state
-            .tab(tab.as_str())
-            .filter(|page| Self::SUPPORTS_APP_SHIMS && !page.profile_id.is_incognito())
-            .map(|page| &**page)
     }
 
     pub(crate) fn open_installed_app(
