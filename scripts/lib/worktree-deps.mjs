@@ -384,6 +384,8 @@ until (parent_gone(undef)) {}
 unlink $ready;
 `;
 
+export class LockHeldError extends Error {}
+
 export function withKernelLock(lockFile, action, { waitSeconds = 300 } = {}) {
   fs.mkdirSync(path.dirname(lockFile), { recursive: true });
   const ready = path.join(os.tmpdir(), `worktree-setup-lock-${process.pid}-${createHash("sha256").update(`${lockFile}${Date.now()}${Math.random()}`).digest("hex").slice(0, 12)}`);
@@ -393,7 +395,7 @@ export function withKernelLock(lockFile, action, { waitSeconds = 300 } = {}) {
   try {
     while (!fs.existsSync(ready)) {
       if (fs.existsSync(`${ready}.failed`)) throw new Error(`can't take ${lockFile}: ${readIfExists(`${ready}.failed`)}`);
-      if (fs.existsSync(`${ready}.timeout`) || Date.now() > deadline) throw new Error(`${lockFile} is still held after ${waitSeconds} s`);
+      if (fs.existsSync(`${ready}.timeout`) || Date.now() > deadline) throw new LockHeldError(`${lockFile} is still held after ${waitSeconds} s`);
       Atomics.wait(sleeper, 0, 0, 10);
     }
     return action();

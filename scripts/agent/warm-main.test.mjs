@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { withKernelLock } from "../lib/worktree-deps.mjs";
 import {
   LAUNCHD_LABEL,
   META,
   RELOCATED,
   SOURCES,
   UsageError,
+  DEFAULT_FLOOR_GIB,
   DEFAULT_MIN_FREE_GIB,
   appStatus,
   cargoDirs,
+  defaultRun,
+  floorGiBFrom,
   freeBytesOn,
   minFreeGiBFrom,
   installLaunchd,
@@ -70,6 +74,8 @@ function envFor(base) {
     ARDIA_WARM_WORKTREE: path.join(base, "warm-worktree"),
     GPUI_CHECKS_RUNTIME_SHADERS: "0",
     ARDIA_WARM_MIN_FREE_GB: "0",
+    ARDIA_WARM_FLOOR_GB: "0",
+    ARDIA_BUILD_FOLDER_IDLE_HOURS: "0",
   };
 }
 
@@ -890,4 +896,107 @@ test("--sync on a volume below --min-free-gb exits 0 with one reason line and st
   assert.deepEqual(stagingIn(env.ARDIA_WARM_ROOT), []);
   assert.equal(fs.existsSync(env.ARDIA_WARM_WORKTREE), false);
   assert.equal(readMeta(path.join(env.ARDIA_WARM_ROOT, "test")).sha, SHA);
+});
+
+function guardedSync(base, { command, floorGiB = 0, freeBytes = () => 500 * GIB, run = defaultRun }) {
+  const env = envFor(base);
+  const { main } = makeCargoRepo(base);
+  makeSnapshot(env.ARDIA_WARM_ROOT, "test");
+  const logs = [];
+  const sync = () => syncWarm({ repo: main, fetch: false, env, home: base, commandsFor: () => [command], run, available: () => true, shadersNeeded: () => false, floorGiB, freeBytes, log: (line) => logs.push(line) });
+  return { env, main, logs, sync };
+}
+
+test("a build that takes the volume below the floor is stopped, its staging folder goes and the snapshot stays", () => {
+  const base = fresh("floor");
+  const started = path.join(base, "started");
+  const { env, logs, sync } = guardedSync(base, { command: ["touch", started], floorGiB: 1e9, freeBytes: () => 3e9 * GIB });
+  const result = sync();
+  assert.equal(result.lowDisk.duringBuild, true);
+  assert.deepEqual(result.built, []);
+  assert.equal(fs.existsSync(started), false);
+  assert.deepEqual(stagingIn(env.ARDIA_WARM_ROOT), []);
+  assert.equal(readMeta(path.join(env.ARDIA_WARM_ROOT, "test")).sha, SHA);
+  assert.match(logs.at(-1), /^warm-main: stopped building test: .+ GiB free .+ must leave 1000000000 GiB; removed its staging folder and kept the current snapshot/);
+});
+
+test("a build that fails because the disk filled between two checks counts as low disk; any other failure still throws", () => {
+  const fail = (command, options) => {
+    if (command[0] === "git") return defaultRun(command, { ...options, guard: null });
+    throw new Error("cargo exited 101");
+  };
+  const full = guardedSync(fresh("enospc"), { command: ["build"], floorGiB: 20, freeBytes: () => 1 * GIB, run: fail });
+  assert.equal(full.sync().lowDisk.duringBuild, true);
+  assert.deepEqual(stagingIn(full.env.ARDIA_WARM_ROOT), []);
+  const broken = guardedSync(fresh("broken"), { command: ["build"], floorGiB: 20, run: fail });
+  assert.throws(broken.sync, /cargo exited 101/);
+  assert.equal(floorGiBFrom({}), DEFAULT_FLOOR_GIB);
+  assert.equal(DEFAULT_FLOOR_GIB, 20);
+  assert.equal(floorGiBFrom({ ARDIA_WARM_FLOOR_GB: "12" }), 12);
+  assert.equal(parseArgs(["--sync", "--floor-gb", "0"]).floorGiB, 0);
+});
+
+const gone = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+};
+const until = async (check, what) => {
+  for (let tries = 0; tries < 400; tries++) {
+    if (check()) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  assert.fail(`timed out waiting until ${what}`);
+};
+
+test("killing a sync outright stops its build and removes its staging folder, and the snapshot stays", { skip: process.platform === "win32" && "needs process groups" }, async () => {
+  const base = fresh("killed");
+  const env = envFor(base);
+  const { main } = makeCargoRepo(base);
+  makeSnapshot(env.ARDIA_WARM_ROOT, "test");
+  const pidFile = path.join(base, "builder.pid");
+  const build = ["bash", "-c", 'echo $$ >"$0.part"; mv "$0.part" "$0"; while :; do echo x >>"$CARGO_TARGET_DIR/grow"; sleep 0.05; done', pidFile];
+  const script = `import { syncWarm } from ${JSON.stringify(path.join(here, "warm-main-lib.mjs"))}; syncWarm({ repo: ${JSON.stringify(main)}, fetch: false, commandsFor: () => [${JSON.stringify(build)}], available: () => true, shadersNeeded: () => false });`;
+  const sync = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...env, HOME: base }, stdio: "ignore" });
+  await until(() => fs.existsSync(pidFile), "the build starts");
+  const builder = Number(fs.readFileSync(pidFile, "utf8"));
+  assert.equal(stagingIn(env.ARDIA_WARM_ROOT).length, 1);
+  sync.kill("SIGKILL");
+  await until(() => gone(builder) && stagingIn(env.ARDIA_WARM_ROOT).length === 0, "the build and its staging folder are gone");
+  assert.equal(readMeta(path.join(env.ARDIA_WARM_ROOT, "test")).sha, SHA);
+});
+
+test("a second --sync exits 0 and touches nothing while one holds the lock", { skip: !canLock && "needs lockf or flock" }, () => {
+  const base = fresh("two-syncs");
+  const env = envFor(base);
+  const { main } = makeCargoRepo(base);
+  makeSnapshot(env.ARDIA_WARM_ROOT, "test");
+  write(path.join(env.ARDIA_WARM_ROOT, ".test.building-999991", "theirs"), "x");
+  const second = withKernelLock(path.join(env.ARDIA_WARM_ROOT, ".sync.lock"), () => spawnSync(process.execPath, [cli, "--sync", "--no-fetch"], { cwd: main, env, encoding: "utf8", timeout: 60_000 }));
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /another sync of .+ is running; leaving it to finish/);
+  assert.equal(fs.existsSync(path.join(env.ARDIA_WARM_ROOT, ".test.building-999991", "theirs")), true);
+});
+
+test("a snapshot whose swap a killed sync left halfway is put back, not deleted", () => {
+  const warm = path.join(fresh("half-swap"), "warm");
+  fs.renameSync(makeSnapshot(warm, "test"), path.join(warm, "test.old-999991-0a1b2c3d"));
+  write(path.join(warm, ".test.building-999991", "half"), "x");
+  assert.deepEqual(reapOrphans({ root: warm, alive: () => false, log: quiet }), [".test.building-999991"]);
+  assert.equal(readMeta(path.join(warm, "test")).sha, SHA);
+});
+
+test("sync publishes a snapshot without the debug objects earlier builds left", { skip: !onMac && "APFS clones need macOS" }, () => {
+  const base = fresh("pruned");
+  const out = (dir) => path.join(dir, "debug", "build", "ui", "abc", "out");
+  const unit = "ui-0123456789abcdef";
+  const { env, sync } = guardedSync(base, { command: ["true"] });
+  const snapshot = path.join(env.ARDIA_WARM_ROOT, "test");
+  for (const generation of ["old1", "new1"]) write(path.join(out(snapshot), `${unit}.cgu.${generation}.rcgu.o`), generation);
+  write(path.join(out(snapshot), unit), `/x/${unit}.cgu.new1.rcgu.o\0`);
+  assert.deepEqual(sync().built, ["test"]);
+  assert.deepEqual(listing(out(snapshot)), [unit, `${unit}.cgu.new1.rcgu.o`]);
 });

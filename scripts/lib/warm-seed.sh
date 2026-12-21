@@ -15,6 +15,7 @@ ardia_warm_prepare() {
   if [[ -f "$root/$profile/.warm-main.json" ]] && [[ ! -e "$target" || -z "$(ls -A "$target" 2>/dev/null)" ]]; then
     node "$lib/../agent/warm-main" --seed "$target" --profile "$profile" --worktree "$top" --quiet || true
   fi
+  [[ -d "$target" ]] && : >"$target/.ardia-last-used"
   if [[ -z "$wrapper_forced" && -f "$target/.warm-main.json" ]]; then
     export RUSTC_WRAPPER=""
     unset AC_LOCKED_WRAPPER_AUTO
