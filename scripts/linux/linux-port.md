@@ -807,8 +807,16 @@ python3 scripts/linux/package.py \
   is a command word goes to the `ardia` command: `$ARDIA_CLI_HOME/current/bin/ardia` when set, then
   `$ARDIA_DATA_DIR/ProgramsV3/cli/current/bin/ardia` when set, then the old install's
   `${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/current/bin/ardia` (when `ARDIA_CLI_HOME` is unset), or else the
-  Command Line plugin's copy at `${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui/ProgramsV3/cli/current/bin/ardia`. Where this
-  launcher is the system `ardia`, Ardia links `~/.local/bin/ardia` to the same launcher (`spec/cli.md`), so both
+  Command Line plugin's copy at `${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui/ProgramsV3/cli/current/bin/ardia`. So do
+  `--version`, `--help` and `-h`, alone or after the shared options `--data-dir`, `--port`, `--ws`, `--timeout` and
+  `--json`. Where no runnable `ardia` command exists (Command Line isn't installed) or the launcher runs as root, the
+  launcher answers those three flags itself, before the sandbox check, with exit 0 and without starting the browser:
+  `--version` prints `Ardia <version>` from `lib/ardia/VERSION` when that is one well-formed line (the package's own
+  `<major>.<minor>.<patch>` or `<major>.<minor>.<patch>-<channel>.<n>`), and `--help` and `-h` print
+  `cli::USAGE` followed by a note that commands come from the Command Line plugin, so Chromium's `--help`, which
+  looks for an `ardia` man page, never runs. Without a well-formed `VERSION` (a dev package built without `--version`)
+  `--version` stays with the browser, which prints Chromium's version. A flag after a browser switch, a URL or `--`
+  stays with the browser. Where this launcher is the system `ardia`, Ardia links `~/.local/bin/ardia` to the same launcher (`spec/cli.md`), so both
   PATH orders reach the launcher and the browser still opens bare, for URLs, files, `--incognito` and `--new-window`.
 - **`.deb`.** Installs under `/usr` (`/usr/bin/ardia` links the launcher), with `chrome-sandbox` setuid root, the
   polkit policy and the AppArmor profile; details under Debian package below.

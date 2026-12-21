@@ -1400,6 +1400,15 @@ if (ARGS.includes("--expired")) {
     const handed = arm[1].split(" | ").filter((flag) => flag !== "--skill").sort();
     assert.deepEqual(handed, documented);
   });
+  test("the usage the Linux ardia launcher prints when no command answers --help is the app's own cli::USAGE", () => {
+    const rust = readFileSync(REPO + "crates/ardia-app/src/cli/mod.rs", "utf8");
+    const usage = rust.match(/pub const USAGE: &str = "\\\n([^"\\]*)";\n/);
+    assert.ok(usage, "crates/ardia-app/src/cli/mod.rs has a plain USAGE string");
+    const launcher = readFileSync(REPO + "scripts/linux/ardia-launch", "utf8");
+    const printed = launcher.match(/<<'USAGE'\n([\s\S]*?)\nUSAGE\n/);
+    assert.ok(printed, "scripts/linux/ardia-launch prints its usage from one USAGE here-document");
+    assert.ok(printed[1].startsWith(`${usage[1]}\n`), "the launcher's usage starts with cli::USAGE, then a blank line and where commands come from");
+  });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);

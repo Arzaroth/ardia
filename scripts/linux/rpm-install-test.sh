@@ -24,7 +24,7 @@ upgrades to this one with gpgcheck and repo_gpgcheck on (dnf upgrade, zypper
 refresh and update), while a repomd.xml changed after signing and a package
 signed by another key are refused; its dependencies resolve, every library
 ardia, libardia_app.so and the plugin host need is found, the retired ardia-ui
-is gone, ardia --version runs, chrome-sandbox is setuid root, the desktop
+is gone, ardia --version prints Ardia and the package version, ardia --help and -h print usage, chrome-sandbox is setuid root, the desktop
 entries validate and run /usr/bin/ardia, the icon and the polkit policy are
 there without the self-update action, ardia-update leaves updates to the
 package manager (kind: managed), rpm --verify passes, the AppArmor profile is

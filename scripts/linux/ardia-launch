@@ -37,11 +37,14 @@ resolve_ardia_command() {
 }
 resolve_ardia_command || true
 command_word='^[abcdefghijklmnopqrstuvwxyz][abcdefghijklmnopqrstuvwxyz0123456789-]*$'
+stopped_on=""
 names_a_command() {
   local argument
+  stopped_on=""
   while [[ $# -gt 0 ]]; do
     argument=$1
     shift
+    stopped_on=$argument
     case "$argument" in
       --skill | --version | --help | -h) return 0 ;;
       --port | --ws | --timeout | --data-dir) [[ $# -gt 0 && "$1" != -* ]] && shift ;;
@@ -54,6 +57,47 @@ names_a_command() {
 
 if [[ $EUID -ne 0 && -f "$ardia_command" && -x "$ardia_command" ]] && names_a_command "$@"; then
   exec "$ardia_command" "$@"
+fi
+
+version_word='^[0123456789]+\.[0123456789]+\.[0123456789]+(-[abcdefghijklmnopqrstuvwxyz]+\.[0123456789]+)?$'
+packaged_version() {
+  local text=""
+  [[ -f "$here/VERSION" && -r "$here/VERSION" ]] || return 1
+  if IFS= read -r -N 100 text 2>/dev/null < "$here/VERSION"; then return 1; fi
+  text=${text%$'\n'}
+  [[ "$text" =~ $version_word ]] || return 1
+  printf '%s' "$text"
+}
+
+print_usage() {
+  cat <<'USAGE'
+Usage: ardia [options] [url ...] [-- engine switches]
+
+Options:
+  --data-dir <path>              Keep everything in <path> (or set ARDIA_DATA_DIR)
+  --mock-engine                  Run the UI on the mock engine, without Chromium (or ARDIA_MOCK_ENGINE=1)
+  --background                   Never take focus or show dialogs (or ARDIA_BACKGROUND=1)
+  --remote-debugging-port <port> Open Chromium's DevTools port (scratch data dirs only)
+  --open-url <url>               Open <url> once the browser is up (repeatable)
+  --framework <path>             Load this Chromium Framework (or set ARDIACORE_FRAMEWORK)
+  --no-onboarding                Skip onboarding even if it was never finished
+  --no-ipc                       Don't open the control socket
+  --safe-mode                    Start with every plugin paused and stock chrome (or ARDIA_SAFE_MODE=1)
+  --version                      Print the version
+  -h, --help                     Print this help
+
+Unknown --switches go to Chromium unchanged.
+
+Commands such as "ardia tabs" come from the Command Line plugin, which you install in Settings > Plugins.
+With it installed, "ardia --help" lists them.
+USAGE
+}
+
+if names_a_command "$@"; then
+  case "$stopped_on" in
+    --version) if ardia_version=$(packaged_version); then printf 'Ardia %s\n' "$ardia_version"; exit 0; fi ;;
+    --help | -h) print_usage; exit 0 ;;
+  esac
 fi
 
 number() {

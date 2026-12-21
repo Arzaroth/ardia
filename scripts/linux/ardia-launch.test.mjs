@@ -16,7 +16,7 @@ function executable(path, body) {
   chmodSync(path, 0o755);
 }
 
-function launch(t, args, { command = "data", env = {}, folder = null, installed = "script", status = 0, flatpak = false, namespaces = true, appLibrary = false, sharedWayland = false, setup = null } = {}) {
+function launch(t, args, { command = "data", env = {}, folder = null, installed = "script", status = 0, flatpak = false, namespaces = true, appLibrary = false, sharedWayland = false, setup = null, version = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ardia-launch-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtime = join(root, "lib/ardia");
@@ -30,6 +30,7 @@ function launch(t, args, { command = "data", env = {}, folder = null, installed 
   executable(join(root, "bin/cobalt"), 'printf "cobalt %s\\n" "$@"');
   chmodSync(join(runtime, "ardia-launch"), 0o755);
   executable(join(runtime, "ardia"), 'printf "browser %s\\n" "$@"');
+  if (version !== null) writeFileSync(join(runtime, "VERSION"), version);
   if (appLibrary) writeFileSync(join(runtime, "libardia_app.so"), "so");
   if (sharedWayland) writeFileSync(join(runtime, "libwayland-client.so.0"), "so");
   const homes = { data: join(root, "data/ardia/cli"), own: join(root, "own"), home: join(root, "home/.local/share/ardia/cli") };
@@ -102,7 +103,9 @@ test("--version, --help and -h reach the command on their own or after any share
   ];
   for (const args of calls) {
     assert.deepEqual(launch(t, args), args.map((arg) => `command ${arg}`), args.join(" "));
+    assert.deepEqual(launch(t, args, { version: "0.2.52\n" }), args.map((arg) => `command ${arg}`), `versioned ${args.join(" ")}`);
     assert.deepEqual(launch(t, args, { command: null, setup: pluginCommand() }), args.map((arg) => `plugin ${arg}`), `plugin ${args.join(" ")}`);
+    assert.deepEqual(launch(t, args, { command: null, setup: pluginCommand(), version: "0.2.52\n" }), args.map((arg) => `plugin ${arg}`), `versioned plugin ${args.join(" ")}`);
   }
 });
 
@@ -112,11 +115,60 @@ test("--version and --help after a browser switch, a URL or -- stay with the bro
   }
 });
 
-test("without a runnable command, --version, --help and -h stay with the browser", (t) => {
-  for (const options of [{ command: null }, { installed: "folder" }, { installed: "unexecutable" }]) {
-    for (const flag of ["--version", "--help", "-h"]) {
-      assert.deepEqual(launch(t, [flag], options), [`browser ${flag}`], `${flag} ${JSON.stringify(options)}`);
+const NO_COMMAND = [{ command: null }, { installed: "folder" }, { installed: "unexecutable" }];
+const USAGE_HEAD = "Usage: ardia [options] [url ...] [-- engine switches]";
+const FLAG_CALLS = [
+  ["--port", "9222"],
+  ["--json"],
+  ["--ws=ws://127.0.0.1:1/x"],
+  ["--data-dir", "ROOT/d", "--timeout", "5"],
+  ["--data-dir=ROOT/d"],
+  [],
+];
+
+test("without a runnable command, --version prints the packaged Ardia version and exits 0, alone or after shared options", (t) => {
+  for (const options of NO_COMMAND) {
+    for (const before of FLAG_CALLS) {
+      const args = [...before, "--version"];
+      assert.deepEqual(launch(t, args, { ...options, version: "0.2.52-nightly.9\n" }), ["Ardia 0.2.52-nightly.9"], `${args.join(" ")} ${JSON.stringify(options)}`);
     }
+  }
+  assert.deepEqual(launch(t, ["--version"], { command: null, version: "0.2.52" }), ["Ardia 0.2.52"]);
+});
+
+test("without a runnable command, --help and -h print usage and the Command Line plugin, exit 0 and never reach the browser or man", (t) => {
+  for (const options of [...NO_COMMAND, { command: null, version: "0.2.52\n" }]) {
+    for (const before of FLAG_CALLS) {
+      for (const flag of ["--help", "-h"]) {
+        const args = [...before, flag];
+        const lines = launch(t, args, options);
+        assert.equal(lines[0], USAGE_HEAD, `${args.join(" ")} ${JSON.stringify(options)}`);
+        assert.ok(lines.includes("  -h, --help                     Print this help"), lines.join(" | "));
+        assert.ok(lines.some((line) => line.includes("Command Line plugin")), lines.join(" | "));
+        assert.ok(!lines.some((line) => line.startsWith("browser")), lines.join(" | "));
+      }
+    }
+  }
+});
+
+test("a packaged VERSION that isn't one well-formed line leaves --version with the browser, which still reports its own", (t) => {
+  for (const version of ["", "\n", "dev\n", "v0.2.52\n", "0.2\n", "0.2.52-nightly\n", "0.2.52-Nightly.1\n", "0.2.52+1\n", "0.2.52 \n", " 0.2.52\n", "0.2.52\nextra\n", "0.2.52\n\nextra\n", "0.2.52\r\n", "0.2.5\u00e9\n", `0.2.${"1".repeat(200)}\n`, "0.2.52;rm\n"]) {
+    assert.deepEqual(launch(t, ["--version"], { command: null, version }), ["browser --version"], JSON.stringify(version));
+  }
+  assert.deepEqual(launch(t, ["--version"], { command: null }), ["browser --version"]);
+  assert.deepEqual(launch(t, ["--version"], { command: null, setup: (root) => mkdirSync(join(root, "lib/ardia/VERSION")) }), ["browser --version"]);
+  assert.deepEqual(launch(t, ["--version"], { command: null, version: "10.20.30-beta.4\n" }), ["Ardia 10.20.30-beta.4"]);
+  assert.equal(launch(t, ["--help"], { command: null, version: "dev\n" })[0], USAGE_HEAD);
+});
+
+test("--skill stays with the browser when there is no runnable command, whatever VERSION says", (t) => {
+  assert.deepEqual(launch(t, ["--skill"], { command: null, version: "0.2.52\n" }), ["browser --skill"]);
+  assert.deepEqual(launch(t, ["--json", "--skill"], { command: null, version: "0.2.52\n" }), ["browser --json", "browser --skill"]);
+});
+
+test("--version and --help after a browser switch, a URL or -- stay with the browser even when the launcher can answer them", (t) => {
+  for (const args of [["--incognito", "--version"], ["https://example.com", "--help"], ["--", "-h"], ["--new-window", "-h"], ["--json", "--", "--version"], ["--data-dir", "ROOT/d", "https://example.com", "--help"]]) {
+    assert.deepEqual(launch(t, args, { command: null, version: "0.2.52\n" }), args.map((arg) => `browser ${arg}`), args.join(" "));
   }
 });
 
@@ -256,10 +308,31 @@ test("as root a command word stays in the browser", { skip: !AS_ROOT && "runs on
   assert.deepEqual(launch(t, ["--skill"]), ["browser --skill"]);
 });
 
+test("as root, with an installed command, --version and --help still answer from the launcher", { skip: !AS_ROOT && "runs only as root" }, (t) => {
+  assert.deepEqual(launch(t, ["--version"], { version: "0.2.52\n" }), ["Ardia 0.2.52"]);
+  assert.deepEqual(launch(t, ["--port", "9222", "--version"], { version: "0.2.52\n" }), ["Ardia 0.2.52"]);
+  for (const flag of ["--help", "-h"]) assert.equal(launch(t, [flag])[0], USAGE_HEAD, flag);
+});
+
 test("in a Flatpak the browser starts through cobalt and zypak, which run Chromium's sandbox without user namespaces or a setuid helper", (t) => {
   const flatpak = { flatpak: true, namespaces: false, env: { FLATPAK_ID: "dev.ardia.Ardia" } };
   assert.deepEqual(launch(t, ["--version"], { ...flatpak, command: null }), ["cobalt --version"]);
   assert.deepEqual(launch(t, ["https://example.com"], flatpak), ["cobalt https://example.com"]);
+});
+
+test("in a Flatpak without the Command Line plugin, --version and --help answer from the launcher before cobalt starts", (t) => {
+  const flatpak = { flatpak: true, namespaces: false, env: { FLATPAK_ID: "dev.ardia.Ardia" }, command: null, version: "0.2.52\n" };
+  assert.deepEqual(launch(t, ["--version"], flatpak), ["Ardia 0.2.52"]);
+  assert.equal(launch(t, ["--help"], flatpak)[0], USAGE_HEAD);
+  assert.equal(launch(t, ["-h"], flatpak)[0], USAGE_HEAD);
+  assert.deepEqual(launch(t, ["--incognito", "--version"], flatpak), ["cobalt --incognito", "cobalt --version"]);
+});
+
+test("--version and --help answer from the launcher even where the sandbox would refuse the browser", (t) => {
+  const refused = { namespaces: false, command: null, version: "0.2.52\n" };
+  assert.deepEqual(launch(t, ["--version"], refused), ["Ardia 0.2.52"]);
+  assert.equal(launch(t, ["-h"], refused)[0], USAGE_HEAD);
+  assert.deepEqual(launch(t, ["--no-sandbox", "--version"], refused), ["browser --ardia-sandbox-decision=Ardia was started with --no-sandbox", "browser --no-sandbox", "browser --version"]);
 });
 
 test("in a Flatpak zypak exposes the Widevine CDM folder of the Chromium profile the browser will use", (t) => {

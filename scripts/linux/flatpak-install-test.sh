@@ -8,7 +8,7 @@ exported (CI, which skips the bundle'"'"'s slow LZMA compression), in
 fresh privileged containers (docker or podman; bubblewrap needs them), as an
 ordinary user, and checks that its runtime comes from Flathub, it is
 dev.ardia.Ardia on the stable branch at the package'"'"'s version, ardia --version
-runs, the desktop entry, the hidden Little Ardia, Settings and Import entries
+prints Ardia and its version, the desktop entry, the hidden Little Ardia, Settings and Import entries
 and the icon are exported under the app id and the entry opens links, cobalt.ini and zypak are there and chrome-sandbox is not setuid, the permissions hold the network,
 display, sound, downloads, keyring and import grants and nothing of the home
 folder beyond them, ardia-update leaves updates to Flatpak (kind: managed),
@@ -118,6 +118,7 @@ grep -q "Runtime: org.freedesktop.Platform/$arch/" <<<"$info" || fail "no freede
 flatpak list --user --runtime --columns=ref,origin | grep "^org.freedesktop.Platform/$arch/.*flathub" >/dev/null || fail "the runtime did not come from Flathub"
 echo "ok   $(grep -m1 "Version:" <<<"$info" | xargs), runtime from Flathub, branch stable"
 version=$(flatpak run "$app" --version 2>/tmp/version.log) || { status=$?; tail -20 /tmp/version.log; fail "ardia --version exited $status"; }
+[[ "$version" == "Ardia "[0-9]* ]] || fail "ardia --version printed $version, not Ardia and its version"
 echo "ok   $version"
 desktop=$exports/applications/$app.desktop
 test -f "$desktop" || fail "no exported $app.desktop"

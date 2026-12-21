@@ -77,7 +77,12 @@ managed link. An isolated `cliBinDir` links directly to its own CLI. Both PATH o
 A different system program named `ardia` still blocks linking. Systems without Ardia's launcher keep a direct CLI link.
 
 Bare launches, URLs, files, `--incognito` and `--new-window` open the browser. The command answers its own flags
-`ardia --help`, `ardia -h` and `ardia --version`, alone or after shared options, as on macOS. A command such as `ardia tabs`
+`ardia --help`, `ardia -h` and `ardia --version`, alone or after shared options, as on macOS. With no runnable command
+(Command Line isn't installed, or the launcher runs as root) the launcher answers those flags itself, before it starts
+the browser or checks its sandbox, and exits 0: `ardia --version` prints `Ardia <version>` from `lib/ardia/VERSION`, and
+`ardia --help` and `ardia -h` print the app's usage and say that commands come from the Command Line plugin, so Chromium's
+`--help` (a `man ardia` lookup) never runs. A build without a well-formed `VERSION` line leaves `--version` with the
+browser, which prints Chromium's version. A command such as `ardia tabs`
 checks `$ARDIA_CLI_HOME/current/bin/ardia` first when `ARDIA_CLI_HOME` is set, then
 `$ARDIA_DATA_DIR/ProgramsV3/cli/current/bin/ardia` when `ARDIA_DATA_DIR` is set, then the legacy
 `${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/current/bin/ardia` (when `ARDIA_CLI_HOME` is unset), and finally

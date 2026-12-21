@@ -8,7 +8,7 @@ libraries and Mesa drivers that the browser and the GPUI shell load at runtime
 are installed, a build from before the browser was renamed
 upgrades to it while its browser runs, and that browser relaunches through
 lib/ardia/chrome into lib/ardia/ardia, every library the ardia binary needs is found, ardia
---version runs, chrome-sandbox is setuid root, ardia is an x-www-browser
+--version prints Ardia and the package version, ardia --help and -h print usage, chrome-sandbox is setuid root, ardia is an x-www-browser
 alternative that survives a rolled-back deconfigure or remove, curl is there for the bundled CLI installer, the AppArmor profile
 is written only where AppArmor reads the 4.0 ABI, and apt purge leaves the file
 system as it was before the install. The images default to debian:13 and
@@ -137,9 +137,15 @@ compgen -G "/usr/lib/$(uname -m)-linux-gnu/dri/*" >/dev/null || compgen -G "/usr
 echo "ok   EGL, GL and Vulkan libraries and drivers are installed"
 [ "$(stat -c "%a %U" /usr/lib/ardia/chrome-sandbox)" = "4755 root" ] || fail "chrome-sandbox is not setuid root"
 echo "ok   chrome-sandbox is setuid root"
-version=$(/usr/bin/ardia --version) || fail "ardia --version exited $?"
-echo "ok   $version"
-[ "$(/usr/lib/ardia/chrome --version)" = "$version" ] || fail "/usr/lib/ardia/chrome, the path a browser from before the rename relaunches, does not run ardia"
+shown=$(/usr/bin/ardia --version) || fail "ardia --version exited $?"
+[ "$shown" = "Ardia ${version//\~/-}" ] || fail "ardia --version printed $shown, not Ardia ${version//\~/-}"
+echo "ok   $shown"
+for flag in --help -h; do
+  usage_text=$(/usr/bin/ardia "$flag" 2>&1) || fail "ardia $flag exited $?: $usage_text"
+  grep -q "^Usage: ardia " <<<"$usage_text" || fail "ardia $flag did not print its usage: $usage_text"
+done
+echo "ok   ardia --help and -h print usage"
+[ "$(/usr/lib/ardia/chrome --version)" = "$(/usr/lib/ardia/ardia --version)" ] || fail "/usr/lib/ardia/chrome, the path a browser from before the rename relaunches, does not run ardia"
 echo "ok   /usr/lib/ardia/chrome still runs ardia"
 grep -qx "Exec=/usr/bin/ardia %U" /usr/share/applications/ardia.desktop || fail "the desktop entry does not run /usr/bin/ardia"
 for name in ardia-little ardia-settings ardia-import; do
