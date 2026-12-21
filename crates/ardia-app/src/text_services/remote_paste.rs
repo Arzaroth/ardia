@@ -85,7 +85,7 @@ impl Readers {
 
     fn enter(&self) -> Option<Reader> {
         self.busy
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |busy| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |busy| {
                 (busy < self.most).then_some(busy + 1)
             })
             .ok()
