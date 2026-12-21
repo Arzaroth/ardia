@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LAST_USED, idleHoursFrom, lastUsedMs, listFolders, markUsed, measureBlocks, openPaths, pruneStaleObjects, reclaimFolders, staleObjects } from "./build-folders-lib.mjs";
+import { withKernelLock } from "../lib/worktree-deps.mjs";
+import { BusyTargetError, LAST_USED, idleHoursFrom, lastUsedMs, listFolders, markUsed, measureBlocks, openPaths, pruneStaleObjects, reclaimFolders, staleObjects, withIdleTarget } from "./build-folders-lib.mjs";
 
 const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "build-folders");
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "build-folders-")));
@@ -55,9 +56,9 @@ test("a process that opens the folder after the first check gets it back untouch
   const home = fresh();
   const dir = folder(home, "ardia-remote/target/wt");
   let calls = 0;
-  const open = () => (calls++ === 0 ? [] : fs.readdirSync(path.dirname(dir)).map((name) => path.join(path.dirname(dir), name, "debug", "lib.rlib")));
+  const open = () => (calls++ < 2 ? [] : fs.readdirSync(path.dirname(dir)).map((name) => path.join(path.dirname(dir), name, "debug", "lib.rlib")));
   assert.deepEqual(reclaim(home, { open }).removed, []);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   assert.deepEqual(fs.readdirSync(path.dirname(dir)), ["wt"]);
   assert.equal(fs.existsSync(path.join(dir, "CACHEDIR.TAG")), true);
 });
@@ -134,4 +135,20 @@ test("the listing names each folder and deletes nothing", () => {
   assert.match(shown.stdout, /ardia-remote\/target\/wt \(kept: used in the last 6 h\)\n0 idle folder/);
   assert.equal(listFolders({ home }).length, 1);
   assert.equal(fs.existsSync(dir), true);
+});
+
+test("nothing is deleted while cargo holds the folder's lock, and no build can take it during the delete", { skip: !onMac && "needs lsof and flock" }, () => {
+  const home = fresh();
+  const dir = folder(home, "ardia-remote/target/wt");
+  const lock = path.join(dir, "debug", ".cargo-lock");
+  write(lock, "");
+  const locked = (file) => spawnSync("perl", ["-e", 'use Fcntl ":flock"; open(my $f, "<", $ARGV[0]) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)', file]).status === 1;
+  withKernelLock(lock, () => {
+    assert.throws(() => withIdleTarget(dir, () => assert.fail("ran")), BusyTargetError);
+    assert.match(reclaim(home).folders[0].keep, /a cargo build holds it/);
+    assert.equal(spawnSync(process.execPath, [cli, "--prune", dir]).status, 75);
+  });
+  assert.equal(fs.existsSync(dir), true);
+  assert.equal(withIdleTarget(dir, () => locked(lock)), true, "the lock is held while the action runs, and its own holder doesn't count as use");
+  assert.throws(() => withIdleTarget(dir, () => assert.fail("ran"), { open: () => [path.join(dir, "debug", "ui-test")] }), /holds it open/);
 });

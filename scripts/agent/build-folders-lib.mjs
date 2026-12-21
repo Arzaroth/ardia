@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { LockHeldError, withKernelLock } from "../lib/worktree-deps.mjs";
 
 export const LAST_USED = ".ardia-last-used";
 export const DEFAULT_IDLE_HOURS = 6;
@@ -157,9 +158,49 @@ export function markUsed(target) {
 }
 
 export function openPaths() {
-  const result = spawnSync("lsof", ["-w", "-n", "-P", "-Fn"], { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
+  const result = spawnSync("lsof", ["-w", "-n", "-P", "-FpRn"], { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
   if (result.error || !result.stdout.includes(`\np${process.pid}\n`)) return null;
-  return result.stdout.split("\n").filter((line) => line.startsWith("n/")).map((line) => line.slice(1));
+  const files = [];
+  let ownLockHolder = false;
+  for (const line of result.stdout.split("\n")) {
+    if (line.startsWith("p")) ownLockHolder = false;
+    else if (line.startsWith("R")) ownLockHolder = line === `R${process.pid}`;
+    else if (line.startsWith("n/") && !ownLockHolder) files.push(line.slice(1));
+  }
+  return files;
+}
+
+export class BusyTargetError extends Error {}
+
+const CARGO_LOCKS = new Set([".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"]);
+
+function cargoLocks(target) {
+  const locks = [];
+  const visit = (dir, depth) => {
+    for (const entry of entriesOf(dir)) {
+      if (entry.isFile() && CARGO_LOCKS.has(entry.name)) locks.push(path.join(dir, entry.name));
+      else if (entry.isDirectory() && depth < 2) visit(path.join(dir, entry.name), depth + 1);
+    }
+  };
+  visit(target, 0);
+  return locks.sort();
+}
+
+export function withIdleTarget(target, action, { open = openPaths } = {}) {
+  const real = fs.realpathSync(target);
+  const take = ([lock, ...rest]) => {
+    if (lock) return withKernelLock(lock, () => take(rest), { waitSeconds: 0 });
+    const files = open();
+    if (!files) throw new BusyTargetError("lsof can't tell whether a process holds it open");
+    if (holds(files, real)) throw new BusyTargetError("a process holds it open");
+    return action(real);
+  };
+  try {
+    return take(cargoLocks(real));
+  } catch (error) {
+    if (error instanceof LockHeldError) throw new BusyTargetError("a cargo build holds it");
+    throw error;
+  }
 }
 
 const holds = (open, dir) => open.some((file) => file === dir || file.startsWith(`${dir}/`));
@@ -230,8 +271,13 @@ export function reclaimFolders({ home = os.homedir(), idleHours = DEFAULT_IDLE_H
   const aside = [];
   for (const folder of chosen) {
     const to = folder.leftover ? folder.path : path.join(path.dirname(folder.path), `.reclaiming-${process.pid}-${folder.name}`);
-    if (folder.leftover || setAside(folder, to)) aside.push({ ...folder, aside: to });
-    else folder.keep = "its cargo slot is busy";
+    try {
+      if (folder.leftover || withIdleTarget(folder.path, () => setAside(folder, to), { open })) aside.push({ ...folder, aside: to });
+      else folder.keep = "its cargo slot is busy";
+    } catch (error) {
+      if (!(error instanceof BusyTargetError)) throw error;
+      folder.keep = error.message;
+    }
   }
   const stillOpen = aside.length ? open() : [];
   const removable = [];

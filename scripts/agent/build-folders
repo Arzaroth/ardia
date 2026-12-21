@@ -17,10 +17,12 @@
 //            first and checked again, so a build that starts meanwhile gets a fresh folder. warm-main --sync runs this
 //            before it reads free space; ARDIA_BUILD_FOLDER_IDLE_HOURS=0 turns that off.
 // --prune    deletes the rustc debug objects (*.rcgu.o) of earlier builds that no artifact beside them names. On macOS
-//            each rebuild of a crate leaves its whole previous set behind. Run it only on a target nobody is building in.
+//            each rebuild of a crate leaves its whole previous set behind. Exits 75 and deletes nothing while the target is in use.
+// Both take cargo's own lock files in the folder, look for open files while holding them, and only then delete, so no
+// build can start between the check and the delete.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describePrune, formatGiB, idleHoursFrom, listFolders, measureBlocks, pruneStaleObjects, reclaimFolders } from "./build-folders-lib.mjs";
+import { BusyTargetError, describePrune, formatGiB, idleHoursFrom, listFolders, measureBlocks, pruneStaleObjects, reclaimFolders, withIdleTarget } from "./build-folders-lib.mjs";
 
 const self = fileURLToPath(import.meta.url);
 
@@ -70,7 +72,7 @@ function runCli(argv) {
   }
   if (command === "prune") {
     if (!existsSync(target)) return 0;
-    const pruned = pruneStaleObjects(realpathSync(target));
+    const pruned = withIdleTarget(target, (dir) => pruneStaleObjects(dir));
     if (pruned.files) console.error(`build-folders: ${describePrune(pruned, target)}`);
     return 0;
   }
@@ -84,5 +86,5 @@ try {
   process.exitCode = runCli(process.argv.slice(2));
 } catch (error) {
   console.error(`build-folders: ${error?.message ?? error}`);
-  process.exitCode = error instanceof RangeError ? 64 : 1;
+  process.exitCode = error instanceof RangeError ? 64 : error instanceof BusyTargetError ? 75 : 1;
 }
