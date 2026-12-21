@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
+use std::io::{ErrorKind, Read};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use super::handshake_io::Readiness;
 use super::{AUTH_WINDOW, HandshakeSlot, MAX_WAITING, Shared, Waiting};
 
 struct Frozen {
@@ -106,4 +108,64 @@ fn an_expired_handshake_frees_its_slot_at_once() {
     );
     drop(fresh);
     assert_eq!(bridge.handshakes(), 0);
+}
+
+fn served_pair() -> (TcpStream, mio::net::TcpStream) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    server.set_nonblocking(true).unwrap();
+    (client, mio::net::TcpStream::from_std(server))
+}
+
+fn wakes_while_quiet(readiness: &mut Readiness, stream: &mut mio::net::TcpStream) -> usize {
+    (0..8)
+        .filter(|_| {
+            let mut byte = [0u8; 1];
+            let read = stream.read(&mut byte);
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::WouldBlock);
+            readiness.wait(Some(Instant::now() + Duration::from_millis(15)))
+        })
+        .count()
+}
+
+#[test]
+fn a_silent_socket_never_wakes_its_handshake_wait() {
+    let (_client, mut stream) = served_pair();
+    let (mut readiness, _wake) = Readiness::register(&mut stream).unwrap();
+    assert_eq!(
+        wakes_while_quiet(&mut readiness, &mut stream),
+        0,
+        "an idle socket reported readiness with nothing to read, so its thread spins"
+    );
+}
+
+#[test]
+fn a_blocked_flush_resumes_once_the_peer_reads_and_then_rests() {
+    let (mut client, mut stream) = served_pair();
+    let (mut readiness, _wake) = Readiness::register(&mut stream).unwrap();
+    let mut socket =
+        tungstenite::WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Server, None);
+    let chunk = tungstenite::Message::binary(vec![7u8; 64 * 1024]);
+    let blocked = (0..4096).any(|_| match socket.send(chunk.clone()) {
+        Ok(()) => false,
+        Err(tungstenite::Error::Io(error)) => error.kind() == ErrorKind::WouldBlock,
+        Err(error) => panic!("{error}"),
+    });
+    assert!(blocked, "the peer's receive window never filled");
+    let drain = std::thread::spawn(move || {
+        let mut sink = vec![0u8; 256 * 1024];
+        while client.read(&mut sink).is_ok_and(|read| read > 0) {}
+    });
+    assert!(
+        readiness.flush(&mut socket, Instant::now() + Duration::from_secs(10)),
+        "the flush waited for a writable socket it never watched"
+    );
+    assert_eq!(
+        wakes_while_quiet(&mut readiness, socket.get_mut()),
+        0,
+        "the socket kept watching for writes after the flush"
+    );
+    drop(socket);
+    drain.join().unwrap();
 }
