@@ -978,7 +978,7 @@ impl Element for UniformList {
                 .compute_style(global_id, None, window, cx);
             (
                 style.border_widths.to_pixels(rem_size),
-                style.padding.to_pixels(bounds.size.into(), rem_size),
+                window.element_padding(),
             )
         };
 
