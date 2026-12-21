@@ -63,7 +63,6 @@ struct LinkMenu<Extra: View>: ViewModifier {
   let title: String
   let url: String
   let host: String
-  let isPrivate: Bool
   let open: (() -> Void)?
   @ViewBuilder let extra: Extra
 
