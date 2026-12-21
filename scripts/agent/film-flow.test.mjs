@@ -119,7 +119,7 @@ test("a scenario that holds its frames pads both sides so a static window still 
   assert.match(held, /\[0:v\]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=27,setsar=1\[left_t\]/);
   assert.match(held, /\[1:v\]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=27,setsar=1\[right_t\]/);
   assert.doesNotMatch(buildSideBySideFilterGraph(), /tpad/);
-  const holds = { "settings-filter-lists": 27, "settings-profile-theme": 2 };
+  const holds = { "settings-filter-lists": 27, "settings-profile-theme": 2, "close-last-tab-home": 9 };
   for (const [name, seconds] of Object.entries(holds)) assert.equal(SCENARIOS[name].holdSec, seconds);
   for (const name of EXPECTED_SCENARIOS.filter((scenario) => !(scenario in holds))) {
     assert.equal(SCENARIOS[name].holdSec, undefined, `${name} keeps its own length`);
