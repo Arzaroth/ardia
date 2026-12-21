@@ -1,5 +1,7 @@
 use crate::engines::{MAX_SUGGEST_QUERY, SearchEngine};
-use crate::providers::{ProviderConfig, fill_provider_template, remote_request_allowed};
+use crate::providers::{
+    ProviderConfig, QUERY_SLOT, fill_provider_template, remote_request_allowed,
+};
 use crate::url::{search_url_for, split_authority, web_tail};
 
 const MAX_SUGGEST_URL: usize = 2048;
@@ -21,11 +23,13 @@ impl SuggestRequest {
     }
 }
 
-fn host_is_fixed(template: &str) -> bool {
-    let before_query = template.split("%s").next().unwrap_or(template);
+fn host_is_fixed(template: &str, query_slot: &str) -> bool {
+    let before_query = template.split(query_slot).next().unwrap_or(template);
     web_tail(before_query).is_some_and(|tail| {
         let (authority, rest) = split_authority(tail);
-        !authority.is_empty() && !authority.contains('@') && !rest.is_empty()
+        let reread_by_url_parsers =
+            |c: char| matches!(c, '@' | '\\') || c.is_whitespace() || c.is_control();
+        !authority.is_empty() && !authority.contains(reread_by_url_parsers) && !rest.is_empty()
     })
 }
 
@@ -36,7 +40,7 @@ impl SearchEngine {
             !self.custom
                 && !trimmed.is_empty()
                 && trimmed.chars().count() <= MAX_SUGGEST_QUERY
-                && host_is_fixed(template)
+                && host_is_fixed(template, "%s")
         })?;
         SuggestRequest::new(search_url_for(template, trimmed))
     }
@@ -44,7 +48,11 @@ impl SearchEngine {
 
 impl ProviderConfig {
     pub fn suggest_request(&self, query: &str) -> Option<SuggestRequest> {
-        let url = fill_provider_template(self.suggest.as_deref()?, query)?;
+        let template = self
+            .suggest
+            .as_deref()
+            .filter(|template| host_is_fixed(template, QUERY_SLOT))?;
+        let url = fill_provider_template(template, query)?;
         remote_request_allowed(&url)
             .then(|| SuggestRequest::new(url))
             .flatten()
@@ -131,6 +139,9 @@ mod tests {
             "https://%s@ext.example/",
             "https://user:pass@ext.example/?q=%s",
             "https:///suggest?q=%s",
+            "https://\\/%s.example/",
+            "https://\t/%s.example/",
+            "https://\n/%s.example/",
             "file:///etc/%s",
             "javascript:alert('%s')",
             "%s",
@@ -179,9 +190,8 @@ mod tests {
 
     #[test]
     fn a_provider_asks_only_its_approved_public_https_endpoint() {
-        let config = |suggest: &str| {
-            provider_configs(&json!([{ "id": "docs", "global": true, "suggest": suggest }]))
-        };
+        let config =
+            |suggest: &str| provider_configs(&json!([{ "global": true, "suggest": suggest }]));
         let docs = config("https://suggest.example.com/?q={query}");
         let home = origin("https://suggest.example.com/");
         for query in HOSTILE_QUERIES {
@@ -189,6 +199,15 @@ mod tests {
             assert_eq!(origin(request.url()), home, "{query}");
         }
         assert_eq!(docs[0].suggest_request("  "), None);
+        for template in [
+            "https://{query}.collector.example.com/",
+            "HTTPS://{query}.collector.example.com/",
+            "https://api{query}.example.com/",
+        ] {
+            let provider = config(template);
+            assert_eq!(provider.len(), 1, "{template}");
+            assert_eq!(provider[0].suggest_request("typed"), None, "{template}");
+        }
         let mut moved = docs[0].clone();
         moved.suggest = Some("http://api.example.com/?q={query}".into());
         assert_eq!(moved.suggest_request("typed"), None);
