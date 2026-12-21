@@ -61,8 +61,25 @@ void RelaunchIgnoreUnloadHandlers() {
 }
 
 ardia::desktop::CommittedQuitState committed_quit_state;
+bool linux_asks_about_downloads = true;
+int blocking_downloads = 0;
+std::vector<bool> watch_reads_asked;
+int live_watches = 0;
+namespace ardia {
+bool LinuxQuitAsksAboutDownloads() { return linux_asks_about_downloads; }
+}
 namespace ardia::desktop {
-CommittedQuitState ReadCommittedQuit() { return committed_quit_state; }
+struct CommittedQuitWatch {
+  CommittedQuitWatch() { ++live_watches; }
+  ~CommittedQuitWatch() { --live_watches; }
+  CommittedQuitState Read(bool host_asks_about_downloads) const {
+    watch_reads_asked.push_back(host_asks_about_downloads);
+    CommittedQuitState state = committed_quit_state;
+    state.dialog_waiting = state.dialog_waiting ||
+                           NativeDownloadsPromptMayWait(host_asks_about_downloads, blocking_downloads);
+    return state;
+  }
+};
 }
 
 int64_t now_ms = 0;
@@ -147,6 +164,7 @@ struct LinuxAppHost {
   bool page_shortcuts_watched_ = true;
   Stoppable terminate_check_timer_;
   ardia::desktop::CommittedQuitStall committed_quit_stall_;
+  std::unique_ptr<ardia::desktop::CommittedQuitWatch> committed_quit_watch_;
   base::RepeatingTimer committed_quit_timer_;
   base::TimeTicks committed_quit_checked_;
   bool committed_quit_restarts_ = false;
@@ -327,10 +345,55 @@ int main() {
     host.CommitQuit(false);
     runner.RunAll();
     Tick(host, 3);
+    assert(live_watches == 1);
     host.StopLibrary();
-    assert(!host.committed_quit_timer_.running);
+    assert(!host.committed_quit_timer_.running && live_watches == 0);
     Tick(host, kTicksToBound * 2);
     assert(engine_calls == std::vector<std::string>{"quit"});
+  }
+  {
+    engine_calls.clear();
+    base::SingleThreadTaskRunner runner;
+    LinuxAppHost host;
+    host.ui_task_runner_ = &runner;
+    stopping_host = &host;
+    g_ardia_linux_before_shutdown = &StopHostBeforeShutdown;
+    committed_quit_state = {.dialog_waiting = false, .open = 31, .answered = 0};
+    host.CommitQuit(false);
+    runner.RunAll();
+    for (int tab = 0; tab < 30; ++tab) {
+      Tick(host, 2);
+      ++committed_quit_state.answered;
+    }
+    Tick(host, 1);
+    assert(engine_calls == std::vector<std::string>{"quit"} && !host.library_stopped_);
+    Tick(host, kTicksToBound - 1);
+    assert(engine_calls == std::vector<std::string>{"quit"});
+    Tick(host, 1);
+    assert((engine_calls == std::vector<std::string>{"quit", "exit-ignoring-unload"}));
+    assert(host.library_stopped_ && live_watches == 0);
+  }
+  {
+    engine_calls.clear();
+    watch_reads_asked.clear();
+    base::SingleThreadTaskRunner runner;
+    LinuxAppHost host;
+    host.ui_task_runner_ = &runner;
+    stopping_host = &host;
+    g_ardia_linux_before_shutdown = &StopHostBeforeShutdown;
+    committed_quit_state = {.dialog_waiting = false, .open = 2, .answered = 0};
+    linux_asks_about_downloads = false;
+    blocking_downloads = 2;
+    host.CommitQuit(false);
+    runner.RunAll();
+    Tick(host, 60 * 60 * 4);
+    assert(engine_calls == std::vector<std::string>{"quit"} && !host.library_stopped_);
+    assert(!watch_reads_asked.empty());
+    for (bool asked : watch_reads_asked) assert(!asked);
+    blocking_downloads = 0;
+    Tick(host, kTicksToBound);
+    assert((engine_calls == std::vector<std::string>{"quit", "exit-ignoring-unload"}));
+    linux_asks_about_downloads = true;
   }
 }
 '''

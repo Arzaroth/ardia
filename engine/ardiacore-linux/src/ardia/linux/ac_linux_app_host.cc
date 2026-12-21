@@ -36,6 +36,7 @@
 #include "ardia/linux/ac_linux_app_call.h"
 #include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_auto_pip_service.h"
+#include "ardia/linux/ac_linux_close_hooks.h"
 #include "ardia/linux/ac_linux_component_extension_policy.h"
 #include "ardia/linux/ac_linux_extension_service.h"
 #include "ardia/linux/ac_linux_extension_windows.h"
@@ -1681,7 +1682,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void WatchCommittedQuit(bool restart) {
     committed_quit_restarts_ = restart;
     committed_quit_checked_ = base::TimeTicks::Now();
-    committed_quit_stall_.Commit(ardia::desktop::ReadCommittedQuit());
+    committed_quit_watch_ = std::make_unique<ardia::desktop::CommittedQuitWatch>();
+    committed_quit_stall_.Commit(
+        committed_quit_watch_->Read(ardia::LinuxQuitAsksAboutDownloads()));
     committed_quit_timer_.Start(
         FROM_HERE,
         base::Milliseconds(ardia::desktop::kCommittedQuitStallCheckMs),
@@ -1693,11 +1696,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
     const base::TimeTicks now = base::TimeTicks::Now();
     const int64_t elapsed_ms =
         (now - std::exchange(committed_quit_checked_, now)).InMilliseconds();
-    if (!committed_quit_stall_.Advance(elapsed_ms,
-                                       ardia::desktop::ReadCommittedQuit())) {
+    if (!committed_quit_watch_ ||
+        !committed_quit_stall_.Advance(
+            elapsed_ms,
+            committed_quit_watch_->Read(ardia::LinuxQuitAsksAboutDownloads()))) {
       return;
     }
     committed_quit_timer_.Stop();
+    committed_quit_watch_.reset();
     LOG(ERROR) << "Ardia Linux app host: the committed quit made no progress "
                   "for "
                << ardia::desktop::kCommittedQuitStallLimitMs
@@ -1712,6 +1718,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void StopWatchingCommittedQuit() {
     committed_quit_timer_.Stop();
     committed_quit_stall_.Stop();
+    committed_quit_watch_.reset();
   }
 
   void RunEngineServiceCall(std::string name,
@@ -3564,6 +3571,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::optional<uint64_t> pending_terminate_attempt_;
   base::RepeatingTimer terminate_check_timer_;
   ardia::desktop::CommittedQuitStall committed_quit_stall_;
+  std::unique_ptr<ardia::desktop::CommittedQuitWatch> committed_quit_watch_;
   base::RepeatingTimer committed_quit_timer_;
   base::TimeTicks committed_quit_checked_;
   bool committed_quit_restarts_ = false;

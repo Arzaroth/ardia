@@ -14,7 +14,13 @@ inline constexpr int64_t kCommittedQuitStallLongestStepMs =
 struct CommittedQuitState {
   bool dialog_waiting = false;
   uint64_t open = 0;
+  uint64_t answered = 0;
 };
+
+inline bool NativeDownloadsPromptMayWait(bool host_asks_itself,
+                                         int blocking_downloads) {
+  return !host_asks_itself && blocking_downloads > 0;
+}
 
 class CommittedQuitStall {
  public:
@@ -22,6 +28,7 @@ class CommittedQuitStall {
     counting_ = true;
     stalled_ms_ = 0;
     open_ = state.open;
+    answered_ = state.answered;
   }
 
   void Stop() {
@@ -36,8 +43,10 @@ class CommittedQuitStall {
     if (!counting_) {
       return false;
     }
-    if (state.dialog_waiting || state.open != open_) {
+    if (state.dialog_waiting || state.open != open_ ||
+        state.answered != answered_) {
       open_ = state.open;
+      answered_ = state.answered;
       stalled_ms_ = 0;
       return false;
     }
@@ -54,6 +63,7 @@ class CommittedQuitStall {
   bool counting_ = false;
   int64_t stalled_ms_ = 0;
   uint64_t open_ = 0;
+  uint64_t answered_ = 0;
 };
 
 }

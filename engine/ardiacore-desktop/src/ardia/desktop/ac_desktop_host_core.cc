@@ -12,6 +12,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/download/download_core_service.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -39,6 +40,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "ui/base/base_window.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
@@ -48,10 +50,41 @@
 
 namespace ardia::desktop {
 
-CommittedQuitState ReadCommittedQuit() {
+class CommittedQuitWatch::AnswerCounter : public content::WebContentsObserver {
+ public:
+  AnswerCounter(content::WebContents* contents, uint64_t* answered)
+      : content::WebContentsObserver(contents), answered_(answered) {}
+
+  void BeforeUnloadFired(bool proceed) override { ++*answered_; }
+
+ private:
+  raw_ptr<uint64_t> answered_;
+};
+
+CommittedQuitWatch::CommittedQuitWatch() {
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      [this](BrowserWindowInterface* browser) {
+        TabStripModel* tabs = browser ? browser->GetTabStripModel() : nullptr;
+        for (int index = 0; tabs && index < tabs->count(); ++index) {
+          counters_.push_back(std::make_unique<AnswerCounter>(
+              tabs->GetWebContentsAt(index), &answered_));
+        }
+        return true;
+      });
+}
+
+CommittedQuitWatch::~CommittedQuitWatch() = default;
+
+CommittedQuitState CommittedQuitWatch::Read(
+    bool host_asks_about_downloads) const {
   CommittedQuitState state;
+  state.answered = answered_;
   state.dialog_waiting =
-      javascript_dialogs::AppModalDialogQueue::GetInstance()->HasActiveDialog();
+      javascript_dialogs::AppModalDialogQueue::GetInstance()
+          ->HasActiveDialog() ||
+      NativeDownloadsPromptMayWait(
+          host_asks_about_downloads,
+          DownloadCoreService::BlockingShutdownCountAllProfiles());
   GlobalBrowserCollection::GetInstance()->ForEach(
       [&state](BrowserWindowInterface* browser) {
         ++state.open;

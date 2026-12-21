@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -42,7 +43,20 @@ namespace ardia::desktop {
 
 inline constexpr char kDesktopOfferedPrefix[] = "ardiacore:";
 
-CommittedQuitState ReadCommittedQuit();
+class CommittedQuitWatch {
+ public:
+  CommittedQuitWatch();
+  CommittedQuitWatch(const CommittedQuitWatch&) = delete;
+  CommittedQuitWatch& operator=(const CommittedQuitWatch&) = delete;
+  ~CommittedQuitWatch();
+
+  CommittedQuitState Read(bool host_asks_about_downloads) const;
+
+ private:
+  class AnswerCounter;
+  uint64_t answered_ = 0;
+  std::vector<std::unique_ptr<AnswerCounter>> counters_;
+};
 
 struct DesktopOffer {
   base::WeakPtr<content::WebContents> contents;

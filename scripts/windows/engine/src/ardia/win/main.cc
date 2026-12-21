@@ -1021,6 +1021,14 @@ ardia::desktop::CommittedQuitStall& QuitStall() {
   return *stall;
 }
 
+std::unique_ptr<ardia::desktop::CommittedQuitWatch>& QuitWatch() {
+  static base::NoDestructor<std::unique_ptr<ardia::desktop::CommittedQuitWatch>>
+      watch;
+  return *watch;
+}
+
+constexpr bool kWindowsAsksAboutDownloadsItself = false;
+
 base::TimeTicks& QuitStallChecked() {
   static base::NoDestructor<base::TimeTicks> checked;
   return *checked;
@@ -1033,6 +1041,7 @@ void QuitWasCancelled() {
   QuitPending() = false;
   QuitStillGoingWatch().Stop();
   QuitStall().Stop();
+  QuitWatch().reset();
   if (!KeepAlive()) {
     KeepAlive() = std::make_unique<ScopedKeepAlive>(
         KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
@@ -1056,9 +1065,12 @@ void CheckQuitStillGoing() {
   const base::TimeTicks now = base::TimeTicks::Now();
   const int64_t elapsed_ms =
       (now - std::exchange(QuitStallChecked(), now)).InMilliseconds();
-  if (!QuitStall().Advance(elapsed_ms, ardia::desktop::ReadCommittedQuit())) {
+  if (!QuitWatch() ||
+      !QuitStall().Advance(elapsed_ms,
+                           QuitWatch()->Read(kWindowsAsksAboutDownloadsItself))) {
     return;
   }
+  QuitWatch().reset();
   LOG(ERROR) << "Ardia: the committed quit made no progress for "
              << ardia::desktop::kCommittedQuitStallLimitMs
              << " ms with no dialog waiting; closing without unload handlers";
@@ -1074,7 +1086,8 @@ void WatchQuitCancelled() {
   }
   QuitPending() = true;
   QuitStallChecked() = base::TimeTicks::Now();
-  QuitStall().Commit(ardia::desktop::ReadCommittedQuit());
+  QuitWatch() = std::make_unique<ardia::desktop::CommittedQuitWatch>();
+  QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));
   QuitStillGoingWatch().Start(FROM_HERE, kQuitCheckEvery,
                               base::BindRepeating(&CheckQuitStillGoing));
 }
