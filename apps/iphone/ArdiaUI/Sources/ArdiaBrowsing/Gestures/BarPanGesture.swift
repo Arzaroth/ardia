@@ -66,7 +66,7 @@ struct BarPanGesture: UIGestureRecognizerRepresentable {
       recognizer.didRecognize = true
       coordinator.slop = BarPanGesture.slop(raw)
       onEvent(.began(coordinator.kind))
-      onEvent(.changed(translation: .zero, velocity: velocity))
+      onEvent(.changed(translation: travel(raw, slop: coordinator.slop), velocity: velocity))
     case .changed:
       onEvent(.changed(translation: travel(raw, slop: coordinator.slop), velocity: velocity))
     case .ended:

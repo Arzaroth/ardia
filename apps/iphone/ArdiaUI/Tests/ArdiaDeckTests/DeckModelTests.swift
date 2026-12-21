@@ -616,8 +616,7 @@ struct DeckModelTests {
     deck.beginArmedDrag()
     #expect(app.haptics.played == [.commit])
     deck.endDrag(landed: false)
-    #expect(!deck.openDropped(URL(string: "https://swift.org/").map { [$0] } ?? []))
-    deck.disarmDrag()
+    #expect(deck.openDropped(URL(string: "https://swift.org/").map { [$0] } ?? []))
     deck.beginArmedDrag()
     #expect(deck.draggingID == nil)
   }

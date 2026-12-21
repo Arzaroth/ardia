@@ -102,11 +102,12 @@ final class DeckPanRecognizer: UIPanGestureRecognizer {
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-    if state == .possible, numberOfTouches <= 1, let touch = touches.first {
-      onTap?(touch.location(in: nil))
-    }
+    let tapLocation = state == .possible && numberOfTouches <= 1 ? touches.first?.location(in: nil) : nil
     super.touchesEnded(touches, with: event)
     onTouch?(nil)
+    if let tapLocation {
+      onTap?(tapLocation)
+    }
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {

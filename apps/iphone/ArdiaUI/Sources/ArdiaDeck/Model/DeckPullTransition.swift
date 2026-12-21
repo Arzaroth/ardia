@@ -163,7 +163,8 @@ public final class DeckPullTransition: DeckTransition {
     let total = travel + travelLead
     follow(Double(DeckPull.shrink(travel: total, pull: target.pull)))
     hold.set(Double(DeckPull.hold(travel: total, target: target) + holdCarry))
-    if abs(total - pauseAnchor) > DeckPullDecision.pauseSlop {
+    let crossesPause = total >= DeckPullDecision.pauseTravel && pauseAnchor < DeckPullDecision.pauseTravel
+    if abs(total - pauseAnchor) > DeckPullDecision.pauseSlop || crossesPause {
       pauseAnchor = total
       schedulePause()
     }
@@ -239,7 +240,8 @@ public final class DeckPullTransition: DeckTransition {
   public func endPull(travel: CGFloat, velocity: CGFloat) -> DeckTransitionOutcome {
     guard case .pulling(let id) = phase, let target else { return .page }
     let total = travel + travelLead
-    let lands = DeckPullDecision.releaseLands(travel: total, velocityY: velocity, armed: isArmed)
+    let armed = DeckPullDecision.isArmed(travel: total, wasArmed: isArmed, paused: pauseArmed)
+    let lands = DeckPullDecision.releaseLands(travel: total, velocityY: velocity, armed: armed)
     stopPause()
     let shown = CGFloat(animator.presented)
     let speed = DeckPull.speed(velocityY: velocity, pull: target.pull) * DeckPull.resistance(shrink: shown)

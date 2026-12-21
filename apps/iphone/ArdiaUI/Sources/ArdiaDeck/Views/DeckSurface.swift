@@ -285,6 +285,7 @@ struct DeckNeighbourPeek: View {
             header: pose.header,
             headerOpacity: 1,
             zIndex: Double(index),
+            dim: geometry.dim(relative),
             headerBottom: pose.headerBottom
           ),
           size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight),

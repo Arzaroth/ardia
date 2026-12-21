@@ -523,11 +523,15 @@ public final class DeckModel {
   }
 
   public func endDrag(landed: Bool) {
-    guard let id = draggingID else { return }
+    guard let id = draggingID else {
+      armedDragID = nil
+      return
+    }
     if !dragLanded, !landed, let back = DeckOrder.restore(id, in: tabs.map(\.id), original: dragOrder) {
       _ = move(back.id, before: back.before)
     }
     draggingID = nil
+    armedDragID = nil
     dragOrder = []
     dragLanded = false
   }
