@@ -78,31 +78,54 @@ pub fn warp_stage(area: Rect, page_top: f32) -> Rect {
     Rect::new(area.x, area.y + top, area.w, area.h - top)
 }
 
+fn bounds(r: Rect) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds::new(gpui::point(px(r.x), px(r.y)), gpui::size(px(r.w), px(r.h)))
+}
+
+fn meshed(
+    mesh: &crate::content::peek_genie::GenieMesh,
+    area: Rect,
+    over: Rect,
+) -> Vec<gpui::Point<gpui::Pixels>> {
+    mesh.page_mesh(over)
+        .into_iter()
+        .map(|[x, y]| gpui::point(px(area.x + x), px(area.y + y)))
+        .collect()
+}
+
 pub fn peek_warp(
     frame: &PeekFrame,
     area: Rect,
     page_top: f32,
     dark: bool,
+    shot: Option<&crate::content::peek_card::ChromeShot>,
 ) -> Option<gpui::NativeViewWarp> {
     let mesh = frame.mesh?;
     let stage = warp_stage(area, page_top);
     let scrim = if dark { SCRIM_DARK } else { SCRIM_LIGHT };
-    let to = mesh
-        .page_mesh(frame.shown_page)
-        .into_iter()
-        .map(|[x, y]| gpui::point(px(area.x + x), px(area.y + y)))
-        .collect();
+    let underlay = shot.and_then(|shot| {
+        let image = shot.image.clone()?;
+        let over = Rect::new(
+            shot.bounds.x - area.x,
+            shot.bounds.y - area.y,
+            shot.bounds.w,
+            shot.bounds.h,
+        );
+        Some(gpui::NativeViewUnderlay {
+            image,
+            bounds: bounds(shot.bounds),
+            to: meshed(&mesh, area, over),
+        })
+    });
     Some(gpui::NativeViewWarp {
-        stage: gpui::Bounds::new(
-            gpui::point(px(stage.x), px(stage.y)),
-            gpui::size(px(stage.w), px(stage.h)),
-        ),
+        stage: bounds(stage),
         backdrop: hsla(ardia_theme::tokens::SHADE)
             .opacity(scrim * frame.scrim_alpha.clamp(0.0, 1.0)),
         opacity: frame.card_alpha.clamp(0.0, 1.0),
         rows: crate::content::peek_genie::PAGE_MESH_ROWS,
         columns: crate::content::peek_genie::PAGE_MESH_COLUMNS,
-        to,
+        to: meshed(&mesh, area, frame.shown_page),
+        underlay,
     })
 }
 
@@ -125,7 +148,7 @@ mod tests {
             card_alpha: 0.75,
             ..PeekFrame::default()
         };
-        let warp = peek_warp(&frame, area, 40.0, true).expect("a mesh frame warps");
+        let warp = peek_warp(&frame, area, 40.0, true, None).expect("a mesh frame warps");
         assert!(warp.is_valid());
         assert_eq!(
             (warp.rows, warp.columns),
@@ -134,11 +157,12 @@ mod tests {
         let at = |v: f32| v * crate::scale::current();
         assert!((f32::from(warp.to[0].x) - at(area.x + page.x)).abs() < 1e-2);
         assert!((f32::from(warp.to[0].y) - at(area.y + page.y)).abs() < 1e-2);
+        assert!(warp.underlay.is_none());
         assert!((f32::from(warp.stage.origin.y) - at(area.y + 40.0)).abs() < 1e-2);
         assert!((f32::from(warp.stage.size.height) - at(area.h - 40.0)).abs() < 1e-2);
         assert!((warp.backdrop.a - SCRIM_DARK * 0.5).abs() < 1e-4);
         assert_eq!(warp.opacity, 0.75);
-        assert!(peek_warp(&PeekFrame::default(), area, 40.0, true).is_none());
+        assert!(peek_warp(&PeekFrame::default(), area, 40.0, true, None).is_none());
         let g = stage_geometry(stage_input(
             area,
             Rect::new(area.x, area.y + 40.0, area.w, area.h - 40.0),
@@ -152,6 +176,73 @@ mod tests {
         assert_eq!(page_opacity(&frame), 1.0);
         assert!(input_shield(&frame, None).is_some());
         assert!(input_shield(&PeekFrame::default(), None).is_none());
+    }
+
+    #[test]
+    fn a_chrome_shot_rides_the_same_mesh_as_the_page_around_it() {
+        use crate::content::peek_card::{ChromeShot, SNAPSHOT_MARGIN, snapshot_crop};
+        use crate::content::peek_genie::{GenieMesh, rest_grid};
+        let area = Rect::new(240.0, 52.0, 1200.0, 800.0);
+        let card = Rect::new(66.0, 44.0, 1068.0, 712.0);
+        let page = Rect::new(72.0, 82.0, 1056.0, 668.0);
+        let crop = snapshot_crop(area, card);
+        assert_eq!(crop.x, area.x + card.x - SNAPSHOT_MARGIN);
+        let shot = ChromeShot {
+            key: 1,
+            tab: "t".into(),
+            image: Some(std::sync::Arc::new(image::RgbaImage::new(4, 4))),
+            bounds: crop,
+        };
+        let at = |v: f32| v * crate::scale::current();
+        let near = |p: gpui::Point<gpui::Pixels>, x: f32, y: f32| {
+            (f32::from(p.x) - at(x)).abs() < 1e-2 && (f32::from(p.y) - at(y)).abs() < 1e-2
+        };
+        let flat = PeekFrame {
+            mesh: Some(rest_grid(card)),
+            shown_page: page,
+            ..PeekFrame::default()
+        };
+        let warp = peek_warp(&flat, area, 40.0, false, Some(&shot)).expect("warps");
+        assert!(warp.is_valid());
+        let underlay = warp.underlay.as_ref().expect("the shot rides along");
+        assert_eq!(underlay.to.len(), warp.to.len());
+        assert!(near(underlay.to[0], crop.x, crop.y));
+        assert!(near(
+            *underlay.to.last().unwrap(),
+            crop.right(),
+            crop.bottom()
+        ));
+        let mut half: GenieMesh = rest_grid(card);
+        for p in half.points.iter_mut() {
+            p[0] = card.x + (p[0] - card.x) * 0.5;
+        }
+        let squeezed = PeekFrame {
+            mesh: Some(half),
+            shown_page: page,
+            ..PeekFrame::default()
+        };
+        let warp = peek_warp(&squeezed, area, 40.0, false, Some(&shot)).expect("warps");
+        let underlay = warp.underlay.expect("rides");
+        let page_left = f32::from(warp.to[0].x);
+        let sheet_left = f32::from(underlay.to[0].x);
+        assert!(
+            (page_left - at(area.x + card.x + (page.x - card.x) * 0.5)).abs() < 1e-2,
+            "the page squeezes about the card"
+        );
+        assert!(
+            (sheet_left - at(area.x + card.x - SNAPSHOT_MARGIN * 0.5)).abs() < 1e-2,
+            "the chrome squeezes about the same card"
+        );
+        let without = ChromeShot {
+            image: None,
+            ..shot
+        };
+        assert!(
+            peek_warp(&flat, area, 40.0, false, Some(&without))
+                .expect("warps")
+                .underlay
+                .is_none()
+        );
     }
 
     #[test]

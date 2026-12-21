@@ -8,7 +8,7 @@ mod driver;
 mod warp;
 
 pub use driver::{DriveInput, PeekDriver, stage_input};
-pub use warp::Warp;
+pub use warp::{Warp, WarpReach};
 
 pub const OPEN_AT: f64 = 0.3;
 pub const CLOSE_AT: f64 = -0.25;
@@ -420,10 +420,13 @@ impl PeekMotion {
     }
 
     pub fn begin(&mut self, now: f64, animated: bool) {
-        let (reduce, can_warp) = (self.reduce, self.warp.can);
+        let (reduce, can_warp, rides) = (self.reduce, self.warp.can, self.warp.chrome_rides);
         *self = PeekMotion {
             reduce,
-            warp: Warp::able(can_warp),
+            warp: Warp {
+                chrome_rides: rides,
+                ..Warp::able(can_warp)
+            },
             ..PeekMotion::default()
         };
         self.animated_entrance = animated;
@@ -958,7 +961,7 @@ mod tests {
                 hidden_peek: hidden,
                 ready: false,
                 reduce: false,
-                can_warp: false,
+                warp: WarpReach::Zoom,
                 stage: Some(StageInput {
                     width: 1200.0,
                     height: 800.0,
@@ -991,7 +994,7 @@ mod tests {
                 hidden_peek: None,
                 ready: false,
                 reduce: false,
-                can_warp: false,
+                warp: WarpReach::Zoom,
                 stage: None,
             }
         }
@@ -1150,6 +1153,52 @@ mod tests {
         assert!(shown > 0.0 && shown < 1.0, "mid reveal: {shown}");
         assert!(m.gesture_began(t));
         assert!((m.frame(t).chrome_alpha - shown).abs() < 0.01);
+    }
+
+    #[test]
+    fn chrome_that_rides_the_mesh_stays_hidden_live_and_folds_with_the_page_at_once() {
+        let rest = peek_genie::rest_grid(stage().card);
+        let mut m = PeekMotion {
+            warp: Warp {
+                chrome_rides: true,
+                ..Warp::able(true)
+            },
+            ..PeekMotion::default()
+        };
+        m.begin(0.0, true);
+        m.set_geometry(stage(), 0.0);
+        m.mark_ready(0.0);
+        assert!(m.warp.chrome_rides, "a new Peek keeps riding");
+        let mut t = 0.0;
+        let mut warped = 0;
+        while m.phase() == PeekPhase::Entering && t < 1.0 {
+            let f = m.frame(t);
+            assert!(f.mesh.is_some(), "the entrance warps at {t}");
+            assert_eq!(f.chrome_alpha, 0.0, "no live chrome over the sheet at {t}");
+            warped += 1;
+            t += 1.0 / 120.0;
+            m.advance(t);
+        }
+        assert!(warped > 10);
+        let landed = m.frame(t);
+        assert!(landed.mesh.is_none());
+        assert_eq!(landed.chrome_alpha, 1.0, "the live chrome takes over whole");
+        assert!(!m.animating());
+        assert!(m.close(t));
+        let first = m.frame(t);
+        assert_eq!(first.chrome_alpha, 0.0, "the sheet carries the chrome away");
+        assert!(max_gap(&first.mesh.expect("the close warps"), &rest) < 0.01);
+        let folding = m.frame(t + 0.02);
+        assert!(
+            max_gap(&folding.mesh.expect("folding"), &rest) > 1.0,
+            "nothing holds the fold back"
+        );
+        while m.phase() == PeekPhase::Closing && t < 3.0 {
+            assert_eq!(m.frame(t).chrome_alpha, 0.0, "closing at {t}");
+            t += 1.0 / 120.0;
+            m.advance(t);
+        }
+        assert_eq!(m.phase(), PeekPhase::Finished);
     }
 
     #[test]
@@ -1358,7 +1407,7 @@ mod tests {
             hidden_peek: None,
             ready: true,
             reduce: false,
-            can_warp: true,
+            warp: WarpReach::Page,
             stage: Some(StageInput {
                 width: 1200.0,
                 height: 800.0,
@@ -1381,5 +1430,50 @@ mod tests {
         let t = d.secs(start + ms(80));
         let first = d.motion().frame(t).mesh.expect("the close warps");
         assert!(max_gap(&first, &drawn) < 0.01);
+    }
+
+    #[test]
+    fn a_warp_keeps_the_chrome_it_started_with_whatever_the_shot_does_meanwhile() {
+        let mut d = PeekDriver::default();
+        let start = d.epoch;
+        let peek = TabId::new("p");
+        let input = |peek, warp| DriveInput {
+            peek: Some(peek),
+            hidden_peek: None,
+            ready: true,
+            reduce: false,
+            warp,
+            stage: Some(StageInput {
+                width: 1200.0,
+                height: 800.0,
+                page_top: 40.0,
+                inset: 9.0,
+                radius: 10.0,
+                buttons: PeekButtons::Top,
+                from: Some([150.0, 120.0]),
+                at_tab_size: false,
+            }),
+        };
+        let ms = std::time::Duration::from_millis;
+        d.drive(input(&peek, WarpReach::Card), start);
+        assert!(d.motion().warping() && d.motion().warp.chrome_rides);
+        d.drive(input(&peek, WarpReach::Page), start + ms(50));
+        assert!(d.motion().warping());
+        assert!(
+            d.motion().warp.chrome_rides,
+            "a stale shot can't end a ride mid warp"
+        );
+        assert_eq!(d.frame().map(|f| f.chrome_alpha), Some(0.0));
+        d.drive(input(&peek, WarpReach::Page), start + ms(2000));
+        d.drive(input(&peek, WarpReach::Page), start + ms(2016));
+        assert!(!d.motion().warping());
+        assert!(
+            !d.motion().warp.chrome_rides,
+            "at rest the ride follows the shot"
+        );
+        d.drive(input(&peek, WarpReach::Card), start + ms(2100));
+        assert!(d.close(start + ms(2110)));
+        d.drive(input(&peek, WarpReach::Page), start + ms(2130));
+        assert!(d.motion().warping() && d.motion().warp.chrome_rides);
     }
 }

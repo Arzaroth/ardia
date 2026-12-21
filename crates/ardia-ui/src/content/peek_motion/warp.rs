@@ -11,9 +11,33 @@ pub struct Warp {
     pub(super) close: Option<CloseWarp>,
     pub(super) chrome_in: Option<f64>,
     pub(super) chrome_gone: bool,
+    pub chrome_rides: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WarpReach {
+    #[default]
+    Zoom,
+    Page,
+    Card,
+}
+
+impl WarpReach {
+    pub fn of(can: bool, chrome_rides: bool) -> Self {
+        match (can, chrome_rides) {
+            (false, _) => WarpReach::Zoom,
+            (true, false) => WarpReach::Page,
+            (true, true) => WarpReach::Card,
+        }
+    }
 }
 
 impl Warp {
+    pub fn reach(&mut self, reach: WarpReach) {
+        self.can = reach != WarpReach::Zoom;
+        self.chrome_rides = reach == WarpReach::Card;
+    }
+
     pub fn able(can: bool) -> Self {
         Warp {
             can,
@@ -68,10 +92,14 @@ impl PeekMotion {
     pub(super) fn end_warp(&mut self, now: f64) {
         if self.phase == PeekPhase::Entering && self.entrance == PeekEntrance::Genie {
             ardia_telemetry::counts::count("peek_entrance_interrupts");
-            let shown = self.geometry.map_or(1.0, |g| {
-                let aways = peek_genie::row_aways(g.card, g.source, now - self.warp.start, true);
-                peek_genie::chrome_reveal(&peek_genie::genie_grid(g.card, g.source, &aways))
-            });
+            let shown = self
+                .geometry
+                .filter(|_| !self.warp.chrome_rides)
+                .map_or(1.0, |g| {
+                    let aways =
+                        peek_genie::row_aways(g.card, g.source, now - self.warp.start, true);
+                    peek_genie::chrome_reveal(&peek_genie::genie_grid(g.card, g.source, &aways))
+                });
             self.snap_open(now);
             self.warp.chrome_in = Some(now - shown * FADE_SECONDS);
         }
@@ -95,7 +123,11 @@ impl PeekMotion {
             offsets,
             alpha: f64::from(shown.card_alpha),
             scrim: f64::from(shown.scrim_alpha),
-            chrome: f64::from(shown.chrome_alpha),
+            chrome: if self.warp.chrome_rides {
+                0.0
+            } else {
+                f64::from(shown.chrome_alpha)
+            },
         });
         self.warp.chrome_in = None;
     }
@@ -175,7 +207,11 @@ impl PeekMotion {
         let mesh = peek_genie::genie_grid(g.card, g.source, &aways);
         f.mesh = Some(mesh);
         f.card_alpha = 1.0;
-        f.chrome_alpha = peek_genie::chrome_reveal(&mesh) as f32;
+        f.chrome_alpha = if self.warp.chrome_rides {
+            0.0
+        } else {
+            peek_genie::chrome_reveal(&mesh) as f32
+        };
         f.scrim_alpha = (1.0 - peek_genie::remaining(t, SCRIM_RESPONSE)) as f32;
         Some(f)
     }

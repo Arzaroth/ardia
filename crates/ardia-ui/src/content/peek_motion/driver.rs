@@ -18,6 +18,9 @@ pub struct PeekDriver {
     pinch_total: f64,
     pinching: bool,
     frame: Option<PeekFrame>,
+    pub shot: crate::content::peek_card::ShotSink,
+    pub shot_wanted: Option<u64>,
+    pub shot_seen: Option<(u64, Instant)>,
 }
 
 impl Default for PeekDriver {
@@ -31,6 +34,9 @@ impl Default for PeekDriver {
             pinch_total: 0.0,
             pinching: false,
             frame: None,
+            shot: Default::default(),
+            shot_wanted: None,
+            shot_seen: None,
         }
     }
 }
@@ -40,7 +46,7 @@ pub struct DriveInput<'a> {
     pub hidden_peek: Option<&'a TabId>,
     pub ready: bool,
     pub reduce: bool,
-    pub can_warp: bool,
+    pub warp: super::WarpReach,
     pub stage: Option<StageInput>,
 }
 
@@ -76,7 +82,11 @@ impl PeekDriver {
     pub fn drive(&mut self, input: DriveInput<'_>, now: Instant) -> Option<PeekOutcome> {
         let t = self.secs(now);
         self.motion.reduce = input.reduce;
-        self.motion.warp.can = input.can_warp;
+        let (warping, rides) = (self.motion.warping(), self.motion.warp.chrome_rides);
+        self.motion.warp.reach(input.warp);
+        if warping {
+            self.motion.warp.chrome_rides = rides;
+        }
         if let Some(hidden) = input.hidden_peek
             && self.tab.as_ref() != Some(hidden)
         {
@@ -91,7 +101,7 @@ impl PeekDriver {
                 self.pinching = false;
                 self.motion = PeekMotion {
                     reduce: input.reduce,
-                    warp: Warp::able(input.can_warp),
+                    warp: Warp::able(input.warp != super::WarpReach::Zoom),
                     ..PeekMotion::default()
                 };
             }

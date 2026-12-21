@@ -29,17 +29,29 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
   An engine switch's retiring page, which the mesh doesn't reach, keeps the zoom, and so does a Peek whose page or
   source page GPUI draws itself (an internal page), since only a native view takes the mesh and GPUI's drawing sits
   above it.
-- **The card's chrome is revealed by the Genie itself.** GPUI draws the bar, frame, rims, shadow and buttons (top or
-  beside the card), which a Core Animation mesh can't bend, so they stay at rest and fade in with the Genie's own
-  progress (`peek_genie::chrome_reveal`), measured in points on screen: nothing shows while any point of the warped
-  page is 12 pt or more from where it rests, so no frame or bar ever outlines a page that hasn't reached it, then the
-  chrome eases in and is whole once every point is within 1 pt, so it is complete as the card lands, with no bare
-  card and no fade after the Genie. A close first fades the chrome out over 32 ms, two frames at 60 Hz, with the page
-  held flat (`chrome_close_fade`), and only then folds the page into the link, so no empty frame is ever left behind
-  a folding page; a close that starts mid-entrance, with no chrome shown yet, folds at once. While the page warps the chrome and side buttons take no press
-  (the same shield as the page), though a pinch still reaches the Peek. A pinch or Open as Tab that lands the Genie
-  early keeps the chrome where it was and finishes its fade from there. This differs from the React Native card,
-  which bent its bar with the page.
+- **The whole card warps as one sheet.** GPUI draws the bar, frame, rims, shadow and buttons (top or beside the
+  card), which a Core Animation mesh can't bend in place, so while a Peek is shown GPUI renders that chrome once, off
+  screen, into an image of the card plus the side buttons' room around it on every side (`peek_card::ChromeSnapshot`;
+  a crop past the window's edge is padded, never squeezed). The page's container carries that image as a layer
+  beneath the page (`NativeViewUnderlay`, `warp_sheet` in `gpui_macos`) and bends it with the same Genie, so the bar,
+  frame, rims, shadow and side buttons leave and return with the page like the React Native card and the Dock. The
+  margin around the card follows its nearest edge outward along the card's resting axes and shrinks with that edge
+  but never grows past its resting size (`GenieMesh::sample`), so a fold can't turn it inside out or smear the shadow
+  across the window. The live chrome stays hidden while the mesh is on and takes over, whole, on the frame the mesh
+  settles; a close hands the chrome to the sheet on its first frame and folds at once. The entrance waits for the
+  first snapshot, one frame. A warp keeps the sheet it started with: the image is never redrawn while the mesh is on,
+  and at rest it is redrawn once the tab's title, address, icon, security, the theme or the card's size have held
+  still for 250 ms (`SHOT_SETTLE`), so a loading page costs one redraw, not one per change. A close that starts
+  before then folds the page alone with the fade below. While the page warps, GPUI leaves out the source page's own
+  overlays (link status, loading glow), which would otherwise sit undimmed above the native dim, and the chrome and
+  side buttons take no press (the same shield as the page), though a pinch still reaches the Peek.
+- **Without a snapshot the chrome is revealed by the Genie itself.** When the image can't be drawn or is stale, the live chrome
+  stays at rest and fades in with the Genie's own progress (`peek_genie::chrome_reveal`), measured in points on
+  screen: nothing shows while any point of the warped page is 12 pt or more from where it rests, then the chrome eases
+  in and is whole once every point is within 1 pt. A close first fades it out over 32 ms, two frames at 60 Hz, with
+  the page held flat (`chrome_close_fade`), and only then folds the page into the link; a close that starts
+  mid-entrance, with no chrome shown yet, folds at once. A pinch or Open as Tab that lands the Genie early keeps the
+  chrome where it was and finishes its fade from there.
 - **Linux and Windows** report no warp (`Window::supports_native_view_warp`), so they keep the zoom they always had.
 - **Not ported yet.** The `peekGenie` remote kill switch (GPUI has no remote switches), the `ARDIA_TEST` mesh keys,
   and the residual warp that let a pinch during the entrance keep every point where it was.

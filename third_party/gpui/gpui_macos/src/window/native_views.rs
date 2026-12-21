@@ -46,6 +46,7 @@ use std::{
 mod first_responder;
 mod mesh;
 mod staging;
+mod warp_sheet;
 
 use first_responder::{
     FIRST_RESPONDER_REQUESTS, Responder, holder_of, input_target_for_focus, may_take_input,
@@ -170,11 +171,12 @@ struct WarpState {
     wanted: Option<gpui::NativeViewWarp>,
     dirty: bool,
     shown: bool,
+    image: Option<usize>,
 }
 
 enum WarpJob {
     Keep,
-    Apply(gpui::NativeViewWarp),
+    Apply(gpui::NativeViewWarp, bool),
     Clear,
 }
 
@@ -200,38 +202,29 @@ pub(super) fn set_warp(
     }
 }
 
+fn page_space(placement: &Placement, top_down: bool) -> warp_sheet::LayerSpace {
+    let [container_x, container_y, _, _] = placement.container;
+    let [view_x, view_y, view_width, view_height] = placement.view;
+    warp_sheet::LayerSpace {
+        origin: [container_x + view_x, container_y + view_y],
+        size: [view_width, view_height],
+        top_down,
+    }
+}
+
 fn warp_vertices(
     placement: &Placement,
     warp: &gpui::NativeViewWarp,
     gpui_frame: [f64; 4],
     top_down: bool,
 ) -> Vec<mesh::MeshVertex> {
-    let [gpui_x, gpui_y, _, gpui_height] = gpui_frame;
-    let [container_x, container_y, _, _] = placement.container;
-    let [view_x, view_y, view_width, view_height] = placement.view;
-    let (view_width, view_height) = (view_width.max(1e-6), view_height.max(1e-6));
-    let stride = warp.columns + 1;
-    warp.to
-        .iter()
-        .enumerate()
-        .map(|(index, to)| {
-            let (row, column) = (index / stride, index % stride);
-            let from_x = column as f64 / warp.columns as f64;
-            let from_down = row as f64 / warp.rows as f64;
-            let to_x = (gpui_x + f64::from(f32::from(to.x)) - container_x - view_x) / view_width;
-            let to_up = (gpui_y + gpui_height - f64::from(f32::from(to.y)) - container_y - view_y)
-                / view_height;
-            let (from_y, to_y) = if top_down {
-                (from_down, 1. - to_up)
-            } else {
-                (1. - from_down, to_up)
-            };
-            mesh::MeshVertex {
-                from: [from_x, from_y],
-                to: [to_x, to_y, 0.],
-            }
-        })
-        .collect()
+    warp_sheet::grid_vertices(
+        &page_space(placement, top_down),
+        gpui_frame,
+        &warp.to,
+        warp.rows,
+        warp.columns,
+    )
 }
 
 fn layer_is_top_down(view: &NSView) -> bool {
@@ -257,7 +250,13 @@ fn layer_is_top_down(view: &NSView) -> bool {
 
 fn clear_view_warp(view: &NSView) {
     let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
-    with_disabled_actions(|| mesh::clear(layer));
+    let container = unsafe { view.superview() };
+    with_disabled_actions(|| {
+        mesh::clear(layer);
+        if let Some(container) = container {
+            warp_sheet::remove(unsafe { msg_send![&*container, layer] });
+        }
+    });
     if view.alphaValue() != 1. {
         view.setAlphaValue(1.);
     }
@@ -272,13 +271,38 @@ fn apply_warp_job(
 ) {
     match job {
         WarpJob::Keep => {}
-        WarpJob::Apply(_) if !is_in_container(view, container) => {}
-        WarpJob::Clear => clear_view_warp(view),
-        WarpJob::Apply(warp) => {
+        WarpJob::Apply(..) if !is_in_container(view, container) => {}
+        WarpJob::Clear => {
+            clear_view_warp(view);
+            with_disabled_actions(|| warp_sheet::remove(unsafe { msg_send![container, layer] }));
+        }
+        WarpJob::Apply(warp, image_changed) => {
             let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
             let vertices = warp_vertices(placement, &warp, gpui_frame, layer_is_top_down(view));
-            with_disabled_actions(|| mesh::apply(layer, &vertices, warp.rows, warp.columns));
+            let container_layer: *mut AnyObject = unsafe { msg_send![container, layer] };
             let alpha = f64::from(warp.opacity).clamp(0., 1.);
+            with_disabled_actions(|| {
+                match warp.underlay.as_ref() {
+                    Some(underlay) => warp_sheet::place(
+                        container_layer,
+                        warp_sheet::SheetUnderlay {
+                            underlay,
+                            container: warp_sheet::LayerSpace {
+                                origin: [placement.container[0], placement.container[1]],
+                                size: placement.bounds,
+                                top_down: layer_is_top_down(container),
+                            },
+                            gpui_frame,
+                            rows: warp.rows,
+                            columns: warp.columns,
+                            opacity: alpha,
+                            image_changed,
+                        },
+                    ),
+                    None => warp_sheet::remove(container_layer),
+                }
+                mesh::apply(layer, &vertices, warp.rows, warp.columns)
+            });
             if view.alphaValue() != alpha {
                 view.setAlphaValue(alpha);
             }
@@ -1755,10 +1779,17 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
                 let job = match (&attached.warp.wanted, placement) {
                     (Some(warp), Some(_)) => {
                         attached.warp.shown = true;
-                        WarpJob::Apply(warp.clone())
+                        let image = warp
+                            .underlay
+                            .as_ref()
+                            .map(|underlay| std::sync::Arc::as_ptr(&underlay.image) as usize);
+                        let image_changed = attached.warp.image != image;
+                        attached.warp.image = image;
+                        WarpJob::Apply(warp.clone(), image_changed)
                     }
                     _ if attached.warp.shown => {
                         attached.warp.shown = false;
+                        attached.warp.image = None;
                         WarpJob::Clear
                     }
                     _ => WarpJob::Keep,
@@ -4673,12 +4704,13 @@ mod tests {
                 rows: 1,
                 columns: 1,
                 to: vec![point(gpui::px(0.), gpui::px(0.)); 4],
+                underlay: None,
             };
             apply_warp_job(
                 &page,
                 &container,
                 &Placement::HIDDEN,
-                WarpJob::Apply(warp),
+                WarpJob::Apply(warp, true),
                 [0.; 4],
             );
             assert_eq!(page.alphaValue(), 0.3);

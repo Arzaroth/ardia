@@ -45,6 +45,41 @@ impl BrowserWindowView {
                 .any(|tab| crate::pages::InternalPage::of(&tab.url).is_some()),
             retiring: peek_tab.is_some_and(|tab| self.host.retiring_page(tab.id.clone()).is_some()),
         };
+        let can_warp = surface.warps(window.supports_native_view_warp());
+        let scale = window.scale_factor();
+        let key = peek_tab.filter(|_| can_warp).map(|tab| {
+            crate::content::peek_card::shot_key(
+                tab,
+                layout.card,
+                self.look.p.dark,
+                state.settings.peek_buttons,
+                scale,
+            )
+        });
+        let now = motion_clock::now();
+        let steady_for = match (key, self.peek_motion.shot_seen) {
+            (Some(key), Some((seen, since))) if seen == key => {
+                now.saturating_duration_since(since).as_secs_f64()
+            }
+            (key, _) => {
+                self.peek_motion.shot_seen = key.map(|key| (key, now));
+                0.0
+            }
+        };
+        let need = {
+            let shot = self.peek_motion.shot.borrow();
+            crate::content::peek_card::ShotNeed {
+                key,
+                shot: shot.key,
+                has_image: peek_tab.is_some_and(|tab| shot.rides_for(tab)),
+                warping: self.peek_motion.motion().warping(),
+                steady_for,
+            }
+        };
+        self.peek_motion.shot_wanted = need.wanted();
+        if need.settling() {
+            window.request_animation_frame();
+        }
         let stage = shown.map(|peek| {
             stage_input(
                 layout.card,
@@ -59,12 +94,12 @@ impl BrowserWindowView {
             DriveInput {
                 peek: shown.map(|peek| &peek.tab_id),
                 hidden_peek: hidden,
-                ready,
+                ready: ready && need.ready(),
                 reduce: cx.reduce_motion(),
-                can_warp: surface.warps(window.supports_native_view_warp()),
+                warp: crate::content::peek_motion::WarpReach::of(can_warp, need.rides()),
                 stage,
             },
-            motion_clock::now(),
+            now,
         );
         if let Some(outcome) = outcome {
             cx.defer_in(window, move |view, window, cx| {
@@ -88,6 +123,7 @@ impl BrowserWindowView {
             .then(|| self.peek_motion.frame())
             .flatten()
             .and_then(|frame| {
+                let shot = self.peek_motion.shot.borrow();
                 crate::content::peek_warp::peek_warp(
                     &frame,
                     layout.card,
@@ -96,6 +132,12 @@ impl BrowserWindowView {
                         .geometry()
                         .map_or(0.0, |geometry| geometry.tab.y),
                     self.look.p.dark,
+                    self.peek_motion
+                        .motion()
+                        .warp
+                        .chrome_rides
+                        .then_some(&*shot)
+                        .filter(|shot| shot.rides_for(tab)),
                 )
             });
         view.set_warp(warp, window);
@@ -105,10 +147,15 @@ impl BrowserWindowView {
         let geometry = *self.peek_motion.motion().geometry()?;
         let frame = self.peek_motion.frame()?;
         let listener = cx.listener(Self::on_peek_pinch);
+        let shot = self
+            .peek_motion
+            .shot_wanted
+            .map(|key| (self.peek_motion.shot.clone(), key));
         Some(PeekShown {
             geometry,
             frame,
             on_pinch: Some(Rc::new(listener)),
+            shot,
         })
     }
 

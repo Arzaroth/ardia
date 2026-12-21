@@ -181,19 +181,41 @@ impl GenieMesh {
 
     pub fn sample(&self, k: f32, j: f32) -> [f32; 2] {
         let k = if k.is_finite() {
-            k.clamp(0.0, 1.0)
+            k.clamp(-1.0, 2.0)
         } else {
             0.0
         };
         let j = if j.is_finite() {
-            j.clamp(0.0, 1.0)
+            j.clamp(-1.0, 2.0)
         } else {
             0.0
         };
+        let (kc, jc) = (k.clamp(0.0, 1.0), j.clamp(0.0, 1.0));
+        let edge = self.interpolate(kc, jc);
+        if kc == k && jc == j {
+            return edge;
+        }
+        let across = {
+            let (left, right) = (self.interpolate(kc, 0.0), self.interpolate(kc, 1.0));
+            ((right[0] - left[0]).abs() / self.card.w.max(1e-3)).min(1.0)
+        };
+        let down = {
+            let step = 1.0 / GENIE_ROWS as f32;
+            let inner = self.interpolate(if kc >= 1.0 { 1.0 - step } else { kc + step }, jc);
+            let gap = (edge[0] - inner[0]).hypot(edge[1] - inner[1]);
+            (gap / (step * self.card.h).max(1e-3)).min(1.0)
+        };
+        [
+            edge[0] + (j - jc) * self.card.w * across,
+            edge[1] + (k - kc) * self.card.h * down,
+        ]
+    }
+
+    fn interpolate(&self, k: f32, j: f32) -> [f32; 2] {
         let rk = k * GENIE_ROWS as f32;
         let cj = j * GENIE_COLUMNS as f32;
-        let r0 = (rk.floor() as usize).min(GENIE_ROWS - 1);
-        let c0 = (cj.floor() as usize).min(GENIE_COLUMNS - 1);
+        let r0 = (rk.floor().max(0.0) as usize).min(GENIE_ROWS - 1);
+        let c0 = (cj.floor().max(0.0) as usize).min(GENIE_COLUMNS - 1);
         let (fr, fc) = (rk - r0 as f32, cj - c0 as f32);
         let mix = |a: [f32; 2], b: [f32; 2], t: f32| [lerp32(a[0], b[0], t), lerp32(a[1], b[1], t)];
         let top = mix(self.at(r0, c0), self.at(r0, c0 + 1), fc);
@@ -258,6 +280,75 @@ mod tests {
 
     fn rows_never_cross(mesh: &GenieMesh) -> bool {
         (1..=GENIE_ROWS).all(|r| mesh.at(r, 0)[1] >= mesh.at(r - 1, 0)[1] - 1e-3)
+    }
+
+    #[test]
+    fn the_margin_never_turns_inside_out_however_the_card_folds() {
+        let c = card();
+        for source in [
+            source_at(120.0, 70.0),
+            source_at(900.0, 640.0),
+            source_at(600.0, 20.0),
+        ] {
+            for closing in [false, true] {
+                for step in 0..=60 {
+                    let t = f64::from(step) / 100.0;
+                    let aways = row_aways(c, source, t, !closing);
+                    let mesh = genie_grid(c, source, &aways);
+                    for j in [-0.2f32, 0.0, 0.5, 1.0, 1.2] {
+                        let (top, bottom) = (
+                            mesh.sample(0.0, j.clamp(0.0, 1.0)),
+                            mesh.sample(1.0, j.clamp(0.0, 1.0)),
+                        );
+                        let (above, below) = (mesh.sample(-0.15, j), mesh.sample(1.15, j));
+                        assert!(
+                            above[1] <= top[1] + 1e-3,
+                            "{t} {j}: the top margin crossed its edge"
+                        );
+                        assert!(
+                            below[1] >= bottom[1] - 1e-3,
+                            "{t} {j}: the bottom margin crossed its edge"
+                        );
+                        assert!((above[1] - top[1]).abs() <= 0.15 * c.h + 1e-2);
+                        assert!((below[1] - bottom[1]).abs() <= 0.15 * c.h + 1e-2);
+                    }
+                    for k in [0.0f32, 0.5, 1.0] {
+                        let (left, right) = (mesh.sample(k, 0.0), mesh.sample(k, 1.0));
+                        assert!(mesh.sample(k, -0.1)[0] <= left[0] + 1e-3);
+                        assert!(mesh.sample(k, 1.1)[0] >= right[0] - 1e-3);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_margin_around_the_card_follows_its_edge_but_never_stretches() {
+        let c = card();
+        let rest = rest_grid(c);
+        let below = rest.sample(1.1, 0.5);
+        assert!((below[1] - (c.bottom() + 0.1 * c.h)).abs() < 1e-2);
+        let mut stretched = rest;
+        for p in stretched.points.iter_mut() {
+            p[1] = c.y + (p[1] - c.y) * 6.0;
+            p[0] = c.x + (p[0] - c.x) * 0.25;
+        }
+        let edge = stretched.sample(1.0, 0.5);
+        let past = stretched.sample(1.1, 0.5);
+        let gap = (past[0] - edge[0]).hypot(past[1] - edge[1]);
+        assert!(gap <= 0.1 * c.h + 1e-2, "the margin stretched to {gap}");
+        let side = stretched.sample(0.5, -0.05);
+        let inner = stretched.sample(0.5, 0.0);
+        assert!(
+            ((inner[0] - side[0]) - 0.05 * c.w * 0.25).abs() < 1e-2,
+            "a squeezed margin shrinks with the card"
+        );
+        for k in [-0.2f32, 0.0, 0.4, 1.0, 1.3] {
+            for j in [-0.3f32, 0.0, 0.5, 1.0, 1.2] {
+                let [x, y] = stretched.sample(k, j);
+                assert!(x.is_finite() && y.is_finite());
+            }
+        }
     }
 
     #[test]
