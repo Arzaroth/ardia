@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use ardia_engine::{EngineTabId, ExtensionActionStates, ExtensionViewKind, Services, TabCommand};
 use ardia_state::extension_rules::ExtensionInstallSource;
@@ -12,7 +12,9 @@ use crate::coordinator::AppCoordinator;
 
 mod actions;
 mod changes;
+mod commands;
 mod icons;
+mod popup_focus;
 
 pub(crate) use icons::TabActions;
 mod staging;
@@ -170,6 +172,8 @@ impl Drop for CrxInstallSlot {
     }
 }
 
+static SIDE_PANEL_OPENS: AtomicU64 = AtomicU64::new(0);
+
 pub const POPUP_SIZE: (f32, f32) = (25.0, 25.0);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +194,7 @@ pub struct SidePanelEntry {
     pub cards: Vec<SidePanelCard>,
     pub synced_for: Option<TabId>,
     pub sync_queued: bool,
+    pub opened: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,6 +204,7 @@ pub struct PopupEntry {
     pub engine_tab: EngineTabId,
     pub opened_on: TabId,
     pub size: (f32, f32),
+    pub content_scale: Option<f32>,
     pub sized: bool,
 }
 
@@ -1064,9 +1070,11 @@ impl AppCoordinator {
                     engine_tab: opened,
                     opened_on: tab.clone(),
                     size: POPUP_SIZE,
+                    content_scale: None,
                     sized: false,
                 },
             );
+            bridge.mirror_escape_facts(window);
         }
         if self.hands_out_page_views()
             && let (Some(side), Ok(view)) = (self.side(), engine.native_view_handle(opened))
@@ -1093,12 +1101,18 @@ impl AppCoordinator {
             name: entry.name,
             view,
             size: entry.size,
+            content_scale: entry.content_scale,
             sized: entry.sized,
         })
     }
 
     pub(crate) fn close_popup(&self, window: &WindowId) {
-        let Some(entry) = self.bridge.lock().popups.remove(window) else {
+        let Some(entry) = ({
+            let mut bridge = self.bridge.lock();
+            let entry = bridge.popups.remove(window);
+            bridge.mirror_escape_facts(window);
+            entry
+        }) else {
             return;
         };
         self.bridge.lock().popup_tabs.remove(&entry.engine_tab);
@@ -1316,10 +1330,11 @@ impl AppCoordinator {
                 },
             );
         }
-        if let Some(tab) = &page
-            && let Some(entry) = self.bridge.lock().side_panels.get_mut(window)
-        {
-            entry.closed_tabs.remove(tab);
+        if let Some(entry) = self.bridge.lock().side_panels.get_mut(window) {
+            if let Some(tab) = &page {
+                entry.closed_tabs.remove(tab);
+            }
+            entry.opened = SIDE_PANEL_OPENS.fetch_add(1, Ordering::Relaxed) + 1;
         }
         self.sync_side_panel_on(window, page);
     }
@@ -1608,6 +1623,7 @@ impl AppCoordinator {
             title,
             icon: item.and_then(|item| item.icon.clone()),
             view,
+            opened: entry.opened,
         })
     }
 
@@ -1804,10 +1820,29 @@ impl AppCoordinator {
             ardia_telemetry::counts::count("dropped_crx_refused");
             return;
         }
-        for path in ardia_ui::host_data::crx_paths(paths) {
-            ardia_telemetry::counts::count("dropped_crx_from_pages");
-            self.stage_crx_install(&profile, Some(tab), &path);
+        let paths = ardia_ui::host_data::looks_like_crx_paths(paths);
+        if paths.is_empty() {
+            return;
         }
+        let me = self.weak();
+        let carried = crate::counted::carried();
+        let _ = std::thread::Builder::new()
+            .name("ardia-crx-drop-check".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                let verified = ardia_ui::host_data::crx_paths(&paths);
+                if verified.is_empty() {
+                    return;
+                }
+                if let Some(me) = me.upgrade() {
+                    me.post(move |app| {
+                        for path in verified {
+                            ardia_telemetry::counts::count("dropped_crx_from_pages");
+                            app.stage_crx_install(&profile, Some(tab), &path);
+                        }
+                    });
+                }
+            });
     }
 
     fn install_staged_crx(
@@ -1897,6 +1932,7 @@ impl AppCoordinator {
                 Some(entry) if entry.engine_tab == tab => bridge.popups.remove(&window).is_some(),
                 _ => false,
             };
+            bridge.mirror_escape_facts(&window);
             let panel = match bridge.side_panels.get_mut(&window) {
                 Some(entry) if entry.cards.iter().any(|card| card.engine_tab == tab) => {
                     entry.cards.retain(|card| card.engine_tab != tab);
@@ -1922,7 +1958,13 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn popup_resized(&self, tab: EngineTabId, width: f64, height: f64) {
+    pub(crate) fn popup_resized(
+        &self,
+        tab: EngineTabId,
+        width: f64,
+        height: f64,
+        content_scale: Option<f64>,
+    ) {
         let changed = {
             let mut bridge = self.bridge.lock();
             let Some(window) = bridge.popup_tabs.get(&tab).cloned() else {
@@ -1931,6 +1973,7 @@ impl AppCoordinator {
             match bridge.popups.get_mut(&window) {
                 Some(entry) if width.is_finite() && height.is_finite() => {
                     entry.size = (width as f32, height as f32);
+                    entry.content_scale = content_scale.map(|scale| scale as f32);
                     entry.sized = true;
                     true
                 }

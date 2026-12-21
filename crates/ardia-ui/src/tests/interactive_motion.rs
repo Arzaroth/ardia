@@ -904,6 +904,7 @@ pub(crate) fn set_side_panel_open(b: &Browser, open: bool) {
         title: "Reading Notes".into(),
         icon: None,
         view: Some(handle_of(0x4500_0200)),
+        opened: 0,
     });
     b.host.set_side_panel(b.window.clone(), view);
 }
@@ -951,7 +952,7 @@ fn set_dt(b: &Browser, tab: &TabId, kind: u8, span: f64, (w, h): (f64, f64)) {
     b.host.set_devtools_layout(tab.clone(), Some(dt));
 }
 
-fn open_dock(
+pub(crate) fn open_dock(
     b: &Browser,
     e: DockEdge,
     id: &str,

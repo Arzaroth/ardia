@@ -35,7 +35,7 @@ public final class SystemIntegration {
     router = IntentRouter(model: model, signer: signer)
     voiceAvailable = { [weak model] in model?.canSearchByVoice() ?? false }
     spotlight = indexesSpotlight
-      ? SpotlightTabIndexer(tabs: Self.tabFeed(model), indexed: tabsIndexed)
+      ? SpotlightTabIndexer(tabs: Self.tabFeed(model), icons: icons, indexed: tabsIndexed)
       : nil
   }
 
@@ -50,10 +50,20 @@ public final class SystemIntegration {
     current = integration
     let router = integration.router
     let icons = integration.icons
-    SystemLinkCenter.shared.install(handler: router.route, tabs: tabFeed(model))
-    SystemLinkCenter.shared.installIcons { icons.icon(for: $0) }
+    SystemLinkCenter.shared.install(handler: router.route, tabs: tabFeed(model), unlocked: SystemIntegration.isDeviceUnlocked)
+    SystemLinkCenter.shared.installIcons { icons.cachedIcon(for: $0) }
     integration.donateTabSwitches()
     return integration
+  }
+
+  public var revealsBrowsingData: Bool { Self.isDeviceUnlocked() }
+
+  public static func isDeviceUnlocked() -> Bool {
+    #if os(iOS)
+      UIApplication.shared.isProtectedDataAvailable
+    #else
+      true
+    #endif
   }
 
   static func tabFeed(_ model: AppModel) -> () -> [IntentTab] {
@@ -64,7 +74,7 @@ public final class SystemIntegration {
     let catalog = BookmarkCatalog(children: children)
     self.catalog = catalog
     if indexesSpotlight {
-      bookmarkIndexer = SpotlightBookmarkIndexer(bookmarks: { await catalog.bookmarks() }, entity: { [weak self] in self?.entity($0) }, indexed: indexed)
+      bookmarkIndexer = SpotlightBookmarkIndexer(bookmarks: { await catalog.bookmarks() }, entity: { BookmarkEntity($0, icon: $1) }, icons: icons, indexed: indexed)
     }
   }
 
@@ -103,8 +113,9 @@ public final class SystemIntegration {
     await catalog?.bookmarks() ?? []
   }
 
-  func entity(_ bookmark: IntentBookmark) -> BookmarkEntity? {
-    BookmarkEntity(bookmark, icon: icons.icon(for: bookmark.url))
+  func entities(_ bookmarks: [IntentBookmark]) async -> [BookmarkEntity] {
+    let rendered = await icons.prepare(bookmarks.map(\.url))
+    return bookmarks.compactMap { BookmarkEntity($0, icon: rendered.icon(for: $0.url)) }
   }
 
   public static func visibleTab(in model: AppModel) -> EntityIdentifier? {

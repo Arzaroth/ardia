@@ -349,15 +349,15 @@ impl AppCoordinator {
             media.pip_kinds.remove(tab);
             let pip = media.book.pip_open.contains(tab);
             let card = media.book.forget(tab);
-            (
-                card,
-                pip,
-                bridge
-                    .tab_runtime
-                    .get_mut(tab)
-                    .and_then(|runtime| runtime.media_access.take())
-                    .is_some(),
-            )
+            let capture = bridge
+                .tab_runtime
+                .get_mut(tab)
+                .and_then(|runtime| runtime.media_access.take())
+                .is_some();
+            if capture {
+                self.note_capture_activity(&bridge, false);
+            }
+            (card, pip, capture)
         };
         if self
             .store
@@ -385,6 +385,7 @@ impl AppCoordinator {
             }
         }
         if card || pip || capture {
+            self.publish_tab_uses();
             self.signal.emit(HostTopics::PAGE);
         }
     }
@@ -444,6 +445,7 @@ impl AppCoordinator {
             self.send_media_command(tab, command);
         }
         if changed {
+            self.publish_tab_uses();
             self.signal.emit(HostTopics::PAGE);
             self.wake_lifecycle();
         }
@@ -695,6 +697,7 @@ impl AppCoordinator {
             bridge.media.book.set_pip(&tab, false)
         };
         if changed {
+            self.publish_tab_uses();
             self.signal.emit(HostTopics::PAGE);
             self.wake_lifecycle();
         }

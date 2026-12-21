@@ -174,7 +174,7 @@ class CoreStore internal constructor(
     fun deckOrderFor(snapshot: TabsSnapshot): List<Tab> {
         val cached = deckOrderCache
         if (cached != null && cached.first == snapshot.revision) return cached.second
-        val ordered = runCatching { tabs.deckOrder() }.getOrDefault(snapshot.open)
+        val ordered = runCatching { tabs.deckOrder() }.getOrElse { return snapshot.open + snapshot.privates }
         deckOrderCache = snapshot.revision to ordered
         return ordered
     }
@@ -301,15 +301,20 @@ class CoreStore internal constructor(
                 },
                 carryPictures = {
                     val receipt = File(dataDir, ExpoPictureCarry.RECEIPT)
-                    val tabs = core.tabs()
-                    val files = tabs.snapshot().open.mapNotNullTo(mutableListOf()) { it.snapshotFile }
-                    var cursor: ArchiveCursor? = null
-                    do {
-                        val page = tabs.archivePage(cursor, "", null, 100u)
-                        page.mapNotNullTo(files) { it.snapshotFile }
-                        cursor = page.lastOrNull()?.let { ArchiveCursor(it.archivedAtMs ?: 0L, it.id) }
-                    } while (page.size == 100)
-                    ExpoPictureCarry(expo.pictureFolder, File(app.filesDir, TAB_PICTURES), receipt).run(files)
+                    val pictureDir = expo.pictureFolder
+                    if (!pictureDir.isDirectory || pictureDir.list()?.isEmpty() != false) {
+                        0
+                    } else {
+                        val tabs = core.tabs()
+                        val files = tabs.snapshot().open.mapNotNullTo(mutableListOf()) { it.snapshotFile }
+                        var cursor: ArchiveCursor? = null
+                        do {
+                            val page = tabs.archivePage(cursor, "", null, 100u)
+                            page.mapNotNullTo(files) { it.snapshotFile }
+                            cursor = page.lastOrNull()?.let { ArchiveCursor(it.archivedAtMs ?: 0L, it.id) }
+                        } while (page.size == 100)
+                        ExpoPictureCarry(pictureDir, File(app.filesDir, TAB_PICTURES), receipt).run(files)
+                    }
                 },
             )
             Log.i(TAG, "expo upgrade ${describe(report)}")

@@ -27,12 +27,14 @@ uniffi::setup_scaffolding!("ardia_mobile");
 mod appearance;
 mod browsing;
 mod cancel;
+mod capabilities;
 mod content_rules;
 mod core;
 mod delivery;
 mod error;
 mod events;
 mod features;
+mod flight;
 mod groups;
 mod library;
 mod logging;
@@ -62,6 +64,10 @@ pub use crate::browsing::{
     link_rule_problem, match_air_traffic_rule,
 };
 pub use crate::cancel::CancelToken;
+pub use crate::capabilities::{
+    MobileCapabilitySupport, MobileCommandCheck, MobilePluginCapabilityInfo,
+    MobilePluginCommandInfo, check_plugin_command, plugin_capabilities_for, plugin_commands_for,
+};
 pub use crate::content_rules::{
     ContentRuleChunk, ContentRules, FilterListInput, FilterListProblem, FilterListSource,
     SkippedFilterList, content_rules_prefix,
@@ -76,6 +82,7 @@ pub use crate::features::{
     MobileFeatureArea, MobileFeatureInfo, MobileFeatureSupport, MobilePlatform,
     is_mobile_feature_available, mobile_features_for,
 };
+pub use crate::flight::FlightSample;
 pub use crate::groups::TabGroups;
 pub use crate::library::{BookmarkAdded, SettingEntry, Settings, Space};
 pub use crate::logging::{CoreLogger, LogLevel, clear_logger, set_logger};
@@ -87,8 +94,8 @@ pub use crate::site_searches::{SearchScopeInfo, SearchScopeKind, SiteSearchInfo,
 pub use crate::sync::{
     CachedSyncView, LocalStore, LocalStoreError, SyncAttention, SyncCycle, SyncFolder,
     SyncFolderError, SyncSearch, SyncSession, SyncSnapshot, SyncStart, SyncStarted, SyncView,
-    sync_check_folder, sync_entropy_of, sync_folder_at, sync_generate_entropy, sync_new_device_id,
-    sync_phrase_of, sync_prepare_fresh, sync_store_at,
+    sync_check_folder, sync_entropy_of, sync_folder_at, sync_generate_entropy, sync_material_of,
+    sync_new_device_id, sync_phrase_of, sync_prepare_fresh, sync_store_at,
 };
 pub use crate::ux::{
     BarFoldInput, BarFoldPolicy, BarGestureKind, BarPresentation, BarSurfaceState, PagerConfig,
