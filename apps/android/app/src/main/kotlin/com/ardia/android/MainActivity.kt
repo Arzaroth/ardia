@@ -90,7 +90,10 @@ class MainActivity : ComponentActivity() {
     private fun attach(ready: Browser) {
         browser = ready
         ready.attachActivity(this)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) ready.engine.hostStarted()
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            ready.engine.hostStarted()
+            ready.becameActive()
+        }
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) ready.engine.enterFront()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -278,6 +281,7 @@ class MainActivity : ComponentActivity() {
         away = false
         super.onStart()
         browser?.engine?.hostStarted()
+        browser?.becameActive()
     }
 
     override fun onResume() {

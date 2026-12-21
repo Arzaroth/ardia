@@ -164,7 +164,7 @@ internal fun GeneralPane(browser: Browser, open: (SettingsPane) -> Unit) {
                 "Clear Data on Exit",
                 clearsOnExit,
                 leading = { SettingsIconBadge(ArdiaSymbols.handRaisedFill, SettingsBadgeTints.pink) },
-            ) { browser.store.setFlag(SettingKey.CLEAR_DATA_ON_EXIT, it) }
+            ) { browser.setClearsDataOnExit(it) }
         }
         usageSharingRows(browser) { open(SettingsPane.WhatsSent) }
     }

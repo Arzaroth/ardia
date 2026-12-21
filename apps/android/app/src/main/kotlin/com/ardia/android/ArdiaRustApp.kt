@@ -88,6 +88,7 @@ class ArdiaRustApp : Application(), SyncOwner {
                 val browser = Browser(this@ArdiaRustApp, store, engine, downloads, pictures, scope)
                 browser.blocking.startPreparing()
                 engine.warmUp()
+                browser.clearLeftFromLastSession()
                 browser.start()
                 browser
             } catch (error: Throwable) {
