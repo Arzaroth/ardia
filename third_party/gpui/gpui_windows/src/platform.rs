@@ -122,7 +122,10 @@ thread_local! {
 
 pub fn pre_translate_message(msg: &MSG) -> bool {
     let inner = ATTACHED_PLATFORM.with(|attached| attached.borrow().upgrade());
-    inner.is_some_and(|inner| inner.pre_translate(msg))
+    inner.is_some_and(|inner| {
+        let _turn = gpui::main_loop::main_loop_turn();
+        inner.pre_translate(msg)
+    })
 }
 
 pub(crate) struct WindowsPlatformInner {
@@ -674,6 +677,7 @@ impl Platform for WindowsPlatform {
         crate::fast::app_borrow::drain(&self.inner);
         unsafe {
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _turn = gpui::main_loop::main_loop_turn();
                 if !self.inner.translate_accelerator(&msg) {
                     _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -1003,6 +1007,8 @@ impl Platform for WindowsPlatform {
             .iter()
             .map(|window| window.as_raw())
             .collect();
+        let mut trimmed_inactive = false;
+        let mut any_visible = false;
         for hwnd in handles {
             let Some(window) = window_from_hwnd(hwnd) else {
                 continue;
@@ -1010,13 +1016,22 @@ impl Platform for WindowsPlatform {
             let Ok(mut renderer) = window.state.renderer.try_borrow_mut() else {
                 continue;
             };
-            if unsafe { IsIconic(hwnd) }.as_bool() {
+            let minimized = unsafe { IsIconic(hwnd) }.as_bool();
+            let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+            if minimized {
                 renderer.release_for_minimize();
-            } else {
+                trimmed_inactive = true;
+            } else if !visible {
                 renderer.release_cached_resources();
+                trimmed_inactive = true;
+            } else {
+                any_visible = true;
             }
         }
-        if let Some(devices) = self.inner.state.directx_devices.borrow().as_ref() {
+        if trimmed_inactive
+            && !any_visible
+            && let Some(devices) = self.inner.state.directx_devices.borrow().as_ref()
+        {
             unsafe { devices.device_context.Flush() };
             crate::directx_renderer::trim_dxgi_device(&devices.device);
         }
@@ -2216,6 +2231,7 @@ unsafe extern "system" fn window_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let _turn = gpui::main_loop::main_loop_turn();
     if msg == WM_NCCREATE {
         let params = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
         let creation_context = params.lpCreateParams as *mut PlatformWindowCreateContext;

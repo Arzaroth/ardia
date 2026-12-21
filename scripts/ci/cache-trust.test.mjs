@@ -87,13 +87,13 @@ test("a matching main lock skips the immutable PR key and only a miss enables th
   assert.equal(rust.outputs.save.value, "${{ steps.policy.outputs.save }}");
 });
 
-test("GPUI macOS native and lint jobs throttle main cache saves under the Rust save policy", () => {
+test("GPUI macOS native and lint jobs share source-keyed main caches under the Rust save policy", () => {
   const { jobs } = parse(readFileSync(new URL("../../.github/workflows/gpui.yml", import.meta.url), "utf8"));
   for (const [id, prefix] of [["macos", "gpui-macos-v3"], ["macos-lint", "gpui-macos-clippy-v2"]]) {
     const { steps } = jobs[id];
     const rust = steps.find((step) => step.uses === "./.github/actions/rust-env");
     assert.equal(rust.with.cache_prefix, prefix, id);
-    assert.equal(rust.with.cache_window_hours, "2", id);
+    assert.equal(rust.with.cache_window_hours, id === "macos-lint" ? "2" : undefined, id);
     assert.equal(rust.with.fallback_cache_prefix, undefined, id);
     const save = steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
     for (const key of ["key_prefix", "lock", "save", "main_scope"]) {
@@ -126,13 +126,31 @@ test("Linux saves the restored Flatpak paths only after a trusted cache miss and
       assert.equal(evaluate(miss.replace("steps.tools-recheck.outputs.cache-hit", "'true'"), "push"), false);
       miss = miss.replace("steps.tools-recheck.outputs.cache-hit", "'false'");
     }
-    assert.equal(evaluate(miss.replace("matrix.suite", "'flatpak-ubuntu'"), "push"), true);
-    if (id === "gpui-install") assert.equal(evaluate(miss.replace("matrix.suite", "'flatpak-fedora'"), "push"), false);
-    assert.equal(evaluate(prune.if.replace("steps.tools-cache.outputs.cache-hit", "'true'"), "push"), false);
+    assert.equal(evaluate(miss.replace("github.ref", "'refs/heads/main'").replace("matrix.suite", "'flatpak-ubuntu'"), "push"), true);
+    assert.equal(evaluate(miss.replace("github.ref", "'refs/heads/topic'").replace("matrix.suite", "'flatpak-ubuntu'"), "workflow_dispatch"), false);
+    if (id === "gpui-install") assert.equal(evaluate(miss.replace("github.ref", "'refs/heads/main'").replace("matrix.suite", "'flatpak-fedora'"), "push"), false);
+    assert.equal(evaluate(prune.if.replace("github.ref", "'refs/heads/main'").replace("steps.tools-cache.outputs.cache-hit", "'true'"), "push"), false);
     for (const outcome of ["success", "failure", "skipped"]) {
       const condition = save.if.replace("success()", "true").replace("steps.prune-tools.outcome", `'${outcome}'`);
-      assert.equal(evaluate(condition, "workflow_dispatch"), outcome === "success");
+      assert.equal(evaluate(condition.replace("github.ref", "'refs/heads/main'"), "workflow_dispatch"), outcome === "success");
+      assert.equal(evaluate(condition.replace("github.ref", "'refs/heads/topic'"), "workflow_dispatch"), false);
     }
+  }
+});
+
+test("Linux and Windows workflows guard every actions/cache/save step to refs/heads/main", () => {
+  for (const name of ["linux.yml", "windows.yml"]) {
+    const { jobs } = parse(readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8"));
+    let count = 0;
+    for (const [id, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("actions/cache/save@")) continue;
+        count += 1;
+        assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, `${name} ${id} saves ${step.with?.key} without main ref guard`);
+        assert.equal(evaluate((step.if ?? "").replace("github.ref", "'refs/heads/topic'"), "workflow_dispatch"), false, `${name} ${id} allows non-main dispatch`);
+      }
+    }
+    assert.ok(count >= 6, `${name} still has guarded cache saves`);
   }
 });
 

@@ -37,7 +37,7 @@ export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 . "$repo/scripts/lib/runtime-shaders.sh"
 refuse_old_copy "$0"
 cd "$repo"
-all_crates=(ardia-app ardia-app-host ardia-state ardia-sync-merge ardia-sync-protocol ardia-omnibox ardia-content-rules ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile ardia-shell ardia-import-readers ardia-fs ardia-platform ardia-units ardia-doctor ardia-sync ardia-webkit)
+all_crates=(ardia-app ardia-app-host ardia-state ardia-sync-merge ardia-sync-protocol ardia-omnibox ardia-content-rules ardia-engine ardia-engine-ipc ardia-ui ardia-theme ardia-telemetry ardia-flight-recorder ardia-profile ardia-shell ardia-import-readers ardia-fs ardia-platform ardia-units ardia-doctor ardia-sync ardia-webkit ardia-storage)
 rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml)
 
 package_flags() {
@@ -252,13 +252,17 @@ for step in "${steps[@]}"; do
       set_shader_flags --workspace
       cargo check --locked --workspace --all-targets ${shader_flags[@]+"${shader_flags[@]}"}
       ;;
-    lint) scripts/lint-patterns.sh --test ;;
+    lint) scripts/lint-patterns.sh --test && node scripts/lint-render-reach.mjs ;;
     clippy)
       if [ ${#tested[@]} -eq 0 ]; then
         echo "no touched crates to lint"
       else
         set_shader_flags "${tested[@]}"
-        cargo clippy --locked --no-deps $(package_flags "${tested[@]}") ${shader_flags[@]+"${shader_flags[@]}"} --all-targets -- -D warnings
+        clippy_flags=()
+        if [ "${GPUI_MACOS_CLIPPY_INCREMENTAL:-}" = 1 ]; then
+          clippy_flags=(--config profile.dev.package.ardia-app.incremental=true --config profile.dev.package.ardia-ui.incremental=true)
+        fi
+        cargo clippy --locked --no-deps $(package_flags "${tested[@]}") ${shader_flags[@]+"${shader_flags[@]}"} --all-targets ${clippy_flags[@]+"${clippy_flags[@]}"} -- -D warnings
       fi
       ;;
     test)

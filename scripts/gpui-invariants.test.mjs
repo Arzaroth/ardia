@@ -202,6 +202,139 @@ test("Copy Link shows its toast before asking the page anything and never waits 
   assert.doesNotMatch(copy, /tab_info\(|evaluate_page\(/, "Copy Link must not wait on the engine or the page before its toast");
 });
 
+test("every sidebar and bookmarks bar overlay that takes the keyboard gives it back when it closes (#12607)", () => {
+  const view = production(read(`${ui}/window/browser_window.rs`));
+  const restore = block(
+    view,
+    /(let sidebar_editor_open =[\s\S]*?self\.overlay_state\.keyboard_overlay_open = keyboard_overlay_open;)/,
+    "the keyboard overlay restore in BrowserWindowView::render",
+  );
+  assert.match(restore, /if self\.overlay_state\.keyboard_overlay_open && !keyboard_overlay_open \{[\s\S]*?refocus_page\(/);
+  const takers = ["sidebar", "bookmarks_bar"].flatMap((dir) =>
+    files(`${ui}/${dir}`, (path) => path.endsWith(".rs")).filter((path) => /\bfocus_input\(/.test(production(read(path)))),
+  );
+  assert.ok(takers.some((path) => path.includes("/bookmarks_bar/")), "the bookmarks bar dialog still focuses its name field");
+  for (const path of takers) {
+    const module = path.slice(ui.length + 1).replace(/(?:\/mod)?\.rs$/, "").split("/");
+    const named = module[0] === "bookmarks_bar" ? "crate::bookmarks_bar::holds_keyboard(" : `crate::${module.join("::")}::`;
+    assert.ok(
+      restore.includes(named),
+      `${path} focuses a text field, so name it in keyboard_overlay_open in BrowserWindowView::render, or its close leaves the keyboard on a removed field and every window shortcut stops working`,
+    );
+  }
+  const bar = production(read(`${ui}/bookmarks_bar/mod.rs`));
+  const holds = block(bar, /pub fn holds_keyboard\(&self\) -> bool \{([\s\S]*?)\n    \}/, "BarUi::holds_keyboard");
+  for (const field of ["dialog", "prompt"]) {
+    assert.match(holds, new RegExp(`self\\.${field}\\.is_some\\(\\)`), `BarUi::holds_keyboard covers ${field}`);
+  }
+});
+
+test("Linux hands a window move to the window manager only after a held drag past the slop (#12709)", () => {
+  const linux = "third_party/gpui/gpui_linux/src";
+  const x11 = production(read(`${linux}/linux/x11/window.rs`));
+  const wayland = production(read(`${linux}/linux/wayland/window.rs`));
+  const x11Start = block(x11, /fn start_window_move\(&self\) \{([\s\S]*?)\n    \}/, "X11Window::start_window_move");
+  assert.match(x11Start, /^\s*if crate::fast::x11_window_move::deferred\(&self\.0\) \{\s*return;\s*\}\s*self\.0\.begin_window_move\(\);\s*$/);
+  const waylandStart = block(wayland, /fn start_window_move\(&self\) \{([\s\S]*?)\n    \}/, "WaylandWindow::start_window_move");
+  assert.match(waylandStart, /if let WindowMoveStart::Now\(press\) = client\.window_move_start\(\) \{\s*self\.0\.begin_window_move\(press\);\s*\}\s*$/);
+  assert.equal((x11.match(/MOVERESIZE_MOVE/g) ?? []).length, 2, "only begin_window_move sends _NET_WM_MOVERESIZE_MOVE");
+  assert.equal((wayland.match(/\._move\(/g) ?? []).length, 1, "only begin_window_move asks the compositor for a move");
+  const x11Client = production(read(`${linux}/linux/x11/client.rs`));
+  assert.match(x11Client, /crate::fast::x11_window_move::pressed\(&window, &event\);/);
+  assert.match(x11Client, /if crate::fast::x11_window_move::dragged_past_slop\(&window, &event\) \{\s*window\.begin_window_move\(\);\s*\}/);
+  const waylandClient = production(read(`${linux}/linux/wayland/client.rs`));
+  assert.match(waylandClient, /state\.fast_move_gate\.pressed\(/);
+  assert.match(waylandClient, /if button == MouseButton::Left && button_state == wl_pointer::ButtonState::Released\s*\{\s*state\.fast_move_gate\.released\(\);\s*state\.fast_move_press = None;\s*\}\s*if state\.mouse_focused_window\.is_none\(\)/, "a left release disarms the gate even over a native view");
+  assert.match(waylandClient, /wl_pointer::Event::Leave \{ \.\. \} => \{[\s\S]{0,200}?state\.fast_move_gate\.released\(\);\s*state\.fast_move_press = None;/, "leaving the surface drops a pending move");
+  assert.match(read("crates/ardia-ui/src/sidebar/header/press_to_drag.rs"), /super::move_window_after_drag\(window\);/, "PressToDrag starts its move only after its own drag, so it must not be gated a second time in another coordinate space");
+  assert.doesNotMatch(read("crates/ardia-ui/src/sidebar/header/press_to_drag.rs"), /move_window_natively/);
+  const x11Held = block(x11, /fn start_held_window_move\(&self\) \{([\s\S]*?)\n    \}/, "X11Window::start_held_window_move");
+  assert.match(x11Held, /x11_window_move::disarm\(&self\.0\);\s*self\.0\.begin_window_move\(\);/);
+  const waylandHeld = block(wayland, /fn start_held_window_move\(&self\) \{([\s\S]*?)\n    \}/, "WaylandWindow::start_held_window_move");
+  assert.match(waylandHeld, /self\.0\.begin_window_move\(client\.held_window_move_press\(\)\);/);
+  assert.match(waylandClient, /state\.fast_move_press = Some\(serial\);/);
+  assert.match(waylandClient, /if let Some\(press\) = start_move \{\s*window\.begin_window_move\(Some\(press\)\);\s*\}/);
+  assert.doesNotMatch(waylandClient, /\} else \{\s*state\.fast_move_gate\.released\(\);/, "another button's press must not drop a held left drag's pending move");
+});
+
+test("keys a focused page hands to Ardia never wait on or give up for the bridge lock (#12753)", () => {
+  const policy = production(read("crates/ardia-app/src/policy.rs"));
+  for (const name of ["take_mac_page_key", "take_mac_safe_mode_key", "take_linux_page_shortcut", "run_page_key", "step_linux_page_hold", "linux_page_keys_held"]) {
+    const body = block(policy, new RegExp(`(fn ${name}\\([\\s\\S]*?\\n    \\}\\n)`), name);
+    assert.doesNotMatch(body, /\bbridge\b/, `${name} reads the bridge, so a reconcile holding it drops the key: use engine_windows and linux_page_holds`);
+  }
+  const bridge = production(read("crates/ardia-app/src/coordinator/bridge.rs"));
+  assert.match(bridge, /pub windows: crate::maps::MirroredBiMap<WindowId, EngineWindowId>,/);
+  assert.doesNotMatch(bridge, /linux_page_holds/);
+});
+
+const bridgeTryLock = /\bbridge\s*\.\s*try_lock\s*\(/g;
+const escapeFactMutation = /(?:\b(\w+)|\))\s*\.\s*(?:popups\s*\.\s*(?:insert|remove|retain|clear|entry)|gpui\s*\.\s*(?:insert|remove|retain|clear|entry)|chrome_recoverable\s*\.\s*(?:insert|remove|retain|clear)|overlay_holds\s*\.\s*(?:hold|windows\s*\.\s*(?:insert|remove|retain|clear)))\s*\(/g;
+const enclosingFunction = (code, offset) => {
+  const lines = code.split("\n");
+  const at = code.slice(0, offset).split("\n").length - 1;
+  let start = at;
+  while (start > 0 && !/^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s/.test(lines[start])) start -= 1;
+  const indent = lines[start].match(/^\s*/)[0];
+  let end = at;
+  while (end < lines.length - 1 && lines[end] !== `${indent}}`) end += 1;
+  return { line: at + 1, name: lines[start].match(/fn\s+(\w+)/)?.[1] ?? "", body: lines.slice(start, end + 1).join("\n") };
+};
+const bridgeTryLocks = (code) => [...code.matchAll(bridgeTryLock)].map((match) => enclosingFunction(code, match.index + match[0].length - 1));
+const unmirroredEscapeFacts = (code) => [...code.matchAll(escapeFactMutation)]
+  .filter((match) => !["share", "self", "page"].includes(match[1]))
+  .map((match) => enclosingFunction(code, match.index + match[0].length - 1))
+  .filter(({ body }) => !body.includes("mirror_escape_facts("))
+  .map(({ line }) => line);
+
+test("the busy-bridge scanners see chains split across lines", () => {
+  const split = "impl A {\n    fn close(&self) {\n        let entry = self\n            .bridge\n            .lock()\n            .popups\n            .remove(window);\n    }\n\n    fn ask(&self) -> bool {\n        app.bridge\n            .try_lock()\n            .is_some()\n    }\n}\n";
+  assert.deepEqual(unmirroredEscapeFacts(split), [7]);
+  assert.deepEqual(unmirroredEscapeFacts(split.replace(".remove(window);", ".remove(window);\n        bridge.mirror_escape_facts(window);")), []);
+  assert.deepEqual(unmirroredEscapeFacts("fn share(&self) {\n    self.share\n        .popups\n        .remove(&popup);\n}\n"), []);
+  assert.deepEqual(bridgeTryLocks(split).map(({ name, line }) => [name, line]), [["ask", 12]]);
+});
+
+test("engine callbacks never give up on a busy bridge: no try_lock, and the read indexes stay mirrored (#12773)", () => {
+  const app = "crates/ardia-app/src";
+  const sources = rust(app).map((path) => [path, production(read(path))]);
+  const allowed = new Map([
+    [`${app}/policy.rs:escape_closes_little_ardia`, "defers the ask check and the close to the pump while the bridge is busy"],
+  ]);
+  const policy = production(read(`${app}/policy.rs`));
+  const tryLocks = sources.flatMap(([path, code]) => bridgeTryLocks(code).map((found) => ({ ...found, key: `${path}:${found.name}` })));
+  assert.deepEqual(tryLocks.filter(({ key }) => !allowed.has(key)).map(({ key, line }) => `${key}:${line}`), [], "bridge.try_lock() drops the person's action whenever a reconcile or another thread holds the bridge: read engine_windows, engine_tabs, engine_profiles or escape_facts instead");
+  for (const [key] of allowed) assert.equal(tryLocks.filter((found) => found.key === key).length, 1, `${key} should hold exactly one tracked bridge.try_lock(): drop or update its allowance`);
+  const deferring = tryLocks.find(({ key }) => key === `${app}/policy.rs:escape_closes_little_ardia`).body;
+  assert.match(deferring, /let Some\(bridge\) = self\.bridge\.try_lock\(\) else \{\s*self\.post\(/, "a busy bridge must defer Little Ardia's Escape to the pump, never drop or block on it");
+  assert.match(deferring, /little_ardia_ask_waits\(&bridge, /, "Little Ardia's Escape reads the ask from the guard its probe holds, so nothing between the probe and the read can block it");
+  const askWaits = block(policy, /(fn little_ardia_ask_waits\([\s\S]*?\n\}\n)/, "little_ardia_ask_waits");
+  for (const body of [deferring.replace(/self\.post\(move \|coordinator\| \{[\s\S]*?\n            \}\);/, ""), askWaits]) {
+    assert.doesNotMatch(body, /\.lock\(\)|prompt_waits_on_screen|site_page\(/, "the Escape callback takes no blocking bridge read; only the job it posts to the pump may");
+  }
+  const callbacks = [
+    [policy, "handle_unclaimed_escape"], [policy, "handle_unclaimed_escape_in_window"], [policy, "window_for_new_tabs"], [policy, "engine_window_closing"],
+    [production(read(`${app}/policy/new_browser.rs`)), "window_hosts_engine_profile"],
+  ];
+  for (const [code, name] of callbacks) {
+    const body = block(code, new RegExp(`(fn ${name}\\([\\s\\S]*?\\n    \\}\\n)`), name);
+    assert.doesNotMatch(body, /\bbridge\b/, `${name} reads the bridge, so a busy bridge drops the Escape or misplaces the tab`);
+  }
+  const pageCommand = block(production(read(`${app}/mac_switcher_keys.rs`)), /(pub\(crate\) fn mac_page_command\([\s\S]*?\n\}\n)/, "mac_page_command");
+  assert.doesNotMatch(pageCommand, /\bbridge\b/, "mac_page_command reads the bridge, so a busy bridge drops returnToPinnedUrl from a focused page: read focused_link_frames");
+  assert.match(pageCommand, /app\.focused_link_frames\.contains_key\(/);
+  const editingText = block(production(read(`${app}/coordinator/ui_host.rs`)), /(fn page_editing_text\([\s\S]*?\n    \}\n)/, "page_editing_text");
+  assert.doesNotMatch(editingText, /\bbridge\b|\bengine_tab\(/, "page_editing_text answers a focused page's key, so it must read engine_tabs, never the bridge");
+  assert.doesNotMatch(production(read(`${app}/coordinator/bridge.rs`)), /\bfocused_link_frame\b/, "a focused link frame kept in the tab runtime needs the bridge to read: keep it in focused_link_frames");
+  const unmirrored = sources.flatMap(([path, code]) => unmirroredEscapeFacts(code).map((line) => `${path}:${line}`));
+  assert.deepEqual(unmirrored, [], "a popup, GPUI window, recoverable chrome or overlay hold changed without bridge.mirror_escape_facts, so Escape reads a stale fact");
+  const reassigned = sources.filter(([, code]) => /\bbridge\s*\.\s*(?:windows|tabs|profiles|closing_windows|escape_facts|focused_link_frames)\s*=[^=]/.test(code)).map(([path]) => path);
+  assert.deepEqual(reassigned, [], "replacing a mirrored bridge map detaches the coordinator's read index from it");
+  const bridge = production(read(`${app}/coordinator/bridge.rs`));
+  assert.match(bridge, /pub tabs: crate::maps::MirroredBiMap<TabId, EngineTabId>,/);
+  assert.match(bridge, /pub closing_windows: crate::maps::SharedMap<EngineWindowId, crate::counted::Token>,/);
+});
+
 test("the overflow resync names every TabInfo field and re-reads each engine value Ardia mirrors", () => {
   const types = read("crates/ardia-engine/src/types.rs");
   const struct = block(types, /pub struct TabInfo \{([\s\S]*?)\n\}/, "TabInfo");
@@ -457,6 +590,11 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   const link = production(read("third_party/gpui/gpui_macos/src/display_link.rs"));
   assert.match(link, /fn begin_gesture_frame\(&self\)/);
   assert.deepEqual(rustFns(link).filter((fn) => /\.watch_display\(/.test(fn.body)).map((fn) => fn.name), ["watch_gesture_display"]);
+  assert.match(rustFns(link).find((fn) => fn.name === "record_deferred_gesture_present").body, /\.presented_after_handoff\(frame\.started, committed\)/, "a frame handed off to the GPU keeps the refresh slot it started in (#12548)");
+  assert.match(rustFns(link).find((fn) => fn.name === "end_gesture_frame").body, /\} else if deferred \{\s*gesture\s*\.presenter\s*\.borrow_mut\(\)\s*\.claimed\(gesture\.frame_started\.get\(\)\);/, "a frame still with the GPU holds its refresh slot, so no second frame draws in the same refresh");
+  const presenterFns = rustFns(production(read("third_party/gpui/gpui_macos/src/display_link/gesture_mode.rs")));
+  assert.match(presenterFns.find((fn) => fn.name === "claimed").body, /self\.last_present\.map_or\(started, \|last\| last\.max\(started\)\)/, "a late handoff never rewinds a newer frame's slot");
+  assert.match(presenterFns.find((fn) => fn.name === "presented_after_handoff").body, /self\.claimed\(started\.min\(delivered\)\);/);
   for (const path of [metal, ...rust("third_party/gpui/gpui_macos/src")]) {
     assert.doesNotMatch(maskLiterals(production(read(path))), /\bsetDisplaySyncEnabled\b/, path);
   }
@@ -1044,6 +1182,19 @@ test("hosted input waits for events without fixed sleeps", () => {
     "wait for the modifier callback after GPUI takes focus");
 });
 
+test("macOS harness pages never pace the steps a test waits on with a repeating page timer", () => {
+  const harnesses = readdirSync(join(root, "crates/ardia-app/tests/macos_harnesses"))
+    .filter((name) => name.endsWith(".rs"))
+    .map((name) => `crates/ardia-app/tests/macos_harnesses/${name}`);
+  assert.ok(harnesses.length > 0, "no macOS harnesses found");
+  const paced = harnesses.flatMap((path) => {
+    const source = withoutComments(read(path));
+    return [...source.matchAll(/\bsetInterval\s*\(/g)].map((match) => `${path}:${source.slice(0, match.index).split("\n").length}`);
+  });
+  assert.deepEqual(paced, [],
+    "a harness page is windowless, so WebKit throttles its timers; drive each step from the test with page::evaluate instead of setInterval");
+});
+
 test("a pending WebKit navigation waits for the request before sampling the document", () => {
   const source = maskLiterals(withoutComments(read("crates/ardia-app/tests/macos_harnesses/webkit_native.rs")));
   const upload = functionBody(source, "uploads_reach_the_page");
@@ -1353,6 +1504,38 @@ test("GPUI text caches bound raster keys, idle wrappers and character widths", (
   assert.match(text, /wrapper_pool:\s*Mutex<TextCache<FontIdWithSize,\s*Option<CharWidthCache>,\s*MAX_WRAPPER_SIZES>>/);
   assert.match(wrapper, /other:\s*TextCache<char,\s*Pixels,\s*\w+>/);
   assert.doesNotMatch(text, /self\.order\.remove\(0\)/);
+});
+
+test("Apple text keeps every UI font style in a sixteen-slot move-to-front thread cache", () => {
+  const tables = production(read("third_party/gpui/gpui_apple/src/fast/ascii_tables.rs"));
+  const slots = Number(/const TLS_ASCII_TABLE_SLOTS:\s*usize\s*=\s*(\d+)\s*;/.exec(tables)?.[1]);
+  assert.ok(slots >= 16, `TLS_ASCII_TABLE_SLOTS is ${slots}; Ardia draws at least eight font styles at once, and fewer than sixteen slots sends text runs back to the shared table lock`);
+  const hit = rustFns(tables).find((fn) => fn.name === "hit")?.body ?? "";
+  assert.match(hit, /self\.promote\(at\)/, "a cache hit must move its table to the most recent slot");
+  const text = production(read("third_party/gpui/gpui_apple/src/text_system.rs"));
+  assert.match(text, /static TLS_ASCII_TABLES:\s*RefCell<\s*MruSlots<[^;]*?,\s*TLS_ASCII_TABLE_SLOTS\s*>,?\s*>/);
+  assert.doesNotMatch(text, /entries\.remove\(0\)|entries\.push\(/, "evicting the oldest insert ignores hits; go through MruSlots");
+});
+
+test("Apple glyph rasterization releases the text system lock before CoreGraphics draws", () => {
+  const text = production(read("third_party/gpui/gpui_apple/src/text_system.rs"));
+  const entry = rustFns(text).find((fn) => fn.name === "rasterize_glyph" && /&self/.test(fn.body.split("{")[0]))?.body ?? "";
+  assert.match(entry, /let font = self\.0\.read\(\)\.raster_font\([^;]*\);\s*AppleTextSystemState::rasterize_glyph\(&font,/, "take the kept CTFont under the read guard and drop the guard before drawing");
+  assert.doesNotMatch(text, /\.read\(\)\s*\.rasterize_glyph\(/, "a read guard held across CGContext drawing stalls every font load behind glyph rasterization");
+  const raster = rustFns(text).find((fn) => fn.name === "rasterize_glyph" && /font: &CTFont/.test(fn.body))?.body ?? "";
+  assert.match(raster, /\bfont\.draw_glyphs\(/);
+  assert.doesNotMatch(raster, /\bself\b|synthetic_italic::sized\(/, "the rasterizer must draw with the kept font and never reach back into the locked state");
+});
+
+test("the software window backdrop rasterizes a small fixed grid and batches few swipe rasters", () => {
+  const fallback = production(read("crates/ardia-ui/src/window/backdrop_fallback.rs"));
+  const backdrop = production(read("crates/ardia-ui/src/window/backdrop.rs"));
+  const longSide = Number(/const RASTER_LONG_SIDE:\s*f32\s*=\s*([\d.]+)\s*;/.exec(fallback)?.[1]);
+  const retired = Number(/const SWIPE_RASTER_LIMIT:\s*usize\s*=\s*(\d+)\s*;/.exec(backdrop)?.[1]);
+  assert.ok(longSide > 0 && longSide <= 128, `RASTER_LONG_SIDE is ${longSide}; the GPU stretches the backdrop, so the CPU raster must stay a small grid, never the window's size`);
+  assert.ok(retired > 0 && retired <= 32, `SWIPE_RASTER_LIMIT is ${retired}; retired swipe rasters must drain in small batches`);
+  const raster = rustFns(fallback).find((fn) => fn.name === "raster")?.body ?? "";
+  assert.match(raster, /Self::raster_size\(size\)/, "size the backdrop raster from raster_size, not from the viewport");
 });
 
 const clockFreeGestures = ["third_party/gpui/gpui/src/gestures.rs"];
@@ -3417,8 +3600,15 @@ test("Wayland external links forward the launch token to the routed surface", ()
   assert.match(fn(`${app}/ipc.rs`, "answer_control_with_activation"), /open_url_activated\(url, crate::links::Batch::SINGLE, activation\)/);
   assert.match(production(read("crates/ardia-engine/src/bridge_event.rs")), /"openUrls" => EngineEvent::OpenUrls \{\s*activation: LinkActivation::from_wire\(\s*event.get\("activationToken"\)/);
   assert.match(fn(`${app}/events_pump.rs`, "apply_event"), /EngineEvent::OpenUrls[^]*?activation\.take_for_link\(\)/);
-  const routed = fn(`${app}/coordinator/links.rs`, "open_planned_link");
-  assert.deepEqual(matches(routed, /self\.focus_link_window\(window, origin\.activation, (true|false)\)/g), ["false", "true"]);
+  const links = (name) => fn(`${app}/coordinator/links.rs`, name);
+  const planned = links("open_planned_link");
+  assert.match(planned, /origin\.activation != LinkActivation::Background[^]*?target\.activation = origin\.activation\.clone\(\)[^]*?self\.activate_link_tab\(target\)/);
+  assert.match(planned, /self\.create_planned_link\(url, plan, &opened, private_window, origin\)/);
+  assert.match(links("finish_link_activation"), /self\.focus_existing_link_window\(window, target\.activation\.clone\(\)\)/);
+  const routed = links("create_planned_link");
+  assert.match(routed, /self\.focus_existing_link_window\(window, origin\.activation\)/);
+  assert.match(links("focus_existing_link_window"), /self\.focus_link_window\(window, activation, false\)/);
+  assert.match(routed, /self\.focus_link_window\(window, origin\.activation, true\)/);
   assert.match(fn(`${app}/coordinator/links.rs`, "focus_link_window"), /if self.config.background \{\s*return;[^]*?LinkActivation::Token\(token\)[^]*?FocusWindowWithToken \{ window, token \}/);
   assert.match(routed, /LinkPlan::NewWindow[^]*?if origin\.activation == LinkActivation::Background \{\s*Action::OpenBackgroundWindow/);
   assert.match(fn(`${state}/actions/mod.rs`, "run"), /Action::OpenBackgroundWindow[^]*?\.open_window_with_focus\(kind, Some\(profile\), Some\(url\), None, false\)/);
@@ -3470,6 +3660,13 @@ const sharedSeatReverts = [
   ["GPUI offers a drag to the platform only while it has a data device to start it on", /&& state\.data_device\.is_some\(\)/, ""],
   ["a copy on a shared display goes to the host that owns the data device", /if write_clipboard_through_host\(host, &item\) \{\s*return;\s*\}\s*/],
 ];
+
+test("Wayland tab drags start on the host device while the pointer is grabbed", () => {
+  const client = read(waylandClient);
+  assert.match(client, /get_pointer_window\(&mut state, &origin\)/);
+  assert.match(client, /host\.start_tab_drag\(\s*surface\.id\(\)\.as_ptr\(\)[^,]+,\s*origin\.as_ptr\(\)/);
+  assert.doesNotMatch(client, /refresh_hyprland_pointer|pointer_after_release/);
+});
 
 test("GPUI on Chromium's shared Wayland display leaves the seat one data device, Chromium's, and copies through it", () => {
   assert.deepEqual(sharedSeatDeviceBreaks(read(waylandClient)), [], "mutter keeps only a client's last wl_data_device and Hyprland only its first, so a second device in the shared connection starves one side of every selection (#8794, #7658)");
@@ -5176,4 +5373,110 @@ test("perf_memory's CPU share and perf_launch's marks come from one shared build
   }
   const start = functionBody(production(read("crates/ardia-app-host/src/platform.rs")), "start") ?? "";
   assert.match(start, /^\{\s*ardia_app::telemetry_events::mark_main_entry\(\);/, "the Linux and Windows entry records main before any other app work, as boot::run does on macOS");
+});
+
+function checkProfiledLaunches(source) {
+  const body = (path, name) => {
+    const code = functionBody(production(source(path)), name);
+    assert.ok(code, `${path} needs ${name}`);
+    return code;
+  };
+  for (const [path, name] of [[`${app}/boot.rs`, "launch"], [`${app}/hosted_desktop/mod.rs`, "start"]]) {
+    assert.match(body(path, name), /\bprofiling::start\s*\(/, `${path}::${name} must start profiling, or that launch never sends app_freeze or perf_gpui (#12391)`);
+  }
+  const turn = /main_loop::main_loop_turn\s*\(/;
+  assert.match(body("third_party/gpui/gpui_linux/src/linux/platform.rs", "dispatch_attached"), turn, "an attached Linux dispatch must be a main-loop turn for the freeze watcher");
+  assert.match(production(source("third_party/gpui/gpui_linux/src/linux/wayland/client.rs")), /\.set_display_dispatch\(Some\(main_loop_turn_around\(/, "the host's direct Wayland display dispatch must be a main-loop turn");
+  assert.match(body("third_party/gpui/gpui_linux/src/linux/wayland/client.rs", "main_loop_turn_around"), turn, "main_loop_turn_around must take a main-loop turn");
+  for (const path of ["third_party/gpui/gpui_windows/src/platform.rs", "third_party/gpui/gpui_windows/src/window.rs"]) {
+    assert.match(body(path, "window_procedure"), turn, `${path}::window_procedure must be a main-loop turn, including the messages a native modal loop runs`);
+  }
+  assert.match(body("third_party/gpui/gpui_windows/src/platform.rs", "pre_translate_message"), turn, "a key the attached Windows app handles before DispatchMessage must still be a main-loop turn");
+  assert.match(body("third_party/gpui/gpui_windows/src/platform.rs", "run"), turn, "each message the Windows run loop dispatches must be a main-loop turn");
+  const events = "third_party/gpui/gpui_windows/src/events.rs";
+  assert.match(body(events, "handle_size_move_loop"), /main_loop::modal_loop_entered\s*\(/, "entering a native size/move or menu loop must hand turn accounting to the messages it runs");
+  assert.match(body(events, "handle_size_move_loop_exit"), /main_loop::modal_loop_exited\s*\(/, "leaving a native modal loop must restore the turns outside it");
+}
+
+test("every desktop launch starts profiling and attached loops report their turns", () => {
+  checkProfiledLaunches(read);
+  assert.throws(() => checkProfiledLaunches((path) => path === `${app}/hosted_desktop/mod.rs`
+    ? read(path).replace(/crate::profiling::start\(&config\.data_dir\);/, "")
+    : read(path)), assert.AssertionError);
+  assert.throws(() => checkProfiledLaunches((path) => path === "third_party/gpui/gpui_windows/src/events.rs"
+    ? read(path).replace("gpui::main_loop::modal_loop_entered();", "gpui::main_loop::main_loop_waiting();")
+    : read(path)), assert.AssertionError);
+  assert.throws(() => checkProfiledLaunches((path) => path === "third_party/gpui/gpui_linux/src/linux/wayland/client.rs"
+    ? read(path).replace("set_display_dispatch(Some(main_loop_turn_around(", "set_display_dispatch(Some(Box::new(")
+    : read(path)), assert.AssertionError);
+});
+
+test("every uBlock Origin bridge answers once uBO filters, never only when its start sequence settles", () => {
+  const knownSiblings = { "engine/ardiacore-linux/content-blocker/ardia-linux-bridge.js": "#12436" };
+  const bridges = ["crates", "engine/ardiacore", "engine/ardiacore-desktop", "engine/ardiacore-linux"]
+    .flatMap((dir) => files(dir, (path) => /\.(?:rs|js|mjs|cc|mm)$/.test(path)))
+    .filter((path) => {
+      const text = read(path);
+      return text.includes("isReadyPromise") && text.includes("dashboard");
+    });
+  assert.ok(bridges.includes("crates/ardia-app/src/content_blocker/scripts.rs"), "the GPUI bridge is scanned");
+  const waitsOnStartOnly = (text) => {
+    const firstWait = text.indexOf("isReadyPromise");
+    const filtering = /readyToFilter\)\s*return\b/.exec(text);
+    return !filtering || filtering.index > firstWait;
+  };
+  const offenders = bridges.filter((path) => waitsOnStartOnly(read(path)));
+  assert.deepEqual(offenders.filter((path) => !knownSiblings[path]), [], "a bridge must return on µBlock.readyToFilter before waiting on isReadyPromise, which can stall after uBO already filters");
+  assert.deepEqual(Object.keys(knownSiblings).filter((path) => !offenders.includes(path)), [], "remove fixed bridges from knownSiblings");
+  for (const path of ["crates/ardia-app/resources/ubo.sh", "packages/ardiacore/scripts/ubo.sh"]) {
+    const ubo = read(path);
+    assert.match(ubo, /"    µb\.readyToFilter = true;\\n"\n\s+"    ardiaFilteringReady\(\);\\n"\)/, `${path} resolves µb.ardiaFilteringReady the moment uBO starts filtering`);
+    assert.match(ubo, /"        return µb\.isReadyPromise\.then\(\( \) => \{\\n",\n\s+"    case 'getLists':\\n"\n\s+"        return µb\.ardiaFilteringReady\.then\(\( \) => \{\\n"\)/, `${path} answers uBO's dashboard getLists once uBO filters, not when its whole start sequence settles`);
+  }
+});
+
+test("a desktop engine serves page views exactly when its host answers the nativeView op, so page focus never waits on a view that cannot come", () => {
+  const coordinator = withoutComments(read("crates/ardia-app/src/coordinator.rs"));
+  const serves = coordinator.match(/pub fn engine_serves_page_views\(&self\) -> bool \{\s*matches!\(self\.backend,([^)]*)\)/);
+  assert.ok(serves, "coordinator.rs names the engines that serve page views in engine_serves_page_views");
+  const named = new Set(matches(serves[1], /EngineBackend::(\w+)/g));
+  assert.ok(named.has("Mac"), "the Mac engine serves page views through its bridge");
+  const hosts = { Linux: "engine/ardiacore-linux/src", Windows: "scripts/windows/engine/src" };
+  for (const [backend, dir] of Object.entries(hosts)) {
+    const registers = files(dir, (path) => /\.(cc|h|mm)$/.test(path))
+      .some((path) => /\bhooks\.native_view\s*=/.test(withoutComments(read(path))));
+    assert.equal(named.has(backend), registers,
+      `${backend}: engine_serves_page_views says ${named.has(backend)} but its host ${registers ? "registers" : "never registers"} hooks.native_view`);
+  }
+  const view = withoutComments(read("crates/ardia-ui/src/window/browser_window.rs"));
+  assert.match(view, /page_views_never_attach\(\)\s*\{[\s\S]*?focus_engine_page/,
+    "refocus_page asks a viewless engine for page focus instead of waiting for a native view");
+  const refocusers = files("crates/ardia-ui/src", (path) => path.endsWith(".rs") && !path.includes("/tests/"))
+    .filter((path) => /\bfn refocus_page\s*\(/.test(withoutComments(read(path))));
+  assert.ok(refocusers.includes("crates/ardia-ui/src/little_ardia/page_focus.rs"), "Little Ardia's refocus_page is scanned");
+  for (const path of refocusers) {
+    const bodies = withoutComments(read(path)).split(/\bfn (?=refocus_page\w*\s*\()/).slice(1)
+      .map((rest) => rest.split(/\n    (?:pub(?:\([^)]*\))?\s+)?fn /)[0]).join("\n");
+    assert.match(bodies, /page_views_never_attach\(\)/,
+      `${path}: refocus_page must ask a viewless engine for page focus instead of waiting for a native view that never comes`);
+  }
+  const findOpeners = files("crates/ardia-ui/src", (path) => path.endsWith(".rs") && !path.includes("/tests/"))
+    .filter((path) => /focus_input\(&self\.find(?:_input|\.input)\b/.test(withoutComments(read(path))));
+  assert.ok(findOpeners.includes("crates/ardia-ui/src/little_ardia/find.rs"), "Little Ardia's find bar is scanned");
+  for (const path of findOpeners) {
+    assert.match(withoutComments(read(path)), /take_keyboard_from_page\(/,
+      `${path}: a find bar must take the keyboard from a page that holds it before focusing its field, or typing goes to the page`);
+  }
+});
+
+test("every DirectWrite glyph run is placed by its bidi level, so right-to-left text runs from its end (#12818)", () => {
+  const renderers = execFileSync("git", ["ls-files", "*.rs"], { cwd: root, encoding: "utf8" })
+    .split("\n")
+    .filter((path) => path && /fn DrawGlyphRun\(/.test(read(path)));
+  assert.ok(renderers.length, "a DirectWrite text renderer implements DrawGlyphRun");
+  for (const path of renderers) {
+    const draw = block(withoutComments(read(path)), /fn DrawGlyphRun\(([\s\S]*?)\n    fn Draw(?!GlyphRun)/, `${path} DrawGlyphRun`);
+    assert.match(draw, /glyphrun\.bidiLevel % 2 == 1/, `${path}: an odd bidi level runs right to left`);
+    assert.match(draw, /if pen\.right_to_left \{\s*glyphs\.reverse\(\);/, `${path}: right-to-left glyphs come out in visual order`);
+  }
 });

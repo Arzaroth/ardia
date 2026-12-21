@@ -149,7 +149,7 @@ fn answer_parsed(
                 .upgrade()
                 .is_some_and(|c| c.control_admits(connection, &method).is_ok()))
     {
-        return reply(id, Ok(ardia_profile::snapshot_json()));
+        return reply(id, Ok(ardia_profile::trace::flight::profile()));
     }
     let Some(coordinator) = coordinator.upgrade() else {
         return reply(
@@ -373,6 +373,7 @@ pub(crate) fn connection_ended(connection: u64, coordinator: &Weak<AppCoordinato
         coordinator.post(move |coordinator| {
             crate::control_ops::devtools::close_for(coordinator, connection, &owner);
             crate::control_ops::windows::close_private_windows_of(coordinator, connection);
+            crate::control_ops::tab_fork::close_clones_of(coordinator, connection);
             coordinator.with_program_control(|book| book.closed(connection));
             coordinator.end_handoffs_for(connection);
             coordinator.forget_agent_inputs(connection);

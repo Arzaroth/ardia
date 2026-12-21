@@ -84,6 +84,10 @@ mod display_link {
 }
 #[path = "../../../third_party/gpui/gpui_macos/src/window/frame_sequences.rs"]
 mod frame_sequences;
+#[path = "../../../third_party/gpui/gpui_macos/src/display_link/vsync_clock.rs"]
+mod vsync_clock;
+#[path = "../../../third_party/gpui/gpui_macos/src/display_link/gesture_mode.rs"]
+mod gesture_mode;
 
 #[kani::proof]
 #[kani::unwind(6)]
@@ -105,10 +109,21 @@ mod intent;
 mod hidden_frames;
 #[path = "../../ardia-app/src/history_sync/load.rs"]
 mod load;
+#[path = "../../ardia-app/src/screen_capture/lifecycle.rs"]
+mod screen_capture_lifecycle;
 
 #[kani::proof]
 fn acquisition_budget() {
     frame_sequences::acquisition(kani::any(), kani::any(), kani::any(), kani::any());
+}
+
+#[path = "../../../third_party/gpui/gpui_apple/src/fast/ascii_tables.rs"]
+mod ascii_tables;
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn ascii_table_slots() {
+    ascii_tables::check::<4, 6>(kani::any());
 }
 
 #[path = "../../../third_party/gpui/gpui_apple/src/metal_renderer/transaction_wait.rs"]

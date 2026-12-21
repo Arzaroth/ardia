@@ -166,13 +166,17 @@ signing=(-allowProvisioningUpdates ${auth[@]+"${auth[@]}"})
 [ "$unsigned" = 0 ] || signing=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
 extra_build_settings=()
 if [ -n "${RELEASE_COMPILATION_CACHE_CAS_PATH:-}" ]; then
-  extra_build_settings=("COMPILATION_CACHE_ENABLE_CACHING=YES" "COMPILATION_CACHE_CAS_PATH=$RELEASE_COMPILATION_CACHE_CAS_PATH")
+  extra_build_settings=("COMPILATION_CACHE_ENABLE_CACHING=YES" "COMPILATION_CACHE_CAS_PATH=$RELEASE_COMPILATION_CACHE_CAS_PATH" "COMPILATION_CACHE_LIMIT_SIZE=2048")
 fi
 extra_xcodebuild_args=()
 if [ -n "${RELEASE_SPM_CACHE_DIR:-}" ]; then
   extra_xcodebuild_args=(-clonedSourcePackagesDirPath "$RELEASE_SPM_CACHE_DIR")
 fi
-run_logged core "$root/scripts/mobile/build-core.sh" --device-only
+if [ "${ARDIA_MOBILE_PREBUILT:-0}" = "1" ]; then
+  run_logged core "$root/scripts/mobile/build-core.sh" --check
+else
+  run_logged core "$root/scripts/mobile/build-core.sh" --device-only
+fi
 core_hash_file="$root/packages/mobile-core/.inputs-hash"
 saved_core_hash=""
 restore_core_hash() {
