@@ -848,15 +848,6 @@ impl BrowserState {
             && self.closing_closes_window(tab)
     }
 
-    pub fn pointer_close_closes_window(&self, tabs: &[TabId]) -> bool {
-        !self.last_tab_keeps_window
-            && !tabs.is_empty()
-            && tabs.iter().all(|id| {
-                self.tab(id.as_str())
-                    .is_some_and(|tab| self.is_untouched_new_tab(tab))
-            })
-    }
-
     pub fn tab_layout(&self, window: &str) -> TabLayout {
         self.windows
             .get(window)
