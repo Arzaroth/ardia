@@ -1,4 +1,5 @@
 #if canImport(UIKit) && canImport(WebKit)
+import ArdiaShell
 import Foundation
 import Observation
 import Synchronization
@@ -50,6 +51,37 @@ import WebKit
     tab.webView(replacement, didStartProvisionalNavigation: nil)
     tab.updateSecurity(url: url, hasOnlySecureContent: false)
     #expect(tab.state.security == .none)
+  }
+
+  @Test func visitingDespiteCertificateWarnsOnlyMatchingPendingPages() throws {
+    let session = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
+    func pending(_ id: String, _ url: String, isPrivate: Bool = true) -> WebTab {
+      session.tab(for: CoreTab(id: id, url: url, title: "", isPrivate: isPrivate, lastActiveMs: 1))
+    }
+    let url = try #require(URL(string: "https://a.test/failed"))
+    let tab = pending("retry", "https://redirect.test")
+    let sibling = pending("sibling", "https://a.test:443/other")
+    let otherHost = pending("host", "https://b.test")
+    let otherPort = pending("port", "https://a.test:8443")
+    let otherProfile = pending("profile", url.absoluteString, isPrivate: false)
+    let peek = WebTab(id: "peek", isPrivate: true, url: url, title: "", session: session, isPeek: true)
+    session.peek = PagePeek(id: UUID(), tab: peek, sourceID: tab.id)
+    let failure = try #require(PageFailure.from(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted, failingURL: url, hasCertificate: true))
+    tab.showFailure(failure, certificate: Data([1, 2, 3]))
+    #expect(tab.state.security == .none)
+    #expect(tab.state.shownSecurity == .notSecure)
+    #expect(sibling.state.security == .none)
+
+    tab.visitDespiteCertificate()
+
+    #expect(tab.state.failure == nil)
+    #expect(tab.state.url == url)
+    #expect(tab.state.shownSecurity == .notSecure)
+    #expect(sibling.state.shownSecurity == .notSecure)
+    #expect(peek.state.shownSecurity == .notSecure)
+    #expect(otherHost.state.security == .none)
+    #expect(otherPort.state.security == .none)
+    #expect(otherProfile.state.security == .none)
   }
 
   @Test(arguments: [false, true])

@@ -168,6 +168,7 @@ public final class WebTab: NSObject {
   public func visitDespiteCertificate() {
     guard let refusedSite, let url = state.failure?.failingURL else { return }
     session?.allowCertificate(refusedSite, isPrivate: isPrivate)
+    updateSecurity(url: url, hasOnlySecureContent: false)
     self.refusedSite = nil
     state.failure = nil
     load(url)
@@ -581,6 +582,12 @@ public final class WebTab: NSObject {
     updateSecurity(url: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent)
   }
 
+  func refreshPendingSecurity() {
+    guard committedGeneration == 0, state.security == .none,
+      let url = webView?.url ?? state.url, url.scheme?.lowercased() == "https" else { return }
+    updateSecurity(url: url, hasOnlySecureContent: false)
+  }
+
   func updateSecurity(url: URL?, hasOnlySecureContent: Bool) {
     let security = PageSecurity.of(
       url: url,
@@ -845,7 +852,11 @@ extension WebTab: WKNavigationDelegate {
     let failingURL = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? (provisional ? nil : webView.url)
     let certificate = Self.leafCertificate(of: Self.trust(in: error.userInfo[NSURLErrorFailingURLPeerTrustErrorKey]))
     guard let failure = PageFailure.from(domain: error.domain, code: error.code, failingURL: failingURL, hasCertificate: certificate != nil) else { return }
-    refusedSite = failure.canVisitAnyway ? UntrustedSite(url: failingURL, certificate: certificate) : nil
+    showFailure(failure, certificate: certificate)
+  }
+
+  func showFailure(_ failure: PageFailure, certificate: Data?) {
+    refusedSite = failure.canVisitAnyway ? UntrustedSite(url: failure.failingURL, certificate: certificate) : nil
     state.failure = refusedSite == nil && failure.kind == .notPrivate ? PageFailure(
       kind: failure.kind, title: failure.title, message: failure.message, failingURL: failure.failingURL, canVisitAnyway: false
     ) : failure
