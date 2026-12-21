@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -258,8 +258,51 @@ test("--print-args for the release out dir says when the args.gn already there d
   assert.match(drifted.stderr, /out\/Release_GN_arm64\/args\.gn differs from these/);
 });
 
-test("--help documents the PGO options", () => {
+test("--help documents the PGO, --synced, and --write-args options", () => {
   const r = spawnSync("bash", [engineBuild, "--help"], { encoding: "utf8" });
   assert.equal(r.status, 0);
-  for (const flag of ["--out-dir NAME", "--pgo-phase 1", "--pgo-phase 2", "--print-args", "Release_GN_*"]) assert.ok(r.stdout.includes(flag), flag);
+  for (const flag of ["--out-dir NAME", "--pgo-phase 1", "--pgo-phase 2", "--print-args", "--synced", "--write-args", "Release_GN_*"]) {
+    assert.ok(r.stdout.includes(flag), flag);
+  }
+});
+
+test("--synced skips apply.sh and --write-args updates release args.gn only when bytes differ", (t) => {
+  const { dir, env } = t.scratch ?? (t.scratch = scratch(t));
+  const cb = join(dir, "cb");
+  const src = join(cb, "chromium_git/chromium/src");
+  const release = join(src, "out/Release_GN_arm64");
+  const gnDir = join(src, "buildtools/mac");
+  const depot = join(cb, "depot_tools");
+  const calls = join(dir, "calls.log");
+  mkdirSync(release, { recursive: true });
+  mkdirSync(gnDir, { recursive: true });
+  mkdirSync(depot, { recursive: true });
+  mkdirSync(join(src, "components/neterror/resources/game"), { recursive: true });
+  writeFileSync(join(gnDir, "gn"), `#!/bin/sh\necho "gn $*" >> "${calls}"\n`, { mode: 0o755 });
+  writeFileSync(join(depot, "autoninja"), `#!/bin/sh\necho "autoninja $*" >> "${calls}"\necho "Build Succeeded"\n`, { mode: 0o755 });
+  chmodSync(join(gnDir, "gn"), 0o755);
+  chmodSync(join(depot, "autoninja"), 0o755);
+
+  const extra = { AC_CHROMIUM_BUILD: cb, CHROMIUM_SRC: src, AC_ENGINE_BUILD_LOCKED: "1" };
+  const first = run(t, ["--synced", "--write-args", "--dry-run"], { env: extra });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stderr, /wrote out\/Release_GN_arm64\/args\.gn/);
+  assert.doesNotMatch(first.stderr, /apply\.sh|sync_tree\.py/);
+  assert.match(first.stderr, /offline-game-pipeline\/inline\.py/);
+  assert.equal(existsSync(join(release, ".ardia-engine-build")), false);
+  const argsPath = join(release, "args.gn");
+  const expected = run(t, ["--print-args"], { env: extra }).stdout;
+  assert.equal(readFileSync(argsPath, "utf8"), expected);
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [
+    "gn gen -q out/Release_GN_arm64",
+    "autoninja -C out/Release_GN_arm64 -n --quiet=false chrome_framework",
+  ]);
+
+  const past = new Date("2025-01-02T03:04:05.000Z");
+  utimesSync(argsPath, past, past);
+  const beforeMtime = statSync(argsPath).mtimeMs;
+  const second = run(t, ["--synced", "--write-args", "--dry-run"], { env: extra });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stderr, /out\/Release_GN_arm64\/args\.gn unchanged/);
+  assert.equal(statSync(argsPath).mtimeMs, beforeMtime);
 });
