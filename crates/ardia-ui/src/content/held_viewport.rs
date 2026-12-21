@@ -362,25 +362,29 @@ impl BrowserWindowView {
         ) {
             return;
         }
-        let tab = position.and_then(|position| {
-            let (x, y) = crate::scale::logical_point(position);
-            let page = layout.page();
-            let raster = Raster::new(window.scale_factor());
-            let panes = self
-                .held_split(
-                    &layout,
-                    self.ui.native_page,
-                    layout.page_full_screen,
-                    raster,
-                )?
-                .panes;
-            if layout.peek.is_some_and(|peek| peek.contains(x, y)) {
-                return None;
-            }
-            let index = crate::content::pane_handle::pane_at(&panes, None, x - page.x, y - page.y)?;
-            Some(panes[index].0.clone())
-        });
+        let tab = position.and_then(|point| self.hosted_page_at(point, window));
         self.handle(crate::msg::Msg::PaneHover(tab), window, cx);
+    }
+
+    pub fn hosted_page_at(&self, position: gpui::Point<Pixels>, window: &Window) -> Option<TabId> {
+        let layout = self.layout?;
+        let (x, y) = crate::scale::logical_point(position);
+        let page = layout.page();
+        if !page.contains(x, y) || layout.peek.is_some_and(|peek| peek.contains(x, y)) {
+            return None;
+        }
+        let raster = Raster::new(window.scale_factor());
+        let Some(split) = self.held_split(
+            &layout,
+            self.ui.native_page,
+            layout.page_full_screen,
+            raster,
+        ) else {
+            return self.active_tab().map(|tab| tab.id.clone());
+        };
+        let index =
+            crate::content::pane_handle::pane_at(&split.panes, None, x - page.x, y - page.y)?;
+        Some(split.panes[index].0.clone())
     }
 
     pub(crate) fn active_pane(&self, page: Rect, tab: &TabId) -> Rect {

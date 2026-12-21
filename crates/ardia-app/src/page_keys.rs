@@ -495,31 +495,46 @@ fn page_hover(seen: &MSG) {
             return;
         }
     }
-    let Some((handle, mut cx)) = PAGE_KEYS.with_borrow(|keys| {
+    let _ = with_hosted_page(seen, owner, |view, position, window, cx| {
+        view.hosted_page_hover((!leaving).then_some(position), window, cx);
+    });
+}
+
+fn with_hosted_page<R>(
+    seen: &MSG,
+    owner: isize,
+    run: impl FnOnce(
+        &mut ardia_ui::BrowserWindowView,
+        gpui::Point<gpui::Pixels>,
+        &mut gpui::Window,
+        &mut gpui::Context<ardia_ui::BrowserWindowView>,
+    ) -> R,
+) -> Option<R> {
+    let (handle, mut cx) = PAGE_KEYS.with_borrow(|keys| {
         let watched = keys.watched.iter().find(|watched| watched.owner == owner)?;
         Some((
             watched.window.downcast::<ardia_ui::BrowserWindowView>()?,
             watched.cx.clone(),
         ))
-    }) else {
-        return;
-    };
+    })?;
     let mut point = windows_sys::Win32::Foundation::POINT {
         x: seen.lParam as i16 as i32,
         y: (seen.lParam >> 16) as i16 as i32,
     };
     unsafe { MapWindowPoints(seen.hwnd, owner as HWND, &mut point, 1) };
-    let _ = handle.update(&mut cx, |view, window, cx| {
-        let scale = window.scale_factor();
-        let position = (!leaving).then(|| {
-            gpui::point(
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let scale = window.scale_factor();
+            let position = gpui::point(
                 gpui::px(point.x as f32 / scale),
                 gpui::px(point.y as f32 / scale),
-            )
-        });
-        view.hosted_page_hover(position, window, cx);
-    });
+            );
+            run(view, position, window, cx)
+        })
+        .ok()
 }
+
+mod gestures;
 
 unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
@@ -527,6 +542,9 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
         let seen = unsafe { std::ptr::read_unaligned(queued) };
         if matches!(seen.message, WM_MOUSEMOVE | WM_MOUSELEAVE) {
             page_hover(&seen);
+        }
+        if gestures::consume(&seen) {
+            unsafe { std::ptr::write_unaligned(&raw mut (*queued).message, 0) };
         }
         match route(seen.message, seen.hwnd, seen.wParam, seen.lParam) {
             Route::Leave => {}

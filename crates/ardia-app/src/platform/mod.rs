@@ -51,7 +51,7 @@ pub(crate) mod folder_sharing;
 pub mod folder_watch;
 #[path = "../full_screen_menu_bar/platform.rs"]
 pub(crate) mod full_screen_menu_bar;
-#[cfg(test)]
+#[cfg(any(test, windows))]
 #[path = "../mouse_gestures/dispatch.rs"]
 mod gesture_dispatch;
 #[path = "../global_hotkey/shortcut.rs"]
@@ -165,7 +165,8 @@ pub(crate) mod synthetic_input;
 #[cfg(test)]
 #[path = "../synthetic_input/characters.rs"]
 pub(crate) mod synthetic_input_characters;
-#[path = "../system_contrast/platform.rs"]
+#[cfg_attr(windows, path = "../system_contrast/windows.rs")]
+#[cfg_attr(not(windows), path = "../system_contrast/platform.rs")]
 pub(crate) mod system_contrast;
 #[path = "../telemetry_events/platform/native.rs"]
 pub(crate) mod system_metrics;
