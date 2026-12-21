@@ -5467,3 +5467,28 @@ test("a desktop engine serves page views exactly when its host answers the nativ
       `${path}: a find bar must take the keyboard from a page that holds it before focusing its field, or typing goes to the page`);
   }
 });
+
+function checkWindowsA11yReleasedOnDestroy(source) {
+  const windows = "third_party/gpui/gpui_windows/src";
+  const destroy = functionBody(production(source(`${windows}/events.rs`)), "handle_destroy_msg") ?? "";
+  assert.match(destroy, /^\{\s*release_a11y\(&self\.state\.a11y,\s*handle\);/,
+    "WM_DESTROY must drop the AccessKit adapter before anything else, or UI Automation reaches accesskit_windows' ClientToScreen unwrap on a dead HWND and aborts the app (#12842)");
+  const release = functionBody(production(source(`${windows}/window.rs`)), "release_a11y") ?? "";
+  assert.match(release, /\.take\(\)/, "release_a11y must take the adapter out of the window state so its Context drops");
+  assert.match(release, /UiaReturnRawElementProvider\(\s*hwnd,\s*WPARAM\(0\),\s*LPARAM\(0\),\s*None/,
+    "release_a11y must tell UI Automation to release the window's providers");
+  const keepers = files(windows, (path) => path.endsWith(".rs"))
+    .filter((path) => /accesskit_windows::Adapter::new\(/.test(production(source(path))));
+  assert.deepEqual(keepers, [`${windows}/window.rs`], "every accesskit_windows adapter must live in the window state that WM_DESTROY releases");
+}
+
+test("a Windows window releases its AccessKit adapter as WM_DESTROY begins", () => {
+  checkWindowsA11yReleasedOnDestroy(read);
+  const events = "third_party/gpui/gpui_windows/src/events.rs";
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy((path) => path === events
+    ? read(path).replace("release_a11y(&self.state.a11y, handle);", "")
+    : read(path)), assert.AssertionError);
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy((path) => path.endsWith("gpui_windows/src/window.rs")
+    ? read(path).replace("None::<&windows::Win32::UI::Accessibility::IRawElementProviderSimple>", "&provider")
+    : read(path)), assert.AssertionError);
+});
