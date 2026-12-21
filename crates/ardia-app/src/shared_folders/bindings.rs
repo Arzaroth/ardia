@@ -156,12 +156,23 @@ impl SharedFolders {
         self.plan.lock().running = true;
         let spawned = std::thread::Builder::new()
             .name("ardia-shared-folders".into())
-            .spawn(move || run(me));
+            .spawn(move || {
+                if let Some(folders) = me.upgrade() {
+                    folders.watch_from_start();
+                }
+                run(me)
+            });
         if spawned.is_err() {
             self.plan.lock().running = false;
         }
-        self.rewatch();
         self.sync_all(Duration::ZERO);
+    }
+
+    fn watch_from_start(&self) {
+        self.rewatch();
+        if self.plan.lock().stop {
+            self.watcher.stop();
+        }
     }
 
     pub fn stop(&self) {
