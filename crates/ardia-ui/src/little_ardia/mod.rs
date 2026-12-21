@@ -201,7 +201,8 @@ impl LittleArdiaWindowView {
                 | crate::host_data::HostTopics::PAGE_PRESSED
                 | crate::host_data::HostTopics::SITE
                 | crate::host_data::HostTopics::MENU_CLOSED
-                | crate::host_data::HostTopics::EXTENSIONS,
+                | crate::host_data::HostTopics::EXTENSIONS
+                | crate::host_data::HostTopics::PLUGINS,
             window,
             cx,
             Self::on_host_data,
@@ -361,22 +362,7 @@ impl LittleArdiaWindowView {
                 self.refocus_page(window, cx);
             }
         }
-        if self
-            .look
-            .refresh(&self.state, self.window_id.as_str(), window.appearance())
-        {
-            if self.panel.is_open() {
-                let style = crate::omnibox::view::field_style(&self.look, self.panel.variant);
-                self.panel
-                    .input
-                    .update(cx, |input, cx| input.set_style(style, cx));
-            }
-            self.backdrop.aim(
-                self.look.backdrop(crate::window::looks_active(window)),
-                false,
-                motion_clock::now(),
-            );
-        }
+        self.refresh_look(window, cx);
         let state = Arc::clone(&self.state);
         let own = self.window_id.clone();
         let closed_page_held_focus = self.natives.retain_handing_focus_to(
@@ -1113,6 +1099,9 @@ impl LittleArdiaWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if topics.contains(crate::host_data::HostTopics::PLUGINS) {
+            self.refresh_stale_look(window, cx);
+        }
         if topics.contains(crate::host_data::HostTopics::MENU_CLOSED) && self.page_focus_parked {
             cx.notify();
         }

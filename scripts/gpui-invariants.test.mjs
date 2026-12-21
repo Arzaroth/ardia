@@ -5555,3 +5555,62 @@ test("the Mac Peek's Genie plays the numbers spec/peek-motion.md gives it", () =
   ];
   assert.deepEqual(says.filter((text) => !spec.includes(text)), []);
 });
+
+test("every view that refreshes a stored Look also refreshes it when a theme file changes", () => {
+  const pending = {
+    "crates/ardia-ui/src/import/mod.rs": "#11867",
+    "crates/ardia-ui/src/little_search.rs": "#11866",
+    "crates/ardia-ui/src/onboarding/mod.rs": "#11871",
+  };
+  const exists = (file) => existsSync(join(root, file));
+  const moduleRoot = (path) => {
+    const dir = dirname(path);
+    if (path.endsWith("/mod.rs") || exists(path.replace(/\.rs$/, ""))) return path;
+    if (exists(`${dir}/mod.rs`)) return `${dir}/mod.rs`;
+    return exists(`${dir}.rs`) ? `${dir}.rs` : path;
+  };
+  const moduleTree = (rootFile) => {
+    const dir = rootFile.endsWith("/mod.rs") ? dirname(rootFile) : rootFile.replace(/\.rs$/, "");
+    return [...new Set([rootFile, ...(exists(dir) ? files(dir, (file) => file.endsWith(".rs")) : [])])];
+  };
+  const closingBrace = (text, open) => {
+    let at = open;
+    for (let depth = 0; at < text.length; at++) {
+      if (text[at] === "{") depth++;
+      else if (text[at] === "}" && --depth === 0) break;
+    }
+    return at;
+  };
+  const fnBody = (text, name) => {
+    const start = text.search(new RegExp(`\\bfn ${name}\\(`));
+    if (start < 0) return "";
+    const open = text.indexOf("{", start);
+    return text.slice(open, closingBrace(text, open) + 1);
+  };
+  const withoutOtherTopicBranches = (body) => {
+    let kept = body;
+    for (const branch of [...body.matchAll(/\bif\b([^{;]*)\{/g)].reverse()) {
+      const condition = branch[1];
+      if (!/HostTopics::/.test(condition) || /HostTopics::PLUGINS\b/.test(condition)) continue;
+      const open = branch.index + branch[0].length - 1;
+      const close = closingBrace(kept, open);
+      kept = kept.slice(0, branch.index) + kept.slice(branch.index, close + 1).replace(/[^\n]/g, " ") + kept.slice(close + 1);
+    }
+    return kept;
+  };
+  const reachesRefresh = (text, name, depth, handler = false) => {
+    const body = handler ? withoutOtherTopicBranches(fnBody(text, name)) : fnBody(text, name);
+    if (/\blook\s*\.refresh\(/.test(body)) return true;
+    return depth > 0 && matches(body, /\bself\s*\.(\w+)\s*\(/g).some((callee) => reachesRefresh(text, callee, depth - 1));
+  };
+  const hearsThemeFiles = (path) => {
+    const rootFile = moduleRoot(path);
+    const text = moduleTree(rootFile).map((file) => withoutComments(read(file))).join("\n");
+    const link = /HostLink::new\(\s*[^,]+,\s*([^,]+),\s*window,\s*cx,\s*Self::(\w+)/.exec(withoutComments(read(rootFile)));
+    return Boolean(link) && /HostTopics::PLUGINS\b/.test(link[1]) && reachesRefresh(text, link[2], 3, true);
+  };
+  const refreshers = files(ui, (path) => path.endsWith(".rs"))
+    .filter((path) => /\blook\s*\.refresh\(/.test(withoutComments(read(path))));
+  const deaf = refreshers.filter((path) => !hearsThemeFiles(path)).sort();
+  assert.deepEqual(deaf, Object.keys(pending).sort(), "a view that refreshes its Look subscribes its HostLink to HostTopics::PLUGINS, all a theme file apply emits, and that handler reaches a Look refresh outside branches gated on other topics");
+});
