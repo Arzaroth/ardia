@@ -2,7 +2,7 @@ id: switch-to-tab-ignores-cmd-t-origin
 language: rust
 severity: error
 message: "excludes only the shown tab from Switch to Tab, not the tab Cmd+T was pressed on"
-note: "Cmd+T opens a blank tab first, so the page the person was on is no longer the shown tab. Use `self.came_from.as_ref().or_else(|| Self::shown_tab(state, window))`, so typing that page's address opens it in the new tab instead of switching back to it (#13077)."
+note: "Cmd+T opens a blank tab first, so the page the person was on is no longer the shown tab. Ask CommandPanel::switch_exempt(&self.came_from, state, window), which swaps in the tab Cmd+T was pressed on while its new tab is shown, so typing that page's address opens it in the new tab instead of switching back to it (#13077)."
 files:
   - crates/ardia-ui/src/omnibox/**
 ignores:
@@ -17,10 +17,9 @@ rule:
     - not:
         inside:
           stopBy: end
-          kind: call_expression
+          kind: function_item
           has:
-            field: function
-            kind: field_expression
-            regex: came_from[\s\S]*\.or_else$
+            field: name
+            regex: ^switch_exempt$
     - not:
         matches: in-test-code

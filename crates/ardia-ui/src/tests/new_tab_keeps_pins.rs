@@ -1,6 +1,6 @@
-use ardia_state::TabId;
 use ardia_state::model::TabPin;
 use ardia_state::settings::SettingsPatch;
+use ardia_state::{Action, PageUpdate, TabId};
 use gpui::TestAppContext;
 
 use super::support::{Browser, apply_settings};
@@ -45,6 +45,21 @@ fn command_t_from_a_pinned_tab(
     let label = format!("newTabOpens={opens} pin={pin:?} before={before:?} typed={typed}");
     let already = navigations(&browser).len();
     browser.keys(cx, "cmd-t");
+    let opened = browser.active();
+    if opened != pinned {
+        for loading in [true, false] {
+            browser.act(
+                cx,
+                Action::UpdatePage {
+                    tab: opened.clone(),
+                    update: PageUpdate {
+                        loading: Some(loading),
+                        ..PageUpdate::default()
+                    },
+                },
+            );
+        }
+    }
     browser.typed(cx, typed);
     browser.keys(cx, "enter");
     let went: Vec<_> = navigations(&browser).split_off(already);

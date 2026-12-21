@@ -119,6 +119,18 @@ impl CommandPanel {
         state.shown_page(window.as_str()).map(|t| &t.id)
     }
 
+    pub(super) fn switch_exempt<'a>(
+        came_from: &'a Option<super::CommandTOrigin>,
+        state: &'a BrowserState,
+        window: &WindowId,
+    ) -> Option<&'a TabId> {
+        let shown = Self::shown_tab(state, window);
+        match came_from {
+            Some(origin) if shown == Some(&origin.opened) => Some(&origin.from),
+            _ => shown,
+        }
+    }
+
     pub(super) fn tab_hosts(
         &mut self,
         state: &BrowserState,
@@ -209,9 +221,7 @@ impl CommandPanel {
                 &indexed.index,
                 &state.tabs,
                 tab_rows(state, &profile),
-                self.came_from
-                    .as_ref()
-                    .or_else(|| Self::shown_tab(state, window)),
+                Self::switch_exempt(&self.came_from, state, window),
             );
         }
     }
