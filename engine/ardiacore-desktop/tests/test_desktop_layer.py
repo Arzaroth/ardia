@@ -1573,6 +1573,58 @@ class RulesetHoldTests(unittest.TestCase):
                     self.assertNotIn(f'profile.{op}', unsupported[platform])
 
 
+class CommittedQuitStallTests(unittest.TestCase):
+    def build_and_run(self, scratch, name, extra):
+        compiler = os.environ.get('CXX', 'c++')
+        flags = ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wconversion']
+        if compiler_is_clang(compiler):
+            flags += ['-Wshorten-64-to-32']
+        binary = pathlib.Path(scratch, name)
+        built = subprocess.run([compiler, *flags, *extra, '-I', str(SOURCE), str(ROOT / 'tests/quit_stall_test.cc'),
+                                '-o', str(binary)], capture_output=True, text=True, timeout=300)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertRegex(ran.stdout, r'^6 tests, \d+ checks, 0 failures$')
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_a_stalled_committed_quit_ends_at_the_bound_and_never_while_a_dialog_waits(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-quit-stall-') as scratch:
+            self.build_and_run(scratch, 'quit_stall_test', ['-O1'])
+
+    def test_both_hosts_bound_their_committed_quit_and_drop_it_when_the_quit_ends(self):
+        linux = (LINUX / 'ac_linux_app_host.cc').read_text()
+        win = (WIN / 'main.cc').read_text()
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.assertIn('TabModalDialogManager::FromWebContents', core)
+        self.assertIn('HasDialogOrPendingDialog()', core)
+        self.assertIn('AppModalDialogQueue::GetInstance()->HasActiveDialog()', core)
+        commit = linux[linux.index('  void CommitQuit(bool restart) {'):]
+        commit = commit[:commit.index('\n  }\n')]
+        self.assertIn('WatchCommittedQuit(restart);', commit)
+        check = linux[linux.index('  void CheckCommittedQuit() {'):]
+        check = check[:check.index('\n  }\n')]
+        self.assertRegex(check, r'committed_quit_stall_\.Advance\(elapsed_ms,\s*ardia::desktop::ReadCommittedQuit\(\)\)')
+        self.assertIn('chrome::ExitIgnoreUnloadHandlers();', check)
+        self.assertIn('chrome::RelaunchIgnoreUnloadHandlers();', check)
+        for name in ('  void StopLibrary() {', '  void FailStart(const std::string& reason) {',
+                     '  void OnClosingAllBrowsers(bool closing) {'):
+            body = linux[linux.index(name):]
+            self.assertIn('StopWatchingCommittedQuit();', body[:body.index('\n  }\n')], name)
+        watch = win[win.index('void WatchQuitCancelled() {'):]
+        self.assertIn('QuitStall().Commit(ardia::desktop::ReadCommittedQuit());', watch[:watch.index('\n}\n')])
+        still = win[win.index('void CheckQuitStillGoing() {'):]
+        still = still[:still.index('\n}\n')]
+        self.assertRegex(still, r'QuitStall\(\)\.Advance\(elapsed_ms, ardia::desktop::ReadCommittedQuit\(\)\)')
+        self.assertIn('chrome::ExitIgnoreUnloadHandlers();', still)
+        cancelled = win[win.index('void QuitWasCancelled() {'):]
+        self.assertIn('QuitStall().Stop();', cancelled[:cancelled.index('\n}\n')])
+        self.assertIn('QuitApp();', win[win.index('void QuitAppWithExitCode('):])
+        quit_app = win[win.index('void QuitApp() {'):]
+        quit_app = quit_app[:quit_app.index('\n}\n')]
+        self.assertLess(quit_app.index('WatchQuitCancelled();'), quit_app.index('chrome::CloseAllBrowsersAndQuit();'))
+
+
 class DesktopProfileOpsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_profile_info_set_flag_warm_spare_load_and_fetch_icon_policy(self):

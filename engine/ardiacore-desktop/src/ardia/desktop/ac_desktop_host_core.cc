@@ -27,6 +27,8 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/browser/ui/unload_controller.h"
 #include "chrome/common/pref_names.h"
+#include "components/javascript_dialogs/app_modal_dialog_queue.h"
+#include "components/javascript_dialogs/tab_modal_dialog_manager.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
@@ -45,6 +47,27 @@
 #include "url/gurl.h"
 
 namespace ardia::desktop {
+
+CommittedQuitState ReadCommittedQuit() {
+  CommittedQuitState state;
+  state.dialog_waiting =
+      javascript_dialogs::AppModalDialogQueue::GetInstance()->HasActiveDialog();
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      [&state](BrowserWindowInterface* browser) {
+        ++state.open;
+        TabStripModel* tabs = browser ? browser->GetTabStripModel() : nullptr;
+        for (int index = 0; tabs && index < tabs->count(); ++index) {
+          ++state.open;
+          javascript_dialogs::TabModalDialogManager* dialogs =
+              javascript_dialogs::TabModalDialogManager::FromWebContents(
+                  tabs->GetWebContentsAt(index));
+          state.dialog_waiting = state.dialog_waiting ||
+                                 (dialogs && dialogs->HasDialogOrPendingDialog());
+        }
+        return true;
+      });
+  return state;
+}
 
 DesktopHostCore::DesktopHostCore() = default;
 DesktopHostCore::~DesktopHostCore() = default;

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ardia/desktop/ac_desktop_quit_stall.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/auto_reset.h"
 #include "base/functional/callback.h"
@@ -40,6 +41,8 @@ class WebContents;
 namespace ardia::desktop {
 
 inline constexpr char kDesktopOfferedPrefix[] = "ardiacore:";
+
+CommittedQuitState ReadCommittedQuit();
 
 struct DesktopOffer {
   base::WeakPtr<content::WebContents> contents;
