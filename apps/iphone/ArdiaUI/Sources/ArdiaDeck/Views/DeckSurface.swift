@@ -157,7 +157,9 @@ struct DeckSurface: View {
       return
     }
     guard let index = geometry.cardIndex(at: location, count: tabs.count, scroll: scroll, offset: deck.gapOffset(at:)) else {
-      if geometry.isBackground(location, count: tabs.count, scroll: scroll, offset: deck.gapOffset(at:)) { returnToPage() }
+      if geometry.isBackground(location, count: tabs.count, scroll: scroll, offset: deck.gapOffset(at:), lift: { deck.lift(of: tabs[$0].id) }) {
+        returnToPage()
+      }
       return
     }
     guard let frame = deck.cardFrame(of: tabs[index].id, geometry: geometry) else { return }

@@ -81,10 +81,11 @@ nonisolated public struct DeckGridLayout: Hashable, Sendable {
     )
   }
 
-  public func isBackground(_ point: CGPoint, count: Int, width: CGFloat) -> Bool {
+  public func isBackground(_ point: CGPoint, count: Int, contentTop: CGFloat, geometry: DeckGeometry) -> Bool {
+    guard point.y + contentTop < geometry.bandExclusionY else { return false }
     let header = Self.headerRow + Self.belowHeader
     return !(0..<count).contains { index in
-      let face = faceFrame(at: index, contentTop: 0, width: width)
+      let face = faceFrame(at: index, contentTop: 0, width: geometry.width)
       return CGRect(x: face.minX, y: face.minY - header, width: face.width, height: cellHeight).contains(point)
     }
   }

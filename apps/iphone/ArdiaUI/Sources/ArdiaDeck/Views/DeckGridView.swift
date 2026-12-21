@@ -46,7 +46,7 @@ struct DeckGridView: View {
       .frame(minHeight: max(geometry.height - layout.top - layout.bottom, 0), alignment: .top)
       .contentShape(.rect)
       .gesture(SpatialTapGesture().onEnded { tap in
-        if layout.isBackground(tap.location, count: deck.tabs.count, width: geometry.width) { onBackgroundTap() }
+        if layout.isBackground(tap.location, count: deck.tabs.count, contentTop: deck.gridContentTop, geometry: geometry) { onBackgroundTap() }
       })
     }
     .scrollPosition($position, anchor: .center)

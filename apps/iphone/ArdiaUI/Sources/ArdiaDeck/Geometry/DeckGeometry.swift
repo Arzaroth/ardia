@@ -237,11 +237,13 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
     }
   }
 
-  public func isBackground(_ point: CGPoint, count: Int, scroll: CGFloat, offset: (Int) -> CGFloat = { _ in 0 }) -> Bool {
+  public func isBackground(
+    _ point: CGPoint, count: Int, scroll: CGFloat, offset: (Int) -> CGFloat = { _ in 0 }, lift: (Int) -> CGFloat = { _ in 0 }
+  ) -> Bool {
     guard point.y < bandExclusionY else { return false }
     let header = Self.headerGap + Band.headerHeight
     return !mountedRange(scroll: scroll, count: count).contains { index in
-      let card = cardFrame(CGFloat(index) - scroll + offset(index))
+      let card = cardFrame(CGFloat(index) - scroll + offset(index), lift: lift(index))
       return CGRect(x: card.minX, y: card.minY - header, width: card.width, height: card.height + header).contains(point)
     }
   }
