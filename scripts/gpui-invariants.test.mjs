@@ -94,6 +94,34 @@ const production = (text) => {
   return result;
 };
 
+const generatedPathsWatched = (source) => {
+  const generated = new Set();
+  for (const [, name, value] of source.matchAll(/\blet (?:mut )?(\w+)[^=;]*=([^;]*);/g))
+    if (/"OUT_DIR"/.test(value) || [...generated].some((from) => new RegExp(`\\b${from}\\b`).test(value))) generated.add(name);
+  return [...source.matchAll(/cargo:{1,2}rerun-if-changed=([^"\n]*)"([^\n]*)/g)]
+    .filter(([, path, rest]) => [...path.matchAll(/\{(\w+)/g)].some(([, name]) => generated.has(name)) || [...rest.matchAll(/\w+/g)].some(([name]) => generated.has(name)))
+    .map(([line]) => line);
+};
+
+test("no build script asks to rerun when a file it writes itself changes, which would rebuild the crate every time", () => {
+  const watched = (line) => generatedPathsWatched(`let out = env::var("OUT_DIR").unwrap();\nlet shader = Path::new(&out).join("a.hlsl");\nlet input = Path::new("src/a.hlsl");\n${line}`).length;
+  assert.equal(watched('println!("cargo:rerun-if-changed={}", shader.display());'), 1);
+  assert.equal(watched('println!("cargo:rerun-if-changed={shader}");'), 1);
+  assert.equal(watched('println!("cargo:rerun-if-changed={}", input.display());'), 0);
+  assert.equal(watched('println!("cargo:rerun-if-changed=src/shader.rs");'), 0);
+  const scripts = [...files("crates", (path) => path.endsWith("/build.rs")), ...files("third_party/gpui", (path) => path.endsWith("/build.rs"))];
+  assert.ok(scripts.length > 5);
+  assert.deepEqual(scripts.flatMap((path) => generatedPathsWatched(read(path)).map((line) => `${path}: ${line}`)), []);
+});
+
+test("app tests never sync to an invented absolute folder, since the Linux watcher then walks the disk from the nearest real one", () => {
+  const invented = /"enabled":\s*true,\s*"folder":\s*"\//;
+  assert.match('json!({"v": 1, "enabled": true, "folder": "/definitely/not/here"})', invented);
+  assert.doesNotMatch('json!({"v": 1, "enabled": true, "folder": data.path().join("missing")})', invented);
+  const tests = ["src", "tests/integration", "tests/common"].flatMap((folder) => files(`crates/ardia-app/${folder}`, (path) => path.endsWith(".rs")));
+  assert.deepEqual(tests.filter((path) => invented.test(read(path))), []);
+});
+
 test("sliding snapshots key PiP badges by tab instead of disabling reuse globally", () => {
   for (const path of rust("crates")) {
     const text = read(path);
