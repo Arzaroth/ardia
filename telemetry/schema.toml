@@ -290,10 +290,12 @@ SafeCount = [
 [perf_omnibox]
 SafeCount = [
   "samples", "search_suggest_blocked", "search_suggest_failed", "search_suggest_ok",
-  "search_suggest_throttled",
 ]
 SafeMs = [
   "max_ms", "p50_ms", "p95_ms",
+]
+SafeEnum = [
+  "search_suggest_failure",
 ]
 
 [app_freeze]
