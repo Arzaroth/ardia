@@ -29,7 +29,6 @@
     "perf_memory.drag_region_scroll_waits": "Main-thread work rebuilding React Native's native window drag region. GPUI hit-tests its window chrome itself and keeps no drag region.",
     "perf_memory.drag_region_stale_presses": "Main-thread work rebuilding React Native's native window drag region. GPUI hit-tests its window chrome itself and keeps no drag region.",
     "perf_memory.menu_state_builds": "Main-thread work sending JS menu state over the React Native bridge. GPUI builds its menus natively from state it already holds.",
-    "perf_omnibox.search_suggest_throttled": "The old app paused suggestions for a while after a refusal and counted what it held back. GPUI never holds a request back, so the count was always 0.",
     "perf_memory.menu_state_sends": "Main-thread work sending JS menu state over the React Native bridge. GPUI builds its menus natively from state it already holds.",
     "press_loop_long": "Reports AppKit tracking loops held open by React Native's window drag region (ArdiaCore's windowDragRegion and windowMove loops). GPUI moves windows with AppKit's own performWindowDragWithEvent and runs no such loop.",
     "shell_migration": "Windows only: the one-time move from the React Native Windows shell to the WebUI shell. The GPUI app is macOS and has no older shell to migrate from.",

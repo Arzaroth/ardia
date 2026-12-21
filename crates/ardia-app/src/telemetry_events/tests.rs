@@ -408,6 +408,9 @@ fn a_failed_suggestion_says_why_from_a_fixed_list() {
         (0, -201, Why::Tls),
         (0, -20, Why::Blocked),
         (302, 0, Why::Redirect),
+        (0, -310, Why::Redirect),
+        (200, -101, Why::Connection),
+        (200, -7, Why::Timeout),
         (404, 0, Why::Refused),
         (503, -100, Why::Server),
         (0, 0, Why::Other),
@@ -442,6 +445,13 @@ fn the_commonest_suggestion_failure_is_sent_only_with_sharing_on_and_only_after_
     assert_eq!(quiet["search_suggest_ok"], 1);
     assert!(!quiet.contains_key("search_suggest_failure"));
     assert!(!quiet.contains_key("search_suggest_throttled"));
+    for _ in 0..2 {
+        note_search_suggest(SuggestOutcome::Throttled, consent.as_ref());
+    }
+    let held_back = take_search_suggests(consent.as_ref());
+    assert_eq!(held_back["search_suggest_throttled"], 2);
+    assert_eq!(held_back["search_suggest_failed"], 0);
+    assert!(!held_back.contains_key("search_suggest_failure"));
     for (status, net_error) in [(0, -106), (503, 0), (503, 0)] {
         note_search_suggest(failed(status, net_error), consent.as_ref());
     }

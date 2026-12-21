@@ -4,11 +4,13 @@ use serde_json::{Map, Value, json};
 
 static SUGGESTS: Mutex<ardia_telemetry::PeriodTally<SuggestTally>> =
     Mutex::new(ardia_telemetry::PeriodTally::new(SuggestTally::EMPTY));
-const SUGGEST_FIELDS: [&str; 3] = [
+const SUGGEST_FIELDS: [&str; 4] = [
     "search_suggest_ok",
     "search_suggest_blocked",
     "search_suggest_failed",
+    "search_suggest_throttled",
 ];
+const THROTTLED: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SuggestFailure {
@@ -55,7 +57,7 @@ impl SuggestFailure {
 
     fn of(status: u64, net_error: i64) -> Self {
         match (status, net_error) {
-            (300..=399, _) => SuggestFailure::Redirect,
+            (300..=399, _) | (_, -310) => SuggestFailure::Redirect,
             (400..=499, _) => SuggestFailure::Refused,
             (500..=599, _) => SuggestFailure::Server,
             (_, -106 | -21) => SuggestFailure::Offline,
@@ -74,6 +76,7 @@ pub enum SuggestOutcome {
     Answered,
     Blocked,
     Failed(SuggestFailure),
+    Throttled,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,7 +108,7 @@ impl Default for SuggestTally {
 }
 
 pub fn suggest_outcome(status: u64, net_error: i64, blocked: bool) -> SuggestOutcome {
-    if status == 200 {
+    if status == 200 && net_error == 0 {
         SuggestOutcome::Answered
     } else if blocked {
         SuggestOutcome::Blocked
@@ -123,6 +126,7 @@ pub fn note_search_suggest(outcome: SuggestOutcome, consent: Option<&Consent>) {
                 tally.failures[failure as usize] += 1;
                 2
             }
+            SuggestOutcome::Throttled => THROTTLED,
         };
         tally.outcomes[slot] += 1;
     });
@@ -133,7 +137,9 @@ pub fn take_search_suggests(consent: Option<&Consent>) -> Map<String, Value> {
     let mut fields: Map<String, Value> = SUGGEST_FIELDS
         .iter()
         .zip(taken.outcomes)
-        .map(|(field, n)| ((*field).to_owned(), json!(n)))
+        .enumerate()
+        .filter(|(slot, (_, n))| *slot != THROTTLED || *n > 0)
+        .map(|(_, (field, n))| ((*field).to_owned(), json!(n)))
         .collect();
     if let Some(failure) = taken.commonest_failure() {
         fields.insert("search_suggest_failure".into(), json!(failure.name()));
