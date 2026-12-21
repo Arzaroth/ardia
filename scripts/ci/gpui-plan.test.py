@@ -293,13 +293,54 @@ class MacosLintTest(unittest.TestCase):
         for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle", "run_windows_tests"):
             self.assertFalse(clippy[flag], flag)
 
-        for path in ("rustfmt.toml", "clippy.toml", "tools/lint-rules/sample.yml", "sgconfig.yml",
+        for path in ("rustfmt.toml", "tools/lint-rules/sample.yml", "sgconfig.yml",
                      "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs"):
-            pushed = planner.plan(packages, [path], land=True, allow_lint_only=False)
-            self.assertTrue(pushed["full"], path)
-            for flag in ("run_lint", "run_linux_clippy", "run_linux_portable", "run_linux_os",
-                         "run_macos", "run_macos_lint", "run_windows_lint", "run_windows_tests"):
-                self.assertTrue(pushed[flag], (path, flag))
+            pushed = planner.plan(packages, [path], land=True)
+            self.assertFalse(pushed["full"], path)
+            self.assertTrue(pushed["run_lint"], path)
+            self.assertFalse(pushed["run_linux_clippy"], path)
+            for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_lint",
+                         "run_macos_bundle", "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(pushed[flag], (path, flag))
+
+        pushed_clippy = planner.plan(packages, ["clippy.toml"], land=True)
+        self.assertFalse(pushed_clippy["full"])
+        self.assertTrue(pushed_clippy["run_lint"] and pushed_clippy["run_linux_clippy"])
+        self.assertTrue(pushed_clippy["run_macos_lint"] and pushed_clippy["run_windows_lint"])
+        for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle", "run_windows_tests"):
+            self.assertFalse(pushed_clippy[flag], flag)
+
+        non_mac_with_rule = planner.plan(
+            packages,
+            ["crates/ardia-app/src/hosted_desktop/mod.rs", "tools/lint-rules/rules/drain-without-watchdog.yml"],
+            changes={"crates/ardia-app/src/hosted_desktop/mod.rs": {"linux", "windows"}},
+            land=True,
+        )
+        self.assertFalse(non_mac_with_rule["full"])
+        self.assertTrue(non_mac_with_rule["run_lint"] and non_mac_with_rule["run_linux_portable"] and non_mac_with_rule["run_linux_os"])
+        self.assertTrue(non_mac_with_rule["run_windows_lint"] and non_mac_with_rule["run_windows_tests"])
+        for flag in ("run_macos", "run_macos_lint", "run_macos_bundle", "macos_attached", "macos_visual"):
+            self.assertFalse(non_mac_with_rule[flag], flag)
+
+        import io
+        import json
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        buf = io.StringIO()
+        with patch.object(planner, "base_commit_exists", return_value=True), \
+                patch.object(planner, "cargo_packages", return_value=packages), \
+                patch.object(planner.subprocess, "check_output", return_value=b"tools/lint-rules/rules/sample.yml\0"), \
+                patch.object(planner, "code_analysis", return_value=({}, {})), \
+                patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push"}, clear=False), \
+                patch.object(sys, "argv", ["gpui-plan.py", "--base", "deadbeef", "--land", "--push"]), \
+                redirect_stdout(buf):
+            planner.main()
+        pushed_cli = json.loads(buf.getvalue())
+        self.assertFalse(pushed_cli["full"])
+        self.assertTrue(pushed_cli["run_lint"])
+        self.assertFalse(pushed_cli["run_macos"] or pushed_cli["run_windows_tests"] or pushed_cli["run_linux_portable"])
 
         for path in (".github/actions/rust-env/windows/zstd", ".github/actions/rust-env/windows-cache.sh",
                      ".github/actions/rust-cache-save/windows/zstd"):
@@ -321,6 +362,104 @@ class MacosLintTest(unittest.TestCase):
                      "packages/ardiacore/prebuilt-engines-linux-arm64.tsv",
                      "packages/ardiacore/scripts/fetch-engine.sh"):
             self.assertTrue(planner.package_depth("linux", [path])["build"], path)
+
+
+    def test_single_os_module_files_stay_isolated_from_other_platforms(self):
+        packages = planner.cargo_packages()
+        mac_file = "crates/ardia-app/src/folder_watch/macos.rs"
+        win_file = "crates/ardia-app/src/folder_watch/windows.rs"
+        win_ui = "crates/ardia-ui/src/platform/windows.rs"
+        mac_scope = planner.plan(
+            packages, [mac_file], changes={mac_file: {"macos"}}, file_only={mac_file: "macos"},
+        )
+        self.assertTrue(mac_scope["run_macos"])
+        self.assertFalse(mac_scope["run_linux_portable"] or mac_scope["run_linux_clippy"] or mac_scope["run_linux_os"])
+        self.assertFalse(mac_scope["run_windows_tests"] or mac_scope["run_windows_lint"])
+        self.assertFalse(mac_scope["macos_all_tests"])
+
+        win_scope = planner.plan(
+            packages, [win_file], changes={win_file: {"windows"}}, file_only={win_file: "windows"},
+        )
+        self.assertTrue(win_scope["run_windows_tests"] and win_scope["run_windows_lint"])
+        self.assertFalse(win_scope["run_linux_portable"] or win_scope["run_linux_clippy"] or win_scope["run_macos"])
+
+        mixed = planner.plan(
+            packages,
+            [win_ui, "crates/ardia-app/src/view_mac.rs"],
+            changes={win_ui: {"windows"}},
+            file_only={win_ui: "windows"},
+        )
+        self.assertTrue(mixed["run_macos"] and mixed["run_windows_tests"])
+        self.assertFalse(mixed["run_linux_portable"])
+        self.assertFalse(mixed["macos_visual"])
+        self.assertEqual(mixed["macos_crates_csv"], "ardia-app")
+
+    def test_code_analysis_promotes_only_strict_single_os_modules(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            git = lambda *args: subprocess.check_output(["git", "-c", "commit.gpgsign=false", *args], cwd=repo, text=True).strip()
+            git("init", "-q")
+            git("config", "user.email", "ci@example.com")
+            git("config", "user.name", "CI")
+            (repo / "crates/demo/src").mkdir(parents=True)
+            (repo / "crates/demo/Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\n')
+            (repo / "crates/demo/src/lib.rs").write_text(
+                '#[cfg(target_os = "macos")]\nmod macos;\n'
+                '#[cfg(any(target_os = "macos", test))]\nmod shared_test;\n'
+                '#[cfg(unix)]\nmod unix_only;\n'
+                'mod moved;\n'
+                'mod nested_inner;\n'
+                'mod leading_inner;\n'
+            )
+            for name in ("macos.rs", "shared_test.rs", "unix_only.rs", "moved.rs"):
+                (repo / "crates/demo/src" / name).write_text("pub fn v() -> u8 { 1 }\n")
+            (repo / "crates/demo/src/nested_inner.rs").write_text(
+                'pub fn portable() -> u8 { 1 }\nmod native {\n    #![cfg(target_os = "macos")]\n}\n'
+            )
+            (repo / "crates/demo/src/leading_inner.rs").write_text(
+                '#![allow(dead_code)]\n#![cfg(target_os = "macos")]\npub fn v() -> u8 { 1 }\n'
+            )
+            git("add", ".")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+
+            (repo / "crates/demo/src/lib.rs").write_text(
+                '#[cfg(target_os = "macos")]\nmod macos;\n'
+                '#[cfg(any(target_os = "macos", test))]\nmod shared_test;\n'
+                '#[cfg(unix)]\nmod unix_only;\n'
+                '#[cfg(target_os = "macos")]\nmod moved;\n'
+                'mod nested_inner;\n'
+                'mod leading_inner;\n'
+            )
+            for name in ("macos.rs", "shared_test.rs", "unix_only.rs", "moved.rs"):
+                (repo / "crates/demo/src" / name).write_text("pub fn v() -> u8 { 2 }\n")
+            (repo / "crates/demo/src/nested_inner.rs").write_text(
+                'pub fn portable() -> u8 { 2 }\nmod native {\n    #![cfg(target_os = "macos")]\n}\n'
+            )
+            (repo / "crates/demo/src/leading_inner.rs").write_text(
+                '#![allow(dead_code)]\n#![cfg(target_os = "macos")]\npub fn v() -> u8 { 2 }\n'
+            )
+            git("add", ".")
+            git("commit", "-q", "-m", "head")
+
+            paths = [
+                f"crates/demo/src/{name}"
+                for name in ("macos.rs", "shared_test.rs", "unix_only.rs", "moved.rs", "nested_inner.rs", "leading_inner.rs")
+            ]
+            with patch.object(planner, "ROOT", repo):
+                changes, file_only = planner.code_analysis(base, paths)
+            self.assertEqual(
+                file_only,
+                {"crates/demo/src/macos.rs": "macos", "crates/demo/src/leading_inner.rs": "macos"},
+            )
+            self.assertEqual(changes["crates/demo/src/macos.rs"], {"macos"})
+            self.assertEqual(changes["crates/demo/src/unix_only.rs"], {"linux", "macos"})
+            self.assertNotIn("crates/demo/src/nested_inner.rs", changes)
 
 
 if __name__ == "__main__":
