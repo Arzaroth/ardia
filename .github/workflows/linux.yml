@@ -1119,6 +1119,7 @@ jobs:
             /engine/ardiacore-linux/src/ardia/linux/ac_linux_import_readers.cc
             /engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png
             /engine/patches/
+            /infra/site/nginx.conf
             /packages/core-rs/Cargo.toml
             /packages/core-rs/crates/*/Cargo.toml
             /packages/core-rs/crates/*/src/lib.rs
