@@ -14,18 +14,26 @@ const FIXTURE_DIRS = {
 const NATIVE = /\.(?:cc|cpp|cxx|c|mm|m)$/;
 const NATIVE_NAMES = /[\w./+-]+\.(?:cc|cpp|cxx|c|mm|m)\b/g;
 const CARGO_RUNNER = "scripts/ci/gpui-tests.py";
-const PREFIX = String.raw`^\s*(?:[{(!'"]\s*|(?:if|then|else|do|exec|env)\s+|timeout\s+\d+\s+|\w+=(?:"[^"]*"|'[^']*'|[^\s"'(]*)\s+|bash\s+-c\s+|launch\s+\S+\s+)*`;
+const PREFIX = String.raw`^\s*(?:[{!]\s*|(?:if|elif|then|else|while|until|do|exec|env)\s+|timeout(?:\s+-k\s+\S+)?\s+\S+\s+|\w+=(?:"[^"]*"|'[^']*'|\$\(\)|[^\s"'(])*\s+|launch\s+\S+\s+)*`;
+const SHELL = String.raw`(?:bash|sh|zsh)\s+(?:-[eux]+\s+)*`;
+const INLINE_SHELL = new RegExp(`${PREFIX}(?:bash|sh|zsh)\\s+-[eux]*c\\s+(?:'([^']*)'|"([^"]*)")`);
+const SHELL_READING_INPUT = new RegExp(`${PREFIX}(?:dbus-run-session\\s+--\\s+)?(?:bash|sh|zsh)(?:\\s+-[eux]+)*\\s*(?:<<|$)`);
+const SCRIPT = new RegExp(`${PREFIX}(?:${SHELL}|source\\s+|\\.\\s+)?((?:"[^"]*"|'[^']*'|[^\\s"'<>])+)`);
 const PYTHON = new RegExp(`${PREFIX}python3?\\s+(.*)$`);
 const COMPILER = new RegExp(`${PREFIX}(?:c\\+\\+|g\\+\\+|clang\\+\\+)\\s`);
-const FIXTURE_RUNNER = new RegExp(`${PREFIX}(?:bash\\s+)?${FIXTURES.replace(".", "\\.")}(?=\\s|$)`);
+const FIXTURE_RUNNER = new RegExp(`${PREFIX}(?:${SHELL})?${FIXTURES.replace(".", "\\.")}(?=\\s|$)`);
 const CARGO_TEST = new RegExp(`${PREFIX}cargo\\s+(?:test|nextest\\s+run)\\s`);
 export const KNOWN_WAYS = [
+  "any of these in a workflow's run step, or in a shell script that such a step or script invokes or sources by name",
   "python3 <file> when the file calls unittest.main(), python3 -m unittest <file or module>, or python3 -m unittest discover -s <its folder>",
   "a compiler command with -o <binary>, then <binary> itself later in the same script",
   "launch and launch_cc, while the wrapper's own body runs what it is given or built",
-  "a test already run this way that names the C++ file",
+  "a Python or Rust test already run this way that names the C++ file and starts a compiler",
   `cargo test or cargo nextest run -p <crate> without --no-run, or ${CARGO_RUNNER} macos, linux or windows, for a C++ file a crate's test names`,
 ];
+
+const STARTS_A_PROCESS = /\bsubprocess\.(?:run|Popen|check_call|check_output)\b|\bCommand::new\b/;
+const NAMES_A_COMPILER = /\b(?:c\+\+|clang|xcrun|CXX)/;
 
 const isPythonTest = (path) => /^(?:test_.*|.*_test|.*\.test)\.py$/.test(posix.basename(path));
 const isNativeTest = (path) => NATIVE.test(path) && (/(?:^|\/)tests?\//.test(path) || /_(?:unit|browser)?tests?\.\w+$/.test(path));
@@ -59,15 +67,16 @@ export function runBlocks(yaml) {
   const lines = yaml.split("\n");
   const blocks = [];
   for (let at = 0; at < lines.length; at++) {
-    const step = lines[at].match(/^(\s*(?:- )?)run:\s*(.*)$/);
-    if (!step) continue;
-    if (!/^[|>][+-]?\d*$/.test(step[2])) {
-      blocks.push(step[2]);
+    const entry = lines[at].match(/^(\s*(?:- )?)([\w.-]+):\s*(?:&\S+\s+)?(.*)$/);
+    if (!entry) continue;
+    const [, indent, key, value] = entry;
+    if (!/^[|>][+-]?\d*$/.test(value)) {
+      if (key === "run" && value) blocks.push(value);
       continue;
     }
     const body = [];
-    while (at + 1 < lines.length && (!lines[at + 1].trim() || lines[at + 1].match(/^ */)[0].length > step[1].length)) body.push(lines[++at]);
-    blocks.push(body.join("\n"));
+    while (at + 1 < lines.length && (!lines[at + 1].trim() || lines[at + 1].match(/^ */)[0].length > indent.length)) body.push(lines[++at]);
+    if (key === "run") blocks.push(body.join("\n"));
   }
   return blocks;
 }
@@ -80,21 +89,143 @@ const perText = (compute) => {
   };
 };
 
+function closing(text, from, open, close) {
+  let depth = 1;
+  let quote = "";
+  for (let at = from; at < text.length; at++) {
+    const char = text[at];
+    if (char === "\\" && quote !== "'") at++;
+    else if (quote) quote = char === quote ? "" : quote;
+    else if (char === "'" || char === '"') quote = char;
+    else if (char === open) depth++;
+    else if (char === close && --depth === 0) return at;
+  }
+  return text.length;
+}
+
+function readShell(shell, block, start) {
+  let dir = start;
+  let text = "";
+  let pipeline = block.length;
+  const outer = [];
+  const heredocs = [];
+  const finish = () => {
+    const command = text;
+    text = "";
+    if (!command.trim()) return;
+    const inline = command.match(INLINE_SHELL);
+    if (inline) readShell(inline[1] ?? inline[2], block, dir);
+    const moved = command.match(/^\s*(?:[{!]\s*)*cd\s+["']?([^\s"']+)/);
+    if (moved) dir = moved[1].includes("$") ? "." : posix.join(dir, moved[1]);
+    block.push({ command, dir, block });
+  };
+  const endPipeline = () => {
+    finish();
+    pipeline = block.length;
+  };
+  const substitution = (at) => {
+    const end = closing(shell, at, "(", ")");
+    readShell(shell.slice(at, end), block, dir);
+    return end;
+  };
+  for (let at = 0; at < shell.length; at++) {
+    const char = shell[at];
+    const rest = shell.slice(at, at + 2);
+    if (char === "\\") {
+      text += shell[at + 1] === "\n" ? " " : shell.slice(at, at + 2);
+      at++;
+    } else if (char === "'") {
+      const end = shell.indexOf("'", at + 1);
+      text += shell.slice(at, end < 0 ? shell.length : end + 1);
+      at = end < 0 ? shell.length : end;
+    } else if (char === '"') {
+      text += char;
+      for (at++; at < shell.length && shell[at] !== '"'; at++) {
+        if (shell[at] === "\\") text += shell[at++] + (shell[at] ?? "");
+        else if (shell.startsWith("$(", at)) {
+          at = substitution(at + 2);
+          text += "$()";
+        } else if (shell.startsWith("${", at)) {
+          const end = closing(shell, at + 2, "{", "}");
+          text += shell.slice(at, end + 1).replaceAll('"', "");
+          at = end;
+        } else text += shell[at];
+      }
+      text += '"';
+    } else if (rest === "$(" || rest === "<(") {
+      at = substitution(at + 2);
+      text += "$()";
+    } else if (rest === "${") {
+      const end = closing(shell, at + 2, "{", "}");
+      text += shell.slice(at, end + 1);
+      at = end;
+    } else if (char === "#" && /(?:^|\s)$/.test(text)) {
+      while (at + 1 < shell.length && shell[at + 1] !== "\n") at++;
+    } else if (rest === "<<" && shell[at + 2] !== "<" && shell[at - 1] !== "<") {
+      const opening = shell.slice(at).match(/^<<(-?)\s*(['"]?)([\w.-]+)\2/);
+      if (!opening) {
+        text += char;
+        continue;
+      }
+      heredocs.push({ word: opening[3], runs: SHELL_READING_INPUT.test(text) });
+      at += opening[0].length - 1;
+    } else if (char === "\n") {
+      endPipeline();
+      for (const { word, runs } of heredocs.splice(0)) {
+        const body = [];
+        while (at + 1 < shell.length) {
+          const next = shell.indexOf("\n", at + 1);
+          const line = shell.slice(at + 1, next < 0 ? shell.length : next);
+          at = next < 0 ? shell.length : next;
+          if (line.trim() === word) break;
+          body.push(line);
+        }
+        if (runs) readShell(body.join("\n"), block, dir);
+      }
+    } else if (/^\s*\[\[/.test(text) && !text.trimEnd().endsWith("]]")) {
+      text += char;
+    } else if (char === "(" && /=$/.test(text)) {
+      const end = closing(shell, at + 1, "(", ")");
+      text += shell.slice(at, end + 1);
+      at = end;
+    } else if (char === "(") {
+      if (shell[at + 1] === ")") {
+        text = "";
+        at++;
+        continue;
+      }
+      finish();
+      outer.push(dir);
+    } else if (char === ")") {
+      if (outer.length) {
+        finish();
+        dir = outer.pop();
+      } else {
+        text = "";
+        block.length = pipeline;
+      }
+    } else if (rest === "&&" || rest === "||") {
+      endPipeline();
+      at++;
+    } else if (char === ";" || (char === "&" && shell[at - 1] !== ">" && shell[at + 1] !== ">")) {
+      endPipeline();
+    } else if (char === "|") {
+      finish();
+    } else text += char;
+  }
+  finish();
+}
+
 const commandsIn = perText((shell) => {
   const block = [];
-  for (const line of shell.replace(/\\\n\s*/g, " ").split("\n")) {
-    let dir = ".";
-    for (const command of line.replace(/(?:^|\s)#.*$/, "").split(/&&|\|\||[;|]/)) {
-      const moved = command.match(/(?:^|[\s'"({])cd\s+["']?([\w./-]+)/);
-      if (moved) dir = posix.join(dir, moved[1]);
-      block.push({ command, dir, block, shell, at: block.length });
-    }
-  }
+  readShell(shell, block, ".");
+  block.forEach((entry, at) => Object.assign(entry, { shell, at }));
   return block;
 });
 
 const words = perText((command) => command.match(/[^\s'"`(){}<>=,]+/g) ?? []);
 const nativeNames = perText((text) => [...new Set(text.match(NATIVE_NAMES) ?? [])]);
+const startsCompiler = perText((text) => STARTS_A_PROCESS.test(text) && NAMES_A_COMPILER.test(text));
 const importedModules = perText((text) => [...text.matchAll(/^\s*(?:from|import)\s+(\w+)/gm)].map(([, module]) => module));
 
 const globMatches = (glob, name) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`).test(name);
@@ -148,33 +279,46 @@ const runsWholeFixtureSuite = ({ command }) => FIXTURE_RUNNER.test(command) && !
 function platformsTestingCrate(crate, commands, read) {
   const name = read(`${crate}/Cargo.toml`).match(/^name\s*=\s*"([^"]+)"/m)?.[1];
   return new Set(commands.flatMap(({ command, block }) => {
-    const args = words(command);
-    if (command.match(PYTHON)?.[1].split(/\s+/).find((word) => !word.startsWith("-")) === CARGO_RUNNER) {
-      return [args, ...block.map((other) => words(other.command)).filter(([first]) => first === "args")]
-        .flatMap((list) => list.filter((word) => ["macos", "linux", "windows"].includes(word)));
+    const python = words(command.match(PYTHON)?.[1] ?? "").filter((word) => !/^-[A-Zuv]+$/.test(word));
+    if (python[0] === CARGO_RUNNER) {
+      const passed = /"\$\{args\[@\]\}"/.test(command) ? block.map((other) => other.command.match(/^\s*args=\((\S+)/)?.[1]) : [python[1]];
+      return passed.filter((subcommand) => ["macos", "linux", "windows"].includes(subcommand));
     }
+    const args = words(command);
     const runs = CARGO_TEST.test(command) && !/--(?:no-run|doc)\b/.test(command);
     return runs && args.some((word, at) => word === name && args[at - 1] === "-p") ? ["any"] : [];
   }));
 }
 
-function reachedCommands({ files, read }) {
-  const roots = [...files].filter((path) => /^\.github\/(?:workflows\/[^/]+|actions\/.+)\.ya?ml$/.test(path));
-  const commands = roots.flatMap((path) => runBlocks(read(path)).flatMap(commandsIn));
-  const scripts = new Set();
-  for (let at = 0; at < commands.length; at++) {
-    const { command, dir } = commands[at];
-    for (const word of words(command)) {
-      const path = named(word, dir, files);
-      if (!path || scripts.has(path) || !/^(?:scripts|engine|crates)\//.test(path)) continue;
-      const text = /\.(?:sh|bash)$/.test(path) || !posix.extname(path) ? read(path) : "";
-      if (!/\.sh$/.test(path) && !/^#!.*\b(?:ba|z)?sh\b/.test(text)) continue;
-      scripts.add(path);
-      commands.push(...commandsIn(text));
+function usedActions({ files, read }, workflows) {
+  const reached = new Set(workflows);
+  for (const path of reached) {
+    for (const [, action] of read(path).matchAll(/^\s*(?:- )?uses:\s*["']?\.\/(\.github\/actions\/[\w./-]+)/gm)) {
+      for (const name of ["action.yml", "action.yaml"]) if (files.has(posix.join(action, name))) reached.add(posix.join(action, name));
     }
   }
-  return commands;
+  return [...reached];
 }
+
+function scriptRunBy({ command, dir }, files) {
+  const word = command.match(SCRIPT)?.[1].replace(/["']/g, "");
+  return word && named(word, dir, files);
+}
+
+const reachedCommands = (repo) => {
+  const { files, read } = repo;
+  const workflows = [...files].filter((path) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path));
+  const commands = usedActions(repo, workflows).flatMap((path) => runBlocks(read(path)).flatMap(commandsIn));
+  const scripts = new Set();
+  for (const entry of commands) {
+    const path = scriptRunBy(entry, files);
+    if (!path || scripts.has(path) || (posix.extname(path) && !path.endsWith(".sh"))) continue;
+    if (!path.endsWith(".sh") && !/^#!.*\b(?:ba|z)?sh\b/.test(read(path))) continue;
+    scripts.add(path);
+    commands.push(...commandsIn(read(path)));
+  }
+  return commands;
+};
 
 function fixtureTests(tasks, tests) {
   return tasks.split("\n").flatMap((line) => {
@@ -199,7 +343,8 @@ function cargoTestSources(crate, { files, read }) {
   const manifest = read(`${crate}/Cargo.toml`);
   const inCrate = [...files].filter((path) => path.startsWith(`${crate}/`));
   const roots = new Set([
-    ...[...manifest.matchAll(/^path\s*=\s*"([^"]+\.rs)"/gm)].map(([, path]) => posix.join(crate, path)),
+    ...manifest.split(/^(?=\[)/m).filter((section) => /^\[(?:lib|\[(?:bin|test)\])\]/.test(section) && !/^test\s*=\s*false/m.test(section))
+      .flatMap((section) => section.match(/^path\s*=\s*"([^"]+\.rs)"/m)?.[1] ?? []).map((path) => posix.join(crate, path)),
     ...inCrate.filter((path) => /^(?:src\/(?:lib|main)|tests\/[^/]+|tests\/[^/]+\/main)\.rs$/.test(path.slice(crate.length + 1))),
   ]);
   const sources = new Set([...roots].filter((path) => files.has(path)));
@@ -253,7 +398,12 @@ export function testFilesNothingRuns(repo) {
     const covered = (path) => platforms.has("any") || (path.includes("/macos/") ? platforms.has("macos") : platforms.size > 0);
     return [...cargoTestSources(crate, repo)].filter(covered);
   });
-  const runners = [...withImports(python, repo), ...cargo];
+  const compiles = (paths) => paths.some((path) => startsCompiler(repo.read(path)));
+  const withHelpers = (path) => [path, ...cargo.filter((helper) => repo.read(path).includes(`${posix.basename(helper, ".rs")}::`))];
+  const runners = new Set([
+    ...[...new Set(python)].map((path) => [...withImports([path], repo)]).filter(compiles).flat(),
+    ...cargo.filter((path) => nativeNames(repo.read(path)).length && compiles(withHelpers(path))),
+  ]);
   for (const path of runners) nativeTestsNamedIn(path, repo.read(path), nativeTests).forEach((test) => run.add(test));
   return tests.filter((path) => !run.has(path));
 }
