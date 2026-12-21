@@ -172,8 +172,16 @@ actor EnclavePresenceKeys: PresenceKeys {
     return publicKey
   }
 
-  private static func newKey() throws(VaultKeyProblem) -> (Data, KeychainItem, P256.KeyAgreement.PublicKey) {
-    guard SecureEnclave.isAvailable else {
+  private static var supportsEnclavePresence: Bool {
+    #if targetEnvironment(simulator)
+    false
+    #else
+    SecureEnclave.isAvailable
+    #endif
+  }
+
+  static func newKey() throws(VaultKeyProblem) -> (Data, KeychainItem, P256.KeyAgreement.PublicKey) {
+    guard supportsEnclavePresence else {
       let key = P256.KeyAgreement.PrivateKey()
       return (key.rawRepresentation, .presenceSoftwareKey, key.publicKey)
     }

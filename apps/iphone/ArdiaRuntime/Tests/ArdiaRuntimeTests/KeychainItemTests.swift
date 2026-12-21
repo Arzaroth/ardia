@@ -50,6 +50,14 @@ final class FakeKeychain: KeychainOperations {
 
 @Suite("Keychain writes")
 struct KeychainItemTests {
+  #if targetEnvironment(simulator)
+  @Test("Simulator presence keys use software even when the host has a Secure Enclave")
+  func simulatorPresenceKey() throws {
+    let (_, item, _) = try EnclavePresenceKeys.newKey()
+    #expect(item == .presenceSoftwareKey)
+  }
+  #endif
+
   let item = KeychainItem.syncEntropy(deviceId: "device")
 
   @Test("An existing secret is replaced in place and never deleted first")
