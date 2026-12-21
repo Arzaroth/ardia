@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { test } from "node:test";
 import { checkQuery, parseSchema } from "./telemetry-schema-check.mjs";
-import { crashCause, crashesSql, failureCause, failuresSql, freezeCause, freezeStack, freezesSql, newerFirst, pickBuilds, report, shortName, topCauses } from "./telemetry-causes.mjs";
+import { buildsSql, crashCause, crashesSql, failureCause, failuresSql, freezeCause, freezeStack, freezesSql, newerFirst, peopleSql, pickBuilds, report, shortName, topCauses } from "./telemetry-causes.mjs";
 
 const freeze = (fields) => ({ cause: "", wait: "", activity: "unattributed", frames: "", late_frames: "", images: "", ...fields });
 const frame = (name, { resolved = true, in_app = false, module = "AppKit", image_offset = "0x1" } = {}) => ({ function: name, resolved, in_app, module, image_offset });
@@ -49,6 +49,9 @@ test("an allocator or lock is never the cause: the caller that used it is", () =
   const name = (_, frame) => names[frame.offset];
   assert.equal(freezeCause(freeze({ frames: "C1 A2 C4 C3" }), name).label, "tabs::Restore");
   assert.equal(freezeCause(freeze({ frames: "C1 A2 C3" }), name).actionable, false);
+  names["0x1"] = "<redacted>";
+  assert.equal(freezeCause(freeze({ frames: "C1 C4" }), name).label, "tabs::Restore");
+  assert.equal(freezeCause(freeze({ frames: "C1 C3" }), name).actionable, false);
 });
 
 test("a function name loses its arguments and templates, never itself", () => {
@@ -71,16 +74,39 @@ test("an uncaught exception is named by the system calls nearest our code, not b
     frame("__exceptionPreprocess"), frame("Chromium Framework + 0x9", { resolved: false, in_app: true, module: "Chromium Framework" }), frame("objc_exception_throw"),
     frame("-[NSCalendarDate initWithCoder:]"), frame("-[NSPopover setAnchorEdge:]"), frame("_NSPopoverPositionOnScreen"), ours("0x33f09cc"), ours("0x5"),
   ]);
-  assert.deepEqual(crashCause(thrown), { label: "browser · uncaught exception · -[NSPopover setAnchorEdge:] < _NSPopoverPositionOnScreen < Ardia + 0x33f09cc", actionable: true });
+  assert.deepEqual(crashCause(thrown), { label: "browser · uncaught exception · -[NSPopover setAnchorEdge:] < _NSPopoverPositionOnScreen", actionable: true, detail: "Ardia + 0x33f09cc" });
   assert.match(crashCause(thrown, () => "popover::reposition").label, /< popover::reposition$/);
 });
 
 test("crash reasons come from fixed fields, and an offset alone is not a cause", () => {
-  assert.deepEqual(crashCause(crash("EXC_BREAKPOINT", [ours("0x7")])), { label: "browser · failed check · Ardia + 0x7", actionable: false });
+  assert.deepEqual(crashCause(crash("EXC_BREAKPOINT", [ours("0x7")])), { label: "browser · failed check · Ardia + 0x7", actionable: false, detail: "" });
   assert.equal(crashCause(crash("EXC_BAD_ACCESS", [ours("0x7")], { near_null: "true" })).label, "browser · null pointer · Ardia + 0x7");
   assert.equal(crashCause(crash("EXC_BREAKPOINT", [ours("0x7")], { fatal_at: "render_frame.cc:12" })).actionable, true);
   assert.equal(crashCause(crash("Crash", [], { signal: "EXCEPTION_ACCESS_VIOLATION", process: "gpu" })).label, "gpu · bad memory access");
   assert.equal(crashCause({ ...crash("x", []), list: "broken" }).actionable, false);
+});
+
+test("the same known crash at another offset is one cause, compared across builds", async () => {
+  const [now, was] = ["0.2.53-nightly.3", "0.2.53-nightly.2"];
+  const list = (offset) => JSON.stringify([{ type: "EXC_BREAKPOINT", stacktrace: { frames: [ours(offset)] } }]);
+  const row = (version, person, offset, at) => [version, "macOS", person, "browser", "SIGTRAP", at, "", "", "", "", list(offset), ""];
+  const answers = [
+    [/GROUP BY app_version$/, [[now, "100"], [was, "100"]]],
+    [/GROUP BY app_version, os$/, [[now, "macOS", "100"], [was, "macOS", "100"]]],
+    [/crash_process/, [row(now, "a", "0x7", "render_frame.cc:12"), row(was, "b", "0x9", "render_frame.cc:12"), row(now, "a", "0x5", "")]],
+    [/./, []],
+  ];
+  const { causes } = (await topCauses({ query: async (sql) => answers.find(([match]) => match.test(sql))[1] })).sections.crashes;
+  assert.deepEqual(causes.map((c) => [c.cause, c.detail, c.before_per_1000, c.is_new]), [
+    ["browser · engine check render_frame.cc:12", "Ardia + 0x7", 10, false],
+    ["browser · failed check · Ardia + 0x5", "", null, false],
+  ]);
+});
+
+test("a crash belongs to the version that crashed, and rates count everyone seen on a build", () => {
+  const crashes = crashesSql(["0.2.53-nightly.3"], 24);
+  assert.equal(crashes.split("if(properties['crashed_version'] != '', properties['crashed_version'], app_version)").length, 3);
+  for (const sql of [buildsSql(24), peopleSql(["0.2.53-nightly.3"], 24)]) assert.doesNotMatch(sql, /event\s*=/);
 });
 
 test("how a page ended is not why it ended", () => {

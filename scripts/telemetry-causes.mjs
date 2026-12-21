@@ -23,9 +23,10 @@ const COMPACT = /^[ACso][0-9a-f]{1,13}( [ACso][0-9a-f]{1,13})*$/;
 const IMAGES = { A: "Ardia", C: "Chromium Framework", s: "system", o: "other" };
 const THROW = "objc_exception_throw";
 const MACHINERY = /^(__exceptionPreprocess|objc_exception_(throw|rethrow)|[-+]\[NSException |-\[NSAssertionHandler |[-+]\[NSApplication (_crashOnException:|reportException:)|_*pthread_kill|raise$|gsignal$|_*abort|__assert_rtn|_objc_terminate|__cxa_|std::|demangling_)/;
-const EVENT_LOOP = /nextEventMatchingMask|MessagePump|RunLoop|NSApplication run\]|sendEvent:\]|route_send_event|routed_send_event|runWithArgc:|TaskAnnotator|ThreadController|CallWithEHFrame|MainMessageLoop|BrowserMain|ContentMain|ChromeMain|ArdiaCoreMain|\bCallVoid\b|^(main|_start)$/;
+const EVENT_LOOP = /nextEventMatchingMask|MessagePump|RunLoop|NSApplication run\]|sendEvent:\]|route_send_event|routed_send_event|runWithArgc:|ardia_bridge_run|TaskAnnotator|ThreadController|CallWithEHFrame|MainMessageLoop|BrowserMain|ContentMain|ChromeMain|ArdiaCoreMain|\bCallVoid\b|^(main|_start)$/;
 const HELPER = /^(partition_alloc|gwp_asan|ipcz|__alloc_token\w*|allocator_shim|logging|base::(WaitableEvent|ConditionVariable|Lock|internal|Bind|OnceCallback|RepeatingCallback)|std|core|alloc|mojo|smallvec|hashbrown|parking_lot|memchr|miniz_oxide|flate2|sha2|serde|serde_json|objc2\w*|block2|ZombieDealloc|operator (new|delete))\b/;
 const RAW_OFFSET = / \+ 0x[0-9a-f]+$/;
+const PLACEHOLDER = /^(<.*>|_*OUTLINED_FUNCTION_\d+|\?+|unknown)$/;
 const VAGUE = new Set(["", "none", "unattributed", "system_other", "unknown", "other"]);
 
 const parsed = (text) => {
@@ -94,7 +95,7 @@ export function freezeCause(row, name = () => null) {
   const stack = freezeStack(row.late_frames || row.frames);
   const ours = stack.filter((f) => own(f.image));
   const names = ours.map((f) => name(row.images, f)).map((found) => found && shortName(found));
-  const place = names.find((found) => found && !EVENT_LOOP.test(found) && !HELPER.test(found));
+  const place = names.find((found) => found && !PLACEHOLDER.test(found) && !EVENT_LOOP.test(found) && !HELPER.test(found));
   const frame = ours[0];
   const inOwnCode = ["app_code", "engine_code", "app_wait", "engine_wait"].includes(row.cause);
   const kind = VAGUE.has(row.cause) ? "" : row.cause;
@@ -135,9 +136,11 @@ export function crashCause(row, name = () => null) {
   const above = ours ? frames.slice(0, frames.indexOf(ours)) : frames;
   const system = above.filter((f) => f?.resolved).slice(-2).map((f) => f.function).join(" < ");
   const symbol = ours && name(row.images, { image: ours.module, offset: ours.image_offset });
-  const place = symbol ? shortName(symbol) : ours ? ours.function : "";
-  const label = [row.process || "browser", crashReason(row, type), [system, place].filter(Boolean).join(" < ")].filter(Boolean).join(" · ");
-  return { label, actionable: Boolean(row.fatal_at || row.layout_exception || system || symbol) };
+  const place = symbol && !PLACEHOLDER.test(symbol) ? shortName(symbol) : "";
+  const known = Boolean(row.fatal_at || row.layout_exception || system || place);
+  const calls = [system, place || (known || !ours ? "" : ours.function)].filter(Boolean).join(" < ");
+  const label = [row.process || "browser", crashReason(row, type), calls].filter(Boolean).join(" · ");
+  return { label, actionable: known, detail: place || !known || !ours ? "" : ours.function };
 }
 
 const ONLY_HOW_IT_ENDED = new Set(["crashed", "killed"]);
@@ -151,13 +154,14 @@ export function rank(rows, cause, { chosen, before, people }) {
   const groups = new Map();
   let [events, actionable] = [0, 0];
   for (const row of rows) {
-    const { label, actionable: useful } = cause(row);
+    const { label, actionable: useful, detail = "" } = cause(row);
     const key = `${row.os}\t${label}`;
-    const group = groups.get(key) ?? { os: row.os, label, actionable: useful, now: new Set(), was: new Set(), events: 0 };
+    const group = groups.get(key) ?? { os: row.os, label, actionable: useful, now: new Set(), was: new Set(), events: 0, detail: "" };
     groups.set(key, group);
     if (row.version === chosen) {
       group.now.add(row.person);
       group.events += 1;
+      group.detail ||= detail;
       events += 1;
       actionable += useful ? 1 : 0;
     } else group.was.add(row.person);
@@ -171,6 +175,7 @@ export function rank(rows, cause, { chosen, before, people }) {
     .map((g) => ({
       os: g.os,
       cause: g.label,
+      detail: g.detail,
       actionable: g.actionable,
       people: g.now.size,
       events: g.events,
@@ -186,22 +191,24 @@ const quoted = (versions) => versions.map((version) => `'${version}'`).join(", "
 const since = (hours) => `timestamp >= now() - INTERVAL ${hours} HOUR`;
 
 export const buildsSql = (hours) => `SELECT app_version, uniqExact(distinct_id) FROM telemetry.events
-WHERE ${since(hours)} AND app_version != '' AND event = 'perf_gpui' GROUP BY app_version`;
+WHERE ${since(hours)} AND app_version != '' GROUP BY app_version`;
 
 export const peopleSql = (versions, hours) => `SELECT app_version, os, uniqExact(distinct_id) FROM telemetry.events
-WHERE ${since(hours)} AND app_version IN (${quoted(versions)}) AND event = 'perf_gpui' GROUP BY app_version, os`;
+WHERE ${since(hours)} AND app_version IN (${quoted(versions)}) GROUP BY app_version, os`;
 
 export const freezesSql = (versions, hours) => `SELECT app_version, os, distinct_id, properties['cause'], properties['wait'],
   properties['activity'], properties['freeze_frames'], properties['freeze_late_frames'], properties['freeze_images']
 FROM telemetry.events
 WHERE event = 'app_freeze' AND ${since(hours)} AND app_version IN (${quoted(versions)})`;
 
-export const crashesSql = (versions, hours) => `SELECT app_version, os, distinct_id, properties['crash_process'], properties['crash_signal'],
+const CRASHED = "if(properties['crashed_version'] != '', properties['crashed_version'], app_version)";
+
+export const crashesSql = (versions, hours) => `SELECT ${CRASHED}, os, distinct_id, properties['crash_process'], properties['crash_signal'],
   properties['crash_fatal_at'], properties['crash_layout_exception'], properties['objc_exception'],
   properties['crash_fault_near_null'], properties['crash_gpu_compositor_hang'], properties['$exception_list'], properties['crash_images']
 FROM telemetry.events
 WHERE event = '$exception' AND properties['source'] IN ('native_crash', 'helper_crash') AND ${since(hours)}
-  AND app_version IN (${quoted(versions)})`;
+  AND ${CRASHED} IN (${quoted(versions)})`;
 
 export const failuresSql = (versions, hours) => `SELECT app_version, os, distinct_id, event, properties['reason']
 FROM telemetry.events
@@ -249,7 +256,7 @@ export function report({ chosen, before, sections }, top = 12) {
     const share = events ? `${Math.round((100 * actionable) / events)}% of ${events} have an actionable cause` : "none";
     lines.push("", `== ${kind}: ${share}`);
     for (const c of causes.slice(0, top)) {
-      lines.push(`${String(c.people).padStart(4)}  ${rateText(c.per_1000).padStart(6)} (${rateText(c.before_per_1000)})  ${c.is_new ? "NEW " : ""}${c.os}  ${c.cause}${c.actionable ? "" : "  [no cause]"}`);
+      lines.push(`${String(c.people).padStart(4)}  ${rateText(c.per_1000).padStart(6)} (${rateText(c.before_per_1000)})  ${c.is_new ? "NEW " : ""}${c.os}  ${c.cause}${c.detail ? ` (at ${c.detail})` : ""}${c.actionable ? "" : "  [no cause]"}`);
     }
     if (causes.length > top) lines.push(`      … ${causes.length - top} more`);
   }
