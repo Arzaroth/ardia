@@ -95,6 +95,7 @@ pub mod glass_controls;
 mod liquid_glass;
 pub(crate) mod native_views;
 mod present_mode;
+mod renderer_health;
 mod snapshot;
 mod traffic_lights;
 mod underlay;
@@ -3270,6 +3271,7 @@ impl PlatformWindow for MacWindow {
             pending_presents: state
                 .unpresented_frames
                 .saturating_add(u32::try_from(state.deferred_presents.len()).unwrap_or(u32::MAX)),
+            renderer: Some(renderer_health::of(&state)),
         }
     }
 
@@ -3944,6 +3946,7 @@ impl PlatformWindow for MacWindow {
                 "traffic_light_stale_dropped": state.traffic_light_requests.stale_dropped(),
                 "layer": layer,
             },
+            "health": renderer_health::json(&renderer_health::of(&state)),
             "composited_groups": {
                 "frames": state.renderer.composited_frames(),
                 "shown": state.composited_groups.shown(),
