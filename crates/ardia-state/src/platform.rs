@@ -26,7 +26,7 @@ impl PlatformCapabilities {
     }
 
     pub const fn tab_containers(self) -> bool {
-        !matches!(self.0, Platform::Windows)
+        matches!(self.0, Platform::Mac | Platform::Linux | Platform::Windows)
     }
 
     pub const fn webkit_engine_option(self) -> bool {
@@ -182,7 +182,7 @@ mod tests {
         );
 
         let windows = PlatformProfile::for_os(Platform::Windows);
-        assert!(!windows.capabilities.tab_containers());
+        assert!(windows.capabilities.tab_containers());
         assert!(!windows.capabilities.webkit_engine_option());
         assert!(!windows.capabilities.copy_screenshot());
         assert!(!windows.capabilities.shared_folder_menus());
