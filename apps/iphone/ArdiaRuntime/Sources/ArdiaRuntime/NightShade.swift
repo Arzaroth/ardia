@@ -312,8 +312,9 @@ public final class NightShadeController {
     let source = NightShadeScript.source(start)
     let scripts = controller.userScripts
     guard !scripts.contains(where: { $0.source == source }) else { return }
+    let kept = scripts.filter { !$0.source.contains(NightShadeScript.marker) }
     controller.removeAllUserScripts()
-    for script in scripts where !script.source.contains(NightShadeScript.marker) { controller.addUserScript(script) }
+    for script in kept { controller.addUserScript(script) }
     let world = WKContentWorld.world(name: NightShadeScript.worldName)
     controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
   }
