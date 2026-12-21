@@ -45,22 +45,29 @@ fn the_extensions_more_menu_offers_link_and_unpacked(cx: &mut TestAppContext) {
     assert_eq!(titles, ["Add from a Link…", "Load Unpacked Extension…"]);
     host.set_menu_pick(Some(Some("link".into())));
     click(cx, handle.into(), "extensions-more");
+    let id = "abcdefghijklmnopabcdefghijklmnop";
+    cx.simulate_input(handle.into(), id);
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.run_until_parked();
+    let state = host.store().snapshot();
     assert!(
-        host.settings_calls()
-            .contains(&SettingsCall::AddExtensionFromLink(profile(&host)))
+        state
+            .tabs
+            .values()
+            .any(|tab| tab.profile_id == profile(&host)
+                && tab.url == ardia_state::extension_rules::web_store_detail_url(id))
     );
 }
 
 #[gpui::test]
 fn a_bad_store_link_shows_the_old_error_dialog(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
-    host.reply_to_settings(
-        "AddExtensionFromLink",
-        json!({"error": ardia_state::extension_rules::NOT_A_STORE_LINK}),
-    );
     host.set_menu_pick(Some(Some("link".into())));
     click(cx, handle.into(), "settings-pane:Profiles");
     send(cx, handle, "settings:sub:ext:more");
+    cx.simulate_input(handle.into(), "https://example.org/");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.run_until_parked();
     assert!(shown(cx, handle.into(), "extension-install-error"));
     send(cx, handle, "settings:sub:sheetSave");
     assert_eq!(sheet(cx, handle), None);

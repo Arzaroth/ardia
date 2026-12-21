@@ -477,38 +477,6 @@ impl AppCoordinator {
         reply
     }
 
-    fn add_extension_from_link(&self, profile: &ProfileId) -> CallReply {
-        let Some(asked) = crate::platform::dialogs::ask_extension_link() else {
-            return refused("adding extensions from a link isn't supported here yet");
-        };
-        let (answer, reply) = oneshot::channel();
-        let me = self.weak();
-        let profile = profile.clone();
-        let consent = crate::counted::token();
-        self.spawn(async move {
-            let Some(typed) = asked.await else {
-                let _ = answer.send(Ok(json!({})));
-                return;
-            };
-            let result = match ardia_state::extension_rules::web_store_extension_id(&typed) {
-                None => Err(ardia_state::extension_rules::NOT_A_STORE_LINK.to_owned()),
-                Some(id) => {
-                    if let Some(me) = me.upgrade() {
-                        ardia_telemetry::counts::counting_under(consent, || {
-                            me.open_in_extension_profile(
-                                &profile,
-                                &[ardia_state::extension_rules::web_store_detail_url(&id)],
-                            )
-                        });
-                    }
-                    Ok(json!({ "opened": id }))
-                }
-            };
-            let _ = answer.send(result);
-        });
-        reply
-    }
-
     fn choose_unpacked_extension(&self) -> CallReply {
         let chosen = self.choose_path(crate::path_picker::PathRequest::OpenFolder);
         let (answer, reply) = oneshot::channel();
@@ -646,9 +614,6 @@ impl AppCoordinator {
                 text,
             } => {
                 return self.save_user_filters_for_settings(profile, expected, text);
-            }
-            SettingsCall::AddExtensionFromLink(profile) => {
-                return self.add_extension_from_link(profile);
             }
             SettingsCall::ChooseUnpackedExtension(_) => {
                 return self.choose_unpacked_extension();
@@ -870,7 +835,6 @@ impl AppCoordinator {
                 | SettingsCall::RestoreHiddenElements { .. }
                 | SettingsCall::ReadUserFilters(_)
                 | SettingsCall::SaveUserFilters { .. }
-                | SettingsCall::AddExtensionFromLink(_)
                 | SettingsCall::ChooseUnpackedExtension(_) => Err("unreachable".to_owned()),
             };
             if let Some(me) = me.upgrade() {

@@ -3075,11 +3075,40 @@ pub fn pick_more(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    let settings_call = match choice {
-        "link" => SettingsCall::AddExtensionFromLink(profile),
-        "unpacked" => SettingsCall::ChooseUnpackedExtension(profile),
-        _ => return,
-    };
+    if choice == "link" {
+        let prompt = crate::TextPrompt {
+            title: "Add Extension from a Link".into(),
+            message: "Paste a Chrome Web Store link or extension ID.".into(),
+            value: String::new(),
+            placeholder: "chromewebstore.google.com/detail/…".into(),
+            confirm: "Open".into(),
+        };
+        let answer = crate::prompt_text(window, cx, &prompt);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(input)) = answer.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |view, window, cx| {
+                if let Some(id) = extension_rules::web_store_extension_id(&input) {
+                    view.open_url(
+                        extension_rules::web_store_detail_url(&id),
+                        Some(profile),
+                        cx,
+                    );
+                } else if let Some(sheet) =
+                    install_sheet_for(&Err(extension_rules::NOT_A_STORE_LINK.into()))
+                {
+                    open_sheet(view, sheet, &[], window, cx);
+                }
+            });
+        })
+        .detach();
+        return;
+    }
+    if choice != "unpacked" {
+        return;
+    }
+    let settings_call = SettingsCall::ChooseUnpackedExtension(profile);
     let reply = view.host.settings_call(settings_call);
     cx.spawn_in(window, async move |this, cx| {
         let result = reply

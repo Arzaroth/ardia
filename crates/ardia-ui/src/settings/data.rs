@@ -131,7 +131,6 @@ pub enum SettingsCall {
     StopWatch,
     ViewMyData,
     RevokeApproval(String),
-    AddExtensionFromLink(ProfileId),
     ChooseUnpackedExtension(ProfileId),
     InstallUnpackedExtension {
         profile: ProfileId,
@@ -159,7 +158,6 @@ impl SettingsCall {
             | SettingsCall::ImportPasswords(p)
             | SettingsCall::ExportPasswords(p)
             | SettingsCall::ExportBookmarks(p)
-            | SettingsCall::AddExtensionFromLink(p)
             | SettingsCall::ChooseUnpackedExtension(p)
             | SettingsCall::ReadUserFilters(p) => p,
             SettingsCall::RevealPassword { profile, .. }
@@ -234,7 +232,6 @@ impl SettingsCall {
             | SettingsCall::CardNumber { .. }
             | SettingsCall::ClearSiteData { .. }
             | SettingsCall::ExportBookmarks(_)
-            | SettingsCall::AddExtensionFromLink(_)
             | SettingsCall::ChooseUnpackedExtension(_)
             | SettingsCall::ReadUserFilters(_)
             | SettingsCall::ResetAnonymousId
