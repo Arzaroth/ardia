@@ -299,7 +299,6 @@ test("engine callbacks never give up on a busy bridge: no try_lock, and the read
   const app = "crates/ardia-app/src";
   const sources = rust(app).map((path) => [path, production(read(path))]);
   const allowed = new Map([
-    [`${app}/mac_switcher_keys.rs:mac_page_command`, "#12789"],
     [`${app}/policy.rs:escape_closes_little_ardia`, "defers the ask check and the close to the pump while the bridge is busy"],
   ]);
   const policy = production(read(`${app}/policy.rs`));
@@ -321,9 +320,15 @@ test("engine callbacks never give up on a busy bridge: no try_lock, and the read
     const body = block(code, new RegExp(`(fn ${name}\\([\\s\\S]*?\\n    \\}\\n)`), name);
     assert.doesNotMatch(body, /\bbridge\b/, `${name} reads the bridge, so a busy bridge drops the Escape or misplaces the tab`);
   }
+  const pageCommand = block(production(read(`${app}/mac_switcher_keys.rs`)), /(pub\(crate\) fn mac_page_command\([\s\S]*?\n\}\n)/, "mac_page_command");
+  assert.doesNotMatch(pageCommand, /\bbridge\b/, "mac_page_command reads the bridge, so a busy bridge drops returnToPinnedUrl from a focused page: read focused_link_frames");
+  assert.match(pageCommand, /app\.focused_link_frames\.contains_key\(/);
+  const editingText = block(production(read(`${app}/coordinator/ui_host.rs`)), /(fn page_editing_text\([\s\S]*?\n    \}\n)/, "page_editing_text");
+  assert.doesNotMatch(editingText, /\bbridge\b|\bengine_tab\(/, "page_editing_text answers a focused page's key, so it must read engine_tabs, never the bridge");
+  assert.doesNotMatch(production(read(`${app}/coordinator/bridge.rs`)), /\bfocused_link_frame\b/, "a focused link frame kept in the tab runtime needs the bridge to read: keep it in focused_link_frames");
   const unmirrored = sources.flatMap(([path, code]) => unmirroredEscapeFacts(code).map((line) => `${path}:${line}`));
   assert.deepEqual(unmirrored, [], "a popup, GPUI window, recoverable chrome or overlay hold changed without bridge.mirror_escape_facts, so Escape reads a stale fact");
-  const reassigned = sources.filter(([, code]) => /\bbridge\s*\.\s*(?:windows|tabs|profiles|closing_windows|escape_facts)\s*=[^=]/.test(code)).map(([path]) => path);
+  const reassigned = sources.filter(([, code]) => /\bbridge\s*\.\s*(?:windows|tabs|profiles|closing_windows|escape_facts|focused_link_frames)\s*=[^=]/.test(code)).map(([path]) => path);
   assert.deepEqual(reassigned, [], "replacing a mirrored bridge map detaches the coordinator's read index from it");
   const bridge = production(read(`${app}/coordinator/bridge.rs`));
   assert.match(bridge, /pub tabs: crate::maps::MirroredBiMap<TabId, EngineTabId>,/);
@@ -4956,7 +4961,7 @@ function checkDesktopRestart(source) {
   assert.match(body(`${app}/boot.rs`, "hosted_coordinator"), /RelaunchTarget::current\(/);
   assert.match(body(`${app}/page_overlays.rs`, "page_overlay_of"), /\*can_restart\s*=\s*bridge\.relaunch\.is_some\(\)/);
   assert.match(body(`${ui}/window/page_overlays.rs`, "crashed_page"), /LaunchFailed\s*\{\s*can_restart:\s*true\s*\}[\s\S]*"Restart Ardia"/);
-  for (const [path, name] of [["boot/shutdown", "shut_down_or_exit"], ["hosted_desktop/mod", "stop"]]) {
+  for (const [path, name] of [["boot/shutdown", "shut_down_or_exit"], ["hosted_desktop/mod", "let_go"]]) {
     assert.match(body(`${app}/${path}.rs`, name), /relaunch::if_chosen\(/);
   }
   for (const path of rust(app)) {
@@ -5461,4 +5466,81 @@ test("a desktop engine serves page views exactly when its host answers the nativ
     assert.match(withoutComments(read(path)), /take_keyboard_from_page\(/,
       `${path}: a find bar must take the keyboard from a page that holds it before focusing its field, or typing goes to the page`);
   }
+});
+
+function checkWindowsA11yReleasedOnDestroy(source) {
+  const windows = "third_party/gpui/gpui_windows/src";
+  const destroy = functionBody(production(source(`${windows}/events.rs`)), "handle_destroy_msg") ?? "";
+  assert.match(destroy, /^\{\s*release_a11y\(&self\.state\.a11y,\s*handle\);/,
+    "WM_DESTROY must drop the AccessKit adapter before anything else, or UI Automation reaches accesskit_windows' ClientToScreen unwrap on a dead HWND and aborts the app (#12842)");
+  const window = production(source(`${windows}/window.rs`));
+  const release = functionBody(window, "release_a11y") ?? "";
+  assert.match(release, /\.take\(\)/, "release_a11y must take the adapter out of the window state so its Context drops");
+  const dropped = release.indexOf("drop(released);");
+  const providersReleased = release.search(/UiaReturnRawElementProvider\(\s*hwnd,\s*WPARAM\(0\),\s*LPARAM\(0\),\s*None/);
+  assert.ok(providersReleased >= 0, "release_a11y must tell UI Automation to release the window's providers");
+  assert.ok(dropped >= 0 && dropped < providersReleased,
+    "release_a11y must drop the adapter before UI Automation releases the providers, or a late UIA call still reaches the dead HWND (#12842)");
+  const constructions = files(windows, (path) => path.endsWith(".rs"))
+    .flatMap((path) => [...production(source(path)).matchAll(/accesskit_windows::Adapter::new\(/g)].map(() => path));
+  assert.deepEqual(constructions, [`${windows}/window.rs`], "exactly one accesskit_windows adapter is built, in the window that WM_DESTROY releases");
+  const fields = files(windows, (path) => path.endsWith(".rs"))
+    .flatMap((path) => [...production(source(path)).matchAll(/:\s*(?:Option<\s*)?accesskit_windows::Adapter\b/g)].map(() => path));
+  assert.deepEqual(fields, [`${windows}/window.rs`], "only A11yState holds an accesskit_windows adapter");
+  assert.match(window, /struct A11yState\s*\{\s*pub\(crate\) adapter: accesskit_windows::Adapter,/, "A11yState owns the adapter");
+  const init = functionBody(window, "a11y_init") ?? "";
+  assert.match(init, /let adapter = accesskit_windows::Adapter::new\([\s\S]*\*self\.state\.a11y\.borrow_mut\(\) = Some\(A11yState \{\s*adapter,/,
+    "a11y_init must move the adapter it builds into the a11y slot that release_a11y empties");
+}
+
+test("a Windows window releases its AccessKit adapter as WM_DESTROY begins", () => {
+  checkWindowsA11yReleasedOnDestroy(read);
+  const events = "third_party/gpui/gpui_windows/src/events.rs";
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy((path) => path === events
+    ? read(path).replace("release_a11y(&self.state.a11y, handle);", "")
+    : read(path)), assert.AssertionError);
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy((path) => path.endsWith("gpui_windows/src/window.rs")
+    ? read(path).replace("None::<&windows::Win32::UI::Accessibility::IRawElementProviderSimple>", "&provider")
+    : read(path)), assert.AssertionError);
+  const inWindow = (edit) => (path) => path.endsWith("gpui_windows/src/window.rs") ? edit(read(path)) : read(path);
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy(inWindow((text) => text
+    .replace("    drop(released);\n    unsafe {\n        windows::Win32::UI::Accessibility::UiaReturnRawElementProvider(", "    unsafe {\n        windows::Win32::UI::Accessibility::UiaReturnRawElementProvider(")
+    .replace("            None::<&windows::Win32::UI::Accessibility::IRawElementProviderSimple>,\n        );\n    }\n    true", "            None::<&windows::Win32::UI::Accessibility::IRawElementProviderSimple>,\n        );\n    }\n    drop(released);\n    true"))), assert.AssertionError);
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy(inWindow((text) => text
+    .replace("        let activation_handler = A11yActivationHandler {\n            callback: callbacks.activation,", "        let kept = accesskit_windows::Adapter::new(accesskit_windows::HWND(self.0.hwnd.0), is_focused, A11yActionHandler(Box::new(|_| {})));\n        std::mem::forget(kept);\n        let activation_handler = A11yActivationHandler {\n            callback: callbacks.activation,"))), assert.AssertionError);
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy(inWindow((text) => text
+    .replace("pub(crate) struct A11yActivationHandler {", "pub(crate) struct KeptAdapter {\n    adapter: accesskit_windows::Adapter,\n}\n\npub(crate) struct A11yActivationHandler {"))), assert.AssertionError);
+});
+
+test("every DirectWrite glyph run is placed by its bidi level, so right-to-left text runs from its end (#12818)", () => {
+  const renderers = execFileSync("git", ["ls-files", "*.rs"], { cwd: root, encoding: "utf8" })
+    .split("\n")
+    .filter((path) => path && /fn DrawGlyphRun\(/.test(read(path)));
+  assert.ok(renderers.length, "a DirectWrite text renderer implements DrawGlyphRun");
+  for (const path of renderers) {
+    const draw = block(withoutComments(read(path)), /fn DrawGlyphRun\(([\s\S]*?)\n    fn Draw(?!GlyphRun)/, `${path} DrawGlyphRun`);
+    assert.match(draw, /glyphrun\.bidiLevel % 2 == 1/, `${path}: an odd bidi level runs right to left`);
+    assert.match(draw, /if pen\.right_to_left \{\s*glyphs\.reverse\(\);/, `${path}: right-to-left glyphs come out in visual order`);
+  }
+});
+
+test("the Mac Peek's Genie plays the numbers spec/peek-motion.md gives it", () => {
+  const genie = readFileSync(join(root, "crates/ardia-ui/src/content/peek_genie.rs"), "utf8");
+  const motion = readFileSync(join(root, "crates/ardia-ui/src/content/peek_motion.rs"), "utf8");
+  const spec = readFileSync(join(root, "spec/peek-motion.md"), "utf8");
+  const constant = (source, name) => {
+    const found = source.match(new RegExp(`pub const ${name}: [a-z0-9]+ = ([0-9.]+);`));
+    assert.ok(found, `${name} is defined`);
+    return Number(found[1]);
+  };
+  const percent = (value) => String(Math.round(value * 100));
+  const says = [
+    `${constant(genie, "GENIE_ROWS")} rows, ${constant(genie, "GENIE_COLUMNS")} columns`,
+    `${constant(genie, "GENIE_RESPONSE")} s at the middle row (${constant(genie, "GENIE_CLOSE_RESPONSE")} s closing)`,
+    `widened to ${percent(constant(genie, "GENIE_NECK_WIDTH"))} % of the card`,
+    `${percent(constant(genie, "BOTTOM_LINK_STAGGER"))} % strength below it`,
+    `a ${constant(motion, "SCRIM_RESPONSE")} s spring`,
+    `${constant(motion, "SOURCE_WIDTH")} × ${constant(motion, "SOURCE_HEIGHT")} pt`,
+  ];
+  assert.deepEqual(says.filter((text) => !spec.includes(text)), []);
 });

@@ -76,6 +76,7 @@ jobs:
       source_has_symbols: ${{ steps.plan.outputs.source_has_symbols }}
       source_has_intel: ${{ steps.plan.outputs.source_has_intel }}
       source_has_intel_zip: ${{ steps.plan.outputs.source_has_intel_zip }}
+      source_has_intel_dmg: ${{ steps.plan.outputs.source_has_intel_dmg }}
       source_has_intel_symbols: ${{ steps.plan.outputs.source_has_intel_symbols }}
       source_has_linux: ${{ steps.plan.outputs.source_has_linux }}
       source_has_linux_rpm: ${{ steps.plan.outputs.source_has_linux_rpm }}
@@ -112,74 +113,6 @@ jobs:
           if [ -f "$notes" ] && grep -q '^video:' "$notes"; then
             git sparse-checkout add apps/site/public/release-videos
           fi
-      - id: macos-coverage
-        if: inputs.from_run == ''
-        name: Check main push coverage for checks-macos
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          run_macos=true
-          tmp=$(mktemp -d "$RUNNER_TEMP/macos-cov.XXXXXX")
-          trap 'rm -rf "$tmp"' EXIT
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty' >"$tmp/checks_run" 2>/dev/null &
-          p1=$!
-          gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=packages/sync&per_page=1" --jq '.[0].sha // empty' >"$tmp/sync_sha" 2>/dev/null &
-          p2=$!
-          gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=packages/core-rs&per_page=1" --jq '.[0].sha // empty' >"$tmp/core_sha" 2>/dev/null &
-          p3=$!
-          wait "$p1" || true
-          wait "$p2" || true
-          wait "$p3" || true
-          checks_run=$(cat "$tmp/checks_run" 2>/dev/null || true)
-          sync_sha=$(cat "$tmp/sync_sha" 2>/dev/null || true)
-          core_sha=$(cat "$tmp/core_sha" 2>/dev/null || true)
-          if [ -n "$checks_run" ] && [ "$sync_sha" != "$GITHUB_SHA" ] && [ "$core_sha" != "$GITHUB_SHA" ]; then
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$checks_run/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name' >"$tmp/jobs" 2>/dev/null &
-            pj=$!
-            if [ -n "$sync_sha" ]; then
-              (
-                while IFS=$'\t' read -r rel_id rel_sha; do
-                  [ -n "$rel_id" ] && [ -n "$rel_sha" ] || continue
-                  cmp=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sync_sha...$rel_sha" --jq '.status // empty' 2>/dev/null || true)
-                  if [ "$cmp" != ahead ] && [ "$cmp" != identical ]; then
-                    continue
-                  fi
-                  sync_ran=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$rel_id/jobs?per_page=100" --jq '
-                    .jobs[] | select(.conclusion == "success") |
-                    if .name == "macos-tests (sync)" then .steps[] | select(.name == "Native sync tests")
-                    elif .name == "checks-macos" then .steps[] | select(.name == "Sync and root tests in parallel")
-                    else empty end | select(.conclusion == "success") | .name' 2>/dev/null || true)
-                  if [ -n "$sync_ran" ]; then
-                    echo ok
-                    break
-                  fi
-                done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=main&status=success&per_page=10" --jq '.workflow_runs[] | "\(.id)\t\(.head_sha)"' 2>/dev/null || true)
-              ) >"$tmp/sync_ok" &
-              ps=$!
-            else
-              echo ok >"$tmp/sync_ok"
-              ps=""
-            fi
-            if [ -n "$core_sha" ]; then
-              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/rust.yml/runs?head_sha=$core_sha&event=push&status=success&per_page=1" --jq '.workflow_runs[0].id // empty' >"$tmp/core_ok" 2>/dev/null &
-              pc=$!
-            else
-              echo ok >"$tmp/core_ok"
-              pc=""
-            fi
-            wait "$pj" || true
-            [ -z "$ps" ] || wait "$ps" || true
-            [ -z "$pc" ] || wait "$pc" || true
-            all_shards=true
-            for name in "repository, vouch and stale tests ("{1..4}"/4)"; do
-              grep -Fxq "$name" "$tmp/jobs" 2>/dev/null || { all_shards=false; break; }
-            done
-            if [ "$all_shards" = true ] && [ -s "$tmp/sync_ok" ] && [ -s "$tmp/core_ok" ]; then
-              run_macos=false
-            fi
-          fi
-          echo "run=$run_macos" >> "$GITHUB_OUTPUT"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -369,7 +302,7 @@ jobs:
             if [ -s "$promotion" ]; then
               grep -v '^tag_sha=' "$promotion"
             else
-              printf '%s\n' promoted=false source_run_id= source_has_symbols=false source_has_intel=false source_has_intel_zip=false source_has_intel_symbols=false source_has_linux=false source_has_linux_rpm=false source_has_linux_arm64=false source_has_windows=false
+              printf '%s\n' promoted=false source_run_id= source_has_symbols=false source_has_intel=false source_has_intel_zip=false source_has_intel_dmg=false source_has_intel_symbols=false source_has_linux=false source_has_linux_rpm=false source_has_linux_arm64=false source_has_windows=false
             fi
           } >> "$GITHUB_OUTPUT"
           {
@@ -379,6 +312,74 @@ jobs:
             echo "- Mac app: GPUI${GPUI_REF:+ at \`$GPUI_REF\`}"
             if [ "$IPHONE" = true ]; then echo "- iPhone: TestFlight's pinned version, $([ "$DRY_RUN" = true ] && echo "built and signed, not uploaded" || echo "sent to TestFlight's Internal group after the Mac release")"; fi
           } >> "$GITHUB_STEP_SUMMARY"
+      - id: macos-coverage
+        if: steps.plan.outputs.promoted != 'true'
+        name: Check main push coverage for checks-macos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_macos=true
+          tmp=$(mktemp -d "$RUNNER_TEMP/macos-cov.XXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty' >"$tmp/checks_run" 2>/dev/null &
+          p1=$!
+          gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=packages/sync&per_page=1" --jq '.[0].sha // empty' >"$tmp/sync_sha" 2>/dev/null &
+          p2=$!
+          gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=packages/core-rs&per_page=1" --jq '.[0].sha // empty' >"$tmp/core_sha" 2>/dev/null &
+          p3=$!
+          wait "$p1" || true
+          wait "$p2" || true
+          wait "$p3" || true
+          checks_run=$(cat "$tmp/checks_run" 2>/dev/null || true)
+          sync_sha=$(cat "$tmp/sync_sha" 2>/dev/null || true)
+          core_sha=$(cat "$tmp/core_sha" 2>/dev/null || true)
+          if [ -n "$checks_run" ] && [ "$sync_sha" != "$GITHUB_SHA" ] && [ "$core_sha" != "$GITHUB_SHA" ]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$checks_run/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name' >"$tmp/jobs" 2>/dev/null &
+            pj=$!
+            if [ -n "$sync_sha" ]; then
+              (
+                while IFS=$'\t' read -r rel_id rel_sha; do
+                  [ -n "$rel_id" ] && [ -n "$rel_sha" ] || continue
+                  cmp=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sync_sha...$rel_sha" --jq '.status // empty' 2>/dev/null || true)
+                  if [ "$cmp" != ahead ] && [ "$cmp" != identical ]; then
+                    continue
+                  fi
+                  sync_ran=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$rel_id/jobs?per_page=100" --jq '
+                    .jobs[] | select(.conclusion == "success") |
+                    if .name == "macos-tests (sync)" then .steps[] | select(.name == "Native sync tests")
+                    elif .name == "checks-macos" then .steps[] | select(.name == "Sync and root tests in parallel")
+                    else empty end | select(.conclusion == "success") | .name' 2>/dev/null || true)
+                  if [ -n "$sync_ran" ]; then
+                    echo ok
+                    break
+                  fi
+                done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=main&status=success&per_page=10" --jq '.workflow_runs[] | "\(.id)\t\(.head_sha)"' 2>/dev/null || true)
+              ) >"$tmp/sync_ok" &
+              ps=$!
+            else
+              echo ok >"$tmp/sync_ok"
+              ps=""
+            fi
+            if [ -n "$core_sha" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/rust.yml/runs?head_sha=$core_sha&event=push&status=success&per_page=1" --jq '.workflow_runs[0].id // empty' >"$tmp/core_ok" 2>/dev/null &
+              pc=$!
+            else
+              echo ok >"$tmp/core_ok"
+              pc=""
+            fi
+            wait "$pj" || true
+            [ -z "$ps" ] || wait "$ps" || true
+            [ -z "$pc" ] || wait "$pc" || true
+            all_shards=true
+            for name in "repository, vouch and stale tests ("{1..4}"/4)"; do
+              grep -Fxq "$name" "$tmp/jobs" 2>/dev/null || { all_shards=false; break; }
+            done
+            if [ "$all_shards" = true ] && [ -s "$tmp/sync_ok" ] && [ -s "$tmp/core_ok" ]; then
+              run_macos=false
+            fi
+          fi
+          echo "run=$run_macos" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: preflight
@@ -661,6 +662,18 @@ jobs:
           . .github/release/mac-setup.sh
           export ARDIA_ENGINE_CACHE="$RUNNER_TEMP/engines"
           start_bg engine "$GPUI_TREE/scripts/build-gpui-macos.sh" --release --print-framework
+          # shellcheck disable=SC2016
+          start_bg feed bash -c '
+            status=$(curl -sSL --retry 2 --connect-timeout 10 --max-time 25 -w "%{http_code}" -o "$1.part" "$2" 2>/dev/null || echo 000)
+            if [ "$status" = 200 ] && [ -s "$1.part" ]; then
+              mv "$1.part" "$1"
+            elif [ "$status" = 404 ]; then
+              rm -f "$1.part"
+              : > "$1.none"
+            else
+              rm -f "$1.part"
+            fi
+          ' _ "$prep/base-feed.xml" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml"
       - &mac-start-sources
         name: Check out release sources during engine and Rust setup
         if: steps.paths.outcome == 'success'
@@ -709,6 +722,8 @@ jobs:
             gpui-release-target-arm64-v4-true-${{ steps.xcode.outputs.build }}-${{ steps.cargo-inputs.outputs.hash }}-
             gpui-release-target-arm64-v4-${{ needs.preflight.outputs.cache_scope }}-${{ steps.xcode.outputs.build }}-
             gpui-release-target-arm64-v4-true-${{ steps.xcode.outputs.build }}-
+            gpui-release-target-arm64-v4-${{ needs.preflight.outputs.cache_scope }}-
+            gpui-release-target-arm64-v4-true-
       - id: metal
         env: &release-metal-env
           XCODE: ${{ steps.xcode.outputs.build }}
@@ -716,12 +731,20 @@ jobs:
         run: &release-metal |
           set -euo pipefail
           . .github/release/mac-setup.sh
+          if [[ -x scripts/ci/metal-fallback/xcrun ]]; then
+            echo "$GITHUB_WORKSPACE/scripts/ci/metal-fallback" >> "$GITHUB_PATH"
+          fi
           if [[ -n "$MATCHED" && -x scripts/ci/metal-fallback/xcrun ]] &&
             python3 -I scripts/ci/metal-inputs.py cached "$GPUI_TARGET_DIR/gpui-metal-inputs.sha256" --root "$GPUI_TREE" --profile "$METAL_PROFILE"; then
-            echo "$GITHUB_WORKSPACE/scripts/ci/metal-fallback" >> "$GITHUB_PATH"
             echo 0 > "$prep/metal.rc"
           else
             start_bg metal scripts/ci/metal-toolchain.sh
+            if [[ -x scripts/ci/metal-fallback/xcrun ]]; then
+              {
+                echo "ARDIA_METAL_STATUS_FILE=$prep/metal.rc"
+                echo "ARDIA_METAL_LOG_FILE=$prep/metal.log"
+              } >> "$GITHUB_ENV"
+            fi
           fi
       - &mac-fetch
         name: Finish Rust and fetch cold Cargo dependencies during setup
@@ -789,11 +812,18 @@ jobs:
       - *release-videos
       - name: Build
         env:
-          ARDIA_WAIT_FOR_METAL: "1"
+          GPUI_BUNDLE_MESSAGES: ${{ runner.temp }}/release-cargo.jsonl
         run: |
+          . .github/release/mac-setup.sh
+          wait_bg feed
           args=("$VERSION" --phase build)
           if [ "$DRY_RUN" = true ]; then args+=(--rc); fi
-          if ! curl -fsIL -o /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml"; then
+          if [ -s "$prep/base-feed.xml" ]; then
+            export APPCAST_BASE="$prep/base-feed.xml"
+          elif [ -f "$prep/base-feed.xml.none" ]; then
+            echo "::notice::the latest release has no appcast.xml: this release starts it"
+            export APPCAST_BASE=none
+          elif ! curl -fsIL -o /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml"; then
             echo "::notice::the latest release has no appcast.xml: this release starts it"
             export APPCAST_BASE=none
           fi
@@ -805,6 +835,7 @@ jobs:
         run: |
           set -euo pipefail
           . .github/release/mac-setup.sh
+          if [ -n "${ARDIA_METAL_STATUS_FILE:-}" ] && [ ! -f "$RUNNER_TEMP/metal-toolchain.ready" ]; then wait_bg metal; fi
           if [ -n "${ARDIA_SWIFT_SHIMS:-}" ]; then wait_bg swift; fi
           wait_bg symbols
           cat "$prep/symbols.out"
@@ -825,11 +856,16 @@ jobs:
           XCODE: ${{ steps.xcode.outputs.build }}
         run: &prepare-release-cache |
           set -euo pipefail
-          (cd "$GPUI_TREE" && python3 -I "$GITHUB_WORKSPACE/scripts/ci/gpui-cache-times.py" record "$PORT_SHA" "$GPUI_TARGET_DIR/gpui-source-times.json")
+          (cd "$GPUI_TREE" && python3 -I "$GITHUB_WORKSPACE/scripts/ci/gpui-cache-times.py" record "$PORT_SHA" "$GPUI_TARGET_DIR/gpui-source-times.json") &
+          times_pid=$!
+          if [ -n "${RUNNER_TEMP:-}" ] && [ -s "$RUNNER_TEMP/release-cargo.jsonl" ]; then
+            python3 -I scripts/ci/gpui-tests.py prune-release "$RUNNER_TEMP/release-cargo.jsonl" "$GPUI_TARGET_DIR" "$METAL_PROFILE"
+          fi
           python3 -I scripts/ci/metal-inputs.py record "$GPUI_TARGET_DIR/gpui-metal-inputs.sha256" --root "$GPUI_TREE" --profile "$METAL_PROFILE"
           rm -f "$GPUI_TARGET_DIR/$METAL_PROFILE/ardia" "$GPUI_TARGET_DIR/$METAL_PROFILE/libardia_app.rlib"
           find "$GPUI_TARGET_DIR" -type d \( -name incremental -o -name doc -o \( -name '*.dSYM' ! -name ardia.dSYM ! -name 'ardia-*.dSYM' \) \) -prune -exec rm -rf {} +
           find "$GPUI_TARGET_DIR" -type f \( -name '*.d' -o -name '*.rcgu.o' \) -delete
+          wait "$times_pid"
       - id: save-gpui-cache
         if: ${{ success() && steps.gpui-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1178,7 +1214,6 @@ jobs:
           mkdir -p "$DIST/export"
           . scripts/lib/releases.sh
           stem="$(mac_asset_stem "$VERSION")"
-          if [ "$ARDIA_ARCH" = x86_64 ]; then test -s "$DIST/$stem.dmg"; fi
           ditto -x -k "$DIST/$stem.zip" "$DIST/export" &
           unpack_pid=$!
           sdk="$(scripts/release/sparkle.sh)"
@@ -1461,6 +1496,7 @@ jobs:
             exit 0
           fi
           echo "ARDIACORE_ENGINE_TABLE=$table" >> "$GITHUB_ENV"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
           echo "available=true" >> "$GITHUB_OUTPUT"
       - id: paths
         if: steps.engine.outputs.available == 'true'
@@ -1478,17 +1514,39 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PORT_SHA: ${{ needs.preflight.outputs.port_sha }}
+          ENGINE_KEY: ${{ steps.engine.outputs.key }}
         run: |
           set -euo pipefail
           . .github/release/mac-setup.sh
           [ -f "$GPUI_TREE/crates/ardia-app/Cargo.toml" ] || { echo "::error::no crates/ardia-app at the port commit"; exit 1; }
-          key=$("$GPUI_TREE/engine/engine-key.sh" --platform macos)
-          git cat-file -e "$PORT_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth 1 origin "$PORT_SHA"
-          release_key=$(engine/engine-key.sh --platform macos "$PORT_SHA")
-          [ "$release_key" = "$key" ] || { echo "::error::the release checkout keys the port commit $PORT_SHA as ${release_key:0:12}, the port keys itself ${key:0:12}"; exit 1; }
+          key="${ENGINE_KEY:-$("$GPUI_TREE/engine/engine-key.sh" --platform macos)}"
+          if [ "$PORT_SHA" != "$GITHUB_SHA" ]; then
+            git cat-file -e "$PORT_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth 1 origin "$PORT_SHA"
+            release_key=$(engine/engine-key.sh --platform macos "$PORT_SHA")
+            [ "$release_key" = "$key" ] || { echo "::error::the release checkout keys the port commit $PORT_SHA as ${release_key:0:12}, the port keys itself ${key:0:12}"; exit 1; }
+          fi
           echo "ARDIACORE_FRAMEWORK_ENGINE=$key" >> "$GITHUB_ENV"
           export ARDIA_ENGINE_CACHE="$RUNNER_TEMP/engines"
           start_bg engine "$GITHUB_WORKSPACE/scripts/build-gpui-macos.sh" --release --arch x86_64 --engine-commit "$PORT_SHA" --print-framework
+          # shellcheck disable=SC2016
+          start_bg feed bash -c '
+            fetch() {
+              status=$(curl -sSL --retry 2 --connect-timeout 10 --max-time 25 -w "%{http_code}" -o "$1.part" "$2" 2>/dev/null || echo 000)
+              if [ "$status" = 200 ] && [ -s "$1.part" ]; then
+                mv "$1.part" "$1"
+              elif [ "$status" = 404 ]; then
+                rm -f "$1.part"
+                : > "$1.none"
+              else
+                rm -f "$1.part"
+              fi
+            }
+            fetch "$1" "$2" &
+            p1=$!
+            fetch "$3" "$4" &
+            p2=$!
+            wait "$p1" "$p2"
+          ' _ "$prep/base-feed.xml" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast-x86_64.xml" "$prep/arm64-feed.xml" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml"
       - *mac-start-sources
       - id: rustup-cache
         if: steps.engine.outputs.available == 'true' && steps.cargo-inputs.outputs.channel != ''
@@ -1518,6 +1576,8 @@ jobs:
             gpui-release-target-x86_64-v3-true-${{ steps.xcode.outputs.build }}-${{ steps.cargo-inputs.outputs.hash }}-
             gpui-release-target-x86_64-v3-${{ needs.preflight.outputs.cache_scope }}-${{ steps.xcode.outputs.build }}-
             gpui-release-target-x86_64-v3-true-${{ steps.xcode.outputs.build }}-
+            gpui-release-target-x86_64-v3-${{ needs.preflight.outputs.cache_scope }}-
+            gpui-release-target-x86_64-v3-true-
       - id: metal
         if: steps.engine.outputs.available == 'true'
         env: *release-metal-env
@@ -1560,12 +1620,22 @@ jobs:
           echo "- Intel Mac: GPUI port \`$(git -C "$GPUI_TREE" rev-parse HEAD)\`, engine \`${key:0:12}\` (mac-x64)" >> "$GITHUB_STEP_SUMMARY"
       - *release-videos
       - name: Build
-        env:
-          ARDIA_WAIT_FOR_METAL: "1"
         if: steps.engine.outputs.available == 'true'
+        env:
+          GPUI_BUNDLE_MESSAGES: ${{ runner.temp }}/release-cargo.jsonl
         run: |
+          . .github/release/mac-setup.sh
+          wait_bg feed
           args=("$VERSION" --phase build)
           if [ "$DRY_RUN" = true ]; then args+=(--rc); fi
+          if [ -s "$prep/base-feed.xml" ]; then
+            export APPCAST_BASE="$prep/base-feed.xml"
+          elif [ -f "$prep/base-feed.xml.none" ]; then
+            export APPCAST_BASE=none
+          fi
+          if [ -s "$prep/arm64-feed.xml" ]; then
+            export APPCAST_FLOOR_BASE="file://$prep/arm64-feed.xml"
+          fi
           scripts/release.sh "${args[@]}"
       - *mac-verify
       - *mac-archive
@@ -1636,6 +1706,13 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
+          name: intel-release-dmg
+          path: ${{ steps.paths.outputs.dist }}/Ardia-${{ inputs.version }}-x86_64.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
           name: intel-release-symbols
           path: |
             ${{ steps.paths.outputs.dist }}/Ardia-${{ inputs.version }}-x86_64-symbols.tar.xz
@@ -1647,7 +1724,6 @@ jobs:
         with:
           name: intel-release-meta
           path: |
-            ${{ steps.paths.outputs.dist }}/Ardia-${{ inputs.version }}-x86_64.dmg
             ${{ steps.paths.outputs.dist }}/base-feed.xml
             ${{ steps.paths.outputs.dist }}/headline.txt
             ${{ steps.paths.outputs.dist }}/notes-body.md
@@ -1698,7 +1774,6 @@ jobs:
         with:
           name: intel-release
           path: |
-            ${{ steps.paths.outputs.dist }}/Ardia-${{ inputs.version }}-x86_64.dmg
             ${{ steps.paths.outputs.dist }}/*.delta
             ${{ steps.paths.outputs.dist }}/appcast-x86_64.xml
             ${{ steps.paths.outputs.dist }}/release-notes.md
@@ -2184,6 +2259,7 @@ jobs:
           HAS_SYMBOLS: ${{ needs.preflight.outputs.promoted != 'true' || needs.preflight.outputs.source_has_symbols == 'true' }}
           HAS_INTEL: &publish-intel ${{ (needs.intel-sign-package.result == 'success' && needs.intel-appcast-deltas.result == 'success' && needs.intel-launch.result == 'success') || (needs.preflight.outputs.promoted == 'true' && needs.preflight.outputs.source_has_intel == 'true') }}
           HAS_INTEL_ZIP: ${{ (needs.intel-sign-package.result == 'success' && needs.intel-appcast-deltas.result == 'success' && needs.intel-launch.result == 'success') || (needs.preflight.outputs.promoted == 'true' && needs.preflight.outputs.source_has_intel_zip == 'true') }}
+          HAS_INTEL_DMG: ${{ (needs.intel-sign-package.result == 'success' && needs.intel-appcast-deltas.result == 'success' && needs.intel-launch.result == 'success') || (needs.preflight.outputs.promoted == 'true' && needs.preflight.outputs.source_has_intel_dmg == 'true') }}
           HAS_INTEL_SYMBOLS: ${{ (needs.intel-sign-package.result == 'success' && needs.intel-appcast-deltas.result == 'success' && needs.intel-launch.result == 'success') || (needs.preflight.outputs.promoted == 'true' && needs.preflight.outputs.source_has_intel_symbols == 'true') }}
           HAS_LINUX: ${{ needs.linux.result == 'success' || needs.preflight.outputs.source_has_linux == 'true' }}
           HAS_LINUX_UPDATE: ${{ (needs.linux.result == 'success' && needs.linux-sign.result == 'success') || needs.preflight.outputs.source_has_linux == 'true' }}
@@ -2211,6 +2287,7 @@ jobs:
           if [ "$HAS_INTEL" = true ]; then
             fetch intel-release "dist/$VERSION-x86_64" 1
             [ "$HAS_INTEL_ZIP" != true ] || fetch intel-release-zip "dist/$VERSION-x86_64" 1
+            [ "$HAS_INTEL_DMG" != true ] || fetch intel-release-dmg "dist/$VERSION-x86_64" 1
             [ "$HAS_INTEL_SYMBOLS" != true ] || fetch intel-release-symbols "dist/$VERSION-x86_64" 1
           fi
           [ "$HAS_LINUX" != true ] || fetch linux "dist/$VERSION/linux" 1
@@ -2367,6 +2444,7 @@ jobs:
               grep -Fxq "gpui port $PORT_SHA" "$dist/provenance.txt" || { echo "::error::promoted Intel provenance.txt does not match gpui port $PORT_SHA"; exit 1; }
               grep -Fq "Signed with Developer ID and notarized by Apple:" "$dist/release-notes.md" || { echo "::error::promoted Intel dry run was not notarized"; exit 1; }
             fi
+            [ -f "$dist/Ardia-$VERSION-x86_64.dmg" ] && [ -s "$dist/Ardia-$VERSION-x86_64.dmg" ] || { echo "::error::the assembled Intel release has no Ardia-$VERSION-x86_64.dmg"; exit 1; }
             for file in "dist/$VERSION-x86_64/Ardia-$VERSION-x86_64-symbols.tar.xz" "dist/$VERSION-x86_64/Ardia-$VERSION-x86_64-uuids.txt"; do
               [ -f "$file" ] && [ -s "$file" ] || { echo "::error::the intel-release artifact has no $(basename "$file"), so the Intel app would ship without its symbols"; exit 1; }
             done

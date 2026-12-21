@@ -328,6 +328,11 @@
       "iphone": "desktop-only:desktop-windowing",
       "android": "desktop-only:desktop-windowing"
     },
+    "cliRemoteControl": {
+      "desktop": "implemented",
+      "iphone": "desktop-only:desktop-cli-and-automation",
+      "android": "desktop-only:desktop-cli-and-automation"
+    },
     "closedTopAppTiles": {
       "desktop": "implemented",
       "iphone": "desktop-only:desktop-sidebar-and-toolbar-layout",
@@ -358,6 +363,11 @@
       "desktop": "implemented",
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",
       "android": "desktop-only:desktop-pointer-and-keyboard-ux"
+    },
+    "commandBarSwitchToTab": {
+      "desktop": "implemented",
+      "iphone": "tracked:#12925",
+      "android": "tracked:#12925"
     },
     "commandScrollZoom": {
       "desktop": "implemented",

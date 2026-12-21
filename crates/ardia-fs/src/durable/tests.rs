@@ -344,6 +344,27 @@ fn a_refused_save_is_tried_again_and_flush_waits_for_it() {
 }
 
 #[test]
+fn a_path_flush_never_waits_on_another_paths_refused_save() {
+    let dir = tempfile::tempdir().expect("dir");
+    let stuck = dir.path().join("stuck.json");
+    let mine = dir.path().join("mine.json");
+    let held = refuse_writes_to(&stuck);
+    let writer = Writer::new(replace_durably);
+    writer.submit(stuck.clone(), b"{stuck}".to_vec().into(), Options::PLAIN);
+    writer.submit(mine.clone(), b"{mine}".to_vec().into(), Options::PLAIN);
+    assert!(
+        writer.flush_path(&mine, Duration::from_secs(10)),
+        "another file's refused save held this file's flush"
+    );
+    assert_eq!(read(&mine), b"{mine}");
+    assert!(writer.is_pending(&stuck), "the refused save is still owed");
+    assert!(!writer.flush(Duration::from_millis(50)));
+    drop(held);
+    assert!(writer.flush_path(&stuck, Duration::from_secs(10)));
+    assert_eq!(read(&stuck), b"{stuck}");
+}
+
+#[test]
 fn saves_to_different_files_never_wait_on_each_other_and_all_land() {
     let dir = tempfile::tempdir().expect("dir");
     for n in 0..20u32 {
@@ -353,12 +374,10 @@ fn saves_to_different_files_never_wait_on_each_other_and_all_land() {
             Options::PLAIN,
         );
     }
-    assert!(flush(Duration::from_secs(10)));
     for n in 0..20u32 {
-        assert_eq!(
-            read(&dir.path().join(format!("{n}.json"))),
-            format!("{{{n}}}").as_bytes()
-        );
+        let path = dir.path().join(format!("{n}.json"));
+        assert!(flush_path(&path, Duration::from_secs(10)));
+        assert_eq!(read(&path), format!("{{{n}}}").as_bytes());
     }
 }
 
@@ -641,4 +660,58 @@ fn an_inline_flush_stops_at_its_deadline_between_saves() {
         started.elapsed()
     );
     assert!(writer.flush(Duration::from_secs(10)));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_reader_holding_the_file_never_fails_its_replacement() {
+    use std::io::Read;
+    for options in [
+        Options::PLAIN,
+        Options::keeping_backup(|bytes: &[u8]| !bytes.is_empty()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("kv.json");
+        replace(&target, b"old", options).unwrap();
+        replace(&target, b"older", options).unwrap();
+        let mut reader = File::open(&target).unwrap();
+        let backup = backup_path(&target).unwrap();
+        let backup_reader = File::open(&backup).ok();
+        replace_durably(&target, b"new", options)
+            .expect("a reader holding the file never fails the write");
+        let mut held = String::new();
+        reader.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "older", "the reader keeps the bytes it opened");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        drop(backup_reader);
+        drop(reader);
+        replace_durably(&target, b"newest", options).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"newest");
+    }
+}
+
+#[test]
+fn a_flush_that_fails_after_the_rename_still_counts_as_published() {
+    for options in [
+        Options::PLAIN,
+        Options::keeping_backup(|bytes: &[u8]| !bytes.is_empty()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("kv.json");
+        replace(&target, b"old", options).unwrap();
+        let _refusal = refuse_settling_after_publishing(&target);
+        replace(&target, b"new", options)
+            .expect("once the new bytes are published an ordinary replace keeps its contract");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        replace_durably(&target, b"newest", options)
+            .expect_err("a durable replace reports the flush that failed after publishing");
+        assert_eq!(std::fs::read(&target).unwrap(), b"newest");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(TEMP_PREFIX))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
 }

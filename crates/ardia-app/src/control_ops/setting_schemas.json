@@ -201,6 +201,15 @@
   "synced": true
  },
  {
+  "key": "commandBarSwitchToTab",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "showSelectionSearch",
   "schema": {
    "type": "boolean"
@@ -1235,6 +1244,16 @@
   "default": false,
   "writable": false,
   "why": "cliPrivateWindows is set with nothing: a program can't let itself into private windows",
+  "synced": false
+ },
+ {
+  "key": "cliRemoteControl",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": false,
+  "why": "cliRemoteControl is set with nothing: a program can't enable remote control on its own",
   "synced": false
  },
  {

@@ -45,6 +45,8 @@ on:
       - ".github/actions/rust-cache-save/**"
       - ".github/actions/tune-runner/**"
       - ".github/actions/ubo/**"
+      - ".github/actions/ubo-seed/**"
+      - "scripts/ubo/**"
       - "scripts/ci/free-disk.sh"
       - "scripts/ci/tune-runner.sh"
   push:
@@ -584,7 +586,7 @@ jobs:
         run: *prepare_binary_tools
       - id: apt-meta
         run: |
-          echo "key=apt-v2-ubuntu-24.04-${{ env.MACHINE }}-linux-release-${{ matrix.lane }}-$(( $(date +%s) / (6 * 86400) ))" >> "$GITHUB_OUTPUT"
+          echo "key=apt-v2-ubuntu-24.04-${{ env.MACHINE }}-linux-release-${{ matrix.lane == 'appimage' && 'deb' || matrix.lane }}-$(( $(date +%s) / (6 * 86400) ))" >> "$GITHUB_OUTPUT"
           echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
       - id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1114,6 +1116,7 @@ jobs:
             /crates/ardia-app/src/linux_update_kind.rs
             /crates/ardia-app/src/sync_engine/actions/platform/linux_reauth.rs
             /crates/ardia-app/tests/refusal_dialog_attached.rs
+            /crates/ardia-app/resources/ubo.sh
             /crates/ardia-ui/preview.rs
             /engine/ardiacore-linux/content-blocker/
             /engine/ardiacore-linux/src/ardia/linux/ac_linux_import_readers.cc
@@ -1193,7 +1196,7 @@ jobs:
           logs="$RUNNER_TEMP/script-test-logs"
           mkdir -p "$logs"
           (
-            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/reauth-check.test.mjs scripts/linux/release-assets.test.mjs scripts/linux/browser-slot.test.mjs scripts/verify-packaged-features.test.mjs
+            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/reauth-check.test.mjs scripts/linux/keyring-session.test.mjs scripts/linux/release-assets.test.mjs scripts/linux/browser-slot.test.mjs scripts/verify-packaged-features.test.mjs
           ) >"$logs/node.log" 2>&1 &
           node_pid=$!
           (
@@ -1264,6 +1267,7 @@ jobs:
           sparse-checkout: |
             /.github/actions/tune-runner/
             /.github/actions/ubo/
+            /.github/actions/ubo-seed/
             /apps/browser/assets/offline-game/
             /apps/browser/assets/offline-game-pipeline/
             /apps/cli/install.sh
@@ -1278,6 +1282,7 @@ jobs:
             /scripts/ci/free-disk.sh
             /scripts/ci/tune-runner.sh
             /scripts/linux/
+            /scripts/ubo/
             /scripts/lib/instance.mjs
             /scripts/lib/launchEnv.mjs
             /scripts/lib/pid.mjs
@@ -1393,6 +1398,12 @@ jobs:
           if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+      - name: Precompile uBlock Origin
+        uses: ./.github/actions/ubo-seed
+        with:
+          out_dir: ${{ runner.temp }}/gpui-ubo
+          chrome: ${{ steps.prep.outputs.engine_dir }}/chrome
+          save: ${{ steps.ubo.outputs.cache_hit != 'true' && matrix.display == 'X11' }}
       - name: Package Linux GPUI (CI)
         id: ci-package
         run: |
@@ -1470,7 +1481,7 @@ jobs:
             export HOME="$RUNNER_TEMP/$kind-home" XDG_RUNTIME_DIR="$RUNNER_TEMP/$kind-runtime"
             unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
             mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" || exit 1
-            run_timed "$kind" timeout -k 30s 10m dbus-run-session -- node scripts/linux/smoke-gpui.mjs "${smoke_args[@]}"
+            run_timed "$kind" timeout -k 30s 10m scripts/linux/keyring-session node scripts/linux/smoke-gpui.mjs "${smoke_args[@]}"
           ) &
           smoke_pid=$!
           reauth_rc=""
@@ -1484,20 +1495,22 @@ jobs:
               reauth_rc=1
               login_password=""
             fi
-            for format in tar appimage; do
-              reauth_package="$package"
-              if [ "$format" = appimage ]; then
-                reauth_package="$out/Ardia-$VERSION-linux-$CPU.AppImage"
-              fi
-              [ -f "$reauth_package" ] || continue
-              (
-                export ARDIA_LOGIN_PASSWORD="$login_password"
+            (
+              export ARDIA_LOGIN_PASSWORD="$login_password"
+              failed=0
+              for format in tar appimage; do
+                reauth_package="$package"
+                if [ "$format" = appimage ]; then
+                  reauth_package="$out/Ardia-$VERSION-linux-$CPU.AppImage"
+                fi
+                [ -f "$reauth_package" ] || continue
                 export TMPDIR="$RUNNER_TEMP/reauth-tmp-$format"
                 mkdir -p "$TMPDIR" && chmod 700 "$TMPDIR"
-                run_timed "reauth-$format" timeout -k 30s 4m node scripts/linux/reauth-check.mjs --package "$reauth_package" --out "$RUNNER_TEMP/reauth/$format"
-              ) &
-              reauth_pids+=("$!")
-            done
+                run_timed "reauth-$format" timeout -k 30s 4m node scripts/linux/reauth-check.mjs --package "$reauth_package" --out "$RUNNER_TEMP/reauth/$format" || failed=1
+              done
+              exit "$failed"
+            ) &
+            reauth_pids+=("$!")
           fi
           wait "$smoke_pid" || smoke_rc=$?
           if [ "${#reauth_pids[@]}" -gt 0 ]; then
@@ -1728,15 +1741,23 @@ jobs:
             mkdir -p "$distro"
             mount="$distro:/var/cache/$cache"
             prepared="ardia-install-$SUITE"
+            rm -f "$logs/distro.status" "$logs/distro.status.part"
             (
-              for attempt in 1 2 3; do
-                docker pull -q "$image" && break
-                [ "$attempt" != 3 ] || exit 1
-                sleep $((attempt * 10))
-              done
-              trap 'docker rm -f "$prepared" >/dev/null 2>&1 || true' EXIT
-              docker run --name "$prepared" -e ARDIA_DNF_CACHE_HIT -v "$mount" -v "$PWD/scripts/linux/install-test-deps.sh:/deps.sh:ro" "$image" bash /deps.sh "$FAMILY"
-              docker commit --change 'ENV ARDIA_TOOLS_READY=1' "$prepared" "$prepared"
+              rc=0
+              bash -euo pipefail -s -- "$image" "$prepared" "$mount" "$FAMILY" <<'DISTRO' || rc=$?
+                image=$1 prepared=$2 mount=$3 family=$4
+                for attempt in 1 2 3; do
+                  docker pull -q "$image" && break
+                  [ "$attempt" != 3 ] || exit 1
+                  sleep $((attempt * 10))
+                done
+                trap 'docker rm -f "$prepared" >/dev/null 2>&1 || true' EXIT
+                docker run --name "$prepared" -e ARDIA_DNF_CACHE_HIT -v "$mount" -v "$PWD/scripts/linux/install-test-deps.sh:/deps.sh:ro" "$image" bash /deps.sh "$family"
+                docker commit --change 'ENV ARDIA_TOOLS_READY=1' "$prepared" "$prepared"
+          DISTRO
+              echo "$rc" >"$logs/distro.status.part"
+              mv "$logs/distro.status.part" "$logs/distro.status"
+              exit "$rc"
             ) >"$logs/distro.log" 2>&1 &
             distro_pid=$!
           fi
@@ -1818,16 +1839,21 @@ jobs:
           for entry in "${pull_pids[@]}"; do
             if wait "${entry%%:*}"; then prefetched+=("${entry#*:}"); fi
           done
-          if [ "$SUITE" != deb ]; then
+          if [ "$SUITE" != deb ] && [ "$FAMILY" != rpm ]; then
             rc=0
             wait "$distro_pid" || rc=$?
             cat "$logs/distro.log"
-            if [ "$FAMILY" = rpm ] || [ "$has_loader" = true ]; then
+            if [ "$has_loader" = true ]; then
               [ "$rc" = 0 ] || exit "$rc"
               prefetched+=("$prepared")
               export ARDIA_RPM_CACHE_MOUNT="$mount"
               echo "tested=true" >> "$GITHUB_OUTPUT"
             fi
+          elif [ "$FAMILY" = rpm ]; then
+            prefetched+=("$prepared")
+            export ARDIA_RPM_CACHE_MOUNT="$mount"
+            export ARDIA_RPM_PREPARED_WAIT_FILE="$logs/distro.status"
+            export ARDIA_RPM_PREPARED_LOG="$logs/distro.log"
           fi
           export ARDIA_PREFETCHED_IMAGES="${prefetched[*]}"
           case "$SUITE" in
@@ -1838,6 +1864,8 @@ jobs:
               ;;
             rpm-*)
               timeout -k 1m 25m scripts/linux/rpm-install-test.sh "$out/Ardia-$VERSION-linux-$CPU.rpm" "$prepared"
+              wait "$distro_pid" || true
+              echo "tested=true" >> "$GITHUB_OUTPUT"
               ;;
             flatpak-ubuntu)
               flatpak_rc=0
