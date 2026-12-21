@@ -264,6 +264,64 @@ fn a_server_that_never_starts_still_stops_control_after_its_retries() {
 }
 
 #[test]
+fn turning_control_off_and_on_again_starts_a_fresh_retry_budget() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let dir = tempfile::tempdir().expect("data");
+    let run = launch(dir.path(), false);
+    person(&run.app, true);
+    run.pump();
+    for _ in 0..super::stops::SLOW_START_RETRIES {
+        run.engine_says("off", Some(DEADLINE));
+    }
+    assert!(run.control_on(), "every retry so far kept control on");
+    person(&run.app, false);
+    run.pump();
+    person(&run.app, true);
+    run.pump();
+    let asked = run.starts_asked();
+    run.engine_says("off", Some(DEADLINE));
+    assert!(
+        run.control_on(),
+        "the person's new On gets its own retries before the engine ever reported on"
+    );
+    assert!(!run.inferred());
+    assert_eq!(run.starts_asked(), asked + 1);
+}
+
+#[test]
+fn a_change_committed_before_the_retry_is_queued_wins_over_it() {
+    for (later, sent_after) in [
+        (vec![false], vec![false]),
+        (vec![false, true], vec![false, true]),
+    ] {
+        let mut book = super::ProgramControlBook::default();
+        book.want(true, None);
+        let first = book.next_send().expect("the first On");
+        book.settle(
+            first.request,
+            &json!({ "state": "starting", "generation": 1 }),
+        );
+        let applied =
+            book.server_changed(&json!({ "state": "off", "generation": 1, "reason": DEADLINE }));
+        let stop = applied.stop.expect("a missed start deadline");
+        for on in &later {
+            assert!(book.want(*on, None), "{later:?} lands first");
+        }
+        assert!(
+            !book.retries_slow_start(&stop, None),
+            "{later:?}: a deadline from an earlier request never queues an On"
+        );
+        let sent: Vec<bool> = std::iter::from_fn(|| book.next_send())
+            .map(|send| send.on)
+            .collect();
+        assert_eq!(
+            sent, sent_after,
+            "{later:?}: the engine hears only the person"
+        );
+    }
+}
+
+#[test]
 fn only_a_missed_start_deadline_is_retried() {
     for reason in [
         "Couldn't listen on 127.0.0.1.",

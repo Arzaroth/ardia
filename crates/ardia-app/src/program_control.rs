@@ -35,7 +35,6 @@ pub struct ProgramControlBook {
     drags_ended: DragsEnded,
     statuses_applied: u64,
     last_status: Option<StatusShown>,
-    slow_start_retries: u8,
 }
 
 #[derive(Debug, PartialEq)]
@@ -101,6 +100,7 @@ pub struct ControlWrites {
     applied_on: Option<bool>,
     queue: VecDeque<Queued>,
     latest_request: u64,
+    slow_start_retries: u8,
 }
 
 impl ControlWrites {
@@ -109,6 +109,7 @@ impl ControlWrites {
             return false;
         }
         let first = self.applied_on.replace(on).is_none();
+        self.slow_start_retries = 0;
         self.latest_request += 1;
         self.queue.push_back(Queued {
             request: self.latest_request,
@@ -478,7 +479,7 @@ impl ProgramControlBook {
             self.stop_reason = None;
         }
         if on {
-            self.slow_start_retries = 0;
+            self.writes.lock().slow_start_retries = 0;
         }
         let keeps_stop_reason = reason.is_none() && self.stop_reason.is_some();
         let kept_stop_reason = keeps_stop_reason && !self.stop_reason_kept;

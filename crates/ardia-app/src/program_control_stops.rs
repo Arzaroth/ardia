@@ -8,12 +8,14 @@ pub(crate) const SLOW_START_RETRIES: u8 = 3;
 impl ProgramControlBook {
     pub fn retries_slow_start(&mut self, stop: &ControlStop, consent: Option<Consent>) -> bool {
         let slow_start = ControlStopKind::of(&stop.reason) == ControlStopKind::Deadline;
-        if !slow_start || self.slow_start_retries >= SLOW_START_RETRIES {
-            self.slow_start_retries = 0;
+        let mut writes = self.writes.lock();
+        let still_authorised =
+            writes.latest_request == stop.authorised_by && writes.applied_on == Some(true);
+        if !slow_start || !still_authorised || writes.slow_start_retries >= SLOW_START_RETRIES {
+            writes.slow_start_retries = 0;
             return false;
         }
-        self.slow_start_retries += 1;
-        let mut writes = self.writes.lock();
+        writes.slow_start_retries += 1;
         writes.latest_request += 1;
         let request = writes.latest_request;
         writes.queue.push_back(Queued {
