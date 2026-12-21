@@ -49,8 +49,28 @@ static NSInteger ClaimWindowForLayer(CAMetalLayer *layer) {
   return window;
 }
 
+#define TURN_CAPACITY 65536
+static os_unfair_lock gTurnLock = OS_UNFAIR_LOCK_INIT;
+static double gTurnStart[TURN_CAPACITY];
+static float gTurnMs[TURN_CAPACITY];
+static long gTurns;
+static double gTurnBegan;
+static char gTurnsPath[2048];
+static double gPresentAt[TURN_CAPACITY];
+static long gPresents;
+static BOOL gRecordPresents;
+
+static void RecordPresent(void) {
+  const double at = NowMs();
+  os_unfair_lock_lock(&gTurnLock);
+  gPresentAt[gPresents % TURN_CAPACITY] = at;
+  gPresents++;
+  os_unfair_lock_unlock(&gTurnLock);
+}
+
 static void MarkPresentedLayer(CAMetalLayer *layer) {
   if (!layer) return;
+  if (gRecordPresents) RecordPresent();
   if (NSThread.isMainThread) {
     NSInteger window = ClaimWindowForLayer(layer);
     if (window <= 0) return;
@@ -132,14 +152,6 @@ static id<CAMetalDrawable> MarkedNextDrawable(CAMetalLayer *layer, SEL selector)
   return drawable;
 }
 
-#define TURN_CAPACITY 65536
-static os_unfair_lock gTurnLock = OS_UNFAIR_LOCK_INIT;
-static double gTurnStart[TURN_CAPACITY];
-static float gTurnMs[TURN_CAPACITY];
-static long gTurns;
-static double gTurnBegan;
-static char gTurnsPath[2048];
-
 static void TurnObserved(CFRunLoopObserverRef observer, CFRunLoopActivity activity, void *info) {
   if (activity == kCFRunLoopAfterWaiting) {
     gTurnBegan = NowMs();
@@ -156,7 +168,26 @@ static void TurnObserved(CFRunLoopObserverRef observer, CFRunLoopActivity activi
   }
 }
 
+static void DumpPresents(void) {
+  double *at = malloc(sizeof(double) * TURN_CAPACITY);
+  if (!at) return;
+  os_unfair_lock_lock(&gTurnLock);
+  const long total = gPresents;
+  const long count = total > TURN_CAPACITY ? TURN_CAPACITY : total;
+  for (long i = 0; i < count; i++) at[i] = gPresentAt[(total - count + i) % TURN_CAPACITY];
+  os_unfair_lock_unlock(&gTurnLock);
+  char path[2064];
+  snprintf(path, sizeof path, "%s.presents", gTurnsPath);
+  FILE *out = fopen(path, "w");
+  if (out) {
+    for (long i = 0; i < count; i++) fprintf(out, "%.1f\n", at[i]);
+    fclose(out);
+  }
+  free(at);
+}
+
 static void DumpTurns(void) {
+  if (gRecordPresents) DumpPresents();
   double *starts = malloc(sizeof(double) * TURN_CAPACITY);
   float *ms = malloc(sizeof(float) * TURN_CAPACITY);
   if (!starts || !ms) {
@@ -243,6 +274,7 @@ __attribute__((constructor)) static void Start(void) {
   if (!gOut) return;
   MarkPremain();
   if (getenv("AC_MARK_METAL")) MarkMetalFrames();
+  gRecordPresents = getenv("AC_BENCH_PRESENTS") != NULL;
   if (getenv("AC_BENCH_TURNS")) RecordTurns(dir);
   if (getenv("AC_BENCH_KEYLOG")) {
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {

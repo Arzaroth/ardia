@@ -57,6 +57,10 @@
 //                                          being shown again (warm), pooled into p50/p90/slowest per lap. A missed swipe
 //                                          ends its lap; the warm lap starts from the profile really shown (alone, with its
 //                                          own seed). --launch-settle seconds after Personal paints before the first swipe
+//                               feel       GPUI: what a person feels, 12 tabs open: key press, ⌘T, ⌘S, profile swipe and
+//                                          page scroll to the next presented frame, tab switch to the page shown, the worst
+//                                          frame gap of each motion and the longest main-thread turn (feel.mjs);
+//                                          pressure.mjs runs it idle and under CPU and memory load
 //                               windows    8 new windows per run, alone
 //                               throttle   hidden animating tabs' rAF and timer rates
 //                               churn      leak check: open and close 10 tabs 5 times
@@ -202,6 +206,7 @@ import { componentsMismatch, componentsState, jointProblems, templateProblems, t
 import { parseSettings, profileSeed } from "./profile-seed.mjs";
 import { COLD_PROFILE_TABS, COLD_PROFILES_PHASE, NEXT_FRAMES_EXPRESSION, coldProfileCount, SWIPE_FORWARD_DX, SWIPE_PAINT_TIMEOUT_MS, SWIPE_SETTLE_MS, coldActiveMarker, coldProfileId, coldProfileIndex, coldProfilesProblems, coldProfilesSeed, pagePainted, percentiles, runLaps, swipeLatency } from "./cold-profiles.mjs";
 import { closeSample, countWindows, swipeStats } from "./vitals/invariants.mjs";
+import { FEEL_PHASE, feelRun } from "./feel.mjs";
 import { frameTable, framesLibrary, framesRun } from "./frames-phase.mjs";
 import { LOADING_FIXTURE, summary } from "./native-summary.mjs";
 import { appIdentity, copyCachedTemplate, defaultCacheDir, fileSha256, keyProblems, lookupTemplate, sourceChanged, storePair, TEMPLATE_MAX_AGE_HOURS, templateKey, cachedAgeHours, uboVersion } from "./template-cache.mjs";
@@ -560,6 +565,7 @@ class Instance {
       ...launchVariables({ instance: { updateFeed: this.feed } }), DYLD_INSERT_LIBRARIES: dyld,
       ...(this.gpui ? { AC_MARK_METAL: "1", ARDIA_TEST_INPUT: "1" } : {}),
       ...(this.turns ? { AC_BENCH_TURNS: "1" } : {}),
+      ...(this.presents ? { AC_BENCH_PRESENTS: "1" } : {}),
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
     execFileSync("open", ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
       "--args", "--mute-audio", ...this.traceArgs, ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
@@ -752,7 +758,7 @@ async function makeTemplate(side) {
   log(`seeding a session (${side.label})`);
   writeFileSync(join(dir, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
   if (side.gpui) {
-    writeFileSync(join(dir, "session.json"), JSON.stringify(gpuiSeedSession(`${base()}/static?id=seed`, {}, { secondProfileUrl: opt.quick ? `${base()}/static?id=work` : null })));
+    writeFileSync(join(dir, "session.json"), JSON.stringify(gpuiSeedSession(`${base()}/static?id=seed`, {}, { secondProfileUrl: opt.quick || only.has(FEEL_PHASE) ? `${base()}/static?id=work` : null })));
     writeGpuiAccess(dir);
   }
   const app = await new Instance(side, dir).launch();
@@ -787,7 +793,7 @@ function templateCache(side) {
     log(`${side.label}: not caching its template (--env or --control-env changes what the template's launch ran with)`);
     return null;
   }
-  const key = templateKey({ identity: appIdentity(side.app), bundleSha: side.results.meta.bundleSha, pagePort: server.address().port === +opt["page-port"] ? +opt["page-port"] : 0, recipe: opt.quick ? "quick" : "session" });
+  const key = templateKey({ identity: appIdentity(side.app), bundleSha: side.results.meta.bundleSha, pagePort: server.address().port === +opt["page-port"] ? +opt["page-port"] : 0, recipe: opt.quick || only.has(FEEL_PHASE) ? "quick" : "session" });
   const problems = keyProblems(key);
   if (problems.length) {
     log(`${side.label}: not caching its template (${problems.join("; ")})`);
@@ -1683,7 +1689,7 @@ const fail = (message) => {
 if (!opt.app) fail("usage: native-bench.mjs --app <Ardia.app> [--control <app>] [--out dir] [--only phases] … (--help)");
 const JOURNEY_PHASES = ["newtabkey", "navigate"];
 const FRAME_PHASES = ["frames", "framecounts"];
-const PHASES = ["energy", "quick", "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", COLD_PROFILES_PHASE, "windows", "throttle", "churn", "loading", "sample", "prepare"];
+const PHASES = ["energy", "quick", FEEL_PHASE, "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", COLD_PROFILES_PHASE, "windows", "throttle", "churn", "loading", "sample", "prepare"];
 if (opt.quick) {
   if (!process.argv.some((a) => a === "--only" || a.startsWith("--only="))) opt.only = "launch,quick,energy";
   if (!process.argv.some((a) => a === "--launch-runs" || a.startsWith("--launch-runs="))) opt["launch-runs"] = "4";
@@ -1720,7 +1726,7 @@ function makeSide(app, label, role) {
   const dir = join(opt.out, label);
   mkdirSync(dir, { recursive: true });
   return { role, label, tag: "", src: resolve(app), gpui: isGpuiApp(resolve(app)), dir, template: join(dir, "template"), app: null, bundle: null,
-    results: { meta: {}, profiles: [], coldprofiles: [], launch: [], session: [], quick: [], energy: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
+    results: { meta: {}, profiles: [], coldprofiles: [], launch: [], session: [], quick: [], feel: [], energy: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
 }
 const candidate = makeSide(opt.app, opt.label ?? labelOf(opt.app), "candidate");
 let control = null;
@@ -1737,7 +1743,7 @@ for (const side of sides.filter((s) => s.gpui && !opt.seed)) {
   const problem = socketPathProblem(side.template);
   if (problem) fail(`${side.label}: ${problem}`);
 }
-for (const side of sides.filter((s) => !s.gpui)) for (const phase of ["quick", COLD_PROFILES_PHASE]) if (only.has(phase)) fail(`${side.label}: the ${phase} phase drives the GPUI app's control socket; ${side.label} isn't the GPUI app`);
+for (const side of sides.filter((s) => !s.gpui)) for (const phase of ["quick", FEEL_PHASE, COLD_PROFILES_PHASE]) if (only.has(phase)) fail(`${side.label}: the ${phase} phase drives the GPUI app's control socket; ${side.label} isn't the GPUI app`);
 
 const saveResults = () => {
   for (const side of sides) if (side.results.meta.app) writeFileSync(join(side.dir, "results.json"), JSON.stringify(side.results, null, 1));
@@ -1802,6 +1808,7 @@ try {
   const journeys = new Set(JOURNEY_PHASES.filter((p) => only.has(p)));
   if (journeys.size) await interleaved(+opt.runs, (side, i) => journeyRun(side, i, journeys));
   if (only.has("quick")) await interleaved(+opt.runs, quickRun);
+  if (only.has(FEEL_PHASE)) await interleaved(+opt.runs, (side, i) => feelRun({ Instance, freshDir, openTabs, tabIds, readTurns, sleep, log, loadavg }, side, i));
   if (only.has("energy")) await interleaved(+opt.runs, energyRun);
   if (only.has("windows")) await interleaved(+opt.runs, windowsRun);
   if (only.has("throttle")) await interleaved(1, throttleRun);
