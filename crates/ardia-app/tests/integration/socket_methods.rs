@@ -2890,7 +2890,7 @@ fn uninstalls(r: &Running) -> usize {
         .calls()
         .into_iter()
         .filter(|call| {
-            matches!(call, ardia_engine::MockCall::Service { name, .. } if name.contains("uninstall"))
+            matches!(call, ardia_engine::mock::MockCall::Service { name, .. } if name.contains("uninstall"))
         })
         .count()
 }
