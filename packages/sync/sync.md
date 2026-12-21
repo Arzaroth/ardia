@@ -393,6 +393,20 @@ Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq]
   idle cycles an hour later, then a new Mac joins and gets every record).
 - **Why that's safe.** A snapshot is self-contained, so any device can start from it, and
   concurrent compactions only remove files covered by their own snapshot.
+- **Model-checked.** `model/SnapshotPrune.tla` models `compact`'s write-then-prune and idle-prune paths: devices
+  publish logs in order, read any unread file in any order from a listing that may be stale, and keep `vv` and
+  `extra` the way `applied.ts` does, and each removal is its own step another device can run between. TLA-ts
+  checks `Recoverable` (every published log stays in the folder, as itself or inside a snapshot) and
+  `VectorsHonest` (a version vector never claims a log the replica hasn't taken in, and no snapshot's vector claims
+  one its contents lack). `pnpm -C packages/sync run model` checks two devices with two logs and one snapshot each
+  (`SnapshotPrune.cfg`), then one log and two snapshots each (`SnapshotChain.cfg`), in about 15 seconds; it needs
+  Node and fetches the pinned `tla-ts` through `npx`, and nothing in CI runs it. `pnpm -C packages/sync run
+  model:mutation` lets the idle cycle remove snapshots too (`IdleRemovesSnapshots = TRUE`) and must fail: a
+  device writes a snapshot, another reads it and writes its own with the same vector, and each idle cycle then
+  removes the other's snapshot, leaving the folder empty. The model drops the hour of grace, so it allows more
+  removals than the app does. It leaves out the size and count thresholds, tombstones, `seen`, damaged and pending
+  files, and a write that lands but is reported as failed. `compact` and `retiredBy` here have a twin in
+  `crates/ardia-sync-merge/src/scope.rs` (`compact`, `retired_by`): change both together and re-run the model.
 - **Missing logs keep tombstones.** While a replica is missing a log that a later one from the
   same device skipped past (its version vector has a gap), compaction keeps tombstones up to
   90 days instead of 45, since that log could hold an older write that would otherwise come
@@ -841,6 +855,11 @@ bookmark, settings, profile or group edit, and on Sync Now. A cycle:
       old snapshot put back after its tombstones were collected; a tombstone kept past its age limit while an older
       log is missing, for twice the limit at most; a write that fails before or after the file lands; an apply held
       while quitting; 40 randomized three-device runs with flaky delivery, compaction and crashes.
+    - `compactionInterleave.test.ts`: two or three devices run the real `syncScope` with no grace and a compaction
+      at every chance, on a folder that pauses each of their reads, writes and removes. A seeded scheduler resumes
+      them in 600 different orders, and after every removal a new device reading only the folder must rebuild every
+      record written so far (an idle cycle that also removes snapshots loses writes in 37 of the 600). It also checks
+      that the model's files, configs and `model` scripts stay wired together.
     - `hlc.test.ts`: stamps stay in order when a clock held back by a peer far ahead runs past the counter's last
       digit, and a longer counter from an older peer is still beaten by the next tick.
     - `extensions.test.ts`: install with state and approval, no echo; on/off, incognito and pin both ways; a
