@@ -13,7 +13,7 @@ the saved addresses and builds the event, and `freeze/signature.rs` names its si
 
 - A watchdog thread wakes when the main run loop goes busy (`runloop.rs` → `freeze::busy_began`) and sleeps until the
   busy stretch reaches the 400 ms event floor. It then suspends the main thread up to 3 times, 100 ms apart, reads its
-  registers and walks the frame-pointer chain (24 frames at most). It never allocates or locks while the thread is
+  registers and walks the frame-pointer chain (32 frames at most). It never allocates or locks while the thread is
   suspended, and it takes no sample with a debugger attached.
 - The stretch's first sample taken after the stretch began is the one the event keeps, on the `Hang` (`stack`),
   with `samples` (how many of the 3 landed) and `app_active` (`NSApp.isActive` at the 400 ms mark, from
@@ -29,13 +29,15 @@ the saved addresses and builds the event, and `freeze/signature.rs` names its si
 - `signature` is `sig_<hash>` of the thread and the frames that place the stall. When none of the 8 frames nearest the
   leaf is in our own images and some are macOS code (a wait in `mach_msg` under the app's run loop, say), the hash is
   those 8 frames as `system@<cache UUID>+offset`. The own frames above them are only the generic run-loop driver, and
-  the 24-frame cut keeps 0 to 3 of them depending on how deep the stack is, so none is hashed: each macOS stall gets its
+  the 32-frame cut keeps 0 to 3 of them depending on how deep the stack is, so none is hashed: each macOS stall gets its
   own signature and keeps it whatever its depth. The cache UUID is in the hash because an offset only names code in
   one cache build: the same stall on two macOS builds is two signatures, as the same own frame is on two app builds.
   Every other stack (an own frame among the 8 nearest the leaf, no macOS
   frame among them, or fewer than 8 frames) keeps the original rule: the top 3 frames in our own images (UUID and
   offset, so a rebuild makes a new signature). That rule gives `none_<thread>` only when the stack has no own frame
   at all or there is no sample.
+  `late_signature` names the later sample of a long freeze by the same rule, and `top_signature` (`top_<hash>`)
+  hashes the top 3 frames of any image, own or not.
 
 ## How it works
 

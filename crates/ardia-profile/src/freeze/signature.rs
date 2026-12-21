@@ -39,3 +39,13 @@ pub fn signature(thread: &str, stack: &Stack, images: &Images) -> String {
         )
     }
 }
+
+pub fn top_signature(thread: &str, stack: &Stack, images: &Images) -> String {
+    let top: Vec<String> = stack
+        .frames()
+        .iter()
+        .take(SIGNATURE_FRAMES)
+        .map(|frame| frame_key(images, frame))
+        .collect();
+    format!("top_{:08x}", fnv1a(&format!("{thread}|{}", top.join("|"))))
+}

@@ -4,6 +4,7 @@ source_set("policies") {
   sources = [
     "ac_desktop_bang_list_policy.h",
     "ac_desktop_extension_view_policy.h",
+    "ac_desktop_extension_windows_policy.h",
     "ac_desktop_favicon_policy.h",
     "ac_desktop_gesture_router.h",
     "ac_desktop_glass_geometry.h",
@@ -63,6 +64,7 @@ source_set("platform") {
 
 source_set("host") {
   sources = [
+    "ac_desktop_crash.h",
     "ac_desktop_engine_api.cc",
     "ac_desktop_engine_api.h",
     "ac_desktop_engine_ops.cc",
@@ -76,6 +78,10 @@ source_set("host") {
     "ac_desktop_profile_ops.h",
     "ac_desktop_ruleset_hold.cc",
     "ac_desktop_ruleset_hold.h",
+    "ac_desktop_clipboard.cc",
+    "ac_desktop_clipboard.h",
+    "ac_desktop_search_engines.cc",
+    "ac_desktop_search_engines.h",
     "ac_desktop_sleep_core.cc",
     "ac_desktop_sleep_core.h",
     "ac_desktop_tab_calls.cc",
@@ -108,6 +114,7 @@ source_set("host") {
     "//chrome/browser/preloading:prefs",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/resource_coordinator",
+    "//chrome/browser/search_engines",
     "//chrome/browser/ui:recently_audible_helper",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/browser_window:create_browser_window",
@@ -132,6 +139,7 @@ source_set("host") {
     "//components/password_manager/core/common",
     "//components/performance_manager",
     "//components/prefs",
+    "//components/search_engines",
     "//components/sessions",
     "//components/tabs:public",
     "//components/version_info",
@@ -147,6 +155,7 @@ source_set("host") {
     "//third_party/blink/public/common",
     "//third_party/blink/public/mojom:mojom_core",
     "//ui/base",
+    "//ui/base/clipboard",
     "//ui/base/mojom",
     "//ui/base/mojom:ui_base_types",
     "//ui/display",

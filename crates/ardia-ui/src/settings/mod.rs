@@ -2240,7 +2240,9 @@ impl SettingsWindowView {
     }
 
     pub(crate) fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
+        if automations::cancel_rule_drag(window, cx) {
+            cx.notify();
+        } else if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
             sync_sheets::close(self, window, cx);
         } else if self.automations.has_sheet() && self.menu.is_none() && !self.scale_menu {
             automations::close_sheet(self, cx);
@@ -2690,6 +2692,7 @@ impl SettingsWindowView {
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
         self.menu_viewport = window.viewport_size();
+        extras::pairing_probe::ensure_pairing_probe(self, cx);
         let blocks = panes::content(self);
         div()
             .id("settings-window")

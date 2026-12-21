@@ -3,7 +3,7 @@ use super::{OpenTabRow, PanelKey};
 use ardia_profile::expect::{self, Kind};
 use ardia_profile::gate::{Gate, Held, hold};
 use ardia_state::history::History;
-use ardia_state::{BrowserState, WindowId};
+use ardia_state::{BrowserState, TabId, WindowId};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) struct IndexReady;
@@ -115,6 +115,10 @@ impl CommandPanel {
             .unwrap_or_else(|| state.last_active_profile())
     }
 
+    pub(super) fn shown_tab<'a>(state: &'a BrowserState, window: &WindowId) -> Option<&'a TabId> {
+        state.shown_page(window.as_str()).map(|t| &t.id)
+    }
+
     pub(super) fn tab_hosts(
         &mut self,
         state: &BrowserState,
@@ -192,7 +196,7 @@ impl CommandPanel {
         static PREWARM: std::sync::Once = std::sync::Once::new();
         PREWARM.call_once(|| {
             cx.background_executor()
-                .spawn(async {
+                .spawn_with_priority(gpui::Priority::Low, async {
                     let _ = super::Bangs::bundled();
                 })
                 .detach();
@@ -201,15 +205,11 @@ impl CommandPanel {
             && self.open
         {
             let profile = Self::profile_of(state, window);
-            let current = state
-                .shown_page(window.as_str())
-                .map(|t| &t.id)
-                .filter(|_| self.new_tab.is_none());
             self.session.prepare(
                 &indexed.index,
                 &state.tabs,
                 tab_rows(state, &profile),
-                current,
+                Self::shown_tab(state, window),
             );
         }
     }
@@ -234,7 +234,7 @@ impl CommandPanel {
         let (cache, old) = self.prepare_index(state, window);
         if let Some(old) = old {
             cx.background_executor()
-                .spawn(async move { drop(old) })
+                .spawn_with_priority(gpui::Priority::Low, async move { drop(old) })
                 .detach();
         }
         if let Some(data) = cache.data.get() {
@@ -259,11 +259,13 @@ impl CommandPanel {
         }
         let data = Arc::clone(&cache.data);
         let source = state.clone();
-        let build = cx.background_executor().spawn(async move {
-            if Arc::strong_count(&data) > 1 {
-                let _ = data.set(IndexedState::build(&source, &profile));
-            }
-        });
+        let build = cx
+            .background_executor()
+            .spawn_with_priority(gpui::Priority::Low, async move {
+                if Arc::strong_count(&data) > 1 {
+                    let _ = data.set(IndexedState::build(&source, &profile));
+                }
+            });
         cx.spawn(async move |cx| {
             build.await;
             let _ = input.update(cx, |_, cx| cx.emit(IndexReady));

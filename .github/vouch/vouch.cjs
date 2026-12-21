@@ -61,6 +61,7 @@ const CLOSING_REFERENCE = /(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolv
 const GATED_WORKFLOWS = [
   "mobile-core.yml",
   "arch.yml",
+  "perf-gate.yml",
   "linux.yml",
   "linux-engine-fixtures.yml",
   "windows.yml",
@@ -71,6 +72,7 @@ const GATED_WORKFLOWS = [
   "conventions.yml",
   "windows-engine-inputs.yml",
   "engine-ci.yml",
+  "verus.yml",
 ];
 const GATE_JOB = "gate";
 const GATE_JOB_BY_WORKFLOW = { "engine-ci.yml": "vouch" };

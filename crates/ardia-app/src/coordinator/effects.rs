@@ -32,6 +32,9 @@ pub enum ShellEffect {
     },
     OpenUtility(UtilityWindowKind),
     OpenOnboardingPicker,
+    IntroClosed {
+        was_active: bool,
+    },
     UtilityCommand {
         kind: UtilityWindowKind,
         command: String,
@@ -58,6 +61,7 @@ pub enum ShellEffect {
     PluginPageMenu(TabId),
     InstallMenu,
     Copy(String),
+    CopyImage(Vec<u8>),
     Quit,
     WindowsRanOut,
     SyntheticInput {
@@ -100,7 +104,9 @@ pub enum ShellEffect {
     ShowAbout,
     MinimizeAll,
     ArrangeInFront,
-    ToggleLittleSearch,
+    ToggleLittleSearch {
+        activation: Option<String>,
+    },
     TrimMemory,
 }
 

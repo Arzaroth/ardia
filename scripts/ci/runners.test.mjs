@@ -17,6 +17,7 @@ const BLACKSMITH_ALLOWED = {
     "main-tree": "blacksmith-32vcpu-ubuntu-2404",
     "main-mac": "blacksmith-6vcpu-macos-27",
   },
+  "engine-pgo.yml": { build: ["blacksmith-32vcpu-ubuntu-2404", "blacksmith-12vcpu-macos-27"] },
   "engine-seed-mac.yml": { chunk: "blacksmith-12vcpu-macos-27" },
   "engine-series-base.yml": { "pack-linux": "blacksmith-32vcpu-ubuntu-2404", "pack-mac": "blacksmith-12vcpu-macos-27" },
   "engine-seed-tree.yml": { chunk: "blacksmith-32vcpu-ubuntu-2404" },
@@ -211,5 +212,15 @@ test("a runner chosen by an expression is read as each label it can pick", () =>
 test("no workflow routes jobs to Boat or reads its settings", () => {
   for (const name of readdirSync(WORKFLOWS).filter((file) => file.endsWith(".yml"))) {
     assert.ok(!/boat/i.test(readFileSync(join(WORKFLOWS, name), "utf8")), `${name} still mentions Boat`);
+  }
+});
+
+test("every allowlisted Blacksmith runner label is documented in ci-runners.md and optimize-ci reference.md", () => {
+  const labels = [...new Set(Object.values(BLACKSMITH_ALLOWED).flatMap((jobs) => Object.values(jobs).flat()))].sort();
+  for (const docPath of [".agents/guides/ci-runners.md", ".agents/skills/optimize-ci/reference.md"]) {
+    const text = readFileSync(join(REPO, docPath), "utf8");
+    for (const label of labels) {
+      assert.ok(text.includes(`\`${label}\``), `${docPath} must document allowlisted runner ${label}`);
+    }
   }
 });

@@ -13,8 +13,8 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
-CHROMIUM_HEADERS = ('ac_desktop_document_reducer.h', 'ac_desktop_engine_api.h',
-                    'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
+CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
+                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
                     'ac_desktop_host_core.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_tab_observer.h',
@@ -3103,6 +3103,80 @@ int main() {
             self.assertEqual(san_built.returncode, 0, san_built.stderr)
             san_ran = subprocess.run([str(san_binary)], capture_output=True, text=True, timeout=60)
             self.assertEqual(san_ran.returncode, 0, san_ran.stderr)
+
+
+@unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+class ExtensionWindowsTests(unittest.TestCase):
+    def build_and_run(self, scratch, name, extra):
+        compiler = os.environ.get('CXX', 'c++')
+        binary = pathlib.Path(scratch, name)
+        built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', *extra, '-I', str(SOURCE),
+                                str(ROOT / 'tests' / 'extension_windows_test.cc'), '-o', str(binary)],
+                               capture_output=True, text=True, timeout=180)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'})
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stdout, 'ok\n')
+
+    def test_the_extension_windows_program_passes(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-extension-windows-') as scratch:
+            self.build_and_run(scratch, 'extension_windows_test', ['-O1'])
+
+    def test_the_extension_windows_program_passes_under_sanitizers(self):
+        compiler = os.environ.get('CXX', 'c++')
+        sanitize = ['-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-extension-windows-san-') as scratch:
+            probe = pathlib.Path(scratch, 'probe.cc')
+            probe.write_text('int main() { return 0; }\n')
+            linked = subprocess.run([compiler, *sanitize, str(probe), '-o', str(pathlib.Path(scratch, 'probe'))],
+                                    capture_output=True, text=True, timeout=120)
+            if linked.returncode != 0:
+                self.skipTest('the compiler has no address and undefined sanitizers')
+            self.build_and_run(scratch, 'extension_windows_test_sanitized', sanitize)
+
+
+def patch_function(text, signature):
+    start = text.index(signature)
+    end = text.index('\n+}\n', start)
+    return text[start:end]
+
+
+class ExtensionWindowsWiringTests(unittest.TestCase):
+    patch = (REPO / 'engine/patches/chromium-extension-app-windows.patch').read_text()
+    host = (LINUX / 'ac_linux_extension_windows.cc').read_text()
+    app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
+
+    def test_a_move_resolves_the_current_window_before_planning(self):
+        move = patch_function(self.patch, 'TabsMoveFunction::MoveArdiaTabs(')
+        self.assertIn('ardia_app_windows::SeenWindowId(this, *window_id)', move)
+        self.assertIn('policy::PlanMoves(\n+      placed, window_id, current,', move)
+        self.assertNotIn('IsAppWindowId(*window_id)', move)
+
+    def test_a_pending_tab_is_placed_after_the_pinned_tabs(self):
+        place = patch_function(self.patch, '+void PlaceNextTab(')
+        self.assertIn('policy::UnpinnedBefore(', place)
+        self.assertIn('TheRegistry().PinnedIn(*window)', place)
+        self.assertIn('args.FindInt("pinned")', self.host)
+        self.assertIn('found->second.state, active, pinned,', self.host)
+
+    def test_the_first_tab_of_an_empty_window_gets_its_own_page(self):
+        create = patch_function(self.patch, 'ExtensionFunction::ResponseAction TabsCreateFunction::Run() {')
+        self.assertRegex(create, r'if \(!browser\) \{\n\+    browser = ardia_app_windows::OpenEmptyWindowAnchor\(')
+        anchor = patch_function(self.patch, '+BrowserWindowInterface* OpenEmptyWindowAnchor(')
+        self.assertIn('!window->tabs.empty()', anchor)
+        self.assertIn('host()->OpenEmptyPage(window->app_window', anchor)
+        self.assertIn('return delegate_->OpenEmptyPage(app_window, profile);', self.host)
+        page = self.app_host[self.app_host.index('BrowserWindowInterface* OpenEmptyPage('):]
+        page = page[:page.index('\n  }\n')]
+        self.assertIn('browser->GetTabStripModel()->empty()', page)
+        self.assertIn('return NewPage(parent, profile);', page)
+
+    def test_focus_on_a_native_window_is_its_own_state(self):
+        refresh = patch_function(self.patch, '+  void Refresh() {')
+        self.assertIn('FrontUnhostedBrowser(host_)', refresh)
+        self.assertIn('after.focused = policy::kFocusElsewhere;', refresh)
+        self.assertLess(refresh.index('policy::kFocusElsewhere'), refresh.index('blur_since_'))
 
 
 MEDIA_ROUTING_PROGRAM = r"""

@@ -861,6 +861,13 @@ impl Debug for DisplayId {
     }
 }
 
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMoveRequest {
+    OnPress,
+    Held,
+}
+
 /// Which part of the window to resize
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeEdge {
@@ -1569,6 +1576,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     #[allow(missing_docs)]
+    fn supports_native_view_warp(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_native_view_warp(&self, _id: crate::NativeViewId, _warp: Option<crate::NativeViewWarp>) {
+    }
+    #[allow(missing_docs)]
     fn set_foreign_window_shades(&self, _shades: &[crate::ForeignWindowShade]) {}
     #[allow(missing_docs)]
     fn wake_native_view_behind(
@@ -1685,7 +1699,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn request_decorations(&self, _decorations: WindowDecorations) {}
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn start_window_move(&self) {}
-    fn pointer_after_release(&self) -> Option<oneshot::Receiver<Option<PointerTarget>>> {
+    fn start_held_window_move(&self) {
+        self.start_window_move()
+    }
+    fn start_tab_drag(&self) -> Option<oneshot::Receiver<Option<PointerTarget>>> {
         None
     }
     fn can_start_external_drag(&self) -> bool {
