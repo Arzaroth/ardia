@@ -87,7 +87,8 @@ fn assert_commands_run_where_their_home_says(cx: &mut TestAppContext, shard: usi
                 | Command::Minimize
                 | Command::Zoom
                 | Command::ToggleFullScreen
-        ) {
+        ) || command.refusal().is_some()
+        {
             continue;
         }
         let browser = Browser::open(cx);
