@@ -58,6 +58,22 @@ const scrollTabList = (label) => [
 ];
 
 const inSettings = (actions) => ({ window: "settings", actions });
+const pageAt = { x: 700, y: 420 };
+const pageStep = (phase, dy) => ({ type: "scroll", native: true, ...pageAt, dx: 0, dy, phase });
+const flickPage = (label, dy, pause) => [
+  {
+    type: "rpc",
+    method: "input",
+    params: { actions: [pageStep("mayBegin", 0), pageStep("began", dy / 2), ...Array.from({ length: 6 }, () => pageStep("changed", dy)), pageStep("ended", 0)] },
+    label,
+  },
+  { type: "wait", ms: pause, label: `${label}-settle` },
+];
+const scrollPageBackAndForth = (rounds) =>
+  Array.from({ length: rounds }, (_, n) => {
+    const pause = n % 3 === 2 ? 70 : 420;
+    return [...flickPage(`down-${n}`, -40, pause), ...flickPage(`up-${n}`, 30, pause)];
+  }).flat();
 const alongPath = (path, t) => {
   const legs = path.length - 1;
   const at = Math.min(legs - 1, Math.floor(t * legs));
@@ -735,6 +751,35 @@ export const SCENARIOS = Object.freeze({
       { label: "forked", atSec: 5.8 },
       { label: "acted", atSec: 7.3 },
       { label: "revealed", atSec: 8.8 },
+    ],
+  },
+  "toolbar-shrink": {
+    name: "toolbar-shrink",
+    description: "With Shrink toolbar while scrolling on, flick a tall page down and up again and again, some flicks reversing mid-glide, and end scrolled to the top: the page's fixed top banner stays fully below the toolbar the whole time",
+    route: "ardia://newtab",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar", hideToolbarWhileScrolling: true },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1200, label: "settle-start" },
+      { type: "rpc", method: "new_tab", params: { url: FORK_PAGE }, saveAs: "page", label: "open-page" },
+      { type: "wait", ms: 1500, label: "settle-page", capture: "start" },
+      ...scrollPageBackAndForth(9),
+      ...flickPage("final-down", -40, 900),
+      { type: "wait", ms: 10, label: "collapsed", capture: "collapsed" },
+      ...flickPage("final-up-1", 60, 120),
+      ...flickPage("final-up-2", 60, 120),
+      ...flickPage("final-up-3", 60, 1200),
+      { type: "wait", ms: 10, label: "shown", capture: "shown" },
+    ],
+    keyframes: [
+      { label: "start", atSec: 2.6 },
+      { label: "collapsed", atSec: 12.0 },
+      { label: "shown", atSec: 14.0 },
     ],
   },
 });
