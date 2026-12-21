@@ -356,29 +356,47 @@ test("--require-ubo-seed refuses a bundle when uBlock Origin could not be prepar
   assert.match(stderr, /uBlock Origin could not be prepared, and --require-ubo-seed needs a seeded content blocker/);
 });
 
-test("macOS release builds restore the seed Linux CI saves under one path every runner shares, and require it in the bundle (#13004)", () => {
-  const save = readFileSync(join(root, ".github/actions/ubo-seed/action.yml"), "utf8");
-  const restore = readFileSync(join(root, ".github/actions/ubo-seed-restore/action.yml"), "utf8");
+function workflowJob(workflow, name) {
+  const start = workflow.indexOf(`\n  ${name}:\n`);
+  assert.ok(start >= 0, `release.yml has a ${name} job`);
+  const rest = workflow.slice(start + 1);
+  const next = rest.slice(1).search(/\n  [a-z][\w-]*:\n/);
+  return next < 0 ? rest : rest.slice(0, next + 1);
+}
+
+test("macOS release builds bundle the seed the release's own Linux job makes, handed over as an artifact (#13004)", () => {
   const release = readFileSync(join(root, ".github/workflows/release.yml"), "utf8");
-  const shared = "/tmp/ardia-gpui-ubo-seeded";
-  assert.match(save, new RegExp(`path: ${shared}\\n\\s+key: gpui-ubo-seeded-v1-\\$\\{\\{ hashFiles\\('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs'\\) \\}\\}`));
-  assert.match(restore, new RegExp(`path: ${shared}\\n\\s+key: gpui-ubo-seeded-v1-\\$\\{\\{ hashFiles\\(format\\('\\{0\\}crates/ardia-app/resources/ubo.sh', inputs.tree\\), format\\('\\{0\\}scripts/ubo/seed.mjs', inputs.tree\\)\\) \\}\\}`));
-  const builds = [...release.matchAll(/- name: Restore the precompiled uBlock Origin\n(?:.*\n){1,6}?\s+- name: Build\n(?:.*\n){1,4}?\s+ARDIA_REQUIRE_UBO_SEED: "1"\n/g)];
-  assert.equal(builds.length, 2, "the Apple Silicon and Intel release builds both restore and require the seed");
-  for (const [block] of builds) assert.match(block, /vendor_dir: \$\{\{ env.GPUI_TARGET_DIR \}\}\/gpui-ubo/);
+  const linux = readFileSync(join(root, ".github/workflows/linux.yml"), "utf8");
+  const seeder = workflowJob(release, "ubo-seed");
+  assert.match(seeder, /\n    runs-on: ubuntu-24\.04\n/);
+  assert.match(seeder, /ref: \$\{\{ needs\.preflight\.outputs\.port_sha \}\}/, "the seed is made for the commit the Mac app is built from");
+  const linuxOutDir = /uses: \.\/\.github\/actions\/ubo-seed\n\s+with:\n\s+out_dir: (.*)\n/.exec(linux)[1];
+  assert.match(seeder, new RegExp(`uses: \\./\\.github/actions/ubo\\n\\s+with:\\n\\s+out_dir: ${linuxOutDir.replace(/[$.{}]/g, "\\$&")}\\n`), "the release restores Linux CI's gpui-ubo-v2 entry at the path it was saved from");
+  assert.match(seeder, /if: steps\.seeded\.outputs\.valid != 'true'\n\s+uses: \.\/\.github\/actions\/ubo-seed\n/, "a seed Linux CI already made is never redone");
+  assert.match(seeder, /actions\/upload-artifact@[0-9a-f]{40}\n\s+with:\n\s+name: ubo-seeded\n/);
+  assert.match(seeder, /include-hidden-files: true/, "ubo.sh's .version stamp travels with the seed, so the Mac build keeps it");
+  assert.match(seeder, /gpui-ubo\/ubo\/\.version\n/);
+  for (const name of ["build", "intel-build"]) {
+    const job = workflowJob(release, name);
+    assert.match(job, /\n    needs: \[preflight, ubo-seed\]\n/, name);
+    const order = [
+      /run: rm -rf "\$GPUI_TARGET_DIR\/gpui-ubo\/ubo"\n/,
+      /actions\/download-artifact@[0-9a-f]{40}\n\s+with:\n\s+name: ubo-seeded\n\s+path: \$\{\{ env\.GPUI_TARGET_DIR \}\}\/gpui-ubo\/ubo\n/,
+      /run: node "\$GPUI_TREE\/scripts\/ubo\/seed\.mjs" --check --blocker "\$GPUI_TARGET_DIR\/gpui-ubo\/ubo\/ext"\n/,
+      /- name: Build\n(?:.*\n){1,4}?\s+ARDIA_REQUIRE_UBO_SEED: "1"\n/,
+    ].map((step) => job.search(step));
+    assert.ok(order.every((at) => at >= 0), `${name} clears, downloads, checks and requires the seed: ${order}`);
+    assert.deepEqual([...order].sort((x, y) => x - y), order, `${name} does those in order, before Build`);
+  }
 });
 
-test("Linux CI publishes the shared seed whenever no entry has it yet, even when the seeded directory itself came from cache (#13004)", () => {
-  const save = readFileSync(join(root, ".github/actions/ubo-seed/action.yml"), "utf8");
-  const linux = readFileSync(join(root, ".github/workflows/linux.yml"), "utf8");
-  const shared = save.slice(save.indexOf("    - id: shared-hit"));
-  assert.ok(shared.length < save.length, "the shared publish starts with a lookup of its own key");
-  assert.match(shared, /lookup-only: true/);
-  assert.doesNotMatch(shared, /inputs\.save/, "publishing the shared seed must not wait on the gpui-ubo-v2 cache missing");
-  for (const step of shared.split("\n    - ").slice(1)) assert.match(step, /inputs\.share == 'true'/);
-  const call = /uses: \.\/\.github\/actions\/ubo-seed\n(?:\s+.*\n){1,6}/.exec(linux)?.[0] ?? "";
-  assert.match(call, /share: \$\{\{ matrix\.display == 'X11' \}\}/);
-  assert.doesNotMatch(/share: .*/.exec(call)?.[0] ?? "", /cache_hit/);
+test("no workflow or action hands the uBlock Origin seed across operating systems through actions/cache (#13004)", () => {
+  const files = [".github/workflows", ".github/actions"].flatMap((dir) =>
+    readdirSync(join(root, dir), { recursive: true }).filter((file) => /\.ya?ml$/.test(file)).map((file) => join(root, dir, file)),
+  );
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), /gpui-ubo-seeded|ubo-seed-restore/, relative(root, file));
+  }
 });
 
 test("a real build leaves nothing but Ardia.app in its output folder", onMac, (t) => {
