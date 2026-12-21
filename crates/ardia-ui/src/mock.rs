@@ -179,6 +179,7 @@ pub enum HostCall {
         pinned: bool,
     },
     CloseExtensionPopup(WindowId),
+    FocusExtensionView(WindowId, ardia_engine::ViewToken),
     RemoveExtension {
         window: WindowId,
         extension: String,
@@ -306,7 +307,7 @@ pub enum HostCall {
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), Option<f32>, bool);
-type SidePanelRecord = (String, String, Option<Arc<Image>>, usize);
+type SidePanelRecord = (String, String, Option<Arc<Image>>, usize, u64);
 
 pub struct HookAsk {
     pub id: String,
@@ -2105,6 +2106,9 @@ impl UiHost for MockUiHost {
                     self.signal.emit(HostTopics::EXTENSIONS);
                 }
             }
+            ExtensionCommand::FocusExtensionView(on, view) => {
+                self.record(HostCall::FocusExtensionView(on, view))
+            }
             ExtensionCommand::Remove {
                 window,
                 extension_id,
@@ -2300,13 +2304,14 @@ impl UiHost for MockUiHost {
     }
 
     fn side_panel(&self, window_id: &WindowId) -> Option<crate::host_data::SidePanelView> {
-        let (extension_id, title, icon, view) =
+        let (extension_id, title, icon, view, opened) =
             self.recorded.lock().side_panels.get(window_id).cloned()?;
         Some(crate::host_data::SidePanelView {
             extension_id,
             title,
             icon,
             view: (view != 0).then_some(NativeViewHandle(view as *mut c_void)),
+            opened,
         })
     }
 

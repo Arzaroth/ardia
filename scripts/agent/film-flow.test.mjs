@@ -73,6 +73,8 @@ const EXPECTED_SCENARIOS = [
   "page-loading",
   "tab-clone",
   "close-last-tab-home",
+  "settings-rule-drag",
+  "cmd-t-pinned",
 ];
 
 test("a step with a fallback asks the older method when the newer one fails, and renames what it answers", async () => {
