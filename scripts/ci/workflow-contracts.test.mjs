@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -64,4 +65,17 @@ test("every Windows engine step that runs gn or a compiler mounts the toolchain'
     assert.ok(mount >= 0, `${step} mounts the toolchain`);
     assert.ok(tool < 0 || mount < tool, `${step} mounts the toolchain before it runs a tool`);
   }
+});
+
+test("a Windows engine job reinstalls a package dpkg only half knows, and skips apt when all are installed", () => {
+  const install = read("scripts/engine/ci/tree.sh").match(/^win_packages\(\) \{\n[\s\S]*?\n\}$/m)?.[0];
+  assert.ok(install, "tree.sh defines win_packages");
+  const asked = (status) => {
+    const stubs = `dpkg-query() { [ "$4" != fuse3 ] || { ${status}; return; }; echo 'install ok installed'; }\nsudo() { echo "$*"; }`;
+    const run = spawnSync("bash", ["-euo", "pipefail", "-c", `${stubs}\n${install}\nwin_packages`], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.includes("apt-get");
+  };
+  assert.equal(asked("echo 'install ok installed'"), false);
+  for (const status of ["echo 'install ok unpacked'", "echo 'deinstall ok config-files'", "return 1"]) assert.equal(asked(status), true, status);
 });
