@@ -134,6 +134,7 @@ fn a_leaf_names_its_wait_and_the_frames_above_our_code_name_its_cause() {
         ),
         (&["_platform_memmove", "Ardia"], WaitKind::Cpu, "app_code"),
         (&["CFEqual", "Ardia"], WaitKind::Cpu, "system_other"),
+        (&["", "clock_gettime", "Ardia"], WaitKind::Cpu, "app_code"),
         (&["__fcntl", "fcntl", "Ardia"], WaitKind::File, "app_wait"),
         (&["Ardia", "mach_msg2_trap"], WaitKind::Cpu, "app_code"),
         (

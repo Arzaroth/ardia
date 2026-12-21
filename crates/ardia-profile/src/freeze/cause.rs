@@ -138,6 +138,8 @@ const PLUMBING: &[&str] = &[
     "madvise",
     "swtch",
     "cthread_yield",
+    "mach_absolute_time",
+    "clock_gettime",
 ];
 
 const CAUSES: &[(&str, &[&str])] = &[
@@ -243,11 +245,11 @@ fn begins_any(name: &str, starts: &[&str]) -> bool {
     starts.iter().any(|start| name.starts_with(start))
 }
 
-fn wait_of(names: &[Option<&str>]) -> Option<WaitKind> {
-    let leaf = names.first()?.as_ref()?;
+fn wait_of(names: &[Option<&str>]) -> WaitKind {
+    let leaf = names.first().copied().flatten().unwrap_or_default();
     let wait = EXACT_WAITS
         .iter()
-        .find(|(call, _)| leaf == call)
+        .find(|(call, _)| leaf == *call)
         .or_else(|| {
             KERNEL_WAITS
                 .iter()
@@ -260,11 +262,11 @@ fn wait_of(names: &[Option<&str>]) -> Option<WaitKind> {
             .take(RUN_LOOP_DEPTH)
             .flatten()
             .any(|name| name.starts_with(RUN_LOOP_PORT));
-    Some(if serves_run_loop {
+    if serves_run_loop {
         WaitKind::RunLoop
     } else {
         wait
-    })
+    }
 }
 
 pub fn classify<'a>(stack: &Stack, name: impl Fn(u64) -> Option<&'a str>) -> Found {
@@ -294,7 +296,7 @@ pub fn classify<'a>(stack: &Stack, name: impl Fn(u64) -> Option<&'a str>) -> Fou
         return Found::default();
     }
     let wait = wait_of(&names);
-    let running = wait == Some(WaitKind::Cpu);
+    let running = wait == WaitKind::Cpu;
     let cause = CAUSES
         .iter()
         .find(|(_, starts)| known().any(|name| begins_any(name, starts)))
@@ -310,7 +312,7 @@ pub fn classify<'a>(stack: &Stack, name: impl Fn(u64) -> Option<&'a str>) -> Fou
         })
         .unwrap_or("system_other");
     Found {
-        wait,
+        wait: Some(wait),
         cause: Some(cause),
     }
 }
