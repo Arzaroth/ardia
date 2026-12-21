@@ -1,4 +1,5 @@
 mod reload;
+mod service_profile;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
