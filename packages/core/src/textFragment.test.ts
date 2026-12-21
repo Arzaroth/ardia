@@ -23,6 +23,8 @@ function spanOf(page: string, selected: string): [number, number] {
   return [at, at + lowered(selected).length];
 }
 
+const isWordChar = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}_]/u.test(char);
+
 function highlighted(page: string, fragment: Fragment): [number, number] | null {
   const blocks = page.split(/[\n\t]/).map(lowered).filter(Boolean);
   const flat = blocks.join(" ");
@@ -34,31 +36,46 @@ function highlighted(page: string, fragment: Fragment): [number, number] | null 
   }
   const inBlock = (at: number, term: string) =>
     flat.startsWith(term, at) && !joins.some((join) => join >= at && join < at + term.length);
-  const found = (term: string) => Array.from({ length: flat.length }, (_, at) => at).filter((at) => inBlock(at, term));
-  const nextWord = (after: number) => (flat[after] === " " ? after + 1 : null);
+  const startBounded = (at: number, term: string) => !(isWordChar(flat[at - 1]) && isWordChar(term[0]));
+  const endBounded = (end: number, term: string) => !(isWordChar(term.at(-1)) && isWordChar(flat[end]));
+  const found = (term: string, wordStartBounded: boolean, wordEndBounded: boolean) =>
+    Array.from({ length: flat.length }, (_, at) => at).filter(
+      (at) =>
+        inBlock(at, term) &&
+        (!wordStartBounded || startBounded(at, term)) &&
+        (!wordEndBounded || endBounded(at + term.length, term)),
+    );
+  const skipWhitespace = (from: number) => {
+    let at = from;
+    while (flat[at] === " ") at++;
+    return at;
+  };
   const start = fragment.start.toLowerCase();
   const end = fragment.end?.toLowerCase();
   const suffix = fragment.suffix?.toLowerCase();
+  const prefix = fragment.prefix?.toLowerCase();
   const suffixFollows = (after: number) => {
     if (suffix === undefined) return true;
-    const at = nextWord(after);
-    return at !== null && inBlock(at, suffix);
+    const at = skipWhitespace(after);
+    return inBlock(at, suffix) && endBounded(at + suffix.length, suffix);
   };
-  const prefix = fragment.prefix?.toLowerCase();
+  const startMustEndAtBoundary = end !== undefined || suffix === undefined;
   const starts =
     prefix === undefined
-      ? found(start)
-      : found(prefix)
-          .map((at) => nextWord(at + prefix.length))
-          .filter((at): at is number => at !== null && inBlock(at, start));
+      ? found(start, true, startMustEndAtBoundary)
+      : found(prefix, true, false)
+          .map((at) => skipWhitespace(at + prefix.length))
+          .filter((at) => inBlock(at, start) && (!startMustEndAtBoundary || endBounded(at + start.length, start)));
   for (const at of starts) {
     const from = at + start.length;
     if (end === undefined) {
       if (suffixFollows(from)) return [at, from];
       continue;
     }
-    const begin = found(end).find((position) => position >= from && suffixFollows(position + end.length));
-    if (begin !== undefined) return [at, begin + end.length];
+    const begin = found(end, true, suffix === undefined).find(
+      (position) => position >= from && suffixFollows(position + end.length),
+    );
+    return begin === undefined ? null : [at, begin + end.length];
   }
   return null;
 }
@@ -161,6 +178,55 @@ test("the context around the selection beats a namesake with fewer skipped chara
   const text = lowered(page);
   assert.equal(found[0], text.lastIndexOf("heading"), JSON.stringify(fragment));
   assert.equal(found[1], text.lastIndexOf("eleven") + "eleven".length, JSON.stringify(fragment));
+});
+
+test("an earlier match inside another word is not a match of the last block", () => {
+  const page = "Introduction\nThis paragraph explains how footnotes are added to documents with some examples.\nNotes";
+  const fragment = chooseTextFragment(context(page, "", "", page));
+  assert.ok(fragment);
+  assert.deepEqual(highlighted(page, fragment), spanOf(page, page), JSON.stringify(fragment));
+});
+
+test("an earlier match inside another word is not a match of the first block", () => {
+  const page = "A footnotes list.\nNotes\nand the paragraph under it runs on for more than ten words in all, so it is a range.";
+  const selected = page.slice(page.indexOf("Notes"));
+  const fragment = chooseTextFragment(context(selected, "", "", page));
+  assert.ok(fragment);
+  assert.equal(fragment.prefix, undefined, JSON.stringify(fragment));
+  assert.deepEqual(highlighted(page, fragment), spanOf(page, selected), JSON.stringify(fragment));
+});
+
+test("a suffix may follow the end with no space between them", () => {
+  const page = "heading\nx\nx.";
+  const fragment = chooseTextFragment(context("heading\nx\nx", "", ".", page));
+  assert.deepEqual(fragment, { start: "heading", end: "x", suffix: "." });
+  assert.deepEqual(highlighted(page, fragment), spanOf(page, "heading\nx\nx"));
+});
+
+test("a prefix may touch the start with no space between them", () => {
+  const selected = "one two three four five six seven eight nine ten eleven twelve";
+  const page = `x ${selected} y (${selected}) z`;
+  const fragment = chooseTextFragment(context(selected, `x ${selected} y (`, ") z", page));
+  assert.ok(fragment);
+  assert.equal(fragment.prefix, "(", JSON.stringify(fragment));
+  const second = page.lastIndexOf(selected);
+  assert.deepEqual(highlighted(page, fragment), [second, second + selected.length], JSON.stringify(fragment));
+});
+
+test("a prefix and a longer start together name the passage when neither does alone", () => {
+  const words = Array.from({ length: 24 }, (_, n) => `w${n}`);
+  const selected = words.join(" ");
+  const known = "k1 k2 k3 k4 k5";
+  const page = [
+    `${known} ${words.slice(0, 3).join(" ")} qq r1 r2 r3 r4 r5 r6 r7 r8 r9 t1`,
+    `yy ${words.slice(0, 20).join(" ")} cc t2`,
+    `${known} ${selected} tail`,
+  ].join(" ");
+  const fragment = chooseTextFragment(context(selected, `${known} `, " tail", page));
+  assert.ok(fragment);
+  assert.ok(fragment.prefix, JSON.stringify(fragment));
+  const last = lowered(page).lastIndexOf(selected);
+  assert.deepEqual(highlighted(page, fragment), [last, last + selected.length], JSON.stringify(fragment));
 });
 
 test("a page too repetitive to search within the limit gets no link", () => {

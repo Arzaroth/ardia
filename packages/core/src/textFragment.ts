@@ -137,8 +137,58 @@ function locate(page: string, blocks: string[], beforeWords: string[], afterWord
   return best ? [best.at, best.end] : null;
 }
 
+const GAPS = ["", " ", "\n"];
+const UNSPACED_SCRIPTS: [number, number][] = [
+  [0x0e00, 0x0fff],
+  [0x1000, 0x109f],
+  [0x1780, 0x17ff],
+  [0x3040, 0x30ff],
+  [0x31f0, 0x31ff],
+  [0x3400, 0x4dbf],
+  [0x4e00, 0x9fff],
+  [0xf900, 0xfaff],
+  [0xff66, 0xff9f],
+  [0x20000, 0x3ffff],
+];
+const ALPHABETIC = /\p{Alphabetic}/u;
+
+function isSpacedLetter(char: string): boolean {
+  if (char === "") return false;
+  const code = char.codePointAt(0)!;
+  if (code < 0x80) return /[0-9A-Za-z_]/.test(char);
+  return ALPHABETIC.test(char) && !UNSPACED_SCRIPTS.some(([low, high]) => code >= low && code <= high);
+}
+
+const runsTogether = (left: string, right: string) => isSpacedLetter(left) && isSpacedLetter(right);
+const firstChar = (text: string) => charAfter(text, 0);
+const lastChar = (text: string) => charBefore(text, text.length);
+
+function isCounted(layout: string, at: number, term: string): boolean {
+  return !runsTogether(charBefore(layout, at), firstChar(term)) && !runsTogether(lastChar(term), charAfter(layout, at + term.length));
+}
+
+function* countedMatches(layout: string, term: string, from = 0): Generator<number> {
+  for (let at = layout.indexOf(term, from); at !== -1; at = layout.indexOf(term, at + 1)) {
+    if (isCounted(layout, at, term)) yield at;
+  }
+}
+
+function firstCounted(layout: string, term: string, from = 0): number {
+  for (const at of countedMatches(layout, term, from)) return at;
+  return -1;
+}
+
+function lastCountedBefore(layout: string, term: string, limit: number): number {
+  let last = -1;
+  for (const at of countedMatches(layout, term)) {
+    if (at >= limit) break;
+    last = at;
+  }
+  return last;
+}
+
 function firstAdjacent(layout: string, from: number, left: string, right: string): number {
-  const found = [" ", "\n"].map((gap) => layout.indexOf(`${left}${gap}${right}`, from)).filter((at) => at !== -1);
+  const found = GAPS.map((gap) => firstCounted(layout, `${left}${gap}${right}`, from)).filter((at) => at !== -1);
   return found.length ? Math.min(...found) : -1;
 }
 
@@ -146,24 +196,34 @@ function startMatch(layout: string, at: number, contextWords: number, start: str
   const lower = start.toLowerCase();
   if (!layout.startsWith(lower, at)) return null;
   const end = at + lower.length;
-  if (!contextWords) return layout.indexOf(lower) === at ? { prefix: undefined, end } : null;
+  if (!contextWords) return firstCounted(layout, lower) === at ? { prefix: undefined, end } : null;
   const head = layout.slice(0, at).trimEnd();
   const words = head.slice(head.lastIndexOf("\n") + 1).split(" ").filter(Boolean);
   if (words.length < contextWords) return null;
   const prefix = words.slice(-contextWords).join(" ");
+  if (head.length === at && runsTogether(lastChar(prefix), firstChar(lower))) return null;
   return firstAdjacent(layout, 0, prefix, lower) === head.length - prefix.length ? { prefix, end } : null;
 }
 
-function endMatches(layout: string, from: number, finish: number, end: string, suffixWords: number): { suffix: string | undefined } | null {
+type EndChoice = { suffix: string | undefined; begin: number; earlier: number };
+
+function endChoice(layout: string, finish: number, end: string, suffixWords: number): EndChoice | null {
   const lower = end.toLowerCase();
   const begin = finish - lower.length;
-  if (begin < from || !layout.startsWith(lower, begin)) return null;
-  if (!suffixWords) return layout.indexOf(lower, from) === begin ? { suffix: undefined } : null;
-  const block = layout.slice(finish).trimStart().split("\n", 1)[0]!;
-  const taken = block.split(" ").filter(Boolean).slice(0, suffixWords);
+  if (begin < 0 || !layout.startsWith(lower, begin)) return null;
+  if (!suffixWords) {
+    return isCounted(layout, begin, lower) ? { suffix: undefined, begin, earlier: lastCountedBefore(layout, lower, begin) } : null;
+  }
+  const rest = layout.slice(finish);
+  const trimmed = rest.trimStart();
+  const taken = trimmed.split("\n", 1)[0]!.split(" ").filter(Boolean).slice(0, suffixWords);
   if (taken.length < suffixWords) return null;
   const suffix = taken.join(" ");
-  return firstAdjacent(layout, from, lower, suffix) === begin ? { suffix } : null;
+  const gap = rest.slice(0, rest.length - trimmed.length);
+  if (!gap && runsTogether(lastChar(lower), firstChar(suffix))) return null;
+  if (!isCounted(layout, begin, `${lower}${gap}${suffix}`)) return null;
+  const earlier = Math.max(...GAPS.map((between) => lastCountedBefore(layout, `${lower}${between}${suffix}`, begin)));
+  return { suffix, begin, earlier };
 }
 
 function rangeFragment(
@@ -174,24 +234,27 @@ function rangeFragment(
   [at, finish]: [number, number],
 ): TextFragment | null {
   const shortest = Math.min(RANGE_WORDS, first.length);
-  const tries: [number, number][] = [];
-  for (let n = shortest; n <= Math.min(first.length, MAX_RANGE_TERM_WORDS); n++) tries.push([0, n]);
-  for (let contextWords = 1; contextWords <= MAX_CONTEXT_WORDS; contextWords++) tries.push([contextWords, shortest]);
-  for (const [contextWords, n] of tries) {
-    const start = first.slice(0, n).join(" ");
-    const matched = startMatch(layout, at, contextWords, start);
-    if (!matched) continue;
-    const room = oneBlock ? first.length - n : last.length;
-    const shortestEnd = Math.max(1, Math.min(RANGE_WORDS, room));
-    const ends: [number, number][] = [];
-    for (let m = shortestEnd; m <= Math.min(room, MAX_RANGE_TERM_WORDS); m++) ends.push([m, 0]);
-    for (let suffixWords = 1; suffixWords <= MAX_CONTEXT_WORDS; suffixWords++) ends.push([shortestEnd, suffixWords]);
-    for (const [m, suffixWords] of ends) {
-      if (m > room) continue;
-      const end = last.slice(-m).join(" ");
-      const closed = endMatches(layout, matched.end, finish, end, suffixWords);
-      if (closed)
-        return { ...(matched.prefix && { prefix: matched.prefix }), start, end, ...(closed.suffix && { suffix: closed.suffix }) };
+  const longest = Math.min(first.length, MAX_RANGE_TERM_WORDS);
+  const choices = new Map<string, EndChoice | null>();
+  for (let contextWords = 0; contextWords <= MAX_CONTEXT_WORDS; contextWords++) {
+    for (let n = shortest; n <= longest; n++) {
+      const start = first.slice(0, n).join(" ");
+      const matched = startMatch(layout, at, contextWords, start);
+      if (!matched) continue;
+      const room = oneBlock ? first.length - n : last.length;
+      const shortestEnd = Math.max(1, Math.min(RANGE_WORDS, room));
+      const ends: [number, number][] = [];
+      for (let m = shortestEnd; m <= Math.min(room, MAX_RANGE_TERM_WORDS); m++) ends.push([m, 0]);
+      for (let suffixWords = 1; suffixWords <= MAX_CONTEXT_WORDS; suffixWords++) ends.push([shortestEnd, suffixWords]);
+      for (const [m, suffixWords] of ends) {
+        if (m > room) continue;
+        const end = last.slice(-m).join(" ");
+        const key = `${m}:${suffixWords}`;
+        if (!choices.has(key)) choices.set(key, endChoice(layout, finish, end, suffixWords));
+        const choice = choices.get(key);
+        if (choice && choice.begin >= matched.end && choice.earlier < matched.end)
+          return { ...(matched.prefix && { prefix: matched.prefix }), start, end, ...(choice.suffix && { suffix: choice.suffix }) };
+      }
     }
   }
   return null;

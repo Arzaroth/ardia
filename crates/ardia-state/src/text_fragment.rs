@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -191,12 +193,73 @@ fn locate(
     best.map(|(_, at, end)| (at, end))
 }
 
+const GAPS: [&str; 3] = ["", " ", "\n"];
+
+fn is_unspaced_script(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0E00..=0x0FFF
+            | 0x1000..=0x109F
+            | 0x1780..=0x17FF
+            | 0x3040..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
+            | 0x20000..=0x3FFFF
+    )
+}
+
+fn is_spaced_letter(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || (c.is_alphabetic() && !is_unspaced_script(c))
+}
+
+fn runs_together(left: Option<char>, right: Option<char>) -> bool {
+    left.is_some_and(is_spaced_letter) && right.is_some_and(is_spaced_letter)
+}
+
+fn is_counted(layout: &str, at: usize, term: &str) -> bool {
+    let (Some(before), Some(after)) = (layout.get(..at), layout.get(at + term.len()..)) else {
+        return false;
+    };
+    !runs_together(before.chars().next_back(), term.chars().next())
+        && !runs_together(term.chars().next_back(), after.chars().next())
+}
+
+fn counted_matches<'a>(
+    layout: &'a str,
+    term: &'a str,
+    from: usize,
+) -> impl Iterator<Item = usize> + 'a {
+    let step = term.chars().next().map_or(1, char::len_utf8);
+    let mut next = from;
+    std::iter::from_fn(move || {
+        while let Some(found) = layout.get(next..)?.find(term) {
+            let at = next + found;
+            next = at + step;
+            if is_counted(layout, at, term) {
+                return Some(at);
+            }
+        }
+        None
+    })
+}
+
+fn first_counted(layout: &str, term: &str, from: usize) -> Option<usize> {
+    counted_matches(layout, term, from).next()
+}
+
+fn last_counted_before(layout: &str, term: &str, limit: usize) -> Option<usize> {
+    counted_matches(layout, term, 0)
+        .take_while(|&at| at < limit)
+        .last()
+}
+
 fn first_adjacent(layout: &str, from: usize, left: &str, right: &str) -> Option<usize> {
-    [' ', '\n']
-        .into_iter()
-        .filter_map(|gap| layout[from..].find(&format!("{left}{gap}{right}")))
+    GAPS.into_iter()
+        .filter_map(|gap| first_counted(layout, &format!("{left}{gap}{right}"), from))
         .min()
-        .map(|found| from + found)
 }
 
 fn start_match(
@@ -211,7 +274,7 @@ fn start_match(
     }
     let end = at + lower.len();
     if context_words == 0 {
-        return (layout.find(&lower) == Some(at)).then_some((None, end));
+        return (first_counted(layout, &lower, 0) == Some(at)).then_some((None, end));
     }
     let head = layout[..at].trim_end();
     let block = head.rsplit('\n').next().unwrap_or(head);
@@ -219,36 +282,58 @@ fn start_match(
     let prefix = words
         .get(words.len().checked_sub(context_words)?..)?
         .join(" ");
+    if head.len() == at && runs_together(prefix.chars().next_back(), lower.chars().next()) {
+        return None;
+    }
     let begin = head.len() - prefix.len();
-    (first_adjacent(layout, 0, &prefix, &lower) == Some(begin)).then(|| (Some(prefix), end))
+    (first_adjacent(layout, 0, &prefix, &lower) == Some(begin)).then_some((Some(prefix), end))
 }
 
-fn end_matches(
-    layout: &str,
-    from: usize,
-    finish: usize,
-    end: &str,
-    suffix_words: usize,
-) -> Option<Option<String>> {
+struct EndChoice {
+    suffix: Option<String>,
+    begin: usize,
+    earlier: Option<usize>,
+}
+
+fn end_choice(layout: &str, finish: usize, end: &str, suffix_words: usize) -> Option<EndChoice> {
     let lower = end.to_lowercase();
-    let begin = finish.checked_sub(lower.len()).filter(|&b| b >= from)?;
+    let begin = finish.checked_sub(lower.len())?;
     if !layout[..finish].ends_with(&lower) {
         return None;
     }
     if suffix_words == 0 {
-        return (layout[from..].find(&lower) == Some(begin - from)).then_some(None);
+        return is_counted(layout, begin, &lower).then(|| EndChoice {
+            suffix: None,
+            begin,
+            earlier: last_counted_before(layout, &lower, begin),
+        });
     }
-    let block = layout[finish..]
-        .trim_start()
-        .split('\n')
-        .next()
-        .unwrap_or_default();
+    let rest = &layout[finish..];
+    let trimmed = rest.trim_start();
+    let block = trimmed.split('\n').next().unwrap_or_default();
     let taken: Vec<&str> = block.split_whitespace().take(suffix_words).collect();
     if taken.len() < suffix_words {
         return None;
     }
     let suffix = taken.join(" ");
-    (first_adjacent(layout, from, &lower, &suffix) == Some(begin)).then_some(Some(suffix))
+    let gap = &rest[..rest.len() - trimmed.len()];
+    if gap.is_empty() && runs_together(lower.chars().next_back(), suffix.chars().next()) {
+        return None;
+    }
+    if !is_counted(layout, begin, &format!("{lower}{gap}{suffix}")) {
+        return None;
+    }
+    let earlier = GAPS
+        .into_iter()
+        .filter_map(|between| {
+            last_counted_before(layout, &format!("{lower}{between}{suffix}"), begin)
+        })
+        .max();
+    Some(EndChoice {
+        suffix: Some(suffix),
+        begin,
+        earlier,
+    })
 }
 
 fn range_fragment(
@@ -259,33 +344,42 @@ fn range_fragment(
     (at, finish): (usize, usize),
 ) -> Option<TextFragment> {
     let shortest = RANGE_WORDS.min(first.len());
-    let grown = (shortest..=first.len().min(MAX_RANGE_TERM_WORDS)).map(|n| (0, n));
-    let with_context = (1..=MAX_CONTEXT_WORDS).map(|context_words| (context_words, shortest));
-    for (context_words, n) in grown.chain(with_context) {
-        let start = first[..n].join(" ");
-        let Some((prefix, from)) = start_match(layout, at, context_words, &start) else {
-            continue;
-        };
-        let room = if one_block {
-            first.len() - n
-        } else {
-            last.len()
-        };
-        let shortest_end = RANGE_WORDS.min(room).max(1);
-        let grown_ends = (shortest_end..=room.min(MAX_RANGE_TERM_WORDS)).map(|m| (m, 0));
-        let with_suffix = (1..=MAX_CONTEXT_WORDS).map(|suffix_words| (shortest_end, suffix_words));
-        for (m, suffix_words) in grown_ends.chain(with_suffix) {
-            if m > room {
+    let longest = first.len().min(MAX_RANGE_TERM_WORDS);
+    let mut choices: HashMap<(usize, usize), Option<EndChoice>> = HashMap::new();
+    for context_words in 0..=MAX_CONTEXT_WORDS {
+        for n in shortest..=longest {
+            let start = first[..n].join(" ");
+            let Some((prefix, from)) = start_match(layout, at, context_words, &start) else {
                 continue;
-            }
-            let end = last[last.len() - m..].join(" ");
-            if let Some(suffix) = end_matches(layout, from, finish, &end, suffix_words) {
-                return Some(TextFragment {
-                    prefix,
-                    start,
-                    end: Some(end),
-                    suffix,
-                });
+            };
+            let room = if one_block {
+                first.len() - n
+            } else {
+                last.len()
+            };
+            let shortest_end = RANGE_WORDS.min(room).max(1);
+            let grown_ends = (shortest_end..=room.min(MAX_RANGE_TERM_WORDS)).map(|m| (m, 0));
+            let with_suffix =
+                (1..=MAX_CONTEXT_WORDS).map(|suffix_words| (shortest_end, suffix_words));
+            for (m, suffix_words) in grown_ends.chain(with_suffix) {
+                if m > room {
+                    continue;
+                }
+                let end = last[last.len() - m..].join(" ");
+                let choice = choices
+                    .entry((m, suffix_words))
+                    .or_insert_with(|| end_choice(layout, finish, &end, suffix_words));
+                let Some(choice) = choice else {
+                    continue;
+                };
+                if choice.begin >= from && choice.earlier.is_none_or(|earlier| earlier < from) {
+                    return Some(TextFragment {
+                        prefix,
+                        start,
+                        end: Some(end),
+                        suffix: choice.suffix.clone(),
+                    });
+                }
             }
         }
     }
@@ -560,6 +654,10 @@ mod tests {
         (at, at + selected.len())
     }
 
+    fn is_word_char(c: Option<char>) -> bool {
+        c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+    }
+
     fn highlighted(page: &str, fragment: &TextFragment) -> Option<(usize, usize)> {
         let blocks: Vec<String> = page
             .split(['\n', '\t'])
@@ -580,27 +678,49 @@ mod tests {
                     .iter()
                     .any(|&join| join >= at && join < at + term.len())
         };
-        let found = |term: &str| -> Vec<usize> {
-            (0..flat.len()).filter(|&at| in_block(at, term)).collect()
+        let start_bounded = |at: usize, term: &str| {
+            !(is_word_char(flat[..at].chars().next_back()) && is_word_char(term.chars().next()))
         };
-        let next_word =
-            |after: usize| (flat.as_bytes().get(after) == Some(&b' ')).then_some(after + 1);
+        let end_bounded = |end: usize, term: &str| {
+            !(is_word_char(term.chars().next_back()) && is_word_char(flat[end..].chars().next()))
+        };
+        let found = |term: &str, word_start_bounded: bool, word_end_bounded: bool| -> Vec<usize> {
+            (0..flat.len())
+                .filter(|&at| {
+                    in_block(at, term)
+                        && (!word_start_bounded || start_bounded(at, term))
+                        && (!word_end_bounded || end_bounded(at + term.len(), term))
+                })
+                .collect()
+        };
+        let skip_whitespace = |from: usize| {
+            let mut at = from;
+            while flat.as_bytes().get(at) == Some(&b' ') {
+                at += 1;
+            }
+            at
+        };
         let start = fragment.start.to_lowercase();
         let prefix = fragment.prefix.as_deref().map(str::to_lowercase);
         let end = fragment.end.as_deref().map(str::to_lowercase);
         let suffix = fragment.suffix.as_deref().map(str::to_lowercase);
         let suffix_follows = |after: usize| {
-            suffix
-                .as_deref()
-                .is_none_or(|suffix| next_word(after).is_some_and(|at| in_block(at, suffix)))
+            suffix.as_deref().is_none_or(|suffix| {
+                let at = skip_whitespace(after);
+                in_block(at, suffix) && end_bounded(at + suffix.len(), suffix)
+            })
         };
+        let start_must_end_at_boundary = end.is_some() || suffix.is_none();
         let starts: Vec<usize> = match &prefix {
-            Some(prefix) => found(prefix)
+            Some(prefix) => found(prefix, true, false)
                 .into_iter()
-                .filter_map(|at| next_word(at + prefix.len()))
-                .filter(|&at| in_block(at, &start))
+                .map(|at| skip_whitespace(at + prefix.len()))
+                .filter(|&at| {
+                    in_block(at, &start)
+                        && (!start_must_end_at_boundary || end_bounded(at + start.len(), &start))
+                })
                 .collect(),
-            None => found(&start),
+            None => found(&start, true, start_must_end_at_boundary),
         };
         for at in starts {
             let from = at + start.len();
@@ -610,12 +730,10 @@ mod tests {
                 }
                 continue;
             };
-            let closes = found(end)
+            return found(end, true, suffix.is_none())
                 .into_iter()
-                .find(|&begin| begin >= from && suffix_follows(begin + end.len()));
-            if let Some(begin) = closes {
-                return Some((at, begin + end.len()));
-            }
+                .find(|&begin| begin >= from && suffix_follows(begin + end.len()))
+                .map(|begin| (at, begin + end.len()));
         }
         None
     }
@@ -761,6 +879,92 @@ mod tests {
         assert_eq!(
             Some(end - "eleven".len()),
             lowered.rfind("eleven"),
+            "{fragment:?}"
+        );
+    }
+
+    #[test]
+    fn an_earlier_match_inside_another_word_is_not_a_match_of_the_last_block() {
+        let page = "Introduction\nThis paragraph explains how footnotes are added to documents with some examples.\nNotes";
+        let fragment = choose_text_fragment(&context(page, "", "", page)).expect("fragment");
+        assert_eq!(
+            highlighted(page, &fragment),
+            Some(span_of(page, page)),
+            "{fragment:?}"
+        );
+    }
+
+    #[test]
+    fn an_earlier_match_inside_another_word_is_not_a_match_of_the_first_block() {
+        let page = "A footnotes list.\nNotes\nand the paragraph under it runs on for more than ten words in all, so it is a range.";
+        let selected = &page[page.find("Notes").unwrap()..];
+        let fragment = choose_text_fragment(&context(selected, "", "", page)).expect("fragment");
+        assert_eq!(fragment.prefix, None, "{fragment:?}");
+        assert_eq!(
+            highlighted(page, &fragment),
+            Some(span_of(page, selected)),
+            "{fragment:?}"
+        );
+    }
+
+    #[test]
+    fn a_suffix_may_follow_the_end_with_no_space_between_them() {
+        let page = "heading\nx\nx.";
+        let fragment =
+            choose_text_fragment(&context("heading\nx\nx", "", ".", page)).expect("fragment");
+        assert_eq!(
+            fragment,
+            TextFragment {
+                prefix: None,
+                start: "heading".into(),
+                end: Some("x".into()),
+                suffix: Some(".".into()),
+            }
+        );
+        assert_eq!(
+            highlighted(page, &fragment),
+            Some(span_of(page, "heading\nx\nx"))
+        );
+    }
+
+    #[test]
+    fn a_prefix_may_touch_the_start_with_no_space_between_them() {
+        let selected = "one two three four five six seven eight nine ten eleven twelve";
+        let page = format!("x {selected} y ({selected}) z");
+        let before = format!("x {selected} y (");
+        let fragment =
+            choose_text_fragment(&context(selected, &before, ") z", &page)).expect("fragment");
+        assert_eq!(fragment.prefix.as_deref(), Some("("), "{fragment:?}");
+        let second = page.rfind(selected).unwrap();
+        assert_eq!(
+            highlighted(&page, &fragment),
+            Some((second, second + selected.len())),
+            "{fragment:?}"
+        );
+    }
+
+    #[test]
+    fn a_prefix_and_a_longer_start_together_name_the_passage_when_neither_does_alone() {
+        let words: Vec<String> = (0..24).map(|n| format!("w{n}")).collect();
+        let selected = words.join(" ");
+        let known = "k1 k2 k3 k4 k5";
+        let page = [
+            format!(
+                "{known} {} qq r1 r2 r3 r4 r5 r6 r7 r8 r9 t1",
+                words[..3].join(" ")
+            ),
+            format!("yy {} cc t2", words[..20].join(" ")),
+            format!("{known} {selected} tail"),
+        ]
+        .join(" ");
+        let before = format!("{known} ");
+        let fragment =
+            choose_text_fragment(&context(&selected, &before, " tail", &page)).expect("fragment");
+        assert!(fragment.prefix.is_some(), "{fragment:?}");
+        let last = page.rfind(&selected).unwrap();
+        assert_eq!(
+            highlighted(&page, &fragment),
+            Some((last, last + selected.len())),
             "{fragment:?}"
         );
     }
