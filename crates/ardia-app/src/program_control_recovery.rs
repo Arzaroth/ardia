@@ -120,7 +120,7 @@ impl Launch {
     }
 
     fn misses_every_start(&self) {
-        for _ in 0..=super::SLOW_START_RETRIES {
+        for _ in 0..=super::stops::SLOW_START_RETRIES {
             self.engine_says("off", Some(DEADLINE));
         }
     }
@@ -209,7 +209,7 @@ fn a_slow_start_asks_the_engine_again_instead_of_turning_control_off() {
     run.pump();
     run.counts();
     for round in 0..3 {
-        for retry in 0..super::SLOW_START_RETRIES {
+        for retry in 0..super::stops::SLOW_START_RETRIES {
             let asked = run.starts_asked();
             run.engine_says("off", Some(DEADLINE));
             assert!(
@@ -229,7 +229,7 @@ fn a_slow_start_asks_the_engine_again_instead_of_turning_control_off() {
     let counts = run.counts();
     assert_eq!(
         count(&counts, "cli_control_slow_start_retries"),
-        3 * u64::from(super::SLOW_START_RETRIES)
+        3 * u64::from(super::stops::SLOW_START_RETRIES)
     );
     assert_eq!(count(&counts, "cli_control_self_stop_deadline"), 0);
     assert_eq!(count(&counts, "cli_control_failures"), 0);
@@ -248,7 +248,7 @@ fn a_server_that_never_starts_still_stops_control_after_its_retries() {
     assert!(stopped_itself(&run.app));
     assert_eq!(
         run.starts_asked(),
-        asked + u64::from(super::SLOW_START_RETRIES)
+        asked + u64::from(super::stops::SLOW_START_RETRIES)
     );
     let counts = run.counts();
     assert_eq!(count(&counts, "cli_control_self_stop_deadline"), 1);
@@ -507,4 +507,77 @@ fn a_request_takes_the_consent_of_its_write_even_when_another_thread_delivers_it
         1,
         "the failed start is counted in the period it was asked in"
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Heard {
+    On,
+    Starting,
+    Deadline,
+    Listen,
+}
+
+#[test]
+fn every_status_sequence_retries_a_slow_start_at_most_its_budget_and_nothing_else() {
+    const STEPS: u32 = 8;
+    let alphabet = [Heard::On, Heard::Starting, Heard::Deadline, Heard::Listen];
+    let mut walked = 0u64;
+    for code in 0..alphabet.len().pow(STEPS) {
+        let mut book = super::ProgramControlBook::default();
+        book.want(true, None);
+        let first = book.next_send().expect("the first On");
+        book.settle(
+            first.request,
+            &json!({ "state": "starting", "generation": 1 }),
+        );
+        let mut generation = 1u64;
+        let mut misses_in_a_row = 0u8;
+        let mut history = Vec::new();
+        let mut rest = code;
+        for _ in 0..STEPS {
+            let heard = alphabet[rest % alphabet.len()];
+            rest /= alphabet.len();
+            history.push(heard);
+            let payload = match heard {
+                Heard::On => json!({ "state": "on", "generation": generation }),
+                Heard::Starting => json!({ "state": "starting", "generation": generation }),
+                Heard::Deadline => {
+                    json!({ "state": "off", "generation": generation, "reason": "The control server didn't start." })
+                }
+                Heard::Listen => {
+                    json!({ "state": "off", "generation": generation, "reason": "Couldn't listen on 127.0.0.1." })
+                }
+            };
+            let applied = book.server_changed(&payload);
+            if matches!(heard, Heard::On) {
+                misses_in_a_row = 0;
+            }
+            let Some(stop) = applied.stop else {
+                continue;
+            };
+            let retried = book.retries_slow_start(&stop, None);
+            let expected = matches!(heard, Heard::Deadline)
+                && misses_in_a_row < super::stops::SLOW_START_RETRIES;
+            assert_eq!(retried, expected, "{history:?}");
+            if retried {
+                misses_in_a_row += 1;
+                let again = book.next_send().expect("the retry is queued");
+                assert!(again.on, "{history:?}");
+                generation += 1;
+                book.settle(
+                    again.request,
+                    &json!({ "state": "starting", "generation": generation }),
+                );
+            } else {
+                misses_in_a_row = 0;
+                assert!(book.next_send().is_none(), "{history:?}");
+            }
+            assert!(
+                misses_in_a_row <= super::stops::SLOW_START_RETRIES,
+                "{history:?}"
+            );
+        }
+        walked += 1;
+    }
+    assert_eq!(walked, 4u64.pow(STEPS));
 }

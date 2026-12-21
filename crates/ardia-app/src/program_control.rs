@@ -12,7 +12,6 @@ use crate::coordinator::AppCoordinator;
 pub use crate::program_control_caller::{TitleUpdate, clean_control_title, parse_control_caller};
 
 pub(crate) const CONTROL_KEY: &str = "cliControl";
-pub(crate) const SLOW_START_RETRIES: u8 = 3;
 
 #[derive(Debug, Default)]
 pub struct ProgramControlBook {
@@ -425,25 +424,6 @@ impl ProgramControlBook {
         self.deferred_stop.take()
     }
 
-    pub fn retries_slow_start(&mut self, stop: &ControlStop, consent: Option<Consent>) -> bool {
-        let slow_start = ControlStopKind::of(&stop.reason) == ControlStopKind::Deadline;
-        if !slow_start || self.slow_start_retries >= SLOW_START_RETRIES {
-            self.slow_start_retries = 0;
-            return false;
-        }
-        self.slow_start_retries += 1;
-        let mut writes = self.writes.lock();
-        writes.latest_request += 1;
-        let request = writes.latest_request;
-        writes.queue.push_back(Queued {
-            request,
-            on: true,
-            first: false,
-            consent,
-        });
-        true
-    }
-
     pub fn settle(&mut self, request: u64, payload: &Value) -> Applied {
         self.in_flight = self.in_flight.saturating_sub(1);
         if request != self.latest_request() {
@@ -760,51 +740,6 @@ impl AppCoordinator {
         }
     }
 
-    fn stop_or_retry(&self, stop: &ControlStop) {
-        let consent = ardia_telemetry::counts::consent_in_scope();
-        let retrying = self
-            .bridge
-            .lock()
-            .program_control
-            .retries_slow_start(stop, consent);
-        if !retrying {
-            self.stop_itself(stop);
-            return;
-        }
-        log::info!(
-            "control: the engine's control server was slow to start ({}); asking it again",
-            stop.reason
-        );
-        ardia_telemetry::counts::count("cli_control_slow_start_retries");
-        self.sync_control_server();
-    }
-
-    fn stop_itself(&self, stop: &ControlStop) {
-        if !self.commit_app_off(stop.authorised_by) {
-            return;
-        }
-        log::warn!(
-            "control: turned off because the engine's control server failed: {}",
-            stop.reason
-        );
-        ardia_telemetry::counts::count("cli_control_failures");
-        ardia_telemetry::counts::count(stop.failure.counter());
-        ardia_telemetry::counts::count(ControlStopKind::of(&stop.reason).counter());
-        self.bridge.lock().program_control.stopping_for_failure();
-        self.sync_control_server();
-    }
-
-    pub(crate) fn control_quit_cancelled(&self) {
-        let deferred = self.bridge.lock().program_control.take_deferred_stop();
-        if let Some(stop) = deferred
-            && self.program_control_on()
-        {
-            ardia_telemetry::counts::counting_under(stop.consent, || {
-                self.stop_or_retry(&stop.stop)
-            });
-        }
-    }
-
     pub(crate) fn sync_control_server(&self) {
         let on = self.program_control_on();
         let show_pill = self.store().snapshot().settings.show_cli_pill;
@@ -884,6 +819,9 @@ impl AppCoordinator {
         self.sync_control_server();
     }
 }
+
+#[path = "program_control_stops.rs"]
+mod stops;
 
 #[cfg(test)]
 #[path = "program_control_recovery.rs"]
@@ -1086,76 +1024,6 @@ mod tests {
             book.server_changed(&json!({ "state": "on", "connections": 1, "generation": 0 }));
         assert_eq!(older, Applied::default());
         assert!(!book.view(true).connected);
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    enum Heard {
-        On,
-        Starting,
-        Deadline,
-        Listen,
-    }
-
-    #[test]
-    fn every_status_sequence_retries_a_slow_start_at_most_its_budget_and_nothing_else() {
-        const STEPS: u32 = 8;
-        let alphabet = [Heard::On, Heard::Starting, Heard::Deadline, Heard::Listen];
-        let mut walked = 0u64;
-        for code in 0..alphabet.len().pow(STEPS) {
-            let mut book = ProgramControlBook::default();
-            book.want(true, None);
-            let first = book.next_send().expect("the first On");
-            book.settle(
-                first.request,
-                &json!({ "state": "starting", "generation": 1 }),
-            );
-            let mut generation = 1u64;
-            let mut misses_in_a_row = 0u8;
-            let mut history = Vec::new();
-            let mut rest = code;
-            for _ in 0..STEPS {
-                let heard = alphabet[rest % alphabet.len()];
-                rest /= alphabet.len();
-                history.push(heard);
-                let payload = match heard {
-                    Heard::On => json!({ "state": "on", "generation": generation }),
-                    Heard::Starting => json!({ "state": "starting", "generation": generation }),
-                    Heard::Deadline => {
-                        json!({ "state": "off", "generation": generation, "reason": "The control server didn't start." })
-                    }
-                    Heard::Listen => {
-                        json!({ "state": "off", "generation": generation, "reason": "Couldn't listen on 127.0.0.1." })
-                    }
-                };
-                let applied = book.server_changed(&payload);
-                if matches!(heard, Heard::On) {
-                    misses_in_a_row = 0;
-                }
-                let Some(stop) = applied.stop else {
-                    continue;
-                };
-                let retried = book.retries_slow_start(&stop, None);
-                let expected =
-                    matches!(heard, Heard::Deadline) && misses_in_a_row < SLOW_START_RETRIES;
-                assert_eq!(retried, expected, "{history:?}");
-                if retried {
-                    misses_in_a_row += 1;
-                    let again = book.next_send().expect("the retry is queued");
-                    assert!(again.on, "{history:?}");
-                    generation += 1;
-                    book.settle(
-                        again.request,
-                        &json!({ "state": "starting", "generation": generation }),
-                    );
-                } else {
-                    misses_in_a_row = 0;
-                    assert!(book.next_send().is_none(), "{history:?}");
-                }
-                assert!(misses_in_a_row <= SLOW_START_RETRIES, "{history:?}");
-            }
-            walked += 1;
-        }
-        assert_eq!(walked, 4u64.pow(STEPS));
     }
 
     #[test]
