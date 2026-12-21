@@ -158,6 +158,47 @@ fn listed(browser: &Browser, tab: &TabId) -> bool {
 }
 
 #[gpui::test]
+fn hosted_split_preview_uses_a_separate_layer_or_cuts_out_its_target(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for overlay in [false, true] {
+        let browser = Browser::open_with(cx, |host| host.enable_page_slots());
+        browser.patch(
+            cx,
+            ardia_state::settings::SettingsPatch::new().set("addressBar", "sidebar"),
+        );
+        let target = browser.new_tab(cx, "https://target.example/");
+        let source = browser.new_tab(cx, "https://source.example/");
+        browser.activate_tab(cx, &source);
+        cx.set_shades_foreign_windows(browser.handle.into(), true);
+        cx.in_window(browser.handle.into(), |_, window, _| {
+            let room = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+            window.simulate_popup_room(overlay.then_some(room));
+        });
+        browser.redraw(cx);
+        browser.settle_rows(cx);
+        let page = browser.drawn(cx, "page");
+        let edge = point(page.left() + px(24.), page.center().y);
+        let preview = hover_row_over(&browser, cx, &source, edge).expect("left target");
+        assert!(preview.right() <= page.center().x + px(1.));
+        let scale = cx.in_window(browser.handle.into(), |_, window, _| window.scale_factor());
+        browser.redraw(cx);
+        let holes = browser.host.measured_page_holes();
+        let cut = holes.iter().any(|h| {
+            (h.frame.width - f64::from(f32::from(preview.size.width) * scale)).abs() <= 2.
+                && (h.frame.height - f64::from(f32::from(preview.size.height) * scale)).abs() <= 2.
+        });
+        assert_eq!(
+            cut,
+            !overlay,
+            "{preview:?} at {scale}, holes {holes:?}, slots {:?}",
+            browser.host.measured_page_slots()
+        );
+        release_at(&browser, cx, edge);
+        assert_eq!(panes(&browser, &source), vec![source.clone(), target]);
+    }
+}
+
+#[gpui::test]
 fn the_split_drop_preview_paints_above_the_new_tab_search_box(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let browser = Browser::open(cx);

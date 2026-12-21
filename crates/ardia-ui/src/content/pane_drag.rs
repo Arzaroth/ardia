@@ -295,8 +295,8 @@ impl RenderOnce for PaneDragLayer {
         if animating {
             window.request_animation_frame();
         }
-        let preview =
-            preview.map(|(landing, appear)| drop_preview(self.frame, self.page, landing, appear));
+        let preview = preview
+            .map(|(landing, appear)| drop_preview(self.frame, self.page, landing, appear, window));
         let (panes, page, ctx, emit) = (self.panes, self.page, self.ctx, self.emit);
         let look = drag.look.clone();
         let picture = cx

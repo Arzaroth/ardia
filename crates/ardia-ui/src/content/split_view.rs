@@ -1168,7 +1168,7 @@ impl RenderOnce for PaneDropTargets {
                     .filter(|_| shown.is_none() && !crate::content::pane_drag::moving(window, cx)),
             )
             .when_some(shown, |this, (landing, appear)| {
-                this.child(drop_preview(self.frame, self.area, landing, appear))
+                this.child(drop_preview(self.frame, self.area, landing, appear, window))
             })
     }
 }
@@ -1178,6 +1178,7 @@ pub(super) fn drop_preview(
     area: Rect,
     (rect, side, stacked): Landing,
     appear: f32,
+    window: &Window,
 ) -> impl IntoElement {
     let corners = if side.fills_pane() {
         frame.corners(area, rect, 0.0)
@@ -1211,8 +1212,18 @@ pub(super) fn drop_preview(
         .flex()
         .items_center()
         .justify_center()
-        .child(drop_label(rect, side, stacked));
-    gpui::deferred(preview.opacity(appear)).with_priority(DROP_PREVIEW_PRIORITY)
+        .child(drop_label(rect, side, stacked))
+        .opacity(appear);
+    let layer = if window.shades_foreign_windows() {
+        gpui::deferred(crate::content::web_slot::page_hole_shell(
+            preview,
+            corners.top_left,
+        ))
+        .beyond_window()
+    } else {
+        gpui::deferred(preview)
+    };
+    layer.with_priority(DROP_PREVIEW_PRIORITY)
 }
 
 fn drop_label(rect: Rect, side: PaneDropSide, stacked: bool) -> impl IntoElement {

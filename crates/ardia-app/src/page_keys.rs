@@ -2,7 +2,9 @@ use std::cell::{Cell, RefCell};
 
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, IsWindowEnabled, SetFocus,
     ToUnicodeEx, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
@@ -11,7 +13,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
     IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SendMessageW,
     SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN,
-    WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_KEYUP, WM_MOUSEMOVE, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WindowFromPoint,
 };
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
@@ -473,10 +476,58 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
     }
 }
 
+fn page_hover(seen: &MSG) {
+    thread_local! {
+        static LAST: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
+    }
+    let leaving = seen.message == WM_MOUSELEAVE;
+    if leaving {
+        LAST.set(std::ptr::null_mut());
+    } else if LAST.replace(seen.hwnd) == seen.hwnd {
+        return;
+    }
+    let Some(owner) = hosted_page_owner(seen.hwnd) else {
+        return;
+    };
+    if leaving {
+        let next = unsafe { WindowFromPoint(seen.pt) };
+        if next == owner as HWND || hosted_page_owner(next) == Some(owner) {
+            return;
+        }
+    }
+    let Some((handle, mut cx)) = PAGE_KEYS.with_borrow(|keys| {
+        let watched = keys.watched.iter().find(|watched| watched.owner == owner)?;
+        Some((
+            watched.window.downcast::<ardia_ui::BrowserWindowView>()?,
+            watched.cx.clone(),
+        ))
+    }) else {
+        return;
+    };
+    let mut point = windows_sys::Win32::Foundation::POINT {
+        x: seen.lParam as i16 as i32,
+        y: (seen.lParam >> 16) as i16 as i32,
+    };
+    unsafe { MapWindowPoints(seen.hwnd, owner as HWND, &mut point, 1) };
+    let _ = handle.update(&mut cx, |view, window, cx| {
+        let scale = window.scale_factor();
+        let position = (!leaving).then(|| {
+            gpui::point(
+                gpui::px(point.x as f32 / scale),
+                gpui::px(point.y as f32 / scale),
+            )
+        });
+        view.hosted_page_hover(position, window, cx);
+    });
+}
+
 unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let queued = lparam as *mut MSG;
         let seen = unsafe { std::ptr::read_unaligned(queued) };
+        if matches!(seen.message, WM_MOUSEMOVE | WM_MOUSELEAVE) {
+            page_hover(&seen);
+        }
         match route(seen.message, seen.hwnd, seen.wParam, seen.lParam) {
             Route::Leave => {}
             Route::Redirect(owner) => unsafe {

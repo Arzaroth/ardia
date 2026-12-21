@@ -12,8 +12,8 @@ use gpui::{
 use super::a11y_scenes::tree;
 use super::motion_check::{visual, with_view, with_win};
 use super::support::{
-    Browser, CLICK_REACH, SteppedClock, activate, advance_frames, handle_of, page_holds_focus,
-    popover, retry_frames, setting,
+    Browser, CLICK_REACH, InWindow, SteppedClock, activate, advance_frames, handle_of,
+    page_holds_focus, popover, retry_frames, setting,
 };
 use super::usage_sharing::{Sharing, sharing_on};
 use crate::UiHost;
@@ -132,6 +132,46 @@ fn the_hovered_pane_alone_shows_its_handle(cx: &mut TestAppContext, patch: Setti
     hover_pane(&browser, cx, 1);
     assert!(!on_screen(&browser, cx, "pane-handle", &first));
     assert!(on_screen(&browser, cx, "pane-handle", &second));
+}
+
+#[gpui::test]
+fn hosted_page_entry_moves_the_controls_without_activating_or_clicking_a_pane(
+    cx: &mut TestAppContext,
+) {
+    let _clock = SteppedClock::start();
+    let (browser, first, second) = toolbarless_split(cx, "addressBar", "sidebar");
+    cx.set_shades_foreign_windows(browser.handle.into(), true);
+    let before = browser.active();
+    for index in [Some(1), Some(0), None] {
+        let position = index.map(|i| pane_centre(&browser, cx, i));
+        browser.update(cx, |view, window, cx| {
+            view.hosted_page_hover(position, window, cx)
+        });
+        browser.redraw(cx);
+        if let Some(position) = position {
+            cx.in_window(browser.handle.into(), |_, window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: Modifiers::none(),
+                    }),
+                    cx,
+                );
+            });
+        }
+        browser.settle_split_motion(cx);
+        for (i, tab) in [&first, &second].into_iter().enumerate() {
+            assert_eq!(
+                on_screen(&browser, cx, "pane-handle", tab),
+                Some(i) == index
+            );
+            if Some(i) == index {
+                assert_handle_hole(&browser, cx, tab);
+            }
+        }
+        assert_eq!(browser.active(), before);
+    }
 }
 
 #[gpui::test]

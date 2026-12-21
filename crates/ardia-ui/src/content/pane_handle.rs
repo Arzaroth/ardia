@@ -335,28 +335,34 @@ fn hover_watch(
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
-            let last = Rc::new(Cell::new(reported));
-            let moved = (emit.clone(), Rc::clone(&last));
+            let last = Cell::new(reported);
+            let report = Rc::new(
+                move |position: Option<gpui::Point<gpui::Pixels>>,
+                      window: &mut Window,
+                      cx: &mut App| {
+                    let over = position.and_then(|position| {
+                        let (x, y) = crate::scale::logical_point(position);
+                        pane_at(&panes, blocked, x, y)
+                    });
+                    if last.replace(over) == over {
+                        return;
+                    }
+                    let tab = over
+                        .and_then(|index| panes.get(index))
+                        .map(|(tab, _)| tab.clone());
+                    emit.send(Msg::PaneHover(tab), window, cx);
+                },
+            );
+            let moved = Rc::clone(&report);
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture {
-                    return;
+                if phase == DispatchPhase::Capture {
+                    moved(Some(event.position), window, cx);
                 }
-                let (x, y) = crate::scale::logical_point(event.position);
-                let over = pane_at(&panes, blocked, x, y);
-                if over == moved.1.get() {
-                    return;
-                }
-                moved.1.set(over);
-                let tab = over
-                    .and_then(|index| panes.get(index))
-                    .map(|(tab, _)| tab.clone());
-                moved.0.send(Msg::PaneHover(tab), window, cx);
             });
-            let exited = (emit, last);
-            window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && exited.1.get().is_some() {
-                    exited.1.set(None);
-                    exited.0.send(Msg::PaneHover(None), window, cx);
+            window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let position = window.shades_foreign_windows().then_some(event.position);
+                    report(position, window, cx);
                 }
             });
         },
