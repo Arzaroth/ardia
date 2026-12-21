@@ -61,6 +61,7 @@ const EXPECTED_SCENARIOS = [
   "page-overlays",
   "update-button",
   "minimalism-top-tabs",
+  "collapsed-toolbar-strip-peek",
   "media-marquee",
   "settings-strip-modes",
   "settings-filter-lists",
