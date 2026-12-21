@@ -18,7 +18,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", features = ["ws", "macros"] }
 base64 = "0.22"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "3"
 futures = "0.3"
 parking_lot = "0.12"
 rand = "0.8"
