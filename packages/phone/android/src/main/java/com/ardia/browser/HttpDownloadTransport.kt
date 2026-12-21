@@ -4,13 +4,9 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
-import java.security.KeyStore
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
 import okhttp3.Authenticator
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -94,7 +90,7 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
     }
 
     private inner class ConnectionScope {
-        private val client = newClient()
+        private val client by lazy(::newClient)
         private val calls = HashSet<Call>()
         private var ended = false
 
@@ -120,12 +116,9 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
     }
 
     private fun newClient(): OkHttpClient {
-        val trust = platformTrustManager()
-        val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
-        return OkHttpClient.Builder()
+        return SystemTrust.client()
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
-            .sslSocketFactory(tls.socketFactory, trust)
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
@@ -156,14 +149,6 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
             val response = chain.proceed(chain.request())
             if (response.header("Retry-After") == null) return response
             return response.newBuilder().removeHeader("Retry-After").build()
-        }
-    }
-
-    private companion object {
-        fun platformTrustManager(): X509TrustManager {
-            val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-            factory.init(null as KeyStore?)
-            return factory.trustManagers.filterIsInstance<X509TrustManager>().first()
         }
     }
 }

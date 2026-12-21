@@ -240,6 +240,7 @@ class Browser(
     }
 
     fun start() {
+        blocking.startPreparing()
         NativePictureInPicture.bind({ engine }, { hostActivity?.get() }, ::handlePictureInPictureEvent, ::handleVideoAssistantUsage)
         engine.onPrivateBrowsingEnded = {
             blocking.endPrivateBrowsing()
@@ -539,6 +540,7 @@ class Browser(
 
     private fun clearPrivateSession() {
         clearPrivateSessionState(downloads.prompts, NightShadeController.of(store))
+        com.ardia.android.ui.FaviconCache.privateBrowsingEnded()
         reading.privateBrowsingEnded()
     }
 
