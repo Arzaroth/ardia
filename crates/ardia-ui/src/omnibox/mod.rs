@@ -41,6 +41,7 @@ use ardia_state::omnibox::suggest::{
 use ardia_state::omnibox::typed_redirects::TypedRedirects;
 use ardia_state::omnibox::url::{preserve_chrome_scheme, resolve_input};
 use ardia_state::settings::{NewTabCommandBar, Settings};
+use ardia_state::shortcuts::Platform;
 use ardia_state::windows::{CommandBarPlacementState, NewTabTarget};
 use ardia_state::{BrowserState, TabId, WindowId};
 use gpui::{AppContext, Entity, Pixels, Point, Window};

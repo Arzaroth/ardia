@@ -127,7 +127,7 @@ fn each_platform_refuses_its_missing_commands_with_a_reason_and_no_effect(cx: &m
                     .unwrap_or_default()
             };
             assert_eq!(
-                toasts(&after).last().map(|toast| toast.message.clone()),
+                toasts(&after).back().map(|toast| toast.message.clone()),
                 Some(crate::i18n::t(reason).to_owned()),
                 "{platform:?} {}",
                 command.id()

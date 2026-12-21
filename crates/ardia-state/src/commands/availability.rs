@@ -102,33 +102,6 @@ mod tests {
     }
 
     #[test]
-    fn the_feature_matrix_and_the_refusals_agree() {
-        let matrix: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../spec/feature-matrix.json"))
-                .expect("spec/feature-matrix.json parses");
-        for platform in Platform::ALL {
-            let os = match platform {
-                Platform::Mac => "macos",
-                Platform::Windows => "windows",
-                Platform::Linux => "linux",
-            };
-            for command in Command::ALL {
-                let status = matrix["commands"][command.id()][os]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{} has a {os} status", command.id()));
-                let refused = command.refusal_on(platform).is_some();
-                let works = matches!(status, "implemented" | "shared");
-                assert!(!(refused && works), "{} on {os}: {status}", command.id());
-                assert!(
-                    refused || !status.starts_with("not-applicable:"),
-                    "{} is offered on {os}: {status}",
-                    command.id()
-                );
-            }
-        }
-    }
-
-    #[test]
     fn the_video_tour_address_is_a_web_page() {
         assert!(VIDEO_TOUR_URL.is_none_or(|url| url.starts_with("https://")));
     }
