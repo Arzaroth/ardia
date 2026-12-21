@@ -466,6 +466,7 @@ pub(crate) struct WaylandNativeViews {
     scale: Cell<f32>,
     window_area: Cell<Option<Bounds<i32>>>,
     synchronized: Cell<bool>,
+    parent_geometry_pending: Cell<bool>,
     generations: Cell<u64>,
     keyboard_released: RefCell<Option<KeyboardReleased>>,
     page_committed: RefCell<Option<PageCommitted>>,
@@ -511,6 +512,7 @@ impl WaylandNativeViews {
             scale: Cell::new(1.0),
             window_area: Cell::new(None),
             synchronized: Cell::new(false),
+            parent_geometry_pending: Cell::new(false),
             generations: Cell::new(0),
             keyboard_released: RefCell::new(None),
             page_committed: RefCell::new(None),
@@ -1165,7 +1167,8 @@ impl WaylandNativeViews {
         }
         if watch.pending.is_none() {
             self.watch_page(&view.surface, shown, watch);
-        } else if !self.synchronized.get()
+        } else if !self.parent_geometry_pending.get()
+            && !self.synchronized.get()
             && !views.iter().any(|view| {
                 view.positioned_by_next_parent_commit
                     || view.resize.synced
@@ -1192,7 +1195,12 @@ impl WaylandNativeViews {
         host.set_native_keyboard(self.window_handle(), view);
     }
 
+    pub(crate) fn stage_parent_geometry(&self) {
+        self.parent_geometry_pending.set(true);
+    }
+
     pub(crate) fn after_commit(&self) {
+        self.parent_geometry_pending.set(false);
         if let Ok(mut views) = self.views.try_borrow_mut() {
             let synchronized = self.synchronized.get();
             for attached in views.iter_mut() {
@@ -2457,6 +2465,20 @@ mod tests {
             [(window.parent, 6, vec![])]
         );
         assert!(host.tasks.borrow().is_empty());
+        frame();
+        window.views.stage_parent_geometry();
+        window.tree();
+        advance();
+        assert!(requests_sent(&mut window.server).is_empty());
+        window.parent_surface.commit();
+        window.views.after_commit();
+        frame();
+        window.tree();
+        advance();
+        assert_eq!(
+            requests_sent(&mut window.server),
+            [(window.parent, 6, vec![])]
+        );
         frame();
         window.views.set_synchronized(true);
         window.tree();
