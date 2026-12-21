@@ -1,3 +1,4 @@
+pub mod dump_folder;
 mod layout;
 pub mod minidump;
 
@@ -965,7 +966,7 @@ pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
         .filter(|p| !p.is_empty())
         .map(|p| format!("{p}-"))
         .collect();
-    let reports: Vec<Report> = std::fs::read_dir(dir)
+    let mut reports: Vec<Report> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -990,10 +991,6 @@ pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
             parse(&std::fs::read(entry.path()).ok()?, owner, modified)
         })
         .collect();
-    newest_of_each_kind(reports)
-}
-
-fn newest_of_each_kind(mut reports: Vec<Report>) -> Vec<Report> {
     reports.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));
     let (browser, helpers): (Vec<Report>, Vec<Report>) =
         reports.into_iter().partition(|r| r.process == "browser");
@@ -1124,8 +1121,8 @@ pub fn report_new_dumps(
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
     let since = cursor(client);
-    let reports = minidump::read_since(database, since);
-    send_after(client, since, &reports, consent, context)
+    let scan = minidump::read_since(database, since);
+    send_after(client, scan.until, &scan.reports, consent, context)
 }
 
 fn cursor(client: &Client) -> f64 {
@@ -1134,13 +1131,13 @@ fn cursor(client: &Client) -> f64 {
 
 fn send_after(
     client: &Client,
-    since: f64,
+    until: f64,
     reports: &[Report],
     consent: Option<&Consent>,
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
     let now = now_ms();
-    let mut latest = since;
+    let mut latest = until;
     let mut sent = 0;
     for report in reports {
         latest = latest.max(report.file_time);

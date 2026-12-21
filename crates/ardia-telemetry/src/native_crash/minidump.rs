@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use super::{MAX_FRAMES, MAX_IMAGES, NativeFrame, PER_PROCESS_KIND, Report, newest_of_each_kind};
+use super::{MAX_FRAMES, MAX_IMAGES, NativeFrame, PER_PROCESS_KIND, Report};
 
 const SIGNATURE: u32 = 0x504d_444d;
 const THREAD_LIST: u32 = 3;
@@ -26,7 +27,7 @@ const MAX_COUNT: u32 = 4096;
 const MAX_TEXT_BYTES: usize = 4096;
 const MAX_DUMP_BYTES: u64 = 32 * 1_048_576;
 const MAX_SCAN_BYTES: u64 = 64 * 1024;
-const READ_AT_MOST: usize = 4 * PER_PROCESS_KIND;
+const MAX_DUMPS: usize = 512;
 const NOT_A_CRASH: [u32; 3] = [0xffff_ffff, 0x0517_a7ed, 0x0cca_11ed];
 const APP_LIBRARY: &str = "libardia_app.so";
 const APP_BINARIES: [&str; 3] = ["ardia", "ardia.exe", "chrome"];
@@ -579,28 +580,53 @@ fn written_after(folder: &Path, since: f64) -> Vec<(f64, PathBuf)> {
         .collect()
 }
 
-pub fn read_since(database: &Path, since: f64) -> Vec<Report> {
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub reports: Vec<Report>,
+    pub until: f64,
+}
+
+fn dump_at(path: &Path, written: f64) -> Option<Report> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = vec![0; size_of::<u32>()];
+    file.read_exact(&mut bytes).ok()?;
+    if Reader(&bytes).u32(0)? != SIGNATURE {
+        return None;
+    }
+    file.take(MAX_DUMP_BYTES).read_to_end(&mut bytes).ok()?;
+    parse(&bytes, written)
+}
+
+pub fn read_since(database: &Path, since: f64) -> Scan {
     let mut dumps: Vec<(f64, PathBuf)> = ["pending", "completed", "reports"]
         .iter()
         .flat_map(|folder| written_after(&database.join(folder), since))
         .collect();
     dumps.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let reports = dumps
-        .into_iter()
-        .take(READ_AT_MOST)
-        .filter_map(|(written, path)| parse(&std::fs::read(path).ok()?, written))
-        .collect();
-    newest_of_each_kind(reports)
-}
-
-pub fn linux_database(chosen: Option<PathBuf>, config_home: Option<PathBuf>) -> Option<PathBuf> {
-    chosen
-        .filter(|folder| folder.is_absolute())
-        .or_else(|| Some(config_home?.join("ardia").join("Crash Reports")))
-}
-
-pub fn windows_database(profile: &Path) -> PathBuf {
-    profile.join("Crashpad")
+    let until = dumps.first().map_or(since, |(written, _)| *written);
+    let (mut browser, mut helpers) = (Vec::new(), Vec::new());
+    for (written, path) in dumps.into_iter().take(MAX_DUMPS) {
+        if browser.len() >= PER_PROCESS_KIND && helpers.len() >= PER_PROCESS_KIND {
+            break;
+        }
+        let Some(report) = dump_at(&path, written) else {
+            continue;
+        };
+        let kept = if report.process == "browser" {
+            &mut browser
+        } else {
+            &mut helpers
+        };
+        if kept.len() < PER_PROCESS_KIND {
+            kept.push(report);
+        }
+    }
+    browser.append(&mut helpers);
+    browser.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));
+    Scan {
+        reports: browser,
+        until,
+    }
 }
 
 #[cfg(test)]

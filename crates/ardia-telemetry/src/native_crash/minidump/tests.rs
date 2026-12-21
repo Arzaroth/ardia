@@ -411,29 +411,63 @@ fn only_new_dumps_are_read_and_at_most_five_of_each_kind() {
     write("reports/old.dmp", &Crash::windows().bytes(), 1_000);
     write("reports/new.dmp", &Crash::windows().bytes(), 3_000);
     write("reports/new.meta", b"x", 3_000);
-    let found = read_since(dir.path(), 1_000.0);
+    let scan = read_since(dir.path(), 1_000.0);
+    let found = scan.reports;
     let times: Vec<f64> = found.iter().map(|report| report.file_time).collect();
     assert_eq!(
         times,
         [2_003.0, 2_004.0, 2_005.0, 2_006.0, 2_007.0, 3_000.0]
     );
-    assert!(read_since(dir.path(), 3_000.0).is_empty());
+    assert_eq!(scan.until, 3_000.0);
+    assert!(read_since(dir.path(), 3_000.0).reports.is_empty());
+}
+
+fn folder_of(dumps: impl IntoIterator<Item = Vec<u8>>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("dir");
+    let pending = dir.path().join("pending");
+    std::fs::create_dir(&pending).expect("folder");
+    for (index, bytes) in dumps.into_iter().enumerate() {
+        let path = pending.join(format!("{index}.dmp"));
+        std::fs::write(&path, bytes).expect("dump");
+        let when = std::time::Duration::from_millis(1_000 + index as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(std::time::UNIX_EPOCH + when))
+            .expect("time");
+    }
+    dir
 }
 
 #[test]
-fn each_os_reads_the_folder_its_crash_handler_writes() {
-    let config = Some(PathBuf::from("/c"));
+fn malformed_dumps_in_front_of_a_real_one_never_hide_it() {
+    let mut cut = Crash::linux().bytes();
+    cut.truncate(200);
+    let junk = (0..20).map(|n| if n % 2 == 0 { vec![7; 64] } else { cut.clone() });
+    let dir = folder_of(std::iter::once(Crash::linux().bytes()).chain(junk));
+    let scan = read_since(dir.path(), 0.0);
+    assert_eq!(scan.reports.len(), 1);
+    assert_eq!(scan.reports[0].file_time, 1_000.0);
     assert_eq!(
-        linux_database(None, config.clone()),
-        Some(PathBuf::from("/c/ardia/Crash Reports"))
+        scan.until, 1_020.0,
+        "the next scan starts past the rejected ones"
     );
-    assert_eq!(
-        linux_database(Some("/chosen".into()), config),
-        Some(PathBuf::from("/chosen"))
-    );
-    assert_eq!(linux_database(None, None), None);
-    assert_eq!(
-        windows_database(Path::new("/p")),
-        PathBuf::from("/p/Crashpad")
-    );
+    assert!(read_since(dir.path(), scan.until).reports.is_empty());
+}
+
+#[test]
+fn helper_crashes_in_front_of_a_browser_crash_never_use_up_its_place() {
+    let helper = Crash {
+        kind: Some("renderer"),
+        ..Crash::linux()
+    };
+    let dir =
+        folder_of(std::iter::once(Crash::linux().bytes()).chain((0..20).map(|_| helper.bytes())));
+    let kinds: Vec<String> = read_since(dir.path(), 0.0)
+        .reports
+        .into_iter()
+        .map(|report| report.process)
+        .collect();
+    assert_eq!(kinds[0], "browser");
+    assert_eq!(kinds[1..], vec!["renderer"; PER_PROCESS_KIND]);
 }

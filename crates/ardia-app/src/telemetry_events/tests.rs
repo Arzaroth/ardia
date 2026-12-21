@@ -365,37 +365,33 @@ fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
 #[test]
 fn a_scratch_instance_never_reports_the_everyday_apps_crashes() {
     use ardia_platform::OsKind;
-    let everyday = CrashInstance {
-        data_dir: "/data".into(),
-        config_home: Some("/config".into()),
-        ..CrashInstance::default()
-    };
-    let scratch = CrashInstance {
+    use ardia_telemetry::native_crash::dump_folder::Launch;
+    let scratch = Launch {
         scratch: true,
-        ..everyday.clone()
+        home: Some("/home/me".into()),
+        working_dir: "/work".into(),
+        profile: "/scratch/Chromium".into(),
+        ..Launch::default()
     };
-    let chosen = CrashInstance {
-        chosen: Some("/chosen".into()),
-        ..scratch.clone()
-    };
-    for (os, instance, folder) in [
-        (OsKind::Mac, &everyday, None),
-        (
-            OsKind::Linux,
-            &everyday,
-            Some("/config/ardia/Crash Reports"),
-        ),
-        (OsKind::Linux, &scratch, None),
-        (OsKind::Linux, &chosen, Some("/chosen")),
-        (OsKind::Windows, &everyday, Some("/data/User Data/Crashpad")),
-        (OsKind::Windows, &scratch, Some("/data/Chromium/Crashpad")),
-    ] {
-        assert_eq!(
-            crash_database(os, instance),
-            folder.map(std::path::PathBuf::from),
-            "{os:?}"
-        );
-    }
+    let folder = |os| crash_database(os, &scratch);
+    assert_eq!(folder(OsKind::Mac), None);
+    assert_eq!(folder(OsKind::Linux), None);
+    assert_eq!(
+        folder(OsKind::Windows),
+        Some("/scratch/Chromium/Crashpad".into())
+    );
+}
+
+#[test]
+fn the_named_profile_is_the_last_one_the_launcher_would_pass_on() {
+    let named = |args: &[&str]| named_profile(args.iter().map(Into::into));
+    assert_eq!(named(&["ardia"]), None);
+    assert_eq!(
+        named(&["ardia", "--user-data-dir=/one", "--user-data-dir=/two"]),
+        Some("/two".into())
+    );
+    assert_eq!(named(&["ardia", "--user-data-dir="]), None);
+    assert_eq!(named(&["ardia", "--", "--user-data-dir=/one"]), None);
 }
 
 #[test]
