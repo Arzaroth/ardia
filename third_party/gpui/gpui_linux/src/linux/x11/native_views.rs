@@ -1438,8 +1438,6 @@ impl X11NativeViews {
                 self.note_view_with_keys(None);
                 if self.input_focus_is_in_a_view() {
                     self.focus_key_window();
-                } else {
-                    self.move_keys_off_window();
                 }
             }
         }
@@ -1471,7 +1469,6 @@ impl X11NativeViews {
     }
 
     pub(crate) fn notify_focused(&self, id: NativeViewId) {
-        self.note_view_with_keys(Some(id));
         if self.focused.get() == Some(id) {
             return;
         }

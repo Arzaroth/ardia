@@ -763,6 +763,7 @@ mod linux_host {
             move |id| focused.borrow_mut().push(id)
         }));
 
+        focus_window(host, engine, xid);
         let view = NonNull::new(page as usize as *mut c_void).unwrap();
         let attachment =
             unsafe { window.attach_native_view(page_id, view) }.expect("a child X window attaches");
@@ -791,6 +792,11 @@ mod linux_host {
 
         window.draw(&scene_with_page(page_id, scale));
         host.pump_until(|| is_viewable(engine, page), "the page to show");
+        let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
+        assert_ne!(
+            focus, xid,
+            "a focused window moves its keys when a page shows"
+        );
         assert_eq!(
             rect_in(engine, page, xid),
             device(PAGE, scale),
@@ -1046,9 +1052,11 @@ mod linux_host {
         window.set_focused_native_view(None);
         host.pump_for(Duration::from_millis(20));
         window_manager_focuses(xid);
-        key_reaches_page(false, "GPUI's focus moved while the window was inactive");
         click_at(engine, xid, inside[0] as i16, inside[1] as i16);
-        key_reaches_page(true, "a click still gives the page its keys");
+        key_reaches_page(
+            true,
+            "a click that also focuses the window gives the page its keys",
+        );
         window.set_focused_native_view(Some(page_id));
         window_manager_focuses(xid);
         key_reaches_page(true, "and still does once the window is focused again");
