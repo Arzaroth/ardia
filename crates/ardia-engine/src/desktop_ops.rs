@@ -175,6 +175,12 @@ impl<T: DesktopTransport> crate::wire_engine::WireTransport for DesktopEngine<T>
 }
 
 impl<T: DesktopTransport> DesktopEngine<T> {
+    pub(crate) fn offer_page_script(&self, script: &str) {
+        if let Err(problem) = crate::BrowserEngine::set_page_script(self, Some(script)) {
+            log::warn!("the engine didn't take the page script: {problem}");
+        }
+    }
+
     fn wire_target(
         &self,
         target: crate::wire_engine::WireTarget,
@@ -1081,6 +1087,49 @@ mod tests {
             .unwrap()
             .key
             .clone()
+    }
+
+    #[test]
+    fn page_channel_commands_keep_the_shapes_macos_answers() {
+        let s = setup(true);
+        let key = key_of(&s);
+        s.engine.offer_page_script("(function (post) {})");
+        assert_eq!(
+            last(&s.host).1,
+            json!({ "op": "setPageScript", "script": "(function (post) {})" })
+        );
+        for (command, sent) in [
+            (
+                TabCommand::CallPage {
+                    kind: "scrollDirection".into(),
+                    json: "true".into(),
+                },
+                json!({ "op": "callPage", "key": key, "kind": "scrollDirection", "json": "true" }),
+            ),
+            (
+                TabCommand::CallFrame {
+                    frame: "7:3:9".into(),
+                    kind: "config".into(),
+                    json: "{}".into(),
+                },
+                json!({ "op": "callFrame", "key": key, "frame": "7:3:9", "kind": "config", "json": "{}" }),
+            ),
+            (
+                TabCommand::GrantUserActivation {
+                    frame: "7:3:9".into(),
+                },
+                json!({ "op": "grantUserActivation", "key": key, "frame": "7:3:9" }),
+            ),
+            (
+                TabCommand::DeliverHeldPageMessages,
+                json!({ "op": "deliverHeldPageMessages", "key": key }),
+            ),
+        ] {
+            s.engine.tab_command(s.tab, command).unwrap();
+            let (verb, args, _) = last(&s.host);
+            assert_eq!(verb, "tab.op");
+            assert_eq!(args, sent);
+        }
     }
 
     #[test]
