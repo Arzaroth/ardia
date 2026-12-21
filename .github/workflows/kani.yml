@@ -5,12 +5,9 @@ on:
     paths:
       - "crates/**"
       - "packages/core-rs/**"
-      - "third_party/gpui/gpui_macos/**"
+      - "third_party/gpui/**"
+      - "Cargo.toml"
       - "Cargo.lock"
-      - ".github/workflows/kani.yml"
-  push:
-    branches: [main]
-    paths:
       - ".github/workflows/kani.yml"
   workflow_dispatch:
 
@@ -60,10 +57,10 @@ jobs:
       matrix:
         include:
           - group: proof crates
-            inputs: crates third_party/gpui/gpui_macos
+            inputs: Cargo.toml crates third_party/gpui
           - group: workspace crates
             inputs: >-
-              Cargo.lock packages/core-rs crates/ardia-browsing-core crates/ardia-content-rules crates/ardia-doctor
+              Cargo.toml Cargo.lock packages/core-rs crates/ardia-browsing-core crates/ardia-content-rules crates/ardia-doctor
               crates/ardia-engine crates/ardia-engine-ipc crates/ardia-flight-recorder crates/ardia-fs crates/ardia-motion
               crates/ardia-omnibox crates/ardia-platform crates/ardia-profile crates/ardia-state crates/ardia-storage
               crates/ardia-sync crates/ardia-sync-merge crates/ardia-sync-protocol crates/ardia-telemetry crates/ardia-theme
@@ -87,28 +84,11 @@ jobs:
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-      - id: kani
-        if: steps.scope.outputs.run == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.kani
-            ~/.cargo/bin/kani
-            ~/.cargo/bin/cargo-kani
-          key: kani-v1-Linux-X64-${{ env.KANI_VERSION }}
       - name: Install Kani
-        if: steps.scope.outputs.run == 'true' && steps.kani.outputs.cache-hit != 'true'
+        if: steps.scope.outputs.run == 'true'
         run: |
           cargo install --locked --version "$KANI_VERSION" kani-verifier
           cargo kani setup
-      - if: ${{ steps.scope.outputs.run == 'true' && steps.kani.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && strategy.job-index == 0 }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.kani
-            ~/.cargo/bin/kani
-            ~/.cargo/bin/cargo-kani
-          key: kani-v1-Linux-X64-${{ env.KANI_VERSION }}
       - name: Compile the proof crates and standalone proofs
         if: steps.scope.outputs.run == 'true' && matrix.group == 'proof crates'
         run: |
