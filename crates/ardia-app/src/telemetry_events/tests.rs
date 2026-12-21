@@ -363,6 +363,42 @@ fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
 }
 
 #[test]
+fn a_scratch_instance_never_reports_the_everyday_apps_crashes() {
+    use ardia_platform::OsKind;
+    let everyday = CrashInstance {
+        data_dir: "/data".into(),
+        config_home: Some("/config".into()),
+        ..CrashInstance::default()
+    };
+    let scratch = CrashInstance {
+        scratch: true,
+        ..everyday.clone()
+    };
+    let chosen = CrashInstance {
+        chosen: Some("/chosen".into()),
+        ..scratch.clone()
+    };
+    for (os, instance, folder) in [
+        (OsKind::Mac, &everyday, None),
+        (
+            OsKind::Linux,
+            &everyday,
+            Some("/config/ardia/Crash Reports"),
+        ),
+        (OsKind::Linux, &scratch, None),
+        (OsKind::Linux, &chosen, Some("/chosen")),
+        (OsKind::Windows, &everyday, Some("/data/User Data/Crashpad")),
+        (OsKind::Windows, &scratch, Some("/data/Chromium/Crashpad")),
+    ] {
+        assert_eq!(
+            crash_database(os, instance),
+            folder.map(std::path::PathBuf::from),
+            "{os:?}"
+        );
+    }
+}
+
+#[test]
 fn an_ended_freeze_ahead_of_a_live_one_never_holds_it_behind_the_main_threads_lock() {
     let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch("live-freeze-context"),

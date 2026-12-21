@@ -898,3 +898,65 @@ fn a_layout_exception_without_asi_reaches_the_native_crash_upload_after_restart(
     assert!(!json!(props).to_string().contains("ardia-layout-writes"));
     stop();
 }
+
+fn small_linux_dump() -> Vec<u8> {
+    let words = |values: &[u32]| -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    };
+    let mut dump = words(&[0x504d_444d, 0, 3, 32, 0, 1_000_000, 0, 0]);
+    let (system, thrown, modules) = (56_u32, 168_u32, 112_u32);
+    let first = 32 + 3 * 12;
+    dump.extend(words(&[7, system, first, 6, thrown, first + system]));
+    dump.extend(words(&[4, modules, first + system + thrown]));
+    let mut info = words(&[9, 0, 0, 0, 0, 0x8201]);
+    info.resize(system as usize, 0);
+    let mut exception = words(&[1, 0, 11, 1]);
+    exception.resize(thrown as usize, 0);
+    let name = first + system + thrown + modules;
+    let mut list = words(&[1, 0x1000, 0, 0x1000, 0, 0, name]);
+    list.resize(modules as usize, 0);
+    let path: Vec<u8> = "ardia".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for part in [info, exception, list, words(&[10]), path] {
+        dump.extend(part);
+    }
+    dump
+}
+
+#[test]
+fn a_crash_dump_written_while_sharing_was_off_is_never_sent() {
+    use ardia_telemetry::native_crash::report_new_dumps;
+
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    let crashes = dir.path().join("Crash Reports");
+    std::fs::create_dir_all(crashes.join("pending")).unwrap();
+    let report = |poster: &Arc<Capture>| {
+        let client = ardia_telemetry::client().unwrap();
+        let consent = ardia_telemetry::consent_now();
+        let sent = report_new_dumps(&client, &crashes, consent.as_ref(), &|_| Map::new());
+        ardia_telemetry::flush();
+        (sent, poster.names().iter().any(|name| name == "$exception"))
+    };
+    let poster = Capture::new(200);
+    sharing_doc(dir.path(), false);
+    start(dir.path(), poster.clone());
+    std::fs::write(crashes.join("pending/off.dmp"), small_linux_dump()).unwrap();
+    assert_eq!(report(&poster), (0, false));
+    std::fs::write(crashes.join("pending/unread.dmp"), small_linux_dump()).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    ardia_telemetry::set_sharing(true, SharingSource::Settings, None);
+    assert_eq!(
+        report(&poster),
+        (0, false),
+        "the crash happened with sharing off"
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    std::fs::write(crashes.join("pending/on.dmp"), small_linux_dump()).unwrap();
+    assert_eq!(report(&poster).0, 1);
+    assert_eq!(report(&poster).0, 0, "a crash is reported once");
+    assert!(flush_until_sent(&poster, &["$exception"]));
+    stop();
+}

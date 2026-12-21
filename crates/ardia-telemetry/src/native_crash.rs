@@ -1,4 +1,5 @@
 mod layout;
+pub mod minidump;
 
 pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
 use std::path::{Path, PathBuf};
@@ -89,11 +90,15 @@ macro_rules! pattern {
 
 pattern!(
     our_images,
-    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
+    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|chrome(?:[_ ]elf)?\.dll$|libardia[_ ]app\.so$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
 );
 pattern!(
     system_path,
     r"^/(?:System/(?:Library|iOSSupport|DriverKit|Cryptexes)/|System/Volumes/Preboot/Cryptexes/|usr/lib/|usr/lib64/|usr/libexec/|Library/Apple/|lib/|lib64/)"
+);
+pattern!(
+    linux_system_library,
+    r"^(?:linux-(?:vdso|gate)|ld-linux[a-z0-9_-]*|lib(?:c|m|dl|rt|pthread|util|resolv|gcc_s|stdc\+\+|glib-2|gobject-2|gio-2|gmodule-2|gtk-[34]|gdk-3|gdk_pixbuf-2|cairo|pango[a-z0-9-]*|harfbuzz|fontconfig|freetype|dbus-1|atk[a-z0-9-]*|atspi|nss3|nssutil3|nspr4|smime3|softokn3|freebl3|X[A-Za-z0-9-]*|xcb[a-z0-9-]*|xkbcommon[a-z0-9-]*|wayland-[a-z]+|drm[a-z_]*|gbm|GL[A-Za-z0-9]*|EGL[A-Za-z0-9_]*|vulkan[a-z0-9_]*|gallium[a-z0-9.-]*|nvidia-[a-z0-9-]+|asound|pulse[a-z-]*|pipewire-[0-9.]+|udev|systemd|cups|expat|z|ffi))[.-][a-zA-Z0-9.+-]*$"
 );
 pattern!(
     stripped_export,
@@ -960,7 +965,7 @@ pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
         .filter(|p| !p.is_empty())
         .map(|p| format!("{p}-"))
         .collect();
-    let mut reports: Vec<Report> = std::fs::read_dir(dir)
+    let reports: Vec<Report> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -985,6 +990,10 @@ pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
             parse(&std::fs::read(entry.path()).ok()?, owner, modified)
         })
         .collect();
+    newest_of_each_kind(reports)
+}
+
+fn newest_of_each_kind(mut reports: Vec<Report>) -> Vec<Report> {
     reports.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));
     let (browser, helpers): (Vec<Report>, Vec<Report>) =
         reports.into_iter().partition(|r| r.process == "browser");
@@ -1102,13 +1111,38 @@ pub fn report_new(
     consent: Option<&Consent>,
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
-    let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
+    let since = cursor(client);
     let mut reports = read_since(dir, since, owner);
     layout::restore(client, &mut reports, consent);
+    send_after(client, since, &reports, consent, context)
+}
+
+pub fn report_new_dumps(
+    client: &Client,
+    database: &Path,
+    consent: Option<&Consent>,
+    context: &dyn Fn(&Report) -> Map<String, Value>,
+) -> usize {
+    let since = cursor(client);
+    let reports = minidump::read_since(database, since);
+    send_after(client, since, &reports, consent, context)
+}
+
+fn cursor(client: &Client) -> f64 {
+    client.saved_number("crashCursor").unwrap_or(0) as f64
+}
+
+fn send_after(
+    client: &Client,
+    since: f64,
+    reports: &[Report],
+    consent: Option<&Consent>,
+    context: &dyn Fn(&Report) -> Map<String, Value>,
+) -> usize {
     let now = now_ms();
     let mut latest = since;
     let mut sent = 0;
-    for report in &reports {
+    for report in reports {
         latest = latest.max(report.file_time);
         let (mut props, raw) = properties(report, now);
         props.extend(context(report));
@@ -1126,8 +1160,7 @@ pub fn report_new(
             sent += 1;
         }
     }
-    let floor = client.saved_number("crashCursor").unwrap_or(0) as f64;
-    if latest > floor {
+    if latest > cursor(client) {
         client.save_fields(Map::from_iter([(
             "crashCursor".to_owned(),
             json!(latest as i64),
