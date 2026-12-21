@@ -364,9 +364,10 @@ fn needs_a_window(command: Command) -> bool {
     )
 }
 
-fn base_actions(incognito: bool) -> Vec<CommandAction> {
+fn base_actions(platform: Platform, incognito: bool) -> Vec<CommandAction> {
     COMMANDS
         .iter()
+        .filter(|spec| spec.offered_on(platform))
         .filter(|spec| !spec.command.id().starts_with("std:"))
         .filter(|spec| !needs_a_window(spec.command))
         .filter(|spec| !incognito || spec.command != Command::ToggleAdaptiveDarkModeForSite)
@@ -417,7 +418,7 @@ impl CommandPanel {
                     .as_ref()
                     .is_none_or(|(seen, private, _)| *seen != key || *private != self.incognito)
                 {
-                    let actions = base_actions(self.incognito)
+                    let actions = base_actions(platform, self.incognito)
                         .into_iter()
                         .map(prepare)
                         .collect();
@@ -2203,12 +2204,39 @@ mod tests {
         assert!(!actions.iter().any(|a| a.id == "selectTab"));
         let site_command = Command::ToggleAdaptiveDarkModeForSite.id();
         assert!(actions.iter().any(|a| a.id == site_command));
-        assert!(!base_actions(true).iter().any(|a| a.id == site_command));
+        assert!(
+            !base_actions(Platform::current(), true)
+                .iter()
+                .any(|a| a.id == site_command)
+        );
+    }
+
+    #[test]
+    fn the_command_bar_offers_only_what_each_platform_can_run() {
+        for platform in Platform::ALL {
+            let actions = base_actions(platform, false);
+            for command in Command::ALL {
+                let listed = actions.iter().any(|a| {
+                    a.id == command.id() || a.id.starts_with(&format!("{}:", command.id()))
+                });
+                if command.refusal_on(platform).is_some() {
+                    assert!(!listed, "{platform:?} offers {}", command.id());
+                }
+            }
+            for id in ["togglePageEngine", "toggleJavaScriptFromAppleEvents"] {
+                assert_eq!(
+                    actions.iter().any(|a| a.id == id),
+                    platform.is_mac(),
+                    "{platform:?} {id}"
+                );
+            }
+            assert!(actions.iter().any(|a| a.id == "copyLastFreeze"));
+        }
     }
 
     #[test]
     fn the_command_bar_finds_commands_by_the_old_bars_keywords() {
-        let actions = base_actions(false);
+        let actions = base_actions(Platform::current(), false);
         for query in ["hide sidebar", "focus mode", "hotkeys", "dark mode"] {
             let found = ardia_state::omnibox::suggest::match_actions(query, &actions, 3);
             let ids: Vec<&str> = found.iter().map(|(a, _, _)| a.id.as_str()).collect();
