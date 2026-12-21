@@ -17,6 +17,21 @@ impl PageSurface {
     }
 }
 
+pub fn draws_internal_page(
+    state: &ardia_state::BrowserState,
+    peek: Option<&std::sync::Arc<ardia_state::tabs::Tab>>,
+    source: Option<&ardia_state::TabId>,
+) -> bool {
+    let panes = source
+        .and_then(|id| state.split_of(id.as_str()))
+        .map(|split| split.tab_ids())
+        .unwrap_or_default();
+    peek.into_iter()
+        .chain(source.and_then(|id| state.tab(id.as_str())))
+        .chain(panes.iter().filter_map(|id| state.tab(id.as_str())))
+        .any(|tab| crate::pages::InternalPage::of(&tab.url).is_some())
+}
+
 pub fn gpui_scrim_height(frame: &PeekFrame, g: &StageGeometry, area_height: f32) -> f32 {
     if frame.mesh.is_some() {
         g.tab.y.clamp(0.0, area_height)
@@ -390,5 +405,69 @@ mod tests {
                 "{buttons:?} {warped} {shown} {revealed}"
             );
         }
+    }
+
+    #[test]
+    fn an_internal_page_in_any_split_pane_beside_the_source_keeps_the_zoom() {
+        use ardia_state::ids::IdGen;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+        use ardia_state::windows::WindowKind;
+        use ardia_state::{Action, BrowserState, NewTab};
+        let ids = IdGen::with_launch("peek");
+        let mut state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
+        let mut now = 1_000;
+        let mut act = |state: &mut BrowserState, action: Action| {
+            now += 1_000;
+            state.apply(action, now, &ids).expect("acts")
+        };
+        let window = act(
+            &mut state,
+            Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://a.example".into()),
+                frame: None,
+            },
+        )
+        .window
+        .expect("a window");
+        let mut open = |state: &mut BrowserState, url: &str| {
+            act(
+                state,
+                Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url: Some(url.into()),
+                        ..NewTab::default()
+                    },
+                },
+            )
+            .tab
+            .expect("a tab")
+        };
+        let source = open(&mut state, "https://b.example");
+        let sibling = open(&mut state, "ardia://history");
+        let peek = open(&mut state, "https://c.example");
+        let peek_tab = state.tab(peek.as_str()).cloned();
+        assert!(!draws_internal_page(
+            &state,
+            peek_tab.as_ref(),
+            Some(&source)
+        ));
+        now += 1_000;
+        state
+            .apply(
+                Action::SplitTabs {
+                    tabs: vec![source.clone(), sibling],
+                    orientation: ardia_state::model::Orientation::Horizontal,
+                },
+                now,
+                &ids,
+            )
+            .expect("splits");
+        assert!(
+            draws_internal_page(&state, peek_tab.as_ref(), Some(&source)),
+            "an internal pane beside the source would sit undimmed over the warp"
+        );
     }
 }

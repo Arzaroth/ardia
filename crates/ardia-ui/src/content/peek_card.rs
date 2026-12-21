@@ -276,7 +276,14 @@ impl ShotNeed {
     }
 }
 
-pub fn shot_key(tab: &Tab, crop: Rect, dark: bool, buttons: PeekButtons, scale: f32) -> u64 {
+pub fn appearance_key(treatment: &ardia_theme::profile_theme::WindowTreatment, dark: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    format!("{treatment:?}{dark}").hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn shot_key(tab: &Tab, crop: Rect, appearance: u64, buttons: PeekButtons, scale: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     tab.id.as_str().hash(&mut hasher);
@@ -285,7 +292,7 @@ pub fn shot_key(tab: &Tab, crop: Rect, dark: bool, buttons: PeekButtons, scale: 
     tab.favicon.hash(&mut hasher);
     tab.live.loading.hash(&mut hasher);
     format!("{:?}{buttons:?}", tab.live.security).hash(&mut hasher);
-    dark.hash(&mut hasher);
+    appearance.hash(&mut hasher);
     [crop.x, crop.y, crop.w, crop.h, scale]
         .map(f32::to_bits)
         .hash(&mut hasher);
@@ -528,13 +535,7 @@ mod tests {
             .card;
             (
                 card,
-                shot_key(
-                    &tab,
-                    snapshot_crop(area, card),
-                    false,
-                    PeekButtons::Top,
-                    2.0,
-                ),
+                shot_key(&tab, snapshot_crop(area, card), 0, PeekButtons::Top, 2.0),
             )
         };
         let (with_toolbar, shot) = key(40.0);
@@ -554,5 +555,51 @@ mod tests {
         };
         assert!(!stale.rides(), "an old-sized sheet never rides a close");
         assert_eq!(stale.wanted(), Some(now));
+    }
+
+    #[test]
+    fn a_new_profile_theme_redraws_the_sheet_before_the_next_close() {
+        use ardia_state::{ProfileId, TabId, WindowId};
+        use ardia_theme::RgbaColor;
+        use ardia_theme::profile_theme::{VibrancyMaterial, WindowTreatment};
+        let tab = Tab::new(
+            TabId::new("p"),
+            WindowId::new("w"),
+            ProfileId::default_profile(),
+            "https://example.org/",
+            0,
+        );
+        let tinted = |tint: f32| WindowTreatment {
+            dark: false,
+            material: VibrancyMaterial::HudWindow,
+            base_tint: RgbaColor::gray(tint),
+            gradient: None,
+            gradient_opacity: 0.0,
+            custom: None,
+            content_fill: RgbaColor::gray(1.0),
+        };
+        let crop = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        let key = |treatment: &WindowTreatment| {
+            shot_key(
+                &tab,
+                crop,
+                appearance_key(treatment, false),
+                PeekButtons::Top,
+                2.0,
+            )
+        };
+        let (old, new) = (key(&tinted(0.2)), key(&tinted(0.8)));
+        assert_eq!(old, key(&tinted(0.2)));
+        assert_ne!(old, new, "the sheet is keyed by the theme it is drawn in");
+        let stale = ShotNeed {
+            key: Some(new),
+            shot: old,
+            has_image: true,
+            warping: false,
+            opening: false,
+            steady_for: SHOT_SETTLE,
+        };
+        assert!(!stale.rides(), "an old-colored sheet never rides a close");
+        assert_eq!(stale.wanted(), Some(new));
     }
 }

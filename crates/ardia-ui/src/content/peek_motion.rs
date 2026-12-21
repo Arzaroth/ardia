@@ -1502,7 +1502,7 @@ mod tests {
                     tab.live.loading = false;
                     tab.title = "Example Domain".into();
                 }
-                let key = shot_key(&tab, card, dark, PeekButtons::Top, 2.0);
+                let key = shot_key(&tab, card, u64::from(dark), PeekButtons::Top, 2.0);
                 let need = ShotNeed {
                     key: Some(key),
                     shot: sink.key,

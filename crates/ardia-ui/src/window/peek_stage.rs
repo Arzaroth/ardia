@@ -35,14 +35,11 @@ impl BrowserWindowView {
             attached && peek_tab.is_some_and(|tab| !tab.title.is_empty() || !tab.live.loading);
         let surface = crate::content::peek_warp::PageSurface {
             native: attached,
-            internal: peek_tab
-                .into_iter()
-                .chain(
-                    shown
-                        .and_then(|peek| peek.source_tab_id.as_ref())
-                        .and_then(|id| state.tab(id.as_str())),
-                )
-                .any(|tab| crate::pages::InternalPage::of(&tab.url).is_some()),
+            internal: crate::content::peek_warp::draws_internal_page(
+                &state,
+                peek_tab,
+                shown.and_then(|peek| peek.source_tab_id.as_ref()),
+            ),
             retiring: peek_tab.is_some_and(|tab| self.host.retiring_page(tab.id.clone()).is_some()),
         };
         let can_warp = surface.warps(window.supports_native_view_warp());
@@ -67,7 +64,10 @@ impl BrowserWindowView {
                         layout.card,
                         crate::content::peek_motion::stage_geometry(stage).card,
                     ),
-                    self.look.p.dark,
+                    crate::content::peek_card::appearance_key(
+                        &self.look.treatment,
+                        self.look.p.dark,
+                    ),
                     state.settings.peek_buttons,
                     scale,
                 )
