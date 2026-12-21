@@ -351,13 +351,10 @@ fn top_apps_at_launch_reports_counts_and_the_merge_marker() {
 
 #[test]
 fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
-    let mut sampled = Map::from_iter([
-        ("freeze_thread".to_owned(), json!("main")),
-        ("signature".to_owned(), json!("sig_0123abcd")),
-    ]);
+    let mut sampled = Map::from_iter([("signature".to_owned(), json!("sig_0123abcd"))]);
     freeze_context(&mut sampled);
     assert_eq!(sampled["signature"], "sig_0123abcd");
-    let mut unsampled = Map::from_iter([("freeze_thread".to_owned(), json!("main"))]);
+    let mut unsampled = Map::new();
     freeze_context(&mut unsampled);
     assert_eq!(unsampled["signature"], "none_main");
 }
