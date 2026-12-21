@@ -1,0 +1,55 @@
+name: Verus
+
+on:
+  pull_request:
+    paths: &verus
+      - "crates/ardia-sync-merge/**"
+      - ".github/pdd-kit/**"
+      - ".github/workflows/verus.yml"
+  push:
+    branches: [main]
+    paths: *verus
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verus-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  PDD_KIT_VERSION: "0.0.15"
+
+jobs:
+  trust-gate:
+    name: Verus trust gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Install PDD Kit and its pinned Verus
+        run: |
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/githubnext/pdd-kit/$PDD_KIT_VERSION/scripts/install.sh" | bash -s -- --version "$PDD_KIT_VERSION" --minimal
+          "$HOME/.local/bin/pdd-kit" tool verus install
+      - name: Check the committed trust gate matches the pinned PDD Kit
+        run: |
+          "$HOME/.local/bin/pdd-kit" tool verus trust-gate --check --dir .github/pdd-kit
+      - name: Verify every Verus crate and require a justified trust account
+        run: |
+          env_lines="$("$HOME/.local/bin/pdd-kit" tool env)"
+          [ -n "$env_lines" ]
+          eval "$env_lines"
+          found=0
+          while IFS= read -r manifest; do
+            grep -q '^\[package\.metadata\.verus\]' "$manifest" || continue
+            found=1
+            crate="$(dirname "$manifest")"
+            echo "== $crate"
+            (cd "$crate" && node "$GITHUB_WORKSPACE/.github/pdd-kit/trust-gate.mjs" verus --crate .)
+          done < <(git ls-files 'Cargo.toml' '*/Cargo.toml')
+          [ "$found" = 1 ]
