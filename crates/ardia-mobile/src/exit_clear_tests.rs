@@ -82,7 +82,7 @@ async fn a_finished_exit_forgets_tabs_archive_groups_and_history_for_good() {
     assert_eq!(core.tabs().snapshot().archived_count, 1);
     let clearing = core.clear_on_exit();
     let attempt = clearing.begin_leaving().unwrap();
-    clearing.forget_session().await.unwrap();
+    assert!(clearing.forget_session(attempt).await.unwrap());
     assert!(flag(&core, SettingKey::ClearDataOnExitPending));
     assert!(clearing.finish(attempt, true).unwrap());
     core.close().await.unwrap();
@@ -112,14 +112,14 @@ async fn a_session_that_was_killed_is_cleared_by_the_next_launch() {
     let again = opened(dir.path()).await;
     let clearing = again.clear_on_exit();
     let attempt = clearing.begin_launch().unwrap();
-    clearing.forget_session().await.unwrap();
+    assert!(clearing.forget_session(attempt).await.unwrap());
     assert!(!clearing.finish(attempt, false).unwrap());
     again.close().await.unwrap();
 
     let third = opened(dir.path()).await;
     let clearing = third.clear_on_exit();
     let attempt = clearing.begin_launch().unwrap();
-    clearing.forget_session().await.unwrap();
+    assert!(clearing.forget_session(attempt).await.unwrap());
     assert!(clearing.finish(attempt, true).unwrap());
     assert_eq!(third.tabs().snapshot().open, []);
 }
@@ -132,6 +132,10 @@ async fn coming_back_before_the_exit_finishes_keeps_the_new_visit_marked() {
     let clearing = core.clear_on_exit();
     let attempt = clearing.begin_leaving().unwrap();
     clearing.became_active().unwrap();
+    browse(&core).await;
+    assert!(!clearing.forget_session(attempt).await.unwrap());
+    assert_eq!(core.tabs().snapshot().open.len(), 2);
+    assert_eq!(visits(&core).await, 1);
     assert!(!clearing.finish(attempt, true).unwrap());
     assert!(flag(&core, SettingKey::ClearDataOnExitPending));
 }

@@ -106,8 +106,9 @@ public final class SystemIntegration {
   }
 
   public func forgetTabs() async -> Bool {
-    _ = try? await IntentDonationManager.shared.deleteDonations(matching: .intentType(OpenTabIntent.self))
-    return await spotlight?.forgetAll() ?? true
+    let suggestionsGone = (try? await IntentDonationManager.shared.deleteDonations(matching: .intentType(OpenTabIntent.self))) != nil
+    let indexGone = await spotlight?.forgetAll() ?? true
+    return suggestionsGone && indexGone
   }
 
   public func perform(_ action: QuickAction) {

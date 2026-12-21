@@ -111,7 +111,7 @@ public final class LiveServices {
     settings.notifications = notifications.state
     clearOnExit = ClearOnLeaving(
       runtime: runtime, model: model, web: web, background: SystemBackgroundWork(),
-      forgetsStoredBrowsing: { await Self.forgetStoredBrowsing() })
+      forgetsStoredBrowsing: { await Self.forgetStoredBrowsing(isCurrent: $0) })
     Self.current = self
   }
 
@@ -318,13 +318,17 @@ public final class LiveServices {
     }
   }
 
-  public static func forgetStoredBrowsing() async -> Bool {
+  public static func forgetStoredBrowsing(isCurrent: () -> Bool = { true }) async -> Bool {
     let services = current
+    guard !Task.isCancelled, isCurrent() else { return false }
     let pages = await (services?.web ?? .shared).forgetSession()
+    guard !Task.isCancelled, isCurrent() else { return false }
     services?.nightShade.forgetTones()
     FaviconLoader.forget()
     await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    guard !Task.isCancelled, isCurrent() else { return false }
     let widgets = await services?.forgetWidgetTabs() ?? true
+    guard !Task.isCancelled, isCurrent() else { return false }
     let indexed = await services?.forgetIndexedTabs() ?? true
     return pages && widgets && indexed
   }

@@ -148,7 +148,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   private func clearLeftFromLastSession(_ client: CoreClient) async {
     guard let attempt = client.clearOnExit.beginLaunch() else { return }
-    let sessionGone = (try? await client.clearOnExit.forgetSession()) != nil
+    let sessionGone = (try? await client.clearOnExit.forgetSession(attempt: attempt)) == true
     let restGone = await Self.answer(within: longestLaunchClear, of: forgetsStoredBrowsing)
     _ = try? client.clearOnExit.finish(attempt: attempt, everythingGone: sessionGone && restGone)
   }
@@ -168,9 +168,9 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     return false
   }
 
-  func forgetSession() async -> Bool {
+  func forgetSession(_ attempt: ExitClearAttempt) async -> Bool {
     guard let client else { return false }
-    let gone = (try? await client.clearOnExit.forgetSession()) != nil
+    let gone = (try? await client.clearOnExit.forgetSession(attempt: attempt)) == true
     state.withLock { state in
       guard state.client === client else { return }
       state.cacheGeneration &+= 1

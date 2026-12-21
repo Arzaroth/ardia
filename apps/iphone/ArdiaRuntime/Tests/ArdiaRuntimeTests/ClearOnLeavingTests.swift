@@ -137,7 +137,8 @@ struct ClearOnLeavingTests {
     let model = AppModel(core: runtime)
     let work = HeldWork()
     let clearing = ClearOnLeaving(
-      runtime: runtime, model: model, web: Self.session(in: nil), background: work, forgetsStoredBrowsing: { await rest.forget() })
+      runtime: runtime, model: model, web: Self.session(in: nil), background: work,
+      forgetsStoredBrowsing: { isCurrent in isCurrent() ? await rest.forget() : false })
     clearing.becameActive()
     try await Self.browse(runtime)
     clearing.left()
@@ -157,7 +158,11 @@ struct ClearOnLeavingTests {
     clearing.becameActive()
     clearing.left()
     clearing.becameActive()
+    try await Self.browse(runtime)
     await work.finish()
+    #expect(runtime.tabsSnapshot().tabs.count == 1)
+    #expect(try await Self.visits(runtime) == 1)
+    #expect(rest.runs == 1)
     #expect(Self.isPending(runtime))
     await runtime.close()
   }

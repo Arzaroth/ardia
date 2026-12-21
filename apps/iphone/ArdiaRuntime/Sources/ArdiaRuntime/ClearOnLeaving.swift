@@ -10,12 +10,12 @@ final class ClearOnLeaving {
   private weak var model: AppModel?
   private let web: WebSession
   private let background: any BackgroundWork
-  private let forgetsStoredBrowsing: () async -> Bool
+  private let forgetsStoredBrowsing: (_ isCurrent: () -> Bool) async -> Bool
   private var place = Place.unknown
 
   init(
     runtime: CoreRuntime, model: AppModel, web: WebSession, background: any BackgroundWork,
-    forgetsStoredBrowsing: @escaping () async -> Bool
+    forgetsStoredBrowsing: @escaping (_ isCurrent: () -> Bool) async -> Bool
   ) {
     self.runtime = runtime
     self.model = model
@@ -44,8 +44,8 @@ final class ClearOnLeaving {
         guard !web.isFloatingVideo, clearing.isCurrent(attempt: attempt) else { return }
         closeTabs()
       }
-      let sessionGone = await runtime.forgetSession()
-      let restGone = await forgetsStoredBrowsing()
+      let sessionGone = await runtime.forgetSession(attempt)
+      let restGone = await forgetsStoredBrowsing { clearing.isCurrent(attempt: attempt) }
       _ = try? clearing.finish(attempt: attempt, everythingGone: sessionGone && restGone)
     }
   }

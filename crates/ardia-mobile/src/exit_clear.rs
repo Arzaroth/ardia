@@ -71,11 +71,17 @@ impl ClearOnExit {
         self.inner.exit_clear.lock().is_current(attempt)
     }
 
-    pub async fn forget_session(&self) -> CoreResult<()> {
-        let store = Arc::clone(&self.inner.store);
+    pub async fn forget_session(&self, attempt: ExitClearAttempt) -> CoreResult<bool> {
+        let inner = Arc::clone(&self.inner);
         self.inner
             .worker
-            .run(move || Ok(store.forget_session(now_ms())?))
+            .run(move || {
+                if !inner.exit_clear.lock().is_current(attempt) {
+                    return Ok(false);
+                }
+                inner.store.forget_session(now_ms())?;
+                Ok(true)
+            })
             .await
     }
 
