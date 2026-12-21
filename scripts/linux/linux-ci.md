@@ -69,7 +69,7 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 | [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle, or CI's exported OSTree repository, in Ubuntu 24.04 and Fedora 43 containers; `--drm` also plays Widevine video in the first |
 | [`scripts/linux/drm-check.mjs`](drm-check.mjs) | Proves a package plays Widevine video: the component updater installs the CDM, and after a restart [`widevine-check.html`](widevine-check.html) plays Shaka's "Angel One" stream |
 | [`scripts/linux/reauth-check.mjs`](reauth-check.mjs) | Proves a package without the polkit policy asks for the login password before it shows the sync recovery phrase ([Reauth check](#reauth-check)) |
-| [`scripts/linux/keyring-session`](keyring-session) | Runs a command in its own D-Bus session with a login keyring already unlocked by a throwaway password, as a desktop login leaves it. Both the X11 and Wayland smokes and the reauth check launch Ardia through it: in a bare `dbus-run-session`, gnome-keyring asks `gcr-prompter` to create the keyring, which can't open a display and holds Chromium's Secret Service lookup for 9 to 17 s, enough for the first tab to miss its 30 s load wait on a busy arm64 runner (#12876) |
+| [`scripts/linux/keyring-session`](keyring-session) | Runs a command in its own D-Bus session with a login keyring already unlocked by a throwaway password, as a desktop login leaves it. Both the X11 and Wayland smokes and the reauth check launch Ardia through it: in a bare `dbus-run-session`, gnome-keyring asks `gcr-prompter` to create the keyring, which can't open a display and holds Chromium's Secret Service lookup for 9 to 17 s (#12876) |
 | [`scripts/linux/arch/`](arch) | The Arch package `ardia-bin`: PKGBUILD and `.SRCINFO`, `update-pkgbuild.sh` to point them at a release, `publish-aur.sh` to push them to the AUR |
 
 ## Engine archives
@@ -204,8 +204,9 @@ package job red after almost every merge.
      `xz -6`, `dpkg-deb -Zxz`, zstd 19 squashfs and `w9T.zstdio`. package.py prints how long each format took.
   3. For unversioned CI, separate X11 and Wayland jobs package the same compiled binaries and run
      `scripts/linux/smoke-gpui.mjs` under Xvfb and headless sway (`--wayland`) respectively. Only X11 builds
-     the AppImage, runs `scripts/linux/reauth-check.mjs` on the tarball and the AppImage once the engine loads `libardia_app.so` (see
-     [Reauth check](#reauth-check))
+     the AppImage, runs `scripts/linux/reauth-check.mjs` on the tarball and then the AppImage, one at a time beside the smoke, once the engine loads `libardia_app.so` (see
+     [Reauth check](#reauth-check)). Each launch compiles uBlock Origin's lists on a fresh profile, and the smoke's first page waits for that, so three
+     Chromiums at once pushed it past its 30 s load wait (#12876)
      and runs optional DRM verification. Each job checks the layout, then `hello`, `status`, a loaded tab,
      that tab's solid-colour page on the X screen (`scripts/linux/screen_color.py` reads the root window; a tab can
      finish loading while its page never draws) and `quit` over `ArdiaControl.sock` (layout only while the engine
