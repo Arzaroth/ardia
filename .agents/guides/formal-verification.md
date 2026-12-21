@@ -22,7 +22,7 @@ pdd-kit tool backend crates/ardia-sync-merge/src/hlc.rs
 pdd-kit tool verus knowledge
 ```
 
-Verus builds the crate and every dependency, so run it on a build machine rather than a laptop someone is using. The pinned toolchain needs `rust-src`; when Verus runs on your own rustup toolchain, add it with `rustup component add rust-src --toolchain 1.100.0-<host triple>`.
+Verus builds the crate and every dependency, so run it on a build machine rather than a laptop someone is using. The trust gate reads the standard library's source to tell which impls rustc trusts, so the toolchain Verus runs on needs `rust-src`. Without it the gate reports every `TRUSTED` line as stray. When Verus runs on your own rustup toolchain, add it with `rustup component add rust-src --toolchain 1.100.0-<host triple>`.
 
 ## Verus in a crate
 
@@ -44,4 +44,4 @@ A run counts only when it prints `verification results:: N verified, 0 errors` a
 - Each assumption Verus can't check, such as a hand-written `Clone`, `PartialEq` or `Drop` impl anywhere in a verified crate, carries a `// TRUSTED: <why it is safe>` line directly above it. `TRUSTED` and `pdd_spot` lines are the only comments the no-comments rules accept here, because the trust gate reads them.
 - Never leave `assume`, `admit` or `assume_termination`; the gate fails on each.
 - A `--cfg` in a workspace's `.cargo/config.toml` rustflags fails the trust gate, because what Verus checks may differ from what ships. `packages/core-rs` sets `aes_armv8` and `polyval_armv8` there, so its crates can't carry Verus proofs until those flags move.
-- After bumping PDD Kit, update `PDD_KIT_VERSION` in `.github/workflows/verus.yml`, the `vstd` pin the scaffold writes, and rewrite `.github/pdd-kit/trust-gate.mjs`. That file is generated and stays out of the conventions scan.
+- After bumping PDD Kit, update `PDD_KIT_VERSION` and `VERUS_RUST_TOOLCHAIN` (the Rust release `pdd-kit tool verus knowledge` names) in `.github/workflows/verus.yml`, the `vstd` pin the scaffold writes, and rewrite `.github/pdd-kit/trust-gate.mjs`. That file is generated and stays out of the conventions scan.
