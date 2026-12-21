@@ -890,7 +890,7 @@ mod linux_host {
             engine,
             window.as_ref(),
             (xid, page, page_id),
-            &inputs,
+            (&inputs, &focused),
             scale,
         );
         focused.borrow_mut().clear();
@@ -978,7 +978,7 @@ mod linux_host {
         engine: &RustConnection,
         window: &dyn PlatformWindow,
         (xid, page, page_id): (xproto::Window, xproto::Window, NativeViewId),
-        inputs: &RefCell<Vec<PlatformInput>>,
+        (inputs, focused): (&RefCell<Vec<PlatformInput>>, &RefCell<Vec<NativeViewId>>),
         scale: f32,
     ) {
         let root = engine.setup().roots[0].root;
@@ -1022,19 +1022,35 @@ mod linux_host {
                 "{when}"
             );
         };
-        let window_manager_focuses_the_window = || {
+        let window_manager_focuses = |target: xproto::Window| {
             engine
-                .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
+                .set_input_focus(xproto::InputFocus::PARENT, target, x11rb::CURRENT_TIME)
                 .unwrap();
             engine.sync().unwrap();
         };
+        focused.borrow_mut().clear();
 
         key_reaches_page(false, "GPUI's focus takes a key typed over the page");
-        window_manager_focuses_the_window();
+        window_manager_focuses(root);
+        host.pump_for(Duration::from_millis(20));
+        window_manager_focuses(xid);
         key_reaches_page(false, "and still does once the window is focused again");
+        assert!(
+            focused.borrow().is_empty(),
+            "the pointer over a page doesn't move GPUI's focus to it"
+        );
         window.set_focused_native_view(Some(page_id));
         key_reaches_page(true, "a focused page takes its keys");
-        window_manager_focuses_the_window();
+        window_manager_focuses(root);
+        host.pump_for(Duration::from_millis(20));
+        window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(20));
+        window_manager_focuses(xid);
+        key_reaches_page(false, "GPUI's focus moved while the window was inactive");
+        click_at(engine, xid, inside[0] as i16, inside[1] as i16);
+        key_reaches_page(true, "a click still gives the page its keys");
+        window.set_focused_native_view(Some(page_id));
+        window_manager_focuses(xid);
         key_reaches_page(true, "and still does once the window is focused again");
         window.set_focused_native_view(None);
         key_reaches_page(false, "GPUI takes the keys back from the page");

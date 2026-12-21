@@ -1314,7 +1314,7 @@ impl X11NativeViews {
             || (focus.focus != press.child && self.id_for_view(focus.focus).is_some())
         {
             self.xcb
-                .set_input_focus(xproto::InputFocus::PARENT, press.child, press.time)
+                .set_input_focus(xproto::InputFocus::PARENT, press.child, x11rb::CURRENT_TIME)
                 .log_err();
         }
     }
@@ -1435,6 +1435,7 @@ impl X11NativeViews {
                 self.focus_view(id);
             }
             None => {
+                self.note_view_with_keys(None);
                 if self.input_focus_is_in_a_view() {
                     self.focus_key_window();
                 } else {

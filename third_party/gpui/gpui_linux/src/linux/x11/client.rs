@@ -1348,7 +1348,9 @@ impl X11Client {
             Event::FocusOut(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let Some(window) = self.get_window(event.event) else {
-                    if let Some((window, id)) = self.native_view_owner(event.event) {
+                    if event.detail != xproto::NotifyDetail::POINTER
+                        && let Some((window, id)) = self.native_view_owner(event.event)
+                    {
                         window.native_views.notify_focused(id);
                         self.0.borrow_mut().note_active(window.x_window);
                     }
