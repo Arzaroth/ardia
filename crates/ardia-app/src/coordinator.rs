@@ -205,6 +205,7 @@ pub struct AppCoordinator {
     control_socket: control_socket::ControlSocket,
     pub(crate) file_arms: Arc<crate::file_arms::FileArms>,
     pub(crate) retiring_owner: u64,
+    pub(crate) suggest_pacer: Arc<Mutex<ardia_state::omnibox::suggest_pace::SuggestPacer>>,
 }
 
 impl Drop for AppCoordinator {
@@ -252,6 +253,7 @@ impl AppCoordinator {
             }),
             me: me.clone(),
             retiring_owner: crate::webkit::retiring::next_owner(),
+            suggest_pacer: Arc::default(),
             store,
             backend,
             config,
