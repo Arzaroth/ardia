@@ -22,13 +22,15 @@ async fn phones_close_duplicates_and_reopen_any_closed_tab() {
     let core = Core::open(config(dir.path(), None)).await.unwrap();
     let tabs = core.tabs();
     let first = open(&tabs, "https://dup.example/", 1);
-    let kept = open(&tabs, "https://dup.example/#section", 2);
+    let screen = open(&tabs, "https://dup.example/#spam", 2);
+    let kept = open(&tabs, "https://dup.example/#", 3);
     assert_eq!(tabs.duplicate_tab_ids(), std::slice::from_ref(&first));
-    let closed = tabs.close_duplicate_tabs(3).unwrap();
+    let closed = tabs.close_duplicate_tabs(4).unwrap();
     assert_eq!(closed.ended_page_ids, std::slice::from_ref(&first));
     assert!(closed.can_reopen);
     assert_eq!(closed.selected_id, Some(kept));
-    let reopened = tabs.reopen_closed_tab(first.clone(), 4).unwrap();
+    assert!(tabs.snapshot().open.iter().any(|tab| tab.id == screen));
+    let reopened = tabs.reopen_closed_tab(first.clone(), 5).unwrap();
     assert_eq!(reopened.reopened_ids, std::slice::from_ref(&first));
     assert_eq!(reopened.selected_id, Some(first));
     assert_eq!(tabs.recently_closed(10), Vec::new());
@@ -368,4 +370,42 @@ fn air_traffic_rules_match_like_the_mac_and_skip_bad_rules() {
         }),
         None
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tab_groups_round_trip_through_the_core_and_tidy_keeps_every_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let tabs = core.tabs();
+    let groups = core.tab_groups();
+    let a = open(&tabs, "https://github.com/a", 1);
+    let b = open(&tabs, "https://github.com/b", 2);
+    let c = open(&tabs, "https://other.example/", 3);
+    let before = groups.revision();
+    let tidied = groups
+        .tidy(vec![a.clone(), b.clone(), c.clone()], 4)
+        .unwrap();
+    assert_eq!((tidied.created, tidied.tabs), (1, 2));
+    assert!(groups.revision() > before);
+    let listed = groups.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].tab_ids, vec![a.clone(), b.clone()]);
+    assert!(groups.rename(listed[0].id.clone(), "Code".into()).unwrap());
+    assert!(groups.rename(listed[0].id.clone(), " ".into()).is_err());
+    assert!(groups.set_collapsed(listed[0].id.clone(), true).unwrap());
+    assert!(
+        groups
+            .add_tabs(listed[0].id.clone(), vec![c.clone()])
+            .unwrap()
+    );
+    assert!(groups.remove_tabs(vec![a.clone()]).unwrap());
+    assert!(groups.ungroup(listed[0].id.clone()).unwrap());
+    assert_eq!(groups.list(), []);
+    assert_eq!(tabs.snapshot().open.len(), 3);
+    assert!(
+        groups
+            .create(String::new(), vec!["missing".into()], 5)
+            .is_err()
+    );
+    core.close().await.unwrap();
 }

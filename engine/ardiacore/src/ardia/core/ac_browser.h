@@ -31,6 +31,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "ui/views/widget/widget_observer.h"
+#include "ui/base/ui_base_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
@@ -45,6 +46,7 @@
 class Browser;
 class BrowserWindow;
 class Profile;
+class ScopedProfileKeepAlive;
 
 namespace extensions {
 class InstallPromptData;
@@ -96,6 +98,8 @@ class WindowHost : public TabStripModelObserver,
   static bool AnyTabAskingBeforeLeaving();
   static void ResumeClosesAfterLeaveAsk();
   static void CloseBrowserlessWindows();
+  static void ReleaseProfileKeepAlives(const Profile* profile);
+  static void ReleaseAllProfileKeepAlives();
   void SetActiveProfile(Profile* profile);
   Profile* active_profile() const { return active_profile_.get(); }
   void NoteHostActivated(Browser* browser);
@@ -103,7 +107,8 @@ class WindowHost : public TabStripModelObserver,
   void RequestActivation(Browser* browser);
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
   bool IsActiveBrowser(const Browser* browser) const;
-  void set_internal(bool internal) { internal_ = internal; }
+  void set_internal(bool internal);
+  bool HoldsProfileKeepAlive(const Profile* profile) const;
   bool internal() const { return internal_; }
   void set_automation(bool automation) { automation_ = automation; }
   bool automation() const { return automation_; }
@@ -144,6 +149,7 @@ class WindowHost : public TabStripModelObserver,
                               const TabStripModelChange& change,
                               const TabStripSelectionChange& selection) override;
 
+  ui::ZOrderLevel GetZOrderLevel() const;
   gfx::NativeView GetHostView() const override;
   gfx::Point GetDialogPosition(const gfx::Size& size) override;
   bool ShouldActivateDialog() const override;
@@ -164,6 +170,7 @@ class WindowHost : public TabStripModelObserver,
   void CommitClose();
   void CloseWidget();
   void FinishWidgetClose(bool immediate);
+  void HoldActiveProfile();
   int DownloadsCancelledByClose() const;
 
   __weak ArdiaCoreWindow* owner_;
@@ -174,6 +181,7 @@ class WindowHost : public TabStripModelObserver,
   std::map<Profile*, raw_ptr<Browser>> browsers_;
   std::map<const Browser*, base::CallbackListSubscription> close_cancelled_;
   base::WeakPtr<Profile> active_profile_;
+  std::unique_ptr<ScopedProfileKeepAlive> active_profile_keep_alive_;
   CloseState close_state_ = CloseState::kOpen;
   raw_ptr<Browser> asking_ = nullptr;
   bool waiting_for_leave_ask_ = false;
@@ -270,6 +278,8 @@ class ACWebContentsDelegate : public BrowserWebContentsDelegate {
                             base::RepeatingClosure hang_monitor_restarter) override;
   void RendererResponsive(content::WebContents* source,
                           content::RenderWidgetHost* render_widget_host) override;
+  content::JavaScriptDialogManager* GetJavaScriptDialogManager(
+      content::WebContents* source) override;
   void CloseContents(content::WebContents* source) override;
   void BeforeUnloadFired(content::WebContents* source,
                          bool proceed,

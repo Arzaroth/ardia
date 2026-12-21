@@ -15,7 +15,7 @@ One app serves both channels (Settings > General picks the channel; nightly user
 Follow `.agents/skills/release/SKILL.md`:
 
 1. Write release notes (style guide in the release-notes folder).
-2. Bump `version.env`, commit, and push.
+2. Bump `version.env`, record the pinned plugins for `v<version>` in `apps/browser/official-plugins-history.json`, then commit and push all three files.
 3. Dispatch `.github/workflows/release.yml` with `dry_run=true` to build (`scripts/release.sh`), sign, and notarize a release candidate.
 4. Check CI's `gpui-smoke` and `gpui-update-smoke` jobs on that candidate (`gpui-smoke.sh`), and for a stable run `scripts/benchmarks/desktop/stable-gate.sh` on it.
 5. **Dispatch publish from the gated commit**: for stable releases, push a `release/<version>` branch at the exact commit whose candidate passed the gate and dispatch `release.yml` with `dry_run=false --ref release/<version>` — never `--ref main`, which may have gained untested PRs while the gate ran.
@@ -26,4 +26,4 @@ Follow `.agents/skills/release/SKILL.md`:
 
 - **Site deploys via CI**: `.github/workflows/deploy.yml` auto-deploys `ardia.dev`, `/docs`, dashboard, and telemetry on pushes to `main` touching their paths (~3–4 min). Check `gh run list --workflow Deploy -L 3` and curl the live page rather than deploying locally. Only fall back to `pnpm -C apps/site run deploy` if a release needs the site live while CI is backed up.
 - **Release lags when dev doesn't**: before hunting code regressions, diff build settings and packaging first (Cargo profile, LTO, opt level, debug assertions, signing, entitlements, bundled assets). Re-profile at real user scale (~400 tabs/profile, interleaved against control under the `perflab` lock) whenever lag is reported.
-- **Symbolication & kill switches**: crash/freeze frame symbolication requires published engine symbols (uploaded automatically by Engine CI via `scripts/publish-engine.sh`, `.github/workflows/symbolicate.yml`). Emergency kill switches (`ARDIA_SWITCHES`, `platform/killSwitches.ts`) can disable risky paths without shipping a new binary.
+- **Symbolication & kill switches**: crash/freeze frame symbolication requires published engine symbols (uploaded automatically by Engine CI via `scripts/publish-engine.sh`, `.github/workflows/symbolicate.yml`). App frames need the app's own symbols too: macOS releases ship `Ardia-<v>-symbols.tar.xz` (dSYMs), Linux `Ardia-<v>-linux-<cpu>-symbols.tar.xz` (`.build-id` layout), and Windows `Ardia-<v>-windows-<cpu>-symbols.zip` (`ardia_app_host.pdb` and `ardia_update_verify.pdb` in symstore layout from `scripts/windows/app-symbols.mjs`, both gated by its `check` at build time; extract it and add the folder with `.sympath+` in WinDbg/cdb). Emergency kill switches (`ARDIA_SWITCHES`, `platform/killSwitches.ts`) can disable risky paths without shipping a new binary.

@@ -7,6 +7,7 @@ use std::{
     },
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -19,6 +20,7 @@ use calloop::{
 };
 use collections::HashMap;
 use filedescriptor::Pipe;
+use futures::channel::oneshot;
 use gpui_util::ResultExt as _;
 use http_client::Url;
 use smallvec::SmallVec;
@@ -407,12 +409,16 @@ pub(crate) struct WaylandClientState {
     pub mouse_location: Option<Point<Pixels>>,
     continuous_scroll_delta: Option<Point<Pixels>>,
     discrete_scroll_delta: Option<Point<f32>>,
+    fast_wheel: crate::fast::wayland_wheel::WheelScroll,
+    fast_move_gate: crate::fast::window_move_gate::MoveGate,
+    fast_move_press: Option<u32>,
     vertical_modifier: f32,
     horizontal_modifier: f32,
     scroll_event_received: bool,
     enter_token: Option<()>,
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
+    outside_drop: Option<OutsideDrop>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
     pending_keyboard_leave: Option<WaylandWindowStatePtr>,
     last_active_window: Option<WaylandWindowStatePtr>,
@@ -456,7 +462,7 @@ fn dispatch_host_queue(queue: &HostQueue, client: &WaylandClientStatePtr) {
     client.set_keyboard_moved_in_batch(false);
     let mut dispatching = client.clone();
     queue.dispatch_pending(&mut dispatching).log_err();
-    client.flush_pending_keyboard_leave();
+    client.finish_input_batch();
     client.set_keyboard_moved_in_batch(false);
 }
 
@@ -737,9 +743,8 @@ where
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DataSourceKind {
-    Clipboard,
+    Clipboard(Arc<gpui::ClipboardItem>),
     Drag,
 }
 
@@ -952,6 +957,22 @@ pub(crate) enum PendingActivation {
 }
 
 impl WaylandClientState {
+    fn reset_pointer_scroll(&mut self) {
+        self.axis_source = AxisSource::Wheel;
+        self.fast_wheel = Default::default();
+        self.discrete_scroll_delta = None;
+        self.continuous_scroll_delta = None;
+        self.scroll_event_received = false;
+    }
+
+    fn scroll_axis(&self, axis: wl_pointer::Axis) -> wl_pointer::Axis {
+        if self.modifiers.shift {
+            wl_pointer::Axis::HorizontalScroll
+        } else {
+            axis
+        }
+    }
+
     fn floating_parent(&self) -> Option<WaylandWindowStatePtr> {
         crate::linux::toplevel_role::floating_parent(
             self.keyboard_focused_window.clone(),
@@ -960,14 +981,24 @@ impl WaylandClientState {
         )
     }
 
-    fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
-        let Some(startup_activation_token) = self.startup_activation_token.take() else {
-            return;
-        };
-        let Some(activation) = self.globals.activation.as_ref() else {
-            return;
-        };
-        activation.activate(startup_activation_token, surface);
+    fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface, focus: bool) {
+        if let Some(token) = self.startup_activation_token.take() {
+            activate_surface(
+                self.globals.activation.as_ref().filter(|_| focus),
+                token,
+                surface,
+            );
+        }
+    }
+}
+
+pub(super) fn activate_surface(
+    activation: Option<&xdg_activation_v1::XdgActivationV1>,
+    token: String,
+    surface: &wl_surface::WlSurface,
+) {
+    if let Some(activation) = activation {
+        activation.activate(token, surface);
     }
 }
 
@@ -975,6 +1006,12 @@ impl WaylandClientState {
 /// window to GPUI.
 #[derive(Clone)]
 pub struct WaylandClientStatePtr(Weak<RefCell<WaylandClientState>>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowMoveStart {
+    Deferred,
+    Now(Option<u32>),
+}
 
 impl WaylandClientStatePtr {
     pub(crate) fn floating_parent_for(
@@ -1073,12 +1110,74 @@ impl WaylandClientStatePtr {
         self.0.upgrade().unwrap().borrow().serial_tracker.get(kind)
     }
 
+    pub(crate) fn held_window_move_press(&self) -> Option<u32> {
+        let client = self.0.upgrade()?;
+        let mut state = client.borrow_mut();
+        state.fast_move_gate.released();
+        state.fast_move_press
+    }
+
+    pub(crate) fn window_move_start(&self) -> WindowMoveStart {
+        let Some(client) = self.0.upgrade() else {
+            return WindowMoveStart::Now(None);
+        };
+        let mut state = client.borrow_mut();
+        match state.fast_move_gate.request() {
+            crate::fast::window_move_gate::MoveRequest::Armed => WindowMoveStart::Deferred,
+            crate::fast::window_move_gate::MoveRequest::Now => {
+                WindowMoveStart::Now(state.fast_move_press)
+            }
+        }
+    }
+
     pub fn activation_context(&self) -> Option<ActivationContext> {
         self.0
             .upgrade()?
             .borrow()
             .serial_tracker
             .activation_context()
+    }
+
+    pub fn start_tab_drag(
+        &self,
+        surface: &wl_surface::WlSurface,
+    ) -> Option<oneshot::Receiver<Option<gpui::PointerTarget>>> {
+        let client = self.get_client();
+        let mut state = client.borrow_mut();
+        let origin = state.fast_composition_input_surfaces.focused.clone()?;
+        if state.button_pressed != Some(MouseButton::Left)
+            || crate::fast::composition::wayland::get_pointer_window(&mut state, &origin)?.surface()
+                != *surface
+        {
+            return None;
+        }
+        let host = state.host.as_ref()?.host.clone();
+        let serial = state.serial_tracker.get(SerialKind::MousePress).as_raw();
+        drop(state);
+        let (send, receive) = oneshot::channel();
+        let weak = self.0.clone();
+        let finish = Box::new(move |surface: u64, x: f32, y: f32| {
+            let Some(client) = weak.upgrade() else { return };
+            let mut state = client.borrow_mut();
+            if surface == 0 {
+                let Some(host) = &state.host else { return };
+                let sync = host.connection.display().sync(&state.globals.qh, DropSync);
+                state.outside_drop = Some(OutsideDrop { sync, send });
+                flush_state_host(&state);
+                return;
+            }
+            let position = point(px(x), px(y));
+            if let Some((window, position)) = tab_target(&state, surface as usize, position) {
+                let _ = send.send(window.pointer_target(position));
+            }
+        });
+        host.start_tab_drag(
+            surface.id().as_ptr() as usize as u64,
+            origin.as_ptr() as usize as u64,
+            serial,
+            finish,
+        )
+        .then_some(receive)
     }
 
     pub fn can_start_external_drag(&self) -> bool {
@@ -1351,7 +1450,7 @@ impl WaylandClientStatePtr {
         }
     }
 
-    pub(crate) fn flush_pending_keyboard_leave(&self) {
+    pub(crate) fn finish_input_batch(&self) {
         let Some(client) = self.0.upgrade() else {
             return;
         };
@@ -1865,10 +1964,14 @@ impl WaylandConnection {
             mouse_location: None,
             continuous_scroll_delta: None,
             discrete_scroll_delta: None,
+            fast_wheel: Default::default(),
+            fast_move_gate: Default::default(),
+            fast_move_press: None,
             vertical_modifier: -1.0,
             horizontal_modifier: -1.0,
             button_pressed: None,
             mouse_focused_window: None,
+            outside_drop: None,
             keyboard_focused_window: None,
             pending_keyboard_leave: None,
             last_active_window: None,
@@ -1982,12 +2085,12 @@ impl WaylandConnection {
             .roundtrip(&mut pointer)
             .context("failed to receive initial Wayland state")
             .log_err();
-        pointer.flush_pending_keyboard_leave();
+        pointer.finish_input_batch();
 
         if let Some(host) = host {
             let queue: HostQueue = Rc::new(RefCell::new(event_queue));
             let flush_retry = Rc::new(Cell::new(None));
-            host.set_display_dispatch(Some(Box::new({
+            host.set_display_dispatch(Some(main_loop_turn_around({
                 let queue = queue.clone();
                 let client = pointer.clone();
                 let host = Rc::downgrade(&host);
@@ -2016,7 +2119,7 @@ impl WaylandConnection {
                 conn,
                 event_queue,
                 pointer,
-                |client| client.flush_pending_keyboard_leave(),
+                |client| client.finish_input_batch(),
             ),
             "failed to register Wayland connection source",
         )?;
@@ -2162,6 +2265,7 @@ impl WaylandConnection {
         let appearance = state.common.borrow().appearance;
         let compositor_gpu = state.compositor_gpu.take();
 
+        let focus = params.focus && params.show;
         let (window, surface_id) = WaylandWindow::new(
             handle,
             state.globals.clone(),
@@ -2176,7 +2280,7 @@ impl WaylandConnection {
         )?;
 
         if window.0.toplevel().is_some() {
-            state.consume_startup_activation_token(&window.0.surface());
+            state.consume_startup_activation_token(&window.0.surface(), focus);
         }
         state.windows.insert(surface_id, window.0.clone());
 
@@ -2303,7 +2407,8 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            state.clipboard.set(item);
+            let mime_types = Clipboard::mime_types(&item);
+            let item = state.clipboard.set(item);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
@@ -2311,9 +2416,9 @@ impl WaylandConnection {
                 return;
             };
             let data_source = data_device_manager
-                .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
-            for mime_type in TEXT_MIME_TYPES {
-                data_source.offer(mime_type.to_string());
+                .create_data_source(&state.globals.qh, DataSourceKind::Clipboard(item));
+            for mime_type in mime_types {
+                data_source.offer(mime_type);
             }
             data_source.offer(state.clipboard.self_mime());
             data_device.set_selection(Some(&data_source), serial.as_raw());
@@ -2518,6 +2623,53 @@ delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_blur::OrgKdeKwinBlur);
 delegate_noop!(WaylandClientStatePtr: ignore wp_viewporter::WpViewporter);
 delegate_noop!(WaylandClientStatePtr: ignore wp_viewport::WpViewport);
 delegate_noop!(WaylandClientStatePtr: ignore wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1);
+
+fn tab_target(
+    state: &WaylandClientState,
+    surface: usize,
+    position: Point<Pixels>,
+) -> Option<(WaylandWindowStatePtr, Point<Pixels>)> {
+    if let Some((_, window)) = state
+        .windows
+        .iter()
+        .find(|(id, _)| id.as_ptr() as usize == surface)
+    {
+        return Some((window.clone(), position));
+    }
+    if let Some((views, id)) = super::native_views::owner_of(surface) {
+        let parent = state.windows.get(&views.parent_surface())?;
+        return Some((parent.clone(), views.window_position(id, position)?));
+    }
+    crate::fast::composition::wayland::tab_target(state, surface, position)
+}
+
+struct DropSync;
+
+struct OutsideDrop {
+    sync: WlCallback,
+    send: oneshot::Sender<Option<gpui::PointerTarget>>,
+}
+
+impl Dispatch<WlCallback, DropSync> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        callback: &WlCallback,
+        _: wl_callback::Event,
+        _: &DropSync,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        finish_outside_drop(&mut state.outside_drop, callback);
+    }
+}
+
+fn finish_outside_drop(pending: &mut Option<OutsideDrop>, callback: &WlCallback) {
+    if let Some(drop) = pending.take_if(|drop| &drop.sync == callback) {
+        let _ = drop.send.send(None);
+    }
+}
 
 impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
     fn event(
@@ -2871,6 +3023,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                     wl_pointer.release();
                 }
 
+                state.reset_pointer_scroll();
                 state.wl_pointer = Some(pointer);
             }
         }
@@ -3012,6 +3165,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
 
                 if let Some(focused_window) = focused_window {
                     focused_window.handle_input(input);
+                    log::debug!(target: "gpui_wayland_keyboard", "focused keyboard received modifiers");
                 }
 
                 if group != old_layout {
@@ -3052,6 +3206,19 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 };
                 let repeat_id = plan.repeat_id;
                 let keysym = plan.keysym;
+                if keysym == xkb::Keysym::Escape
+                    && key_state == wl_keyboard::KeyState::Pressed
+                    && (state.outside_drop.take().is_some()
+                        || state
+                            .host
+                            .as_ref()
+                            .is_some_and(|h| h.host.cancel_tab_drag()))
+                {
+                    if let Some(host) = &state.host {
+                        host.host.claim_native_key(time, key);
+                    }
+                    return;
+                }
                 let keymap_state = state.keymap_state.as_ref().unwrap();
 
                 if focused_window.native_keyboard() {
@@ -3331,9 +3498,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     .pointer_native_view
                     .is_some()
                     .then(|| point(px(surface_x as f32), px(surface_y as f32)));
-                if let Some(window) =
-                    crate::fast::composition::wayland::get_pointer_window(&mut state, &surface.id())
-                {
+                let window = crate::fast::composition::wayland::get_pointer_window(
+                    &mut state,
+                    &surface.id(),
+                );
+                if let Some(window) = window {
                     state.mouse_focused_window = Some(window.clone());
 
                     state.enter_token = None;
@@ -3364,8 +3533,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
             }
             wl_pointer::Event::Leave { .. } => {
+                state.reset_pointer_scroll();
                 state.pointer_native_view = None;
                 state.pointer_native_location = None;
+                state.fast_move_gate.released();
+                state.fast_move_press = None;
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
                     let input = PlatformInput::MouseExited(MouseExitEvent {
                         position: state.mouse_location.unwrap(),
@@ -3434,12 +3606,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     {
                         state.enter_token = None;
                     }
+                    let position = state.mouse_location.unwrap();
+                    let left_held = state.fast_move_press.is_some();
+                    let start_move = state
+                        .fast_move_gate
+                        .moved((f32::from(position.x), f32::from(position.y)), left_held)
+                        .then_some(state.fast_move_press)
+                        .flatten();
                     let input = PlatformInput::MouseMove(MouseMoveEvent {
-                        position: state.mouse_location.unwrap(),
+                        position,
                         pressed_button: state.button_pressed,
                         modifiers: state.modifiers,
                     });
                     drop(state);
+                    if let Some(press) = start_move {
+                        window.begin_window_move(Some(press));
+                    }
                     window.handle_input(input);
                 }
             }
@@ -3466,6 +3648,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 note_raw_press(&mut state.click, over_gpui, button_state);
                 let button = linux_button_to_gpui(button);
                 let Some(button) = button else { return };
+                if button == MouseButton::Left && button_state == wl_pointer::ButtonState::Released
+                {
+                    state.fast_move_gate.released();
+                    state.fast_move_press = None;
+                }
                 if state.mouse_focused_window.is_none() {
                     if button_state == wl_pointer::ButtonState::Pressed
                         && let Some((views, id)) = state.pointer_native_view.clone()
@@ -3530,6 +3717,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         state.click.press(button, location, Instant::now());
 
                         state.button_pressed = Some(button);
+                        if button == MouseButton::Left {
+                            state.fast_move_gate.pressed(
+                                (f32::from(location.x), f32::from(location.y)),
+                                crate::fast::window_move_gate::MOVE_SLOP,
+                            );
+                            state.fast_move_press = Some(serial);
+                        }
 
                         if let Some(window) = state.mouse_focused_window.clone() {
                             let input = PlatformInput::MouseDown(MouseDownEvent {
@@ -3544,6 +3738,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         }
                     }
                     wl_pointer::ButtonState::Released => {
+                        if button == MouseButton::Left
+                            && state.button_pressed == Some(button)
+                            && let Some(host) = &state.host
+                        {
+                            host.host.cancel_tab_drag();
+                        }
                         state.button_pressed = None;
 
                         if let Some(window) = state.mouse_focused_window.clone() {
@@ -3564,28 +3764,36 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
             // Axis Events
             wl_pointer::Event::AxisSource {
                 axis_source: WEnum::Value(axis_source),
-            } => {
+            } if state.axis_source != axis_source => {
+                state.fast_wheel.stop();
                 state.axis_source = axis_source;
+            }
+            wl_pointer::Event::AxisStop {
+                axis: WEnum::Value(axis),
+                ..
+            } => {
+                let axis = state.scroll_axis(axis);
+                state.fast_wheel.axis(axis).stop();
             }
             wl_pointer::Event::Axis {
                 axis: WEnum::Value(axis),
                 value,
                 ..
             } => {
-                if state.axis_source == AxisSource::Wheel {
-                    return;
-                }
-                let axis = if state.modifiers.shift {
-                    wl_pointer::Axis::HorizontalScroll
-                } else {
-                    axis
-                };
+                let axis = state.scroll_axis(axis);
                 let axis_modifier = match axis {
                     wl_pointer::Axis::VerticalScroll => state.vertical_modifier,
                     wl_pointer::Axis::HorizontalScroll => state.horizontal_modifier,
                     _ => 1.0,
                 };
                 state.scroll_event_received = true;
+                if state.axis_source == AxisSource::Wheel {
+                    state
+                        .fast_wheel
+                        .axis(axis)
+                        .add_motion(value as f32 * axis_modifier);
+                    return;
+                }
                 let scroll_delta = state
                     .continuous_scroll_delta
                     .get_or_insert(point(px(0.0), px(0.0)));
@@ -3605,11 +3813,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 discrete,
             } => {
                 state.scroll_event_received = true;
-                let axis = if state.modifiers.shift {
-                    wl_pointer::Axis::HorizontalScroll
-                } else {
-                    axis
-                };
+                let axis = state.scroll_axis(axis);
                 let axis_modifier = match axis {
                     wl_pointer::Axis::VerticalScroll => state.vertical_modifier,
                     wl_pointer::Axis::HorizontalScroll => state.horizontal_modifier,
@@ -3632,11 +3836,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 value120,
             } => {
                 state.scroll_event_received = true;
-                let axis = if state.modifiers.shift {
-                    wl_pointer::Axis::HorizontalScroll
-                } else {
-                    axis
-                };
+                let axis = state.scroll_axis(axis);
+                state.fast_wheel.axis(axis).mark_value120();
                 let axis_modifier = match axis {
                     wl_pointer::Axis::VerticalScroll => state.vertical_modifier,
                     wl_pointer::Axis::HorizontalScroll => state.horizontal_modifier,
@@ -3660,6 +3861,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.scroll_event_received = false;
                     let continuous = state.continuous_scroll_delta.take();
                     let discrete = state.discrete_scroll_delta.take();
+                    let discrete = state.fast_wheel.frame(discrete);
                     if let Some(continuous) = continuous {
                         if let Some(window) = state.mouse_focused_window.clone() {
                             let input = PlatformInput::Scroll(ScrollEvent {
@@ -4026,10 +4228,10 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
         let mut state = client.borrow_mut();
 
         match (kind, event) {
-            (DataSourceKind::Clipboard, wl_data_source::Event::Send { mime_type, fd }) => {
-                state.clipboard.send(mime_type, fd);
+            (DataSourceKind::Clipboard(item), wl_data_source::Event::Send { mime_type, fd }) => {
+                state.clipboard.send(item, mime_type, fd);
             }
-            (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
+            (DataSourceKind::Clipboard(_), wl_data_source::Event::Cancelled) => {
                 data_source.destroy();
             }
             (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
@@ -4167,9 +4369,30 @@ impl Dispatch<XdgDialogV1, ()> for WaylandClientStatePtr {
     }
 }
 
+fn main_loop_turn_around(mut dispatch: impl FnMut() + 'static) -> Box<dyn FnMut()> {
+    Box::new(move || {
+        let _turn = gpui::main_loop::main_loop_turn();
+        dispatch();
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+
+    #[test]
+    fn each_direct_display_dispatch_from_the_host_is_one_main_loop_turn() {
+        let turns = crate::linux::main_loop_phases::observed::watch();
+        let ran = std::rc::Rc::new(Cell::new(0));
+        let mut dispatch = super::main_loop_turn_around({
+            let ran = ran.clone();
+            move || ran.set(ran.get() + 1)
+        });
+        dispatch();
+        assert_eq!((ran.get(), turns.since()), (1, (1, 1)));
+        dispatch();
+        assert_eq!((ran.get(), turns.since()), (2, (2, 2)));
+    }
 
     use super::*;
 
@@ -4180,7 +4403,35 @@ mod tests {
     delegate_noop!(SeatProbe: ignore wl_data_device_manager::WlDataDeviceManager);
     delegate_noop!(SeatProbe: ignore zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1);
 
-    fn requests_sent(server: &mut std::os::unix::net::UnixStream) -> Vec<(u32, u32)> {
+    delegate_noop!(SeatProbe: ignore wl_compositor::WlCompositor);
+    delegate_noop!(SeatProbe: ignore wl_surface::WlSurface);
+    delegate_noop!(SeatProbe: ignore xdg_activation_v1::XdgActivationV1);
+
+    #[test]
+    fn a_forwarded_token_activates_the_target_surface_without_minting_another() {
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let queue = connection.new_event_queue::<SeatProbe>();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 1, &qh, ());
+        let activation: xdg_activation_v1::XdgActivationV1 = registry.bind(2, 1, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        connection.flush().unwrap();
+        requests_sent(&mut server);
+        activate_surface(None, "ignored".into(), &surface);
+        activate_surface(Some(&activation), "outside".into(), &surface);
+        connection.flush().unwrap();
+        let mut expected = Vec::new();
+        for word in [activation.id().protocol_id(), (24 << 16) | 2, 8] {
+            expected.extend_from_slice(&word.to_ne_bytes());
+        }
+        expected.extend_from_slice(b"outside\0");
+        expected.extend_from_slice(&surface.id().protocol_id().to_ne_bytes());
+        assert_eq!(request_bytes(&mut server), expected);
+    }
+
+    fn request_bytes(server: &mut std::os::unix::net::UnixStream) -> Vec<u8> {
         use std::io::Read as _;
         server.set_nonblocking(true).unwrap();
         let mut bytes = Vec::new();
@@ -4193,6 +4444,11 @@ mod tests {
                 Err(error) => panic!("reading the client's requests: {error}"),
             }
         }
+        bytes
+    }
+
+    fn requests_sent(server: &mut std::os::unix::net::UnixStream) -> Vec<(u32, u32)> {
+        let bytes = request_bytes(server);
         let word = |at: usize| u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap());
         let mut requests = Vec::new();
         let mut at = 0;
@@ -4202,6 +4458,35 @@ mod tests {
             at += (header >> 16) as usize;
         }
         requests
+    }
+
+    #[test]
+    fn an_outside_drop_waits_for_escape_and_ignores_a_previous_drags_sync() {
+        let (client, _server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let queue = connection.new_event_queue::<WaylandClientStatePtr>();
+        let sync = || connection.display().sync(&queue.handle(), DropSync);
+        let stale = sync();
+        for escape in [false, true] {
+            let (send, mut receive) = oneshot::channel();
+            let done = sync();
+            let mut pending = Some(OutsideDrop {
+                sync: done.clone(),
+                send,
+            });
+            finish_outside_drop(&mut pending, &stale);
+            assert!(receive.try_recv().unwrap().is_none());
+            if escape {
+                pending.take();
+            }
+            finish_outside_drop(&mut pending, &done);
+            assert!(pending.is_none());
+            if escape {
+                assert!(receive.try_recv().is_err());
+            } else {
+                assert!(matches!(receive.try_recv(), Ok(Some(None))));
+            }
+        }
     }
 
     #[test]

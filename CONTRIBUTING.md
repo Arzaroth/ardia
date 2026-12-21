@@ -58,8 +58,94 @@ the app bundle and browser profiles.
 ```sh
 scripts/ui-preview.mjs --watch layout fresh
 scripts/ui-preview.mjs --watch browser
+scripts/ui-preview.mjs --watch components
 scripts/ui-preview.mjs settings
+scripts/ui-preview.mjs --watch popovers
+scripts/ui-preview.mjs --watch ntp ask
 ```
+
+`ntp` opens the New Tab page with one of its cards showing: `ask` (Help fix Ardia?), `check-in`
+or `postcard` (release notes). The ask never shows beside the other two, so each is its own preview.
+
+Open Design System at `ardia://design-system` in Ardia Dev or use the `components` preview above.
+Open `ardia://design-system#foundations` for Typography. The old `#tokens` link opens it too.
+The eight Foundations sections are Typography, Colors, Spacing & Layout, Shape, Elevation,
+Materials, Motion and Iconography. Try `#shape`, `#spacing-layout` and `#iconography`.
+The previous radius, borders, spacing, layout and glyphs links still work.
+
+See Patterns → Settings for grouped controls. Use `list::group_header`, `list::group` and
+`list::Row` together so labels, dividers and headings stay aligned. Routine actions use
+the default `PushButton`. Use `.says()` for search-only context and `.explains()` for
+consequences or instructions that need to be visible. Route nested groups through
+`Preferences::for_row` so navigation and search reveal the same rows.
+
+Use `TextRole::Body.apply(div())` or another role from `primitives::tokens::typography`
+to set size, line height and weight together. Use `border::DIVIDER`, `border::FIELD` and
+`border::FOCUS` for separators, fields and focus rings. Use the Spacing & Layout width picker to see
+columns wrap in smaller containers. Motion plays the shared easing curves once and supports
+manual scrubbing with Reduce Motion enabled. Use `p.panel_text.supporting` for secondary
+labels on neutral panels. Link and destructive buttons use the corresponding panel text
+colors so adjusting their contrast leaves the accent and destructive fills alone. Color pair
+ratios include alpha compositing over the preview canvas. Check glass separately against
+real backdrops.
+
+Components covers Buttons, Icon Buttons, Inputs, Selection Controls, Menus, Lists, Overlays,
+Feedback and Badges & Keycaps. Patterns covers Sidebar, Site Controls, Toolbar, Settings and
+Onboarding. Patterns compose the same production renderers with local example data. Use
+`#sidebar` to review the selected-tab pill and hover cards, `#toolbar` for floating navigation
+and `#site` for the interactive site popover. Expand individual controls there for edge cases.
+
+On macOS, `scripts/ui-preview.mjs popovers` builds only the Swift panel sources and opens Site Controls and Downloads side by side with sample data. Toggle Liquid Glass to compare the system material with the solid fill. The Camera, Pause, Clear and Reset controls change preview data only. Use the browser for end-to-end action and anchor checks.
+
+Keep actions, settings, form rows, onboarding choices and selection tiles on stable surfaces.
+Use glass for floating navigation, popovers and transient overlays. Group related navigation
+controls in one capsule. Keep tint experiments and merging diagnostics in the separate
+`ardia://design-system#glass-playground` development view.
+
+Use `PushButton` for actions, including `ButtonKind::Link` for inline links. Use a 24 pt chip for
+compact toolbar actions and a 28 pt prompt for decisions in a popover. Use `Segmented` for
+section navigation and `Select` for anchored choices. Use `KeyCap` for a shortcut chord and
+`flow_buttons` for the 36 pt navigation actions in a setup flow. Only add a variant when a browser surface needs a distinct interaction
+or layout. Keep disabled, selected and mixed states on the same control.
+
+Shape uses five fixed radii (4, 8, 10, 12 and 16 pt), square edges and height-derived pills.
+Choose a component role such as `radius::field()` or `radius::tile()` when styling a control.
+Derive nested corners with `concentric(outer, inset)` and use `capsule(height)` for a full pill.
+Colors starts with 12 semantic swatches and contrast examples. Expand Show all roles to
+inspect the complete inventory. The light and dark neutral scales in `ardia-theme` supply
+shared default values. Preserve role names that themes or contrast settings override separately.
+
+Use `.loading(true)` on `PushButton`, `PillButton` and `IconButton` while a request is
+in flight. The same button keeps its label and geometry, exposes a busy state and blocks
+activation. Set `.disabled(...)` separately for any condition that remains after loading.
+Use `progress_bar` for determinate progress and `spinner` for indeterminate work.
+
+### Migrating a desktop surface
+
+1. Choose an existing control in `ardia://design-system`. Compose its behavior in the
+   feature. A new control belongs in `primitives/controls` with a working gallery example.
+   The invariant suite scans public `RenderOnce` primitives, control functions returning
+   elements, named variants and theme roles. It also checks indirect examples and excludes
+   the nonvisual sheet focus wrapper. Review app-specific compositions in their own context.
+2. Run `scripts/lint-patterns.sh --test crates/ardia-ui/src` and
+   `node --test scripts/gpui-invariants.test.mjs`. Pattern lint rejects new raw colors,
+   corner radii, arbitrary type measurements and styled clickable div chains in feature code.
+   Existing findings remain warnings until migrated. Local comparisons use the merge base
+   with `origin/main` (or `HEAD` when the remote is absent) and include untracked files.
+   CI checks against the PR base. Set `ARDIA_DESIGN_BASE` to an explicit base for a stack.
+3. Record the same interaction before and after migration in a hidden scratch instance.
+   Include keyboard focus, disabled and loading states where applicable. Check light and
+   dark appearances, contrast and reduced motion. Attach video to the PR before landing.
+   The Land gate checks for visual evidence. Reviewers verify that it covers the change.
+
+The gallery uses local example state. Select menus open over their triggers. The two raw
+glass experiments are developer diagnostics at `ardia://design-system#glass-playground`.
+High contrast and systems without native glass use Classic. Normal release builds exclude the page.
+
+When adding a new control or visual variant, add a live example in
+`crates/ardia-ui/src/pages/components/`. Use the production renderer and its own metrics.
+The GPUI invariants check references to control variants and color roles. The browser interaction
+test exercises each section and checks that the examples leave the real tab and settings alone.
 
 Use `--help` for onboarding steps. An optional source such as `arc` applies the usual preset, which
 can skip questions. Use `fresh` to see the full set. Omit `--watch` for one launch.
@@ -74,31 +160,20 @@ system integrations, persistence and performance measurements.
 
 ### Full app
 
-You need an Apple Silicon Mac on macOS 14 or later, Xcode, CocoaPods, Node and pnpm 12.
+You need a Mac on macOS 14 or later, Xcode 26+ and the Rust toolchain pinned in `rust-toolchain.toml` (rustup
+installs it on the first build). Node 24 and pnpm 12 run the scripts.
 
 ```sh
-pnpm install
-pnpm pods
-pnpm dev      # Metro, leave it running
-pnpm macos    # builds the Debug app and opens it
+scripts/build-gpui-macos.sh --out build
+open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR=/tmp/ardia-dev build/Ardia.app
 ```
 
-You don't need to build Chromium. When there's no Chromium tree at `~/chromium-build`, the app's build downloads the
-prebuilt engine that matches your checkout's `engine/` folder
-(`packages/ardiacore/scripts/fetch-engine.sh`). That only works while `engine/` is unchanged from a commit on `main`.
-If you change the engine you need your own Chromium build: `spec/engine/build.md` has the whole thing, and a first
-build takes about five hours.
+You don't need to build Chromium. The app's build downloads the prebuilt engine that matches your checkout's macOS
+engine key (`engine/engine-key.sh --platform macos`) from `packages/ardiacore/prebuilt-engines*.tsv`. To change the
+engine, change `engine/` in your branch and let Engine CI build it (`.agents/guides/engine.md`).
 
-`pnpm macos` runs the app on its own data folder, `~/Library/Application Support/Ardia Dev`, so it never touches the
-Ardia you browse with. Keep it that way. A Debug build refuses to start without `ARDIA_DATA_DIR`, and every test
-instance should get a throwaway one. To run a build without it popping up over your work:
-
-```sh
-open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR=/tmp/ardia-test \
-  --env ARDIA_REMOTE_DEBUGGING_PORT=9333 apps/browser/build/Build/Products/Debug/Ardia.app
-```
-
-A JS-only change doesn't need a rebuild. Metro reloads it, though relaunch the instance before you judge the result.
+Every test instance gets a throwaway `ARDIA_DATA_DIR`, so it never touches the Ardia you browse with, and
+`ARDIA_BACKGROUND=1` keeps it from popping up over your work.
 
 Where things live:
 
@@ -262,8 +337,8 @@ issue.
   failing check before and the passing one after. You don't need a local build to open the PR: push it, let CI
   build and test it (once a maintainer starts it, if you aren't vouched), and add screenshots or a video once you
   or a maintainer can build it.
-- **Handle the review bots.** Greptile reviews every PR, and CodeRabbit joins once a maintainer starts it. Fix or
-  answer each comment and resolve its thread.
+- **Handle the review bots.** Codex reviews every PR and must finish on your latest push before it can land;
+  CodeRabbit and Greptile may comment too. Fix or answer each comment and resolve its thread.
 - **`ready` and `incomplete`.** A PR is `ready` when it has a screenshot or video, no open bot threads, no conflicts
   with `main` and no failed check (the Land gate doesn't count: it only says whether a maintainer can land the PR).
   Otherwise it is `incomplete`. The labels update on every push and once a day;

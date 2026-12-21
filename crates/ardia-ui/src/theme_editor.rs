@@ -1,4 +1,6 @@
 pub mod hex;
+mod texture_picker;
+use texture_picker::TexturePicker;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -16,9 +18,10 @@ use gpui::{
 };
 
 use crate::look::Palette;
-use crate::primitives::a11y::{Accessible, Role};
-use crate::primitives::controls::{EmptyDrag, PopUp};
+
+use crate::primitives::controls::EmptyDrag;
 use crate::primitives::theme_bridge::hsla;
+use crate::primitives::tokens::space;
 use crate::scale::px;
 
 type Slide = Rc<dyn Fn(f64, bool, &mut Window, &mut App)>;
@@ -31,12 +34,11 @@ pub const THUMB: f32 = 14.0;
 pub const DIAL: f32 = 28.0;
 pub const DIAL_SNAP: f64 = 4.0;
 pub const DIAL_HUB: f32 = 5.0;
-pub const KNOB_OUTLINE: u32 = 0x0000_0040;
-pub const THUMB_BORDER: u32 = 0x0000_0033;
 const SAME_VALUE: f64 = 1e-9;
 const SAME_COLOUR: f64 = 0.002;
 const SAME_ANGLE: f64 = 0.5;
 
+pub type TexturePick = Rc<dyn Fn(ThemeTexture, &mut Window, &mut App)>;
 pub type Change = Rc<dyn Fn(ProfileTheme, bool, &mut Window, &mut App)>;
 pub type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -221,7 +223,8 @@ pub struct ThemeEditor {
     pub on_change: Change,
     pub on_select: Pick,
     pub on_reset: Option<Action>,
-    pub on_texture_menu: Action,
+    pub host: Arc<dyn crate::host::UiHost>,
+    pub on_texture: TexturePick,
     pub native_form: bool,
 }
 
@@ -256,10 +259,9 @@ fn track(
     snap: Option<f64>,
     bar: AnyElement,
     thumb: Option<gpui::Hsla>,
-    p: &Palette,
+    title: &'static str,
     on_change: Slide,
 ) -> AnyElement {
-    let _ = p;
     let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let recorded = Rc::clone(&bounds);
     let drag_key = key(&id, "track");
@@ -276,70 +278,72 @@ fn track(
     let down_bounds = Rc::clone(&bounds);
     let up_bounds = Rc::clone(&bounds);
     let debug_id = id.clone();
-    div()
-        .id(id)
-        .debug_selector(move || debug_id.to_string())
-        .px(px(THUMB / 2.))
-        .child(
-            div()
-                .relative()
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .child(
-                    canvas(move |b, _, _| recorded.set(b), |_, _, _, _| {})
-                        .absolute()
-                        .size_full(),
-                )
-                .child(div().w_full().child(bar))
-                .child(
-                    div()
-                        .absolute()
-                        .left(gpui::relative(value))
-                        .ml(px(-THUMB / 2.))
-                        .size(px(THUMB))
-                        .rounded_full()
-                        .bg(thumb.unwrap_or(gpui::white()))
-                        .border(px(if thumb.is_some() { 2.0 } else { 1.0 }))
-                        .border_color(if thumb.is_some() {
-                            gpui::white()
-                        } else {
-                            hsla(ardia_theme::RgbaColor::hexa(THUMB_BORDER))
-                        })
-                        .when(thumb.is_some(), |this| {
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .inset(px(-5.))
-                                    .rounded_full()
-                                    .border(px(1.))
-                                    .border_color(hsla(ardia_theme::RgbaColor::hexa(KNOB_OUTLINE))),
-                            )
-                        }),
-                ),
-        )
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
-            cx.stop_propagation();
-            if let Some(v) = value_at(e.position.x, down_bounds.get()) {
-                down(v, false, window, cx);
-            }
-        })
-        .on_mouse_up(MouseButton::Left, move |e: &MouseUpEvent, window, cx| {
-            if let Some(v) = value_at(e.position.x, up_bounds.get()) {
-                up(v, true, window, cx);
-            }
-        })
-        .on_drag(TrackDrag(drag_key), |_, _, _, cx| cx.new(|_| EmptyDrag))
-        .on_drag_move(move |e: &DragMoveEvent<TrackDrag>, window, cx| {
-            if e.drag(cx).0 != drag_key {
-                return;
-            }
-            if let Some(v) = value_at(e.event.position.x, bounds.get()) {
-                moved(v, false, window, cx);
-            }
-        })
-        .into_any_element()
+    crate::primitives::controls::Slider::inset_track(
+        id,
+        title,
+        format!("{:.0}%", value * 100.0),
+        THUMB,
+    )
+    .debug_selector(move || debug_id.to_string())
+    .child(
+        div()
+            .relative()
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .child(
+                canvas(move |b, _, _| recorded.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(div().w_full().child(bar))
+            .child(
+                div()
+                    .absolute()
+                    .left(gpui::relative(value))
+                    .ml(px(-THUMB / 2.))
+                    .size(px(THUMB))
+                    .rounded_full()
+                    .bg(thumb.unwrap_or(hsla(ardia_theme::tokens::system::KNOB_FILL)))
+                    .border(px(if thumb.is_some() { 2.0 } else { 1.0 }))
+                    .border_color(if thumb.is_some() {
+                        hsla(ardia_theme::tokens::system::KNOB_FILL)
+                    } else {
+                        hsla(ardia_theme::tokens::system::THUMB_BORDER)
+                    })
+                    .when(thumb.is_some(), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset(px(-5.))
+                                .rounded_full()
+                                .border(px(1.))
+                                .border_color(hsla(ardia_theme::tokens::system::KNOB_OUTLINE)),
+                        )
+                    }),
+            ),
+    )
+    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+        cx.stop_propagation();
+        if let Some(v) = value_at(e.position.x, down_bounds.get()) {
+            down(v, false, window, cx);
+        }
+    })
+    .on_mouse_up(MouseButton::Left, move |e: &MouseUpEvent, window, cx| {
+        if let Some(v) = value_at(e.position.x, up_bounds.get()) {
+            up(v, true, window, cx);
+        }
+    })
+    .on_drag(TrackDrag(drag_key), |_, _, _, cx| cx.new(|_| EmptyDrag))
+    .on_drag_move(move |e: &DragMoveEvent<TrackDrag>, window, cx| {
+        if e.drag(cx).0 != drag_key {
+            return;
+        }
+        if let Some(v) = value_at(e.event.position.x, bounds.get()) {
+            moved(v, false, window, cx);
+        }
+    })
+    .into_any_element()
 }
 
 fn amount_bar(value: f32, p: &Palette) -> AnyElement {
@@ -385,21 +389,21 @@ impl ThemeEditor {
             snap,
             amount_bar(value as f32, &self.p),
             None,
-            &self.p,
+            title,
             on,
         );
         let control = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.))
+            .gap(px(space::M))
             .child(div().flex_1().child(bar))
             .children(trailing);
         if self.stacked {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(space::S))
                 .child(label(title, &self.p))
                 .child(control)
                 .into_any_element()
@@ -408,7 +412,7 @@ impl ThemeEditor {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(space::ML))
                 .child(div().w(px(LABEL)).child(label(title, &self.p)))
                 .child(div().flex_1().child(control))
                 .into_any_element()
@@ -470,7 +474,7 @@ impl ThemeEditor {
                 .size(px(KNOB))
                 .rounded_full()
                 .border(px(if i == selected { 3.0 } else { 2.0 }))
-                .border_color(gpui::white())
+                .border_color(hsla(ardia_theme::tokens::system::KNOB_FILL))
                 .bg(hex_of(s.color))
                 .child(
                     div()
@@ -478,7 +482,7 @@ impl ThemeEditor {
                         .inset(px(-4.))
                         .rounded_full()
                         .border(px(1.))
-                        .border_color(hsla(ardia_theme::RgbaColor::hexa(KNOB_OUTLINE))),
+                        .border_color(hsla(ardia_theme::tokens::system::KNOB_OUTLINE)),
                 )
         });
         div()
@@ -576,7 +580,7 @@ impl ThemeEditor {
                 snap,
                 bar,
                 Some(hex_of(stop.color)),
-                &self.p,
+                "Lightness",
                 on,
             ))
             .into_any_element()
@@ -661,7 +665,7 @@ impl ThemeEditor {
                     .text_size(px(crate::primitives::tokens::type_size::caption()))
                     .text_color(p.text_secondary)
                     .child(SharedString::from(format!(
-                        "{count} of {MAX_THEME_STOPS} colours"
+                        "{count} of {MAX_THEME_STOPS} colors"
                     ))),
             )
             .child(
@@ -669,31 +673,26 @@ impl ThemeEditor {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(space::XS))
                     .when_some(reset, |this, reset| {
-                        this.child(
-                            div()
-                                .id(SharedString::from(format!("{}-reset", self.id)))
-                                .cursor_pointer()
-                                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.accent)
-                                .hover(|s| s.underline())
-                                .on_click(move |_, window, cx| reset(window, cx))
-                                .child(crate::i18n::t("Reset")),
-                        )
+                        this.child(crate::primitives::controls::PushButton::caption_link(
+                            SharedString::from(format!("{}-reset", self.id)),
+                            "Reset",
+                            &p,
+                            move |_, window, cx| reset(window, cx),
+                        ))
                     })
                     .child(stepper(
                         "remove",
                         crate::primitives::icons::Icon::Minus,
-                        "Remove Colour",
+                        "Remove Color",
                         count > 1,
                         remove,
                     ))
                     .child(stepper(
                         "add",
                         crate::primitives::icons::Icon::Plus,
-                        "Add Colour",
+                        "Add Color",
                         count < MAX_THEME_STOPS,
                         add,
                     )),
@@ -744,66 +743,61 @@ impl ThemeEditor {
         )
         .absolute()
         .size_full();
-        let control = div()
-            .id(SharedString::from(format!("{}-dial", self.id)))
-            .a11y(Role::Slider, "Direction")
-            .aria_value(format!("{}\u{b0}", self.theme.look.angle().round()))
-            .relative()
-            .flex_none()
-            .size(px(DIAL))
-            .rounded_full()
-            .bg(p.control)
-            .border(px(1.))
-            .border_color(p.control_border)
-            .cursor_pointer()
-            .child(
-                canvas(move |b, _, _| recorded.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
-            .child(needle)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(DIAL / 2.0 - DIAL_HUB / 2.0 - 1.0))
-                    .top(px(DIAL / 2.0 - DIAL_HUB / 2.0 - 1.0))
-                    .size(px(DIAL_HUB))
-                    .rounded_full()
-                    .bg(p.form_accent),
-            )
-            .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                down(
-                    at(e.position.x, e.position.y, down_bounds.get()),
+        let control = crate::primitives::controls::Slider::dial(
+            SharedString::from(format!("{}-dial", self.id)),
+            "Direction",
+            format!("{}\u{b0}", self.theme.look.angle().round()),
+            DIAL,
+            &p,
+        )
+        .child(
+            canvas(move |b, _, _| recorded.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(needle)
+        .child(
+            div()
+                .absolute()
+                .left(px(DIAL / 2.0 - DIAL_HUB / 2.0 - 1.0))
+                .top(px(DIAL / 2.0 - DIAL_HUB / 2.0 - 1.0))
+                .size(px(DIAL_HUB))
+                .rounded_full()
+                .bg(p.form_accent),
+        )
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            down(
+                at(e.position.x, e.position.y, down_bounds.get()),
+                false,
+                window,
+                cx,
+            );
+        })
+        .on_drag(DialDrag(drag_key), |_, _, _, cx| cx.new(|_| EmptyDrag))
+        .on_drag_move(move |e: &DragMoveEvent<DialDrag>, window, cx| {
+            if e.drag(cx).0 == drag_key {
+                moved(
+                    at(e.event.position.x, e.event.position.y, e.bounds),
                     false,
                     window,
                     cx,
                 );
-            })
-            .on_drag(DialDrag(drag_key), |_, _, _, cx| cx.new(|_| EmptyDrag))
-            .on_drag_move(move |e: &DragMoveEvent<DialDrag>, window, cx| {
-                if e.drag(cx).0 == drag_key {
-                    moved(
-                        at(e.event.position.x, e.event.position.y, e.bounds),
-                        false,
-                        window,
-                        cx,
-                    );
-                }
-            })
-            .on_mouse_up(MouseButton::Left, move |e: &MouseUpEvent, window, cx| {
-                up(
-                    at(e.position.x, e.position.y, up_bounds.get()),
-                    true,
-                    window,
-                    cx,
-                );
-            });
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |e: &MouseUpEvent, window, cx| {
+            up(
+                at(e.position.x, e.position.y, up_bounds.get()),
+                true,
+                window,
+                cx,
+            );
+        });
         let row = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.))
+            .gap(px(space::ML))
             .child(control)
             .child(
                 div()
@@ -815,7 +809,7 @@ impl ThemeEditor {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(space::S))
                 .child(label("Direction", &p))
                 .child(row)
                 .into_any_element()
@@ -846,23 +840,20 @@ impl ThemeEditor {
         let full = preview.is_some();
         let look = &self.theme.look;
         let start = self.start.as_ref().map(|s| s.look.clone());
-        let menu = self.on_texture_menu.clone();
-        let texture_id = SharedString::from(format!("{}-texture", self.id));
-        let texture_debug = texture_id.clone();
-        let noise_pop = div()
-            .debug_selector(move || texture_debug.to_string())
-            .child(
-                PopUp::new(texture_id, texture_name(look.texture), &self.p)
-                    .min_width(78.)
-                    .native(self.native_form)
-                    .on_click(move |_, window, cx| menu(window, cx)),
-            )
-            .into_any_element();
+        let noise_pop = TexturePicker {
+            id: format!("{}-texture", self.id).into(),
+            host: self.host.clone(),
+            texture: look.texture,
+            pick: self.on_texture.clone(),
+            p: self.p,
+            native: self.native_form,
+        }
+        .into_any_element();
         let stops = div()
             .when(full, |this| this.flex_none())
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(space::M))
             .child(self.pad())
             .child(self.lightness())
             .child(self.hex_entry())
@@ -908,7 +899,7 @@ impl ThemeEditor {
             .when(full, |this| {
                 this.flex_wrap().debug_selector(|| "theme-editor".into())
             })
-            .gap(px(16.))
+            .gap(px(space::XL))
             .text_color(self.p.text)
             .font_weight(FontWeight::NORMAL)
             .child(stops)

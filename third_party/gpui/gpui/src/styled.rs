@@ -23,7 +23,7 @@ const ELLIPSIS: SharedString = SharedString::new_static("…");
 /// Use this to opt-in to a utility CSS-like styling API.
 // gate on rust-analyzer so rust-analyzer never needs to expand this macro, it takes up to 10 seconds to expand due to inefficiencies in rust-analyzers proc-macro srv
 #[cfg_attr(
-    all(any(feature = "inspector", debug_assertions), not(rust_analyzer)),
+    all(feature = "inspector", not(rust_analyzer)),
     gpui_macros::derive_inspector_reflection
 )]
 pub trait Styled: Sized {
@@ -776,6 +776,12 @@ pub trait Styled: Sized {
     #[allow(missing_docs)]
     fn opacity_group(mut self) -> Self {
         self.style_with_mask(STYLE_BIT_OPACITY).opacity_group = Some(true);
+        self
+    }
+
+    #[allow(missing_docs)]
+    fn glass_surface(mut self, surface: crate::GlassSurfaceStyle) -> Self {
+        self.style_with_mask(STYLE_BIT_OPACITY).glass_surface = Some(surface);
         self
     }
 

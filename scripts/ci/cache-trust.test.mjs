@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 import { checkRepo, checkTexts, evaluate, reaching } from "./cache-trust.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -24,6 +25,154 @@ const problems = (text, extra = {}) => checkTexts({ workflows: { "w.yml": text, 
 
 test("no untrusted run in this repository can write a cache a trusted run restores", () => {
   assert.deepEqual(checkRepo(ROOT), []);
+});
+
+test("Mac release toolchains only write the Intel key on a main miss after an enabled restore", () => {
+  const { jobs } = parse(readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8"));
+  assert.equal(jobs.preflight.outputs.cache_scope, "${{ github.ref == 'refs/heads/main' }}");
+  const saves = (job) => jobs[job].steps.filter((step) => step.uses?.startsWith("actions/cache/save@") && step.with.path === "${{ steps.cargo-inputs.outputs.path }}");
+  assert.deepEqual(saves("build"), []);
+  const intel = saves("intel-build");
+  assert.equal(intel.length, 1);
+  assert.equal(intel[0].if, "needs.preflight.outputs.cache_scope == 'true' && steps.rustup-cache.outcome == 'success' && steps.rustup-cache.outputs.cache-hit != 'true'");
+  assert.equal(intel[0].with.key, "${{ steps.rustup-cache.outputs.cache-primary-key }}");
+});
+
+test("a matching main lock skips the immutable PR key and only a miss enables the PR restore", () => {
+  const action = (name) => parse(readFileSync(new URL(`../../.github/actions/${name}/action.yml`, import.meta.url), "utf8"));
+  const rust = action("rust-env");
+  const save = action("rust-cache-save").runs.steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
+  const restores = rust.runs.steps.filter((step) => step.with?.path === "${{ inputs.cache_path }}");
+  assert.deepEqual(restores.map((step) => step.id), ["main-cache", "cache"]);
+  const [main, direct] = restores;
+  assert.match(main.uses, /^actions\/cache\/restore@/);
+  assert.equal(direct.uses, main.uses);
+  const prefix = "${{ steps.key.outputs.base }}-main-${{ inputs.lock_hash }}-";
+  assert.equal(main.with.key, prefix + "latest");
+  assert.equal(main.with["restore-keys"], prefix);
+  assert.equal(direct.with.key, "${{ steps.key.outputs.base }}-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, inputs.lock_hash) || steps.key.outputs.main_scope }}");
+  assert.equal(save.with.key, direct.with.key.replace("steps.key.outputs.base", "inputs.key_prefix")
+    .replace("inputs.lock_hash", "inputs.lock").replace("steps.key.outputs.main_scope", "inputs.main_scope"));
+  assert.equal(save.if, "inputs.save == 'true'");
+  const [lock, toolchain, legacy, ...fallback] = direct.with["restore-keys"].trim().split("\n");
+  assert.equal(lock, "${{ github.event_name != 'pull_request' && format('{0}-main-{1}-', steps.key.outputs.base, inputs.lock_hash) || '' }}");
+  assert.equal(toolchain, "${{ steps.key.outputs.base }}-main-");
+  assert.equal(legacy, "${{ steps.key.outputs.legacy }}-main-");
+  for (const key of fallback) assert.match(key, /format\('\{0\}-main-/);
+  function enabled(event, matched, restore = "true") {
+    return restores.map((step) => evaluate(step.if.replace("inputs.restore_cargo_cache", `'${restore}'`)
+      .replace("steps.main-cache.outputs.cache-matched-key", `'${matched}'`), event));
+  }
+  const pr = "gpui-pr-11811-abc";
+  const fresh = "gpui-main-abc-new";
+  function restorePR(newestFirst) {
+    const lockPrefix = main.with["restore-keys"].replace("${{ steps.key.outputs.base }}", "gpui").replace("${{ inputs.lock_hash }}", "abc");
+    const matched = newestFirst.find((key) => key.startsWith(lockPrefix)) ?? "";
+    const [probe, fallback] = enabled("pull_request", matched);
+    assert.equal(probe, true);
+    assert.equal(fallback, matched === "");
+    return fallback && newestFirst.includes(pr) ? pr : matched;
+  }
+  assert.equal(restorePR([fresh, pr, "gpui-main-abc-old"]), fresh);
+  assert.equal(restorePR(["gpui-main-other-new", pr]), pr);
+  for (const event of ["push", "workflow_dispatch", "workflow_call"]) {
+    assert.deepEqual(enabled(event, ""), [false, true]);
+  }
+  for (const event of ["push", "pull_request"]) assert.deepEqual(enabled(event, "", "false"), [false, false]);
+  const policy = rust.runs.steps.find((step) => step.id === "policy");
+  assert.equal(policy.env.MATCHED, "${{ steps.main-cache.outputs.cache-matched-key || steps.cache.outputs.cache-matched-key }}");
+  assert.equal(policy.env.HIT, "${{ steps.cache.outputs.cache-hit || steps.main-cache.outputs.cache-hit }}");
+  assert.equal(rust.outputs.matched_key.value, policy.env.MATCHED);
+  assert.equal(rust.outputs.cache_hit.value, policy.env.HIT);
+  assert.equal(rust.outputs.save.value, "${{ steps.policy.outputs.save }}");
+});
+
+test("GPUI macOS native and lint jobs share source-keyed main caches under the Rust save policy", () => {
+  const { jobs } = parse(readFileSync(new URL("../../.github/workflows/gpui.yml", import.meta.url), "utf8"));
+  for (const [id, prefix] of [["macos", "gpui-macos-v3"], ["macos-lint", "gpui-macos-clippy-v2"]]) {
+    const { steps } = jobs[id];
+    const rust = steps.find((step) => step.uses === "./.github/actions/rust-env");
+    assert.equal(rust.with.cache_prefix, prefix, id);
+    assert.equal(rust.with.cache_window_hours, id === "macos-lint" ? "2" : undefined, id);
+    assert.equal(rust.with.fallback_cache_prefix, undefined, id);
+    const save = steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
+    for (const key of ["key_prefix", "lock", "save", "main_scope"]) {
+      assert.equal(save.with[key], "${{ steps.env.outputs." + key + " }}", `${id}.${key}`);
+    }
+  }
+});
+
+test("Linux saves the restored Flatpak paths only after a trusted cache miss and successful pruning", () => {
+  const { jobs } = parse(readFileSync(new URL("../../.github/workflows/linux.yml", import.meta.url), "utf8"));
+  for (const id of ["gpui-install", "release-flatpak-x64", "release-flatpak-arm64"]) {
+    const { steps } = jobs[id];
+    const restore = steps.find((step) => step.id === "tools-cache");
+    const prune = steps.find((step) => step.id === "prune-tools");
+    const save = steps[steps.indexOf(prune) + 1];
+    assert.equal(restore.with["restore-keys"], "linux-tools-v2${{ env.SUFFIX }}-main-full-");
+    assert.ok(restore.with.key.startsWith(restore.with["restore-keys"]));
+    assert.ok(restore.with.key.includes(prune.run));
+    assert.equal(prune.run, "scripts/linux/prune-flatpak-cache.sh");
+    assert.match(save.uses, /^actions\/cache\/save@/);
+    assert.equal(save.with.path, restore.with.path);
+    assert.equal(save.with.key, "${{ steps.tools-cache.outputs.cache-primary-key }}");
+    for (const step of [prune, save]) assert.equal(evaluate(step.if, "pull_request"), false);
+    let miss = prune.if.replace("success()", "true").replace("steps.tools-cache.outputs.cache-hit", "'false'");
+    if (id !== "gpui-install") {
+      const recheck = steps.find((step) => step.id === "tools-recheck");
+      assert.equal(recheck.with["lookup-only"], true);
+      assert.equal(recheck.with.key, save.with.key);
+      assert.equal(recheck.with.path, save.with.path);
+      assert.equal(evaluate(miss.replace("steps.tools-recheck.outputs.cache-hit", "'true'"), "push"), false);
+      miss = miss.replace("steps.tools-recheck.outputs.cache-hit", "'false'");
+    }
+    assert.equal(evaluate(miss.replace("github.ref", "'refs/heads/main'").replace("matrix.suite", "'flatpak-ubuntu'"), "push"), true);
+    assert.equal(evaluate(miss.replace("github.ref", "'refs/heads/topic'").replace("matrix.suite", "'flatpak-ubuntu'"), "workflow_dispatch"), false);
+    if (id === "gpui-install") assert.equal(evaluate(miss.replace("github.ref", "'refs/heads/main'").replace("matrix.suite", "'flatpak-fedora'"), "push"), false);
+    assert.equal(evaluate(prune.if.replace("github.ref", "'refs/heads/main'").replace("steps.tools-cache.outputs.cache-hit", "'true'"), "push"), false);
+    for (const outcome of ["success", "failure", "skipped"]) {
+      const condition = save.if.replace("success()", "true").replace("steps.prune-tools.outcome", `'${outcome}'`);
+      assert.equal(evaluate(condition.replace("github.ref", "'refs/heads/main'"), "workflow_dispatch"), outcome === "success");
+      assert.equal(evaluate(condition.replace("github.ref", "'refs/heads/topic'"), "workflow_dispatch"), false);
+    }
+  }
+});
+
+test("Linux and Windows workflows guard every actions/cache/save step to refs/heads/main", () => {
+  for (const name of ["linux.yml", "windows.yml"]) {
+    const { jobs } = parse(readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8"));
+    let count = 0;
+    for (const [id, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("actions/cache/save@")) continue;
+        count += 1;
+        assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, `${name} ${id} saves ${step.with?.key} without main ref guard`);
+        assert.equal(evaluate((step.if ?? "").replace("github.ref", "'refs/heads/topic'"), "workflow_dispatch"), false, `${name} ${id} allows non-main dispatch`);
+      }
+    }
+    assert.ok(count >= 6, `${name} still has guarded cache saves`);
+  }
+});
+
+test("Linux install containers save on main pushes and allow main dispatches for deb only", () => {
+  const { steps } = parse(readFileSync(new URL("../../.github/workflows/linux.yml", import.meta.url), "utf8")).jobs["gpui-install"];
+  const restore = steps.find((step) => step.id === "distro-cache");
+  assert.match(restore.uses, /^actions\/cache\/restore@/);
+  assert.equal(restore.with.key, "linux-distro-v1-${{ matrix.suite }}-${{ steps.apt-meta.outputs.week }}${{ (matrix.suite == 'rpm-alma' || matrix.suite == 'rpm-fedora') && '-repodata' || '' }}");
+  const save = steps.find((step) => step.uses?.startsWith("actions/cache/save@") && step.with.path === restore.with.path);
+  assert.equal(save.with.key, "${{ steps.distro-cache.outputs.cache-primary-key }}");
+  for (const step of [steps.find((step) => step.id === "distro-packages"), save]) {
+    assert.equal(evaluate(step.if, "pull_request"), false);
+    const ready = step.if.replace("steps.install.outputs.tested", "'true'")
+      .replace("steps.distro-cache.outputs.cache-hit", "'false'").replace("steps.distro-packages.outputs.save", "'true'");
+    const main = ready.replace("github.ref", "'refs/heads/main'");
+    for (const suite of ["deb", "rpm-fedora", "flatpak-ubuntu"]) {
+      const condition = main.replace("matrix.suite", `'${suite}'`);
+      assert.equal(evaluate(condition, "push"), true);
+      assert.equal(evaluate(condition, "workflow_dispatch"), suite === "deb");
+    }
+    assert.equal(evaluate(ready.replace("github.ref", "'refs/heads/topic'"), "workflow_dispatch"), false);
+  }
 });
 
 test("the check sees this repository's untrusted events, reusable calls and composite actions", () => {

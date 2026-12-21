@@ -1,5 +1,7 @@
 #include "ardia/desktop/ac_desktop_extension_view.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -15,6 +17,8 @@
 #include "extensions/browser/extension_util.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/widget/widget.h"
@@ -35,6 +39,20 @@ constexpr gfx::Size kPopupMinimum(kPopupMinWidth, kPopupMinHeight);
 constexpr gfx::Size kPopupMaximum(kPopupMaxWidth, kPopupMaxHeight);
 constexpr gfx::Size kStartingSize(kPopupMinWidth, kPopupMinHeight);
 
+}
+
+base::DictValue PreferredSizeEvent(const std::string& key,
+                                   const gfx::Size& size,
+                                   float content_scale) {
+  base::DictValue event;
+  event.Set("event", "preferredSize");
+  event.Set("key", key);
+  event.Set("width", size.width());
+  event.Set("height", size.height());
+  if (std::isfinite(content_scale) && content_scale > 0) {
+    event.Set("scale", static_cast<double>(content_scale));
+  }
+  return event;
 }
 
 DesktopExtensionViewOptions::DesktopExtensionViewOptions() = default;
@@ -93,7 +111,8 @@ DesktopExtensionView::DesktopExtensionView(
       kind_(kind),
       resized_(std::move(resized)),
       closed_(std::move(closed)),
-      before_widget_close_(std::move(before_widget_close)) {
+      before_widget_close_(std::move(before_widget_close)),
+      maximum_size_(kPopupMaximum) {
   host_->set_view(this);
   Observe(host_->host_contents());
   host_->SetCloseHandler(base::BindOnce(&DesktopExtensionView::ClosedByChrome,
@@ -169,6 +188,32 @@ void DesktopExtensionView::ShowInactive() {
   }
 }
 
+void DesktopExtensionView::SetMaximumWidth(int width) {
+  const gfx::Size maximum(std::clamp(width, kPopupMinWidth, kPopupMaxWidth),
+                          kPopupMaxHeight);
+  if (maximum == maximum_size_) {
+    return;
+  }
+  maximum_size_ = maximum;
+  content::RenderFrameHost* frame = contents()->GetPrimaryMainFrame();
+  if (frame && frame->IsRenderFrameLive()) {
+    EnableAutoResize(frame);
+  }
+}
+
+float DesktopExtensionView::ContentScale() const {
+  if (content::RenderWidgetHostView* view =
+          contents()->GetRenderWidgetHostView()) {
+    return view->GetDeviceScaleFactor();
+  }
+  display::Screen* screen = display::Screen::Get();
+  gfx::NativeView native = contents()->GetNativeView();
+  if (!screen || !native) {
+    return 0;
+  }
+  return screen->GetDisplayNearestView(native).device_scale_factor();
+}
+
 gfx::NativeView DesktopExtensionView::GetNativeView() {
   return contents()->GetNativeView();
 }
@@ -176,13 +221,35 @@ gfx::NativeView DesktopExtensionView::GetNativeView() {
 void DesktopExtensionView::ResizeDueToAutoResize(
     content::WebContents* web_contents,
     const gfx::Size& new_size) {
-  if (kind_ != DesktopExtensionViewKind::kPopup || new_size == preferred_size_) {
+  if (kind_ != DesktopExtensionViewKind::kPopup ||
+      !report_.Take(new_size.width(), new_size.height(), ContentScale())) {
     return;
   }
-  preferred_size_ = new_size;
   if (resized_) {
     resized_.Run(new_size);
   }
+}
+
+void DesktopExtensionView::RefreshContentScale() {
+  if (kind_ != DesktopExtensionViewKind::kPopup ||
+      !report_.Rescale(ContentScale())) {
+    return;
+  }
+  if (resized_) {
+    resized_.Run(gfx::Size(report_.width(), report_.height()));
+  }
+}
+
+void DesktopExtensionView::OnDisplayMetricsChanged(
+    const display::Display& display,
+    uint32_t changed_metrics) {
+  if (!(changed_metrics &
+        display::DisplayObserver::DISPLAY_METRIC_DEVICE_SCALE_FACTOR)) {
+    return;
+  }
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&DesktopExtensionView::RefreshContentScale,
+                                weak_factory_.GetWeakPtr()));
 }
 
 void DesktopExtensionView::RenderFrameCreated(
@@ -254,7 +321,7 @@ void DesktopExtensionView::EnableAutoResize(content::RenderFrameHost* frame) {
   if (kind_ != DesktopExtensionViewKind::kPopup || !frame->GetView()) {
     return;
   }
-  frame->GetView()->EnableAutoResize(kPopupMinimum, kPopupMaximum);
+  frame->GetView()->EnableAutoResize(kPopupMinimum, maximum_size_);
 }
 
 void DesktopExtensionView::ClosedByChrome(extensions::ExtensionHost* host) {

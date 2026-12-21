@@ -3,11 +3,8 @@ import re
 import tempfile
 import unittest
 
-from support import compile_and_run
+from support import compile_and_run, ROOT, REPO, LINUX
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-LINUX = ROOT / 'src/ardia/linux'
-REPO = ROOT.parents[1]
 PATCH = REPO / 'engine/patches/chromium-linux-wayland-hosted-pages.patch'
 
 
@@ -46,14 +43,48 @@ def patched_function(patch_text, path, signature):
 
 
 class WaylandHostTests(unittest.TestCase):
+    def test_the_page_compositor_never_draws_the_empty_hidden_widget_during_a_switch(self):
+        source = (LINUX / 'ac_linux_app_host.cc').read_text()
+        hide = source[source.index('  void HidePage('):source.index('  bool PlacePage(')]
+        show = source[source.index('  base::DictValue ShowTab('):source.index('  base::DictValue CloseTab(')]
+        self.assertIn('IsRunningOnWayland() && hosted.app_owned_placement && !reparent_to_root', hide)
+        self.assertLess(hide.index('compositor->SetVisible(false);'), hide.index('NoteShownTabLeft(browser, shown);'))
+        self.assertIn('std::exchange(hosted.page_compositor_paused, false)', show)
+        self.assertLess(show.index('contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);'),
+                        show.index('compositor->SetVisible(true);'))
+        self.assertLess(show.index('compositor->SetVisible(true);'), show.index('compositor->ScheduleFullRedraw();'))
+
     def test_claimed_keys_page_notices_and_placements(self):
         output = compile_and_run(self, 'wayland-keys', [ROOT / 'tests/wayland_keys_test.cc'])
         self.assertEqual(output, 'ok\n')
 
     def test_the_engine_answers_every_call_the_app_makes_on_wayland(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
-        for verb in ('keyboard.claim', 'wayland.watchPages', 'page.place', 'page.attached', 'keyboard.native'):
+        for verb in ('keyboard.claim', 'wayland.watchPages', 'wayland.dragTab', 'wayland.cancelTabDrag',
+                     'page.place', 'page.attached', 'keyboard.native'):
             self.assertIn(f'verb == "{verb}"', host, verb)
+
+    def test_internal_tab_drags_use_the_shared_device_and_keep_selection_separate(self):
+        patch = PATCH.with_name('chromium-linux-wayland-tab-drag.patch').read_text()
+        host = 'ui/ozone/platform/wayland/host/'
+        device = added_lines(patch, host + 'wayland_data_device.cc')
+        self.assertIn('data_device_manager()->GetDevice()', added_lines(patch, host + 'wayland_hosted_window.cc'))
+        self.assertIn('wl_data_device_start_drag(data_device_.get()', device)
+        self.assertNotIn('get_data_device(', patch)
+        self.assertNotIn('set_selection', device)
+        self.assertIn('source->Offer({TabDrag::kMime})', device)
+        self.assertIn('std::ranges::contains(self->new_offer_->mime_types(), TabDrag::kMime)', device)
+        self.assertIn('drag->offer->Receive(TabDrag::kMime)', device)
+        self.assertIn('drag->offer->FinishOffer()', device)
+
+    def test_only_unhandled_drags_can_become_desktop_drops(self):
+        patch = PATCH.with_name('chromium-linux-wayland-tab-drag.patch').read_text()
+        device = added_lines(patch, 'ui/ozone/platform/wayland/host/wayland_data_device.cc')
+        self.assertIn('OnDataSourceDropPerformed', device)
+        self.assertIn('drop_performed = true;', device)
+        self.assertIn('drag->received_drop = true;', device)
+        self.assertRegex(device, r'if \(completed && received_drop\) \{\s*std::move\(done\).Run\(surface,')
+        self.assertRegex(device, r'if \(!completed && !drop_performed && !offer\) \{\s*std::move\(done\).Run\(0, 0, 0\)')
 
     def test_a_page_is_shown_inactive_only_after_it_is_attached_and_sized(self):
         source = (LINUX / 'ac_linux_wayland_host.cc').read_text()
@@ -172,6 +203,124 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('hosted->SetBoundsInDIP(', geometry)
         self.assertIn('1.f / hosted->applied_state().ui_scale', geometry)
         self.assertNotIn('window_scale', geometry)
+
+    def test_a_hosted_page_never_attaches_a_buffer_that_lost_its_acquire_fence(self):
+        path = 'ui/ozone/platform/wayland/host/wayland_surface.cc'
+        text = PATCH.read_text()
+        lines = file_sections(text)[path]
+        surface = '\n'.join(line[1:] for line in lines if line[:1] in (' ', '+'))
+        start = 'case WaylandBufferHandle::SyncMethod::kSyncobj:'
+        self.assertIn(start, surface)
+        branch = surface.split(start, 1)[1].split('break;', 1)[0].lstrip().removeprefix('{')
+        cc = 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc'
+        record = patched_function(text, cc, 'void WaylandHostedWindow::RecordSyncResult(')
+        fallback = patched_function(text, cc, 'void WaylandHostedWindow::FallBackIfStillFailing(')
+        harness = r'''
+#include <cassert>
+#include <cstdio>
+#include <functional>
+#include <optional>
+#include <vector>
+namespace gfx {
+struct GpuFenceHandle {
+  bool present = false;
+  bool is_null() const { return !present; }
+};
+}
+int fallbacks = 0;
+void (*g_ardia_wayland_sync_failed)() = [] { ++fallbacks; };
+std::function<void()> posted;
+constexpr int FROM_HERE = 0;
+namespace base {
+struct SequencedTaskRunner {
+  static SequencedTaskRunner* GetCurrentDefault() {
+    static SequencedTaskRunner runner;
+    return &runner;
+  }
+  void PostTask(int, std::function<void()> task) {
+    assert(!posted);
+    posted = task;
+  }
+};
+template<class T> auto BindOnce(void (T::*method)(), T* target) {
+  return [=] { (target->*method)(); };
+}
+}
+struct Surface;
+struct WaylandHostedWindow {
+  Surface* root;
+  bool hosted;
+  Surface* root_surface() { return root; }
+  WaylandHostedWindow* AsWaylandHostedWindow() { return hosted ? this : nullptr; }
+  WaylandHostedWindow* AsHostedWeakPtr() { return this; }
+  static constexpr unsigned kSyncFailureLimit = 3;
+  unsigned sync_failures_ = 0;
+  void RecordSyncResult(bool);
+  void FallBackIfStillFailing();
+};
+''' + record + '\n' + fallback + r'''
+struct Surface {
+  WaylandHostedWindow* root_window_ = nullptr;
+  bool surface_sync_ = false;
+  struct {
+    gfx::GpuFenceHandle acquire_fence;
+    std::vector<int> damage_px;
+    int buffer_id = 0;
+  } pending_state_;
+  int attached = 0;
+  void AttachBuffer(std::nullptr_t) { pending_state_.buffer_id = 0; }
+  std::optional<bool> Apply(int id, bool fence, std::optional<bool> result) {
+    pending_state_.buffer_id = id;
+    pending_state_.damage_px.push_back(id);
+    if (fence) pending_state_.acquire_fence.present = true;
+    auto SetExplicitSync = [&] { return result; };
+''' + branch + r'''
+    attached = pending_state_.buffer_id;
+    pending_state_ = {};
+    return true;
+  }
+};
+int main() {
+  Surface page;
+  WaylandHostedWindow window{&page, true};
+  page.root_window_ = &window;
+  assert(!page.Apply(1, true, false).has_value());
+  assert(page.attached == 0);
+  assert(page.pending_state_.buffer_id == 0);
+  assert(page.pending_state_.acquire_fence.is_null());
+  assert(page.pending_state_.damage_px.empty());
+  assert(page.Apply(2, false, false).value());
+  assert(page.Apply(3, true, true).value());
+  page.surface_sync_ = true;
+  assert(!page.Apply(4, true, std::nullopt).has_value());
+  assert(page.pending_state_.acquire_fence.is_null());
+  assert(!page.Apply(5, false, false).has_value());
+  assert(page.attached == 3);
+  assert(page.Apply(6, true, true).value());
+  assert(page.attached == 6);
+  assert(!posted);
+  for (int id = 7; id <= 9; ++id) assert(!page.Apply(id, true, false));
+  assert(posted && fallbacks == 0);
+  assert(page.Apply(10, true, true).value());
+  posted();
+  posted = {};
+  assert(fallbacks == 0);
+  for (int id = 11; id <= 15; ++id) assert(!page.Apply(id, true, false));
+  assert(posted && fallbacks == 0 && page.attached == 10);
+  posted();
+  assert(fallbacks == 1);
+  Surface child;
+  child.root_window_ = &window;
+  assert(child.Apply(16, true, false).value());
+  window.hosted = false;
+  assert(page.Apply(17, true, false).value());
+  std::puts("ok");
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'wayland_fence_test.cc'
+            source.write_text(harness)
+            self.assertEqual(compile_and_run(self, 'wayland-fence', [source]), 'ok\n')
 
     def test_a_buffer_that_misses_a_held_resize_keeps_the_crop_it_was_drawn_for(self):
         text = PATCH.read_text()

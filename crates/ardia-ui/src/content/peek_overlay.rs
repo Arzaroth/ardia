@@ -20,17 +20,17 @@ use crate::little_ardia::small_chrome::{
     small_window_frame,
 };
 use crate::msg::Msg;
-use crate::primitives::controls::shadow;
+use crate::primitives::controls::{PushButton, shadow};
 use crate::primitives::icons::Icon;
-use crate::primitives::theme_bridge::{ThemedFill, rgba, themed_fill, vibrancy_under};
+use crate::primitives::theme_bridge::{ThemedFill, hsla, rgba, themed_fill, vibrancy_under};
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
 pub const PEEK_BAR: f32 = ardia_theme::layout::LITTLE_ARDIA_BAR_HEIGHT;
-pub const SIDE_GAP: f32 = 8.0;
+pub const SIDE_GAP: f32 = ardia_theme::tokens::space::M;
 pub const SIDE_ROOM: f32 = SMALL_BAR_BUTTON + 2.0 * SIDE_GAP;
 pub const INSET_FRACTION: f32 = 0.055;
-pub const MIN_INSET: f32 = 16.0;
+pub const MIN_INSET: f32 = ardia_theme::tokens::space::XL;
 pub const SCRIM_DARK: f32 = 0.45;
 pub const SCRIM_LIGHT: f32 = 0.25;
 
@@ -178,9 +178,8 @@ fn pressed_on_chrome(msg: Msg) -> Msg {
     Msg::PeekChrome(Box::new(msg))
 }
 
-fn color(rgb_alpha: (f32, f32)) -> Hsla {
-    let (white, alpha) = rgb_alpha;
-    gpui::hsla(0.0, 0.0, white, alpha)
+fn color((white, alpha): (f32, f32)) -> Hsla {
+    hsla(ardia_theme::RgbaColor::gray(white).with_alpha(alpha))
 }
 
 pub type PeekPinch = Rc<dyn Fn(&PinchEvent, &mut Window, &mut App)>;
@@ -311,7 +310,7 @@ pub fn peek_overlay(
             this.child(crate::content::web_slot::page_hole(SMALL_WINDOW_RADIUS))
         })
         .shadow(vec![shadow(
-            gpui::black().opacity(frame.shadow_opacity),
+            hsla(ardia_theme::tokens::SHADE).opacity(frame.shadow_opacity),
             frame.shadow_y,
             frame.shadow_radius,
         )])
@@ -420,13 +419,7 @@ pub fn peek_overlay(
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
             .children(list.into_iter().rev().map(|button| {
-                div()
-                    .size(px(SMALL_BAR_BUTTON))
-                    .rounded_full()
-                    .bg(p.popover_fill)
-                    .border(px(0.5))
-                    .border_color(p.popover_border)
-                    .shadow(vec![shadow(p.shadow.opacity(0.5), 1., 4.)])
+                crate::primitives::controls::floating_plate(SMALL_BAR_BUTTON, p)
                     .child(shaped_small_button(c, button, SMALL_BAR_BUTTON / 2.0))
                     .when(scrim_shown && page_above, |this| {
                         this.child(crate::content::web_slot::page_hole(SMALL_BAR_BUTTON / 2.0))
@@ -479,12 +472,11 @@ pub fn peek_overlay(
         .child(
             div()
                 .id("peek-scrim")
-                .a11y_button("Close Peek")
                 .debug_selector(|| "peek-scrim".into())
                 .absolute()
                 .inset_0()
                 .rounded(px(radius))
-                .bg(gpui::black().opacity(scrim))
+                .bg(hsla(ardia_theme::tokens::SHADE).opacity(scrim))
                 .opacity(f.scrim_alpha.clamp(0.0, 1.0))
                 .when(scrim_shown, |this| match over_pages {
                     PeekScrim::CutsPage => this.child(crate::content::web_slot::page_hole(radius)),
@@ -494,9 +486,13 @@ pub fn peek_overlay(
                     PeekScrim::LeavesPage => this,
                 })
                 .when(scrim_shown, |this| {
-                    this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        emit.send(dismiss.clone(), window, cx);
-                    })
+                    this.child(
+                        PushButton::on_press("dismiss-peek", "Close Peek", move |window, cx| {
+                            emit.send(dismiss.clone(), window, cx);
+                        })
+                        .absolute()
+                        .inset_0(),
+                    )
                 }),
         )
         .map(|shell| crate::chrome_surfaces::peek(c, &tab.id, shell, side, chrome, page_layer))

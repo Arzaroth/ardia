@@ -46,13 +46,12 @@ pub struct PlacedSpan {
     pub vis_right: f32,
     pub vp_left: f32,
     pub vp_width: f32,
-    pub placed_left: f32,
     pub clipped: bool,
 }
 
 impl PlacedSpan {
     pub fn resting_offset(self) -> gpui::Point<gpui::ScaledPixels> {
-        let (dx, z) = (self.vp_left - self.placed_left, gpui::ScaledPixels(0.0));
+        let (dx, z) = (self.vp_left - self.vis_left, gpui::ScaledPixels(0.0));
         gpui::point(gpui::ScaledPixels(dx), z)
     }
 }
@@ -62,17 +61,11 @@ pub fn place_held_pane(px: f32, vis: Rect, hx: f32, vp: Rect, r: Raster) -> Plac
     let (vp_left, vp_right) = r.snap_pane(hx, vp.x, vp.w);
     let vp_width = vp_right - vp_left;
     let clipped = vp_width > vis_right - vis_left;
-    let placed_left = if clipped {
-        vp_left.clamp(vis_right - vp_width, vis_left)
-    } else {
-        vis_left
-    };
     PlacedSpan {
         vis_left,
         vis_right,
         vp_left,
         vp_width,
-        placed_left,
         clipped,
     }
 }
@@ -148,6 +141,11 @@ pub struct HeldSplit {
 }
 
 pub fn held_split_geometry(s: &Split, pg: Rect, h: Option<Rect>, g: f32, r: Raster) -> HeldSplit {
+    let rest = held_split_at(s, pg, h, g, r);
+    crate::content::split_view::settle(s, pg, h.map_or(pg.x, |n| n.x), rest)
+}
+
+pub(crate) fn held_split_at(s: &Split, pg: Rect, h: Option<Rect>, g: f32, r: Raster) -> HeldSplit {
     let ((panes, dividers), viewports) = match h {
         None => (split_geometry(s, pg.w, pg.h, g), Vec::new()),
         Some(nat) => (
@@ -184,15 +182,13 @@ pub fn visible_devtools_rect(d: [f32; 2], p: PlacedSpan, c: Option<f32>, r: Rast
     let dim = |v: f32| f64::from(v.max(0.0).trunc());
     let (dw, dh) = (dim(d[0]), dim(d[1]));
     let (ui, ds) = r.sane();
-    let (vx, vw) = if p.clipped {
-        let l = f64::from((p.vis_left - p.placed_left) / ds).clamp(0.0, dw);
-        let ri = f64::from((p.vis_right - p.placed_left) / ds).clamp(l, dw);
-        (l, ri - l)
+    let vw = if p.clipped {
+        f64::from((p.vis_right - p.vis_left) / ds).clamp(0.0, dw)
     } else {
-        (0.0, dw)
+        dw
     };
     let vh = c.map_or(dh, |h| f64::from((h.max(0.0) * ui).trunc()).min(dh));
-    EngineRect::new(vx, 0.0, vw, vh)
+    EngineRect::new(0.0, 0.0, vw, vh)
 }
 
 pub fn wrap_clipped_slot(el: El, x: f32, r: Rect, hx: f32, v: Rect, window: &Window) -> El {
@@ -202,6 +198,7 @@ pub fn wrap_clipped_slot(el: El, x: f32, r: Rect, hx: f32, v: Rect, window: &Win
         return el;
     }
     let sc = s.sane().1;
+    let mut outer = div().relative().size_full().overflow_hidden();
     let (placed, width) = if let Some(area) = window.native_view_area() {
         let screen = Raster {
             interface: 1.0,
@@ -209,15 +206,20 @@ pub fn wrap_clipped_slot(el: El, x: f32, r: Rect, hx: f32, v: Rect, window: &Win
         };
         let left = screen.device_dots(area.left().into());
         let right = screen.device_dots(area.right().into());
-        let width = ((p.vp_left + p.vp_width).min(right) - p.vp_left.max(left)).max(0.0);
-        (p.placed_left.clamp(left, (right - width).max(left)), width)
+        let width = p.vp_width.min((right - left).max(0.0));
+        outer = outer.max_w(gpui::px((right - p.vis_left).max(0.0) / sc));
+        (p.vis_left.max(left), width)
     } else {
-        (p.placed_left, p.vp_width)
+        (p.vis_left, p.vp_width)
     };
     let dx = gpui::px((placed - p.vis_left) / sc);
     let w = gpui::px(width / sc);
-    let inner = div().absolute().top_0().h_full().left(dx).w(w).child(el);
-    let outer = div().relative().size_full().overflow_hidden();
+    let inner = div().absolute().top_0().left(dx).w(w).child(el);
+    let inner = if v.h > r.h + 0.5 {
+        inner.h(gpui::px(v.h))
+    } else {
+        inner.h_full()
+    };
     outer.child(inner).into_any_element()
 }
 
@@ -307,18 +309,28 @@ impl BrowserWindowView {
         &mut self,
         layout: &mut ChromeLayout,
         active: Option<&TabId>,
-        dock: bool,
+        now: std::time::Instant,
         panel: bool,
         window: &Window,
     ) -> Option<Rect> {
-        let nat = layout.native_page(dock, panel);
+        let nat = layout.native_page(self.dock_holds_page(now), panel);
         let held = (nat.w > layout.page().w).then_some(nat);
+        if let Some(tab) = active.filter(|t| self.state.split_of(t.as_str()).is_none()) {
+            crate::content::split_view::note_whole(&self.window_id, tab);
+        }
         let sc = window.scale_factor();
         (self.ui.scale_bits, self.ui.native_page) = (sc.to_bits(), held);
         if let Some(h) = held {
             let sp = active.and_then(|t| self.state.split_of(t.as_str()));
             let (g, r) = (layout.frame.split_gap, Raster::new(sc));
             layout.card = quantize_held_card(layout.card, h, sp.map(std::sync::Arc::as_ref), g, r);
+        } else if self.dock.running(now) && layout.layout != EffectiveLayout::TopStrip {
+            let r = Raster::new(sc);
+            let card = &mut layout.card;
+            let left = r.device_dots(card.x);
+            let right = r.device_dots(card.right());
+            card.x = r.points(left);
+            card.w = r.points(right - left);
         }
         self.layout = Some(*layout);
         held

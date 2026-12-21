@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ardia_state::TabId;
-use ardia_theme::motion::CubicBezier;
+use ardia_theme::motion::{CubicBezier, duration, ease};
 use gpui::{
     App, Bounds, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*,
@@ -13,12 +13,10 @@ use gpui::{
 use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::look::Palette;
-use crate::media::mini_player::MediaTokens;
 use crate::media::session::{
     MediaAction, VOLUME_STEP, keyed_volume, shown_volume, volume_level, volume_step,
 };
-use crate::primitives::a11y::{Accessible, Role};
-use crate::primitives::controls::{focus_ring, keyboard_focus, tooltip};
+use crate::primitives::controls::{IconButton, Slider, focus_ring, keyboard_focus, tooltip};
 use crate::scale::px;
 
 const BAR: f32 = 6.0;
@@ -166,8 +164,8 @@ fn unsilence(host: &Arc<dyn UiHost>, tab: &TabId) {
     }
 }
 
-pub const PILL_OPEN_MS: f32 = 160.0;
-pub const PILL_CLOSE_MS: f32 = 140.0;
+pub const PILL_OPEN_MS: f32 = duration::ms(duration::BASE);
+pub const PILL_CLOSE_MS: f32 = duration::ms(duration::BASE);
 const PILL_SURFACE_FADE: f32 = 0.35;
 const PILL_SLIDER_FROM: f32 = 0.25;
 
@@ -186,10 +184,6 @@ fn elapsed_ms(since: Instant, now: Instant) -> f32 {
     now.saturating_duration_since(since).as_secs_f32() * 1000.0
 }
 
-fn pill_ease(t: f32) -> f32 {
-    CubicBezier::EASE_OUT_CUBIC.ease(f64::from(t.clamp(0.0, 1.0))) as f32
-}
-
 impl PillMotion {
     pub fn openness(&self, now: Instant) -> f32 {
         let Some(started) = self.started else {
@@ -199,7 +193,7 @@ impl PillMotion {
             return self.to;
         }
         let t = elapsed_ms(started, now) / self.span_ms;
-        self.from + (self.to - self.from) * pill_ease(t)
+        self.from + (self.to - self.from) * ease::bezier(CubicBezier::EASE_OUT_CUBIC, t)
     }
 
     pub fn moving(&self, now: Instant) -> bool {
@@ -328,8 +322,6 @@ pub struct VolumePill {
     pub page_volume: Option<f64>,
     pub silenced: bool,
     pub enabled: bool,
-    pub reachable: bool,
-    pub tokens: MediaTokens,
     pub look: PillLook,
     pub palette: Palette,
     pub mute_id: String,
@@ -344,11 +336,14 @@ impl RenderOnce for VolumePill {
         let host = &self.host;
         let key = self.key;
         let look = self.look;
-        let id = gpui::ElementId::from(gpui::SharedString::from(format!("{key}:volume")));
-        let focus = keyboard_focus(&id, self.reachable, window, cx);
-        let focused = self.reachable && focus.is_focused(window);
+        let id = gpui::SharedString::from(format!("{key}:volume"));
+        let focus = keyboard_focus(&id.clone().into(), true, window, cx);
+        let focused = focus.is_focused(window);
         if (self.hold)(focused) {
             window.request_animation_frame();
+            if let Some(release) = self.on_release.clone().filter(|_| !focused) {
+                window.defer(cx, move |window, cx| release(window, cx));
+            }
         }
         let state = state_of(&key);
         let dragging_here = state.drag.is_some() && state.tab.as_ref() == Some(&self.tab);
@@ -380,9 +375,9 @@ impl RenderOnce for VolumePill {
         let percent = (shown * 100.0).round();
         let lit = dragging_here || (self.enabled && hovered) || focused;
         let fill = if lit {
-            self.tokens.hover_fill
+            self.palette.text
         } else {
-            self.tokens.fill
+            self.palette.text_secondary
         };
         let surface_alpha = if lit {
             1.0
@@ -488,33 +483,22 @@ impl RenderOnce for VolumePill {
                     .left_0()
                     .right_0()
                     .top(px((side - bar) / 2.0))
-                    .h(px(bar))
-                    .rounded(px(bar / 2.0))
-                    .bg(self.tokens.track)
-                    .overflow_hidden()
                     .child(
-                        div()
-                            .debug_selector(move || format!("{selector}-volume-fill"))
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(relative(shown as f32))
-                            .rounded(px(bar / 2.0))
-                            .bg(fill),
+                        crate::primitives::shapes::ProgressTrack::new(
+                            shown as f32,
+                            self.palette.control_border,
+                            fill,
+                        )
+                        .height(bar)
+                        .fill_selector(format!("{selector}-volume-fill")),
                     ),
             );
-        let slider = div()
-            .id(id)
+        let slider = Slider::revealed_track(id, "Volume", format!("{percent}%"), slider_alpha)
             .debug_selector(move || format!("{selector}-volume"))
-            .a11y(Role::Slider, "Volume")
             .aria_numeric_value(percent)
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(100.0)
             .aria_numeric_value_step(VOLUME_STEP * 100.0)
-            .aria_value(format!("{percent}%"))
-            .aria_disabled(!self.reachable)
-            .relative()
             .flex_1()
             .min_w_0()
             .h(px(side))
@@ -522,8 +506,7 @@ impl RenderOnce for VolumePill {
             .flex()
             .flex_row()
             .items_center()
-            .opacity(slider_alpha)
-            .when(self.reachable, |this| this.track_focus(&focus))
+            .track_focus(&focus)
             .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.modified() {
                     return;
@@ -534,12 +517,12 @@ impl RenderOnce for VolumePill {
                 }
             })
             .on_a11y_action(gpui::AccessibleAction::Increment, move |_, window, _| {
-                if self.reachable && increment.press("right") {
+                if increment.press("right") {
                     window.refresh();
                 }
             })
             .on_a11y_action(gpui::AccessibleAction::Decrement, move |_, window, _| {
-                if self.reachable && decrement.press("left") {
+                if decrement.press("left") {
                     window.refresh();
                 }
             })
@@ -548,28 +531,28 @@ impl RenderOnce for VolumePill {
                 this.child(focus_ring(look.ring, side / 2.0, false))
             })
             .when(!self.enabled, |this| {
-                this.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                this.cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             })
             .when(self.enabled, |this| {
-                this.cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                        cx.stop_propagation();
-                        window.prevent_default();
-                        let bounds = state_of(&press_key).bounds;
-                        let level = level_at(bounds, event.position.x);
-                        update(&press_key, |s| {
-                            s.drag = Some(level);
-                            s.tab = Some(press_tab.clone());
-                            s.restore = page_volume.and_then(volume_level);
-                        });
-                        DRAG_HOSTS.with(|hosts| {
-                            hosts
-                                .borrow_mut()
-                                .insert(press_key.clone(), Arc::clone(&press_host))
-                        });
-                        set_volume(&press_host, &press_tab, level, false, page_volume);
-                        window.refresh();
-                    })
+                this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    let bounds = state_of(&press_key).bounds;
+                    let level = level_at(bounds, event.position.x);
+                    update(&press_key, |s| {
+                        s.drag = Some(level);
+                        s.tab = Some(press_tab.clone());
+                        s.restore = page_volume.and_then(volume_level);
+                    });
+                    DRAG_HOSTS.with(|hosts| {
+                        hosts
+                            .borrow_mut()
+                            .insert(press_key.clone(), Arc::clone(&press_host))
+                    });
+                    set_volume(&press_host, &press_tab, level, false, page_volume);
+                    window.refresh();
+                })
             });
         let on_mute = self.on_mute;
         let mute_selector = self.mute_id.clone();
@@ -578,21 +561,21 @@ impl RenderOnce for VolumePill {
         } else {
             look.rest_alpha + (1.0 - look.rest_alpha) * open
         };
-        let pressed = look.pressed;
-        let mute = div()
-            .id(gpui::SharedString::from(self.mute_id))
-            .a11y_button(self.mute_tip)
-            .aria_disabled(!self.enabled)
-            .debug_selector(move || mute_selector)
-            .flex_none()
-            .size(px(side))
-            .rounded(px(side / 2.0))
-            .flex()
-            .items_center()
-            .justify_center()
+        let clear = gpui::transparent_black();
+        let mute = IconButton::toolbar_surface_on(
+            div(),
+            gpui::SharedString::from(self.mute_id),
+            self.mute_tip,
+            side,
+            ardia_theme::tokens::capsule(side),
+            false,
+            (clear, if self.enabled { look.pressed } else { clear }),
+        )
+        .aria_disabled(!self.enabled)
+        .debug_selector(move || mute_selector);
+        let mute = mute
             .when(self.enabled, |this| {
-                this.active(move |s| s.bg(pressed))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         on_mute(window, cx);

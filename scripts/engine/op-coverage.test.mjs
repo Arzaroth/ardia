@@ -13,6 +13,12 @@ const sameKeys = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]
 const ALLOWED_STATUSES = new Set(["tracked", "macOS-only", "linux-only"]);
 const ALLOWED_SCHEMA_PLATFORM_STATUSES = new Set(["supported", "tracked", "macOS-only", "linux-only"]);
 const ENVELOPE_KEYS = new Set(["op", "key"]);
+const DESKTOP_HOSTS_ONLY_OPS = new Map([
+  [
+    "engine.setDefaultSearchEngine",
+    "syncs Chromium's own page context menu search, which the Linux and Windows hosts show; macOS builds its own menu",
+  ],
+]);
 const ALLOWED_DESKTOP_VERBS = new Set(["tab.op", "tab.call", "tab.close", "tab.show"]);
 const ALLOWED_MACOS_DISPATCHES = new Set(["TabOps", "tabAsync", "ffi", "alias"]);
 const OUT_OF_SCOPE_TAB_HANDLERS = {
@@ -194,7 +200,7 @@ export function extractDeclaredOps() {
   for (const file of [
     "crates/ardia-engine/src/desktop_ops.rs",
     "crates/ardia-engine/src/desktop.rs",
-    "crates/ardia-engine/src/wire_engine.rs",
+    "crates/ardia-engine/src/wire_engine/mod.rs",
   ]) {
     const code = production(read(file));
     for (const fn of extractFnBlocks(code)) {
@@ -401,7 +407,19 @@ function extractSharedDesktopCpp() {
     [...buildHostInfoBody.matchAll(/result\.Set\("([^"]+)"/g)].map((m) => m[1]),
   );
   const sharedTabContainers = /result\.Set\("tabContainers"\s*,\s*true\)/.test(buildHostInfoBody);
-  return { tabCalls, tabOps, profileOps, windowOps, engineOps, hostInfoKeys, sharedTabContainers };
+  const tabCallBody = braceBlock(allCpp, /bool DispatchDesktopTabCall\([^)]*\)\s*\{/, "DispatchDesktopTabCall");
+  const discardAt = tabCallBody.search(/if\s*\(\s*method\s*==\s*"discard"\s*\)\s*\{/);
+  const discardBlock = discardAt < 0 ? "" : braceBlock(tabCallBody.slice(discardAt), /\{/, "shared discard");
+  const sharedRefusesUnload = /FindBool\("unload"\)[\s\S]*?"unsupported"/.test(discardBlock);
+  return { tabCalls, tabOps, profileOps, windowOps, engineOps, hostInfoKeys, sharedTabContainers, sharedRefusesUnload };
+}
+
+function engineOpHooksOf(source, engineOpBody) {
+  const call = engineOpBody.match(/DispatchDesktopEngineOp\([\s\S]*?,[\s\S]*?,\s*(?:ardia::desktop::)?(\w+)\(\)\s*\)/);
+  if (!call || call[1] === "DesktopEngineOpHooks") return new Set();
+  const builder = new RegExp(`DesktopEngineOpHooks\\s+(?:\\w+::)?${call[1]}\\(\\)\\s*\\{`);
+  if (!builder.test(source)) return new Set();
+  return new Set([...braceBlock(source, builder, `${call[1]}`).matchAll(/\bhooks\.([a-z0-9_]+)\s*=/g)].map((m) => m[1]));
 }
 
 function hooksSatisfied(required, wired) {
@@ -460,6 +478,15 @@ function extractLinuxHandledOps(routing, shared) {
   const engineOps = parseIfOps(engineOpBody, "op");
   const windowOpBody = braceBlock(host, /void DispatchWindowOp\([^)]*\)\s*\{/, "Linux DispatchWindowOp");
   const windowOps = parseIfOps(windowOpBody, "op");
+  if (windowOpBody.includes("extension_windows_.HandleWindowOp(")) {
+    const extensionWindows = stripComments(read("engine/ardiacore-linux/src/ardia/linux/ac_linux_extension_windows.cc"));
+    const handler = braceBlock(
+      extensionWindows,
+      /ExtensionWindows::HandleWindowOp\([^)]*\)\s*\{/,
+      "Linux ExtensionWindows::HandleWindowOp",
+    );
+    for (const [op, meta] of parseIfOps(handler, "op")) windowOps.set(op, meta);
+  }
   const profileBody = braceBlock(host, /void DispatchProfileOp\([^)]*\)\s*\{/, "Linux DispatchProfileOp");
   const tabOpBody = braceBlock(host, /void DispatchTabOp\([^)]*\)\s*\{/, "Linux DispatchTabOp");
   const tabCallBody = braceBlock(host, /void DispatchTabCall\([^)]*\)\s*\{/, "Linux DispatchTabCall");
@@ -479,8 +506,11 @@ function extractLinuxHandledOps(routing, shared) {
       if (!HOST_INFO_ONLY_ENGINE_OPS.has(op)) handled.add(`engine.${op}`);
     }
     if (engineOpBody.includes("DispatchDesktopEngineOp(")) {
-      for (const op of shared.engineOps.keys()) {
-        if (!HOST_INFO_ONLY_ENGINE_OPS.has(op)) handled.add(`engine.${op}`);
+      const engineHooks = engineOpHooksOf(host, engineOpBody);
+      for (const [op, meta] of shared.engineOps) {
+        if (!HOST_INFO_ONLY_ENGINE_OPS.has(op) && hooksSatisfied(meta.hookReqs, engineHooks)) {
+          handled.add(`engine.${op}`);
+        }
       }
     }
   }
@@ -529,7 +559,7 @@ function extractLinuxHandledOps(routing, shared) {
   }
   if (tabCallMethods.has("discard")) {
     handled.add("tab.discard");
-    handled.add("tab.unloadKeepingHistory");
+    if (!shared.sharedRefusesUnload) handled.add("tab.unloadKeepingHistory");
   }
   if (speaksV2 && hasVerbCall("tab.op", "DispatchTabOp(")) {
     const linuxTabOps = parseIfOps(tabOpBody, "op");
@@ -628,8 +658,11 @@ function extractWindowsHandledOps(routing, shared) {
         if (!HOST_INFO_ONLY_ENGINE_OPS.has(op)) handled.add(`engine.${op}`);
       }
       if (body.includes("DispatchDesktopEngineOp(")) {
-        for (const op of shared.engineOps.keys()) {
-          if (!HOST_INFO_ONLY_ENGINE_OPS.has(op)) handled.add(`engine.${op}`);
+        const engineHooks = engineOpHooksOf(allWinCpp, body);
+        for (const [op, meta] of shared.engineOps) {
+          if (!HOST_INFO_ONLY_ENGINE_OPS.has(op) && hooksSatisfied(meta.hookReqs, engineHooks)) {
+            handled.add(`engine.${op}`);
+          }
         }
       }
     }
@@ -688,10 +721,7 @@ function extractWindowsHandledOps(routing, shared) {
   }
   if (tabCallMethods.has("discard")) {
     handled.add("tab.discard");
-    const discardBody = braceBlock(tabCalls, /void Discard\([^)]*\)\s*\{/, "Windows Discard");
-    if (!/args\.FindBool\("unload"\)[\s\S]*?"unsupported"/.test(discardBody)) {
-      handled.add("tab.unloadKeepingHistory");
-    }
+    if (!shared.sharedRefusesUnload) handled.add("tab.unloadKeepingHistory");
   }
   if (callTabMethodReachable && callTabMethodBody.includes("DispatchDesktopTabOp(")) {
     const isTabOp = callTabMethodBody.match(/const bool is_tab_op\s*=([\s\S]*?);/);
@@ -810,8 +840,22 @@ test("DesktopEngine ops stay covered on macOS, Linux, and Windows with a ratchet
     `engine/desktop-unsupported-ops.json windowsApiVersion (${allowlist.windowsApiVersion}) drifted from EngineApi.h (${windows.apiVersion})`,
   );
 
+  for (const [op, reason] of DESKTOP_HOSTS_ONLY_OPS) {
+    assert.ok(declared.has(op), `DESKTOP_HOSTS_ONLY_OPS names ${op}, which Rust no longer declares`);
+    assert.ok(!macHandled.has(op), `macOS now handles ${op}; remove it from DESKTOP_HOSTS_ONLY_OPS`);
+    assert.ok(
+      linux.handled.has(op) && windows.handled.has(op),
+      `${op} is in DESKTOP_HOSTS_ONLY_OPS but the Linux and Windows hosts do not both handle it`,
+    );
+    assert.ok(reason.length >= 20, `DESKTOP_HOSTS_ONLY_OPS.${op} must explain why macOS skips it`);
+  }
   const macMissing = [...declared.keys()]
-    .filter((op) => !macHandled.has(op) && allowlist.windows?.[op]?.status !== "linux-only")
+    .filter(
+      (op) =>
+        !macHandled.has(op) &&
+        !DESKTOP_HOSTS_ONLY_OPS.has(op) &&
+        allowlist.windows?.[op]?.status !== "linux-only",
+    )
     .sort();
   assert.deepEqual(
     macMissing,
@@ -1285,7 +1329,7 @@ export function extractRustTabOps(sources) {
     const parsed = extractFirstJsonObjectAfter(fn.body, 0);
     if (!parsed || !parsed.opName) continue;
     desktop.set(parsed.opName, {
-      rustSource: `crates/ardia-engine/src/wire_engine.rs:${fn.name}`,
+      rustSource: `crates/ardia-engine/src/wire_engine/mod.rs:${fn.name}`,
       verb: wireTabVerb,
       wireOp: parsed.opName,
       payloadKeys: parsed.payloadKeys,
@@ -1545,7 +1589,7 @@ export function extractDesktopCppTabKeys(sources) {
   );
 
   const winTabCalls = stripComments(sources.winTabCalls);
-  const winTabHelpers = extractCppHelperBodies(winTabCalls);
+  const winTabHelpers = new Map([...sharedHelpers, ...extractCppHelperBodies(winTabCalls)]);
   const winCallTabMethodBody = braceBlock(winTabCalls, /bool CallTabMethod\([^)]*\)\s*\{/, "Windows CallTabMethod");
   const winCallTabOpBody = braceBlock(winTabCalls, /bool CallTabOp\([^)]*\)\s*\{/, "Windows CallTabOp");
   const winBuildHooksBody = braceBlock(winTabCalls, /BuildTabCallHooks\([^)]*\)\s*\{/, "Windows BuildTabCallHooks");
@@ -1608,7 +1652,7 @@ export function loadDesktopTabOpSources() {
     commands: read("crates/ardia-engine/src/commands.rs"),
     desktop: read("crates/ardia-engine/src/desktop.rs"),
     desktopOps: read("crates/ardia-engine/src/desktop_ops.rs"),
-    wireEngine: read("crates/ardia-engine/src/wire_engine.rs"),
+    wireEngine: read("crates/ardia-engine/src/wire_engine/mod.rs"),
     macMod: read("crates/ardia-engine/src/macos/mod.rs"),
     macBridge: read("crates/ardia-engine/src/macos/bridge.mm"),
     sharedTabCalls: read("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc"),
@@ -2023,8 +2067,7 @@ export function validateDesktopTabOpSchema({
     for (const hookName of cppMeta.argsHooks) {
       if (cppTabKeys.winHooks.has(hookName)) {
         const winKeys = cppTabKeys.winHooks.get(hookName);
-        const expectedReq = wireMethod === "discard" ? requiredStrict : requiredForShared;
-        assertCppKeysMatch(`Windows tab_calls.cc hooks.${hookName} ("${wireMethod}")`, winKeys, allowed, expectedReq);
+        assertCppKeysMatch(`Windows tab_calls.cc hooks.${hookName} ("${wireMethod}")`, winKeys, allowed, requiredForShared);
       }
     }
   }
@@ -2150,9 +2193,9 @@ const syntheticSetZoomRatchet = {
   platform: "desktop",
   issue: 9781,
   pr: 9835,
-  rustPayloadKeys: ["zoom"],
-  cppPayloadKeys: ["factor"],
-  reason: "synthetic fixture ratchet for setZoom zoom vs factor wire key mismatch",
+  rustPayloadKeys: ["factor"],
+  cppPayloadKeys: ["zoom"],
+  reason: "synthetic fixture ratchet for setZoom factor vs zoom wire key mismatch",
 };
 
 const schemaWithSetZoomRatchet = () => {
@@ -2180,7 +2223,7 @@ test("desktop-tab-ops schema checker catches the setZoom wire key mismatch when 
     sources.desktopOps,
     /fn tab_op_command\b[^{]*\{/,
     `let payload = match command {
-            TabCommand::SetZoom { factor } => json!({ "op": "setZoom", "zoom": factor }),
+            TabCommand::SetZoom { factor } => json!({ "op": "setZoom", "factor": factor }),
             command => payload_of(&command)?,
         };
         self.now("tab.op", self.tab_target(tab, payload)).map(|_| ())`,
@@ -2193,17 +2236,17 @@ test("desktop-tab-ops schema checker catches the setZoom wire key mismatch when 
       validateDesktopTabOpSchema(
         buildValidationContext({ desktopOps: mismatchedDesktopOps }, schemaWithoutSetZoomRatchet()),
       ),
-    /setZoom: Rust desktop payload keys \[zoom\] do not match canonical schema \[factor\]/,
+    /setZoom: Rust desktop payload keys \[factor\] do not match canonical schema \[zoom\]/,
   );
 });
 
-test("desktop-tab-ops schema checker passes cleanly when Rust setZoom emits factor and enforces removing the stale ratchet", () => {
+test("desktop-tab-ops schema checker passes cleanly when Rust setZoom emits zoom and enforces removing the stale ratchet", () => {
   const sources = getBaseline().sources;
   const alignedDesktopOps = replaceRustFnBody(
     sources.desktopOps,
     /fn tab_op_command\b[^{]*\{/,
     `let payload = match command {
-            TabCommand::SetZoom { factor } => json!({ "op": "setZoom", "factor": factor }),
+            TabCommand::SetZoom { factor } => json!({ "op": "setZoom", "zoom": factor }),
             command => payload_of(&command)?,
         };
         self.now("tab.op", self.tab_target(tab, payload)).map(|_| ())`,
@@ -2228,7 +2271,7 @@ test("desktop-tab-ops schema checker passes cleanly when Rust setZoom emits fact
   );
   assert.throws(
     () => validateDesktopTabOpSchema(buildValidationContext({ desktopOps: wrongRustKey }, cleanSchema)),
-    /setZoom: Rust desktop payload keys \[level\] do not match canonical schema \[factor\]/,
+    /setZoom: Rust desktop payload keys \[level\] do not match canonical schema \[zoom\]/,
   );
 
   const wrongRustOpName = replaceRustFnBody(
@@ -2364,13 +2407,13 @@ test("desktop-tab-ops schema checker catches C++, Linux, Windows, and macOS brid
   );
 
   const mutatedWinHook = sources.winTabCalls.replace(
-    'args.FindBool("unload")',
-    'args.FindBool("keepHistory")',
+    'args.FindDouble("seconds")',
+    'args.FindDouble("offsetSeconds")',
   );
   assert.notEqual(mutatedWinHook, sources.winTabCalls);
   assert.throws(
     () => validateDesktopTabOpSchema(buildValidationContext({ winTabCalls: mutatedWinHook })),
-    /Windows tab_calls\.cc hooks\.discard \("discard"\) reads payload keys not declared in spec\/engine\/desktop-tab-ops\.json: keepHistory/,
+    /Windows tab_calls\.cc hooks\.media_command \("mediaCommand"\) reads payload keys not declared in spec\/engine\/desktop-tab-ops\.json: offsetSeconds/,
   );
 
   const mutatedMacBridge = sources.macBridge.replace('Num(a, @"factor")', 'Num(a, @"zoom")');
@@ -2477,8 +2520,8 @@ test("desktop-tab-ops schema checker catches C++, Linux, Windows, and macOS brid
   );
 
   const mutatedWinExtViewKey = sources.winHost.replace(
-    'args.contains("which") ? ardia::desktop::OptionalIntArg(args, "which")',
-    'args.contains("slot") ? ardia::desktop::OptionalIntArg(args, "slot")',
+    "ardia::desktop::WantsDesktopPageView(args)",
+    'args.FindInt("slot") == 0',
   );
   assert.notEqual(mutatedWinExtViewKey, sources.winHost);
   assert.throws(

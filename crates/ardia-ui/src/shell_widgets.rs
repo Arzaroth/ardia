@@ -1,24 +1,29 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ardia_shell::canvas_input::{canvas_listeners, canvas_pointer};
+pub use ardia_shell::scroll_view::ScrollViewWidget;
 use ardia_shell::{
     CompiledStyle, NativeWidget, NativeWidgetRegistry, WidgetContext, WidgetEmitter,
 };
 use ardia_state::docks::DockEdge;
 use gpui::{
-    AnyElement, App, Bounds, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathBuilder, Pixels, Point, SharedString, Subscription, Window, div, point,
-    prelude::*, px, size,
+    AnyElement, App, Bounds, Entity, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point,
+    SharedString, Subscription, Window, div, point, prelude::*, px, size,
 };
 use serde_json::json;
 
 use crate::chrome_slots::{SlotId, native_slot};
 use crate::plugins::markdown::{Block, Span, parse_markdown};
+use crate::primitives::controls::{ButtonKind, PushButton, field_metrics};
+use crate::primitives::icons::{Icon, icon, symbol_icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::primitives::tokens::{SheetSize, space};
 use crate::primitives::virtual_list::{self, VirtualItem};
 use crate::sidebar::motion_clock;
+use ardia_theme::tokens::{concentric, radius};
 pub use thumbnail::TabViewportWidget;
 
 mod card_faces;
@@ -169,8 +174,8 @@ pub struct WidgetPolicy {
     pub webview_origins: Vec<String>,
 }
 
-fn color(cx: &WidgetContext<'_>, name: &str, fallback: Hsla) -> Hsla {
-    cx.palette.get(name).unwrap_or(fallback)
+fn color(cx: &WidgetContext<'_>, name: &str) -> Hsla {
+    cx.palette.get(name).unwrap_or_else(gpui::transparent_black)
 }
 
 fn styled<E: Styled>(mut element: E, style: Option<&CompiledStyle>) -> E {
@@ -266,15 +271,26 @@ impl NativeWidget for LiquidGlassWidget {
 
     fn render(&self, cx: WidgetContext<'_>, window: &mut Window, _: &mut App) -> AnyElement {
         let radius = finite(cx.prop_f64("radius"), 0.0, 64.0, 12.0);
-        let tint = finite(cx.prop_f64("tint"), 0.0, 1.0, 0.55);
-        let surface = color(&cx, "surface", gpui::black());
+        let tint = finite(
+            cx.prop_f64("tint"),
+            0.0,
+            1.0,
+            crate::primitives::glass::GlassRole::Popover.opacity(),
+        );
+        let surface = color(&cx, "surface");
         let channels = gpui::Rgba::from(surface);
-        let fill = ardia_theme::RgbaColor::new(channels.r, channels.g, channels.b, tint);
+        let permitted = crate::look::glass_permitted();
+        let fill = ardia_theme::RgbaColor::new(
+            channels.r,
+            channels.g,
+            channels.b,
+            if permitted { tint } else { 1. },
+        );
         let glass = crate::primitives::glass::widget_glass(
             fill,
             surface.l < 0.5,
             radius,
-            window.liquid_glass_available(),
+            window.liquid_glass_available() && permitted,
         );
         styled(glass.debug_selector(|| "liquid-glass".to_owned()), cx.style).into_any_element()
     }
@@ -386,10 +402,6 @@ impl NativeWidget for TextInputWidget {
         let value = cx
             .prop_str("value")
             .map(|value| clip(value, MAX_INPUT_BYTES).to_owned());
-        let text = color(&cx, "foreground", gpui::white());
-        let muted = color(&cx, "muted", text.opacity(0.55));
-        let accent = color(&cx, "accent", gpui::blue());
-        let border = color(&cx, "border", text.opacity(0.2));
         let state = {
             let placeholder = placeholder.clone();
             window.use_keyed_state(cx.id.clone(), app, move |_, cx| {
@@ -416,10 +428,13 @@ impl NativeWidget for TextInputWidget {
             }
             input.set_style(
                 InputStyle {
-                    text,
-                    placeholder: muted,
-                    caret: accent,
-                    selection: accent.opacity(0.35),
+                    text: color(&cx, "foreground"),
+                    placeholder: color(&cx, "muted"),
+                    caret: color(&cx, "accent"),
+                    selection: cx
+                        .palette
+                        .get("selection")
+                        .unwrap_or_else(|| color(&cx, "surface-hover")),
                     ..InputStyle::default()
                 },
                 icx,
@@ -433,11 +448,11 @@ impl NativeWidget for TextInputWidget {
                 .debug_selector(|| "shell-text-input".to_owned())
                 .flex()
                 .items_center()
-                .h(px(28.0))
-                .px(px(8.0))
-                .rounded(px(6.0))
+                .h(px(field_metrics::TEXT_HEIGHT))
+                .px(px(space::M))
+                .rounded(px(concentric(radius::field(), space::XXS)))
                 .border_1()
-                .border_color(border),
+                .border_color(color(&cx, "border")),
             cx.style,
         )
         .child(input)
@@ -494,9 +509,9 @@ impl NativeWidget for VirtualListWidget {
             .prop_f64("selected")
             .filter(|value| *value >= 0.0)
             .map(|value| value as usize);
-        let text = color(&cx, "foreground", gpui::white());
-        let hover = color(&cx, "surface-hover", text.opacity(0.08));
-        let chosen = color(&cx, "accent", gpui::blue()).opacity(0.25);
+        let text = color(&cx, "foreground");
+        let hover = color(&cx, "surface-hover");
+        let chosen = cx.palette.get("selected").unwrap_or(hover);
         let emitter = cx.emitter.clone();
         let revision = {
             use std::hash::{Hash, Hasher};
@@ -519,20 +534,19 @@ impl NativeWidget for VirtualListWidget {
             })
             .render(|index, _| {
                 let emitter = emitter.clone();
-                div()
-                    .id(index)
-                    .h(px(row))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .text_color(text)
-                    .when(selected == Some(index), |row| row.bg(chosen))
-                    .hover(move |style| style.bg(hover))
-                    .child(items[index].clone())
-                    .on_click(move |_, _, _| {
-                        emitter.emit("select", &json!(index));
-                    })
-                    .into_any_element()
+                crate::primitives::list::ListRow::compact_option(
+                    index,
+                    items[index].clone(),
+                    selected == Some(index),
+                    chosen,
+                    hover,
+                    text,
+                )
+                .h(px(row))
+                .on_click(move |_, _, _| {
+                    emitter.emit("select", &json!(index));
+                })
+                .into_any_element()
             });
         styled(
             div()
@@ -557,15 +571,20 @@ fn spans_text(spans: &[Span]) -> SharedString {
     SharedString::from(out)
 }
 
+pub(crate) fn markdown_heading_size(level: u8) -> f32 {
+    use crate::primitives::tokens::type_size;
+    match level {
+        1 => type_size::display(),
+        2 => type_size::large(),
+        3 => type_size::title(),
+        _ => type_size::body(),
+    }
+}
+
 fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> AnyElement {
     match block {
         Block::Heading { level, spans } => div()
-            .text_size(px(match level {
-                1 => 20.0,
-                2 => 17.0,
-                3 => 15.0,
-                _ => 13.0,
-            }))
+            .text_size(px(markdown_heading_size(*level)))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(text)
             .child(spans_text(spans))
@@ -576,18 +595,18 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
             .child(spans_text(spans))
             .into_any_element(),
         Block::Code { text: body, .. } => div()
-            .p(px(8.0))
-            .rounded(px(6.0))
+            .p(px(space::M))
+            .rounded(px(concentric(radius::control(), 2.0)))
             .bg(code)
             .text_size(px(crate::primitives::tokens::type_size::small()))
-            .font_family("Menlo")
+            .font_family(crate::look::mono_font())
             .text_color(text)
             .child(SharedString::from(body.clone()))
             .into_any_element(),
         Block::List { ordered, items } => div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(space::XXS))
             .children(items.iter().enumerate().map(|(index, item)| {
                 let marker = if *ordered {
                     format!("{}.", index + 1)
@@ -596,7 +615,7 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
                 };
                 div()
                     .flex()
-                    .gap(px(6.0))
+                    .gap(px(space::S))
                     .pl(px(12.0 * item.depth as f32))
                     .text_size(px(crate::primitives::tokens::type_size::body()))
                     .text_color(text)
@@ -605,12 +624,12 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
             }))
             .into_any_element(),
         Block::Quote(blocks) if depth < 4 => div()
-            .pl(px(10.0))
+            .pl(px(space::ML))
             .border_l_2()
             .border_color(muted)
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(space::S))
             .children(
                 blocks
                     .iter()
@@ -633,16 +652,16 @@ impl NativeWidget for MarkdownWidget {
 
     fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
         let source = clip(cx.prop_str("source").unwrap_or(""), MAX_MARKDOWN_BYTES);
-        let text = color(&cx, "foreground", gpui::white());
-        let muted = color(&cx, "muted", text.opacity(0.55));
-        let code = color(&cx, "surface-hover", text.opacity(0.08));
+        let text = color(&cx, "foreground");
+        let muted = color(&cx, "muted");
+        let code = color(&cx, "surface-hover");
         let blocks = parse_markdown(source);
         styled(
             div()
                 .debug_selector(|| "shell-markdown".to_owned())
                 .flex()
                 .flex_col()
-                .gap(px(8.0)),
+                .gap(px(space::M)),
             cx.style,
         )
         .children(blocks.iter().map(|item| block(item, text, muted, code, 0)))
@@ -694,7 +713,57 @@ impl NativeWidget for WebViewWidget {
     }
 }
 
-pub const MAX_CANVAS_COMMANDS: usize = 4096;
+pub struct IconWidget;
+
+fn named_icon(name: &str) -> Option<Icon> {
+    static NAMES: std::sync::LazyLock<std::collections::HashMap<String, Icon>> =
+        std::sync::LazyLock::new(|| {
+            Icon::ALL
+                .iter()
+                .map(|icon| (format!("{icon:?}"), *icon))
+                .collect()
+        });
+    NAMES.get(name).copied()
+}
+
+impl NativeWidget for IconWidget {
+    fn props_type(&self) -> &str {
+        "{ name: string; size?: number; color?: string }"
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        let name = cx.prop_str("name").unwrap_or_default().trim();
+        let side = finite(cx.prop_f64("size"), 8.0, 64.0, 14.0);
+        let ink =
+            color_field(cx.props, "color", cx.palette).unwrap_or_else(|| color(&cx, "foreground"));
+        let glyph = if let Some(variant) = named_icon(name) {
+            icon(variant, side, ink)
+        } else if !name.is_empty()
+            && name.len() <= 128
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        {
+            symbol_icon(name.to_owned(), Icon::QuestionCircle, side, ink)
+        } else {
+            icon(Icon::QuestionCircle, side, ink)
+        };
+        styled(
+            div()
+                .debug_selector(|| "shell-icon".to_owned())
+                .size(crate::scale::px(side))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .child(glyph),
+            cx.style,
+        )
+        .into_any_element()
+    }
+}
+
+pub const MAX_CANVAS_COMMANDS: usize = 16_384;
 pub const MAX_CANVAS_POINTS: usize = 2048;
 
 fn parse_canvas_color(raw: &str, palette: &ardia_shell::ThemePalette) -> Option<Hsla> {
@@ -822,7 +891,7 @@ fn parse_draw_ops(
         };
         let width = num_field(item, "width", 1.0).clamp(0.5, 64.0);
         match kind {
-            "rect" => {
+            "rect" | "roundedRect" => {
                 let w = num_field(item, "w", 0.0).max(0.0);
                 let h = num_field(item, "h", 0.0).max(0.0);
                 let fill = color_field(item, "fill", palette);
@@ -833,7 +902,8 @@ fn parse_draw_ops(
                         y: num_field(item, "y", 0.0),
                         w,
                         h,
-                        radius: num_field(item, "radius", 0.0).max(0.0),
+                        radius: num_field(item, "radius", num_field(item, "r", 0.0))
+                            .clamp(0.0, w.min(h) / 2.0),
                         fill,
                         stroke,
                         width,
@@ -1030,23 +1100,15 @@ pub struct CanvasWidget;
 
 impl NativeWidget for CanvasWidget {
     fn props_type(&self) -> &str {
-        "{ commands?: Array<{ type: \"rect\" | \"line\" | \"polyline\" | \"polygon\" | \"circle\"; x?: number; y?: number; w?: number; h?: number; cx?: number; cy?: number; r?: number; radius?: number; x1?: number; y1?: number; x2?: number; y2?: number; points?: [number, number][]; fill?: string; stroke?: string; width?: number; closed?: boolean }> }"
+        "{ commands?: Array<{ type: \"rect\" | \"roundedRect\" | \"line\" | \"polyline\" | \"polygon\" | \"circle\"; x?: number; y?: number; w?: number; h?: number; cx?: number; cy?: number; r?: number; radius?: number; x1?: number; y1?: number; x2?: number; y2?: number; points?: [number, number][]; fill?: string; stroke?: string; width?: number; closed?: boolean }> }"
     }
 
     fn events(&self) -> &[(&'static str, &'static str)] {
         &[
-            (
-                "pointerDown",
-                "{ x: number; y: number; width: number; height: number }",
-            ),
-            (
-                "pointerMove",
-                "{ x: number; y: number; width: number; height: number }",
-            ),
-            (
-                "pointerUp",
-                "{ x: number; y: number; width: number; height: number }",
-            ),
+            ("click", "CanvasPointerPayload"),
+            ("pointerDown", "CanvasPointerPayload"),
+            ("pointerMove", "CanvasPointerPayload"),
+            ("pointerUp", "CanvasPointerPayload"),
         ]
     }
 
@@ -1054,81 +1116,75 @@ impl NativeWidget for CanvasWidget {
         Some("Draws vector primitives directly in GPUI with local pointer coordinates.")
     }
 
-    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    fn render(&self, cx: WidgetContext<'_>, window: &mut Window, app: &mut App) -> AnyElement {
         let ops = parse_draw_ops(cx.props.get("commands"), cx.palette);
-        let bounds_ref = Rc::new(RefCell::new(Bounds::<Pixels>::default()));
-        let paint_bounds = Rc::clone(&bounds_ref);
-        let paint_layer = gpui::canvas(
-            move |bounds, _, _| {
-                *paint_bounds.borrow_mut() = bounds;
+        let emitter = cx.emitter;
+        let pointer = ["pointerDown", "pointerMove", "pointerUp"]
+            .iter()
+            .any(|name| emitter.listens(name));
+        let drag = (pointer || emitter.listens("click"))
+            .then(|| window.use_keyed_state(cx.id.clone(), app, |_, _| Cell::new(None)));
+        let click_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let paint_bounds = click_bounds.clone();
+        let mut root = styled(
+            div()
+                .id(cx.id)
+                .debug_selector(|| "shell-canvas".to_owned())
+                .relative()
+                .overflow_hidden(),
+            cx.style,
+        );
+        if emitter.listens("click")
+            && let Some(state) = &drag
+        {
+            let emitter = emitter.clone();
+            let name = format!("shell-canvas:{}", state.entity_id());
+            let click = move |event: &gpui::ClickEvent, window: &mut Window, _: &mut App| {
+                let button = match event {
+                    gpui::ClickEvent::Mouse(mouse) => mouse.down.button,
+                    _ => MouseButton::Left,
+                };
+                if matches!(button, MouseButton::Navigate(_)) {
+                    return;
+                }
+                let count = crate::click_chain::click(&name, event, window);
+                emitter.emit(
+                    "click",
+                    &canvas_pointer(
+                        click_bounds.get(),
+                        event.position(),
+                        button,
+                        count,
+                        event.modifiers(),
+                        false,
+                    ),
+                );
+            };
+            root = root.on_click(click.clone()).on_aux_click(click);
+        }
+        let layer = gpui::canvas(
+            move |bounds, window, _| {
+                paint_bounds.set(bounds);
+                pointer.then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
             },
-            move |bounds, (), window, _| {
+            move |bounds, hitbox, window, _| {
                 for op in &ops {
                     paint_draw_op(op, bounds.origin, window);
+                }
+                if let (Some(hitbox), Some(drag)) = (hitbox, drag) {
+                    canvas_listeners(
+                        window,
+                        hitbox,
+                        bounds,
+                        emitter,
+                        drag,
+                        crate::click_chain::down,
+                    );
                 }
             },
         )
         .size_full();
-        let mut root = styled(
-            div()
-                .id(cx.id.clone())
-                .debug_selector(|| "shell-canvas".to_owned())
-                .relative()
-                .overflow_hidden()
-                .child(paint_layer),
-            cx.style,
-        );
-        if cx.emitter.listens("pointerDown") {
-            let emitter = cx.emitter.clone();
-            let bounds_ref = Rc::clone(&bounds_ref);
-            root = root.on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, _| {
-                let bounds = *bounds_ref.borrow();
-                emitter.emit(
-                    "pointerDown",
-                    &json!({
-                        "x": f32::from(event.position.x - bounds.origin.x),
-                        "y": f32::from(event.position.y - bounds.origin.y),
-                        "width": f32::from(bounds.size.width),
-                        "height": f32::from(bounds.size.height),
-                    }),
-                );
-            });
-        }
-        if cx.emitter.listens("pointerMove") {
-            let emitter = cx.emitter.clone();
-            let bounds_ref = Rc::clone(&bounds_ref);
-            root = root.on_mouse_move(move |event: &MouseMoveEvent, _, _| {
-                let bounds = *bounds_ref.borrow();
-                if bounds.contains(&event.position) {
-                    emitter.emit(
-                        "pointerMove",
-                        &json!({
-                            "x": f32::from(event.position.x - bounds.origin.x),
-                            "y": f32::from(event.position.y - bounds.origin.y),
-                            "width": f32::from(bounds.size.width),
-                            "height": f32::from(bounds.size.height),
-                        }),
-                    );
-                }
-            });
-        }
-        if cx.emitter.listens("pointerUp") {
-            let emitter = cx.emitter;
-            let bounds_ref = Rc::clone(&bounds_ref);
-            root = root.on_mouse_up(MouseButton::Left, move |event: &MouseUpEvent, _, _| {
-                let bounds = *bounds_ref.borrow();
-                emitter.emit(
-                    "pointerUp",
-                    &json!({
-                        "x": f32::from(event.position.x - bounds.origin.x),
-                        "y": f32::from(event.position.y - bounds.origin.y),
-                        "width": f32::from(bounds.size.width),
-                        "height": f32::from(bounds.size.height),
-                    }),
-                );
-            });
-        }
-        root.into_any_element()
+        root.child(layer).into_any_element()
     }
 }
 
@@ -1215,113 +1271,75 @@ impl NativeWidget for ModalWidget {
         true
     }
 
-    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    fn render(&self, cx: WidgetContext<'_>, window: &mut Window, app: &mut App) -> AnyElement {
         if cx.prop_bool("open") == Some(false) {
             return div().into_any_element();
         }
+        let p = crate::alert::window_palette(window, app);
         let title = clip(cx.prop_str("title").unwrap_or(""), 256).to_owned();
         let message = clip(cx.prop_str("message").unwrap_or(""), 4096).to_owned();
         let confirm_label = clip(cx.prop_str("confirmLabel").unwrap_or("OK"), 64).to_owned();
         let cancel_label = cx
             .prop_str("cancelLabel")
             .map(|label| clip(label, 64).to_owned());
-        let destructive = cx.prop_bool("destructive").unwrap_or(false);
-        let body_size = px(crate::primitives::tokens::type_size::body());
-        let text = color(&cx, "foreground", gpui::white());
-        let muted = color(&cx, "muted", text.opacity(0.65));
-        let card_bg = color(&cx, "elevated", gpui::black());
-        let border = color(&cx, "border", text.opacity(0.18));
-        let confirm_bg = if destructive {
-            color(&cx, "danger", gpui::red())
+        let confirm_kind = if cx.prop_bool("destructive").unwrap_or(false) {
+            ButtonKind::Destructive
         } else {
-            color(&cx, "accent", gpui::blue())
+            ButtonKind::Primary
         };
-        let confirm_fg = color(&cx, "accent-foreground", gpui::white());
         let dismiss_emitter = cx.emitter.clone();
         let confirm_emitter = cx.emitter.clone();
         let cancel_emitter = cx.emitter;
-        let mut actions = div()
-            .flex()
-            .flex_row()
-            .justify_end()
-            .gap(px(8.0))
-            .pt(px(8.0));
-        if let Some(cancel) = cancel_label {
-            actions = actions.child(
-                div()
-                    .id(SharedString::from(format!("{:?}-cancel", cx.id)))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(7.0))
-                    .border_1()
-                    .border_color(border)
-                    .text_size(body_size)
-                    .text_color(text)
-                    .cursor_pointer()
-                    .on_click(move |_, _, _| {
-                        cancel_emitter.emit("cancel", &json!(null));
-                    })
-                    .child(cancel),
-            );
-        }
-        actions = actions.child(
-            div()
-                .id(SharedString::from(format!("{:?}-confirm", cx.id)))
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(7.0))
-                .bg(confirm_bg)
-                .text_size(body_size)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(confirm_fg)
-                .cursor_pointer()
+        let cancel = cancel_label.map(|label| {
+            PushButton::new(tab_faces::named(&cx.id, "cancel"), label, &p)
                 .on_click(move |_, _, _| {
-                    confirm_emitter.emit("confirm", &json!(null));
+                    cancel_emitter.emit("cancel", &json!(null));
                 })
-                .child(confirm_label),
-        );
-        let card = div()
-            .id(SharedString::from(format!("{:?}-card", cx.id)))
-            .w(px(360.0))
-            .max_w_full()
-            .p(px(18.0))
-            .rounded(px(14.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!title.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_size(px(crate::primitives::tokens::type_size::title()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(text)
-                        .child(title),
-                )
+                .into_any_element()
+        });
+        let confirm = PushButton::new(tab_faces::named(&cx.id, "confirm"), confirm_label, &p)
+            .kind(confirm_kind)
+            .on_click(move |_, _, _| {
+                confirm_emitter.emit("confirm", &json!(null));
             })
-            .when(!message.is_empty(), |this| {
-                this.child(div().text_size(body_size).text_color(muted).child(message))
-            })
-            .children(cx.children)
-            .child(actions);
+            .into_any_element();
+        let dialog = crate::primitives::sheets::Dialog::sheet(
+            tab_faces::named(&cx.id, "dialog"),
+            SheetSize::S,
+            &p,
+        )
+        .selector("shell-modal-dialog")
+        .on_dismiss(move |_, _| {
+            dismiss_emitter.emit("dismiss", &json!(null));
+        })
+        .when(!title.is_empty(), |dialog| {
+            dialog.child(crate::primitives::sheets::dialog_title(
+                title, None, None, &p,
+            ))
+        })
+        .when(!message.is_empty(), |dialog| {
+            dialog.child(
+                div()
+                    .mt(px(space::M))
+                    .whitespace_normal()
+                    .text_color(p.text_secondary)
+                    .child(message),
+            )
+        })
+        .children(cx.children)
+        .child(crate::primitives::sheets::dialog_actions(
+            None,
+            None,
+            cancel.into_iter().chain([confirm]),
+            &p,
+        ));
         styled(
             div()
                 .id(cx.id.clone())
                 .debug_selector(|| "shell-modal".to_owned())
                 .absolute()
                 .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui::black().opacity(0.45))
-                .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                    dismiss_emitter.emit("dismiss", &json!(null));
-                })
-                .child(card),
+                .child(dialog),
             cx.style,
         )
         .into_any_element()
@@ -1639,6 +1657,8 @@ pub fn shell_palette(p: &crate::look::Palette) -> ardia_shell::ThemePalette {
         ("background", p.card),
         ("surface", p.panel),
         ("surface-hover", p.row_hover),
+        ("selected", p.row_selected),
+        ("selection", p.selection),
         ("elevated", p.popover_fill),
         ("foreground", p.text),
         ("muted", p.text_secondary),
@@ -1672,6 +1692,8 @@ fn register_widgets(
     registry.register("VirtualList", Arc::new(VirtualListWidget))?;
     registry.register("Markdown", Arc::new(MarkdownWidget))?;
     registry.register("WebView", Arc::new(webview))?;
+    registry.register("ScrollView", Arc::new(ScrollViewWidget))?;
+    registry.register("Icon", Arc::new(IconWidget))?;
     registry.register("Canvas", Arc::new(CanvasWidget))?;
     registry.register("Favicon", Arc::new(FaviconWidget))?;
     registry.register("Modal", Arc::new(ModalWidget))?;
@@ -1701,6 +1723,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn widget_selections_follow_the_host_palette() {
+        let state = crate::mock::fresh_state();
+        for appearance in [gpui::WindowAppearance::Dark, gpui::WindowAppearance::Light] {
+            let p = crate::look::Look::new(&state, "missing", appearance).p;
+            let palette = shell_palette(&p);
+            assert_eq!(palette.get("selection"), Some(p.selection));
+            assert_eq!(palette.get("selected"), Some(p.row_selected));
+            for name in ardia_shell::ThemePalette::TOKENS {
+                assert!(palette.get(name).is_some(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn a_spring_holds_still_while_the_clock_does_not_move() {
         let mut channel = AnimChannel::new(0.0);
         channel.set_target(100.0);
@@ -1722,6 +1758,9 @@ mod tests {
         for widget in ardia_shell::STANDARD_WIDGETS {
             assert!(names.contains(widget), "{widget} is missing");
         }
+        assert_eq!(names.len(), ardia_shell::STANDARD_WIDGETS.len());
+        assert!(registry.get("ScrollView").unwrap().accepts_children());
+        assert!(!registry.get("Icon").unwrap().accepts_children());
         assert_eq!(registry.slot_names().count(), SlotId::ALL.len());
         let mut again = registry.clone();
         assert!(register_ardia_widgets(&mut again).is_err());
@@ -1900,6 +1939,24 @@ mod tests {
                 assert!(registry.get(widget).is_some(), "{widget}");
             }
         }
+    }
+
+    #[test]
+    fn icon_names_cover_the_native_catalog() {
+        for variant in Icon::ALL {
+            assert_eq!(named_icon(&format!("{variant:?}")), Some(*variant));
+        }
+        assert_eq!(named_icon("Search"), Some(Icon::Search));
+        assert_eq!(named_icon("doc.text.magnifyingglass"), None);
+    }
+
+    #[test]
+    fn canvas_supports_dense_rounded_overlays_and_caps_the_radius() {
+        let rect = json!({"type":"roundedRect", "r": 20, "w": 8, "h": 10, "fill":"accent"});
+        let commands = serde_json::Value::Array(vec![rect; 16_385]);
+        let ops = parse_draw_ops(Some(&commands), &ardia_shell::ThemePalette::dark());
+        assert_eq!(ops.len(), 16_384);
+        assert!(matches!(ops[0], DrawOp::Rect { radius: 4.0, .. }));
     }
 
     #[test]

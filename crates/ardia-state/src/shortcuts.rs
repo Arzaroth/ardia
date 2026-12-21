@@ -13,12 +13,10 @@ pub enum Platform {
 
 impl Platform {
     pub const fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            Platform::Mac
-        } else if cfg!(target_os = "windows") {
-            Platform::Windows
-        } else {
-            Platform::Linux
+        match ardia_platform::OsKind::current() {
+            ardia_platform::OsKind::Mac => Self::Mac,
+            ardia_platform::OsKind::Windows => Self::Windows,
+            ardia_platform::OsKind::Linux => Self::Linux,
         }
     }
 
@@ -130,7 +128,7 @@ impl Key {
         Some(key)
     }
 
-    fn from_appkit(text: &str) -> Option<Key> {
+    pub fn from_appkit(text: &str) -> Option<Key> {
         let mut chars = text.chars();
         let c = chars.next()?;
         if chars.next().is_some() {
@@ -938,6 +936,38 @@ mod tests {
             linux.hint("zoomIn", Platform::Linux).as_deref(),
             Some("Ctrl+=")
         );
+    }
+
+    #[test]
+    fn desktop_browser_shortcuts_leave_ctrl_y_free_for_redo() {
+        for platform in [Platform::Linux, Platform::Windows] {
+            let map = ShortcutMap::resolve(&default_sources(platform, &[]), &IndexMap::new());
+            for (keys, command) in [
+                ("⌘H", "showHistory"),
+                ("⌘U", "viewSource"),
+                ("⇧⌘⌦", "clearBrowsingData"),
+                ("⇧⌘O", "manageBookmarks"),
+                ("F3", "findNext"),
+                ("⇧F3", "findPrevious"),
+                ("⌘G", "findNext"),
+                ("⇧⌘G", "findPrevious"),
+            ] {
+                assert_eq!(
+                    map.command_for(&glyph(keys)),
+                    Some(command),
+                    "{keys} on {platform:?}"
+                );
+            }
+            assert_eq!(
+                map.command_for(&glyph("⌘Y")),
+                None,
+                "Ctrl+Y stays redo on {platform:?}"
+            );
+            assert_eq!(map.hint("showHistory", platform).as_deref(), Some("Ctrl+H"));
+        }
+        let mac = ShortcutMap::resolve(&default_sources(Platform::Mac, &[]), &IndexMap::new());
+        assert_eq!(mac.command_for(&glyph("⌘Y")), Some("showHistory"));
+        assert_eq!(mac.command_for(&glyph("⌘H")), Some("std:hide:"));
     }
 
     fn norwegian() -> ShiftLayer {

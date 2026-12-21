@@ -81,7 +81,7 @@ impl SitePanelMotion {
                         next.clone(),
                         at,
                         1.0,
-                        duration::BASE,
+                        duration::base(),
                         Curve::Enter,
                         now,
                         still,
@@ -100,7 +100,7 @@ impl SitePanelMotion {
                         cur.popover.clone(),
                         at,
                         0.0,
-                        duration::FAST,
+                        duration::fast(),
                         Curve::Exit,
                         now,
                         still,
@@ -112,7 +112,7 @@ impl SitePanelMotion {
                     next.clone(),
                     recovered,
                     1.0,
-                    duration::BASE,
+                    duration::base(),
                     Curve::Enter,
                     now,
                     still,
@@ -127,7 +127,7 @@ impl SitePanelMotion {
                     next.clone(),
                     recovered,
                     1.0,
-                    duration::BASE,
+                    duration::base(),
                     Curve::Enter,
                     now,
                     still,
@@ -140,7 +140,7 @@ impl SitePanelMotion {
                         cur.popover.clone(),
                         at,
                         0.0,
-                        duration::FAST,
+                        duration::fast(),
                         Curve::Exit,
                         now,
                         still,
@@ -181,11 +181,12 @@ crate::window::forget::window_state! {
 pub fn site_panels(
     window_key: &str,
     popover: Option<&Popover>,
+    immediate: bool,
     now: Instant,
     window: &mut Window,
 ) -> SitePanelFrame {
     let shown = popover.filter(|p| crate::site::render::fades_when_closed(p));
-    let still = crate::sidebar::motion_clock::still();
+    let still = immediate || crate::sidebar::motion_clock::still();
     let frame = SITE_PANELS.with(|panels| {
         panels
             .borrow_mut()

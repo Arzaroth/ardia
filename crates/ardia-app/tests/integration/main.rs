@@ -2,13 +2,20 @@
 mod common;
 
 mod apply_closes;
+mod apply_moves;
 mod capture_target;
 mod content_blocker;
-mod coordinator;
+#[cfg(debug_assertions)]
+mod dev_hot_tokens;
 mod download_watch;
 mod drain;
 mod drain_store_stuck;
 mod engine_bridge_visibility;
+mod engine_download_history;
+mod engine_made_windows;
+mod extension_groups;
+mod extension_tab_activation;
+mod fixed_bugs_app_props;
 mod hardening;
 mod history_downloads;
 mod host_data;
@@ -20,6 +27,7 @@ mod menu_targets;
 mod new_tab_extensions;
 mod pages_and_prompts;
 mod pin_handoff;
+mod profile_move_decline;
 mod profile_moves;
 mod program_control;
 mod reader;
@@ -32,6 +40,10 @@ mod strip_follow;
 mod translate;
 mod typed_redirects;
 mod usage_counts;
+mod window_stack_props;
+
+#[cfg_attr(target_os = "macos", path = "macos_integration/mod.rs")]
+mod platform;
 
 mod chaos_support;
 #[path = "chaos_support/isolation.rs"]
@@ -45,8 +57,6 @@ mod gpui_chaos_native_contracts;
 mod challenge;
 #[cfg(unix)]
 mod control_areas;
-#[cfg(unix)]
-mod control_doorbell;
 #[cfg(unix)]
 mod socket_methods;
 #[cfg(unix)]

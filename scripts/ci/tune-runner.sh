@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tunes an ephemeral CI runner for throughput: disables online TRIM (nodiscard),
-# defers kernel dirty-page writeback into RAM, enables parallel git checkout, and
-# optionally preloads libeatmydata to turn fsync into a no-op on jobs that do not
-# verify disk durability.
+# Tunes an ephemeral CI runner for throughput across Linux, macOS, and Windows:
+# exports CPU-saturating build defaults to GITHUB_ENV, enables parallel
+# git checkout, disables online TRIM (nodiscard) and tunes Linux dirty-page and
+# VM cache sysctls, and optionally preloads libeatmydata to turn fsync into a
+# no-op on jobs that do not verify disk durability.
 #
 #   scripts/ci/tune-runner.sh [--eatmydata]
 #   scripts/ci/tune-runner.sh -h
@@ -23,7 +24,75 @@ if [ "${EUID:-$(id -u)}" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
   sudo_cmd=(sudo -n)
 fi
 
+detect_cpus() {
+  local count=""
+  case "$os" in
+    Linux)
+      if command -v nproc >/dev/null 2>&1; then
+        count=$(nproc 2>/dev/null || true)
+      fi
+      if [ -z "$count" ] && [ -r /proc/cpuinfo ]; then
+        count=$(awk '/^processor[[:space:]]*:/ { n++ } END { if (n > 0) print n }' /proc/cpuinfo 2>/dev/null || true)
+      fi
+      ;;
+    Darwin)
+      count=$(sysctl -n hw.ncpu 2>/dev/null || true)
+      ;;
+    *)
+      if [[ ${NUMBER_OF_PROCESSORS:-} =~ ^[1-9][0-9]*$ ]]; then
+        count=$NUMBER_OF_PROCESSORS
+      elif command -v nproc >/dev/null 2>&1; then
+        count=$(nproc 2>/dev/null || true)
+      fi
+      ;;
+  esac
+  count=${count//[[:space:]]/}
+  case "$count" in
+    ''|*[!0-9]*) echo 0 ;;
+    *) echo "$count" ;;
+  esac
+}
+
+export_env_default() {
+  local name="$1"
+  local value="$2"
+  if [ -z "${GITHUB_ENV:-}" ]; then
+    return 0
+  fi
+  if [ -n "${!name+x}" ]; then
+    return 0
+  fi
+  printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
+}
+
+export_runner_env() {
+  local cpus
+  cpus=$(detect_cpus)
+
+  export_env_default CARGO_HTTP_MULTIPLEXING true
+  export_env_default CARGO_BUILD_PIPELINING true
+  export_env_default ZSTD_NBTHREADS 0
+  export_env_default XZ_OPT "-T0"
+
+  if [ "$cpus" -gt 0 ]; then
+    export_env_default MAKEFLAGS "-j${cpus}"
+    export_env_default CMAKE_BUILD_PARALLEL_LEVEL "$cpus"
+    export_env_default RAYON_NUM_THREADS "$cpus"
+  fi
+
+  echo "tune-runner: os=$os cpus=$cpus"
+}
+
 configure_git() {
+  local index key value
+  for ((index = ${GIT_CONFIG_COUNT:-0} - 1; index >= 0; index--)); do
+    key=GIT_CONFIG_KEY_$index
+    value=GIT_CONFIG_VALUE_$index
+    if [[ ${!key:-} == checkout.workers ]]; then
+      if [[ ${!value:-} == 0 ]]; then return 0; fi
+      break
+    fi
+  done
   if [ "$os" = Linux ] || [ "$os" = Darwin ]; then
     if [ ${#sudo_cmd[@]} -gt 0 ] && "${sudo_cmd[@]}" git config --system checkout.workers 0 2>/dev/null; then
       return 0
@@ -33,18 +102,21 @@ configure_git() {
 }
 
 configure_git
+export_runner_env
 
 if [ "$os" != Linux ]; then
   exit 0
 fi
 
 if [ ${#sudo_cmd[@]} -gt 0 ] || [ "${EUID:-$(id -u)}" -eq 0 ]; then
-  "${sudo_cmd[@]}" mount -o remount,nodiscard / 2>/dev/null || true
-  "${sudo_cmd[@]}" sysctl -q -w \
+  ${sudo_cmd[@]+"${sudo_cmd[@]}"} mount -o remount,nodiscard / 2>/dev/null || true
+  ${sudo_cmd[@]+"${sudo_cmd[@]}"} sysctl -q -w \
     vm.dirty_background_ratio=50 \
     vm.dirty_ratio=80 \
     vm.dirty_expire_centisecs=60000 \
-    vm.dirty_writeback_centisecs=60000 2>/dev/null || true
+    vm.dirty_writeback_centisecs=60000 \
+    vm.swappiness=1 \
+    vm.vfs_cache_pressure=10 2>/dev/null || true
 fi
 
 if [ "$eatmydata" != true ]; then
@@ -68,13 +140,13 @@ if ! command -v eatmydata >/dev/null 2>&1; then
     -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
     -o DPkg::Options::=--force-unsafe-io
   )
-  if ! "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -qq --no-install-recommends eatmydata >/dev/null 2>&1; then
+  if ! ${sudo_cmd[@]+"${sudo_cmd[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -qq --no-install-recommends eatmydata >/dev/null 2>&1; then
     sources=()
     if [ -r /etc/apt/sources.list.d/ubuntu.sources ]; then
       sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
     fi
-    "${sudo_cmd[@]}" apt-get "${apt_opts[@]}" "${sources[@]}" update -qq >/dev/null 2>&1 || true
-    "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -qq --no-install-recommends eatmydata >/dev/null 2>&1 || true
+    ${sudo_cmd[@]+"${sudo_cmd[@]}"} apt-get "${apt_opts[@]}" ${sources[@]+"${sources[@]}"} update -qq >/dev/null 2>&1 || true
+    ${sudo_cmd[@]+"${sudo_cmd[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -qq --no-install-recommends eatmydata >/dev/null 2>&1 || true
   fi
 fi
 

@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 
 
@@ -66,6 +67,8 @@ def workspace_metadata():
 def agreed_times(receipts):
     if not receipts:
         return {}
+    if len(receipts) == 1:
+        return receipts[0]
     agreed = {}
     for path, first in receipts[0].items():
         entries = [receipt.get(path) for receipt in receipts]
@@ -85,14 +88,20 @@ def restore_times(commit, cached):
         previous = cached.get(path)
         if not previous or previous[0] != identity:
             continue
+        try:
+            current = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if not supports_symlinks and stat.S_ISLNK(current.st_mode):
+            continue
+        count += 1
+        if current.st_mtime_ns == previous[1]:
+            continue
         timestamps = (previous[1], previous[1])
         if supports_symlinks:
             os.utime(path, ns=timestamps, follow_symlinks=False)
-        elif not os.path.islink(path):
-            os.utime(path, ns=timestamps)
         else:
-            continue
-        count += 1
+            os.utime(path, ns=timestamps)
     return count
 
 
@@ -121,9 +130,14 @@ def main():
         args.receipt = args.receipt[0]
         crates = [name for name in args.crates.split(",") if name]
         skipped = skipped_package_dirs(workspace_metadata(), Path.cwd(), crates) if crates else []
-        recorded = {path: [identity, os.lstat(path).st_mtime_ns]
-                    for path, identity in tracked_entries(args.commit)
-                    if recordable(path, skipped)}
+        recorded = {}
+        for path, identity in tracked_entries(args.commit):
+            if skipped and not recordable(path, skipped):
+                continue
+            try:
+                recorded[path] = [identity, os.lstat(path).st_mtime_ns]
+            except (FileNotFoundError, NotADirectoryError):
+                continue
         if skipped:
             print(f"Recorded no timestamps for packages this build skipped: {', '.join(skipped)}")
         args.receipt.write_text(json.dumps(recorded, separators=(",", ":")))

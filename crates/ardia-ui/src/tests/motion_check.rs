@@ -6,14 +6,13 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::Popover;
 use ardia_state::{Action, GroupId, ProfileId, TabId};
 use ardia_theme::motion::CubicBezier;
-use gpui::AppContext as _;
 use gpui::{
     Bounds, Modifiers, MouseButton, Pixels, Point, Quad, ScrollDelta, ScrollEvent, ScrollPhase,
     TestAppContext, VisualTestContext, point, px, size,
 };
 
 use super::support::MacGlass;
-use super::support::{Browser, FRAME};
+use super::support::{Browser, FRAME, InWindow, OpenWindow};
 use crate::msg::Msg;
 use crate::sidebar::paint_log::{self, Mark, Painted};
 use crate::sidebar::{drag, group_list, list_motion, motion_clock};
@@ -47,7 +46,7 @@ pub const LIST_SLIDE: Timing = Timing {
 };
 
 pub const GROUP_FOLD: Timing = Timing {
-    ms: group_list::motion::FOLD_MS,
+    ms: group_list::motion::FOLD.as_millis() as u64,
     curve: group_list::motion::FOLD_CURVE,
 };
 
@@ -238,7 +237,7 @@ impl Stage {
     }
 
     fn center(&self, cx: &mut Cx, name: &'static str) -> Pt {
-        self.browser.bounds(cx, name).expect(name).center()
+        self.browser.drawn(cx, name).center()
     }
 
     fn drag_onto_row(&self, cx: &mut Cx, from: Pt, nudge_y: f32, row_ix: usize) {
@@ -253,7 +252,7 @@ impl Stage {
 }
 
 pub(super) fn visual(b: &Browser, cx: &mut Cx) -> VisualTestContext {
-    VisualTestContext::from_window(b.handle.into(), cx)
+    b.visual(cx)
 }
 
 pub(super) fn with_win<T>(
@@ -261,8 +260,7 @@ pub(super) fn with_win<T>(
     cx: &mut Cx,
     f: impl FnOnce(&mut gpui::Window, &mut gpui::App) -> T,
 ) -> T {
-    cx.update_window(b.handle.into(), |_, w, cx| f(w, cx))
-        .expect("open")
+    cx.in_window(b.handle.into(), |_, w, cx| f(w, cx))
 }
 
 pub(super) fn with_view<T>(
@@ -270,7 +268,7 @@ pub(super) fn with_view<T>(
     cx: &mut Cx,
     f: impl FnOnce(&mut WinView, &mut gpui::Window, &mut gpui::Context<WinView>) -> T,
 ) -> T {
-    b.handle.update(cx, f).expect("open")
+    b.handle.with_view(cx, f)
 }
 
 pub(super) fn add_site_tabs(b: &Browser, cx: &mut Cx, count: usize) -> Vec<TabId> {
@@ -499,7 +497,10 @@ fn capture_paced(stage: &Stage, cx: &mut Cx, n: usize, pace: Pace) -> Option<Fra
         })
         .collect();
     let mut v = visual(b, cx);
-    let sidebar = v.debug_bounds("sidebar");
+    let sidebar = v.debug_bounds("sidebar").map(|sidebar| {
+        v.debug_bounds("sidebar-clip")
+            .map_or(sidebar, |clip| sidebar.intersect(&clip))
+    });
     let mut all = view_tab_ids(b);
     all.extend_from_slice(&stage.tabs);
     let keys = sorted_unique(all.iter().map(|t| t.as_str().to_owned()));
@@ -811,7 +812,11 @@ pub fn no_flicker(film: &Film) -> Vec<Violation> {
         }
     }
     for key in film.uniq(|f| f.lit.iter().map(|l| l.key.clone())) {
-        let alpha = film.map(|f| f.lit(&key).map(|l| l.fill.map_or(0.0, |x| x.alpha)));
+        let alpha = film.map(|f| {
+            f.lit(&key)
+                .filter(|_| present(f, &key))
+                .map(|l| l.fill.map_or(0.0, |x| x.alpha))
+        });
         for (n, w) in alpha.windows(3).enumerate() {
             if let [Some(a), Some(b), Some(x)] = *w
                 && b + 0.02 < a
@@ -835,7 +840,9 @@ pub fn continuity(film: &Film) -> Vec<Violation> {
                 let (sl, sr) = horiz(s);
                 rl >= sl.max(0.0) - SLOP && rr <= sr + SLOP
             });
-            let unmasked = h_of(row.bounds.intersect(&row.clip)) >= h - SLOP;
+            let shown = row.bounds.intersect(&row.clip);
+            let (sl, sr) = horiz(shown);
+            let unmasked = h_of(shown) >= h - SLOP && sr - sl >= rr - rl - SLOP;
             let in_view = frame.view_span(row).is_some_and(|(a, b)| b - a >= h - SLOP);
             let fill = frame.lit(k).and_then(|l| l.fill);
             let mut earlier = film.frames.iter().take_while(|f| f.n < n);
@@ -1434,7 +1441,7 @@ impl Setup {
             Setup::PeekReady => {
                 let s = Setup::Glass.build(cx);
                 s.browser.keys(cx, "cmd-s");
-                with_view(&s.browser, cx, |v, _, _| v.dock.snap(0.0));
+                with_view(&s.browser, cx, |v, _, _| v.snap_dock(0.0));
                 s.browser.redraw(cx);
                 s
             }
@@ -1507,10 +1514,10 @@ impl Act {
                 drag_move(&mut v, from + point(px(0.), px(-12.)));
                 drag_move(&mut v, on);
                 drag_move(&mut v, on);
-                std::thread::sleep(Duration::from_millis(drag::SPLIT_HOLD_MS + 40));
+                std::thread::sleep(Duration::from_millis(drag::SPLIT_HOLD_DEBOUNCE_MS + 40));
                 drag_move(&mut v, on + point(px(1.), px(0.)));
                 if split {
-                    let ms = drag::SPLIT_STAGE_MS - drag::SPLIT_HOLD_MS + 40;
+                    let ms = drag::SPLIT_STAGE_DEBOUNCE_MS - drag::SPLIT_HOLD_DEBOUNCE_MS + 40;
                     std::thread::sleep(Duration::from_millis(ms));
                     v.simulate_mouse_move(on + point(px(2.), px(0.)), LEFT, NO_MODS);
                 } else {

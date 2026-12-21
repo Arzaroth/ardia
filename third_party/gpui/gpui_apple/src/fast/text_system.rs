@@ -24,7 +24,7 @@ impl SizedFonts {
     ) -> &CTFont {
         // Sizes can animate, and every size a font is drawn at would otherwise
         // be kept for good.
-        const MAX_SIZED_FONTS: usize = 1024;
+        const MAX_SIZED_FONTS: usize = 128;
         let key = (font_id, f32::from(font_size).to_bits());
         if self.0.len() >= MAX_SIZED_FONTS && !self.0.contains_key(&key) {
             self.0.clear();
@@ -32,6 +32,12 @@ impl SizedFonts {
         self.0.entry(key).or_insert_with(|| {
             super::synthetic_italic::sized(font, f32::from(font_size).into(), italic)
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains(&self, font_id: FontId, font_size: Pixels) -> bool {
+        self.0
+            .contains_key(&(font_id, f32::from(font_size).to_bits()))
     }
 }
 

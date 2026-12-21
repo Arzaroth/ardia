@@ -4,6 +4,8 @@ use ardia_state::omnibox::engines::{SearchEngine, built_in_engines, validate_eng
 use ardia_state::omnibox::url::host_of;
 use serde_json::Value;
 
+use crate::platform::search_engine as platform;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportedSearchEngine {
     pub name: String,
@@ -28,7 +30,7 @@ fn non_empty(text: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn engine(
+pub(crate) fn engine(
     name: Option<&str>,
     keyword: Option<&str>,
     url: Option<&str>,
@@ -70,44 +72,11 @@ fn selected_template(prefs: &Value) -> Option<ImportedSearchEngine> {
     )
 }
 
-#[cfg(target_os = "macos")]
-fn keyword(guid: &str, web_data: &Path) -> Option<ImportedSearchEngine> {
-    if std::fs::symlink_metadata(web_data).is_err() {
-        return None;
-    }
-    let db = super::sqlite::Snapshot::copying(web_data).ok()?;
-    if !db.table_exists("keywords") {
-        return None;
-    }
-    let mut found = None;
-    let _ = db.query(
-        &format!(
-            "SELECT * FROM keywords WHERE sync_guid = '{}' LIMIT 1",
-            guid.replace('\'', "''")
-        ),
-        |row| {
-            found = engine(
-                row.text("short_name").as_deref(),
-                row.text("keyword").as_deref(),
-                row.text("url").as_deref(),
-                row.int("prepopulate_id"),
-            );
-            false
-        },
-    );
-    found
-}
-
-#[cfg(not(target_os = "macos"))]
-fn keyword(_guid: &str, _web_data: &Path) -> Option<ImportedSearchEngine> {
-    None
-}
-
 pub fn read(profile: &Path) -> Option<ImportedSearchEngine> {
     let data = super::read_regular(&profile.join("Preferences"), super::PROFILE_FILE_BYTES).ok()?;
     let prefs: Value = serde_json::from_slice(&data).ok()?;
     if let Some(guid) = chosen_guid(&prefs)
-        && let Some(found) = keyword(&guid, &profile.join("Web Data"))
+        && let Some(found) = platform::keyword(&guid, &profile.join("Web Data"))
     {
         return Some(found);
     }
@@ -216,7 +185,7 @@ pub fn match_engine(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn google() -> ImportedSearchEngine {
@@ -228,7 +197,7 @@ mod tests {
         }
     }
 
-    fn duckduckgo() -> ImportedSearchEngine {
+    pub(crate) fn duckduckgo() -> ImportedSearchEngine {
         ImportedSearchEngine {
             name: "DuckDuckGo".into(),
             keyword: "duckduckgo.com".into(),
@@ -237,7 +206,7 @@ mod tests {
         }
     }
 
-    fn docs() -> ImportedSearchEngine {
+    pub(crate) fn docs() -> ImportedSearchEngine {
         ImportedSearchEngine {
             name: "Ardia Docs".into(),
             keyword: "docs".into(),
@@ -312,23 +281,5 @@ mod tests {
             prepopulate_id: None,
         };
         assert_eq!(match_engine(&odd, &engines), None);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn profiles_bring_the_engine_they_search_with() {
-        let support = crate::fixture("home/Library/Application Support");
-        assert_eq!(
-            read(&support.join("Arc/User Data/Default")),
-            Some(duckduckgo())
-        );
-        assert_eq!(read(&support.join("Arc/User Data/Profile 1")), None);
-        let chrome = read(&support.join("Google/Chrome/Default")).unwrap();
-        assert_eq!(chrome.url, docs().url);
-        assert_eq!(chrome.prepopulate_id, None);
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read(dir.path()), None);
-        std::fs::write(dir.path().join("Preferences"), "{not json").unwrap();
-        assert_eq!(read(dir.path()), None);
     }
 }

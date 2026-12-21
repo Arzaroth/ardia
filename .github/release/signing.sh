@@ -10,13 +10,12 @@ decode() { printf '%s' "$1" | base64 -D > "$2"; }
 
 setup() {
   local missing=() name
-  for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD MACOS_PROVISIONING_PROFILE SPARKLE_ED_PRIVATE_KEY; do
+  for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD MACOS_PROVISIONING_PROFILE "$@"; do
     [ -n "${!name:-}" ] || missing+=("$name")
   done
   [ ${#missing[@]} = 0 ] || die "missing secrets: ${missing[*]} (.agents/guides/releasing-reference.md › CI releases)"
   import_identity
   setup_profile
-  setup_sparkle
   setup_notary
 }
 
@@ -64,6 +63,9 @@ setup_profile() {
 }
 
 setup_sparkle() {
+  [ -n "${SPARKLE_ED_PRIVATE_KEY:-}" ] || die "missing secrets: SPARKLE_ED_PRIVATE_KEY"
+  mkdir -p "$secrets"
+  chmod 700 "$secrets"
   local sparkle="$secrets/sparkle-key"
   (umask 077 && printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$sparkle")
 
@@ -102,10 +104,25 @@ identity() {
   echo "SMOKE_SIGNING_IDENTITY=$hash" >> "$GITHUB_ENV"
 }
 
+cleanup() {
+  if [ -f "$keychain" ]; then security delete-keychain "$keychain" || true; fi
+  rm -rf "$secrets"
+  printf '%s=\n' RELEASE_PROVISIONING_PROFILE SPARKLE_KEY_FILE NOTARY_KEY SMOKE_SIGNING_IDENTITY >> "$GITHUB_ENV"
+  [ ! -e "$secrets" ] || { echo "::error::couldn't remove $secrets"; exit 1; }
+  if security find-identity -v -p codesigning | grep 'Developer ID Application: .*(U5L5T3NGVV)' >/dev/null; then
+    echo "::error::a Developer ID identity is still in the keychain search list"
+    exit 1
+  fi
+  echo "signing keychain and key files removed"
+}
+
 case "${1:-}" in
-  setup) setup ;;
+  cleanup) cleanup ;;
+  setup) setup SPARKLE_ED_PRIVATE_KEY; setup_sparkle ;;
+  package) setup ;;
+  sparkle) setup_sparkle ;;
   codesign) import_identity; setup_profile ;;
   dmg) import_identity; setup_notary ;;
   identity) identity ;;
-  *) echo "usage: .github/release/signing.sh setup | codesign | dmg | identity" >&2; exit 64 ;;
+  *) echo "usage: .github/release/signing.sh setup | package | sparkle | codesign | dmg | identity | cleanup" >&2; exit 64 ;;
 esac
