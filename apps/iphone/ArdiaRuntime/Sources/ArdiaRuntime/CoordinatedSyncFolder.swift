@@ -40,6 +40,7 @@ nonisolated public final class CoordinatedSyncFolder: SyncFolder {
     if writing {
       coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { url in
         result = Result { try body(url) }
+        watcher.noteWritten(url)
       }
     } else {
       coordinator.coordinate(readingItemAt: url, options: options, error: &coordinationError) { url in

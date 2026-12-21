@@ -96,6 +96,41 @@ import Testing
     #expect(SyncFolderWatcher.key(folder.appending(path: "other.json")) != SyncFolderWatcher.key(folder.appending(path: "manifest.json")))
   }
 
+  @Test("Metadata-only presenter callbacks never wake the watcher and content changes still do")
+  func metadataOnlyChangesAreQuiet() throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let chain = scratch.root.appending(path: "chain", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: chain, withIntermediateDirectories: true)
+    let file = chain.appending(path: "entry.nns")
+    try Data("entry".utf8).write(to: file)
+    let watcher = SyncFolderWatcher(root: scratch.root)
+    let changes = Counter()
+    watcher.start { changes.bump() }
+    defer { watcher.stop() }
+    watcher.presentedSubitemDidChange(at: file)
+    watcher.presentedSubitemDidChange(at: chain)
+    watcher.presentedItemDidChange()
+    #expect(changes.value == 3)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path(percentEncoded: false))
+    var excluded = URLResourceValues()
+    excluded.isExcludedFromBackup = true
+    var marked = file
+    try marked.setResourceValues(excluded)
+    for _ in 0..<3 {
+      watcher.presentedSubitemDidChange(at: file)
+      watcher.presentedSubitemDidChange(at: chain)
+      watcher.presentedItemDidChange()
+    }
+    #expect(changes.value == 3)
+    try Data("entry, rewritten".utf8).write(to: file)
+    watcher.presentedSubitemDidChange(at: file)
+    #expect(changes.value == 4)
+    try FileManager.default.removeItem(at: file)
+    watcher.presentedSubitemDidChange(at: file)
+    #expect(changes.value == 5)
+  }
+
   @Test("A stopped watcher stays quiet")
   func stoppedIsQuiet() async throws {
     let scratch = try Scratch()
