@@ -72,6 +72,10 @@ const REVIEWED: &[(&str, &str)] = &[
     ("gpu_access/macos.rs new block", "per-event"),
     ("held_keys/macos.rs install block", "no-telemetry"),
     ("hidden_frames.rs nudge_on_demand executor", "per-event"),
+    (
+        "hidden_pages/macos.rs follow_shown_pages block",
+        "no-telemetry",
+    ),
     ("import.rs save_imported_folders thread", "no-telemetry"),
     (
         "import_readers/dia_tabs/macos.rs drain thread",
@@ -106,6 +110,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     ("little_handoff/macos.rs watch_app_links block", "per-event"),
     ("live/mod.rs start thread", "per-event"),
+    ("logging.rs spawn thread", "no-telemetry"),
     ("popup_host/macos.rs observe block", "per-event"),
     (
         "popup_host/mod.rs dismiss_overlay executor",
@@ -135,6 +140,10 @@ const REVIEWED: &[(&str, &str)] = &[
         "no-telemetry",
     ),
     ("plugins/official/fetch.rs download thread", "no-telemetry"),
+    (
+        "plugins/v3/image_loader.rs custom_source executor",
+        "no-telemetry",
+    ),
     ("plugins/v3/mod.rs watch_theme executor", "no-telemetry"),
     ("plugins/v3/ui.rs install executor", "per-event"),
     ("power_up/mod.rs start thread", "no-telemetry"),
@@ -355,6 +364,8 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("link_clicks.rs tabs", "no-telemetry"),
     ("link_sources.rs SENDERS", "data"),
     ("little_handoff/recent.rs newest_first", "data"),
+    ("logging.rs pending", "no-telemetry"),
+    ("logging.rs records", "no-telemetry"),
     ("media/autoplay.rs entries", "data"),
     ("media_artwork.rs order", "data"),
     ("linux_page_keys.rs held", "data"),
@@ -445,6 +456,8 @@ const BOUNDARIES: &[(&str, &str)] = &[
     ("cx.spawn(", "executor"),
     ("executor().spawn(", "executor"),
     ("executor.spawn(", "executor"),
+    ("executor.spawn_with_priority(", "executor"),
+    ("executor().spawn_with_priority(", "executor"),
     ("cx.defer(", "executor"),
     ("spawn_local(", "executor"),
     ("spawn_uncounted(", "uncounted"),

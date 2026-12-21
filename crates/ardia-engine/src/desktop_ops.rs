@@ -522,11 +522,16 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         window: EngineWindowId,
         command: WindowCommand,
     ) -> EngineResult<()> {
-        self.now(
-            "window.op",
-            self.window_target(window, payload_of(&command)?),
-        )
-        .map(|_| ())
+        self.window_op_payload(window, payload_of(&command)?)
+    }
+
+    pub(super) fn window_op_payload(
+        &self,
+        window: EngineWindowId,
+        payload: Value,
+    ) -> EngineResult<()> {
+        self.now("window.op", self.window_target(window, payload))
+            .map(|_| ())
     }
 
     fn open_by_op(
@@ -2030,14 +2035,15 @@ mod tests {
         sink(
             "bridge",
             HostPayload::Json(
-                &json!({ "event": "preferredSize", "key": popup_key, "width": 360.0, "height": 420.0 })
+                &json!({ "event": "preferredSize", "key": popup_key, "width": 360.0, "height": 420.0, "scale": 1.25 })
                     .to_string(),
             ),
         );
         assert!(events.drain().iter().any(|event| matches!(
             event,
-            EngineEvent::PreferredSizeChanged { tab, size }
+            EngineEvent::PreferredSizeChanged { tab, size, content_scale }
                 if *tab == popup && size.width == 360.0 && size.height == 420.0
+                    && *content_scale == Some(1.25)
         )));
 
         answer(&s.host, "window.op openExtensionView", json!({ "tab": 42 }));
