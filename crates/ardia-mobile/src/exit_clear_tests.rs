@@ -89,10 +89,10 @@ async fn a_finished_exit_forgets_tabs_archive_groups_and_history_for_good() {
 
     let again = opened(dir.path()).await;
     let snapshot = again.tabs().snapshot();
-    assert!(snapshot.open.is_empty());
+    assert_eq!(snapshot.open, []);
     assert_eq!(snapshot.archived_count, 0);
     assert!(!snapshot.can_reopen);
-    assert!(again.tab_groups().list().is_empty());
+    assert_eq!(again.tab_groups().list(), []);
     assert_eq!(visits(&again).await, 0);
     let reading = again.reading_list().list(false, 10).await.unwrap();
     assert_eq!(reading.len(), 1);
@@ -121,7 +121,7 @@ async fn a_session_that_was_killed_is_cleared_by_the_next_launch() {
     let attempt = clearing.begin_launch().unwrap();
     clearing.forget_session().await.unwrap();
     assert!(clearing.finish(attempt, true).unwrap());
-    assert!(third.tabs().snapshot().open.is_empty());
+    assert_eq!(third.tabs().snapshot().open, []);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
