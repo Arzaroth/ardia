@@ -131,6 +131,14 @@ import Testing
     #expect(changes.value == 5)
   }
 
+  @Test("An iCloud item counts as changed when it becomes readable, as the folder listing sees it")
+  func downloadReadinessMatchesTheListing() {
+    #expect(SyncFolderWatcher.ContentIdentity.readable(nil))
+    #expect(SyncFolderWatcher.ContentIdentity.readable(.current))
+    #expect(SyncFolderWatcher.ContentIdentity.readable(.downloaded))
+    #expect(!SyncFolderWatcher.ContentIdentity.readable(.notDownloaded))
+  }
+
   @Test("A stopped watcher stays quiet")
   func stoppedIsQuiet() async throws {
     let scratch = try Scratch()

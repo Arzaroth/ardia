@@ -30,18 +30,24 @@ nonisolated public final class SyncFolderWatcher: NSObject, NSFilePresenter, Sen
   }
 
   struct ContentIdentity: Equatable, Sendable {
+    static func readable(_ status: URLUbiquitousItemDownloadingStatus?) -> Bool {
+      status == nil || status == .current || status == .downloaded
+    }
+
     let directory: Bool
     let size: Int?
     let modified: Date?
     let file: UInt64?
+    let downloaded: Bool
 
     init?(of url: URL) {
-      let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .fileIdentifierKey]
+      let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .fileIdentifierKey, .ubiquitousItemDownloadingStatusKey]
       guard let values = try? URL(filePath: url.path(percentEncoded: false)).resourceValues(forKeys: keys) else { return nil }
       directory = values.isDirectory ?? false
       size = values.fileSize
       modified = values.contentModificationDate
       file = values.fileIdentifier
+      downloaded = Self.readable(values.ubiquitousItemDownloadingStatus)
     }
   }
 

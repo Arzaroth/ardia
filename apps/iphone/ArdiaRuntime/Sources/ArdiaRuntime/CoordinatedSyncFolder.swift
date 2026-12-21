@@ -87,7 +87,7 @@ nonisolated public final class CoordinatedSyncFolder: SyncFolder {
       return contents.prefix(20_000).map { item in
         let values = try? item.resourceValues(forKeys: Set(keys))
         let status = values?.ubiquitousItemDownloadingStatus
-        let downloaded = status == nil || status == .current || status == .downloaded
+        let downloaded = SyncFolderWatcher.ContentIdentity.readable(status)
         return FolderEntry(
           name: item.lastPathComponent,
           directory: values?.isDirectory ?? false,
