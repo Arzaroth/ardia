@@ -7,8 +7,14 @@ use crate::keys::KeySecret;
 use crate::relay::{Relay, RelayError};
 use crate::{SECRET_STORE, SyncEngine, TurnOnError, commits};
 
-fn is_allowed_billing_url(url: &str, expected_prefix: &str, relay_base: &str) -> bool {
-    if url.starts_with(expected_prefix) {
+const PORTAL_PREFIX: &str = "https://billing.stripe.com/";
+const CHECKOUT_PREFIXES: &[&str] = &["https://checkout.stripe.com/", PORTAL_PREFIX];
+
+fn is_allowed_billing_url(url: &str, expected_prefixes: &[&str], relay_base: &str) -> bool {
+    if expected_prefixes
+        .iter()
+        .any(|prefix| url.starts_with(*prefix))
+    {
         return true;
     }
     let loopback_relay =
@@ -183,7 +189,7 @@ impl SyncEngine {
         let reply = client
             .create_billing_checkout()
             .map_err(|e| e.to_string())?;
-        if !is_allowed_billing_url(&reply.url, "https://checkout.stripe.com/", &relay_base) {
+        if !is_allowed_billing_url(&reply.url, CHECKOUT_PREFIXES, &relay_base) {
             return Err("Sync relay returned an unexpected checkout address.".to_owned());
         }
         open_url(&reply.url);
@@ -193,7 +199,7 @@ impl SyncEngine {
     pub fn open_billing_portal(&self, open_url: impl Fn(&str)) -> Result<(), String> {
         let (relay_base, client) = self.billing_client()?;
         let reply = client.create_billing_portal().map_err(|e| e.to_string())?;
-        if !is_allowed_billing_url(&reply.url, "https://billing.stripe.com/", &relay_base) {
+        if !is_allowed_billing_url(&reply.url, &[PORTAL_PREFIX], &relay_base) {
             return Err("Sync relay returned an unexpected billing portal address.".to_owned());
         }
         open_url(&reply.url);
@@ -203,39 +209,49 @@ impl SyncEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::is_allowed_billing_url;
+    use super::{CHECKOUT_PREFIXES, PORTAL_PREFIX, is_allowed_billing_url};
 
     #[test]
     fn billing_redirect_guard_blocks_spoofed_hosts() {
         let prod = "https://sync.ardia.dev";
         assert!(is_allowed_billing_url(
             "https://checkout.stripe.com/c/pay/cs_123",
-            "https://checkout.stripe.com/",
+            CHECKOUT_PREFIXES,
             prod
         ));
         assert!(is_allowed_billing_url(
             "https://billing.stripe.com/p/session/bps_123",
-            "https://billing.stripe.com/",
+            CHECKOUT_PREFIXES,
+            prod
+        ));
+        assert!(!is_allowed_billing_url(
+            "https://billing.stripe.com.evil.example/p/session/bps_123",
+            CHECKOUT_PREFIXES,
+            prod
+        ));
+        assert!(!is_allowed_billing_url(
+            "https://checkout.stripe.com/c/pay/cs_123",
+            &[PORTAL_PREFIX],
             prod
         ));
         assert!(!is_allowed_billing_url(
             "https://checkout.stripe.com.evil.example/c/pay/cs_123",
-            "https://checkout.stripe.com/",
+            CHECKOUT_PREFIXES,
             prod
         ));
         assert!(!is_allowed_billing_url(
             "https://checkout.stripe.com@evil.example/c/pay/cs_123",
-            "https://checkout.stripe.com/",
+            CHECKOUT_PREFIXES,
             prod
         ));
         assert!(!is_allowed_billing_url(
             "http://127.0.0.1:4321/checkout/cs_123",
-            "https://checkout.stripe.com/",
+            CHECKOUT_PREFIXES,
             prod
         ));
         assert!(is_allowed_billing_url(
             "http://127.0.0.1:4321/checkout/cs_123",
-            "https://checkout.stripe.com/",
+            CHECKOUT_PREFIXES,
             "http://127.0.0.1:9999"
         ));
     }

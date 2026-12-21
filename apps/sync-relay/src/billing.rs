@@ -121,27 +121,13 @@ impl StripeClient {
                 .unwrap_or("stripe_error");
             return Err(BillingError::Upstream(format!("{status} ({code})")));
         }
-        let session_id = body
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| BillingError::Upstream("missing session id".to_owned()))?
-            .to_owned();
-        let url = body
-            .get("url")
-            .and_then(Value::as_str)
-            .ok_or_else(|| BillingError::Upstream("missing checkout url".to_owned()))?
-            .to_owned();
-        if !is_allowed_stripe_redirect(&url, "https://checkout.stripe.com/", &self.config.api_base)
-        {
-            return Err(BillingError::Upstream("unexpected checkout url".to_owned()));
-        }
-        Ok(CheckoutReply { session_id, url })
+        self.session_reply(&body, "https://checkout.stripe.com/")
     }
 
     pub async fn create_portal_session(
         &self,
         customer_id: &str,
-    ) -> Result<PortalReply, BillingError> {
+    ) -> Result<CheckoutReply, BillingError> {
         let form = vec![
             ("customer", customer_id.to_owned()),
             ("return_url", self.config.portal_return_url.clone()),
@@ -167,15 +153,29 @@ impl StripeClient {
                 .unwrap_or("stripe_error");
             return Err(BillingError::Upstream(format!("{status} ({code})")));
         }
+        self.session_reply(&body, "https://billing.stripe.com/")
+    }
+
+    fn session_reply(
+        &self,
+        body: &Value,
+        expected_prefix: &str,
+    ) -> Result<CheckoutReply, BillingError> {
+        let session_id = body
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| BillingError::Upstream("missing session id".to_owned()))?
+            .to_owned();
         let url = body
             .get("url")
             .and_then(Value::as_str)
-            .ok_or_else(|| BillingError::Upstream("missing portal url".to_owned()))?
+            .ok_or_else(|| BillingError::Upstream("missing session url".to_owned()))?
             .to_owned();
-        if !is_allowed_stripe_redirect(&url, "https://billing.stripe.com/", &self.config.api_base) {
-            return Err(BillingError::Upstream("unexpected portal url".to_owned()));
+        if !is_allowed_stripe_redirect(&url, expected_prefix, &self.config.api_base) {
+            return Err(BillingError::Upstream("unexpected session url".to_owned()));
         }
-        Ok(PortalReply { url })
+        Ok(CheckoutReply { session_id, url })
     }
 
     pub async fn fetch_subscription(&self, subscription_id: &str) -> Result<Value, BillingError> {
@@ -259,6 +259,17 @@ pub fn sign_stripe_webhook_header(secret: &str, timestamp_secs: i64, raw_body: &
     format!("t={timestamp_secs},v1={hex}")
 }
 
+impl BillingSubscription {
+    fn grace_until_ms(&self, grace_ms: i64) -> i64 {
+        self.current_period_end_ms.saturating_add(grace_ms.max(0))
+    }
+
+    pub(crate) fn has_access(&self, server_now_ms: i64, grace_ms: i64) -> bool {
+        matches!(self.status.as_str(), "active" | "trialing" | "past_due")
+            && server_now_ms <= self.grace_until_ms(grace_ms)
+    }
+}
+
 pub fn evaluate_entitlement(
     sub: Option<&BillingSubscription>,
     server_now_ms: i64,
@@ -283,11 +294,9 @@ pub fn evaluate_entitlement(
             token_exp_ms: None,
         };
     };
-    let grace_until = sub.current_period_end_ms.saturating_add(grace_ms.max(0));
-    let status_allows = matches!(sub.status.as_str(), "active" | "trialing" | "past_due");
+    let grace_until = sub.grace_until_ms(grace_ms);
     let within_period = server_now_ms <= sub.current_period_end_ms;
-    let within_grace = server_now_ms <= grace_until;
-    let entitled = status_allows && within_grace;
+    let entitled = sub.has_access(server_now_ms, grace_ms);
     let in_grace = entitled && (!within_period || sub.status == "past_due");
 
     let quota_bytes = sub

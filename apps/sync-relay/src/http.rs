@@ -3,7 +3,7 @@ use crate::auth::{
     is_tag, now_ms, sha256_hex, verify_entitlement_for_chain, verify_request_signature,
     verify_request_with_key,
 };
-use crate::billing::{StripeClient, evaluate_entitlement, process_stripe_webhook};
+use crate::billing::{PortalReply, StripeClient, evaluate_entitlement, process_stripe_webhook};
 use crate::cache::PubKeyCache;
 use crate::config::RelayConfig;
 use crate::hub::{Hub, ServerFrame};
@@ -1296,16 +1296,27 @@ async fn billing_checkout(
         Ok(sub) => sub,
         Err(err) => return store_err_response(err),
     };
-    if existing.as_ref().is_some_and(|sub| !sub.has_ended()) {
-        return error_json(StatusCode::CONFLICT, "subscription_exists");
-    }
-    match stripe
-        .create_checkout_session(&chain_tag, existing.as_ref())
-        .await
-    {
+    let session = if let Some(sub) = existing.as_ref().filter(|sub| !sub.has_ended()) {
+        if sub.has_access(now_ms(), state.config.entitlement_grace_ms) {
+            return error_json(StatusCode::CONFLICT, "subscription_exists");
+        }
+        let Some(customer) = sub
+            .stripe_customer_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        else {
+            return error_json(StatusCode::NOT_FOUND, "no_subscription");
+        };
+        stripe.create_portal_session(customer).await
+    } else {
+        stripe
+            .create_checkout_session(&chain_tag, existing.as_ref())
+            .await
+    };
+    match session {
         Ok(reply) => (StatusCode::OK, Json(reply)).into_response(),
         Err(err) => {
-            tracing::warn!("stripe checkout creation failed: {err}");
+            tracing::warn!("stripe billing session creation failed: {err}");
             error_json(StatusCode::BAD_GATEWAY, "stripe_unavailable")
         }
     }
@@ -1338,7 +1349,7 @@ async fn billing_portal(
         return error_json(StatusCode::NOT_FOUND, "no_subscription");
     };
     match stripe.create_portal_session(customer_id).await {
-        Ok(reply) => (StatusCode::OK, Json(reply)).into_response(),
+        Ok(reply) => (StatusCode::OK, Json(PortalReply { url: reply.url })).into_response(),
         Err(err) => {
             tracing::warn!("stripe portal creation failed: {err}");
             error_json(StatusCode::BAD_GATEWAY, "stripe_unavailable")

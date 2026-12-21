@@ -1244,9 +1244,10 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
         )
         .route(
             "/v1/billing_portal/sessions",
-            axum_post(move |_body: String| {
+            axum_post(move |body: String| {
                 let url_base = stripe_base_portal.clone();
                 async move {
+                    assert!(body.contains("customer=cus_test_42"));
                     Json(json!({
                         "id": "bps_test_123",
                         "url": format!("{url_base}/portal/bps_test_123"),
@@ -1755,18 +1756,38 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
     assert_ne!(first_key, replacement_key);
     assert!(replacement_form.contains("customer=cus_test_42"));
     let created = "customer.subscription.created";
-    for (index, status) in ["trialing", "active", "past_due"].into_iter().enumerate() {
+    let expired = now_secs - 3600;
+    let renewals = [
+        ("trialing", end_secs, false),
+        ("paused", end_secs, true),
+        ("incomplete", end_secs, true),
+        ("unpaid", end_secs, true),
+        ("past_due", expired, true),
+        ("active", expired, true),
+        ("trialing", expired, true),
+        ("active", end_secs, false),
+        ("past_due", end_secs, false),
+    ];
+    for (index, (status, period_end, expect_portal)) in renewals.into_iter().enumerate() {
         let event = serde_json::to_vec(&json!({
             "id": format!("evt_replacement_{index}"),
             "type": if index == 0 { created } else { updated },
             "created": 1_700_000_301 + index,
             "data": {"object": {"id": "sub_replacement", "customer": "cus_test_42",
-                "metadata": {"chain_tag": chain}, "status": status, "current_period_end": end_secs}}
+                "metadata": {"chain_tag": chain}, "status": status, "current_period_end": period_end}}
         }))
         .unwrap();
         let reply: Value = deliver(event).await.unwrap().json().await.unwrap();
         assert_eq!(reply["handled"], true);
-        assert_eq!(checkout().await.status(), StatusCode::CONFLICT, "{status}");
+        let response = checkout().await;
+        if expect_portal {
+            assert_eq!(response.status(), StatusCode::OK, "{status}");
+            let renewal: Value = response.json().await.unwrap();
+            assert_eq!(renewal["session_id"], "bps_test_123", "{status}");
+            assert_eq!(renewal["url"], portal_json["url"], "{status}");
+        } else {
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{status}");
+        }
     }
     assert_eq!(seen_checkout_forms.lock().unwrap().len(), 3);
     let current = state
@@ -1813,6 +1834,19 @@ async fn stripe_billing_checkout_webhook_entitlement_portal_and_cancel() {
             );
         }
     }
+
+    let ended = serde_json::to_vec(&json!({
+        "id": "evt_incomplete_expired",
+        "type": updated,
+        "created": 1_700_000_500,
+        "data": {"object": {"id": "sub_replacement", "status": "incomplete_expired"}}
+    }))
+    .unwrap();
+    let reply: Value = deliver(ended).await.unwrap().json().await.unwrap();
+    assert_eq!(reply["handled"], true);
+    let fresh: Value = checkout().await.json().await.unwrap();
+    assert_eq!(fresh["session_id"], "cs_test_123");
+    assert_ne!(seen_checkout_forms.lock().unwrap()[3].0, replacement_key);
 
     let health: Value = client
         .get(format!("{base}/healthz"))
