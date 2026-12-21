@@ -11,6 +11,8 @@ pub mod provider_queries;
 pub mod pulse;
 mod selection;
 mod start_rows;
+#[cfg(test)]
+mod switch_to_tab_tests;
 pub mod view;
 
 use std::collections::HashMap;
@@ -223,6 +225,12 @@ struct HostsCache {
     hosts: Arc<std::collections::HashSet<String>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandTOrigin {
+    pub opened: TabId,
+    pub from: TabId,
+}
+
 pub struct CommandPanel {
     pub input: Entity<TextInput>,
     pub result: SuggestionResult,
@@ -235,6 +243,7 @@ pub struct CommandPanel {
     pub offered: Option<SearchScope>,
     pub add_menu: Option<Point<Pixels>>,
     pub hero_tab: Option<TabId>,
+    pub came_from: Option<CommandTOrigin>,
     pub incognito: bool,
     pub extensions: Vec<ExtensionCandidate>,
     pub providers: Vec<ActiveProvider>,
@@ -495,6 +504,7 @@ impl CommandPanel {
             offered: None,
             add_menu: None,
             hero_tab: None,
+            came_from: None,
             incognito: false,
             extensions: Vec::new(),
             providers: Vec::new(),
@@ -1049,17 +1059,17 @@ impl CommandPanel {
         let bangs = Bangs::bundled_for(&self.typed)
             .map(|bangs| bangs.with_custom(&state.settings.custom_search_engines));
         let active = state.shown_page(window.as_str());
-        let current_tab: Option<&TabId> = active.map(|t| &t.id).filter(|_| self.new_tab.is_none());
+        let current_page = active.filter(|_| self.new_tab.is_none());
         let mut options = SuggestOptions::new(&default_engine, now);
         options.limit = SUGGESTION_LIMIT;
         options.prepared_actions = &self.actions;
         let groups = organize::groups::actions(state, window.as_str(), &self.typed);
         groups.apply_to(&mut options);
-        options.current_tab = current_tab;
-        options.current_url = current_tab.and(active.map(|t| t.url.as_str()));
+        options.current_tab = Self::switch_exempt(&self.came_from, state, window);
+        options.current_url = current_page.map(|t| t.url.as_str());
         options.prevent_inline = prevent_inline;
         options.bangs = bangs.as_ref();
-        options.switch_to_open_tab = true;
+        options.switch_to_open_tab = state.settings.command_bar_switch_to_tab;
         options.scope = self.scope.as_ref();
         let sections = self.provider_sections();
         options.providers = &sections;

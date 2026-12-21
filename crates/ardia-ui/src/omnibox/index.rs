@@ -3,7 +3,7 @@ use super::{OpenTabRow, PanelKey};
 use ardia_profile::expect::{self, Kind};
 use ardia_profile::gate::{Gate, Held, hold};
 use ardia_state::history::History;
-use ardia_state::{BrowserState, WindowId};
+use ardia_state::{BrowserState, TabId, WindowId};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) struct IndexReady;
@@ -115,6 +115,31 @@ impl CommandPanel {
             .unwrap_or_else(|| state.last_active_profile())
     }
 
+    pub(super) fn shown_tab<'a>(state: &'a BrowserState, window: &WindowId) -> Option<&'a TabId> {
+        state.shown_page(window.as_str()).map(|t| &t.id)
+    }
+
+    pub(crate) fn forget_origin_unless_shown(&mut self, state: &BrowserState, window: &WindowId) {
+        if self
+            .came_from
+            .as_ref()
+            .is_some_and(|origin| !origin_holds(origin, state, window))
+        {
+            self.came_from = None;
+        }
+    }
+
+    pub(super) fn switch_exempt<'a>(
+        came_from: &'a Option<super::CommandTOrigin>,
+        state: &'a BrowserState,
+        window: &WindowId,
+    ) -> Option<&'a TabId> {
+        match came_from {
+            Some(origin) if origin_holds(origin, state, window) => Some(&origin.from),
+            _ => Self::shown_tab(state, window),
+        }
+    }
+
     pub(super) fn tab_hosts(
         &mut self,
         state: &BrowserState,
@@ -201,15 +226,11 @@ impl CommandPanel {
             && self.open
         {
             let profile = Self::profile_of(state, window);
-            let current = state
-                .shown_page(window.as_str())
-                .map(|t| &t.id)
-                .filter(|_| self.new_tab.is_none());
             self.session.prepare(
                 &indexed.index,
                 &state.tabs,
                 tab_rows(state, &profile),
-                current,
+                Self::switch_exempt(&self.came_from, state, window),
             );
         }
     }
@@ -352,6 +373,15 @@ impl CommandPanel {
             .as_ref()
             .is_some_and(|p| p.keyword.is_some())
     }
+}
+
+fn origin_holds(origin: &super::CommandTOrigin, state: &BrowserState, window: &WindowId) -> bool {
+    state
+        .shown_page(window.as_str())
+        .is_some_and(|shown| shown.id == origin.opened)
+        && state.tab(origin.opened.as_str()).is_some_and(|opened| {
+            opened.url.is_empty() || ardia_state::tabs::is_new_tab_url(&opened.url)
+        })
 }
 
 #[cfg(test)]

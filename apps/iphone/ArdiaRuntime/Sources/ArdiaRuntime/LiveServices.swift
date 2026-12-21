@@ -64,7 +64,7 @@ public final class LiveServices {
     self.settings = settings
     rules = LiveContentRuleSource(
       runtime: runtime, bundledDirectory: Bundle.main.url(forResource: "ContentRules", withExtension: nil),
-      lists: { [weak settings] in settings?.ruleInputs ?? [] },
+      lists: { [weak settings] in await settings?.prepareRuleInputs() ?? [] },
       exemptHosts: { [weak settings] in settings?.trustedHosts ?? [] })
     onboarding = LiveOnboardingSettings(runtime: runtime, sync: sync, offersDefaultBrowser: offersDefaultBrowser)
     pageMenu = LivePageMenuSource(
@@ -79,6 +79,10 @@ public final class LiveServices {
           guard let model, let validated = try? model.core.validateExternalUrl(url.absoluteString, source: .typed) else { return }
           model.openPage(validated)
         },
+        retryPrivateDownload: { [weak web, weak model] id in
+          guard let model, let downloads = web?.downloads else { return false }
+          return LiveLibrarySource.retryPrivateDownload(id, model: model, downloads: downloads)
+        },
         bookmarks: { [weak sync, weak deckSource] in
           guard let profiles = sync?.view?.profiles else { return nil }
           let space = deckSource?.snapshot.currentSpaceId
@@ -88,6 +92,14 @@ public final class LiveServices {
         spaces: { [weak sync, weak deckSource] in
           guard let sync else { return SpacesState(sync: .off) }
           return ViewMapping.spaces(view: sync.view, health: sync.health, currentSpace: deckSource?.snapshot.currentSpaceId)
+        },
+        privateDownloads: { [weak web, weak model] in
+          guard let model, let downloads = web?.downloads else { return [] }
+          return LiveLibrarySource.privateItems(from: downloads, showingPrivate: model.isShowingPrivate)
+        },
+        removePrivateDownloads: { [weak web, weak model] ids in
+          guard let model, let downloads = web?.downloads else { return [] }
+          return LiveLibrarySource.removePrivateDownloads(ids, showingPrivate: model.isShowingPrivate, from: downloads)
         }
       )
     )
@@ -119,6 +131,9 @@ public final class LiveServices {
     web.sites = sites
     web.configureWebView = { [weak nightShade] webView, isPrivate in
       nightShade?.install(in: webView, isPrivate: isPrivate)
+    }
+    web.prepareNavigation = { [weak nightShade] webView, host, isPrivate in
+      nightShade?.prepare(webView, host: host, isPrivate: isPrivate)
     }
     web.opensAppLinks = { [weak settings] in settings?.choice(.appLinks, as: AppLinks.self) == .app }
     web.summarizer = OnDeviceSummarizer(isEnabled: { [weak settings] in
@@ -178,8 +193,10 @@ public final class LiveServices {
     guard let model else { return }
     let web = web
     let nightShade = nightShade
+    let notifications = notifications
     privateBrowsingWatch = Task {
       for await hasPrivate in Observations({ model.tabs.tabs.contains(where: \.isPrivate) }) where !hasPrivate {
+        notifications.dismissPrivatePreview()
         web.sync(with: model.tabs)
         nightShade.endPrivateBrowsing()
       }
@@ -237,7 +254,10 @@ public final class LiveServices {
       Task { [notifications] in await notifications.refresh() }
       sync.sceneBecameActive()
       refreshDefaultBrowserStatus()
+    case .inactive:
+      notifications.dismissPrivatePreview()
     case .background:
+      notifications.dismissPrivatePreview()
       sync.sceneEnteredBackground()
       SyncBackground.schedule()
     default:

@@ -78,19 +78,14 @@ pub fn panel_variant(
     new_tab: bool,
     placement: &CommandBarPlacementState,
 ) -> Variant {
-    if new_tab || *placement == CommandBarPlacementState::Centred {
+    if new_tab || *placement == CommandBarPlacementState::Centred || state.minimalism_in(window) {
         Variant::Floating
     } else if state
         .window(window)
         .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+        || state.effective_layout(window) == EffectiveLayout::ArcSidebar
     {
         Variant::Dropdown
-    } else if state.effective_layout(window) == EffectiveLayout::ArcSidebar {
-        if state.minimalism_in(window) {
-            Variant::Floating
-        } else {
-            Variant::Dropdown
-        }
     } else {
         Variant::Panel
     }
@@ -157,6 +152,7 @@ impl BrowserWindowView {
         let submitted = self.submit_began(matches!(event, InputEvent::Submit(_)), window, cx);
         let outcome = match event {
             InputEvent::Changed { deleting } => {
+                self.note_chrome_edit_for_popup();
                 self.panel.extensions =
                     crate::omnibox::extension_candidates(&self.host.extensions(&self.window_id));
                 self.panel.providers = crate::omnibox::provider_queries::discover_providers(

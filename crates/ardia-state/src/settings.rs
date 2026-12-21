@@ -28,6 +28,7 @@ string_enum!(TabSwitcherProfiles { Current = "current", All = "all" } default Cu
 string_enum!(TabSwitcherView { Thumbnails = "thumbnails", CompactList = "compactList", None = "none" } default Thumbnails);
 string_enum!(PeekModifier { Alt = "alt", Shift = "shift", Off = "off" } default Shift);
 string_enum!(NewTabLinksOpenIn { Tab = "tab", Peek = "peek", LittleArdia = "littleArdia" } default Peek);
+string_enum!(SwitchToExistingTab { Off = "off", SameWindow = "sameWindow", Everywhere = "everywhere" } default Off);
 string_enum!(PeekButtons { Top = "top", Left = "left", Right = "right" } default Top);
 string_enum!(SplitLinkModifier { AltShift = "altShift", Alt = "alt" } default AltShift);
 string_enum!(TabHold { Group = "group", Split = "split" } default Group);
@@ -126,9 +127,10 @@ pub const DEFAULT_PAGE_ZOOM_STOPS: [(u16, f64); 11] = [
 pub const MAX_LAUNCH_ACTIONS: usize = 20;
 pub const COMMAND_BAR_START_MAX_TABS: u64 = 50;
 
-const LOCAL_ONLY_KEYS: [&str; 19] = [
+const LOCAL_ONLY_KEYS: [&str; 20] = [
     "cliControl",
     "cliPrivateWindows",
+    "cliRemoteControl",
     "allowJavaScriptFromAppleEvents",
     "extensionSearchEngines",
     "defaultProfileId",
@@ -383,6 +385,7 @@ settings! {
     extension_search_engines: "extensionSearchEngines" => Vec<ExtensionSearchEngine> = Vec::new(), any, false;
     search_suggestions: "searchSuggestions" => bool = true, any, true;
     command_bar_history: "commandBarHistory" => bool = true, any, true;
+    command_bar_switch_to_tab: "commandBarSwitchToTab" => bool = true, any, true;
     show_selection_search: "showSelectionSearch" => bool = true, any, true;
     tab_layout: "tabLayout" => TabLayout = TabLayout::Sidebar, any, true;
     sidebar_side: "sidebarSide" => SidebarSide = SidebarSide::Left, any, true;
@@ -412,6 +415,7 @@ settings! {
     peek_modifier: "peekModifier" => PeekModifier = PeekModifier::Shift, any, true;
     peek_links_to_other_sites: "peekLinksToOtherSites" => bool = true, any, true;
     new_tab_links_open_in: "newTabLinksOpenIn" => NewTabLinksOpenIn = NewTabLinksOpenIn::Peek, any, true;
+    switch_to_existing_tab: "switchToExistingTab" => SwitchToExistingTab = SwitchToExistingTab::Off, any, true;
     popups_open_as_tabs: "popupsOpenAsTabs" => bool = false, any, true;
     peek_buttons: "peekButtons" => PeekButtons = PeekButtons::Top, any, true;
     split_link_modifier: "splitLinkModifier" => SplitLinkModifier = SplitLinkModifier::AltShift, any, true;
@@ -476,6 +480,7 @@ settings! {
     allow_javascript_from_apple_events: "allowJavaScriptFromAppleEvents" => bool = false, any, false;
     cli_control: "cliControl" => bool = true, any, false;
     cli_private_windows: "cliPrivateWindows" => bool = false, any, false;
+    cli_remote_control: "cliRemoteControl" => bool = false, any, false;
     show_cli_pill: "showCliPill" => bool = true, any, true;
     show_bookmarks: "showBookmarks" => bool = true, any, true;
     bookmarks_bar: "bookmarksBar" => BookmarksBar = BookmarksBar::Never, any, true;
@@ -847,8 +852,8 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 162);
-        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 19);
+        assert_eq!(SETTINGS.len(), 165);
+        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 20);
     }
 
     #[test]
@@ -875,6 +880,19 @@ mod tests {
             assert_eq!(settings.get(key), Some(value));
         }
         assert_eq!(Settings::from_value(Some(&settings.to_value())), settings);
+    }
+
+    #[test]
+    fn switching_to_existing_tabs_is_opt_in_and_keeps_the_chosen_scope() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.switch_to_existing_tab, SwitchToExistingTab::Off);
+        for scope in SwitchToExistingTab::ALL {
+            settings.set("switchToExistingTab", &json!(scope)).unwrap();
+            let loaded = Settings::from_value(Some(&json!(settings)));
+            assert_eq!(loaded.switch_to_existing_tab, *scope);
+            assert!(settings.set("switchToExistingTab", &json!(true)).is_err());
+            assert_eq!(settings.switch_to_existing_tab, *scope);
+        }
     }
 
     #[test]

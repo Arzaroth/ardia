@@ -99,7 +99,7 @@ esac
         self.assertNotIn("--refuse-downgrade", cold)
         calls = self.install("tool", DPKG_RC="0", ARDIA_APT_NO_DOCS="1")
         self.assertIn("dpkg --force-unsafe-io --path-exclude=/usr/share/doc/*", calls)
-        self.assertIn(f"--auto-deconfigure --refuse-downgrade -i {self.cache}/debs/lib.deb {self.cache}/debs/tool.deb", calls)
+        self.assertIn(f"--auto-deconfigure --refuse-downgrade --skip-same-version -i {self.cache}/debs/lib.deb {self.cache}/debs/tool.deb", calls)
         self.assertNotIn("apt-get", calls)
         missing = self.install("tool", DPKG_RC="0", PACKAGE_STATUS="unpacked")
         self.assertLess(missing.index(" dpkg "), missing.index("--with-source"))
@@ -142,10 +142,88 @@ esac
         self.assertLess(calls.index("dpkg --configure -a"), calls.index(" update "))
 
     def test_portable_subset_reuses_full_cache_without_requesting_mesa(self):
-        self.install("tool", "mesa-vulkan-drivers")
-        calls = self.install("tool", ARDIA_APT_CACHE_EXTRA="mesa-vulkan-drivers", ARDIA_APT_CACHE_READ_ONLY="true")
+        self.install("tool", "xvfb", "xauth", "mesa-vulkan-drivers")
+        calls = self.install(
+            "tool",
+            ARDIA_APT_CACHE_EXTRA="xvfb xauth mesa-vulkan-drivers",
+            ARDIA_APT_CACHE_READ_ONLY="true",
+        )
         self.assertIn("--with-source", calls)
         self.assertNotIn(" dpkg ", calls)
-        self.assertNotIn("mesa-vulkan-drivers", calls)
+        for skipped in ("xvfb", "xauth", "mesa-vulkan-drivers"):
+            self.assertNotIn(skipped, calls)
         self.assertIn(" update ", self.install("tool", ARDIA_APT_CACHE_READ_ONLY="true"))
-        self.assertIn("--with-source", self.install("tool", "mesa-vulkan-drivers"))
+        self.assertIn("--with-source", self.install("tool", "xvfb", "xauth", "mesa-vulkan-drivers"))
+
+    def test_timeout_wrapper_sets_https_timeout_and_retries_stalled_mirror_once(self):
+        timeout_log = self.root / "timeouts"
+        counter = self.root / "timeout-count"
+        timeout_bin = self.root / "timeout"
+        timeout_bin.write_text('''#!/usr/bin/env bash
+set -eu
+duration="$1"
+shift
+echo "$duration $*" >> "$TIMEOUT_LOG"
+n=0
+[ -f "$TIMEOUT_COUNTER" ] && n=$(cat "$TIMEOUT_COUNTER")
+n=$((n + 1))
+echo "$n" > "$TIMEOUT_COUNTER"
+if [ "$n" -le "${FAIL_TIMEOUTS:-0}" ]; then
+  exit 124
+fi
+exec "$@"
+''')
+        timeout_bin.chmod(0o755)
+        timeout_log.write_text("")
+        counter.write_text("0")
+        calls = self.install(
+            "tool",
+            ARDIA_APT_TIMEOUT_SECONDS="75",
+            TIMEOUT_LOG=str(timeout_log),
+            TIMEOUT_COUNTER=str(counter),
+            FAIL_TIMEOUTS="1",
+        )
+        self.assertIn("-o Acquire::https::Timeout=30", calls)
+        logged = timeout_log.read_text().splitlines()
+        self.assertEqual(len(logged), 3)
+        self.assertTrue(all(line.startswith("75 ") for line in logged))
+        timeout_log.write_text("")
+        counter.write_text("0")
+        self.install(
+            "tool",
+            status=124,
+            ARDIA_APT_OFFLINE="0",
+            ARDIA_APT_TIMEOUT_SECONDS="75",
+            TIMEOUT_LOG=str(timeout_log),
+            TIMEOUT_COUNTER=str(counter),
+            FAIL_TIMEOUTS="2",
+        )
+        self.assertEqual(len(timeout_log.read_text().splitlines()), 2)
+        for bad in ("0", "-5", "abc"):
+            with self.subTest(bad=bad):
+                calls = self.install("tool", status=2, ARDIA_APT_TIMEOUT_SECONDS=bad)
+                self.assertEqual(calls, "")
+        timeout_bin.write_text('''#!/usr/bin/env bash
+set -eu
+duration="$1"
+shift
+echo "$duration $*" >> "$TIMEOUT_LOG"
+case " $* " in
+  *" install "*) exit 124 ;;
+  *" dpkg --configure -a "*) exit 124 ;;
+esac
+exec "$@"
+''')
+        timeout_bin.chmod(0o755)
+        timeout_log.write_text("")
+        self.install(
+            "tool",
+            status=124,
+            ARDIA_APT_OFFLINE="0",
+            ARDIA_APT_TIMEOUT_SECONDS="75",
+            TIMEOUT_LOG=str(timeout_log),
+        )
+        recovery_lines = timeout_log.read_text().splitlines()
+        self.assertEqual(len(recovery_lines), 3)
+        self.assertIn("dpkg --configure -a", recovery_lines[2])
+        self.assertTrue(recovery_lines[2].startswith("75 "))

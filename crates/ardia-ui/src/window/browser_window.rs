@@ -61,20 +61,29 @@ use crate::window::profile_pager::{PagerOutcome, ProfilePager};
 use crate::window::retiring_page::{RETIRING_SUFFIX, retiring_slot, retiring_swap, shows_retiring};
 use crate::window::switch_hold::{SwitchHold, WaitingFor};
 
+mod engine_page_focus;
+pub(crate) mod field_load;
+#[cfg(test)]
+mod field_load_tests;
 mod find_target;
+mod frame_lists;
 mod hot_reload;
 mod key_follow;
 mod menu_focus;
 mod overlay_catcher;
 mod overlay_claims;
+mod popup_focus;
 #[cfg(test)]
 mod probes;
 #[cfg(test)]
 mod quiet_bar_tests;
+mod side_panel_focus;
 mod store_draw;
 mod swipes;
 mod switch_redraw;
+mod switcher_focus;
 
+use frame_lists::ShownToasts;
 use store_draw::{StoreDiff, StoreDraw};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +139,7 @@ pub struct SidebarResizeDrag;
 #[derive(Default)]
 struct OverlayState {
     occludes_page: bool,
-    sidebar_editor_open: bool,
+    keyboard_overlay_open: bool,
 }
 
 pub struct BrowserWindowView {
@@ -139,6 +148,7 @@ pub struct BrowserWindowView {
     pub(crate) window_id: WindowId,
     pub(crate) state: Arc<BrowserState>,
     pub(crate) look: Look,
+    preview_look: Option<Box<Look>>,
     pub(crate) emit: Emit,
     pub(crate) focus: FocusHandle,
     pub(crate) switcher_took_page_focus: bool,
@@ -156,6 +166,8 @@ pub struct BrowserWindowView {
     pub(crate) split_empty: crate::content::split_empty::SplitEmptyPanes,
     pub(crate) natives: NativeViews,
     pub(crate) popup_natives: NativeViews,
+    popup_keys: popup_focus::PopupKeys,
+    keyboard: super::keyboard_claim::KeyboardClaim,
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
@@ -442,6 +454,17 @@ impl BrowserWindowView {
             cx.observe_global_in::<crate::look::DisplayOptions>(window, |this, window, cx| {
                 this.restyle(window, cx)
             }),
+            cx.observe_global::<crate::theme_editor::LiveTheme>(|this, cx| {
+                if cx
+                    .global::<crate::theme_editor::LiveTheme>()
+                    .profile
+                    .as_ref()
+                    == this.shown_profile.as_str()
+                    || this.preview_look.is_some()
+                {
+                    cx.notify();
+                }
+            }),
             cx.observe_global_in::<crate::window::ThemeKeyLookHold>(window, |this, window, cx| {
                 this.sync_theme_key_look(window, cx)
             }),
@@ -548,6 +571,7 @@ impl BrowserWindowView {
             window_id,
             state: Arc::clone(&state),
             look,
+            preview_look: None,
             emit,
             focus,
             switcher_took_page_focus: false,
@@ -565,6 +589,8 @@ impl BrowserWindowView {
             split_empty: Default::default(),
             natives: NativeViews::default(),
             popup_natives: NativeViews::default(),
+            popup_keys: Default::default(),
+            keyboard: Default::default(),
             backdrop: BackdropDriver::default(),
             ui: ChromeUi::default(),
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
@@ -933,7 +959,7 @@ impl BrowserWindowView {
             self.applied_revision = change.revision;
             return;
         }
-        let quiet = change.progress_only && change.only_tab_details() && !self.sidebar_field;
+        let quiet = change.progress_only && change.only_tab_details();
         if quiet {
             ardia_telemetry::counts::count("window_progress_ticks_drawn_quietly");
         }
@@ -1031,6 +1057,7 @@ impl BrowserWindowView {
         if swipe_outlived {
             self.abandon_swipe(cx);
         }
+        field_load::publish_active(self.gpui_window, &self.state, &self.window_id, cx);
         if changed
             && topics.intersects(
                 Topics::HISTORY | Topics::BOOKMARKS | Topics::TYPED_REDIRECTS | Topics::WINDOWS,
@@ -1046,6 +1073,8 @@ impl BrowserWindowView {
                 .fresh_tab
                 .take()
                 .filter(|fresh| fresh.untouched(&self.state, &self.window_id));
+            self.panel
+                .forget_origin_unless_shown(&self.state, &self.window_id);
         }
         if let Some(before) = shown_before {
             let shown_now = self.shown_page_ids();
@@ -1287,6 +1316,7 @@ impl BrowserWindowView {
         self.menu_overlay_active = false;
         crate::window::forget::forget_window(&self.window_id, cx);
         crate::window::viewports::forget(self.gpui_window);
+        field_load::forget(self.gpui_window);
         crate::window::root_wake::forget(self.window_id.as_str());
         crate::chrome_slots::note_private_window(self.window_id.as_str(), false);
         crate::chrome_slots::note_recoverable_window(self.gpui_window, false);
@@ -1534,10 +1564,13 @@ impl BrowserWindowView {
                 if self.state.split_of(tab.as_str()).is_some() {
                     ardia_telemetry::counts::count("split_pane_closes");
                 }
+                let last_closes_window = self
+                    .state
+                    .pointer_close_closes_window(std::slice::from_ref(&tab));
                 self.dispatch(
                     Action::CloseTabs {
                         tabs: vec![tab],
-                        last_closes_window: false,
+                        last_closes_window,
                     },
                     window,
                     cx,
@@ -2536,10 +2569,7 @@ impl BrowserWindowView {
                     input.set_style(style, cx);
                     input.set_text(query, true, cx);
                 });
-                if crate::platform::current(cx) == crate::platform::Platform::Windows {
-                    self.host.take_keyboard_from_page(window.window_handle());
-                }
-                crate::primitives::text_input::focus_input(&self.find_input, window, cx);
+                super::keyboard_claim::focus_field(&self.find_input, &self.host, window, cx);
             }
             FindMsg::Close => {
                 self.host.send(HostCommand::StopFinding(tab.clone()));
@@ -3476,9 +3506,14 @@ impl BrowserWindowView {
             return;
         }
         window.focus(&self.focus, cx);
-        if !is_new_tab_page(Some(&target)) {
-            self.wait_for_page_focus(tab, window, cx);
+        if is_new_tab_page(Some(&target)) {
+            return;
         }
+        if self.host.page_views_never_attach() {
+            self.focus_engine_page(tab, restore, window, cx);
+            return;
+        }
+        self.wait_for_page_focus(tab, window, cx);
     }
 
     fn wait_for_page_focus(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -3507,33 +3542,6 @@ impl BrowserWindowView {
             webkit_restore: FocusRestore::None,
             _task: task,
         });
-    }
-
-    fn focus_engine_page(&self, tab: TabId, restore: FocusRestore, window: &mut Window, cx: &App) {
-        let host = Arc::clone(&self.host);
-        let page_focus = self.natives.focus_handle(&tab, cx);
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |window, _| {
-                if page_focus
-                    .as_ref()
-                    .is_some_and(|handle| !handle.is_focused(window))
-                {
-                    ardia_telemetry::counts::count("page_focus_requests_dropped_for_chrome");
-                    return;
-                }
-                let took = host.focus_page(tab);
-                if let (FocusRestore::WebKit(consent), Some(took)) = (restore, took) {
-                    let outcome = if took {
-                        "webkit_focus_restores"
-                    } else {
-                        "webkit_focus_restores_refused"
-                    };
-                    ardia_telemetry::counts::add_for(consent.as_ref(), outcome, 1);
-                }
-            });
-            window.request_redraw();
-        });
-        window.request_redraw();
     }
 
     fn current_page_view(&self, tab: &TabId) -> Option<ardia_engine::NativeViewHandle> {
@@ -3788,30 +3796,6 @@ impl BrowserWindowView {
         };
         if self.page_may_take_window_focus(&source, cx) && !self.field_holds_focus(window, cx) {
             ardia_telemetry::counts::count("page_focus_returns_after_peek");
-            self.refocus_page(window, cx);
-        }
-    }
-
-    pub(crate) fn take_keyboard_for_switcher(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.switcher_took_page_focus
-            && (self.natives.holds_focus(window, cx)
-                || (self.page_focus.is_some() && self.focus.is_focused(window)))
-        {
-            self.switcher_took_page_focus = true;
-            window.focus(&self.focus, cx);
-        }
-    }
-
-    fn give_focus_back_after_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
-            self.switcher_took_page_focus = true;
-            return;
-        }
-        if self.focus.is_focused(window) {
             self.refocus_page(window, cx);
         }
     }
@@ -4385,9 +4369,11 @@ impl BrowserWindowView {
                 } else {
                     self.has_sidebar()
                 },
-                field_hidden: self.state.minimalism_in(id)
-                    || ardia_theme::theme_look::hides("addressField")
-                    || ardia_theme::theme_look::address_field_bottom(),
+                address: crate::window::layout::AddressChrome::of(
+                    self.state.minimalism_in(id),
+                    ardia_theme::theme_look::hides("addressField")
+                        || ardia_theme::theme_look::address_field_bottom(),
+                ),
                 window_radius: corner.windowed,
                 window_edge_radius: corner.current,
             },
@@ -4822,7 +4808,7 @@ impl BrowserWindowView {
                 .natives
                 .attach(&tab.id, false, handle, page_bg, window, cx);
             if let Some(view) = &page {
-                view.set_scales_by_layer(tab.live.peek);
+                self.place_page_view(view, &tab, layout, window);
             }
             if let Some(view) = &page {
                 self.watch_page_focus(&tab.id, view, window, cx);
@@ -5309,7 +5295,13 @@ impl BrowserWindowView {
             self.look
                 .backdrop_gradients([f32::from(viewport.width), f32::from(viewport.height)]),
         );
-        let fading = self.backdrop.apply(window, now);
+        let fading = crate::theme_editor::LiveTheme::apply(
+            &mut self.backdrop,
+            self.shown_profile.as_str(),
+            window,
+            cx,
+            now,
+        );
         let alpha = layout.lights_alpha(strip_cover);
         let origin = layout
             .shown_lights(strip_cover)
@@ -5357,6 +5349,7 @@ impl Render for BrowserWindowView {
         crate::sidebar::drag::note_frame();
         let glows = crate::ntp::GlowPass::begin();
         let root = self.render_root(window, cx);
+        self.keyboard.follow(&self.focus, &self.host, window, cx);
         crate::pages::downloads::probe_files_after_draw(cx);
         self.follow_glow(glows.end(), window, cx);
         self.resume_switch_redraw_for_late_glide(window, cx);
@@ -5566,9 +5559,9 @@ impl BrowserWindowView {
         }
         let swipe_motion = self.swipe.animating(now);
         let still = self.reduce_motion(cx);
-        let shown_toasts: Vec<&ardia_state::windows::Toast> =
+        let shown_toasts: ShownToasts<&ardia_state::windows::Toast> =
             crate::popovers::toast::shown_toasts(&state, &browser).collect();
-        let toast_ids: Vec<u64> = shown_toasts.iter().map(|toast| toast.id).collect();
+        let toast_ids: ShownToasts<u64> = shown_toasts.iter().map(|toast| toast.id).collect();
         let toasts_sliding = self.toast_stack.sync(&toast_ids, still, now);
         let toasts_now = crate::sidebar::motion_clock::now_ms();
         let first_painted = self
@@ -5646,7 +5639,7 @@ impl BrowserWindowView {
             window,
             cx,
         );
-        self.stock_attached = natives.keys().cloned().collect();
+        frame_lists::keep_tabs(&mut self.stock_attached, &natives);
         self.attach_viewports(&browser, &natives, root_replaced, private, window, cx);
         self.splice_unless_viewports_mounted(window, cx);
         let recoverable =
@@ -5668,8 +5661,9 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        self.hand_keys_to_extension_popup(popup.as_ref(), window, cx);
         let side_panel_body = {
-            let slot = TabId::new("extension-side-panel");
+            let slot = TabId::new(crate::popovers::side_panel::PANEL_SLOT);
             let handle = side_panel
                 .as_ref()
                 .filter(|_| panel_motion.current && !panel_motion.moving)
@@ -5690,6 +5684,7 @@ impl BrowserWindowView {
                 })
         };
         let active = state.active_tab(self.window_id.as_str()).cloned();
+        self.hand_keys_to_side_panel(side_panel.as_ref(), &panel_motion, window, cx);
         let host = Arc::clone(&self.host);
         let native_menu = if self.host.native_menus()
             && !self.ui.menu.as_ref().is_some_and(|(target, _)| {
@@ -5702,7 +5697,7 @@ impl BrowserWindowView {
         if !crate::content::pane_handle::watches(
             &state,
             self.window_id.as_str(),
-            layout.layout,
+            layout.toolbarless(),
             page_full,
         ) {
             self.pane_hover = None;
@@ -5723,9 +5718,11 @@ impl BrowserWindowView {
         let sidebar_editor_open = crate::sidebar::search_tabs::is_open(key)
             || crate::sidebar::icon_picker::is_open(key)
             || crate::sidebar::tile_letters::open_tab(key).is_some();
-        if self.overlay_state.sidebar_editor_open && !sidebar_editor_open {
+        let keyboard_overlay_open =
+            sidebar_editor_open || crate::bookmarks_bar::holds_keyboard(&self.window_id, cx);
+        if self.overlay_state.keyboard_overlay_open && !keyboard_overlay_open {
             cx.defer_in(window, |view, window, cx| {
-                if view.overlay_state.sidebar_editor_open
+                if view.overlay_state.keyboard_overlay_open
                     || window
                         .focused(cx)
                         .is_some_and(|focus| focus.is_rendered(window))
@@ -5740,7 +5737,7 @@ impl BrowserWindowView {
                 }
             });
         }
-        self.overlay_state.sidebar_editor_open = sidebar_editor_open;
+        self.overlay_state.keyboard_overlay_open = keyboard_overlay_open;
         let install = self.host.extension_install(&self.window_id);
         let pin_open = self.host.pin_dialog_open(&self.window_id);
         let window_dialog = self.confirm_close || install.is_some() || pin_open;
@@ -5798,26 +5795,27 @@ impl BrowserWindowView {
                 crate::primitives::hover_fill::note_overlay_closed(self.gpui_window);
         }
         let report_sheet = self.report_sheet(window, cx);
-        let mut ui = self.ui.clone().with_scale(window);
-        ui.zoom_bubble = self.site.zoom_bubble;
-        ui.snapshot_epoch = window.view_cache_epoch();
-        ui.a11y_active = window.is_a11y_active();
-        let kept = self.sidebar_state.clone().filter(|_| !layout.sidebar_field);
+        self.ui.zoom_bubble = self.site.zoom_bubble;
+        self.ui.note_window(window);
+        let ui = &self.ui;
+        let kept = self.sidebar_state.clone();
         let sections = match &kept {
             Some((_, sections)) => Rc::clone(sections),
             None => crate::sidebar::model::shared_sections(&state, self.window_id.as_str()),
         };
+        self.look.preview_chrome(&state, cx, &mut self.preview_look);
+        let look = self.preview_look.as_deref().unwrap_or(&self.look);
         let chrome = Chrome {
             drag_source: Default::default(),
             memo: Default::default(),
             state: &state,
             window: &browser,
-            look: &self.look,
-            p: &self.look.p,
+            look,
+            p: &look.p,
             layout: &layout,
             emit: &self.emit,
             host: &host,
-            ui: &ui,
+            ui,
             active: active.as_ref(),
             rename_input: &self.rename_input,
             sections: &sections,
@@ -5869,7 +5867,7 @@ impl BrowserWindowView {
                 });
             });
         }
-        let p = self.look.p;
+        let p = look.p;
         let card = layout.card;
         let page = layout.page();
         if !self.dock_moving(now)
@@ -6187,7 +6185,7 @@ impl BrowserWindowView {
                         this.child(gpui::hot_call!(
                             crate::content::toolbar::toolbar,
                             &chrome,
-                            card,
+                            tab_strip::peeked_card(card, strip_cover),
                             Some(height),
                         ))
                     })
@@ -6305,8 +6303,8 @@ impl BrowserWindowView {
         } else {
             Vec::new()
         };
-        let body = div()
-            .id("browser-window")
+        let root = div().id("browser-window");
+        let body = crate::sidebar::drag::track_cross_window(root, &chrome)
             .key_context(
                 match (
                     page_full,
@@ -6411,14 +6409,17 @@ impl BrowserWindowView {
                 active_id.as_ref().filter(|_| !root_replaced),
                 |this, tab| {
                     let pane = self.active_pane(page, tab);
-                    this.children(self.overlays.render(
-                        &chrome,
-                        pane,
-                        tab,
-                        &pane_overlay,
-                        now,
-                        &self.overlay_stage,
-                    ))
+                    let undimmable = self.peek_motion.motion().warping();
+                    this.when(!undimmable, |this| {
+                        this.children(self.overlays.render(
+                            &chrome,
+                            pane,
+                            tab,
+                            &pane_overlay,
+                            now,
+                            &self.overlay_stage,
+                        ))
+                    })
                     .children(self.swipe.render(&chrome, pane, swipe_closes, now))
                     .children(self.other_pane_marks(
                         &chrome,
@@ -6471,16 +6472,16 @@ impl BrowserWindowView {
                 }),
             )
             .when_some(
-                active.as_ref().filter(|_| stock_shown).and_then(|tab| {
-                    crate::site::render::page_layer(
-                        &chrome,
-                        &self.site,
-                        page,
-                        tab,
-                        sidebar_toggle,
-                        is_new_tab_page(Some(tab)),
-                    )
-                }),
+                self.prompt_target(&chrome, page, active.as_deref(), stock_shown)
+                    .and_then(|(tab, at)| {
+                        crate::site::render::page_layer(
+                            &chrome,
+                            &self.site,
+                            at,
+                            tab,
+                            sidebar_toggle,
+                        )
+                    }),
                 |this, prompts| this.child(prompts),
             )
             .when_some(peek_tab.as_ref(), |this, tab| {

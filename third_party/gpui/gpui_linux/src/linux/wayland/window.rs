@@ -34,7 +34,9 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
-use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+use crate::linux::{
+    Globals, Output, PendingActivation, WaylandClientStatePtr, WindowMoveStart, get_window,
+};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
@@ -1200,6 +1202,15 @@ impl WaylandWindow {
 }
 
 impl WaylandWindowStatePtr {
+    pub(crate) fn begin_window_move(&self, press: Option<u32>) {
+        let state = self.state.borrow();
+        let serial =
+            press.unwrap_or_else(|| state.client.get_serial(SerialKind::MousePress).as_raw());
+        if let Some(toplevel) = state.surface_state.toplevel() {
+            toplevel._move(&state.globals.seat, serial);
+        }
+    }
+
     pub(crate) fn is_floating(&self) -> bool {
         self.state.borrow().role.parented
     }
@@ -1230,6 +1241,13 @@ impl WaylandWindowStatePtr {
             toplevel.set_parent(Some(&parent_toplevel));
         }
         state.parent = Some(parent);
+    }
+
+    pub(crate) fn pointer_target(&self, position: Point<Pixels>) -> Option<gpui::PointerTarget> {
+        let state = self.state.borrow();
+        Bounds::new(Point::default(), state.bounds.size)
+            .contains(&position)
+            .then_some((state.handle, position))
     }
 
     pub fn handle(&self) -> AnyWindowHandle {
@@ -1634,6 +1652,7 @@ impl WaylandWindowStatePtr {
             .map(|v| f32::from(v) as i32)
             .map_size(|v| if v <= 0 { 1 } else { v });
 
+            self.native_views.stage_parent_geometry();
             state.surface_state.set_geometry(
                 window_geometry.origin.x,
                 window_geometry.origin.y,
@@ -1992,6 +2011,7 @@ impl WaylandWindowStatePtr {
             {
                 return;
             }
+            self.native_views.stage_parent_geometry();
             if let Some(size) = size {
                 state.bounds.size = size;
             }
@@ -2289,6 +2309,9 @@ impl PlatformWindow for WaylandWindow {
         .map(|v| f32::from(v) as i32)
         .map_size(|v| if v <= 0 { 1 } else { v });
 
+        if size != state.bounds.size || state.redraw_requested {
+            self.0.native_views.stage_parent_geometry();
+        }
         state.surface_state.set_geometry(
             window_geometry.origin.x,
             window_geometry.origin.y,
@@ -2717,15 +2740,20 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn start_window_move(&self) {
-        let state = self.borrow();
-        let serial = state.client.get_serial(SerialKind::MousePress);
-        if let Some(toplevel) = state.surface_state.toplevel() {
-            toplevel._move(&state.globals.seat, serial.as_raw());
+        let client = self.borrow().client.clone();
+        if let WindowMoveStart::Now(press) = client.window_move_start() {
+            self.0.begin_window_move(press);
         }
     }
 
-    fn pointer_after_release(&self) -> Option<Receiver<Option<gpui::PointerTarget>>> {
-        self.borrow().client.pointer_after_release()
+    fn start_held_window_move(&self) {
+        let client = self.borrow().client.clone();
+        self.0.begin_window_move(client.held_window_move_press());
+    }
+
+    fn start_tab_drag(&self) -> Option<Receiver<Option<gpui::PointerTarget>>> {
+        let state = self.borrow();
+        state.client.start_tab_drag(&state.surface)
     }
 
     fn can_start_external_drag(&self) -> bool {
