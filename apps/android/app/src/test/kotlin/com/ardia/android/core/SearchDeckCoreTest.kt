@@ -93,7 +93,7 @@ class SearchDeckCoreTest {
     }
 
     @Test
-    fun privateCardsFollowSwipeRecencyAfterSelectingAnOlderTab() = runBlocking {
+    fun privateCardsFollowCoreDeckOrderAfterSelectingAnOlderTab() = runBlocking {
         val core = core()
         try {
             val tabs = core.tabs()
@@ -103,8 +103,13 @@ class SearchDeckCoreTest {
             val third = checkNotNull(tabs.apply(open("https://c.example/", true), 4L).opened).id
             tabs.apply(TabAction.Select(first), 5L)
             val snapshot = tabs.snapshot()
-            assertEquals(listOf(first, second, third), snapshot.privates.map { it.id })
-            assertEquals(listOf(second, third, first), snapshot.visibleTabs(true) { tabs.deckOrder() }.map { it.id })
+            val expected = listOf(first, second, third)
+            assertEquals(expected, snapshot.privates.map { it.id })
+            assertEquals(expected, tabs.deckOrder().filter { it.isPrivate }.map { it.id })
+            assertEquals(expected, snapshot.visibleTabs(true) { tabs.deckOrder() }.map { it.id })
+            val customOrder = listOf(snapshot.open.single(), snapshot.privates[1], snapshot.privates[2], snapshot.privates[0])
+            assertEquals(listOf(second, third, first), snapshot.visibleTabs(true) { customOrder }.map { it.id })
+            assertEquals(expected, snapshot.visibleTabs(true) { error("unavailable") }.map { it.id })
         } finally {
             core.close()
         }
