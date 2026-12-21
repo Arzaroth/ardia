@@ -909,9 +909,9 @@ const treeOf = (selection) => {
   const result = spawnSync("cargo", ["tree", "--offline", "--locked", ...selection, "-e", "normal,build,dev", "--target", "aarch64-apple-darwin", "--prefix", "none", "-f", "{p}|{f}"], { cwd: path.join(here, "..", ".."), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return result.status === 0 ? new Set(result.stdout.replaceAll(" (*)", "").replaceAll(" (proc-macro)", "").split("\n").filter(Boolean)) : null;
 };
-const workspaceTree = hasCargo ? treeOf(["--workspace"]) : null;
+const workspaceTree = onMac && hasCargo ? treeOf(["--workspace"]) : null;
 
-test("a focused build with ardia-test-features resolves the features the workspace snapshot was built with", { skip: !workspaceTree && "needs cargo and a filled registry cache" }, () => {
+test("a focused build with ardia-test-features resolves the features the workspace snapshot was built with", { skip: !workspaceTree && "needs a Mac, whose host features it compares, with cargo and a filled registry cache" }, () => {
   for (const crate of ["ardia-app", "ardia-ui", "ardia-state"]) {
     const extra = [...treeOf(["-p", crate, "-p", "ardia-test-features"])].filter((entry) => !workspaceTree.has(entry));
     assert.deepEqual(extra, [], `${crate} would compile these again on a warm target`);
