@@ -75,7 +75,6 @@ function envFor(base) {
     GPUI_CHECKS_RUNTIME_SHADERS: "0",
     ARDIA_WARM_MIN_FREE_GB: "0",
     ARDIA_WARM_FLOOR_GB: "0",
-    ARDIA_BUILD_FOLDER_IDLE_HOURS: "0",
   };
 }
 
@@ -898,12 +897,12 @@ test("--sync on a volume below --min-free-gb exits 0 with one reason line and st
   assert.equal(readMeta(path.join(env.ARDIA_WARM_ROOT, "test")).sha, SHA);
 });
 
-function guardedSync(base, { command, floorGiB = 0, freeBytes = () => 500 * GIB, run = defaultRun }) {
+function guardedSync(base, { command, floorGiB = 0, freeBytes = () => 500 * GIB, run = defaultRun, ...extra }) {
   const env = envFor(base);
   const { main } = makeCargoRepo(base);
   makeSnapshot(env.ARDIA_WARM_ROOT, "test");
   const logs = [];
-  const sync = () => syncWarm({ repo: main, fetch: false, env, home: base, commandsFor: () => [command], run, available: () => true, shadersNeeded: () => false, floorGiB, freeBytes, log: (line) => logs.push(line) });
+  const sync = () => syncWarm({ repo: main, fetch: false, env, home: base, commandsFor: () => [command], run, available: () => true, shadersNeeded: () => false, floorGiB, freeBytes, log: (line) => logs.push(line), ...extra });
   return { env, main, logs, sync };
 }
 
@@ -999,4 +998,59 @@ test("sync publishes a snapshot without the debug objects earlier builds left", 
   write(path.join(out(snapshot), unit), `/x/${unit}.cgu.new1.rcgu.o\0`);
   assert.deepEqual(sync().built, ["test"]);
   assert.deepEqual(listing(out(snapshot)), [unit, `${unit}.cgu.new1.rcgu.o`]);
+});
+
+test("the guard is told which sync owns it", () => {
+  const seen = path.join(fresh("owner"), "args");
+  fs.mkdirSync(path.dirname(seen));
+  const node = fakeTool(path.dirname(seen), "node", `printf '%s' "$2" >"${seen}"`);
+  const real = process.execPath;
+  process.execPath = path.join(node, "node");
+  try {
+    defaultRun(["build"], { cwd: root, env: process.env, guard: { volume: root, floorBytes: 0, cleanup: [] } });
+  } finally {
+    process.execPath = real;
+  }
+  assert.equal(JSON.parse(fs.readFileSync(seen, "utf8")).owner, process.pid);
+});
+
+test("a failed publish is an error even on a full disk, says what changed, and leaves a snapshot in place", { skip: !onMac && "APFS clones need macOS" }, () => {
+  const full = () => 1 * GIB;
+  const failing = (matches) => (from, to) => {
+    if (matches(to)) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    fs.renameSync(from, to);
+  };
+  const swap = guardedSync(fresh("swap-fails"), { command: ["true"], floorGiB: 20, freeBytes: full, minFreeGiB: 0, run: (command, options) => defaultRun(command, { ...options, guard: null }), rename: failing((to) => path.basename(to) === "test") });
+  const snapshot = path.join(swap.env.ARDIA_WARM_ROOT, "test");
+  let restores = 0;
+  const once = guardedSync(fresh("swap-fails-once"), { command: ["true"], floorGiB: 20, freeBytes: full, minFreeGiB: 0, run: (command, options) => defaultRun(command, { ...options, guard: null }), rename: failing((to) => path.basename(to) === "test" && restores++ === 0) });
+  assert.throws(once.sync, /couldn't publish test: ENOSPC.*; nothing published changed/);
+  assert.equal(readMeta(path.join(once.env.ARDIA_WARM_ROOT, "test")).sha, SHA, "the snapshot that was there is put back");
+  assert.throws(swap.sync, /couldn't publish test/);
+  assert.equal(fs.existsSync(snapshot), false, "it couldn't be put back either");
+  reapOrphans({ root: swap.env.ARDIA_WARM_ROOT, alive: () => false, self: 1, log: quiet });
+  assert.equal(readMeta(snapshot).sha, SHA, "the next sync puts it back");
+});
+
+test("a stamp that can't be written fails the sync and names the snapshot and app that did change", { skip: !onMac && "APFS clones need macOS" }, () => {
+  const base = fresh("stamp-fails");
+  const env = envFor(base);
+  const { main } = makeCargoRepo(base);
+  const stamp = `${env.ARDIA_WARM_MAIN_APP}.sha`;
+  const run = (command, options) => {
+    if (command[0] === "git") return defaultRun(command, { ...options, guard: null });
+    write(path.join(options.guard.cleanup[1], "Ardia.app", "Contents", "Info.plist"), "new");
+  };
+  const rename = (from, to) => {
+    fs.renameSync(from, to);
+    if (to.includes("main.app.partial")) write(path.join(stamp, "in", "the", "way"));
+  };
+  const remove = fs.rmSync;
+  const sync = () => syncWarm({ repo: main, profiles: ["release"], app: true, fetch: false, env, home: base, commandsFor: () => [["build"]], run, rename, available: () => true, shadersNeeded: () => false, floorGiB: 20, minFreeGiB: 0, freeBytes: () => 1 * GIB, log: quiet });
+  fs.rmSync = (target, options) => (target === stamp ? undefined : remove(target, options));
+  try {
+    assert.throws(sync, (error) => /couldn't publish release: EISDIR/.test(error.message) && /already changed: the release snapshot is now .+main\.app has no stamp, .+main\.app is the new app/.test(error.message));
+  } finally {
+    fs.rmSync = remove;
+  }
 });

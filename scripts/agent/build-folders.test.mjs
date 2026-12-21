@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { withKernelLock } from "../lib/worktree-deps.mjs";
-import { BusyTargetError, LAST_USED, idleHoursFrom, lastUsedMs, listFolders, markUsed, measureBlocks, openPaths, pruneStaleObjects, reclaimFolders, staleObjects, withIdleTarget } from "./build-folders-lib.mjs";
+import { BusyTargetError, lastUsedMs, listFolders, measureBlocks, openPaths, pruneStaleObjects, staleObjects, usablePython, withIdleTarget } from "./build-folders-lib.mjs";
 
 const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "build-folders");
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "build-folders-")));
@@ -19,7 +19,6 @@ const write = (file, text = "x") => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
 };
-const quiet = () => {};
 
 function folder(home, name) {
   const dir = path.join(home, name);
@@ -27,82 +26,6 @@ function folder(home, name) {
   write(path.join(dir, "debug", "build", "ui", "out"), "y".repeat(64 * 1024));
   return dir;
 }
-const later = (hours) => () => Date.now() + hours * HOUR;
-const reclaim = (home, options = {}) => reclaimFolders({ home, now: later(7), open: () => [], log: quiet, ...options });
-
-test("only idle agent build folders go; warm snapshots, other folders and links stay", () => {
-  const home = fresh();
-  const remote = folder(home, "ardia-remote/target/wt");
-  const kept = [folder(home, "ardia/target/warm-main"), folder(home, "ardia/target/debug"), folder(home, "elsewhere")];
-  write(path.join(home, "ardia-remote", "target", "notes", "plan.md"));
-  fs.symlinkSync(kept[2], path.join(home, "ardia-remote", "target", "link"));
-  assert.deepEqual(reclaim(home, { dryRun: true }).removed, []);
-  assert.equal(fs.existsSync(remote), true);
-  assert.deepEqual(reclaim(home).removed, [remote]);
-  assert.equal(fs.existsSync(remote), false);
-  for (const dir of [...kept, path.join(home, "ardia-remote", "target", "notes", "plan.md"), path.join(home, "ardia-remote", "target", "link")]) assert.equal(fs.existsSync(dir), true, dir);
-});
-
-test("a folder used within the limit, held open, or that lsof can't vouch for stays", () => {
-  const home = fresh();
-  const dir = folder(home, "ardia-remote/target/wt");
-  assert.match(reclaim(home, { now: later(5) }).folders[0].keep, /used in the last 6 h/);
-  assert.match(reclaim(home, { open: () => [path.join(dir, "debug", "ui-test")] }).folders[0].keep, /holds it open/);
-  assert.match(reclaim(home, { open: () => null }).folders[0].keep, /can't tell/);
-  assert.equal(fs.existsSync(path.join(dir, "CACHEDIR.TAG")), true);
-});
-
-test("a process that opens the folder after the first check gets it back untouched", () => {
-  const home = fresh();
-  const dir = folder(home, "ardia-remote/target/wt");
-  let calls = 0;
-  const open = () => (calls++ < 2 ? [] : fs.readdirSync(path.dirname(dir)).map((name) => path.join(path.dirname(dir), name, "debug", "lib.rlib")));
-  assert.deepEqual(reclaim(home, { open }).removed, []);
-  assert.equal(calls, 3);
-  assert.deepEqual(fs.readdirSync(path.dirname(dir)), ["wt"]);
-  assert.equal(fs.existsSync(path.join(dir, "CACHEDIR.TAG")), true);
-});
-
-test("what a killed reclaim set aside goes next time, unless that reclaim still runs", () => {
-  const home = fresh();
-  const left = folder(home, "ardia-remote/target/.reclaiming-999991-wt");
-  reclaim(home, { alive: () => true });
-  assert.equal(fs.existsSync(left), true);
-  reclaim(home, { alive: () => false });
-  assert.equal(fs.existsSync(left), false);
-});
-
-test("a write to an old folder's marker or a crate's incremental folder counts as use", () => {
-  const dir = folder(fresh(), "ardia-remote/target/wt");
-  write(path.join(dir, "debug", "incremental", "ui-1", "s-1", "dep"));
-  markUsed(dir);
-  const usedAt = (touched, field) => lastUsedMs(dir, { statOf: (file) => ({ mtimeMs: 1, ctimeMs: 1, birthtimeMs: 1, isDirectory: () => fs.statSync(file).isDirectory(), ...(file === touched && { [field]: 9 }) }) });
-  assert.equal(usedAt(null), 1);
-  for (const field of ["mtimeMs", "ctimeMs", "birthtimeMs"]) assert.equal(usedAt(path.join(dir, "debug", "incremental", "ui-1"), field), 9);
-  assert.equal(usedAt(path.join(dir, LAST_USED), "mtimeMs"), 9);
-});
-
-test("a short build that starts and ends after the listing keeps the folder", () => {
-  const home = fresh();
-  const dir = folder(home, "ardia-remote/target/wt");
-  let calls = 0;
-  const open = () => {
-    if (++calls === 2) markUsed(dir);
-    return [];
-  };
-  const result = reclaim(home, { open, now: () => Date.now() + (calls < 2 ? 7 : 0) * HOUR });
-  assert.deepEqual(result.removed, []);
-  assert.match(result.folders[0].keep, /used in the last 6 h/);
-  assert.equal(fs.existsSync(path.join(dir, "CACHEDIR.TAG")), true);
-});
-
-test("the idle limit is 6 h, never under 3, and 0 in the environment turns the sweep off", () => {
-  assert.equal(idleHoursFrom({}), 6);
-  assert.equal(idleHoursFrom({ ARDIA_BUILD_FOLDER_IDLE_HOURS: "0" }), 0);
-  assert.equal(idleHoursFrom({}, "12"), 12);
-  for (const hours of ["0", "1", "soon"]) assert.throws(() => idleHoursFrom({}, hours), RangeError);
-  assert.equal(spawnSync(process.execPath, [cli, "--reclaim", "--idle-hours", "1"], { env: { ...process.env, HOME: fresh() } }).status, 64);
-});
 
 test("lsof sees this process's open files", { skip: spawnSync("lsof", ["-v"]).error && "needs lsof" }, () => {
   const file = path.join(fresh(), "held");
@@ -126,7 +49,7 @@ test("pruning keeps the objects the artifact names, whatever their age, and ever
   assert.deepEqual(fs.readdirSync(out).sort(), ["other-0123456789abcdef.a.g1.rcgu.o", unit, object("g2"), object("g2", "b")].sort());
 });
 
-test("unique blocks leave out what a clone or a hard link elsewhere still holds", { skip: !onMac && "APFS clones need macOS" }, () => {
+test("unique blocks leave out what a clone or a hard link elsewhere still holds", { skip: (!onMac && "APFS clones need macOS") || (!usablePython() && "needs python3") }, () => {
   const home = fresh();
   const size = 1024 * 1024;
   const one = path.join(home, "one");
@@ -135,7 +58,7 @@ test("unique blocks leave out what a clone or a hard link elsewhere still holds"
   write(path.join(one, "own"), "q".repeat(size));
   fs.linkSync(path.join(one, "own"), path.join(home, "outside"));
   const measured = measureBlocks([one, path.join(home, "two")]);
-  if (!measured) return;
+  assert.ok(measured, "unique-blocks.py measured nothing");
   assert.deepEqual(measured.roots.map((entry) => entry.unique), [0, 0]);
   assert.equal(measured.roots[0].allocated, 2 * size);
   assert.equal(measured.together.unique, size, "both clones together free the shared megabyte once");
@@ -146,23 +69,74 @@ test("the listing names each folder and deletes nothing", () => {
   const dir = folder(home, "ardia-remote/target/wt");
   const shown = spawnSync(process.execPath, [cli], { env: { ...process.env, HOME: home }, encoding: "utf8" });
   assert.equal(shown.status, 0, shown.stderr);
-  assert.match(shown.stdout, /ardia-remote\/target\/wt \(kept: used in the last 6 h\)\n0 idle folder/);
+  assert.match(shown.stdout, /ardia-remote\/target\/wt \(used in the last 6 h\)\n0 idle folder/);
   assert.equal(listFolders({ home }).length, 1);
   assert.equal(fs.existsSync(dir), true);
 });
 
-test("nothing is deleted while cargo holds the folder's lock, and no build can take it during the delete", { skip: !onMac && "needs lsof and flock" }, () => {
+test("the listing knows agent build folders by name and content, and says which are in use", () => {
   const home = fresh();
   const dir = folder(home, "ardia-remote/target/wt");
+  for (const other of ["ardia/target/warm-main", "ardia/target/debug", "elsewhere"]) folder(home, other);
+  write(path.join(home, "ardia-remote", "target", "notes", "plan.md"));
+  fs.symlinkSync(path.join(home, "elsewhere"), path.join(home, "ardia-remote", "target", "link"));
+  const list = (hours, open) => listFolders({ home, now: Date.now() + hours * HOUR, open }).map((entry) => [entry.path, entry.busy]);
+  assert.deepEqual(list(7, []), [[dir, null]]);
+  assert.match(list(5, [])[0][1], /used in the last 6 h/);
+  assert.match(list(7, [path.join(dir, "debug", "ui-test")])[0][1], /holds it open/);
+  assert.match(list(7, null)[0][1], /can't tell/);
+});
+
+test("a write to a crate's incremental folder counts as use", () => {
+  const dir = folder(fresh(), "ardia-remote/target/wt");
+  const session = path.join(dir, "debug", "incremental", "ui-1");
+  write(path.join(session, "s-1", "dep"));
+  const usedAt = (field) => lastUsedMs(dir, { statOf: (file) => ({ mtimeMs: 1, ctimeMs: 1, birthtimeMs: 1, isDirectory: () => fs.statSync(file).isDirectory(), ...(file === session && { [field]: 9 }) }) });
+  assert.equal(usedAt("none"), 1);
+  for (const field of ["mtimeMs", "ctimeMs", "birthtimeMs"]) assert.equal(usedAt(field), 9);
+});
+
+function stale(dir) {
+  const out = path.join(dir, "debug", "build", "ui", "h", "out");
+  write(path.join(out, object("old")));
+  write(path.join(out, object("new")));
+  write(path.join(out, unit), `/t/${object("new")}\0`);
+  return path.join(out, object("old"));
+}
+const prune = (dir) => spawnSync(process.execPath, [cli, "--prune", dir], { encoding: "utf8" });
+
+test("--prune deletes nothing while cargo holds the folder's lock, and holds that lock itself while it deletes", { skip: !onMac && "needs lsof and flock" }, () => {
+  const dir = folder(fresh(), "ardia-remote/target/wt");
+  const old = stale(dir);
   const lock = path.join(dir, "debug", ".cargo-lock");
   write(lock, "");
-  const locked = (file) => spawnSync("perl", ["-e", 'use Fcntl ":flock"; open(my $f, "<", $ARGV[0]) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)', file]).status === 1;
-  withKernelLock(lock, () => {
-    assert.throws(() => withIdleTarget(dir, () => assert.fail("ran")), BusyTargetError);
-    assert.match(reclaim(home).folders[0].keep, /a cargo build holds it/);
-    assert.equal(spawnSync(process.execPath, [cli, "--prune", dir]).status, 75);
-  });
-  assert.equal(fs.existsSync(dir), true);
-  assert.equal(withIdleTarget(dir, () => locked(lock)), true, "the lock is held while the action runs, and its own holder doesn't count as use");
-  assert.throws(() => withIdleTarget(dir, () => assert.fail("ran"), { open: () => [path.join(dir, "debug", "ui-test")] }), /holds it open/);
+  const taken = () => spawnSync("perl", ["-e", 'use Fcntl ":flock"; open(my $f, "<", $ARGV[0]) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)', lock]).status === 1;
+  withKernelLock(lock, () => assert.equal(prune(dir).status, 75));
+  assert.equal(fs.existsSync(old), true);
+  assert.equal(withIdleTarget(dir, taken), true, "the lock is held while the action runs, and its own holder doesn't count as use");
+  assert.throws(() => withIdleTarget(dir, () => assert.fail("ran"), { open: () => [path.join(dir, "debug", "ui-test")] }), BusyTargetError);
+  assert.equal(prune(dir).status, 0);
+  assert.equal(fs.existsSync(old), false);
+});
+
+test("a cargo lock that can't be opened counts as in use; an error from the action itself comes through", { skip: (!onMac || process.getuid() === 0) && "needs lsof and a user who can be refused" }, () => {
+  const dir = folder(fresh(), "ardia-remote/target/wt");
+  const old = stale(dir);
+  assert.throws(() => withIdleTarget(dir, () => { throw new TypeError("mine"); }), TypeError);
+  const lock = path.join(dir, "debug", ".cargo-lock");
+  write(lock, "");
+  fs.chmodSync(lock, 0o400);
+  const refused = prune(dir);
+  assert.equal(refused.status, 75, refused.stderr);
+  assert.match(refused.stderr, /cargo lock can't be taken/);
+  assert.equal(fs.existsSync(old), true);
+});
+
+test("--prune refuses a folder that isn't a cargo target, and skips a missing or empty one", () => {
+  const home = fresh();
+  const old = stale(path.join(home, "mine"));
+  assert.equal(prune(path.join(home, "mine")).status, 64);
+  assert.equal(fs.existsSync(old), true);
+  fs.mkdirSync(path.join(home, "empty"));
+  for (const name of ["empty", "missing"]) assert.equal(prune(path.join(home, name)).status, 0);
 });

@@ -457,10 +457,17 @@ function writeMetaFiles(dir, meta, sources, relocated) {
   fs.writeFileSync(path.join(dir, META), `${JSON.stringify(meta, null, 2)}\n`);
 }
 
-function swapInto(staging, final) {
+function swapInto(staging, final, { rename = fs.renameSync, swapped = () => {} } = {}) {
   const old = `${final}.old-${process.pid}-${randomBytes(4).toString("hex")}`;
-  if (lstatOrNull(final)) fs.renameSync(final, old);
-  fs.renameSync(staging, final);
+  const replacing = Boolean(lstatOrNull(final));
+  if (replacing) rename(final, old);
+  try {
+    rename(staging, final);
+  } catch (error) {
+    if (replacing) rename(old, final);
+    throw error;
+  }
+  swapped();
   fs.rmSync(old, { recursive: true, force: true });
 }
 
@@ -525,7 +532,7 @@ function formatGiB(bytes) {
 export class LowDiskError extends Error {}
 
 export function defaultRun(command, { cwd, env, guard = null }) {
-  const argv = guard ? [process.execPath, DISK_GUARD, JSON.stringify({ command, ...guard })] : command;
+  const argv = guard ? [process.execPath, DISK_GUARD, JSON.stringify({ command, owner: process.pid, ...guard })] : command;
   const result = spawnSync(argv[0], argv.slice(1), { cwd, env, stdio: "inherit" });
   if (guard && result.status === LOW_DISK_STATUS) throw new LowDiskError(`${command.join(" ")} was stopped`);
   if (result.error) throw new Error(`${command.join(" ")} didn't start: ${result.error.message}`);
@@ -582,7 +589,6 @@ export function syncWarm({
   floorGiB = null,
   freeBytes = freeBytesOn,
   alive = processAlive,
-  reclaim = () => {},
   prune = pruneStaleObjects,
 }) {
   const paths = warmPaths(env, home);
@@ -590,7 +596,6 @@ export function syncWarm({
   const headroomGiB = minFreeGiBFrom(env, minFreeGiB);
   const floor = floorGiBFrom(env, floorGiB);
   reapOrphans({ root: paths.root, alive, log });
-  reclaim();
   const cargoEnv = withCargoPath(env);
   if (fetch) run(["git", "-C", repo, "fetch", "--quiet", "origin", "main"], { cwd: repo, env: cargoEnv });
   const sha = resolveSha("origin/main", { cwd: repo });
@@ -639,10 +644,19 @@ export function syncWarm({
     fs.rmSync(path.join(staging, META), { force: true });
     const appOut = path.join(paths.root, `.app-${process.pid}`);
     const startedMs = now();
+    const changed = [];
+    let publishing = false;
     try {
       for (const command of commandsFor(profile, { appOut, runtimeShaders, shaderFlags })) {
         log(`warm-main: ${profile}: ${command.join(" ")}`);
-        run(command, { cwd: paths.worktree, env: { ...buildEnv, CARGO_TARGET_DIR: staging }, guard: { volume: paths.root, floorBytes: floor * GIB, cleanup: [staging, appOut] } });
+        try {
+          run(command, { cwd: paths.worktree, env: { ...buildEnv, CARGO_TARGET_DIR: staging }, guard: { volume: paths.root, floorBytes: floor * GIB, cleanup: [staging, appOut] } });
+        } catch (error) {
+          const free = floor > 0 ? freeBytes(paths.root) : Infinity;
+          if (!(error instanceof LowDiskError) && free >= floor * GIB) throw error;
+          log(`warm-main: stopped building ${profile}: ${formatGiB(free)} GiB free on the volume of ${paths.root}, and a build must leave ${floor} GiB; removed its staging folder and kept the current snapshot (ARDIA_WARM_FLOOR_GB or --floor-gb moves the floor, 0 turns it off)`);
+          return { sha, built: done, upToDate: false, lowDisk: { profile, freeBytes: free, floorGiB: floor, duringBuild: true } };
+        }
       }
       const pruned = prune(staging);
       if (pruned.files) log(`warm-main: ${profile}: ${describePrune(pruned, "the snapshot")}`);
@@ -653,7 +667,8 @@ export function syncWarm({
         recordSources(paths.worktree),
         relocatedSources({ target: staging, worktree: paths.worktree }),
       );
-      swapInto(staging, final);
+      publishing = true;
+      swapInto(staging, final, { rename, swapped: () => changed.push(`the ${profile} snapshot is now ${sha.slice(0, 12)}`) });
       if (app && profile === "release") {
         const built = path.join(appOut, "Ardia.app");
         if (!lstatOrNull(built)) throw new Error(`the release build left no ${built}`);
@@ -662,16 +677,15 @@ export function syncWarm({
         fs.rmSync(appStaging, { recursive: true, force: true });
         moveTree(built, appStaging, { rename });
         fs.rmSync(paths.appSha, { force: true });
-        swapInto(appStaging, paths.app);
+        changed.push(`${paths.app} has no stamp`);
+        swapInto(appStaging, paths.app, { swapped: () => changed.push(`${paths.app} is the new app`) });
         fs.writeFileSync(paths.appSha, `${sha}\n`);
       }
       done.push(profile);
       log(`warm-main: ${profile} snapshot now matches ${sha.slice(0, 12)} (${Math.round((now() - startedMs) / 1000)} s)`);
     } catch (error) {
-      const free = floor > 0 ? freeBytes(paths.root) : Infinity;
-      if (!(error instanceof LowDiskError) && free >= floor * GIB) throw error;
-      log(`warm-main: stopped building ${profile}: ${formatGiB(free)} GiB free on the volume of ${paths.root}, and a build must leave ${floor} GiB; removed its staging folder and kept the current snapshot (ARDIA_WARM_FLOOR_GB or --floor-gb moves the floor, 0 turns it off)`);
-      return { sha, built: done, upToDate: false, lowDisk: { profile, freeBytes: free, floorGiB: floor, duringBuild: true } };
+      if (!publishing) throw error;
+      throw new Error(`couldn't publish ${profile}: ${error.message}; ${changed.length ? `already changed: ${changed.join(", ")}` : "nothing published changed"}`, { cause: error });
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
       fs.rmSync(appOut, { recursive: true, force: true });

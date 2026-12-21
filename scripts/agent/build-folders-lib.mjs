@@ -3,17 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { LockHeldError, withKernelLock } from "../lib/worktree-deps.mjs";
+import { LockUnavailableError, withKernelLock } from "../lib/worktree-deps.mjs";
 
-export const LAST_USED = ".ardia-last-used";
 export const DEFAULT_IDLE_HOURS = 6;
-export const MIN_IDLE_HOURS = 3;
 const HOUR_MS = 3_600_000;
 const GIB = 1024 ** 3;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const UNIQUE_BLOCKS = path.join(here, "..", "lib", "unique-blocks.py");
-const LOCKED = path.join(here, "locked");
-const RECLAIMING = /^\.reclaiming-(\d+)-(.+)$/;
 const OBJECT = /^(.+-[0-9a-f]{16})\..+\.([0-9a-z]+)\.rcgu\.o$/;
 const OBJECT_SUFFIX = Buffer.from(".rcgu.o");
 const SKIPPED = new Set(["incremental", ".fingerprint"]);
@@ -137,7 +133,7 @@ export function agentFolderRoots(home = os.homedir()) {
   ];
 }
 
-function isCargoTarget(dir) {
+export function isCargoTarget(dir) {
   return ["CACHEDIR.TAG", ".rustc_info.json", ".warm-main.json"].some((name) => lstatOrNull(path.join(dir, name)));
 }
 
@@ -151,10 +147,6 @@ export function lastUsedMs(dir, { statOf = lstatOrNull } = {}) {
   };
   visit(dir, 0);
   return newest;
-}
-
-export function markUsed(target) {
-  if (lstatOrNull(target)?.isDirectory()) fs.writeFileSync(path.join(target, LAST_USED), "");
 }
 
 export function openPaths() {
@@ -198,101 +190,26 @@ export function withIdleTarget(target, action, { open = openPaths } = {}) {
   try {
     return take(cargoLocks(real));
   } catch (error) {
-    if (error instanceof LockHeldError) throw new BusyTargetError("a cargo build holds it");
+    if (error instanceof LockUnavailableError) throw new BusyTargetError(`its cargo lock can't be taken (${error.message})`);
     throw error;
   }
 }
 
 const holds = (open, dir) => open.some((file) => file === dir || file.startsWith(`${dir}/`));
 
-export function idleHoursFrom(env = process.env, override = null) {
-  const source = override !== null ? "--idle-hours" : "ARDIA_BUILD_FOLDER_IDLE_HOURS";
-  const text = override ?? env.ARDIA_BUILD_FOLDER_IDLE_HOURS ?? "";
-  if (String(text).trim() === "") return DEFAULT_IDLE_HOURS;
-  const hours = Number(text);
-  if (hours === 0 && override === null) return 0;
-  if (!Number.isFinite(hours) || hours < MIN_IDLE_HOURS) throw new RangeError(`${source} takes ${MIN_IDLE_HOURS} hours or more, not ${JSON.stringify(String(text))}`);
-  return hours;
-}
-
-function renameUnderSlot(slot, from, to) {
-  const result = spawnSync(LOCKED, [slot, "--wait", "0", "--", "/bin/mv", "-n", from, to], { encoding: "utf8" });
-  return result.status === 0 && Boolean(lstatOrNull(to));
-}
-
-function setAside(folder, aside) {
-  const slot = /^agent-run-(cargo-(?:build|check)-\d{1,2})$/.exec(folder.name)?.[1];
-  if (slot) return renameUnderSlot(slot, folder.path, aside);
-  try {
-    fs.renameSync(folder.path, aside);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function pidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-
-export function listFolders({ home = os.homedir(), idleHours = DEFAULT_IDLE_HOURS, now = Date.now(), open = openPaths(), alive = pidAlive } = {}) {
+export function listFolders({ home = os.homedir(), idleHours = DEFAULT_IDLE_HOURS, now = Date.now(), open = openPaths() } = {}) {
   const folders = [];
   for (const root of agentFolderRoots(home)) {
-    if (!lstatOrNull(root.dir)?.isDirectory()) continue;
     for (const entry of entriesOf(root.dir)) {
-      const leftover = RECLAIMING.exec(entry.name);
-      if (!entry.isDirectory() || !(leftover || root.accepts(entry.name))) continue;
       const dir = path.join(root.dir, entry.name);
-      if (leftover) {
-        if (!alive(Number(leftover[1]))) folders.push({ path: dir, name: entry.name, leftover: true, idleMs: null, keep: open && !holds(open, dir) ? null : "a process holds it open" });
-        continue;
-      }
-      if (!isCargoTarget(dir)) continue;
+      if (!entry.isDirectory() || !root.accepts(entry.name) || !isCargoTarget(dir)) continue;
       const idleMs = Math.max(0, now - lastUsedMs(dir));
-      let keep = null;
-      if (idleMs < idleHours * HOUR_MS) keep = `used in the last ${idleHours} h`;
-      else if (!open) keep = "lsof can't tell whether a process holds it open";
-      else if (holds(open, fs.realpathSync(dir)) || holds(open, dir)) keep = "a process holds it open";
-      folders.push({ path: dir, name: entry.name, leftover: false, idleMs, keep });
+      let busy = null;
+      if (idleMs < idleHours * HOUR_MS) busy = `used in the last ${idleHours} h`;
+      else if (!open) busy = "lsof can't tell whether a process holds it open";
+      else if (holds(open, fs.realpathSync(dir)) || holds(open, dir)) busy = "a process holds it open";
+      folders.push({ path: dir, name: entry.name, idleMs, busy });
     }
   }
   return folders;
-}
-
-export function reclaimFolders({ home = os.homedir(), idleHours = DEFAULT_IDLE_HOURS, dryRun = false, now = () => Date.now(), open = openPaths, measure = measureBlocks, alive = pidAlive, log = console.log } = {}) {
-  const folders = listFolders({ home, idleHours, now: now(), open: open(), alive });
-  const chosen = folders.filter((folder) => !folder.keep);
-  if (dryRun) return { folders, removed: [], unique: chosen.length ? (measure(chosen.map((folder) => folder.path))?.together.unique ?? null) : 0 };
-  const stillIdle = (folder) => {
-    if (now() - lastUsedMs(folder.path) < idleHours * HOUR_MS) throw new BusyTargetError(`used in the last ${idleHours} h`);
-    return true;
-  };
-  const aside = [];
-  for (const folder of chosen) {
-    const to = folder.leftover ? folder.path : path.join(path.dirname(folder.path), `.reclaiming-${process.pid}-${folder.name}`);
-    try {
-      if (folder.leftover || withIdleTarget(folder.path, () => stillIdle(folder) && setAside(folder, to), { open })) aside.push({ ...folder, aside: to });
-      else folder.keep = "its cargo slot is busy";
-    } catch (error) {
-      if (!(error instanceof BusyTargetError)) throw error;
-      folder.keep = error.message;
-    }
-  }
-  const stillOpen = aside.length ? open() : [];
-  const removable = [];
-  for (const folder of aside) {
-    if (stillOpen && !holds(stillOpen, folder.aside) && !holds(stillOpen, folder.path)) removable.push(folder);
-    else if (!folder.leftover && !lstatOrNull(folder.path)) fs.renameSync(folder.aside, folder.path);
-  }
-  if (!removable.length) return { folders, removed: [], unique: 0 };
-  const blocks = measure(removable.map((folder) => folder.aside))?.together ?? null;
-  for (const folder of removable) fs.rmSync(folder.aside, { recursive: true, force: true, maxRetries: 3 });
-  const size = blocks ? `: ${formatGiB(blocks.unique)} freed (${formatGiB(blocks.allocated)} by du; the rest is shared with folders that stay)` : "";
-  log(`build-folders: removed ${removable.length} idle build folder(s)${size}: ${removable.map((folder) => folder.name).join(", ")}`);
-  return { folders, removed: removable.map((folder) => folder.path), unique: blocks?.unique ?? null };
 }

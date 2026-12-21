@@ -95,3 +95,26 @@ test("otherwise the command's own status comes back and nothing is removed; a fl
   assert.equal(existsSync(root), true);
   assert.equal((await guardCommand({ ...base, command: [join(root, "missing")], freeBytes })).status, 127);
 });
+
+test("free space that can't be read stops the build before its folders go, then the error comes through", { skip }, async () => {
+  const job = growing();
+  const staging = join(root, "staging-unreadable");
+  mkdirSync(staging);
+  const freeBytes = () => {
+    if (!job.ready()) return 20;
+    throw new Error("EIO: statfs");
+  };
+  await assert.rejects(guardCommand({ ...base, command: job.command, floorBytes: 20, cleanup: [staging], freeBytes }), /EIO: statfs/);
+  assert.deepEqual(job.alive(), []);
+  assert.equal(existsSync(staging), false);
+});
+
+test("a guard whose sync died before it started builds nothing and removes that sync's folders", { skip }, async () => {
+  const job = growing();
+  const staging = join(root, "staging-late");
+  mkdirSync(staging);
+  const result = await guardCommand({ ...base, command: job.command, cleanup: [staging], owner: 4242, parent: () => 1 });
+  assert.deepEqual(result, { status: 143, reason: "orphaned" });
+  assert.equal(job.ready(), false);
+  assert.equal(existsSync(staging), false);
+});
