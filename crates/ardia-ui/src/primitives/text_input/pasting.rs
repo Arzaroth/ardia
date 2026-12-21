@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
-use gpui::{App, Context, Window};
+use gpui::{App, AsyncApp, Context, Window};
 
 use super::{
-    EngineClipboard, InlineText, SubmitKind, TextInput, clamp_to_boundary, clipboard_text,
+    EngineClipboard, InlineText, Paste, SubmitKind, TextInput, clamp_to_boundary, clipboard_text,
 };
 
 mod queue;
@@ -85,7 +85,7 @@ fn read_text(text: String) -> PasteRead {
 }
 
 impl TextInput {
-    pub(super) fn paste_clipboard(&mut self, _: &Window, cx: &mut Context<Self>) {
+    pub(super) fn paste_clipboard(&mut self, window: &Window, cx: &mut Context<Self>) {
         let mut reading: Reading = if let Some(engine) = cx.try_global::<EngineClipboard>() {
             let answer = (engine.0)();
             async move { answer.await.map(read_text) }.boxed_local()
@@ -114,7 +114,7 @@ impl TextInput {
         };
         self.pasting.readings.push_back((id, reading));
         if !std::mem::replace(&mut self.pasting.reading, true) {
-            self.read_waiting_pastes(cx);
+            self.read_waiting_pastes(window, cx);
         }
     }
 
@@ -128,28 +128,42 @@ impl TextInput {
         next
     }
 
-    fn read_waiting_pastes(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |input, cx| {
+    fn read_waiting_pastes(&mut self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |input, cx| {
             while let Ok(Some((id, reading))) = input.update(cx, |input, _| input.next_reading()) {
                 let gave_up = cx.background_executor().timer(PASTE_GIVES_UP_AFTER);
                 let answer = match select(reading, gave_up).await {
                     Either::Left((answer, _)) => answer,
                     Either::Right(_) => Some(PasteRead::Failed(PasteProblem::NoAnswer)),
                 };
-                let settled = input.update(cx, |input, cx| input.paste_was_read(id, answer, cx));
+                let settled = input.update_in(cx, |input, window, cx| {
+                    let shown = window.is_action_available_in(&Paste, &input.focus, cx);
+                    input.paste_was_read(id, answer, shown, cx)
+                });
                 if settled.is_err() {
-                    cx.update(|cx| tell(PasteProblem::FieldGone, cx));
+                    let app: &mut AsyncApp = cx;
+                    app.update(|cx| tell(PasteProblem::FieldGone, cx));
                 }
             }
         })
         .detach();
     }
 
-    fn paste_was_read(&mut self, id: u64, answer: Option<PasteRead>, cx: &mut Context<Self>) {
+    fn paste_was_read(
+        &mut self,
+        id: u64,
+        answer: Option<PasteRead>,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.pasting.queue.has(id) {
             return;
         }
-        match Self::settled_read(answer, cx) {
+        let read = match Self::settled_read(answer, cx) {
+            PasteRead::Text(_) if !shown => PasteRead::Failed(PasteProblem::FieldGone),
+            read => read,
+        };
+        match read {
             PasteRead::Failed(problem) => {
                 let seen = self.seen();
                 self.pasting.queue.take(id);

@@ -5306,8 +5306,13 @@ mod tests {
             futures::channel::oneshot::Sender<Option<String>>,
         >::new()));
         let pending = answers.clone();
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = told.clone();
         cx.update(|cx| {
             cx.bind_keys(bindings());
+            cx.set_global(PasteTrouble(std::rc::Rc::new(move |problem, _| {
+                heard.borrow_mut().push(problem)
+            })));
             cx.set_global(EngineClipboard(std::rc::Rc::new(move || {
                 let (send, receive) = futures::channel::oneshot::channel();
                 pending.borrow_mut().push(send);
@@ -5333,6 +5338,7 @@ mod tests {
         let send = answers.borrow_mut().remove(0);
         send.send(Some("late".to_owned())).ok();
         cx.run_until_parked();
+        assert_eq!(*told.borrow(), [PasteProblem::FieldGone]);
         assert_eq!(text_of(&input, cx), "find me");
     }
 
