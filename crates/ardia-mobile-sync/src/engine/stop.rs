@@ -2,6 +2,13 @@ use super::{LocalBrowsing, SyncEngine, SyncJournal};
 use crate::{ChainStatus, LocalFile, SyncError};
 use std::time::Instant;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lifecycle {
+    Active,
+    Retired,
+    Stopped,
+}
+
 impl SyncEngine {
     pub(super) fn leave_pending(&self) -> bool {
         self.companion
@@ -48,7 +55,7 @@ impl SyncEngine {
         deadline: Option<Instant>,
         mut drain: impl FnMut(&mut Self) -> Result<bool, E>,
     ) -> Result<bool, E> {
-        if self.stopped {
+        if self.lifecycle == Lifecycle::Stopped {
             return Ok(true);
         }
         self.check_live()?;
@@ -97,7 +104,7 @@ impl SyncEngine {
         } else {
             self.forget();
         }
-        self.stopped = true;
+        self.lifecycle = Lifecycle::Stopped;
         Ok(true)
     }
 
@@ -120,10 +127,10 @@ impl SyncEngine {
     }
 
     pub fn retire(&mut self) {
-        if self.retired {
+        if self.lifecycle != Lifecycle::Active {
             return;
         }
-        self.retired = true;
+        self.lifecycle = Lifecycle::Retired;
         self.cancel.cancel();
         self.companion.unload();
         self.loaded = false;

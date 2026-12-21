@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
+use stop::Lifecycle;
 
 pub use journal::{JournalEntry, SyncJournal};
 
@@ -162,8 +163,7 @@ pub struct SyncEngine {
     chain_seen: Cell<bool>,
     relay_history: bool,
     loaded: bool,
-    retired: bool,
-    stopped: bool,
+    lifecycle: Lifecycle,
     cancel: CancelToken,
     options: EngineOptions,
     token: u64,
@@ -174,7 +174,7 @@ impl std::fmt::Debug for SyncEngine {
         f.debug_struct("SyncEngine")
             .field("device", &self.device)
             .field("loaded", &self.loaded)
-            .field("retired", &self.retired)
+            .field("lifecycle", &self.lifecycle)
             .finish_non_exhaustive()
     }
 }
@@ -222,8 +222,7 @@ impl SyncEngine {
             chain_seen: Cell::new(options.chain_seen),
             relay_history: false,
             loaded: false,
-            retired: false,
-            stopped: false,
+            lifecycle: Lifecycle::Active,
             cancel: CancelToken::new(),
             options,
             token,
@@ -292,10 +291,9 @@ impl SyncEngine {
     }
 
     fn check_live(&self) -> Result<(), SyncError> {
-        if self.retired {
-            Err(SyncError::Retired)
-        } else {
-            Ok(())
+        match self.lifecycle {
+            Lifecycle::Active => Ok(()),
+            Lifecycle::Retired | Lifecycle::Stopped => Err(SyncError::Retired),
         }
     }
 
@@ -535,7 +533,7 @@ impl SyncEngine {
     }
 
     pub fn cached_snapshot(&self) -> CachedSnapshot {
-        if self.retired {
+        if self.lifecycle != Lifecycle::Active {
             return CachedSnapshot::Unreadable;
         }
         match read_sealed(self.store.as_ref(), &self.keys, LocalFile::Snapshot) {
