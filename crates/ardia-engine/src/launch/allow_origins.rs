@@ -71,11 +71,11 @@ mod tests {
             let args = options.to_args();
             assert!(args.contains(&"--remote-debugging-port=9471".to_string()));
             assert!(!args.contains(&"--remote-allow-origins=*".to_string()));
-            let named: Vec<_> = args
+            let named = args
                 .iter()
                 .filter(|arg| arg.ends_with("remote-allow-origins=http://127.0.0.1:9471"))
-                .collect();
-            assert_eq!(named.len(), 1);
+                .count();
+            assert_eq!(named, 1);
         }
     }
 
