@@ -51,16 +51,18 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     ))
 }
 
-pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+pub fn replace(from: &Path, to: &Path) -> io::Result<super::Moved> {
     let staged = OpenOptions::new()
         .access_mode(fs::DELETE | fs::FILE_GENERIC_WRITE)
         .share_mode(fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE)
         .open(from)?;
     match rename_over_readers(&staged, &wide(to)?) {
-        Ok(()) => staged.sync_all(),
+        Ok(()) => Ok(super::Moved {
+            settled: staged.sync_all(),
+        }),
         Err(error) if posix_rename_unsupported(&error) => {
             drop(staged);
-            move_over(from, to)
+            move_over(from, to).map(|()| super::Moved::settled())
         }
         Err(error) => Err(error),
     }

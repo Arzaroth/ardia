@@ -67,18 +67,21 @@ fn evicting_a_silent_handshake_frees_its_slot_before_its_thread_ever_runs() {
         );
         bridge.wait_silently(slot);
     }
-    while let Some(slot) = bridge.slots.pop_front() {
-        drop(slot);
-        assert!(
-            bridge.handshakes() <= MAX_WAITING,
-            "a late thread exit never frees a slot twice"
+    let evicted = 3 * MAX_WAITING;
+    for dropped in 1..=bridge.slots.len() {
+        drop(bridge.slots.pop_front());
+        let live = if dropped <= evicted {
+            MAX_WAITING
+        } else {
+            MAX_WAITING - (dropped - evicted)
+        };
+        assert_eq!(
+            bridge.handshakes(),
+            live,
+            "slot {dropped}: a late thread exit never frees a slot twice"
         );
     }
-    assert_eq!(
-        bridge.handshakes(),
-        0,
-        "every slot is freed exactly once, whether by eviction or by its thread"
-    );
+    assert_eq!(bridge.handshakes(), 0);
 }
 
 #[test]
@@ -95,7 +98,12 @@ fn an_expired_handshake_frees_its_slot_at_once() {
     assert_eq!(bridge.handshakes(), 0);
     let fresh = HandshakeSlot::acquire(&bridge.shared).expect("the expired slots are free");
     assert_eq!(bridge.handshakes(), 1);
-    drop(fresh);
     bridge.slots.clear();
+    assert_eq!(
+        bridge.handshakes(),
+        1,
+        "the expired handshakes' threads ending frees nothing twice"
+    );
+    drop(fresh);
     assert_eq!(bridge.handshakes(), 0);
 }
