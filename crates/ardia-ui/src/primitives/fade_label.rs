@@ -131,23 +131,16 @@ pub fn fade_length(room: f32, fade: f32) -> f32 {
     fade.min(room).max(0.0)
 }
 
-pub fn starts_right_to_left(text: &str) -> bool {
-    use unicode_bidi::BidiClass;
-    text.chars()
-        .find_map(|character| match unicode_bidi::bidi_class(character) {
-            BidiClass::R | BidiClass::AL => Some(true),
-            BidiClass::L => Some(false),
-            _ => None,
-        })
-        .unwrap_or(false)
-}
-
-pub fn overflow_side(text: &str) -> (TextAlign, FadeEdge) {
-    if starts_right_to_left(text) {
-        (TextAlign::Right, FadeEdge::Leading)
-    } else {
-        (TextAlign::Left, FadeEdge::Trailing)
-    }
+pub fn head_shift(glyphs: &[(usize, f32)], width: f32, room: f32) -> f32 {
+    let Some(&(_, head)) = glyphs.iter().min_by_key(|(index, _)| *index) else {
+        return 0.0;
+    };
+    let head_end = glyphs
+        .iter()
+        .map(|&(_, x)| x)
+        .filter(|&x| x > head)
+        .fold(width, f32::min);
+    (room - head_end).min(0.0)
 }
 
 impl Element for FadeLabel {
@@ -212,19 +205,33 @@ impl Element for FadeLabel {
         PAINTED_LABELS.with(|labels| labels.borrow_mut().push((bounds, self.color)));
         let line_height = self.line_height;
         let text_inset = self.text_inset;
-        let (align, edge) = if *fades {
-            overflow_side(&self.text)
+        let shift = if *fades {
+            let glyphs: Vec<(usize, f32)> = line
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+                .collect();
+            head_shift(
+                &glyphs,
+                f32::from(line.width),
+                f32::from(bounds.size.width - text_inset * 2.),
+            )
         } else {
-            (TextAlign::Left, FadeEdge::Trailing)
+            0.0
         };
-        let room = bounds.size.width - text_inset * 2.;
+        let edge = if shift < 0.0 {
+            FadeEdge::Leading
+        } else {
+            FadeEdge::Trailing
+        };
         let draw = |window: &mut Window, cx: &mut App| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let painted = line.paint(
-                    bounds.origin + gpui::point(text_inset, gpui::px(0.)),
+                    bounds.origin + gpui::point(text_inset + gpui::px(shift), gpui::px(0.)),
                     line_height,
-                    align,
-                    Some(room),
+                    TextAlign::Left,
+                    None,
                     window,
                     cx,
                 );
@@ -345,28 +352,42 @@ mod tests {
     }
 
     #[test]
-    fn an_overflowing_right_to_left_title_keeps_its_start_and_fades_its_end() {
+    fn an_overflowing_title_keeps_the_glyph_it_starts_with_in_view() {
+        let left_to_right = [(0, 0.0), (1, 8.0), (2, 16.0), (3, 24.0)];
+        assert_eq!(head_shift(&left_to_right, 32.0, 20.0), 0.0);
+        let right_to_left = [(6, 0.0), (4, 10.0), (2, 20.0), (0, 30.0)];
+        assert_eq!(head_shift(&right_to_left, 40.0, 25.0), -15.0);
+        let persian_then_latin_in_a_left_to_right_paragraph = [
+            (6, 0.0),
+            (4, 10.0),
+            (2, 20.0),
+            (0, 30.0),
+            (8, 40.0),
+            (9, 48.0),
+            (10, 56.0),
+        ];
         assert_eq!(
-            overflow_side("گوشی موبایل سامسونگ | Digikala"),
-            (TextAlign::Right, FadeEdge::Leading)
+            head_shift(&persian_then_latin_in_a_left_to_right_paragraph, 64.0, 50.0),
+            0.0
         );
         assert_eq!(
-            overflow_side("«שלום» world"),
-            (TextAlign::Right, FadeEdge::Leading)
+            head_shift(&persian_then_latin_in_a_left_to_right_paragraph, 64.0, 25.0),
+            -15.0
         );
+        let latin_then_persian_in_a_right_to_left_paragraph = [
+            (14, 0.0),
+            (12, 8.0),
+            (10, 16.0),
+            (6, 24.0),
+            (4, 34.0),
+            (2, 44.0),
+            (0, 54.0),
+        ];
         assert_eq!(
-            overflow_side("12 دیجی‌کالا"),
-            (TextAlign::Right, FadeEdge::Leading)
+            head_shift(&latin_then_persian_in_a_right_to_left_paragraph, 64.0, 30.0),
+            -34.0
         );
-        assert_eq!(
-            overflow_side("Digikala | دیجی‌کالا"),
-            (TextAlign::Left, FadeEdge::Trailing)
-        );
-        assert_eq!(
-            overflow_side("123 - …"),
-            (TextAlign::Left, FadeEdge::Trailing)
-        );
-        assert_eq!(overflow_side(""), (TextAlign::Left, FadeEdge::Trailing));
+        assert_eq!(head_shift(&[], 0.0, 30.0), 0.0);
     }
 
     #[test]
