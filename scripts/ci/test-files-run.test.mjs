@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { isStandaloneTest, repository, runBlocks, testFilesNothingRuns } from "./test-files-run.mjs";
+import { ignoredTestSources, isStandaloneTest, repository, runBlocks, testFilesNothingRuns } from "./test-files-run.mjs";
 
 const DORMANT_SHELL = "covers only the Windows WebUI shell, which no package starts (scripts/windows/windows.md); #5077 deletes both";
 const NOT_RUN = {
@@ -38,6 +42,29 @@ test("unhooking any test the Windows engine inputs workflow launches is reported
     const lost = newOrphans(changed(workflow, (text) => text.replace(`${line}\n`, "")));
     assert.ok(lost.length > 0, `nothing noticed the loss of${line}`);
   }
+});
+
+test("a launcher that compiles tests without running them is reported", () => {
+  const compileOnly = changed(".github/workflows/windows-engine-inputs.yml", (text) => text.replace(' && "$bin";', ";"));
+  const launched = [...repo.read(".github/workflows/windows-engine-inputs.yml").matchAll(/launch_cc \S+ (\S+\.cc)/g)].map(([, path]) => path);
+  assert.ok(launched.length > 0);
+  assert.deepEqual(newOrphans(compileOnly), launched.sort());
+});
+
+test("no test needs a source that git ignores", () => {
+  assert.deepEqual(ignoredTestSources(), [], "these exist only in this checkout, so a test that reads them passes here and fails everywhere else");
+});
+
+test("an ignored stub in a test folder is reported, and build output isn't", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ignored-stubs-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(spawnSync("git", ["init", "-q", root]).status, 0);
+  const files = { ".gitignore": "build/\n__pycache__/\n", "engine/a/tests/build/config.h": "", "engine/a/tests/stub.h": "", "engine/a/tests/__pycache__/a.pyc": "", "engine/a/build/out.h": "" };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  assert.deepEqual(ignoredTestSources(root), ["engine/a/tests/build/config.h"]);
 });
 
 test("a path filter or a sparse checkout that names a test doesn't run it", () => {
@@ -85,11 +112,13 @@ test("a test file runs only when a command names it, discovers it or enters its 
 test("a test runs through a script only while a workflow reaches that script", () => {
   const files = {
     "scripts/tool/thing_test.cc": "",
-    "scripts/tool/check.sh": '#!/usr/bin/env bash\nc++ "$root/scripts/tool/thing_test.cc" -o "$out"\n',
+    "scripts/tool/check.sh": '#!/usr/bin/env bash\nc++ "$root/scripts/tool/thing_test.cc" -o "$out" && "$out"\n',
     ".github/workflows/a.yml": step("bash scripts/tool/check.sh"),
   };
   assert.deepEqual(testFilesNothingRuns(fixture(files)), []);
   assert.deepEqual(testFilesNothingRuns(fixture({ ...files, ".github/workflows/a.yml": step("true") })), ["scripts/tool/thing_test.cc"]);
+  const compileOnly = { ...files, "scripts/tool/check.sh": files["scripts/tool/check.sh"].replace(' && "$out"', "") };
+  assert.deepEqual(testFilesNothingRuns(fixture(compileOnly)), ["scripts/tool/thing_test.cc"]);
 });
 
 test("run blocks end where their indentation does", () => {

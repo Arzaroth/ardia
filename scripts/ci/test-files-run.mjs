@@ -13,7 +13,7 @@ const FIXTURE_DIRS = {
 };
 const NATIVE = /\.(?:cc|cpp|cxx|c|mm|m)$/;
 const NATIVE_NAMES = /[\w./+-]+\.(?:cc|cpp|cxx|c|mm|m)\b/g;
-const RUNS_TESTS = /(?:^|\s|\/)(?:python3?|c\+\+|g\+\+|clang\+\+|launch_cc)(?=\s|$)/;
+const RUNS_PYTHON = /(?:^|\s|\/)python3?(?=\s|$)/;
 
 const isPythonTest = (path) => /^(?:test_.*|.*_test|.*\.test)\.py$/.test(posix.basename(path));
 const isNativeTest = (path) => NATIVE.test(path) && (/(?:^|\/)tests?\//.test(path) || /_(?:unit|browser)?tests?\.\w+$/.test(path));
@@ -37,6 +37,12 @@ export function repository(root = REPO) {
   };
 }
 
+export function ignoredTestSources(root = REPO) {
+  const listed = spawnSync("git", ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", "engine", "scripts", "crates"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
+  if (listed.status !== 0) throw new Error(listed.stderr);
+  return listed.stdout.split("\0").filter((path) => /(?:^|\/)tests?\/.*\.(?:h|hpp|cc|cpp|cxx|c|mm|m|py|rs)$/.test(path));
+}
+
 export function runBlocks(yaml) {
   const lines = yaml.split("\n");
   const blocks = [];
@@ -54,22 +60,37 @@ export function runBlocks(yaml) {
   return blocks;
 }
 
-const commandsIn = (shell) => shell
-  .replace(/\\\n\s*/g, " ")
-  .split("\n")
-  .map((line) => line.replace(/(?:^|\s)#.*$/, ""))
-  .flatMap((line) => {
+const parsedBlocks = new Map();
+
+function commandsIn(shell) {
+  if (parsedBlocks.has(shell)) return parsedBlocks.get(shell);
+  const block = [];
+  parsedBlocks.set(shell, block);
+  for (const line of shell.replace(/\\\n\s*/g, " ").split("\n")) {
     let dir = ".";
-    return line.split(/&&|\|\||[;|]/).map((command) => {
+    for (const command of line.replace(/(?:^|\s)#.*$/, "").split(/&&|\|\||[;|]/)) {
       const moved = command.match(/(?:^|[\s'"({])cd\s+["']?([\w./-]+)/);
       if (moved) dir = posix.join(dir, moved[1]);
-      return { command, dir };
-    });
-  });
+      block.push({ command, dir, block });
+    }
+  }
+  return block;
+}
 
 const words = (command) => command.match(/[^\s'"`(){}<>=,]+/g) ?? [];
 
 const globMatches = (glob, name) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`).test(name);
+
+const compiles = (command) => /(?:^|\s|\/)(?:c\+\+|g\+\+|clang\+\+)(?=\s)/.test(command);
+
+function runsItsBinary({ command, block }) {
+  const binary = words(command)[words(command).indexOf("-o") + 1];
+  return words(command).includes("-o") && block.some((other) => words(other.command)[0] === binary);
+}
+
+const runsNativeTest = (entry) => /^\s*launch_cc\s/.test(entry.command)
+  ? entry.block.some((other) => compiles(other.command) && other.command.includes('"$src"') && runsItsBinary(other))
+  : compiles(entry.command) && runsItsBinary(entry);
 
 function named(word, dir, files) {
   const tail = word.replace(/^\$\{?\w+\}?\//, "").replace(/^\.\//, "");
@@ -77,7 +98,7 @@ function named(word, dir, files) {
 }
 
 function pythonTestsRunBy({ command, dir }, tests, read) {
-  if (!RUNS_TESTS.test(command)) return [];
+  if (!RUNS_PYTHON.test(command)) return [];
   const args = words(command);
   const throughUnittest = args.includes("unittest");
   if (args.includes("discover")) {
@@ -176,8 +197,9 @@ export function testFilesNothingRuns(repo) {
   const python = commands.flatMap((command) => pythonTestsRunBy(command, pythonTests, repo.read));
   if (scripts.has(FIXTURES)) python.push(...fixtureTests(repo.fixtureTasks(), pythonTests));
   const run = new Set(python);
-  for (const { command, dir } of commands) {
-    if (!RUNS_TESTS.test(command)) continue;
+  for (const entry of commands) {
+    if (!runsNativeTest(entry)) continue;
+    const { command, dir } = entry;
     for (const word of words(command)) {
       const path = named(word, dir, repo.files);
       if (path && isNativeTest(path)) run.add(path);
