@@ -13,6 +13,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.CookieJar
 import okhttp3.Dns
@@ -32,10 +33,10 @@ class ResearchDns(private val resolver: Dns = Dns.SYSTEM) : Dns {
     }
 }
 
-class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketFactory? = null) {
+class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketFactory? = null, cache: Cache? = null) {
     private val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
-        .cache(null)
+        .cache(cache)
         .proxy(Proxy.NO_PROXY)
         .followRedirects(false)
         .followSslRedirects(false)

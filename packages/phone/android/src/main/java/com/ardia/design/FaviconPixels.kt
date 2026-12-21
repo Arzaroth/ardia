@@ -8,6 +8,7 @@ import com.ardia.research.ResearchFetch
 import java.io.ByteArrayOutputStream
 import javax.net.SocketFactory
 import kotlinx.coroutines.CancellationException
+import okhttp3.Cache
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -57,33 +58,45 @@ enum class FaviconTone {
     }
 }
 
+sealed interface FaviconAnswer {
+    class Found(val bytes: ByteArray) : FaviconAnswer
+
+    data object Gone : FaviconAnswer
+
+    data object Unreachable : FaviconAnswer
+}
+
 class HttpFaviconFetcher(
     private val userAgent: String = DEFAULT_USER_AGENT,
     names: Dns = Dns.SYSTEM,
     sockets: SocketFactory? = null,
     private val timeoutMillis: Long = TIMEOUT_MILLIS,
+    cache: Cache? = null,
 ) {
-    private val publicWeb = ResearchFetch(ResearchDns(names), sockets)
+    private val publicWeb = ResearchFetch(ResearchDns(names), sockets, cache)
 
-    suspend fun fetch(url: String): ByteArray? {
-        val icon = runCatching { url.toHttpUrlOrNull() }.getOrNull() ?: return null
-        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").build() }.getOrNull() ?: return null
+    suspend fun fetch(url: String): ByteArray? = (answer(url) as? FaviconAnswer.Found)?.bytes
+
+    suspend fun answer(url: String): FaviconAnswer {
+        val icon = runCatching { url.toHttpUrlOrNull() }.getOrNull() ?: return FaviconAnswer.Gone
+        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").build() }.getOrNull() ?: return FaviconAnswer.Gone
         return try {
-            publicWeb.exchange(request, timeoutMillis, ::isPublicWeb, ::bytes)
+            publicWeb.exchange(request, timeoutMillis, ::isPublicWeb, ::read)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            null
+            FaviconAnswer.Unreachable
         }
     }
 
     private fun isPublicWeb(url: HttpUrl): Boolean =
         (url.scheme == "http" || url.scheme == "https") && url.username.isEmpty() && url.password.isEmpty() && ResearchAddressPolicy.allowsHost(url.host)
 
-    private fun bytes(response: Response): ByteArray? {
-        if (!response.isSuccessful) return null
-        val body = response.body ?: return null
-        if (body.contentLength() > MAX_BYTES) return null
+    private fun read(response: Response): FaviconAnswer {
+        if (response.code in 400..499) return FaviconAnswer.Gone
+        if (!response.isSuccessful) return FaviconAnswer.Unreachable
+        val body = response.body ?: return FaviconAnswer.Unreachable
+        if (body.contentLength() > MAX_BYTES) return FaviconAnswer.Gone
         return body.byteStream().use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
@@ -91,9 +104,9 @@ class HttpFaviconFetcher(
                 val read = input.read(buffer)
                 if (read < 0) break
                 output.write(buffer, 0, read)
-                if (output.size() > MAX_BYTES) return null
+                if (output.size() > MAX_BYTES) return FaviconAnswer.Gone
             }
-            output.toByteArray()
+            FaviconAnswer.Found(output.toByteArray())
         }
     }
 
@@ -107,13 +120,21 @@ class HttpFaviconFetcher(
 
 object FaviconPixels {
     private const val MINIMUM_SIDE = 8
+    const val MAXIMUM_SIDE = 4096
+
+    fun sampleFor(width: Int, height: Int, preparedSide: Int): Int? {
+        if (width < MINIMUM_SIDE || height <= 0 || preparedSide <= 0) return null
+        val longest = maxOf(width, height)
+        if (longest > MAXIMUM_SIDE) return null
+        var sample = 1
+        while (longest / (sample * 2) >= preparedSide) sample *= 2
+        return sample
+    }
 
     fun decode(bytes: ByteArray, preparedSide: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth < MINIMUM_SIDE || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= preparedSide) sample *= 2
+        val sample = sampleFor(bounds.outWidth, bounds.outHeight, preparedSide) ?: return null
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
         val longest = maxOf(decoded.width, decoded.height)
         if (longest <= preparedSide) return decoded
