@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
+import { test } from "node:test";
+import { checkQuery, parseSchema } from "./telemetry-schema-check.mjs";
+import { crashCause, crashesSql, failureCause, failuresSql, freezeCause, freezeStack, freezesSql, newerFirst, pickBuilds, report, shortName, topCauses } from "./telemetry-causes.mjs";
+
+const freeze = (fields) => ({ cause: "", wait: "", activity: "unattributed", frames: "", late_frames: "", images: "", ...fields });
+const frame = (name, { resolved = true, in_app = false, module = "AppKit", image_offset = "0x1" } = {}) => ({ function: name, resolved, in_app, module, image_offset });
+const ours = (offset) => frame(`Ardia + ${offset}`, { resolved: false, in_app: true, module: "Ardia", image_offset: offset });
+const crash = (type, innermostFirst, fields = {}) => ({
+  process: "browser", signal: "SIGTRAP", fatal_at: "", layout_exception: "", objc_exception: "", near_null: "", compositor_hang: "", images: "",
+  list: JSON.stringify([{ type, stacktrace: { frames: innermostFirst.slice().reverse() } }]), ...fields,
+});
+
+test("builds sort by version, a release after its own nightlies", () => {
+  assert.deepEqual(["0.2.52", "0.2.53-nightly.2", "0.2.53", "0.2.53-nightly.10"].sort(newerFirst), ["0.2.53", "0.2.53-nightly.10", "0.2.53-nightly.2", "0.2.52"]);
+  const rows = [["0.2.53-nightly.3", "9"], ["0.2.53-nightly.2", "80"], ["0.2.52", "900"], ["0.2.53-nightly.1", "70"], ["158.0.8127.88", "40"]];
+  assert.deepEqual(pickBuilds(rows), { chosen: "0.2.53-nightly.2", before: "0.2.53-nightly.1" });
+  assert.deepEqual(pickBuilds(rows, "0.2.53-nightly.3"), { chosen: "0.2.53-nightly.3", before: "0.2.53-nightly.2" });
+  assert.deepEqual(pickBuilds([]), { chosen: null, before: null });
+});
+
+test("both freeze frame formats read innermost first", () => {
+  const older = JSON.stringify([{ module: "Ardia", image_offset: "0x2" }, { module: "system", image_offset: "0x1" }]);
+  assert.deepEqual(freezeStack(older), freezeStack("s1 A2"));
+  assert.deepEqual(freezeStack("not frames"), []);
+});
+
+test("a freeze is actionable when it names work, a function or a measured activity", () => {
+  assert.deepEqual(freezeCause(freeze({ cause: "sheet_slide", wait: "run_loop" })), { label: "sheet_slide · run_loop", actionable: true });
+  assert.deepEqual(freezeCause(freeze({ activity: "window_open_main" })), { label: "during window_open_main", actionable: true });
+  const inApp = freeze({ cause: "app_code", wait: "cpu", frames: "s1 A2" });
+  assert.deepEqual(freezeCause(inApp), { label: "app_code · unattributed · Ardia + 0x2", actionable: false });
+  assert.deepEqual(freezeCause(inApp, () => "ardia_ui::layout"), { label: "app_code · cpu · ardia_ui::layout", actionable: true });
+  assert.equal(freezeCause(freeze({ cause: "system_other" })).actionable, false);
+  assert.equal(freezeCause(freeze({ activity: "frame_main" })).actionable, false);
+});
+
+test("a freeze seen only in the event loop has no cause, however well its frames are named", () => {
+  const names = { "0x1": "__64-[CrApplication nextEventMatchingMask:untilDate:inMode:dequeue:]_block_invoke", "0x2": "base::MessagePumpNSApplication::DoRun(base::MessagePump::Delegate*)", "0x3": "ardia_ui::sidebar::layout", "0x4": "base::apple::CallWithEHFrame(void () block_pointer)" };
+  const name = (_, frame) => names[frame.offset];
+  assert.deepEqual(freezeCause(freeze({ frames: "s9 C4 C1 C2" }), name), { label: "no cause · unattributed · in the event loop", actionable: false });
+  assert.deepEqual(freezeCause(freeze({ frames: "s9 C1 A3 C2" }), name), { label: "ardia_ui::sidebar::layout", actionable: true });
+});
+
+test("a function name loses its arguments and templates, never itself", () => {
+  for (const [long, short] of [
+    ["remote_cocoa::SelectFileDialogBridge::Show(remote_cocoa::mojom::SelectFileDialogType, std::__Cr::basic_string<char16_t, std::a<b>> const&)", "remote_cocoa::SelectFileDialogBridge::Show"],
+    ["void v8::internal::MarkingVisitorBase<v8::internal::Concurrent>::ProcessObject<v8::Slot>(v8::Tagged<v8::Heap>)", "v8::internal::MarkingVisitorBase::ProcessObject"],
+    ["-[NativeWidgetMacNSWindow _regularMinimizeToDock]", "-[NativeWidgetMacNSWindow _regularMinimizeToDock]"],
+    ["invocation function for block in armed_panels::Hook(objc_class*)", "armed_panels::Hook"],
+    ["PopoverHost.update(json:)", "PopoverHost.update"],
+    ["<redacted>", "<redacted>"],
+  ]) assert.equal(shortName(long), short);
+});
+
+test("an uncaught exception is named by the system calls nearest our code, not by the exception machinery", () => {
+  const thrown = crash("NSException", [
+    frame("__exceptionPreprocess"), frame("Chromium Framework + 0x9", { resolved: false, in_app: true, module: "Chromium Framework" }), frame("objc_exception_throw"),
+    frame("-[NSCalendarDate initWithCoder:]"), frame("-[NSPopover setAnchorEdge:]"), frame("_NSPopoverPositionOnScreen"), ours("0x33f09cc"), ours("0x5"),
+  ]);
+  assert.deepEqual(crashCause(thrown), { label: "browser · uncaught exception · -[NSPopover setAnchorEdge:] < _NSPopoverPositionOnScreen < Ardia + 0x33f09cc", actionable: true });
+  assert.match(crashCause(thrown, () => "popover::reposition").label, /< popover::reposition$/);
+});
+
+test("crash reasons come from fixed fields, and an offset alone is not a cause", () => {
+  assert.deepEqual(crashCause(crash("EXC_BREAKPOINT", [ours("0x7")])), { label: "browser · failed check · Ardia + 0x7", actionable: false });
+  assert.equal(crashCause(crash("EXC_BAD_ACCESS", [ours("0x7")], { near_null: "true" })).label, "browser · null pointer · Ardia + 0x7");
+  assert.equal(crashCause(crash("EXC_BREAKPOINT", [ours("0x7")], { fatal_at: "render_frame.cc:12" })).actionable, true);
+  assert.equal(crashCause(crash("Crash", [], { signal: "EXCEPTION_ACCESS_VIOLATION", process: "gpu" })).label, "gpu · bad memory access");
+  assert.equal(crashCause({ ...crash("x", []), list: "broken" }).actionable, false);
+});
+
+test("how a page ended is not why it ended", () => {
+  assert.equal(failureCause({ event: "page_process_gone", reason: "killed" }).actionable, false);
+  assert.equal(failureCause({ event: "page_process_gone", reason: "launchFailed" }).actionable, true);
+  assert.deepEqual(failureCause({ event: "page_process_gone", reason: "unknown" }), { label: "page_process_gone · no reason", actionable: false });
+});
+
+test("causes rank by people, compare rates, and never compare a bare offset across builds", async () => {
+  const [now, was] = ["0.2.53-nightly.3", "0.2.53-nightly.2"];
+  const row = (version, person, cause, frames = "") => [version, "macOS", person, cause, "run_loop", "unattributed", frames, "", ""];
+  const answers = [
+    [/GROUP BY app_version$/, [[now, "100"], [was, "50"]]],
+    [/GROUP BY app_version, os$/, [[now, "macOS", "100"], [was, "macOS", "50"]]],
+    [/'app_freeze'/, [
+      row(now, "a", "sheet_slide"), row(now, "a", "sheet_slide"), row(now, "b", "sheet_slide"), row(was, "c", "sheet_slide"),
+      row(now, "a", "file_panel"), row(now, "a", "", "A1"), row(was, "b", "dock_restore"),
+    ]],
+    [/./, []],
+  ];
+  const found = await topCauses({ query: async (sql) => answers.find(([match]) => match.test(sql))[1] });
+  const { causes, events, actionable } = found.sections.freezes;
+  assert.deepEqual([events, actionable], [5, 4]);
+  assert.deepEqual(causes.map((c) => [c.cause, c.people, c.events, c.per_1000, c.before_per_1000, c.is_new]), [
+    ["sheet_slide · run_loop", 2, 3, 20, 20, false],
+    ["file_panel · run_loop", 1, 1, 10, 0, true],
+    ["run_loop · unattributed · Ardia + 0x1", 1, 1, 10, null, false],
+  ]);
+  assert.match(report(found), /80% of 5 have an actionable cause/);
+});
+
+test("a failed query is an error, never an empty list", async () => {
+  await assert.rejects(topCauses({ query: async () => { throw new Error("ClickHouse: 500"); } }), /500/);
+  await assert.rejects(topCauses({ query: async () => [], build: "0.2.53' OR 1" }), /not a version/);
+});
+
+test("a slow connection gets seconds, not Node's 250 ms, before a query fails", async (t) => {
+  const { clickhouse } = await import("./telemetry-env.mjs");
+  const before = getDefaultAutoSelectFamilyAttemptTimeout();
+  t.after(() => setDefaultAutoSelectFamilyAttemptTimeout(before));
+  t.mock.method(globalThis, "fetch", async () => new Response('{"data":[]}'));
+  await clickhouse("SELECT 1").catch(() => {});
+  assert.ok(getDefaultAutoSelectFamilyAttemptTimeout() >= 5000);
+});
+
+test("every field the queries read is one the app sends", () => {
+  const schema = parseSchema(readFileSync(new URL("../telemetry/schema.toml", import.meta.url), "utf8"));
+  for (const sql of [crashesSql, failuresSql, freezesSql]) checkQuery(schema, "scripts/telemetry-causes.mjs", sql(["0.2.53-nightly.3"], 24));
+});

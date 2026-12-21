@@ -66,6 +66,14 @@ the saved addresses and builds the event signature.
 The engine's dSYMs carry function names only (`symbol_level=0`, no line tables), so names have no file and line.
 For file and line in the app's own code, use `scripts/symbolicate-crash.sh` (atos) on a Mac.
 
+## Ranking causes
+
+`node scripts/telemetry-causes.mjs` ranks what froze, crashed or stopped a page by the people it reached, for the newest
+nightly against the one before it (`--build`, `--against`), as people per 1,000 on that build. It says what share of the
+events has a cause someone can act on. An exception is named by the system calls nearest our code, not by the exception
+machinery above them. An offset means something else in every build, so it is never compared; `--names` turns offsets
+into function names from the published symbols (slow the first time, then cached in `dist/frame-symbols`).
+
 ## Builds without a dSYM
 
 0.2.47 and 0.2.48 were built and published on a Mac before #2396 landed, and the build artifacts that held their
