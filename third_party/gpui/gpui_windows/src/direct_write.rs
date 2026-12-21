@@ -2202,12 +2202,12 @@ mod tests {
                 boxes.windows(2).all(|pair| pair[0].2 <= pair[1].2 + 0.01),
                 "clusters come out in visual order: {report}"
             );
-            let slack = font_size.as_f32() / 4.0;
             assert!(
                 boxes
                     .iter()
-                    .all(|&(_, x, left, width)| { x >= left - slack && x <= left + width + slack }),
-                "each glyph is drawn in its own cluster: {report}"
+                    .filter(|&&(_, _, _, width)| width > 0.0)
+                    .all(|&(_, x, left, _)| (x - left).abs() < 0.001),
+                "each visible glyph starts where DirectWrite puts its cluster: {report}"
             );
             if right_to_left {
                 let rightmost = boxes.iter().map(|entry| entry.2).fold(f32::MIN, f32::max);
