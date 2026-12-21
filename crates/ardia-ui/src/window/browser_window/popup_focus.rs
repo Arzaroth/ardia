@@ -104,10 +104,11 @@ impl BrowserWindowView {
     }
 
     fn keys_left_with_closed_popup(&self, popup: &FocusHandle, window: &Window, cx: &App) -> bool {
-        popup.is_focused(window)
-            || window
-                .focused(cx)
-                .is_none_or(|focused| focused == self.focus)
+        !self.menu_or_prompt_holds_keys()
+            && (popup.is_focused(window)
+                || window
+                    .focused(cx)
+                    .is_none_or(|focused| focused == self.focus))
     }
 
     fn focus_engine_popup(

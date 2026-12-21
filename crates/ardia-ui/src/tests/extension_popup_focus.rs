@@ -416,3 +416,21 @@ fn a_close_confirmation_opened_before_the_engine_focus_lands_drops_it(cx: &mut T
         "the popup's web contents don't take the keyboard from a confirmation that opened meanwhile"
     );
 }
+
+#[gpui::test]
+fn closing_a_focused_popup_under_a_close_confirmation_leaves_the_keyboard_alone(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tab) = shown_page(cx);
+    show_popup(&browser, cx, Some(popup(true)));
+    assert!(popup_holds_focus(&browser, cx));
+    ask_to_confirm_close(&browser, cx);
+
+    show_popup(&browser, cx, None);
+    frames(&browser, cx, 4);
+
+    assert!(
+        !page_holds_focus(&browser, cx, &tab),
+        "closing the popup doesn't move the keyboard behind the close confirmation"
+    );
+}
