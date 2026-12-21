@@ -152,7 +152,7 @@ test("without a runnable command, --help and -h print usage and the Command Line
 });
 
 test("a packaged VERSION that isn't one well-formed line leaves --version with the browser, which still reports its own", (t) => {
-  for (const version of ["", "\n", "dev\n", "v0.2.52\n", "0.2\n", "0.2.52-nightly\n", "0.2.52-Nightly.1\n", "0.2.52+1\n", "0.2.52 \n", " 0.2.52\n", "0.2.52\nextra\n", "0.2.52\n\nextra\n", "0.2.52\r\n", "0.2.5\u00e9\n", `0.2.${"1".repeat(200)}\n`, "0.2.52;rm\n"]) {
+  for (const version of ["", "\n", "dev\n", "v0.2.52\n", "0.2\n", "0.2.52-nightly\n", "0.2.52-Nightly.1\n", "0.2.52+1\n", "0.2.52 \n", " 0.2.52\n", "0.2.52\nextra\n", "0.2.52\n\nextra\n", "0.2.52\r\n", "0.2.5\u00e9\n", `0.2.${"1".repeat(200)}\n`, "0.2.52;rm\n", "0.2.\u000052\n", "\u00000.2.52\n", "0.2.52\u0000\n", "0.2.52\n\u0000", "0.2.52\u0000"]) {
     assert.deepEqual(launch(t, ["--version"], { command: null, version }), ["browser --version"], JSON.stringify(version));
   }
   assert.deepEqual(launch(t, ["--version"], { command: null }), ["browser --version"]);

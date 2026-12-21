@@ -145,7 +145,9 @@ for flag in --help -h; do
   grep -q "^Usage: ardia " <<<"$usage_text" || fail "ardia $flag did not print its usage: $usage_text"
 done
 echo "ok   ardia --help and -h print usage"
-[ "$(/usr/lib/ardia/chrome --version)" = "$(/usr/lib/ardia/ardia --version)" ] || fail "/usr/lib/ardia/chrome, the path a browser from before the rename relaunches, does not run ardia"
+engine_version=$(/usr/lib/ardia/ardia --version) || fail "/usr/lib/ardia/ardia --version exited $?"
+chrome_version=$(/usr/lib/ardia/chrome --version) || fail "/usr/lib/ardia/chrome --version exited $?"
+[ -n "$engine_version" ] && [ "$chrome_version" = "$engine_version" ] || fail "/usr/lib/ardia/chrome, the path a browser from before the rename relaunches, does not run ardia"
 echo "ok   /usr/lib/ardia/chrome still runs ardia"
 grep -qx "Exec=/usr/bin/ardia %U" /usr/share/applications/ardia.desktop || fail "the desktop entry does not run /usr/bin/ardia"
 for name in ardia-little ardia-settings ardia-import; do

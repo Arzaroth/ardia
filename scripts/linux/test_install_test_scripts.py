@@ -609,6 +609,45 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("syntax error near unexpected token `}'", result.stdout + result.stderr)
 
+    def test_the_deb_and_rpm_checks_need_the_engine_and_its_old_path_to_run_before_comparing_them(self):
+        rpm_check = (HERE / 'rpm/install-check.sh').read_text()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            result, _, _ = run_with_stub_engine(HERE / 'deb-install-test.sh', 'ardia.deb', root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            deb_check = (root / 'ubuntu:24.04.check').read_text()
+        scenarios = [
+            ('both run and agree', {}, 0, 'still runs ardia'),
+            ('neither runs', {'ENGINE_STATUS': '1'}, 1, 'FAIL'),
+            ('only the old path fails', {'CHROME_STATUS': '1'}, 1, 'FAIL'),
+            ('only the engine fails', {'ARDIA_STATUS': '1'}, 1, 'FAIL'),
+            ('they disagree', {'CHROME_TEXT': 'Chromium 2'}, 1, 'FAIL'),
+        ]
+        for label, check in (('deb', deb_check), ('rpm', rpm_check)):
+            lines = check.splitlines()
+            start = next(i for i, line in enumerate(lines) if line.startswith('shown=$(/usr/bin/ardia --version)'))
+            end = next(i for i in range(start, len(lines)) if lines[i] == 'echo "ok   /usr/lib/ardia/chrome still runs ardia"')
+            block = '\n'.join(lines[start:end + 1])
+            for scenario, env, status, expected in scenarios:
+                with self.subTest(check=label, scenario=scenario), tempfile.TemporaryDirectory() as scratch:
+                    root = pathlib.Path(scratch)
+                    (root / 'lib').mkdir()
+                    (root / 'bin').mkdir()
+                    stub = '#!/usr/bin/env bash\n{body}\n'
+                    launcher = root / 'bin/ardia'
+                    launcher.write_text(stub.format(body='case "$1" in --version) echo "Ardia 0.2.52" ;; *) echo "Usage: ardia [options]" ;; esac'))
+                    for name, printed, own in (('ardia', 'Chromium 1', 'ARDIA_STATUS'), ('chrome', '${CHROME_TEXT:-Chromium 1}', 'CHROME_STATUS')):
+                        engine = root / 'lib' / name
+                        engine.write_text(stub.format(body=f'status=${{{own}:-${{ENGINE_STATUS:-0}}}}\n[ "$status" = 0 ] || exit "$status"\necho "{printed}"'))
+                    for stand_in in (launcher, root / 'lib/ardia', root / 'lib/chrome'):
+                        stand_in.chmod(0o755)
+                    staged = block.replace('/usr/lib/ardia/', f'{root}/lib/').replace('/usr/bin/ardia', f'{root}/bin/ardia')
+                    script = '\n'.join(['set -euo pipefail', 'fail() { echo "FAIL $*"; exit 1; }', 'version=0.2.52', 'new=0.2.52', staged])
+                    run = subprocess.run([shutil.which('bash'), '-c', script], env={'PATH': os.environ['PATH'], **env},
+                                         capture_output=True, text=True, timeout=30)
+                    self.assertEqual(run.returncode, status, run.stdout + run.stderr)
+                    self.assertIn(expected, run.stdout)
+
     def test_flatpak_control_driver_retries_transient_startup_timeouts(self):
         script = (HERE / 'flatpak-install-test.sh').read_text()
         match = re.search(r'cat >"\$box/control\.py" <<"PY"\n(.*?)\nPY\n', script, re.S)
