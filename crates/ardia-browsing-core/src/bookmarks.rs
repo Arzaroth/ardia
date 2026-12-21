@@ -111,8 +111,24 @@ pub fn bookmark_uuid_for(id: &str) -> String {
     uuid_from([h1, h2, h3, h4])
 }
 
-fn keeps_bookmark_url(url: &str) -> bool {
-    is_syncable_url(url) && url.len() <= LONGEST_URL && !url.chars().any(char::is_control)
+fn keeps_bookmark_url(raw: &str) -> bool {
+    let Some(after_scheme) = raw.find("://").and_then(|idx| raw.get(idx + 3..)) else {
+        return false;
+    };
+    if after_scheme
+        .chars()
+        .next()
+        .is_none_or(|c| c == '/' || c == '\\' || c.is_whitespace())
+    {
+        return false;
+    }
+    is_syncable_url(raw)
+        && raw.len() <= LONGEST_URL
+        && !raw.chars().any(char::is_control)
+        && url::Url::parse(raw).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https")
+                && parsed.host_str().is_some_and(|host| !host.is_empty())
+        })
 }
 
 pub fn clean_bookmark(bookmark: &Bookmark) -> Result<Bookmark, BookmarkError> {
@@ -249,6 +265,10 @@ mod tests {
             "javascript:alert(1)",
             "file:///etc/passwd",
             "ardia://settings",
+            "https://",
+            "http://",
+            "https:///path",
+            "https://   /path",
             "https://example.com/\nfoo",
             &format!("https://example.com/{}", "a".repeat(LONGEST_URL)),
         ] {
