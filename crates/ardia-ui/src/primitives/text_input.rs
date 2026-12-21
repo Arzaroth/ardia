@@ -26,7 +26,10 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 mod limits;
+mod pasting;
 mod selection_drag;
+
+use pasting::PasteSession;
 
 actions!(
     ardia_input,
@@ -505,25 +508,6 @@ struct Spelling {
     enabled: bool,
     checked: Option<String>,
     ranges: Vec<Range<usize>>,
-}
-
-#[derive(Default)]
-struct PasteSession {
-    generation: u64,
-    held_returns: Option<Vec<SubmitKind>>,
-}
-
-impl PasteSession {
-    fn begin(&mut self) -> u64 {
-        self.generation += 1;
-        self.held_returns.get_or_insert_default();
-        self.generation
-    }
-
-    fn cancel(&mut self) {
-        self.generation += 1;
-        self.held_returns = None;
-    }
 }
 
 #[derive(Default)]
@@ -1304,6 +1288,7 @@ impl TextInput {
 
     fn restore(&mut self, state: TextState, cx: &mut Context<Self>) {
         let deleting = state.text.len() < self.text.len();
+        self.paste.text_replaced(&self.text, &state.text);
         self.text = state.text;
         self.bump_text_revision();
         self.selection = clamp_to_boundary(&self.text, state.selection.start)
@@ -1592,6 +1577,7 @@ impl TextInput {
             }
             _ => return,
         };
+        let completed = typed_end..self.text.len();
         self.text.truncate(typed_end);
         self.inline = if suffix.is_empty() {
             InlineText::None
@@ -1603,6 +1589,7 @@ impl TextInput {
             }
             InlineText::Completion
         };
+        self.paste.edited(completed, self.text.len() - typed_end);
         self.bump_text_revision();
         self.selection = typed_end..self.text.len();
         self.reversed = false;
@@ -1707,10 +1694,12 @@ impl TextInput {
             }
         }
         self.text.replace_range(start..end, &insert);
+        self.paste.edited(start..end, insert.len());
         self.bump_text_revision();
         let cursor = start + insert.len();
         self.selection = cursor..cursor;
         self.finish_edit(deleting, cx);
+        self.land_arrived_paste(cx);
         true
     }
 
@@ -2305,91 +2294,6 @@ impl TextInput {
         );
     }
 
-    fn paste_clipboard(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(engine) = cx.try_global::<EngineClipboard>().cloned() else {
-            let later = cx
-                .try_global::<PasteboardLater>()
-                .and_then(|later| (later.0)());
-            if let Some(reading) = later {
-                self.paste_when_ready(reading, None, window, cx);
-            } else if let Some(text) = clipboard_text(cx) {
-                self.paste.cancel();
-                self.insert_pasted(&text, cx);
-            }
-            return;
-        };
-        self.paste_when_ready((engine.0)(), Some(clipboard_text), window, cx);
-    }
-
-    fn paste_when_ready(
-        &mut self,
-        mut reading: futures::future::LocalBoxFuture<'static, Option<String>>,
-        fallback: Option<fn(&mut App) -> Option<String>>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let paste = move |input: &mut Self, answer, cx: &mut Context<Self>| {
-            let text = engine_answer_or(answer, || fallback.and_then(|read| read(cx)));
-            if let Some(text) = text {
-                input.insert_pasted(&text, cx);
-            }
-        };
-        if let Some(answer) = futures::FutureExt::now_or_never(&mut reading) {
-            self.paste.cancel();
-            paste(self, answer, cx);
-            return;
-        }
-        let engine_paste = fallback.is_some();
-        let session = self.paste.begin();
-        let revision = self.text_revision;
-        let selection = self.selection.clone();
-        cx.spawn_in(window, async move |input, cx| {
-            let answer = reading.await;
-            input
-                .update_in(cx, |input, window, cx| {
-                    if input.paste.generation != session {
-                        return;
-                    }
-                    let focused = input.focus.is_focused(window);
-                    let current = input.text_revision == revision && input.selection == selection;
-                    if focused && current {
-                        paste(input, answer, cx);
-                    }
-                    let inserted = current && input.text_revision != revision;
-                    input.release_held_returns(focused && (engine_paste || inserted), cx);
-                })
-                .ok();
-        })
-        .detach();
-        cx.spawn_in(window, async move |input, cx| {
-            cx.background_executor().timer(PASTE_HOLDS_RETURN_FOR).await;
-            input
-                .update_in(cx, |input, window, cx| {
-                    if input.paste.generation == session
-                        && let Some(held) = &input.paste.held_returns
-                    {
-                        if !held.is_empty() {
-                            input.paste.generation += 1;
-                        }
-                        let replay = engine_paste && input.focus.is_focused(window);
-                        input.release_held_returns(replay, cx);
-                    }
-                })
-                .ok();
-        })
-        .detach();
-    }
-
-    fn release_held_returns(&mut self, replay: bool, cx: &mut Context<Self>) {
-        if let Some(held) = self.paste.held_returns.take()
-            && replay
-        {
-            for kind in held {
-                self.press_return(kind, cx);
-            }
-        }
-    }
-
     fn insert_newline(&mut self, cx: &mut Context<Self>) {
         self.edit(self.selection.clone(), "\n", false, cx);
     }
@@ -2601,6 +2505,11 @@ impl TextInput {
         } else {
             target
         };
+        let taken = if copy {
+            insert_at..insert_at
+        } else {
+            moved.clone()
+        };
         let apply = |text: &mut String| {
             if !copy {
                 text.replace_range(moved, "");
@@ -2619,6 +2528,8 @@ impl TextInput {
             self.record_history(Self::snapshot, EditKind::Discrete);
             apply(&mut self.text);
         }
+        self.paste.edited(taken, 0);
+        self.paste.edited(insert_at..insert_at, piece.len());
         self.bump_text_revision();
         self.selection = insert_at..insert_at + piece.len();
         self.break_history_typing();
@@ -3211,6 +3122,7 @@ impl EntityInputHandler for TextInput {
             self.inline = InlineText::None;
         }
         cx.notify();
+        self.land_arrived_paste(cx);
     }
 
     fn do_command_by_selector(
@@ -3271,6 +3183,7 @@ impl EntityInputHandler for TextInput {
         }
         let previous_len = self.text.len();
         self.text.replace_range(start..end, new_text);
+        self.paste.edited(start..end, new_text.len());
         self.bump_text_revision();
         self.inline = if new_text.is_empty() {
             InlineText::None
@@ -3293,6 +3206,7 @@ impl EntityInputHandler for TextInput {
             deleting: self.text.len() < previous_len,
         });
         cx.notify();
+        self.land_arrived_paste(cx);
     }
 
     fn bounds_for_range(
@@ -3426,7 +3340,7 @@ impl TextInput {
                 session.secure_claim = None;
             }
         } else if self.session.take().is_some() {
-            self.paste.cancel();
+            self.paste.drop_returns();
             self.clear_history_state();
             self.pointer.drag = PointerDrag::Idle;
             self.granularity = Step::Character;
@@ -4930,48 +4844,120 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_late_engine_paste_lands_only_in_the_editing_session_that_asked(cx: &mut TestAppContext) {
+    fn a_late_paste_lands_once_where_it_was_asked_for(cx: &mut TestAppContext) {
         let answers = engine_clipboard(cx);
         let answer = |answers: &Answers, text: &str| {
             let send = answers.borrow_mut().remove(0);
             send.send(Some(text.to_owned())).ok();
         };
         let (input, cx) = field(cx, false);
+        let fill = |cx: &mut VisualTestContext| {
+            input.update(cx, |i, cx| i.reset_text("ab cd", cx));
+            input.update(cx, |i, cx| i.move_to(2, cx));
+            input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        };
 
-        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        fill(cx);
         cx.simulate_input("typed");
-        answer(&answers, "late");
+        answer(&answers, "[late]");
         cx.run_until_parked();
-        assert_eq!(text_of(&input, cx), "typed");
+        assert_eq!(text_of(&input, cx), "ab[late]typed cd");
+        assert_eq!(
+            selection_of(&input, cx),
+            13..13,
+            "the caret stays with the typing"
+        );
 
-        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
-        input.update(cx, |i, cx| i.reset_text("typed", cx));
-        answer(&answers, "late");
+        fill(cx);
+        cx.simulate_input("x");
+        assert!(input.update(cx, |i, cx| i.undo(cx)));
+        answer(&answers, "[late]");
         cx.run_until_parked();
-        assert_eq!(text_of(&input, cx), "typed");
+        assert_eq!(text_of(&input, cx), "ab[late] cd");
 
-        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
-        input.update_in(cx, |i, window, cx| i.select_all(&SelectAll, window, cx));
-        answer(&answers, "late");
+        fill(cx);
+        input.update(cx, |i, cx| {
+            i.move_to(3, cx);
+            i.select_to(5, cx);
+        });
+        answer(&answers, "[late]");
         cx.run_until_parked();
-        assert_eq!(text_of(&input, cx), "typed");
-        input.update(cx, |i, cx| i.reset_text("typed", cx));
+        assert_eq!(text_of(&input, cx), "ab[late] cd");
+        assert_eq!(
+            selection_of(&input, cx),
+            9..11,
+            "the same words stay selected"
+        );
 
-        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        fill(cx);
         cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
+        answer(&answers, "[late]");
+        cx.run_until_parked();
+        assert_eq!(
+            text_of(&input, cx),
+            "ab[late] cd",
+            "leaving the field doesn't lose the paste"
+        );
         cx.update(|window, cx| focus_input(&input, window, cx));
         cx.run_until_parked();
-        answer(&answers, "late");
-        cx.run_until_parked();
-        assert_eq!(text_of(&input, cx), "typed");
 
+        fill(cx);
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
-        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
-        answer(&answers, "first");
-        answer(&answers, "second");
+        answer(&answers, "[first]");
+        answer(&answers, "[second]");
         cx.run_until_parked();
-        assert_eq!(text_of(&input, cx), "typedsecond");
+        assert_eq!(
+            text_of(&input, cx),
+            "ab[second] cd",
+            "pressing paste again while waiting pastes once"
+        );
+
+        fill(cx);
+        input.update(cx, |i, cx| i.reset_text("other", cx));
+        answer(&answers, "[late]");
+        cx.run_until_parked();
+        assert_eq!(
+            text_of(&input, cx),
+            "other",
+            "a field given new text keeps it"
+        );
+    }
+
+    #[gpui::test]
+    fn a_late_paste_replaces_what_was_selected_and_waits_for_an_open_composition(
+        cx: &mut TestAppContext,
+    ) {
+        let answers = engine_clipboard(cx);
+        let answer = |answers: &Answers| {
+            let send = answers.borrow_mut().remove(0);
+            send.send(Some("[late]".to_owned())).ok();
+        };
+        let (input, cx) = field(cx, false);
+        input.update(cx, |i, cx| i.reset_text("ab cd", cx));
+        input.update(cx, |i, cx| i.select_all_text(cx));
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        input.update(cx, |i, cx| i.move_to(5, cx));
+        answer(&answers);
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "[late]");
+
+        input.update(cx, |i, cx| i.reset_text("ab", cx));
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        input.update_in(cx, |i, window, cx| {
+            i.replace_and_mark_text_in_range(None, "に", None, window, cx)
+        });
+        answer(&answers);
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "abに", "a composition isn't disturbed");
+        input.update_in(cx, |i, window, cx| {
+            i.replace_text_in_range(None, "日", window, cx)
+        });
+        assert_eq!(text_of(&input, cx), "ab[late]日");
+        input.update_in(cx, |i, window, cx| {
+            i.replace_text_in_range(None, "本", window, cx)
+        });
+        assert_eq!(text_of(&input, cx), "ab[late]日本", "it lands once");
     }
 
     #[gpui::test]
@@ -5001,9 +4987,10 @@ mod tests {
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
         cx.simulate_input("x");
         assert!(input.update(cx, |i, cx| i.undo(cx)));
-        answer("stale after undo");
+        answer("after undo");
         cx.run_until_parked();
-        assert_eq!(text_of(&input, cx), "");
+        assert_eq!(text_of(&input, cx), "after undo");
+        input.update(cx, |i, cx| i.reset_text("", cx));
 
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
         cx.run_until_parked();
@@ -5018,9 +5005,9 @@ mod tests {
 
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
         cx.simulate_input(" typed");
-        answer("late");
+        answer(", late,");
         cx.run_until_parked();
-        assert_eq!(text_of(&input, cx), "from the phone typed");
+        assert_eq!(text_of(&input, cx), "from the phone, late, typed");
 
         let submissions = std::rc::Rc::new(std::cell::Cell::new(0));
         let seen = submissions.clone();
@@ -5042,17 +5029,27 @@ mod tests {
         input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
         cx.executor().advance_clock(PASTE_HOLDS_RETURN_FOR);
         cx.run_until_parked();
-        answer("too late");
+        answer(", very late");
         cx.run_until_parked();
-        assert_eq!(submissions.get(), 0);
-        assert_eq!(text_of(&input, cx), "from the phone typed");
+        assert_eq!(
+            submissions.get(),
+            0,
+            "a Return held too long submits nothing"
+        );
+        assert_eq!(
+            text_of(&input, cx),
+            "from the phone, late, typed, very late"
+        );
 
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
         input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
         answer(" and pasted");
         cx.run_until_parked();
         assert_eq!(submissions.get(), 1);
-        assert_eq!(text_of(&input, cx), "from the phone typed and pasted");
+        assert_eq!(
+            text_of(&input, cx),
+            "from the phone, late, typed, very late and pasted"
+        );
     }
 
     #[gpui::test]
@@ -5138,12 +5135,12 @@ mod tests {
         answers
             .borrow_mut()
             .remove(0)
-            .send(Some("stale".to_owned()))
+            .send(Some("late ".to_owned()))
             .unwrap();
         cx.run_until_parked();
         assert_eq!(submitted.borrow().len(), before + 1);
-        assert_eq!(submitted.borrow().last().unwrap(), "x");
-        assert_eq!(text_of(&input, cx), "x");
+        assert_eq!(submitted.borrow().last().unwrap(), "late x");
+        assert_eq!(text_of(&input, cx), "late x");
 
         let before = submitted.borrow().len();
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
@@ -5389,7 +5386,7 @@ mod tests {
         let (input, cx) = field(cx, true);
         input.update(cx, |i, cx| {
             i.set_completion("suffix", cx);
-            let pending = i.paste.begin();
+            let pending = i.paste.begin(0..0);
             i.press_return(SubmitKind::Plain, cx);
             i.reset_text("new", cx);
             assert_ne!(i.paste.generation, pending);

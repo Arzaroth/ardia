@@ -2,7 +2,7 @@ id: pasteboard-read-on-main
 language: rust
 severity: error
 message: "reading a pasteboard's contents waits for the app that copied them, which can take seconds, so it must not happen on the main thread"
-note: "Read through text_services::remote_paste::read_later, which reads on its own thread and gives the main thread at most LOCAL_READ_GRACE. The Services callback in mac/responder.rs is the exception: AppKit hands it a private pasteboard and needs the answer before it returns."
+note: "Read through text_services::remote_paste::read_later, which reads on its own thread. The Services callback in mac/responder.rs is the exception: AppKit hands it a private pasteboard and needs the answer before it returns."
 files:
   - crates/**/*.rs
 ignores:
