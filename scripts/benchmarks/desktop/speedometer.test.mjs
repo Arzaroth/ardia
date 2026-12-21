@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer as createTcpServer } from "node:net";
 import { test } from "node:test";
-import { quitOnSignal, QUIT_SIGNALS, appFingerprint, bundlePids, bundleVersion, plistStrings, readPlist, cpuDelta, RunAborted, suiteFingerprint, waitUnlessFailed, positiveInteger, RUN_TO_END, runIdentity, serve, staleRuns, suiteFile, cpuSeconds, launchArgs, launchEnv, markdown, pairs, processKind, report, rotation, scoreFromMetrics, summarize, openArgs, seedTabs, MIN_SEED_TABS, savedTabCount, scratchDataDir, seedsOnlyFreshProfiles, profileTemplate, cloneProfile, pageSocket, LIVE_MARKERS, waitForLoad, positiveNumber, cloneArgs, profileFingerprint } from "./speedometer.mjs";
+import { quitOnSignal, QUIT_SIGNALS, appFingerprint, bundlePids, bundleVersion, plistStrings, readPlist, cpuDelta, RunAborted, suiteFingerprint, waitUnlessFailed, positiveInteger, RUN_TO_END, runIdentity, serve, staleRuns, suiteFile, cpuSeconds, launchArgs, launchEnv, markdown, pairs, processKind, report, rotation, scoreFromMetrics, summarize, openArgs, seedTabs, MIN_SEED_TABS, savedTabCount, scratchDataDir, seedsOnlyFreshProfiles, profileTemplate, cloneProfile, pageSocket, LIVE_MARKERS, waitForLoad, positiveNumber, cloneArgs, profileFingerprint, loadGate, refuseOpenDevtools, handshakeStatus, FOREIGN_ORIGIN, ARDIA_SYNC_STATE } from "./speedometer.mjs";
 import { writeSeed } from "./seed.mjs";
 
 test("every app leads one round in turn", () => {
@@ -173,6 +174,69 @@ test("a profile template's fingerprint changes when any of its files does", () =
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("an Ardia clone of a lived-in profile carries no sync or shared-folder state", () => {
+  const root = mkdtempSync(join(tmpdir(), "sp-sync-"));
+  try {
+    const template = join(root, "template");
+    mkdirSync(join(template, "sync/g42"), { recursive: true });
+    writeFileSync(join(template, "sync/CURRENT"), '{"v":1,"gen":42}');
+    writeFileSync(join(template, "sync.json"), '{"v":2,"movedTo":"sync/"}');
+    writeFileSync(join(template, "shared-folders.json"), '{"folders":{"a":{}},"version":1}');
+    writeFileSync(join(template, "session.json"), '{"tabs":[{}]}');
+    const ardia = join(root, "runs/00-ardia-real/home/data");
+    cloneProfile(template, ardia, { ardia: true });
+    for (const entry of ARDIA_SYNC_STATE) assert.throws(() => statSync(join(ardia, entry)), /ENOENT/, `${entry} left in the clone`);
+    assert.equal(savedTabCount(join(ardia, "session.json")), 1);
+    for (const entry of ARDIA_SYNC_STATE) assert.ok(statSync(join(template, entry)), `${entry} removed from the template`);
+    const chromium = join(root, "runs/00-helium-real/home/udd");
+    cloneProfile(template, chromium);
+    assert.ok(statSync(join(chromium, "sync.json")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Ardia's DevTools port admits only its own origin, and a copied profile stops on a build that admits any", async () => {
+  assert.ok(launchArgs("ardia", { home: "/h", port: 9471 }).includes("--remote-allow-origins=http://127.0.0.1:9471"));
+  assert.ok(!launchArgs("helium", { home: "/h", port: 9471 }).some((a) => a.startsWith("--remote-allow-origins")));
+  const asked = [];
+  const answering = (status) => async (port, path, origin) => (asked.push([port, path, origin]), status);
+  await assert.rejects(refuseOpenDevtools(9471, "ws://127.0.0.1:9471/devtools/browser/x", answering(101)), /any origin drive its DevTools port/);
+  await refuseOpenDevtools(9471, "ws://127.0.0.1:9471/devtools/browser/x", answering(403));
+  assert.deepEqual(asked[0], [9471, "/devtools/browser/x", FOREIGN_ORIGIN]);
+});
+
+test("the DevTools handshake probe sends the foreign origin and reads the answer's status", async () => {
+  const seen = [];
+  const server = createTcpServer((socket) => socket.once("data", (d) => {
+    seen.push(String(d));
+    socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+  }));
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const { port } = server.address();
+    assert.equal(await handshakeStatus(port, "/devtools/browser/x", FOREIGN_ORIGIN), 403);
+    assert.match(seen[0], /^GET \/devtools\/browser\/x HTTP\/1\.1\r\n/);
+    assert.match(seen[0], new RegExp(`\r\nOrigin: ${FOREIGN_ORIGIN}\r\n`));
+    assert.match(seen[0], /\r\nUpgrade: websocket\r\n/);
+  } finally {
+    server.close();
+  }
+});
+
+test("changing the load gate makes a resumed --out refuse its earlier runs", () => {
+  const fields = { app: "/a", suite: "s", iterations: 10 };
+  assert.deepEqual(loadGate({}), {});
+  assert.deepEqual(loadGate({ maxLoad: 0 }), {});
+  const ungated = runIdentity({ ...fields, ...loadGate({}) });
+  assert.equal(ungated, runIdentity(fields), "runs without a gate keep their identity");
+  const gated = runIdentity({ ...fields, ...loadGate({ maxLoad: 6 }) });
+  const stricter = runIdentity({ ...fields, ...loadGate({ maxLoad: 4 }) });
+  assert.equal(new Set([ungated, gated, stricter]).size, 3);
+  const saved = [{ name: "ardia", round: 0, ok: true, identity: ungated }];
+  assert.deepEqual(staleRuns(saved, new Map([["ardia", gated]])), ["ardia round 1"]);
 });
 
 test("the Speedometer tab's socket is named from its target id, not looked up in /json/list", () => {

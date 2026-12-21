@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect as tcpConnect } from "node:net";
 import { loadavg } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,8 +19,8 @@ export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and 
   --out <dir>            results: runs.jsonl (one line per finished run), load.log, each run's profile. Running again
                          with the same --out resumes it, and refuses when any saved run, passed or failed, was
                          measured with another app, build (executable, frameworks and bundled uBO), suite checkout
-                         (its files), --iterations, --suites, --settle, --env, --args, --preload, --front, --seed-tabs
-                         or --profile
+                         (its files), --iterations, --suites, --settle, --env, --args, --preload, --front, --seed-tabs,
+                         --profile or --max-load
   --app <name>=<path>    repeatable. A name starting with "ardia" launches as Ardia (ARDIA_BACKGROUND=1,
                          ARDIA_DATA_DIR, ARDIA_REMOTE_DEBUGGING_PORT); any other as a Chromium browser with
                          --user-data-dir and --remote-debugging-port. Never a bundle in /Applications
@@ -36,7 +37,9 @@ export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and 
   --profile <name>=<dir> repeatable: start every instance of this app from an APFS clone of <dir>, a scrubbed copy of a
                          lived-in profile (an Ardia data dir, or a Chromium user data dir). Refuses a folder that still
                          holds a live browser's Singleton lock, socket or cookie, or a live Ardia's lock or control socket.
-                         A resumed --out refuses runs measured on the template before any of its files changed
+                         A resumed --out refuses runs measured on the template before any of its files changed.
+                         Each Ardia clone drops its sync and shared-folder state (sync/, sync.json, shared-folders.json)
+                         before launch, and an Ardia arm stops unless its DevTools port refuses other origins
   --rounds <n>           rounds (default 5); every app runs once per round, the order rotated each round
   --iterations <n>       Speedometer iterationCount (default 10, the official setting)
   --suites <a,b>         run only these Speedometer suites (default: all, the official setting)
@@ -107,13 +110,39 @@ export function pairs(list) {
 export function launchArgs(name, { home, port, extra = [], userDataDir = join(home, "udd") }) {
   const shared = ["--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain",
     "--disable-backgrounding-occluded-windows", "--mute-audio"];
-  if (isArdia(name)) return ["--no-onboarding", ...shared, ...extra];
+  if (isArdia(name)) return ["--no-onboarding", `--remote-allow-origins=${devtoolsOrigin(port)}`, ...shared, ...extra];
   return [`--user-data-dir=${userDataDir}`, `--remote-debugging-port=${port}`, ...shared,
     `--window-size=${WINDOW.w},${WINDOW.h}`, `--window-position=${WINDOW.x},${WINDOW.y}`, ...extra, "about:blank"];
 }
 
 export function pageSocket(port, targetId) {
   return `ws://127.0.0.1:${port}/devtools/page/${targetId}`;
+}
+
+export function devtoolsOrigin(port) {
+  return `http://127.0.0.1:${port}`;
+}
+
+export const FOREIGN_ORIGIN = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+export function handshakeStatus(port, path, origin, timeoutMs = 5000) {
+  return new Promise((done, fail) => {
+    const socket = tcpConnect(port, "127.0.0.1");
+    const timer = setTimeout(() => (socket.destroy(), fail(new Error(`no DevTools handshake answer on ${port}`))), timeoutMs);
+    socket.once("connect", () => socket.write([`GET ${path} HTTP/1.1`, `Host: 127.0.0.1:${port}`, "Upgrade: websocket", "Connection: Upgrade",
+      "Sec-WebSocket-Key: c3BlZWRvbWV0ZXItb3JpZ2luLQ==", "Sec-WebSocket-Version: 13", `Origin: ${origin}`, "", ""].join("\r\n")));
+    socket.once("data", (data) => {
+      clearTimeout(timer);
+      socket.destroy();
+      done(Number(String(data).match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0));
+    });
+    socket.once("error", (e) => (clearTimeout(timer), fail(e)));
+  });
+}
+
+export async function refuseOpenDevtools(port, browserUrl, check = handshakeStatus) {
+  const status = await check(port, new URL(browserUrl).pathname, FOREIGN_ORIGIN);
+  if (status === 101) throw new RunAborted(`this build lets any origin drive its DevTools port, so a copied profile's extensions could take it over: use an Ardia build that honours --remote-allow-origins`);
 }
 
 export function openArgs({ front = false } = {}) {
@@ -153,7 +182,9 @@ export function cloneArgs(template, target, platform = process.platform) {
   return [platform === "darwin" ? "-cR" : "-R", template, target];
 }
 
-export function cloneProfile(template, target, { platform = process.platform, copy = spawnSync } = {}) {
+export const ARDIA_SYNC_STATE = ["sync", "sync.json", "shared-folders.json"];
+
+export function cloneProfile(template, target, { platform = process.platform, copy = spawnSync, ardia = false } = {}) {
   rmSync(target, { recursive: true, force: true });
   mkdirSync(dirname(target), { recursive: true });
   const r = copy("cp", cloneArgs(template, target, platform), { encoding: "utf8" });
@@ -162,6 +193,11 @@ export function cloneProfile(template, target, { platform = process.platform, co
     const why = r.error?.message ?? ((r.stderr ?? "").trim() || `cp exited with ${r.status ?? r.signal}`);
     throw new Error(`couldn't clone ${template}: ${why}`);
   }
+  if (ardia) for (const entry of ARDIA_SYNC_STATE) rmSync(join(target, entry), { recursive: true, force: true });
+}
+
+export function loadGate({ maxLoad = 0 } = {}) {
+  return maxLoad ? { maxLoad } : {};
 }
 
 export function profileFingerprint(dir) {
@@ -616,7 +652,7 @@ async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, 
   const environment = launchEnv(name, { home, port, extra: env, front });
   const seeded = tabs ? scratchDataDir(environment, home) : null;
   if (seeded) writeSeed(seeded, `http://127.0.0.1:${pagePort}`, version, { tabs });
-  if (profile) cloneProfile(profile, isArdia(name) ? scratchDataDir(environment, home) : join(home, "udd"));
+  if (profile) cloneProfile(profile, isArdia(name) ? scratchDataDir(environment, home) : join(home, "udd"), { ardia: isArdia(name) });
   const argv = [...openArgs({ front }), ...Object.entries(environment).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", app, "--args", ...launchArgs(name, { home, port, extra: args })];
   const startedAt = Date.now();
   current = { pid: 0, port, app };
@@ -634,6 +670,7 @@ async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, 
     let browserUrl = null;
     for (let end = Date.now() + 60000; !browserUrl && Date.now() < end; await sleep(200)) browserUrl = (await json(port, "/json/version"))?.webSocketDebuggerUrl;
     if (!browserUrl) throw new Error(`${name} didn't open DevTools on ${port}`);
+    if (profile && isArdia(name)) await refuseOpenDevtools(port, browserUrl);
     const browser = await connect(browserUrl);
     const url = `http://127.0.0.1:${pagePort}/?iterationCount=${opt.iterations}${opt.suites ? `&suites=${encodeURIComponent(opt.suites)}` : ""}`;
     const page = await openTab(browser, port);
@@ -725,7 +762,8 @@ async function run(opt) {
     suite, iterations: opt.iterations, suites: opt.suites ?? "", settle: opt.settle, env: env.get(name) ?? [], args: args.get(name) ?? [],
     preload: preloads.get(name).map((f) => createHash("sha256").update(readFileSync(f)).digest("hex")),
     ...(front.has(name) ? { front: true } : {}), ...(seeds.has(name) ? { tabs: seeds.get(name) } : {}),
-    ...(profiles.has(name) ? { profile: profiles.get(name), profileFiles: profileFingerprint(profiles.get(name)) } : {}) })]));
+    ...(profiles.has(name) ? { profile: profiles.get(name), profileFiles: profileFingerprint(profiles.get(name)) } : {}),
+    ...loadGate(opt) })]));
   const saved = existsSync(runsFile) ? readFileSync(runsFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   const done = saved.filter((r) => r.ok);
   const stale = staleRuns(saved, identities);

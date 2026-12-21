@@ -1,3 +1,4 @@
+mod allow_origins;
 mod js_flags;
 
 use std::collections::HashSet;
@@ -156,7 +157,9 @@ impl LaunchOptions {
             && let Some(port) = self.remote_debugging_port
         {
             args.push(format!("--remote-debugging-port={port}"));
-            args.push("--remote-allow-origins=*".into());
+            if !allow_origins::named(&self.extra_switches, &self.passthrough) {
+                args.push("--remote-allow-origins=*".into());
+            }
         }
         if self.mock_keychain {
             if let Some(tail) = forwarded_tail {

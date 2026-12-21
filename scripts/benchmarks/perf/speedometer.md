@@ -149,6 +149,14 @@ iframe is the macOS page script. Deferring it in subframes measured as a 0.8 % r
 
 ### Measuring a copied profile
 
+- Make the copy with sync off: delete `Chromium/Singleton*`, `Chromium/ardia-profile-owner`, `ardia.lock` and the
+  control socket. `--profile` refuses a template that still holds any of them. Every Ardia clone it makes also drops
+  `sync/`, `sync.json` and `shared-folders.json` before launch, so a run can't reach the real sync or iCloud Drive
+  folders.
+- A copied profile brings its extensions, and those can reach the loopback DevTools port. The harness launches
+  Ardia with `--remote-allow-origins` set to the port's own origin. It stops an Ardia `--profile` arm unless the
+  port refuses a WebSocket from an extension origin. Builds before #12745 always add `--remote-allow-origins=*`,
+  so they can't run a copied profile. The sessions above ran before that guard, on Macs and copies nobody else used.
 - Extensions stay installed only on the Mac whose profile it is. Chromium signs `Secure Preferences` with a
   machine-specific key, so on another Mac a copy loads with no user extensions and only uBO runs. To price an
   extension elsewhere, pass its unpacked folder with `--args <name>=--load-extension=<dir>` (Ardia keeps the switch
