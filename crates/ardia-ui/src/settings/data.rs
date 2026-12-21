@@ -1341,9 +1341,17 @@ mod tests {
         assert!(common.iter().any(|s| s.contains("session")));
         let speed = items("Speed");
         for terms in [
-            &["missed refresh", "FPS", "submitted", "displayed"][..],
+            &[
+                "missed refresh",
+                "FPS",
+                "submitted",
+                "displayed",
+                "at most six a minute",
+            ][..],
             &[
                 "slow frame",
+                "at most six a minute",
+                "next one says how many",
                 "activity",
                 "line number",
                 "preparing and submitting",

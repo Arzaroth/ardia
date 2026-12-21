@@ -2070,7 +2070,7 @@ mod tests {
         });
         let normal = h.worker.local.due().unwrap();
         h.worker.handle(Msg::Event {
-            record: event("app_fps_drop"),
+            record: event("app_stuck"),
             epoch: consent::consent_epoch(),
             persist: false,
             urgent: true,

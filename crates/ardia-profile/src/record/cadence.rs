@@ -13,8 +13,48 @@ use std::time::{Duration, Instant};
 const CAPACITY: usize = 128;
 const IN_FLIGHT: usize = 8;
 const MAX_INTERVAL_NS: u64 = 2_000_000_000;
+const REPORT_WINDOW_NS: u64 = 60_000_000_000;
+const REPORTS_PER_WINDOW: usize = 6;
 static REPORTING: AtomicBool = AtomicBool::new(false);
 static EVENTS: Mutex<VecDeque<DropEvent>> = Mutex::new(VecDeque::new());
+static LIMITS: Mutex<[ReportLimit; 2]> = Mutex::new([ReportLimit::EMPTY; 2]);
+
+#[derive(Clone, Copy)]
+struct ReportLimit {
+    at_ns: [u64; REPORTS_PER_WINDOW],
+    next: usize,
+    filled: usize,
+    skipped: u64,
+}
+
+impl ReportLimit {
+    const EMPTY: Self = Self {
+        at_ns: [0; REPORTS_PER_WINDOW],
+        next: 0,
+        filled: 0,
+        skipped: 0,
+    };
+
+    fn admit(&mut self, at_ns: u64) -> Option<u64> {
+        if self.filled == REPORTS_PER_WINDOW
+            && at_ns.saturating_sub(self.at_ns[self.next]) < REPORT_WINDOW_NS
+        {
+            self.skipped = self.skipped.saturating_add(1);
+            return None;
+        }
+        self.at_ns[self.next] = at_ns;
+        self.next = (self.next + 1) % REPORTS_PER_WINDOW;
+        self.filled = (self.filled + 1).min(REPORTS_PER_WINDOW);
+        Some(std::mem::take(&mut self.skipped))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enqueued {
+    Queued,
+    Capped,
+    Lost,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameActivity {
@@ -164,7 +204,10 @@ impl WindowFps {
 }
 
 pub(super) fn cadence_bytes() -> usize {
-    counters::bytes() + std::mem::size_of_val(&REPORTING) + std::mem::size_of_val(&EVENTS)
+    counters::bytes()
+        + std::mem::size_of_val(&REPORTING)
+        + std::mem::size_of_val(&EVENTS)
+        + std::mem::size_of_val(&LIMITS)
 }
 
 #[derive(Clone, Copy)]
@@ -188,6 +231,7 @@ struct DropEvent {
     activity: FrameActivity,
     gap_us: u64,
     missed: u64,
+    skipped: u64,
     frame: Demand,
 }
 
@@ -232,6 +276,9 @@ impl DropEvent {
             rate(1, self.frame.budget_ns / 1_000).into(),
         );
         fields.insert("work_us".into(), (self.frame.work_ns / 1_000).into());
+        if self.skipped > 0 {
+            fields.insert("skipped_reports".into(), self.skipped.into());
+        }
         if self.gap_us == 0 {
             return fields;
         }
@@ -268,6 +315,7 @@ pub(crate) fn report_fps(enabled: bool) {
         queue.reserve(additional);
     } else {
         queue.clear();
+        *LIMITS.lock() = [ReportLimit::EMPTY; 2];
     }
     REPORTING.store(enabled, Ordering::Release);
 }
@@ -515,7 +563,7 @@ impl FrameCadence {
                 && prev.budget_ns == budget_ns
                 && prev.activity == activity
                 && stamp.saturating_sub(submitted) < 100_000_000
-        }) && self.enqueue(demand, activity, false, 0, 0)
+        }) && self.enqueue(demand, activity, false, 0, 0) != Enqueued::Lost
         {
             stream.last_slow_report = Some((demand, stamp));
         }
@@ -608,14 +656,17 @@ impl FrameCadence {
         displayed: bool,
         gap_us: u64,
         missed: u64,
-    ) -> bool {
+    ) -> Enqueued {
         if !REPORTING.load(Ordering::Acquire) {
-            return false;
+            return Enqueued::Lost;
         }
         if let Some(mut events) = EVENTS.try_lock()
             && REPORTING.load(Ordering::Relaxed)
             && events.len() < CAPACITY
         {
+            let Some(skipped) = LIMITS.lock()[usize::from(gap_us != 0)].admit(frame.at_ns) else {
+                return Enqueued::Capped;
+            };
             let wake = events.is_empty();
             events.push_back(DropEvent {
                 slot: self.slot,
@@ -623,15 +674,16 @@ impl FrameCadence {
                 activity,
                 gap_us,
                 missed,
+                skipped,
                 frame,
             });
             drop(events);
             if wake {
                 crate::wake_reporter();
             }
-            return true;
+            return Enqueued::Queued;
         }
-        false
+        Enqueued::Lost
     }
 }
 
@@ -1320,6 +1372,151 @@ mod tests {
                 .iter()
                 .all(|(_, fields)| !fields.contains_key("frame_main_fps"))
         );
+    }
+
+    const SIX: usize = 6;
+
+    fn assert_at_most_six_in_any_minute(times: &[Duration]) {
+        assert!(!times.is_empty());
+        for window in times.windows(SIX + 1) {
+            assert!(
+                window[SIX] - window[0] >= Duration::from_secs(60),
+                "{window:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_120_hz_animation_that_misses_a_refresh_in_every_burst_reports_at_most_six_a_minute() {
+        let _guard = crate::tests::GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        record::reset_for_tests();
+        let clock = record::freeze_clock(1_000_000);
+        report_fps(true);
+        let cadence = FrameCadence::new(FrameSlot::Main);
+        let budget = Duration::from_nanos(8_333_333);
+        let animate = |ticks: u32| {
+            clock.advance(budget * ticks);
+            cadence.submit(
+                Some(budget),
+                Some(FrameActivity::Animation),
+                Duration::ZERO,
+                None,
+            );
+        };
+        animate(1);
+        let started = clock.now();
+        let (mut bursts, mut times) = (0, Vec::new());
+        while clock.now() - started < Duration::from_secs(180) {
+            animate(2);
+            bursts += 1;
+            for _ in 0..3 {
+                animate(1);
+            }
+            for (name, _) in take_fps_events(0) {
+                assert_eq!(name, FPS_EVENT);
+                times.push(clock.now() - started);
+            }
+        }
+        assert!(bursts > 4_000, "{bursts}");
+        assert!((12..=18).contains(&times.len()), "{}", times.len());
+        assert_at_most_six_in_any_minute(&times);
+        let row = fps_totals()[FrameSlot::Main as usize].total;
+        assert_eq!((row.missed, row.dips), (bursts, bursts));
+    }
+
+    #[test]
+    fn a_stream_of_over_budget_redraws_reports_at_most_six_slow_frames_a_minute() {
+        let _guard = crate::tests::GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        record::reset_for_tests();
+        let clock = record::freeze_clock(1_000_000);
+        report_fps(true);
+        let cadence = FrameCadence::new(FrameSlot::Main);
+        let budget = Duration::from_nanos(8_333_333);
+        let started = clock.now();
+        let (mut redraws, mut times) = (0, Vec::new());
+        while clock.now() - started < Duration::from_secs(180) {
+            let work = Duration::from_millis(12);
+            cadence.submit_frame(
+                Some(budget),
+                FrameActivity::Click,
+                false,
+                None,
+                (clock.now()..clock.advance(work), work),
+                None,
+            );
+            redraws += 1;
+            clock.advance(Duration::from_millis(138));
+            for (name, _) in take_fps_events(0) {
+                assert_eq!(name, crate::report::SLOW_FRAME_EVENT);
+                times.push(clock.now() - started);
+            }
+        }
+        assert!(redraws > 1_000, "{redraws}");
+        assert!((12..=18).contains(&times.len()), "{}", times.len());
+        assert_at_most_six_in_any_minute(&times);
+    }
+
+    #[test]
+    fn the_next_report_after_a_capped_stretch_says_how_many_incidents_it_left_out() {
+        let _guard = crate::tests::GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        record::reset_for_tests();
+        let clock = record::freeze_clock(1_000_000);
+        report_fps(true);
+        let cadence = FrameCadence::new(FrameSlot::Main);
+        let budget = Duration::from_nanos(8_333_333);
+        let animate = |ticks: u32| {
+            clock.advance(budget * ticks);
+            cadence.submit(
+                Some(budget),
+                Some(FrameActivity::Animation),
+                Duration::ZERO,
+                None,
+            );
+        };
+        let burst = || {
+            animate(2);
+            for _ in 0..3 {
+                animate(1);
+            }
+            clock.advance(Duration::from_secs(3));
+            animate(1);
+            take_fps_events(0)
+        };
+        animate(1);
+        let drops = (0..10).flat_map(|_| burst()).collect::<Vec<_>>();
+        assert_eq!(drops.len(), SIX);
+        assert!(
+            drops
+                .iter()
+                .all(|(_, fields)| !fields.contains_key("skipped_reports"))
+        );
+        clock.advance(Duration::from_secs(60));
+        animate(1);
+        let after = burst();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].1["skipped_reports"], 4);
+        let next = burst();
+        assert_eq!(next.len(), 1);
+        assert!(!next[0].1.contains_key("skipped_reports"));
+        let work = Duration::from_millis(12);
+        cadence.submit_frame(
+            Some(budget),
+            FrameActivity::Click,
+            false,
+            None,
+            (clock.now()..clock.advance(work), work),
+            None,
+        );
+        let slow = take_fps_events(0);
+        assert_eq!(slow.len(), 1);
+        assert_eq!(slow[0].0, crate::report::SLOW_FRAME_EVENT);
+        assert!(!slow[0].1.contains_key("skipped_reports"));
     }
 
     #[test]

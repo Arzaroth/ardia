@@ -1252,7 +1252,7 @@ mod overhead {
         const BATCHES: u32 = ROUNDS / BATCH_FRAMES;
         for enabled in [false, true, true, false] {
             record::report_fps(enabled);
-            let expected_events = if enabled { BATCH_MISSES as usize } else { 0 };
+            let mut queued = 0;
             let cadence = FrameCadence::new(FrameSlot::Main);
             let totals = || record::fps_totals()[FrameSlot::Main as usize];
             let before = totals();
@@ -1271,9 +1271,12 @@ mod overhead {
                     at += tick * if miss { 2 } else { 1 };
                     cadence.displayed(i as usize, at);
                 });
-                assert_eq!(wait_report_wake(Some(Duration::ZERO)), enabled);
-                assert_eq!(record::take_fps_events(0).len(), expected_events);
+                let woke = wait_report_wake(Some(Duration::ZERO));
+                let taken = record::take_fps_events(0).len();
+                assert_eq!(woke, taken > 0);
+                queued += taken;
             }
+            assert!(queued <= if enabled { 6 } else { 0 });
             let mut fields = Map::new();
             totals().write(&before, &mut fields, "");
             assert_eq!(fields["fps_intervals"], BATCH_FRAMES * BATCHES - 1);
