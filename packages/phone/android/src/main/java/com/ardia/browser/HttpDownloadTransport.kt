@@ -18,7 +18,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 
-class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : DownloadTransport {
+class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private val builder: () -> OkHttpClient.Builder = { SystemTrust.client() }) : DownloadTransport {
     private val normal: ConnectionScope by lazy { ConnectionScope() }
     private val scoped = ConcurrentHashMap<String, ConnectionScope>()
 
@@ -90,7 +90,7 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
     }
 
     private inner class ConnectionScope {
-        private val client by lazy(::newClient)
+        private var client: OkHttpClient? = null
         private val calls = HashSet<Call>()
         private var ended = false
 
@@ -98,7 +98,7 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
 
         fun newCall(request: Request): Call = synchronized(this) {
             if (ended) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
-            client.newCall(request).also { calls += it }
+            (client ?: newClient().also { client = it }).newCall(request).also { calls += it }
         }
 
         fun finished(call: Call) {
@@ -111,12 +111,12 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
                 calls.toList().also { calls.clear() }
             }
             live.forEach { runCatching { it.cancel() } }
-            shutDown(client)
+            synchronized(this) { client }?.let(::shutDown)
         }
     }
 
     private fun newClient(): OkHttpClient {
-        return SystemTrust.client()
+        return builder()
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
             .followRedirects(false)
