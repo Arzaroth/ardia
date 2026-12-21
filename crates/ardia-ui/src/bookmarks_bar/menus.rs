@@ -795,7 +795,16 @@ pub fn render_panels(
         let link_dropper = ctx.clone();
         let link_tracked = panel.clone();
         let link_ids = ids.clone();
-        let probe = CoverProbe::default();
+        let probe = if *fading {
+            CoverProbe::default()
+        } else {
+            ctx.ui.update(cx, |ui, _| {
+                ui.menu_covers
+                    .entry(super::appear_key(panel))
+                    .or_default()
+                    .clone()
+            })
+        };
         let link_probe = probe.clone();
         let marker = probe.marker();
         if !*fading && (line_slot.is_some() || into.as_ref().is_some_and(|id| ids.contains(id))) {

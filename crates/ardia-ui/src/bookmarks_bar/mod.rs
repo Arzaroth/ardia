@@ -99,6 +99,7 @@ pub struct BarUi {
     pub drag_at: Option<(f32, f32)>,
     pub sidebar_edge: SidebarEdge,
     cover: CoverProbe,
+    menu_covers: HashMap<String, CoverProbe>,
     pub appear: HashMap<String, Instant>,
     pub closing: Vec<Panel>,
     pub menus_shown: Presences<String, Panel>,
@@ -169,6 +170,7 @@ impl BarUi {
             drag_at: None,
             sidebar_edge: SidebarEdge::default(),
             cover: CoverProbe::default(),
+            menu_covers: HashMap::new(),
             appear: HashMap::new(),
             closing: Vec::new(),
             menus_shown: Presences::default(),
@@ -185,6 +187,7 @@ impl BarUi {
             .partition(|p| keep(p));
         for panel in gone {
             self.appear.remove(&appear_key(&panel));
+            self.menu_covers.remove(&appear_key(&panel));
             self.closing.push(panel);
         }
         self.panels = kept;
