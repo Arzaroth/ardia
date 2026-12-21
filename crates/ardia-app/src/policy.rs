@@ -519,24 +519,55 @@ impl AppCoordinator {
             });
             return true;
         }
-        if browser.kind == WindowKind::LittleArdia
-            && state
-                .active_tab(state_window.as_str())
-                .is_some_and(|tab| ardia_ui::site::prompts::prompt_waits_on_screen(self, tab))
+        if browser.kind == WindowKind::LittleArdia {
+            return self.escape_closes_little_ardia(state_window);
+        }
+        false
+    }
+
+    fn escape_closes_little_ardia(&self, window: ardia_state::WindowId) -> bool {
+        let state = self.store().snapshot();
+        if state.fullscreen_tab(window.as_str()).is_some()
+            || state
+                .window(window.as_str())
+                .is_none_or(|browser| browser.is_full_screen())
         {
             return false;
         }
-        if browser.kind == WindowKind::LittleArdia
-            && state.fullscreen_tab(state_window.as_str()).is_none()
-            && !browser.is_full_screen()
-        {
+        if self.bridge.try_lock().is_none() {
             self.post(move |coordinator| {
-                ardia_telemetry::counts::count("little_ardia_escape_closes");
-                ardia_ui::host::UiHost::request_window_close(coordinator, state_window);
+                if coordinator.little_ardia_ask_waits(&window) == Some(false) {
+                    coordinator.close_little_ardia_on_escape(window);
+                }
             });
             return true;
         }
-        false
+        if self.little_ardia_ask_waits(&window) != Some(false) {
+            return false;
+        }
+        self.post(move |coordinator| coordinator.close_little_ardia_on_escape(window));
+        true
+    }
+
+    fn little_ardia_ask_waits(&self, window: &ardia_state::WindowId) -> Option<bool> {
+        let state = self.store().snapshot();
+        let browser = state.window(window.as_str())?;
+        if browser.kind != WindowKind::LittleArdia
+            || browser.is_full_screen()
+            || state.fullscreen_tab(window.as_str()).is_some()
+        {
+            return None;
+        }
+        Some(
+            state
+                .active_tab(window.as_str())
+                .is_some_and(|tab| ardia_ui::site::prompts::prompt_waits_on_screen(self, tab)),
+        )
+    }
+
+    fn close_little_ardia_on_escape(&self, window: ardia_state::WindowId) {
+        ardia_telemetry::counts::count("little_ardia_escape_closes");
+        ardia_ui::host::UiHost::request_window_close(self, window);
     }
 
     fn close_find_bar(&self, tab: ardia_state::TabId) {
@@ -985,7 +1016,15 @@ mod tests {
         );
         assert!(app.handle_unclaimed_escape_in_window(window.clone()));
         drop(busy);
-        app.close_popup(&window);
+        for _ in 0..24 {
+            if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                break;
+            }
+        }
+        assert!(
+            !app.bridge.lock().popups.contains_key(&window),
+            "the Escape taken while the bridge was busy closes the popup once it is free"
+        );
         assert_eq!(
             app.escape_facts
                 .get(&window)

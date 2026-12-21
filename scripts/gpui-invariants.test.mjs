@@ -240,13 +240,45 @@ test("keys a focused page hands to Ardia never wait on or give up for the bridge
   assert.doesNotMatch(bridge, /linux_page_holds/);
 });
 
+const bridgeTryLock = /\bbridge\s*\.\s*try_lock\s*\(/g;
+const escapeFactMutation = /(?:\b(\w+)|\))\s*\.\s*(?:popups\s*\.\s*(?:insert|remove|retain|clear|entry)|gpui\s*\.\s*(?:insert|remove|retain|clear|entry)|chrome_recoverable\s*\.\s*(?:insert|remove|retain|clear)|overlay_holds\s*\.\s*(?:hold|windows\s*\.\s*(?:insert|remove|retain|clear)))\s*\(/g;
+const enclosingFunction = (code, offset) => {
+  const lines = code.split("\n");
+  const at = code.slice(0, offset).split("\n").length - 1;
+  let start = at;
+  while (start > 0 && !/^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s/.test(lines[start])) start -= 1;
+  const indent = lines[start].match(/^\s*/)[0];
+  let end = at;
+  while (end < lines.length - 1 && lines[end] !== `${indent}}`) end += 1;
+  return { line: at + 1, name: lines[start].match(/fn\s+(\w+)/)?.[1] ?? "", body: lines.slice(start, end + 1).join("\n") };
+};
+const bridgeTryLocks = (code) => [...code.matchAll(bridgeTryLock)].map((match) => enclosingFunction(code, match.index + match[0].length - 1));
+const unmirroredEscapeFacts = (code) => [...code.matchAll(escapeFactMutation)]
+  .filter((match) => !["share", "self", "page"].includes(match[1]))
+  .map((match) => enclosingFunction(code, match.index + match[0].length - 1))
+  .filter(({ body }) => !body.includes("mirror_escape_facts("))
+  .map(({ line }) => line);
+
+test("the busy-bridge scanners see chains split across lines", () => {
+  const split = "impl A {\n    fn close(&self) {\n        let entry = self\n            .bridge\n            .lock()\n            .popups\n            .remove(window);\n    }\n\n    fn ask(&self) -> bool {\n        app.bridge\n            .try_lock()\n            .is_some()\n    }\n}\n";
+  assert.deepEqual(unmirroredEscapeFacts(split), [7]);
+  assert.deepEqual(unmirroredEscapeFacts(split.replace(".remove(window);", ".remove(window);\n        bridge.mirror_escape_facts(window);")), []);
+  assert.deepEqual(unmirroredEscapeFacts("fn share(&self) {\n    self.share\n        .popups\n        .remove(&popup);\n}\n"), []);
+  assert.deepEqual(bridgeTryLocks(split).map(({ name, line }) => [name, line]), [["ask", 12]]);
+});
+
 test("engine callbacks never give up on a busy bridge: no try_lock, and the read indexes stay mirrored (#12773)", () => {
   const app = "crates/ardia-app/src";
   const sources = rust(app).map((path) => [path, production(read(path))]);
-  const trackedTryLocks = new Map([[`${app}/mac_switcher_keys.rs`, "#12789"]]);
-  const tryLocks = sources.filter(([path, code]) => !trackedTryLocks.has(path) && /\bbridge\s*\.\s*try_lock\s*\(/.test(code)).map(([path]) => path);
-  for (const [path] of trackedTryLocks) assert.match(production(read(path)), /\bbridge\s*\.\s*try_lock\s*\(/, `${path} no longer try_locks the bridge: drop it from trackedTryLocks`);
-  assert.deepEqual(tryLocks, [], "bridge.try_lock() drops the person's action whenever a reconcile or another thread holds the bridge: read engine_windows, engine_tabs, engine_profiles or escape_facts instead");
+  const allowed = new Map([
+    [`${app}/mac_switcher_keys.rs:mac_page_command`, "#12789"],
+    [`${app}/policy.rs:escape_closes_little_ardia`, "defers the ask check and the close to the pump while the bridge is busy"],
+  ]);
+  const tryLocks = sources.flatMap(([path, code]) => bridgeTryLocks(code).map((found) => ({ ...found, key: `${path}:${found.name}` })));
+  assert.deepEqual(tryLocks.filter(({ key }) => !allowed.has(key)).map(({ key, line }) => `${key}:${line}`), [], "bridge.try_lock() drops the person's action whenever a reconcile or another thread holds the bridge: read engine_windows, engine_tabs, engine_profiles or escape_facts instead");
+  for (const [key] of allowed) assert.equal(tryLocks.filter((found) => found.key === key).length, 1, `${key} should hold exactly one tracked bridge.try_lock(): drop or update its allowance`);
+  const deferring = tryLocks.find(({ key }) => key === `${app}/policy.rs:escape_closes_little_ardia`).body;
+  assert.match(deferring, /if self\.bridge\.try_lock\(\)\.is_none\(\) \{\s*self\.post\(/, "a busy bridge must defer Little Ardia's Escape to the pump, never drop or block on it");
   const policy = production(read(`${app}/policy.rs`));
   const callbacks = [
     [policy, "handle_unclaimed_escape"], [policy, "handle_unclaimed_escape_in_window"], [policy, "window_for_new_tabs"], [policy, "engine_window_closing"],
@@ -256,20 +288,7 @@ test("engine callbacks never give up on a busy bridge: no try_lock, and the read
     const body = block(code, new RegExp(`(fn ${name}\\([\\s\\S]*?\\n    \\}\\n)`), name);
     assert.doesNotMatch(body, /\bbridge\b/, `${name} reads the bridge, so a busy bridge drops the Escape or misplaces the tab`);
   }
-  const mutation = /\.(?:popups\.(?:insert|remove|retain|clear|entry)|gpui\.(?:insert|remove|retain|clear|entry)|chrome_recoverable\.(?:insert|remove|retain|clear)|overlay_holds\.(?:hold|windows\.(?:insert|remove|retain|clear)))\s*\(/;
-  const unmirrored = [];
-  for (const [path, code] of sources) {
-    const lines = code.split("\n");
-    lines.forEach((line, index) => {
-      if (!mutation.test(line) || /\b(?:share|self|page)\.popups\b/.test(line)) return;
-      let start = index;
-      while (start > 0 && !/^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s/.test(lines[start])) start -= 1;
-      const indent = lines[start].match(/^\s*/)[0];
-      let end = index;
-      while (end < lines.length - 1 && lines[end] !== `${indent}}`) end += 1;
-      if (!lines.slice(start, end + 1).join("\n").includes("mirror_escape_facts(")) unmirrored.push(`${path}:${index + 1}`);
-    });
-  }
+  const unmirrored = sources.flatMap(([path, code]) => unmirroredEscapeFacts(code).map((line) => `${path}:${line}`));
   assert.deepEqual(unmirrored, [], "a popup, GPUI window, recoverable chrome or overlay hold changed without bridge.mirror_escape_facts, so Escape reads a stale fact");
   const reassigned = sources.filter(([, code]) => /\bbridge\s*\.\s*(?:windows|tabs|profiles|closing_windows|escape_facts)\s*=[^=]/.test(code)).map(([path]) => path);
   assert.deepEqual(reassigned, [], "replacing a mirrored bridge map detaches the coordinator's read index from it");
