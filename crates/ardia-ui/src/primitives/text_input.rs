@@ -887,9 +887,7 @@ pub fn pasteboard_text(item: &ClipboardItem) -> Option<String> {
 }
 
 fn clipboard_text(cx: &mut App) -> Option<String> {
-    TextServices::get(cx)
-        .and_then(|services| services.pasteboard_text())
-        .or_else(|| cx.read_from_clipboard().as_ref().and_then(pasteboard_text))
+    cx.read_from_clipboard().as_ref().and_then(pasteboard_text)
 }
 
 #[derive(Clone)]

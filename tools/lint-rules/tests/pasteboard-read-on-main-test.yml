@@ -1,0 +1,9 @@
+id: pasteboard-read-on-main
+valid:
+  - "fn f(cx: &mut App) { let reading = later(); }"
+  - "fn f(board: &AnyObject) -> bool { unsafe { msg_send![board, setString: &*ns(text), forType: &*ns(PLAIN_TEXT)] } }"
+  - "fn f(board: &AnyObject) -> isize { unsafe { msg_send![board, changeCount] } }"
+invalid:
+  - "fn f(board: &AnyObject) { let text: *mut AnyObject = unsafe { msg_send![board, stringForType: &*ns(PLAIN_TEXT)] }; }"
+  - "fn f(board: &NSPasteboard) { let data = unsafe { board.dataForType(kind) }; }"
+  - "fn f(board: &AnyObject) { let items: *mut AnyObject = unsafe { msg_send![board, readObjectsForClasses: classes, options: none] }; }"

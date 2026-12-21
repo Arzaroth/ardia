@@ -487,9 +487,6 @@ pub trait TextFieldServices: Send + Sync {
         let _ = word;
     }
     fn show_substitutions_panel(&self) {}
-    fn pasteboard_text(&self) -> Option<String> {
-        None
-    }
     fn share(&self, text: &str, anchor: gpui::Bounds<Pixels>) {
         let _ = (text, anchor);
     }
