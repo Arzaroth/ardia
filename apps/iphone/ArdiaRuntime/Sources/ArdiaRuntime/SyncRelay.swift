@@ -37,21 +37,24 @@ nonisolated enum SyncRelay {
       return false
     }
   }
+}
 
-  struct Keys {
-    let root: Data
-    let signingSeed: Data
+nonisolated extension SyncSecrets {
+  func saveRelay(root: Data, signingSeed: Data, deviceId: String) async throws(KeychainProblem) {
+    guard root.count == 32, signingSeed.count == 32 else { throw .missing }
+    try await save(entropy: root, deviceId: deviceId)
+    try items.write(signingSeed, to: .relayKeys(deviceId: deviceId, origin: SyncRelay.origin))
+  }
 
-    init(root: Data, signingSeed: Data) throws(KeychainProblem) {
-      guard root.count == 32, signingSeed.count == 32 else { throw .missing }
-      self.root = root
-      self.signingSeed = signingSeed
+  func relayStart(deviceId: String) async throws(KeychainProblem) -> (secret: Data, signingSeed: Data) {
+    let item = KeychainItem.relayKeys(deviceId: deviceId, origin: SyncRelay.origin)
+    let stored = try items.read(item)
+    if stored.count == 64 {
+      try await saveRelay(root: stored.prefix(32), signingSeed: stored.suffix(32), deviceId: deviceId)
+    } else {
+      guard stored.count == 32 else { throw .missing }
+      _ = await migrate(deviceId: deviceId)
     }
-
-    init(stored: Data) throws(KeychainProblem) {
-      try self.init(root: stored.prefix(32), signingSeed: stored.dropFirst(32))
-    }
-
-    var stored: Data { root + signingSeed }
+    return (try startSecret(deviceId: deviceId), stored.suffix(32))
   }
 }

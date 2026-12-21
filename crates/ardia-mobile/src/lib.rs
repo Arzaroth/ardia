@@ -95,7 +95,7 @@ pub use crate::sync::{
     CachedSyncView, LocalStore, LocalStoreError, RelayEnrollment, SyncAttention, SyncCycle,
     SyncFolder, SyncFolderError, SyncSearch, SyncSession, SyncSnapshot, SyncStart, SyncStarted,
     SyncView, sync_check_folder, sync_entropy_of, sync_folder_at, sync_generate_entropy,
-    sync_new_device_id, sync_phrase_of, sync_prepare_fresh, sync_store_at,
+    sync_material_of, sync_new_device_id, sync_phrase_of, sync_prepare_fresh, sync_store_at,
 };
 pub use crate::ux::{
     BarFoldInput, BarFoldPolicy, BarGestureKind, BarPresentation, BarSurfaceState, PagerConfig,

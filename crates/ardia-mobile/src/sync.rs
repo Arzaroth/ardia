@@ -37,6 +37,7 @@ const LONGEST_DEADLINE_MS: u32 = 10 * 60 * 1000;
 const FOREGROUND_DEADLINE_MS: u32 = 2 * 60 * 1000;
 const MOST_GHOSTS: usize = 64;
 const ENTROPY_BYTES: usize = 32;
+const MATERIAL_BYTES: usize = ardia_mobile_sync::keys::MATERIAL_BYTES;
 
 pub(crate) fn checked_text(text: &str, field: &str) -> CoreResult<()> {
     if text.len() > LONGEST_SYNC_TEXT {
@@ -58,6 +59,16 @@ fn cycle_deadline(deadline_ms: Option<u32>) -> Instant {
 
 fn checked_entropy(entropy: &[u8]) -> CoreResult<()> {
     if entropy.len() == ENTROPY_BYTES {
+        Ok(())
+    } else {
+        Err(CoreError::Sync {
+            code: SyncCode::BadKeys,
+        })
+    }
+}
+
+fn checked_secret(secret: &[u8]) -> CoreResult<()> {
+    if secret.len() == ENTROPY_BYTES || secret.len() == MATERIAL_BYTES {
         Ok(())
     } else {
         Err(CoreError::Sync {
@@ -137,12 +148,12 @@ impl SyncSession {
     ) -> CoreResult<SyncStarted> {
         let SyncStart {
             device_id,
-            entropy,
+            secret,
             folder_identity,
             chain_seen,
         } = start;
-        let entropy = Zeroizing::new(entropy);
-        checked_entropy(&entropy)?;
+        let secret = Zeroizing::new(secret);
+        checked_secret(&secret)?;
         checked_text(&device_id, "device id")?;
         checked_text(&folder_identity, "folder identity")?;
         let options = EngineOptions {
@@ -164,14 +175,14 @@ impl SyncSession {
                         Arc::new(ardia_mobile_sync::relay::RelayFolder::new(
                             &origin,
                             &opening_device,
-                            &entropy,
+                            &secret,
                             &signing_seed,
                         )?)
                     }
                 };
                 let engine = SyncEngine::new(
                     &opening_device,
-                    &entropy,
+                    &secret,
                     folder,
                     &folder_identity,
                     Arc::new(StoreBridge(store)),
@@ -379,13 +390,18 @@ impl SyncSession {
         password: String,
         origin: String,
         username: String,
+        entropy: Vec<u8>,
     ) -> CoreResult<String> {
         let password = Zeroizing::new(password);
+        let entropy = Zeroizing::new(entropy);
         checked_text(&password, "password")?;
         checked_text(&origin, "origin")?;
         checked_text(&username, "username")?;
-        self.with_engine(move |engine| Ok(engine.seal_password(&password, &origin, &username)?))
-            .await
+        checked_entropy(&entropy)?;
+        self.with_engine(move |engine| {
+            Ok(engine.seal_password(&password, &origin, &username, &entropy)?)
+        })
+        .await
     }
 
     pub async fn open_password(
@@ -393,10 +409,13 @@ impl SyncSession {
         sealed: String,
         origin: String,
         username: String,
+        entropy: Vec<u8>,
     ) -> CoreResult<String> {
+        let entropy = Zeroizing::new(entropy);
         checked_text(&sealed, "sealed")?;
+        checked_entropy(&entropy)?;
         self.with_engine(move |engine| {
-            let opened = engine.open_password(&sealed, &origin, &username)?;
+            let opened = engine.open_password(&sealed, &origin, &username, &entropy)?;
             Ok(opened.as_str().to_owned())
         })
         .await
@@ -496,9 +515,17 @@ pub fn sync_new_device_id() -> CoreResult<String> {
 }
 
 #[uniffi::export]
-pub fn sync_check_folder(entropy: Vec<u8>, folder: Arc<dyn SyncFolder>) -> FolderCheck {
+pub fn sync_material_of(entropy: Vec<u8>) -> CoreResult<Vec<u8>> {
     let entropy = Zeroizing::new(entropy);
-    SyncEngine::check(&entropy, &FolderBridge(folder))
+    checked_entropy(&entropy)?;
+    let keys = ardia_mobile_sync::SyncKeys::from_entropy(&entropy)?;
+    Ok(keys.material().to_vec())
+}
+
+#[uniffi::export]
+pub fn sync_check_folder(secret: Vec<u8>, folder: Arc<dyn SyncFolder>) -> FolderCheck {
+    let secret = Zeroizing::new(secret);
+    SyncEngine::check(&secret, &FolderBridge(folder))
 }
 
 #[uniffi::export]

@@ -117,7 +117,7 @@ impl RelayFolder {
         root: &[u8],
         signing_seed: &[u8],
     ) -> Result<Self, SyncError> {
-        let chain = SyncKeys::from_entropy(root)?.chain_tag().to_owned();
+        let chain = SyncKeys::from_secret(root)?.chain_tag().to_owned();
         let http = Http::new(origin, &chain, device_id, signing_seed)?;
         Ok(Self {
             chain,

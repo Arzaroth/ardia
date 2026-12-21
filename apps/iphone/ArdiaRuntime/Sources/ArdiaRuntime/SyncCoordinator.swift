@@ -39,6 +39,7 @@ public final class SyncCoordinator {
   @ObservationIgnored let runtime: CoreRuntime
   @ObservationIgnored let paths: CorePaths
   @ObservationIgnored let pairingStore: SyncPairingStore
+  @ObservationIgnored let secrets: SyncSecrets
   @ObservationIgnored let defaultDeviceName: String
   @ObservationIgnored var session: SyncClient?
   @ObservationIgnored private var folder: CoordinatedSyncFolder?
@@ -58,9 +59,10 @@ public final class SyncCoordinator {
   @ObservationIgnored public var onViewChanged: ((SyncView?) -> Void)?
   @ObservationIgnored public var onReceivedTabs: (([ReceivedTabNotice]) -> Void)?
 
-  public init(runtime: CoreRuntime, paths: CorePaths, deviceName: String) {
+  public init(runtime: CoreRuntime, paths: CorePaths, deviceName: String, secrets: SyncSecrets = .live) {
     self.runtime = runtime
     self.paths = paths
+    self.secrets = secrets
     pairingStore = SyncPairingStore(directory: paths.sync)
     defaultDeviceName = SyncPairing.cleanDeviceName(deviceName)
     runtime.setSyncCycle { [weak self] in await self?.cycleNow() }
@@ -76,10 +78,6 @@ public final class SyncCoordinator {
       pendingEntropy?.resetBytes(in: 0..<count)
     }
     pendingEntropy = nil
-  }
-
-  private func deleteSyncEntropy(deviceId: String) {
-    KeychainItem.deleteSyncEntropy(deviceId: deviceId, preservingExpo: LegacySyncPairing.expoReferences(deviceId, directory: paths.sync))
   }
 
   public var isEnabled: Bool { pairing != nil }
@@ -130,9 +128,11 @@ public final class SyncCoordinator {
       _ = await beginRelay(pairing: pairing)
       return
     }
-    let entropy: Data
+    _ = await secrets.migrate(deviceId: pairing.deviceId)
+    guard self.pairing?.deviceId == pairing.deviceId else { return }
+    let secret: Data
     do {
-      entropy = try KeychainItem.readSyncEntropy(deviceId: pairing.deviceId)
+      secret = try secrets.startSecret(deviceId: pairing.deviceId)
     } catch .unavailable {
       health = .offline
       return
@@ -144,7 +144,7 @@ public final class SyncCoordinator {
       health = .folderProblem
       return
     }
-    await begin(pairing: self.pairing ?? pairing, entropy: entropy, folderURL: folderURL)
+    await begin(pairing: self.pairing ?? pairing, secret: secret, folderURL: folderURL)
   }
 
   private func loadPairing() -> SyncPairing? {
@@ -213,7 +213,7 @@ public final class SyncCoordinator {
       health = .off
       return nil
     case .lost, .stopping, .nothing:
-      guard Self.keyIsGone(current.deviceId) else {
+      guard keyIsGone(current.deviceId) else {
         var kept = current
         kept.expoSeen = LegacySyncPairing.expoStamp(directory: paths.sync)
         try? pairingStore.save(kept)
@@ -226,9 +226,9 @@ public final class SyncCoordinator {
     }
   }
 
-  private static func keyIsGone(_ deviceId: String) -> Bool {
+  private func keyIsGone(_ deviceId: String) -> Bool {
     do {
-      _ = try KeychainItem.readSyncEntropy(deviceId: deviceId)
+      _ = try secrets.startSecret(deviceId: deviceId)
       return false
     } catch .missing {
       return true
@@ -253,7 +253,7 @@ public final class SyncCoordinator {
   }
 
   private func retire(_ stopped: SyncPairing) async {
-    guard let entropy = try? KeychainItem.readSyncEntropy(deviceId: stopped.deviceId),
+    guard let secret = try? secrets.startSecret(deviceId: stopped.deviceId),
       let folderURL = SyncPairing.resolveBookmark(stopped.folderBookmark),
       let client = await runtime.openedClient()
     else { return }
@@ -261,14 +261,14 @@ public final class SyncCoordinator {
     try? store.remove(file: .snapshot)
     let identity = stopped.folderIdentity.isEmpty ? LegacySyncPairing.expoIdentity(scope: folderURL, subfolder: stopped.folderSubfolder) : stopped.folderIdentity
     let folder = CoordinatedSyncFolder(root: folderURL, subfolder: stopped.folderSubfolder)
-    let start = SyncStart(deviceId: stopped.deviceId, entropy: entropy, folderIdentity: identity, chainSeen: stopped.chainSeen)
+    let start = SyncStart(deviceId: stopped.deviceId, secret: secret, folderIdentity: identity, chainSeen: stopped.chainSeen)
     guard let started = try? await client.startSync(start, folder: folder, store: store) else { return }
     let local = LocalBrowsing(deviceName: stopped.deviceName, tabs: nil, visits: nil, fetchedDue: [])
     guard (try? await started.client.stop(local)) == true else {
       try? await started.client.retire()
       return
     }
-    deleteSyncEntropy(deviceId: stopped.deviceId)
+    secrets.remove(deviceId: stopped.deviceId)
     try? SyncStopping.landed(stopped.deviceId, directory: paths.sync)
   }
 
@@ -299,7 +299,7 @@ public final class SyncCoordinator {
     return url
   }
 
-  private func begin(pairing: SyncPairing, entropy: Data, folderURL: URL) async {
+  private func begin(pairing: SyncPairing, secret: Data, folderURL: URL) async {
     guard let client = await runtime.openedClient() else {
       health = .offline
       return
@@ -308,7 +308,7 @@ public final class SyncCoordinator {
     let store = ProtectedLocalStore(directory: paths.sync)
     do {
       let started = try await client.startSync(
-        SyncStart(deviceId: pairing.deviceId, entropy: entropy, folderIdentity: pairing.folderIdentity, chainSeen: pairing.chainSeen),
+        SyncStart(deviceId: pairing.deviceId, secret: secret, folderIdentity: pairing.folderIdentity, chainSeen: pairing.chainSeen),
         folder: folder,
         store: store
       )
@@ -319,7 +319,7 @@ public final class SyncCoordinator {
     }
   }
 
-  private func beginRelay(pairing: SyncPairing, enrolledKeys: SyncRelay.Keys? = nil) async -> Bool {
+  private func beginRelay(pairing: SyncPairing) async -> Bool {
     guard pairing.relayOrigin == SyncRelay.origin else {
       health = .needsReset
       return false
@@ -328,22 +328,18 @@ public final class SyncCoordinator {
       health = .offline
       return false
     }
-    let keys: SyncRelay.Keys
-    if let enrolledKeys {
-      keys = enrolledKeys
-    } else {
-      do {
-        let stored = try KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin).read()
-        keys = try SyncRelay.Keys(stored: stored)
-      } catch KeychainProblem.unavailable {
-        health = .offline
-        return false
-      } catch {
-        health = .needsReset
-        return false
-      }
+    let keys: (secret: Data, signingSeed: Data)
+    do {
+      keys = try await secrets.relayStart(deviceId: pairing.deviceId)
+    } catch .unavailable {
+      health = .offline
+      return false
+    } catch {
+      health = .needsReset
+      return false
     }
-    let start = SyncStart(deviceId: pairing.deviceId, entropy: keys.root, folderIdentity: SyncRelay.origin, chainSeen: pairing.chainSeen)
+    guard self.pairing?.deviceId == pairing.deviceId else { return false }
+    let start = SyncStart(deviceId: pairing.deviceId, secret: keys.secret, folderIdentity: SyncRelay.origin, chainSeen: pairing.chainSeen)
     do {
       let started = try await client.core.startRelaySync(start: start, origin: SyncRelay.origin, signingSeed: keys.signingSeed, store: relayStore)
       let relay = SyncClient(session: started.session)
@@ -727,15 +723,15 @@ public final class SyncCoordinator {
     do {
       let enrollment = try await client.core.joinSyncRelay(origin: SyncRelay.origin, code: code, deviceName: deviceName)
       guard !Task.isCancelled else { return false }
-      let keys = try SyncRelay.Keys(root: enrollment.root, signingSeed: enrollment.signingSeed)
       let pairing = SyncPairing(deviceId: enrollment.deviceId, deviceName: deviceName, relayOrigin: SyncRelay.origin)
       let item = KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin)
-      try item.write(keys.stored)
       do {
+        try await secrets.saveRelay(root: enrollment.root, signingSeed: enrollment.signingSeed, deviceId: pairing.deviceId)
         try syncPrepareFresh(store: relayStore, deviceId: pairing.deviceId, ghosts: [])
         try pairingStore.save(pairing)
       } catch {
         item.delete()
+        secrets.remove(deviceId: pairing.deviceId)
         return false
       }
       self.pairing = pairing
@@ -743,7 +739,7 @@ public final class SyncCoordinator {
       phraseAdded = false
       folderProblem = nil
       health = .connecting
-      return await beginRelay(pairing: pairing, enrolledKeys: keys)
+      return await beginRelay(pairing: pairing)
     } catch {
       return false
     }
@@ -777,8 +773,8 @@ public final class SyncCoordinator {
     if let pairing, let session {
       return await changeFolder(to: url, bookmark: bookmark, pairing: pairing, session: session)
     }
-    if let pairing, let entropy = try? KeychainItem.readSyncEntropy(deviceId: pairing.deviceId) {
-      return await reconnect(to: url, bookmark: bookmark, pairing: pairing, entropy: entropy)
+    if let pairing, let secret = try? secrets.startSecret(deviceId: pairing.deviceId) {
+      return await reconnect(to: url, bookmark: bookmark, pairing: pairing, secret: secret)
     }
     guard let entropy = pendingEntropy else {
       folderProblem = String(localized: "Add the code from your Mac first.")
@@ -786,7 +782,7 @@ public final class SyncCoordinator {
     }
     isConnecting = true
     defer { isConnecting = false }
-    let check = await Self.check(entropy: entropy, folder: url)
+    let check = await Self.check(secret: entropy, folder: url)
     switch check {
     case .matches, .noSyncData:
       break
@@ -804,7 +800,7 @@ public final class SyncCoordinator {
     }
     do {
       let deviceId = try syncNewDeviceId()
-      try KeychainItem.syncEntropy(deviceId: deviceId).write(entropy)
+      try await secrets.save(entropy: entropy, deviceId: deviceId)
       let stopped = SyncStopping.load(directory: paths.sync)?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let ghosts = SyncStopping.unique(replaced + LegacySyncPairing.retiring(directory: paths.sync), excluding: deviceId)
@@ -813,7 +809,7 @@ public final class SyncCoordinator {
         deviceId: deviceId, deviceName: deviceName, folderBookmark: bookmark, folderName: url.lastPathComponent,
         folderIdentity: SyncPairing.identity(of: url), ghosts: ghosts, expoSeen: LegacySyncPairing.expoStamp(directory: paths.sync))
       try pairingStore.save(pairing)
-      for id in stopped where id != deviceId { deleteSyncEntropy(deviceId: id) }
+      for id in stopped where id != deviceId { secrets.remove(deviceId: id) }
       SyncStopping.clear(directory: paths.sync)
       LegacySyncPairing.clearRetiring(directory: paths.sync)
       self.pairing = pairing
@@ -821,7 +817,7 @@ public final class SyncCoordinator {
       phraseAdded = false
       folderProblem = nil
       health = .connecting
-      await begin(pairing: pairing, entropy: entropy, folderURL: url)
+      await begin(pairing: pairing, secret: (try? secrets.startSecret(deviceId: deviceId)) ?? entropy, folderURL: url)
       return true
     } catch {
       folderProblem = String(localized: "Ardia couldn’t finish connecting. Try again.")
@@ -830,12 +826,12 @@ public final class SyncCoordinator {
   }
 
   @concurrent
-  nonisolated static func check(entropy: Data, folder url: URL) async -> FolderCheck {
-    syncCheckFolder(entropy: entropy, folder: CoordinatedSyncFolder(root: url))
+  nonisolated static func check(secret: Data, folder url: URL) async -> FolderCheck {
+    syncCheckFolder(secret: secret, folder: CoordinatedSyncFolder(root: url))
   }
 
-  private func reconnect(to url: URL, bookmark: Data, pairing: SyncPairing, entropy: Data) async -> Bool {
-    guard await Self.check(entropy: entropy, folder: url) == .matches else {
+  private func reconnect(to url: URL, bookmark: Data, pairing: SyncPairing, secret: Data) async -> Bool {
+    guard await Self.check(secret: secret, folder: url) == .matches else {
       folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
       return false
     }
@@ -848,13 +844,13 @@ public final class SyncCoordinator {
     self.pairing = updated
     folderProblem = nil
     health = .connecting
-    await begin(pairing: updated, entropy: entropy, folderURL: url)
+    await begin(pairing: updated, secret: secret, folderURL: url)
     return true
   }
 
   private func changeFolder(to url: URL, bookmark: Data, pairing: SyncPairing, session: SyncClient) async -> Bool {
-    guard let entropy = try? KeychainItem.readSyncEntropy(deviceId: pairing.deviceId) else { return false }
-    guard await Self.check(entropy: entropy, folder: url) == .matches else {
+    guard let secret = try? secrets.startSecret(deviceId: pairing.deviceId) else { return false }
+    guard await Self.check(secret: secret, folder: url) == .matches else {
       folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
       health = .folderProblem
       return false
@@ -912,7 +908,12 @@ public final class SyncCoordinator {
           guard let session = self.session else { return false }
           return try await session.stop(LocalBrowsing(deviceName: pairing.deviceName, tabs: nil, visits: nil, fetchedDue: []))
         },
-        deleteKeys: { KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin).delete() },
+        deleteKeys: {
+          KeychainItem.sealedSyncEntropy(deviceId: pairing.deviceId).delete()
+            && KeychainItem.syncMaterial(deviceId: pairing.deviceId).delete()
+            && KeychainItem.syncEntropy(deviceId: pairing.deviceId).delete()
+            && KeychainItem.relayKeys(deviceId: pairing.deviceId, origin: SyncRelay.origin).delete()
+        },
         forgetLocally: forgetRelayLocally)
       guard stopped else {
         if self.pairing?.relayStop != nil { session = nil }
@@ -932,7 +933,7 @@ public final class SyncCoordinator {
       pairingStore.remove()
       if landed {
         try? SyncStopping.landed(pairing.deviceId, directory: paths.sync)
-        deleteSyncEntropy(deviceId: pairing.deviceId)
+        secrets.remove(deviceId: pairing.deviceId)
       }
     }
     session = nil

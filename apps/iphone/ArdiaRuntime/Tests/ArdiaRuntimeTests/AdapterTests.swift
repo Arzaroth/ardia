@@ -12,6 +12,28 @@ import WebKit
 
 @Suite("Adapters over the real core", .timeLimit(.minutes(1)))
 struct AdapterTests {
+  @Test func livePageFollowsTheCurrentLayout() {
+    let web = WebSession(
+      snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
+    let core = CoreTab(id: "video", url: "", title: "", isPrivate: true, lastActiveMs: 1)
+    let phone = UUID()
+    let duo = UUID()
+    let page = web.show(core, owner: phone).state
+    web.parkLive(owner: phone)
+    #expect(!page.isLive)
+    web.show(core, owner: duo)
+    page.zap = ElementZapSession()
+    web.parkLive()
+    web.parkLive(owner: phone)
+    #expect(page.isLive)
+    #expect(page.isZapping)
+    web.parkLive(owner: duo)
+    #expect(!page.isLive)
+    #expect(!page.isZapping)
+    web.show(core, owner: phone)
+    #expect(page.isLive)
+  }
+
   @Test("The deck lists open tabs, closes one with undo and moves tabs")
   func deck() async throws {
     let scratch = try Scratch()
@@ -44,6 +66,83 @@ struct AdapterTests {
     #expect(source.snapshot.tabs.contains { $0.url == "https://a.example/" })
     #expect(source.perform(.closeAllPrivate))
     #expect(!source.snapshot.tabs.contains { $0.isPrivate })
+    await runtime.close()
+  }
+
+  @Test("Undoing a close from another Space returns the deck to the restored tab's Space")
+  func undoAcrossSpaces() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model)
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    let open = { (url: String, space: String, now: Int64) throws -> String? in
+      let request = OpenRequest(
+        url: url, title: nil, origin: .typed, isPrivate: false, after: nil, selecting: true, spaceId: space, received: nil, pinnedKey: nil)
+      return try runtime.applyMobile(.open(request: request), nowMs: now).opened?.id
+    }
+    let home = try #require(try open("https://home.example/", "home", 1))
+    let work = try #require(try open("https://work.example/", "work", 2))
+    model.refreshTabs()
+    #expect(source.snapshot.currentSpaceId == "home")
+    #expect(source.perform(.close(ids: [home])))
+    #expect(source.perform(.selectSpace(id: "work")))
+    #expect(source.snapshot.tabs(on: .normal).map(\.id) == [work])
+
+    #expect(source.perform(.reopenLastClosed))
+    #expect(source.snapshot.currentSpaceId == "home")
+    #expect(source.snapshot.tabs(on: .normal).contains { $0.id == home })
+    #expect(source.snapshot.selectedId == home)
+    await runtime.close()
+  }
+
+  @Test("Keyboard undo of a close across Spaces opens the selected tab in the Space the deck shows")
+  func keyboardUndoAcrossSpaces() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model)
+    let keys = BrowserKeyCommands(controller: DeckController(app: model, source: source))
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    let open = { (url: String, space: String, now: Int64) throws -> String? in
+      let request = OpenRequest(
+        url: url, title: nil, origin: .typed, isPrivate: false, after: nil, selecting: true, spaceId: space, received: nil, pinnedKey: nil)
+      return try runtime.applyMobile(.open(request: request), nowMs: now).opened?.id
+    }
+    let work = try #require(try open("https://work.example/", "work", 1))
+    let home = try #require(try open("https://home.example/", "home", 2))
+    model.refreshTabs()
+    #expect(source.snapshot.tabs.filter { [home, work].contains($0.id) }.map(\.id) == [work, home])
+    #expect(source.perform(.close(ids: [home, work])))
+    #expect(source.perform(.selectSpace(id: "work")))
+    model.refreshTabs()
+
+    keys.perform(.reopenClosedTab)
+    let shown = source.snapshot
+    #expect(shown.currentSpaceId == "home")
+    #expect(model.tabs.selectedId == home)
+    let selected = try #require(shown.tabs.first { $0.id == model.tabs.selectedId })
+    #expect(selected.spaceId == shown.currentSpaceId)
+    await runtime.close()
+  }
+
+  @Test("Moving a tab to a Space succeeds only when the tab lands there")
+  func moveToSpaceReportsTheStoredOutcome() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model)
+    let id = try #require(try runtime.apply(.open(url: "https://a.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    #expect(source.perform(.moveToSpace(id: id, spaceId: "work")))
+    #expect(runtime.tabsSnapshot().tabs.first { $0.id == id }?.spaceId == "work")
+    #expect(source.perform(.close(ids: [id])))
+    #expect(!source.perform(.moveToSpace(id: id, spaceId: "home")))
+    #expect(!source.perform(.moveToSpace(id: "missing", spaceId: "work")))
     await runtime.close()
   }
 
@@ -195,7 +294,7 @@ struct AdapterRuleTests {
   ) -> TabsChange {
     TabsChange(
       revision: revision, opened: opened, reopenedIds: [], endedPageIds: [], selectedId: selectedId, upserted: [tab],
-      removedIds: removedIds, clearArchived: false, archivedCount: 1, canReopen: true)
+      removedIds: removedIds, clearArchived: false, archivedCount: 1, canReopen: true, spaces: nil)
   }
 
   @Test("Consecutive navigations preserve deck order and the resolved space")

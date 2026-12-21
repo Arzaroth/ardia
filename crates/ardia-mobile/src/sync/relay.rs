@@ -322,9 +322,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(config(dir.path(), None)).await.unwrap();
         let store = sync_store_at(path_text(dir.path())).unwrap();
+        let root = vec![42; KEY_BYTES];
+        let material = crate::sync_material_of(root.clone()).unwrap();
         let start = SyncStart {
             device_id: "relay_phone".into(),
-            entropy: vec![42; KEY_BYTES],
+            secret: material.clone(),
             folder_identity: "ardia-relay:https://relay.invalid".into(),
             chain_seen: true,
         };
@@ -362,6 +364,16 @@ mod tests {
         assert_eq!(started.cached, CachedSyncView::Missing);
         assert!(started.session.chain_seen());
         assert_eq!(started.session.device_id(), "relay_phone");
+        let seal = |secret| {
+            started.session.seal_password(
+                "test".into(),
+                "https://example.invalid".into(),
+                "phone".into(),
+                secret,
+            )
+        };
+        assert!(seal(material).await.is_err());
+        assert!(seal(root).await.is_ok());
         started.session.retire().await.unwrap();
         core.close().await.unwrap();
     }
