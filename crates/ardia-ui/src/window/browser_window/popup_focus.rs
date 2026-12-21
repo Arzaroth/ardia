@@ -74,6 +74,7 @@ impl BrowserWindowView {
         if let Some((_, edited)) = self.popup_keys.opened.as_mut() {
             *edited = true;
         }
+        self.popup_keys.panel.note_chrome_edit();
     }
 
     fn chrome_free_for_popup(
@@ -86,6 +87,7 @@ impl BrowserWindowView {
         !self.hero_typed_since_popup_opened(view, window, cx)
             && !self.menu_or_prompt_holds_keys()
             && (replaced.is_some_and(|replaced| replaced.is_focused(window))
+                || self.popup_keys.panel.holds_focus(window)
                 || self.chrome_free_for_page(window, cx))
     }
 

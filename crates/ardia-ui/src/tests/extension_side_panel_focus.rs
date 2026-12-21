@@ -294,3 +294,101 @@ fn closing_a_focused_side_panel_under_a_close_confirmation_leaves_the_keyboard_a
 
     assert!(!page_holds_focus(&browser, cx, &tab));
 }
+
+fn focused_slot_is(browser: &Browser, cx: &mut TestAppContext, wanted: &str) -> bool {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.popup_natives
+                .focused_slot(window, cx)
+                .is_some_and(|(slot, _)| slot.as_str() == wanted)
+        })
+        .expect("the window is open")
+}
+
+#[gpui::test]
+fn a_side_panel_sliding_in_leaves_the_keys_typed_into_the_new_tab_box(cx: &mut TestAppContext) {
+    motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    activate(cx, browser.handle.into());
+    browser.keys(cx, "cmd-t");
+    assert!(browser.view(cx, |view| view.panel.is_hero()));
+    assert!(bar_focused(&browser, cx));
+
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    browser.typed(cx, "weather");
+    settle(&browser, cx);
+
+    assert!(
+        bar_focused(&browser, cx),
+        "keys typed into the New Tab box while the panel slides in keep landing there"
+    );
+    assert!(!panel_holds_focus(&browser, cx));
+    assert_eq!(engine_focus_asks_for(&browser, PANEL_VIEW), 0);
+}
+
+#[gpui::test]
+fn reopening_a_side_panel_while_it_slides_closed_gives_it_the_keyboard(cx: &mut TestAppContext) {
+    let (browser, _) = shown_page(cx);
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    settle(&browser, cx);
+    assert!(panel_holds_focus(&browser, cx));
+
+    set_panel(&browser, cx, None);
+    frames(&browser, cx, 2);
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 2)));
+    settle(&browser, cx);
+
+    assert!(
+        panel_holds_focus(&browser, cx),
+        "a reopen caught during the closing slide is still a fresh open"
+    );
+    assert_eq!(engine_focus_asks_for(&browser, PANEL_VIEW), 2);
+}
+
+#[gpui::test]
+fn a_side_panel_hidden_before_it_settles_drops_its_pending_handoff(cx: &mut TestAppContext) {
+    let (browser, tab) = shown_page(cx);
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    set_panel(&browser, cx, None);
+    settle(&browser, cx);
+
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    settle(&browser, cx);
+
+    assert!(
+        !panel_holds_focus(&browser, cx),
+        "a panel that comes back without a new open doesn't replay an abandoned handoff"
+    );
+    assert!(page_holds_focus(&browser, cx, &tab));
+    assert_eq!(engine_focus_asks_for(&browser, PANEL_VIEW), 0);
+}
+
+#[gpui::test]
+fn a_popup_opened_over_a_focused_side_panel_takes_the_keyboard(cx: &mut TestAppContext) {
+    let (browser, _) = shown_page(cx);
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    settle(&browser, cx);
+    assert!(panel_holds_focus(&browser, cx));
+
+    browser.host.set_extension_popup(
+        browser.window.clone(),
+        Some(crate::host_data::ExtensionPopupView {
+            extension_id: "icloud-passwords".into(),
+            name: "iCloud Passwords".into(),
+            view: Some(handle_of(0x5100)),
+            size: (320.0, 180.0),
+            content_scale: None,
+            sized: true,
+        }),
+    );
+    cx.run_until_parked();
+    browser.redraw(cx);
+    frames(&browser, cx, 4);
+
+    assert!(
+        focused_slot_is(&browser, cx, "extension-popup"),
+        "the popup takes the keyboard from the side panel it opened over"
+    );
+    assert_eq!(engine_focus_asks_for(&browser, 0x5100), 1);
+}
