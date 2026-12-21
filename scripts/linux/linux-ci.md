@@ -69,6 +69,7 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 | [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle, or CI's exported OSTree repository, in Ubuntu 24.04 and Fedora 43 containers; `--drm` also plays Widevine video in the first |
 | [`scripts/linux/drm-check.mjs`](drm-check.mjs) | Proves a package plays Widevine video: the component updater installs the CDM, and after a restart [`widevine-check.html`](widevine-check.html) plays Shaka's "Angel One" stream |
 | [`scripts/linux/reauth-check.mjs`](reauth-check.mjs) | Proves a package without the polkit policy asks for the login password before it shows the sync recovery phrase ([Reauth check](#reauth-check)) |
+| [`scripts/linux/keyring-session`](keyring-session) | Runs a command in its own D-Bus session with a login keyring already unlocked by a throwaway password, as a desktop login leaves it. Both the X11 and Wayland smokes and the reauth check launch Ardia through it: in a bare `dbus-run-session`, gnome-keyring asks `gcr-prompter` to create the keyring, which can't open a display and holds Chromium's Secret Service lookup for 9 to 17 s, enough for the first tab to miss its 30 s load wait on a busy arm64 runner (#12876) |
 | [`scripts/linux/arch/`](arch) | The Arch package `ardia-bin`: PKGBUILD and `.SRCINFO`, `update-pkgbuild.sh` to point them at a release, `publish-aur.sh` to push them to the AUR |
 
 ## Engine archives
@@ -331,7 +332,7 @@ A headless smoke can't cover focus, GPU, keyring or desktop dialogs; the [reauth
 can't install `dev.ardia.linux.reauthenticate` (an AppImage, an extracted tarball) still asks before it shows the
 sync recovery phrase, through the engine's login-password dialog ([linux-port.md](linux-port.md) › Passwords, cards
 and system authentication). It launches Ardia in the foreground (a background instance never asks) under Xvfb, in its
-own D-Bus session with an unlocked gnome-keyring (Sync's key store) and `DBUS_SYSTEM_BUS_ADDRESS` pointing at a
+own D-Bus session with an unlocked gnome-keyring (Sync's key store, from [`keyring-session`](keyring-session)) and `DBUS_SYSTEM_BUS_ADDRESS` pointing at a
 missing socket, turns Sync on through Settings search and opens Connect Another Device. Then Show Code must open
 "Confirm It's You" (`xwininfo -name`) three times: its Cancel button must log the engine's `Denied` and leave the
 code's box dark; a wrong password must make it ask again in a new window, then Escape must log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the
