@@ -1868,6 +1868,43 @@ class RunnerTest(unittest.TestCase):
         self.assertLess(output.index("waiting for pipe"), output.index("FAILED"))
         self.assertIn("timed out", str(caught.exception))
 
+    def test_a_harness_that_prints_a_hint_and_tests_nothing_fails_on_ci(self):
+        hints = (
+            "shots rendered nothing: set ARDIA_GOLDENS=check",
+            "attached_linux: skipped, DISPLAY is not set",
+            "skipping: no display",
+        )
+        worked = ("golden sidebar-dark-1x-wide-glass: same", "attached_linux: opacity checks skipped, this X server has no alpha visual")
+        for ci, line, fails in [
+            *(("true", hint, True) for hint in hints),
+            *(("", hint, False) for hint in hints),
+            *(("true", line, False) for line in worked),
+        ]:
+            with self.subTest(ci=ci, line=line), patch.dict(os.environ, {"CI": ci}), \
+                    patch.object(gpui, "run_logged", return_value=(0, f"starting\n{line}\n")):
+                run = lambda: gpui.run_harness_binary(self.scratch / "shots", self.scratch, capture_output=True)
+                if fails:
+                    with self.assertRaisesRegex(ValueError, "passed without testing anything"):
+                        run()
+                else:
+                    self.assertIn(line, run())
+
+    def test_linux_draws_the_reference_images_only_when_asked(self):
+        shots = gpui.GOLDEN_IMAGES
+        self.assertNotIn(shots, gpui.linux_harnesses({"ardia-ui", "ardia-app"}, run_harnesses=True))
+        self.assertEqual(gpui.linux_harnesses({"ardia-ui", "ardia-app"}, run_visual=True), [shots])
+        self.assertEqual(gpui.linux_harnesses({"ardia-app"}, run_visual=True), [])
+
+    def test_the_shots_harness_always_compares_its_reference_images(self):
+        with patch.dict(os.environ, {"RUNNER_TEMP": str(self.scratch)}), \
+                patch.object(gpui, "run_harness_binary", return_value="") as run:
+            gpui.harness_job({("ardia-ui", "shots"): ("exe", "dir"), ("ardia-ui", "scale"): ("exe", "dir")}, ("ardia-ui", "shots"))()
+            env = run.call_args.kwargs["env_extra"]
+            self.assertEqual((env["ARDIA_GOLDENS"], env["ARDIA_GOLDENS_OUT"]), ("check", str(self.scratch / "ui-goldens")))
+            self.assertTrue(Path(env["FONTCONFIG_FILE"]).is_file())
+            gpui.harness_job({("ardia-ui", "scale"): ("exe", "dir")}, ("ardia-ui", "scale"), env_extra={"ARDIA_SCALE_PART": "owner"})()
+            self.assertEqual(run.call_args.kwargs["env_extra"], {"ARDIA_SCALE_PART": "owner"})
+
     def test_windows_harness_timeout_kills_the_tree_and_falls_back_if_taskkill_fails(self):
         exe = self.scratch / "attached_windows.exe"
         for failure in (None, subprocess.CalledProcessError(1, "taskkill"), OSError(), subprocess.TimeoutExpired("taskkill", 10)):
@@ -2573,7 +2610,7 @@ class RunnerTest(unittest.TestCase):
             stack.enter_context(patch.object(gpui, "run_doctests", side_effect=doctests))
             stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=self.harness()))
             gpui.run_linux(["ardia-app", "ardia-app-host", "gpui_platform"], output, run_harnesses=True, shard=shard)
-        self.assertEqual(built.call_args.args[1], list(gpui.LINUX_HARNESSES))
+        self.assertEqual(built.call_args.args[1], [pair for pair in gpui.LINUX_HARNESSES if pair != gpui.GOLDEN_IMAGES])
         self.assertEqual(listed.call_args.kwargs["partition"], f"count:{shard[0]}/{shard[1]}")
         return json.loads(output.read_text())
 
@@ -2591,7 +2628,7 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(all(report["listed"] == names for report in reports))
         self.assertEqual([report["ignored"] for report in reports], [[skipped], []])
         self.assertEqual([report["doctests"] for report in reports], [5, 0])
-        self.assertEqual([len(report["harnesses"]) for report in reports], [0, len(gpui.LINUX_HARNESSES)])
+        self.assertEqual([len(report["harnesses"]) for report in reports], [0, len(gpui.LINUX_HARNESSES) - 1])
         self.assertEqual([e for e in self.events if e[0] == "doctests"], [("doctests", (1, 2))])
         self.assertEqual(sorted(e[2] for e in self.events if e[0] == "start"), [99, 100, 101])
         paths = sorted(self.scratch.glob("linux-*.json"))
