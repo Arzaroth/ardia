@@ -41,14 +41,7 @@ fn copied(cx: &mut TestAppContext) -> Option<String> {
 
 fn peeked(browser: &Browser, cx: &mut TestAppContext) -> TabId {
     let source = browser.new_tab(cx, "https://source.test/");
-    browser.act(
-        cx,
-        Action::OpenPeek {
-            window: browser.window.clone(),
-            url: PEEK_URL.into(),
-            source: Some(source),
-        },
-    );
+    browser.open_peek(cx, PEEK_URL, Some(source));
     browser
         .state()
         .shown_peek(browser.window.as_str())
@@ -57,9 +50,13 @@ fn peeked(browser: &Browser, cx: &mut TestAppContext) -> TabId {
         .clone()
 }
 
+fn open_mac(cx: &mut TestAppContext) -> Browser {
+    Browser::open_on(cx, ardia_state::platform::Platform::Mac)
+}
+
 #[gpui::test]
 fn a_rebound_search_tabs_runs_on_its_new_keys_and_not_its_old_ones(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
+    let browser = open_mac(cx);
     rebound(&browser, cx, &[("searchTabs", Some("⇧⌘E"))]);
     browser.keys(cx, "cmd-shift-a");
     assert!(
@@ -72,7 +69,7 @@ fn a_rebound_search_tabs_runs_on_its_new_keys_and_not_its_old_ones(cx: &mut Test
 
 #[gpui::test]
 fn cmd_d_duplicates_once_bookmark_lets_it_go(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
+    let browser = open_mac(cx);
     rebound(
         &browser,
         cx,
@@ -92,7 +89,7 @@ fn cmd_d_duplicates_once_bookmark_lets_it_go(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cmd_d_still_duplicates_after_reopening_from_saved_settings(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
+    let browser = open_mac(cx);
     rebound(
         &browser,
         cx,
@@ -137,7 +134,7 @@ fn cmd_d_still_duplicates_after_reopening_from_saved_settings(cx: &mut TestAppCo
 
 #[gpui::test]
 fn copy_url_copies_the_peek_from_the_chrome(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
+    let browser = open_mac(cx);
     peeked(&browser, cx);
     browser.open_peek_fully(cx);
     browser.keys(cx, "cmd-shift-c");
@@ -146,7 +143,7 @@ fn copy_url_copies_the_peek_from_the_chrome(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn copy_url_copies_the_peek_while_its_page_has_the_keyboard(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
+    let browser = open_mac(cx);
     let peek = peeked(&browser, cx);
     browser.host.set_native_views(
         peek.clone(),
@@ -159,15 +156,27 @@ fn copy_url_copies_the_peek_while_its_page_has_the_keyboard(cx: &mut TestAppCont
     browser.open_peek_fully(cx);
     outlast_page_focus_wait(cx);
     frames(&browser, cx, 40);
-    let page_focused = browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.natives
-                .focus_handle(&peek, cx)
-                .is_some_and(|handle| handle.is_focused(window))
-        })
-        .expect("the window is open");
+    let page_focused = browser.update(cx, |view, window, cx| {
+        view.natives
+            .focus_handle(&peek, cx)
+            .is_some_and(|handle| handle.is_focused(window))
+    });
     assert!(page_focused, "the peek page has the keyboard");
-    browser.keys(cx, "cmd-shift-c");
+    let before_page = |keys: &'static str| {
+        cx.simulate_key_down_before_native_view(
+            browser.handle.into(),
+            gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(keys).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            },
+        )
+    };
+    assert!(!before_page("cmd-c"), "the page can copy its selection");
+    assert!(
+        before_page("cmd-shift-c"),
+        "a page that calls preventDefault() on keydown must never receive Copy URL"
+    );
+    cx.run_until_parked();
     assert_eq!(copied(cx).as_deref(), Some(PEEK_URL));
 }

@@ -1,15 +1,18 @@
-use std::sync::mpsc;
+mod grant;
+
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+use crate::platform::owner_check as platform;
+
 pub const VALIDITY: Duration = Duration::from_secs(60);
 pub const REASON: &str = "show your sync recovery phrase";
 
-static GRANTED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static GRANT: Mutex<grant::Grant<Instant>> = Mutex::new(grant::Grant::new());
 
 pub fn revoke() {
-    *GRANTED_AT.lock() = None;
+    GRANT.lock().revoke();
 }
 
 pub fn test_grant(test: Option<&str>) -> bool {
@@ -25,11 +28,15 @@ pub fn background() -> bool {
 }
 
 pub fn confirm(reason: &str) -> bool {
+    confirm_with_evaluator(reason, platform::evaluate)
+}
+
+pub fn confirm_with_evaluator(reason: &str, evaluator: impl FnOnce(&str) -> bool) -> bool {
     confirm_with(
         reason,
         background(),
         std::env::var("ARDIA_TEST").ok().as_deref(),
-        evaluate,
+        evaluator,
     )
 }
 
@@ -37,11 +44,15 @@ pub fn confirm_with(
     reason: &str,
     background: bool,
     test: Option<&str>,
-    evaluate: fn(&str) -> bool,
+    evaluate: impl FnOnce(&str) -> bool,
 ) -> bool {
-    if GRANTED_AT.lock().is_some_and(|at| at.elapsed() < VALIDITY) {
-        return true;
-    }
+    let generation = {
+        let grant = GRANT.lock();
+        if grant.at.is_some_and(|at| at.elapsed() < VALIDITY) {
+            return true;
+        }
+        grant.generation
+    };
     let granted = if background {
         let granted = test_grant(test);
         log::info!(
@@ -52,59 +63,7 @@ pub fn confirm_with(
     } else {
         evaluate(reason)
     };
-    if granted {
-        *GRANTED_AT.lock() = Some(Instant::now());
-    }
-    granted
-}
-
-#[cfg(target_os = "macos")]
-fn evaluate(reason: &str) -> bool {
-    use block2::RcBlock;
-    use objc2::msg_send;
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, Bool};
-    use objc2_foundation::NSString;
-    const DEVICE_OWNER_AUTHENTICATION: isize = 2;
-    unsafe {
-        libc::dlopen(
-            c"/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication"
-                .as_ptr(),
-            libc::RTLD_LAZY,
-        );
-    }
-    let Some(class) = AnyClass::get(c"LAContext") else {
-        return false;
-    };
-    let context: Option<Retained<AnyObject>> = unsafe { msg_send![class, new] };
-    let Some(context) = context else { return false };
-    let mut problem: *mut AnyObject = std::ptr::null_mut();
-    let can: bool = unsafe {
-        msg_send![&*context, canEvaluatePolicy: DEVICE_OWNER_AUTHENTICATION, error: &mut problem]
-    };
-    if !can {
-        log::warn!("[sync] device owner check unavailable");
-        return false;
-    }
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let block = RcBlock::new(move |granted: Bool, _error: *mut AnyObject| {
-        let _ = sender.send(granted.as_bool());
-    });
-    let reason = NSString::from_str(reason);
-    let _: () = unsafe {
-        msg_send![&*context, evaluatePolicy: DEVICE_OWNER_AUTHENTICATION, localizedReason: &*reason, reply: &*block]
-    };
-    let granted = receiver
-        .recv_timeout(Duration::from_secs(600))
-        .unwrap_or(false);
-    drop(context);
-    granted
-}
-
-#[cfg(not(target_os = "macos"))]
-fn evaluate(_reason: &str) -> bool {
-    let _ = mpsc::channel::<()>;
-    false
+    GRANT.lock().finish(generation, granted, Instant::now())
 }
 
 #[cfg(test)]
@@ -132,6 +91,11 @@ mod tests {
         ));
         assert!(confirm_with(REASON, false, None, never));
         revoke();
+        assert!(!confirm_with(REASON, false, None, |_| {
+            revoke();
+            true
+        }));
+        assert!(!confirm_with(REASON, true, None, never));
         assert!(confirm_with(REASON, false, None, yes));
         revoke();
     }

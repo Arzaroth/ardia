@@ -417,8 +417,12 @@ AC_PROFILE_CALL(ac_downloads_list) {
        ardia::StateFor<ardia::DownloadsState>(call.profile()).All()) {
     downloads.Append(ardia::Describe(item));
   }
-  call.TakeReply().Send(
-      base::DictValue().Set("downloads", std::move(downloads)));
+  content::DownloadManager* history =
+      call.profile()->GetOriginalProfile()->GetDownloadManager();
+  call.TakeReply().SendLarge(
+      base::DictValue()
+          .Set("downloads", std::move(downloads))
+          .Set("historyLoaded", history && history->IsManagerInitialized()));
 }
 
 AC_PROFILE_CALL(ac_downloads_command) {

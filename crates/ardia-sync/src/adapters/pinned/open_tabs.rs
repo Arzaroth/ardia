@@ -650,27 +650,20 @@ impl OpenTabsAdapter {
         with_pages(&self.cx, &self.profile, |pages| {
             forget_closed_pages(&s, cx.state(), pages, &base_tab);
             forget_pin_pages_no_copy_shows(&s, &self.profile, pages);
-            let mut positions: HashMap<String, String> = HashMap::new();
-            let mut windows: Vec<WindowId> = Vec::new();
-            for (_, t) in &local.synced {
-                if !windows.contains(&t.window_id) {
-                    windows.push(t.window_id.clone());
-                }
+            let mut positions = HashMap::with_capacity(local.synced.len());
+            let mut windows: IndexMap<&WindowId, Vec<&str>> = IndexMap::new();
+            for (key, tab) in &local.synced {
+                windows.entry(&tab.window_id).or_default().push(key);
             }
-            for w in windows {
-                let here: Vec<&(String, Arc<Tab>)> = local
-                    .synced
-                    .iter()
-                    .filter(|(_, t)| t.window_id == w)
-                    .collect();
+            for here in windows.into_values() {
                 let existing: Vec<Option<String>> = here
                     .iter()
-                    .map(|(key, _)| base_tab(key).map(|b| b.pos))
+                    .map(|key| base_tab(key).map(|b| b.pos))
                     .collect();
                 let assigned =
                     assign_positions(&existing.iter().map(Option::as_deref).collect::<Vec<_>>());
-                for ((key, _), pos) in here.iter().zip(assigned) {
-                    positions.insert(key.clone(), pos);
+                for (key, pos) in here.into_iter().zip(assigned) {
+                    positions.insert(key, pos);
                 }
             }
             for (key, tab) in &local.synced {
@@ -712,7 +705,7 @@ impl OpenTabsAdapter {
                 };
                 let value = OpenTabValue {
                     t,
-                    pos: positions.get(key).cloned().unwrap_or_default(),
+                    pos: positions.get(key.as_str()).cloned().unwrap_or_default(),
                     g,
                     a: to_minute(tab.last_active_at).max(was.as_ref().map_or(0, |w| w.a)),
                     u,
@@ -863,6 +856,13 @@ impl Adapter for OpenTabsAdapter {
                     return false;
                 }
                 let closed: HashSet<String> = closes(&self.cx, &self.profile).into_iter().collect();
+                if super::claims::joining(records.state()) {
+                    let s = self.cx.host.state();
+                    let missing = orphans(&s, &self.profile, records.state(), &closed);
+                    if !missing.is_empty() {
+                        adopt_matching_tabs(&self.cx, &self.profile, records.state(), &missing);
+                    }
+                }
                 apply_open_tabs(
                     &self.cx,
                     &self.profile,
@@ -881,7 +881,7 @@ fn synced(t: &Tab, v: &OpenTabValue) -> Option<Tab> {
     let mut next = t.clone();
     let mut changed = false;
     if unloaded && t.url != v.u {
-        next.url = v.u.clone();
+        next.replace_synced_url(&v.u);
         next.title = v.t.clone();
         next.page.wake = None;
         changed = true;
@@ -1032,20 +1032,13 @@ fn arrange(
     now: i64,
 ) {
     let members = pinned_members(s);
-    let chain_of = |group: Option<&String>| -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut at = group.cloned();
-        while let Some(g) = at {
-            if !group_values.contains_key(&g) || !seen.insert(g.clone()) {
-                break;
-            }
-            at = group_values[&g].p.clone();
-            out.push(g);
-        }
-        out.reverse();
-        out.truncate(ardia_state::groups::MAX_GROUP_DEPTH + 1);
-        out
+    let chain_of = |group| {
+        ardia_state::sync_engine::order::group_chain(
+            group_values,
+            group,
+            |value| value.p.as_deref(),
+            groups::MAX_GROUP_DEPTH,
+        )
     };
     let before: Groups = (*s.groups).clone();
     let mut all: Groups = (*s.groups).clone();
@@ -1099,8 +1092,13 @@ fn arrange(
             .map(|g| (g.pin_key().to_owned(), g.id.clone()))
             .collect();
         let mut wanted: IndexMap<String, Vec<TabId>> = IndexMap::new();
+        let mut roots = HashSet::new();
         for id in &sorted {
-            for key in chain_of(value_of(id).g.as_ref()) {
+            let chain = chain_of(value_of(id).g.as_deref());
+            if let Some(root) = chain.first() {
+                roots.insert(root.clone());
+            }
+            for key in chain {
                 wanted.entry(key).or_default().push(id.clone());
             }
         }
@@ -1166,7 +1164,7 @@ fn arrange(
             let parent = group_values[key]
                 .p
                 .as_ref()
-                .filter(|p| wanted.contains_key(*p))
+                .filter(|p| !roots.contains(key) && wanted.contains_key(*p))
                 .map(|p| id_of_key[p].clone());
             if let Some(g) = all.get_mut(&id)
                 && g.parent_id != parent
@@ -1280,4 +1278,36 @@ fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<(Profil
         .filter(|c| !before.contains(c.id.as_str()))
         .filter_map(|c| Some((c.tab.profile_id.clone(), cleaned_key(c)?)))
         .collect()
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn syncing_a_new_page_drops_the_old_opening_link() {
+        let mut tab = Tab::new(
+            TabId::new("tab"),
+            WindowId::new("window"),
+            ProfileId::default_profile(),
+            "https://a.test/old?q=1",
+            1,
+        );
+        tab.page = TabPage::ASLEEP;
+        tab.opening_link = ardia_state::duplicate_tabs::OpeningLink::query_added(&tab.url);
+        let remote = |url: &str| OpenTabValue {
+            u: url.into(),
+            t: String::new(),
+            pos: String::new(),
+            g: None,
+            a: 2,
+        };
+        let mut same = synced(&tab, &remote("https://a.test/old?q=1#section")).unwrap();
+        assert!(same.matches_open_link("https://a.test/old"));
+        same.live.navigation = Some("https://a.test/pending".into());
+        let changed = synced(&same, &remote("https://a.test/new?q=2")).unwrap();
+        assert!(changed.matches_open_link("https://a.test/new?q=2"));
+        assert!(!changed.matches_open_link("https://a.test/pending"));
+        assert!(!changed.matches_open_link("https://a.test/new"));
+    }
 }

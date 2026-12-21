@@ -1,3 +1,5 @@
+mod documents;
+
 use crate::plugins::v3::host::state::window_visible;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -50,16 +52,12 @@ pub const PAGE_METHODS: &[&str] = &[
     "offscreen",
 ];
 
-pub fn call_refusal(method: &str, cdp: bool) -> Option<String> {
-    call_refusal_for(method, cdp, true, true)
-}
-
-pub fn call_refusal_for(
-    method: &str,
-    _cdp: bool,
-    _extensions: bool,
-    _subprocesses: bool,
-) -> Option<String> {
+pub fn call_refusal(method: &str) -> Option<String> {
+    if crate::control_ops::debug::socket_only(method) {
+        return Some(format!(
+            "{method} answers only the control socket, never a plugin"
+        ));
+    }
     if !CONTROL_METHODS.contains(&method) && crate::control_ops::table::find(method).is_none() {
         return Some(format!("{method} isn't a known control method"));
     }
@@ -600,14 +598,12 @@ fn restore_layout(
     }))
 }
 
-pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
-    tabs_module_with_watch(ctx, true)
-}
-
 pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
     if watch {
         watch_tabs(ctx);
     }
+    let save_ctx = Arc::clone(ctx);
+    let type_ctx = Arc::clone(ctx);
     let active_ctx = Arc::clone(ctx);
     let list_ctx = Arc::clone(ctx);
     let open_ctx = Arc::clone(ctx);
@@ -645,6 +641,17 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                 });
                 Ok(Value::Array(tabs.iter().map(TabInfo::to_json).collect()))
             },
+        )
+        .async_fn(
+            "saveDocument",
+            Signature::new().param("tabId", "string").param("destPath", "string")
+                .returns("{ path: string; source: \"file\" | \"network\" | \"cdp\"; mimeType: string | null; bytes: number }"),
+            move |args, reply| save_ctx.document_io("plugin_v3_save_document", reply, move |ctx| documents::save_document(ctx, &args)),
+        )
+        .async_fn(
+            "contentType",
+            Signature::new().param("tabId", "string").returns("{ mimeType: string | null; url: string }"),
+            move |args, reply| type_ctx.document_io("plugin_v3_content_type", reply, move |ctx| documents::content_type(ctx, &args)),
         )
         .async_fn(
             "open",
@@ -806,7 +813,6 @@ pub(crate) fn prepare_browser_call(
     method: &str,
     params: Value,
     state: Option<&BrowserState>,
-    cdp: bool,
     private_windows: bool,
 ) -> Result<Value, String> {
     let effective = super::super::grants::Effective {
@@ -816,20 +822,17 @@ pub(crate) fn prepare_browser_call(
         private_windows,
         ..Default::default()
     };
-    prepare_browser_call_for(method, params, state, cdp, &effective)
+    prepare_browser_call_for(method, params, state, &effective)
 }
 
 pub(crate) fn prepare_browser_call_for(
     method: &str,
     mut params: Value,
     state: Option<&BrowserState>,
-    cdp: bool,
     effective: &super::super::grants::Effective,
 ) -> Result<Value, String> {
     let private_windows = effective.private_windows;
-    if let Some(refusal) =
-        call_refusal_for(method, cdp, effective.extensions, effective.subprocesses)
-    {
+    if let Some(refusal) = call_refusal(method) {
         return Err(refusal);
     }
     if matches!(method, "windows.get" | "windows.focus") {
@@ -917,7 +920,6 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                     &method,
                     args.get(1).cloned().unwrap_or(json!({})),
                     state.as_deref(),
-                    true,
                     &call_ctx.effective,
                 ) {
                     Ok(params) => params,
@@ -993,21 +995,18 @@ mod tests {
 
     #[test]
     fn browser_call_allows_known_control_methods_and_rejects_unknown_ones() {
-        assert_eq!(call_refusal("tabs.list", false), None);
-        assert_eq!(call_refusal("splits.list", false), None);
-        assert_eq!(call_refusal("settings.get", false), None);
-        for method in PAGE_METHODS {
-            assert_eq!(call_refusal(method, false), None, "{method}");
-            assert_eq!(call_refusal(method, true), None, "{method}");
+        for method in [
+            "tabs.list",
+            "splits.list",
+            "settings.get",
+            "extensions.install",
+            "downloads.open",
+        ]
+        .iter()
+        .chain(PAGE_METHODS)
+        {
+            assert_eq!(call_refusal(method), None, "{method}");
         }
-        assert_eq!(
-            call_refusal_for("extensions.install", false, false, false),
-            None
-        );
-        assert_eq!(
-            call_refusal_for("downloads.open", false, false, false),
-            None
-        );
         let incog = ProfileId::incognito(&WindowId::new("w1"), &ProfileId::default_profile());
         assert!(checked_profile(Some(incog.as_str()), false).is_err());
         assert!(checked_profile(Some(incog.as_str()), true).is_ok());
@@ -1016,15 +1015,24 @@ mod tests {
                 "history.search",
                 json!({ "profile": incog.as_str() }),
                 None,
-                false,
                 &crate::plugins::v3::grants::Effective::default(),
             )
             .is_err()
         );
         assert!(
-            call_refusal("eval_command", true)
-                .is_some_and(|why| why.contains("known control method"))
+            call_refusal("eval_command").is_some_and(|why| why.contains("known control method"))
         );
+        let private_rows = call_refusal("debug.windows");
+        assert!(private_rows.is_some_and(|why| why.contains("only the control socket")));
+        for granted in [false, true] {
+            let effective = crate::plugins::v3::grants::Effective {
+                private_windows: granted,
+                ..Default::default()
+            };
+            assert!(
+                prepare_browser_call_for("debug.windows", json!({}), None, &effective).is_err()
+            );
+        }
     }
 
     #[test]

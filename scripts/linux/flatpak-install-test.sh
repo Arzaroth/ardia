@@ -68,38 +68,48 @@ engine=$(command -v docker || command -v podman || true)
 
 setup='
 set -euo pipefail
-if command -v apt-get >/dev/null; then
-  export DEBIAN_FRONTEND=noninteractive
-  echo "Acquire::Retries \"5\";" > /etc/apt/apt.conf.d/80-retries
-  apt-get update -qq >/dev/null
-  apt-get install -y -qq flatpak dbus procps xvfb >/dev/null 2>&1
-else
-  echo "retries=5" >> /etc/dnf/dnf.conf
-  dnf install -y -q flatpak dbus-daemon procps-ng util-linux shadow-utils xorg-x11-server-Xvfb >/dev/null 2>&1
-fi
+source /install-test-deps.sh flatpak
 mkdir -p /run/dbus /tmp/.X11-unix
 chmod 1777 /tmp/.X11-unix
 dbus-daemon --system --fork
 flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 useradd -m tester
+export DISPLAY=:99
+unset WAYLAND_DISPLAY
 su tester -c "dbus-run-session -- bash -c \"\$CHECK\""
 '
 
 check='
 set -euo pipefail
 fail() { echo "FAIL $*"; exit 1; }
+quit_hung() {
+  echo "Flatpak instances still running:"
+  flatpak ps --columns=instance,pid,child-pid,application 2>&1 || true
+  echo "the run exited with: $(cat "$1" 2>/dev/null || echo "nothing yet, so the browser process itself has not exited")"
+  bash /quit-hang-report.sh || true
+}
+Xvfb "$DISPLAY" -screen 0 1280x1024x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+for _ in $(seq 1 20); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.5; done
+[ -S /tmp/.X11-unix/X99 ] || { cat /tmp/xvfb.log; fail "Xvfb did not start"; }
 app=dev.ardia.Ardia
 exports=$HOME/.local/share/flatpak/exports/share
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 if [ -d /pkg/ardia-repo ]; then
   flatpak remote-add --user --no-gpg-verify --if-not-exists ardia-repo file:///pkg/ardia-repo
-  install=(flatpak install --user -y --noninteractive ardia-repo "$app//stable")
+  install_args=(ardia-repo "$app//stable")
 else
-  install=(flatpak install --user -y --noninteractive --bundle /pkg/ardia.flatpak)
+  install_args=(--bundle /pkg/ardia.flatpak)
 fi
+echo "Installing Flatpak and Flathub runtime"
 for try in 1 2 3; do
-  "${install[@]}" >/tmp/install.log 2>&1 && break
-  [ "$try" = 3 ] && { cat /tmp/install.log; fail "${install[*]}"; }
+  if [ "$try" = 1 ] && [ -d /pkg/flathub-sideload ]; then
+    flatpak remote-modify --user --collection-id=org.flathub.Stable flathub
+    flatpak install --user -y --noninteractive --sideload-repo=/pkg/flathub-sideload "${install_args[@]}" >/tmp/install.log 2>&1 && break
+  else
+    flatpak remote-modify --user --collection-id= flathub >/dev/null 2>&1 || true
+    flatpak install --user -y --noninteractive "${install_args[@]}" >/tmp/install.log 2>&1 && break
+  fi
+  [ "$try" = 3 ] && { cat /tmp/install.log; fail "flatpak install ${install_args[*]}"; }
   sleep 10
 done
 info=$(flatpak info --user "$app")
@@ -159,11 +169,9 @@ echo "ok   updates are left to Flatpak (ardia-update kind: managed)"
 marker=$(flatpak run --command=cat "$app" /app/lib/ardia/package-manager 2>&1) || fail "no package-manager marker in the Flatpak: $marker"
 [ "$marker" = flatpak ] || fail "the app is not told Flatpak installed Ardia: $marker"
 echo "ok   the update dialog is told Flatpak installed it"
-Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
-for _ in $(seq 1 20); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.5; done
-[ -S /tmp/.X11-unix/X99 ] || { cat /tmp/xvfb.log; fail "Xvfb did not start"; }
-export DISPLAY=:99
-unset WAYLAND_DISPLAY
+if [ -f /usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service ]; then
+  gdbus wait --session --activate --timeout 90 org.freedesktop.portal.Desktop || fail "The desktop portal did not start"
+fi
 data=$HOME/.var/app/$app/scratch
 socket=$data/ArdiaControl.sock
 mkdir -p -m 700 "$data"
@@ -272,7 +280,7 @@ echo "ok   a second flatpak run, in a sandbox of its own, hands its link to the 
 touch "$box/quit"
 for _ in $(seq 1 30); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
 [ -e "$box/quitting" ] || { cat "$box/failed" "$box/control.log" "$box/exited" 2>/dev/null || true; tail -40 "$box/run.log" || true; fail "Ardia did not take a quit over its control socket"; }
-! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$box/run.log" || true; fail "Ardia was still running 30 seconds after quit"; }
+! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$box/run.log" || true; quit_hung "$box/exited"; fail "Ardia was still running 30 seconds after quit"; }
 exited=$(cat "$box/exited" 2>/dev/null || echo unknown)
 [ "$exited" = 0 ] || { tail -40 "$box/run.log" || true; fail "Ardia exited with $exited after quit"; }
 echo "ok   quits over its control socket and exits 0"
@@ -401,6 +409,7 @@ PY
     timeout -k 30 900 flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$drm/data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader $extra >\"\$0/$phase-run.log\" 2>&1 & ardia=\$!; python3 \"\$0/drm.py\" $phase \"\$0\" >\"\$0/$phase.log\" 2>&1; driver=\$?; [ \$driver = 0 ] || kill \$ardia 2>/dev/null; wait \$ardia; echo \$? >\"\$0/$phase.exited\"" "$drm" >"/tmp/drm-$phase.log" 2>&1 || true
     for _ in $(seq 1 30); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
     [ -e "$drm/$phase.ok" ] || { cat "$drm/failed" "$drm/$phase.log" 2>/dev/null || true; tail -n 40 "$drm/$phase-run.log" "/tmp/drm-$phase.log" 2>/dev/null || true; fail "Widevine $phase in the Flatpak"; }
+    ! flatpak ps --columns=application | grep "$app" >/dev/null || { tail -40 "$drm/$phase-run.log" || true; quit_hung "$drm/$phase.exited"; fail "Ardia was still running 30 seconds after the Widevine $phase run"; }
     exited=$(cat "$drm/$phase.exited" 2>/dev/null || echo unknown)
     [ "$exited" = 0 ] || { tail -40 "$drm/$phase-run.log" || true; fail "Ardia exited with $exited after the Widevine $phase run"; }
     echo "ok   $(cat "$drm/$phase.ok")"
@@ -431,6 +440,40 @@ pull() {
   return 1
 }
 
+cleanup_dirs=()
+trap '[ "${#cleanup_dirs[@]}" -eq 0 ] || rm -rf "${cleanup_dirs[@]}"' EXIT
+
+sideload_repo=${ARDIA_FLATPAK_SIDELOAD_REPO:-$HOME/.local/share/flatpak/repo}
+[ ! -d "$sideload_repo/.ostree/repo" ] || sideload_repo="$sideload_repo/.ostree/repo"
+sideload_mounts=()
+if [ -d "$sideload_repo" ] && [ -f "$sideload_repo/config" ] && [ -d "$sideload_repo/objects" ]; then
+  sideload_repo=$(realpath "$sideload_repo")
+  if [ -f "$sideload_repo/summary" ] && [ -d "$sideload_repo/refs/mirrors/org.flathub.Stable" ]; then
+    sideload_mounts+=(-v "$sideload_repo:/pkg/flathub-sideload:ro")
+  elif command -v ostree >/dev/null 2>&1; then
+    runtime_refs=""
+    if [ -d "$sideload_repo/refs/mirrors/org.flathub.Stable/runtime" ]; then
+      runtime_refs="$sideload_repo/refs/mirrors/org.flathub.Stable/runtime"
+    elif [ -d "$sideload_repo/refs/remotes/flathub/runtime" ]; then
+      runtime_refs="$sideload_repo/refs/remotes/flathub/runtime"
+    fi
+    if [ -n "$runtime_refs" ]; then
+      sideload_stage=$(mktemp -d)
+      cleanup_dirs+=("$sideload_stage")
+      mkdir -p "$sideload_stage/refs/mirrors/org.flathub.Stable/runtime" "$sideload_stage/refs/heads" "$sideload_stage/refs/remotes" "$sideload_stage/tmp"
+      cp "$sideload_repo/config" "$sideload_stage/config"
+      cp -a "$runtime_refs/." "$sideload_stage/refs/mirrors/org.flathub.Stable/runtime/"
+      ln -s "$sideload_repo/objects" "$sideload_stage/objects"
+      if ostree --repo="$sideload_stage" summary -u >/dev/null 2>&1 && [ -f "$sideload_stage/summary" ]; then
+        rm -f "$sideload_stage/objects"
+        mkdir -p "$sideload_stage/objects"
+        chmod -R a+rX "$sideload_stage"
+        sideload_mounts+=(-v "$sideload_stage:/pkg/flathub-sideload:ro" -v "$sideload_repo/objects:/pkg/flathub-sideload/objects:ro")
+      fi
+    fi
+  fi
+fi
+
 run_image() {
   local image="$1" with_drm="$2"
   echo "== $image${with_drm:+ (with Widevine)}"
@@ -438,8 +481,9 @@ run_image() {
     echo "FAIL $image: could not pull it"
     return 1
   fi
-  local extra=()
-  [ -z "$with_drm" ] || extra=(-e DRM=1 -v "$page:/pkg/widevine-check.html:ro")
+  local extra=(-v "${page%/*}/install-test-deps.sh:/install-test-deps.sh:ro" -v "${page%/*}/quit-hang-report.sh:/quit-hang-report.sh:ro")
+  [ -z "$with_drm" ] || extra+=(-e DRM=1 -v "$page:/pkg/widevine-check.html:ro")
+  [ "${#sideload_mounts[@]}" -eq 0 ] || extra+=("${sideload_mounts[@]}")
   if ! "$engine" run --rm --privileged -e arch="$arch" -e cpu="$cpu" -e CHECK="$check" ${extra[@]+"${extra[@]}"} -v "$package_mount" "$image" bash -c "$setup"; then
     echo "FAIL $image"
     return 1
@@ -452,7 +496,7 @@ if [ "${#images[@]}" -le 1 ]; then
 fi
 
 logs=$(mktemp -d)
-trap 'rm -rf "$logs"' EXIT
+cleanup_dirs+=("$logs")
 pids=()
 idx=0
 for image in "${images[@]}"; do

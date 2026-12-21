@@ -294,7 +294,7 @@ impl WgpuContext {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn from_native_adapter_and_device(
+    pub(crate) fn from_native_adapter_and_device(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
         device: wgpu::Device,
@@ -460,9 +460,10 @@ impl WgpuContext {
         } else {
             wgpu::Limits::downlevel_defaults()
         };
-        let required_limits = base_limits
-            .using_resolution(adapter.limits())
-            .using_alignment(adapter.limits());
+        let limits = adapter.limits();
+        let required_limits = crate::fast::limits::clamp_unused_limits(base_limits, &limits)
+            .using_resolution(limits.clone())
+            .using_alignment(limits);
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {

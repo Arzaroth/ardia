@@ -1,6 +1,7 @@
 #if canImport(UIKit) && canImport(WebKit)
 import ArdiaDesign
 import ArdiaShell
+import AVFAudio
 import AVKit
 import Foundation
 import Observation
@@ -18,12 +19,17 @@ public final class WebSession {
   public private(set) var liveTabID: String?
   public private(set) var revision = 0
   public private(set) var mediaRevision = 0
+  public internal(set) var peek: PagePeek?
 
   @ObservationIgnored public let blocker: ContentBlocker
   @ObservationIgnored let sessions: SessionStateStore
   @ObservationIgnored public private(set) var certificateExceptions = CertificateExceptions()
   @ObservationIgnored public var haptics: Haptics?
   @ObservationIgnored public var isInspectable = false
+  #if DEBUG
+  @ObservationIgnored public var tracePageFrames = false
+  @ObservationIgnored public var skipDataDetection = false
+  #endif
   @ObservationIgnored weak var model: AppModel?
   @ObservationIgnored private var liveOwnerID: UUID?
   @ObservationIgnored private var tabs: [String: WebTab] = [:]
@@ -33,19 +39,31 @@ public final class WebSession {
   @ObservationIgnored public var hiddenElements: any HiddenElementStore = UnconnectedHiddenElementStore()
   @ObservationIgnored public var summarizer: (any PageSummarizing)?
   @ObservationIgnored public var sites: SiteStore?
+  @ObservationIgnored public var configureWebView: ((WKWebView, Bool) -> Void)?
   @ObservationIgnored public var opensAppLinks: () -> Bool = { false }
   @ObservationIgnored public internal(set) var neverSave = NeverSaveList()
   @ObservationIgnored private var pendingSaves: [UUID: PendingSave] = [:]
   @ObservationIgnored public var background: any BackgroundWork = ImmediateBackgroundWork()
   @ObservationIgnored private var keptTabIDs: Set<String>?
   @ObservationIgnored private var warmView: WKWebView?
+  @ObservationIgnored private lazy var preferences: WKPreferences = {
+    let preferences = WKPreferences()
+    preferences.isFraudulentWebsiteWarningEnabled = true
+    preferences.javaScriptCanOpenWindowsAutomatically = false
+    preferences.isElementFullscreenEnabled = true
+    return preferences
+  }()
   @ObservationIgnored public var pageStyle: UIUserInterfaceStyle = .unspecified {
     didSet { tabs.values.forEach { $0.webView?.overrideUserInterfaceStyle = pageStyle } }
   }
   @ObservationIgnored private var warming: Task<Void, Never>?
   @ObservationIgnored public var mediaPreferences = MediaPreferences() {
-    didSet { if mediaPreferences != oldValue { nowPlaying?.update() } }
+    didSet {
+      if oldValue.keepsPlaying && !mediaPreferences.keepsPlaying { cancelVideoDeparture() }
+      if mediaPreferences != oldValue { nowPlaying?.update() }
+    }
   }
+  @ObservationIgnored private var departingVideos: [() -> Void] = []
   @ObservationIgnored private var pictureInPictureReturn = PictureInPictureReturn()
   @ObservationIgnored private var appObservers: [any NSObjectProtocol] = []
   @ObservationIgnored private var mediaDeparture = MediaDeparture()
@@ -81,7 +99,21 @@ public final class WebSession {
       center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.appDidEnterBackground() }
       },
+      center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+        guard (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+        MainActor.assumeIsolated { self?.cancelVideoDeparture() }
+      },
     ]
+    if #available(iOS 27, *) {
+      appObservers.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.cancelVideoDeparture() }
+      })
+    } else {
+      appObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+        guard (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue else { return }
+        MainActor.assumeIsolated { self?.cancelVideoDeparture() }
+      })
+    }
   }
 
   public func attach(_ model: AppModel) {
@@ -114,12 +146,19 @@ public final class WebSession {
 
   public func existingTab(_ id: String) -> WebTab? { tabs[id] }
 
+  func adoptPeek(_ tab: WebTab, as id: String) {
+    tab.becomeTab(id: id)
+    tabs[id] = tab
+    if tab.state.media != nil { mediaChanged(tab) }
+  }
+
   fileprivate func tabs(_ id: String) -> WebTab? { tabs[id] }
 
   public var liveTab: WebTab? { liveTabID.flatMap { tabs[$0] } }
 
   @discardableResult
   public func show(_ core: CoreTab, owner: UUID? = nil) -> WebTab {
+    if let peek, peek.sourceID != core.id { closePeek() }
     let next = tab(for: core)
     if liveTabID != core.id {
       liveTab?.park()
@@ -154,6 +193,7 @@ public final class WebSession {
       sessions.remove(id)
       if liveTabID == id { liveTabID = nil }
     }
+    if let peek, !alive.contains(peek.sourceID) { closePeek() }
     if !snapshot.tabs.contains(where: \.isPrivate) { endPrivateSession() }
     guard snapshot.revision > 0 else { return }
     let kept = Set(snapshot.tabs.filter { !$0.isPrivate }.map(\.id))
@@ -175,6 +215,20 @@ public final class WebSession {
 
   private func appWillResignActive() {
     pictureInPictureReturn.resignedActive()
+    cancelVideoDeparture()
+    guard mediaPreferences.keepsPlaying else { return }
+    if mediaTabs.contains(where: { $0.state.media?.state == .playing }) {
+      if nowPlaying == nil { nowPlaying = NowPlayingBridge(session: self) }
+      nowPlaying?.configureAudioSessionIfNeeded()
+      nowPlaying?.update()
+    }
+    let deadline = (Date().timeIntervalSince1970 + 1.5) * 1000
+    departingVideos = mediaTabs.compactMap { $0.prepareVideoDeparture(deadline: deadline) }
+  }
+
+  private func cancelVideoDeparture() {
+    for cancel in departingVideos { cancel() }
+    departingVideos.removeAll()
   }
 
   private func appDidEnterBackground() {
@@ -190,13 +244,16 @@ public final class WebSession {
     }
   }
 
+  private var mediaTabs: [WebTab] {
+    (Array(tabs.values) + [peek?.tab].compactMap(\.self)).filter { $0.state.media != nil }
+  }
+
   private func sendToMedia(_ command: MediaCommand) {
-    for tab in tabs.values where tab.state.media != nil {
-      tab.send(command)
-    }
+    for tab in mediaTabs { tab.send(command) }
   }
 
   private func appDidBecomeActive() {
+    cancelVideoDeparture()
     mediaDeparture.returned()
     floatGrace?.cancel()
     floatGrace = nil
@@ -210,7 +267,10 @@ public final class WebSession {
   }
 
   private func returnToTab(_ id: String) {
-    guard let model, tabs[id] != nil else { return }
+    guard let model, let tab = tabs[id],
+      tab.isPrivate == (model.shell.surface == .browsing ? model.selectedTab?.isPrivate ?? false : model.isIncognito),
+      let core = model.tabs.tabs.first(where: { $0.id == id }), model.miniPlayerEverySpace || model.spaceScope.contains(core)
+    else { return }
     model.returnFromPictureInPicture(to: id)
   }
 
@@ -256,10 +316,11 @@ public final class WebSession {
     configuration.allowsAirPlayForMediaPlayback = true
     configuration.mediaTypesRequiringUserActionForPlayback = .audio
     configuration.upgradeKnownHostsToHTTPS = true
-    configuration.preferences.isFraudulentWebsiteWarningEnabled = true
-    configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-    configuration.preferences.isElementFullscreenEnabled = true
+    configuration.preferences = preferences
     configuration.dataDetectorTypes = [.phoneNumber, .address, .calendarEvent, .trackingNumber, .flightNumber]
+    #if DEBUG
+    if skipDataDetection { configuration.dataDetectorTypes = [] }
+    #endif
     return configuration
   }
 
@@ -280,7 +341,9 @@ public final class WebSession {
   }
 
   private var mediaKeptTabIDs: Set<String> {
-    Set(tabs.values.filter { $0.state.media?.state == .playing || $0.state.media?.inPictureInPicture == true }.map(\.id))
+    Set(tabs.values.filter {
+      $0.state.isFloatingVideo || $0.state.media?.state == .playing || $0.state.media?.inPictureInPicture == true
+    }.map(\.id))
   }
 
   private func enforceLoadedLimit() {
@@ -293,6 +356,8 @@ public final class WebSession {
 
   func allowCertificate(_ site: UntrustedSite, isPrivate: Bool) {
     certificateExceptions.allow(site, isPrivate: isPrivate)
+    for tab in tabs.values where tab.isPrivate == isPrivate { tab.refreshPendingSecurity() }
+    if let peek, peek.isPrivate == isPrivate { peek.tab.refreshPendingSecurity() }
   }
 
   func pageMoved(_ tab: WebTab) {
@@ -344,6 +409,10 @@ public final class WebSession {
   }
 
   func closeRequested(_ tab: WebTab) {
+    if tab.isPeek {
+      if peek?.tab === tab { closePeek() }
+      return
+    }
     model?.closeTab(id: tab.id)
   }
 
@@ -378,7 +447,7 @@ extension WebSession {
   }
 
   func commitNavigation(_ tab: WebTab, navigationId: UInt64, transition: CoreTransition) {
-    guard let model, let navigation = model.core.navigation, let url = tab.state.url, NavigationPolicy.isWebPage(url) else { return }
+    guard !tab.isPeek, let model, let navigation = model.core.navigation, let url = tab.state.url, NavigationPolicy.isWebPage(url) else { return }
     let commit = CoreNavigationCommit(
       tabId: tab.id,
       navigationId: navigationId,
@@ -423,6 +492,17 @@ extension WebSession: PageCommands {
   }
 
   public var pageInfo: PageInfo? { selected?.pageInfo }
+
+  private var popOutTab: WebTab? {
+    guard let model, model.shell.surface == .browsing, let core = model.selectedTab, model.spaceScope.contains(core),
+      let tab = liveTab, tab.id == core.id, tab.isPrivate == core.isPrivate, tab.state.isLive,
+      tab.state.failure == nil, !tab.state.isFloatingVideo, tab.state.media?.canPopOut == true,
+      AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
+    return tab
+  }
+
+  public var canPopOutVideo: Bool { popOutTab != nil }
+  public func popOutVideo() { popOutTab?.send(.enterPictureInPicture) }
   public func find() { selected?.presentFind() }
   public func reload() { selected?.reload() }
   public func stop() { selected?.stopLoading() }
@@ -448,6 +528,10 @@ extension WebSession: PageCommands {
   public func setDesktopSite(_ enabled: Bool) { selected?.setDesktopSite(enabled) }
   public func print() { selected?.printPage() }
   public func summarize() { selected?.summarize() }
+
+  public func captureLiveSnapshot(for tabID: String) {
+    existingTab(tabID)?.captureLiveSnapshot()
+  }
   public var pageHasApp: Bool { selected?.pageApp != nil }
   public func openInApp() { selected?.openInApp() }
   public func startHidingItems() { selected?.startElementZap() }

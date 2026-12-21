@@ -1,16 +1,38 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import YAML from "yaml";
 import { channelOf, feedFacts, parsedItems, preflight, versionSettings } from "./preflight.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const tool = join(root, "scripts/release/preflight.mjs");
 const VERSION_FILE = "version.env";
 const PLIST = "crates/ardia-app/resources/Info.plist";
+const HISTORY = "apps/browser/official-plugins-history.json";
+const MAC_SHA = "a".repeat(64);
+const LINUX_SHA = "b".repeat(64);
+
+function pluginFixture(dir, version) {
+  const plugin = (name, version, sha256) => ({
+    name, version, title: name, blurb: "Test plugin", icon: "terminal",
+    release: `https://github.com/ardia-browser/plugins/releases/download/${name}-v${version}`,
+    artifacts: {
+      "macos-arm64": { file: "mac.tar.gz", sha256 },
+      "linux-x64": { file: "linux.tar.gz", sha256: LINUX_SHA },
+    },
+  });
+  const plugins = [plugin("cli", "0.1.0", "c".repeat(64)), plugin("other", "0.3.0", MAC_SHA)];
+  const entries = Object.fromEntries(plugins.map(({ name, version: pinned, artifacts }) => [
+    name, [{ release: `v${version}`, version: pinned, artifact: artifacts["macos-arm64"].sha256 }],
+  ]));
+  mkdirSync(dirname(join(dir, HISTORY)), { recursive: true });
+  writeFileSync(join(dir, "apps/browser/official-plugins.json"), JSON.stringify({ version: 1, plugins }));
+  writeFileSync(join(dir, HISTORY), JSON.stringify({ version: 1, plugins: entries }));
+}
 
 function feed(items) {
   const body = items
@@ -38,6 +60,7 @@ const LIVE = feed([
 
 function fixture({ version = "1.2.3", builds = [42], versions, minMacos = "15.0", notes = "---\ndate: 2026-11-22\nheadline: A test release.\n---\n\n- A fix.\n", plistVersion = "@VERSION@", plistBuild = "@BUILD@" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-preflight-"));
+  pluginFixture(dir, version);
   const marketing = versions ?? [version];
   writeFileSync(
     join(dir, VERSION_FILE),
@@ -68,7 +91,7 @@ const FEED_URL = "https://example.invalid/appcast.xml";
 
 async function run(options) {
   const fetch = stubFetch(options.responses ?? [{ status: 200, body: LIVE }]);
-  const result = await preflight({ feed: FEED_URL, fetchImpl: fetch.impl, ...options });
+  const result = await preflight({ feed: FEED_URL, fetchImpl: fetch.impl, retryDelayMs: 0, ...options });
   const by = (level) => result.results.filter((r) => r.level === level).map((r) => r.message);
   return { ...result, fails: by("fail"), warns: by("warn"), notes: by("note"), passes: by("pass"), calls: fetch.calls };
 }
@@ -107,6 +130,35 @@ test("a clean release passes with one fetch of the feed, and the feed is handed 
   assert.deepEqual(result.calls, [FEED_URL]);
   assert.equal(readFileSync(feedOut, "utf8"), LIVE);
 });
+
+for (const mode of ["dry-run", "release"]) {
+  const version = "1.2.3-nightly.3";
+  test(`${mode} accepts matching plugin history without a Git checkout`, async () => {
+    const result = await run({ version, mode, root: fixture({ version }), feed: "none" });
+    assert.deepEqual(result.fails, []);
+    assert.equal(result.ok, true);
+  });
+
+  for (const [problem, change] of [
+    ["missing tag", { release: "v1.2.3-nightly.2" }],
+    ["wrong version", { version: "0.2.0" }],
+    ["wrong SHA-256", { artifact: LINUX_SHA }],
+  ]) {
+    test(`${mode} rejects plugin history with a ${problem} for the second plugin`, async () => {
+      const root = fixture({ version });
+      const path = join(root, HISTORY);
+      const history = JSON.parse(readFileSync(path, "utf8"));
+      Object.assign(history.plugins.other[0], change);
+      writeFileSync(path, JSON.stringify(history));
+      const result = await run({ version, mode, root, feed: "none" });
+      assert.equal(result.ok, false);
+      assert.equal(result.fails.length, 1);
+      for (const expected of [HISTORY, "other", `v${version}`, "0.3.0", MAC_SHA]) {
+        assert.ok(result.fails[0].includes(expected), result.fails[0]);
+      }
+    });
+  }
+}
 
 test("a build number at or below the feed's newest fails in every mode, a nightly's build included", async () => {
   for (const mode of ["release", "dry-run", "candidate"]) {
@@ -204,16 +256,40 @@ test("an unreadable feed stops a release and a dry run, while a candidate starts
   for (const mode of ["release", "dry-run"]) {
     const down = await run({ version: "1.2.3", root, mode, responses: [new Error("socket hang up")] });
     assert.match(down.fails.join("\n"), /couldn't fetch .*socket hang up/, mode);
-    assert.equal(down.calls.length, 1, "one request");
+    assert.equal(down.calls.length, 3, "retries transient feed errors");
     const html = await run({ version: "1.2.3", root, mode, responses: [{ status: 200, body: "<html></html>" }] });
     assert.match(html.fails.join("\n"), /isn't a whole Sparkle appcast/);
     const missing = await run({ version: "1.2.3", root, mode, responses: [{ status: 404 }] });
     assert.match(missing.fails.join("\n"), /answered HTTP 404/);
+    assert.equal(missing.calls.length, 1, "does not retry 404");
   }
   const feedOut = join(root, "base.xml");
   const candidate = await run({ version: "1.2.3", root, mode: "candidate", feedOut, responses: [{ status: 500 }] });
   assert.deepEqual(candidate.fails, []);
   assert.equal(readFileSync(feedOut, "utf8"), "");
+});
+
+test("transient feed timeouts and 5xx responses retry before failing", async () => {
+  const root = fixture();
+  const afterTimeout = await run({
+    version: "1.2.3",
+    root,
+    responses: [new Error("The operation was aborted due to timeout"), { status: 200, body: LIVE }],
+  });
+  assert.deepEqual(afterTimeout.fails, []);
+  assert.equal(afterTimeout.ok, true);
+  assert.equal(afterTimeout.calls.length, 2);
+  const after503 = await run({
+    version: "1.2.3",
+    root,
+    responses: [{ status: 503 }, { status: 502 }, { status: 200, body: LIVE }],
+  });
+  assert.deepEqual(after503.fails, []);
+  assert.equal(after503.ok, true);
+  assert.equal(after503.calls.length, 3);
+  const forbidden = await run({ version: "1.2.3", root, responses: [{ status: 403 }] });
+  assert.equal(forbidden.ok, false);
+  assert.equal(forbidden.calls.length, 1);
 });
 
 test("--allow-no-feed takes a 404 as the first release's missing feed, and --feed none or a file needs no network", async () => {
@@ -305,13 +381,13 @@ test("already_released says nightly-newest only when a dry run let a released ni
 });
 
 function preflightStep() {
-  const workflow = readFileSync(join(root, ".github/workflows/release.yml"), "utf8");
-  const start = workflow.indexOf("      - id: plan\n");
-  const body = workflow.slice(workflow.indexOf("        run: |\n", start) + "        run: |\n".length, workflow.indexOf("\n\n  checks:", start));
-  return body.split("\n").map((line) => line.slice(10)).join("\n");
+  const workflow = YAML.parse(readFileSync(join(root, ".github/workflows/release.yml"), "utf8"));
+  const step = workflow.jobs.preflight.steps.find((candidate) => candidate.id === "plan");
+  assert.ok(step?.run, "release.yml preflight has a plan step");
+  return step.run;
 }
 
-function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", scheduledRuns = "", shepherdRuns = "", runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates", history = () => ({ head: "0".repeat(40), tested: "" }), mainPages = (tested) => [tested] }) {
+function runPreflightStep({ ghStub, sleepStub, waitBudget = 0, waitInterval, dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", scheduledRuns = "", shepherdRuns = "", runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates", history = () => ({ head: "0".repeat(40), tested: "" }), mainPages = (tested) => [tested] }) {
   const dir = mkdtempSync(join(tmpdir(), "ac-preflight-step-"));
   const { head: sha, tested: testedMain } = history(dir);
   const bin = join(dir, "bin");
@@ -323,15 +399,36 @@ function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3
   stub(join(dir, "engine/engine-key.sh"), "echo 0123456789abcdef0123");
   const checkRunsFile = join(dir, "check-runs.tsv");
   writeFileSync(checkRunsFile, `${checkRuns}\n`);
-  stub(join(bin, "gh"), `case "$*" in ${mainPages(testedMain).map((page, index) => `*workflows/gpui.yml/runs?branch=main*page=${index + 1}" "*) echo "${page}"; exit 0 ;; `).join("")}*workflows/gpui.yml/runs?branch=main*) exit 0 ;; *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *workflows/release.yml/runs*) echo "${releaseRuns}"; exit 0 ;; *workflows/pr-shepherd.yml/runs*) printf '%s\\n' ${shepherdRuns}; exit 0 ;; *actions/runs?head_sha=*event=schedule*) printf '%s\\n' ${scheduledRuns}; exit 0 ;; *check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
+  if (sleepStub !== undefined) stub(join(bin, "sleep"), sleepStub);
+  stub(join(bin, "gh"), ghStub ?? `case "$*" in ${mainPages(testedMain).map((page, index) => `*workflows/gpui.yml/runs?branch=main*page=${index + 1}" "*) echo "${page}"; exit 0 ;; `).join("")}*workflows/gpui.yml/runs?branch=main*) exit 0 ;; *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *workflows/release.yml/runs*) echo "${releaseRuns}"; exit 0 ;; *workflows/pr-shepherd.yml/runs*) printf '%s\\n' ${shepherdRuns}; exit 0 ;; *actions/runs?head_sha=*event=schedule*) printf '%s\\n' ${scheduledRuns}; exit 0 ;; *check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
   stub(join(bin, "node"), `out=""; while [ $# -gt 0 ]; do [ "$1" = --values-out ] && out="$2"; shift; done; printf 'release_build=41\\nalready_released=${alreadyReleased}\\n' > "$out"`);
+  const waitEnv = {
+    ...(waitBudget === null ? {} : { RELEASE_PREFLIGHT_WAIT_BUDGET: String(waitBudget) }),
+    ...(waitInterval === undefined ? {} : { RELEASE_PREFLIGHT_WAIT_INTERVAL: String(waitInterval) }),
+  };
   const result = spawnSync("bash", ["-c", preflightStep()], {
     cwd: dir,
+    timeout: 15_000,
     encoding: "utf8",
-    env: { ...withoutReleaseInputs(process.env), PATH: `${bin}:${process.env.PATH}`, VERSION: version, DRY_RUN: String(dryRun), IPHONE: "false", RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_REPOSITORY: "ardia-browser/ardia", GITHUB_SHA: sha, ...(runId ? { GITHUB_RUN_ID: runId } : {}) },
+    env: { ...withoutReleaseInputs(process.env), PATH: `${bin}:${process.env.PATH}`, VERSION: version, DRY_RUN: String(dryRun), IPHONE: "false", RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_REPOSITORY: "ardia-browser/ardia", GITHUB_SHA: sha, ...(runId ? { GITHUB_RUN_ID: runId } : {}), ...waitEnv },
   });
-  return { status: result.status, output: result.stdout + result.stderr };
+  if (result.error) throw result.error;
+  return { status: result.status, output: result.stdout + result.stderr, stderr: result.stderr, dir };
 }
+
+test("release preflight waits for pending API calls before cleanup when the GPUI lookup fails", () => {
+  const result = runPreflightStep({
+    dryRun: true,
+    ghStub: `case "$*" in
+  *workflows/gpui.yml/runs*) echo "API rate limit exceeded for installation." >&2; exit 1 ;;
+  api*) sleep 0.2 ;;
+esac`,
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error::couldn't read the gpui\.yml runs of the port commit [a-f0-9]{40}: API rate limit exceeded for installation\./);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(readdirSync(result.dir).filter((name) => name.startsWith("preflight-api.")), []);
+});
 
 test("release preflight requires a successful full GPUI run even if scoped PR checks passed", () => {
   const onlyPr = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", fullGpui: false });
@@ -580,4 +677,79 @@ test("release preflight ignores release.yml runs on gpui_ref without masking oth
   });
   assert.notEqual(otherChecksFailed.status, 0);
   assert.match(otherChecksFailed.output, /has failed checks: completed failure checks/);
+});
+
+test("release preflight polls in-progress checks on production defaults up to 6 minutes and exits 0 once green", () => {
+  const sleepLog = "sleep.log";
+  const pollCounter = "polls.count";
+  const seqGh = (polls) => `case "$*" in
+    *workflows/gpui.yml/runs*event=push*) echo 1; exit 0 ;;
+    *workflows/release.yml/runs*) echo ""; exit 0 ;;
+    *workflows/pr-shepherd.yml/runs*) echo ""; exit 0 ;;
+    *actions/runs?head_sha=*event=schedule*) echo ""; exit 0 ;;
+    *check-runs*)
+      n=0
+      [ -f "$RUNNER_TEMP/${pollCounter}" ] && n=$(cat "$RUNNER_TEMP/${pollCounter}")
+      n=$((n + 1))
+      echo "$n" > "$RUNNER_TEMP/${pollCounter}"
+      case "$n" in
+${polls}
+      esac
+      exit 0 ;;
+    *--json*) echo "v1.2.2"; exit 0 ;;
+  esac
+  echo "release not found" >&2; exit 1`;
+
+  const turnsGreen = runPreflightStep({
+    dryRun: true,
+    published: false,
+    alreadyReleased: "none",
+    waitBudget: null,
+    sleepStub: `echo "$1" >> "$RUNNER_TEMP/${sleepLog}"`,
+    ghStub: seqGh(`        1) printf '1\\tcompleted\\tsuccess\\tGPUI crates\\n2\\tin_progress\\tnull\\tLinux GPUI (arm64)\\n' ;;
+        *) printf '1\\tcompleted\\tsuccess\\tGPUI crates\\n2\\tcompleted\\tsuccess\\tLinux GPUI (arm64)\\n' ;;`),
+  });
+  assert.equal(turnsGreen.status, 0, turnsGreen.output);
+  assert.deepEqual(readFileSync(join(turnsGreen.dir, sleepLog), "utf8").trim().split("\n"), ["20"]);
+
+  const exhausted = runPreflightStep({
+    dryRun: true,
+    published: false,
+    alreadyReleased: "none",
+    waitBudget: null,
+    sleepStub: `echo "$1" >> "$RUNNER_TEMP/${sleepLog}"`,
+    checkRuns: "1\tcompleted\tsuccess\tGPUI crates\n2\tin_progress\tnull\tLinux engine fixtures",
+  });
+  assert.notEqual(exhausted.status, 0);
+  assert.match(exhausted.output, /still has checks running: in_progress null Linux engine fixtures/);
+  const sleeps = readFileSync(join(exhausted.dir, sleepLog), "utf8").trim().split("\n");
+  assert.equal(sleeps.length, 18);
+  assert.ok(sleeps.every((s) => s === "20"), sleeps.join(","));
+
+  for (const conclusion of ["failure", "cancelled", "timed_out"]) {
+    const failedDuringWait = runPreflightStep({
+      dryRun: true,
+      published: false,
+      alreadyReleased: "none",
+      waitBudget: null,
+      sleepStub: `echo "$1" >> "$RUNNER_TEMP/${sleepLog}"`,
+      ghStub: seqGh(`        1) printf '1\\tcompleted\\tsuccess\\tGPUI crates\\n2\\tin_progress\\tnull\\tLinux GPUI install\\n' ;;
+        *) printf '1\\tcompleted\\tsuccess\\tGPUI crates\\n2\\tcompleted\\t${conclusion}\\tLinux GPUI install\\n' ;;`),
+    });
+    assert.notEqual(failedDuringWait.status, 0, conclusion);
+    assert.match(failedDuringWait.output, new RegExp(`has failed checks: completed ${conclusion} Linux GPUI install`), conclusion);
+    assert.deepEqual(readFileSync(join(failedDuringWait.dir, sleepLog), "utf8").trim().split("\n"), ["20"], conclusion);
+  }
+
+  const failedBeforeWait = runPreflightStep({
+    dryRun: true,
+    published: false,
+    alreadyReleased: "none",
+    waitBudget: null,
+    sleepStub: `echo "$1" >> "$RUNNER_TEMP/${sleepLog}"`,
+    checkRuns: "1\tcompleted\tfailure\tGPUI crates\n2\tin_progress\tnull\tLinux GPUI (arm64)",
+  });
+  assert.notEqual(failedBeforeWait.status, 0);
+  assert.match(failedBeforeWait.output, /has failed checks: completed failure GPUI crates/);
+  assert.equal(existsSync(join(failedBeforeWait.dir, sleepLog)), false);
 });

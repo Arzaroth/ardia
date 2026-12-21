@@ -26,11 +26,11 @@ import artifact_store  # noqa: E402
 import snapshot_index  # noqa: E402
 
 
-def http_error(code, headers=None, url="https://blob.example/part.zip"):
+def http_error(code, headers=None, url="https://blob.example/part.zip", body=b""):
     message = email.message.Message()
     for key, value in (headers or {}).items():
         message[key] = value
-    return urllib.error.HTTPError(url, code, f"HTTP {code}", message, io.BytesIO(b""))
+    return urllib.error.HTTPError(url, code, f"HTTP {code}", message, io.BytesIO(body))
 
 
 class FakeResponse:
@@ -412,6 +412,7 @@ class SiblingHelpersRetryTest(ArtifactStoreTestBase):
             ConnectionResetError(errno.ECONNRESET, "reset"),
             http.client.RemoteDisconnected("closed"),
             http_error(502),
+            http_error(403, headers={"Retry-After": "6"}),
             http_error(302, headers={"Location": "https://blob.example/signed"}),
         ]
 
@@ -426,7 +427,7 @@ class SiblingHelpersRetryTest(ArtifactStoreTestBase):
                                                             sleep=self.sleeps.append, uniform=self.uniform)
 
         self.assertEqual(location, "https://blob.example/signed")
-        self.assertEqual(self.sleeps, [0.5, 1.0, 2.0])
+        self.assertEqual(self.sleeps, [0.5, 1.0, 2.0, 6.0])
 
         self.sleeps.clear()
 
@@ -475,6 +476,82 @@ class SiblingHelpersRetryTest(ArtifactStoreTestBase):
 
         self.assertEqual(ctx.exception.code, 404)
         self.assertEqual(self.sleeps, [])
+
+
+class GitHubApiTest(ArtifactStoreTestBase):
+    PATH = "/repos/o/r/actions/runs/1"
+
+    def request(self, *outcomes):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), \
+                mock.patch.object(artifact_store.urllib.request, "urlopen", side_effect=outcomes) as urlopen:
+            self.urlopen = urlopen
+            return artifact_store.api(self.PATH, sleep=self.sleeps.append, uniform=self.uniform)
+
+    def test_api_identifies_engine_ci(self):
+        self.request(io.BytesIO(b"{}"))
+        request = self.urlopen.call_args.args[0]
+        self.assertEqual(request.get_header("User-agent"), f"ardia-engine-ci ({artifact_store.REPO})")
+
+    def test_api_waits_for_primary_limit_reset_with_a_cap(self):
+        for reset, delay in (("1012", 12), ("9000", artifact_store.BACKOFF_CAP), ("invalid", 0.5)):
+            with self.subTest(reset=reset), mock.patch.object(artifact_store, "NOW", return_value=1000, create=True):
+                self.sleeps.clear()
+                error = http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset})
+                self.assertEqual(self.request(error, io.BytesIO(b'{"id":1}')), {"id": 1})
+                self.assertEqual(self.sleeps, [delay])
+                self.assertTrue(error.closed)
+
+    def test_api_retries_secondary_limits_by_header_or_body(self):
+        for headers, body, delay in (({"Retry-After": "4"}, b"", 4),
+                                     ({}, b'{"message":"Secondary RATE LIMIT"}', 0.5)):
+            with self.subTest(headers=headers):
+                self.sleeps.clear()
+                self.assertEqual(self.request(http_error(403, headers, body=body), io.BytesIO(b"{}")), {})
+                self.assertEqual(self.sleeps, [delay])
+
+    def test_exhausted_body_only_limit_is_recoverable_after_close(self):
+        errors = [http_error(403, url=artifact_store.API + self.PATH, body=b"API rate limit exceeded")
+                  for _ in range(artifact_store.API_ATTEMPTS)]
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.request(*errors)
+        self.assertIs(ctx.exception, errors[-1])
+        self.assertTrue(ctx.exception.closed)
+        self.assertTrue(artifact_store.is_recoverable_artifact_error(ctx.exception))
+        self.assertIn("API rate limit exceeded", sys.stderr.getvalue())
+
+    def test_api_logs_permission_errors_without_retrying(self):
+        for code in (401, 403):
+            with self.subTest(code=code), mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                headers = {"X-RateLimit-Remaining": "10", "X-RateLimit-Reset": "1234"}
+                body = b'{"message":"Resource not accessible by integration\\ntest-token","other":"ignored"}'
+                error = http_error(code, headers, artifact_store.API + self.PATH, body)
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self.request(error)
+                self.assertIs(ctx.exception, error)
+                self.assertFalse(artifact_store.is_recoverable_artifact_error(error))
+                self.assertEqual(self.sleeps, [])
+                log = stderr.getvalue()
+                self.assertEqual(len(log.splitlines()), 1)
+                for detail in (f"HTTP {code}", self.PATH, "Resource not accessible by integration [redacted]",
+                               "X-RateLimit-Remaining=10", "X-RateLimit-Reset=1234", "Retry-After="):
+                    self.assertIn(detail, log)
+                self.assertNotIn("ignored", log)
+                self.assertNotIn("test-token", log)
+
+    def test_usable_skips_run_lookup_for_wrong_branch_or_fork(self):
+        for metadata in ({"head_branch": "feature"}, {"repository_id": 1, "head_repository_id": 2}):
+            with self.subTest(metadata=metadata), mock.patch.object(artifact_store, "trusted_run") as check:
+                artifact = {"workflow_run": {"id": 42, **metadata}}
+                self.assertFalse(artifact_store.usable(artifact, "main"))
+                check.assert_not_called()
+
+    def test_usable_still_requires_trusted_run_for_matching_or_partial_metadata(self):
+        for metadata in ({}, {"repository_id": 1}, {"head_repository_id": 1},
+                         {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}):
+            with self.subTest(metadata=metadata), mock.patch.object(artifact_store, "trusted_run") as check:
+                check.return_value = False
+                self.assertFalse(artifact_store.usable({"workflow_run": {"id": 42, **metadata}}, "main"))
+                check.assert_called_once_with(42, "main")
 
 
 class ParallelSocketResetTest(ArtifactStoreTestBase):
@@ -1396,6 +1473,223 @@ class FetchTreeFallbackTest(ArtifactStoreTestBase):
         self.assertIn(base_key, str(ctx.exception))
         self.assertIn(idx["overlay"]["key"], completed)
         self.assertIn(idx["listing"]["key"], completed)
+
+    def test_parallel_parts_downloads_eight_parts_concurrently(self):
+        self.assertEqual(artifact_store.PARALLEL_PARTS, 8)
+        runs = {200: self.run_record(200)}
+        idx = self.signed_index("200-1", base_count=6)
+        artifacts_by_name = {}
+        for key in idx["base"]["keys"] + [idx["overlay"]["key"], idx["out"]["key"], idx["listing"]["key"]]:
+            artifacts_by_name[key] = [self.artifact_record(key, 200, "2026-12-13T10:00:00Z")]
+
+        barrier = threading.Barrier(8)
+        lock = threading.Lock()
+        state = {"entered": 0, "in_flight": 0, "peak": 0}
+
+        def fake_download(artifact, dest):
+            dest = pathlib.Path(dest)
+            dest.mkdir(parents=True, exist_ok=True)
+            with lock:
+                state["entered"] += 1
+                join_barrier = state["entered"] <= 8
+                state["in_flight"] += 1
+                state["peak"] = max(state["peak"], state["in_flight"])
+            if join_barrier:
+                barrier.wait(timeout=5)
+            try:
+                (dest / "part").write_bytes(artifact["name"].encode())
+            finally:
+                with lock:
+                    state["in_flight"] -= 1
+
+        parts = self.tmp / "parts"
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t"}):
+            with mock.patch.object(artifact_store, "api", side_effect=self.fake_api(runs, artifacts_by_name)):
+                with mock.patch.object(artifact_store, "download", side_effect=fake_download):
+                    artifact_store.fetch_snapshot_parts(idx, parts, "main")
+
+        self.assertGreaterEqual(state["peak"], 8)
+        for i in range(1, 7):
+            self.assertTrue((parts / f"base-{i}/part").is_file())
+        for folder in ("out", "overlay", "listing"):
+            self.assertTrue((parts / folder / "part").is_file())
+
+
+class KeepAliveAndInlineDigestsTest(ArtifactStoreTestBase):
+    def test_range_reader_block_size_and_concurrent_stream_cap(self):
+        self.assertGreaterEqual(artifact_store.RangeReader.block_size, 32 << 20)
+        self.assertLessEqual(artifact_store.MAX_CONCURRENT_STREAMS, 24)
+
+    def test_keep_alive_pool_reuses_connection_follows_redirect_and_recovers_from_closed_socket(self):
+        payload = bytes(range(256)) * 64
+        lock = threading.Lock()
+        state = {"connections": 0, "requests": 0, "close_next": False}
+
+        class KeepAliveHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def setup(self):
+                with lock:
+                    state["connections"] += 1
+                super().setup()
+
+            def do_GET(self):
+                with lock:
+                    state["requests"] += 1
+                    close_now = state["close_next"]
+                    state["close_next"] = False
+                if close_now:
+                    self.close_connection = True
+                    self.connection.close()
+                    return
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/blob")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                ranged = self.headers.get("Range")
+                first, last = ranged.split("=")[1].split("-")
+                start, end = int(first), min(int(last), len(payload) - 1)
+                chunk = payload[start:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(artifact_store._BLOB_POOL.close_all)
+
+        base = f"http://127.0.0.1:{server.server_port}"
+        url, _ = self.signed_url([f"{base}/blob"])
+        self.assertEqual(artifact_store.blob_size(url), len(payload))
+        for start in range(0, len(payload), 4096):
+            data = artifact_store.fetch_range(url, None, start, start + 4095,
+                                              sleep=self.sleeps.append, uniform=self.uniform)
+            self.assertEqual(bytes(data), payload[start:start + 4096])
+        self.assertEqual(state["connections"], 1)
+        self.assertEqual(self.sleeps, [])
+
+        redirect_url, _ = self.signed_url([f"{base}/redirect"])
+        data = artifact_store.fetch_range(redirect_url, None, 0, 1023,
+                                          sleep=self.sleeps.append, uniform=self.uniform)
+        self.assertEqual(bytes(data), payload[:1024])
+        self.assertEqual(state["connections"], 1)
+
+        with lock:
+            state["close_next"] = True
+        data = artifact_store.fetch_range(url, None, 0, 511,
+                                          sleep=self.sleeps.append, uniform=self.uniform)
+        self.assertEqual(bytes(data), payload[:512])
+        self.assertEqual(state["connections"], 2)
+        self.assertEqual(self.sleeps, [])
+
+    def test_fetch_tree_writes_signed_inline_digests_verified_without_rereading_disk(self):
+        import hashlib
+
+        prefix = "engine-mac-158.0-17A1-27"
+        key = "k" * 40
+        saved_runs = dict(artifact_store._runs)
+        artifact_store._runs.clear()
+        self.addCleanup(lambda: (artifact_store._runs.clear(), artifact_store._runs.update(saved_runs)))
+
+        part_bytes = {
+            "base-1": ("piece", b"B" * 4096),
+            "overlay": ("part.tar.zst", b"O" * 2048),
+            "out": ("part.tar.zst", b"X" * 2048),
+            "listing": ("listing.zst", b"L" * 1024),
+        }
+        base_sha = hashlib.sha256(part_bytes["base-1"][1]).hexdigest()
+        index = {
+            "format": 1,
+            "prefix": prefix,
+            "run": "200-1",
+            "commit": "c" * 40,
+            "complete": True,
+            "base": {
+                "sha256": base_sha,
+                "count": 1,
+                "keys": [f"{prefix}-base-{base_sha[:16]}-1"],
+                "pieces": [base_sha],
+            },
+            "overlay": {"sha256": hashlib.sha256(part_bytes["overlay"][1]).hexdigest(), "key": f"{prefix}-overlay-200-1"},
+            "out": {"sha256": hashlib.sha256(part_bytes["out"][1]).hexdigest(), "key": f"{prefix}-out-200-1"},
+            "listing": {"sha256": hashlib.sha256(part_bytes["listing"][1]).hexdigest(), "key": f"{prefix}-listing-200-1"},
+            "base_new": False,
+        }
+        with mock.patch.dict(os.environ, {"TRIPWIRE_KEY": key}):
+            index["mac"] = snapshot_index.signature(index)
+
+        run_rec = {
+            "id": 200, "event": "push", "head_branch": "main",
+            "head_repository": {"id": 1}, "repository": {"id": 1},
+            "path": ".github/workflows/engine-ci.yml",
+        }
+        art_idx = {"id": 10, "name": f"{prefix}-index", "created_at": "2026-12-20T00:00:00Z", "expired": False,
+                   "size_in_bytes": 512, "workflow_run": {"id": 200}}
+        zips = {10: make_zip_bytes({"index.json": json.dumps(index).encode()})}
+        artifacts_by_name = {f"{prefix}-index": [art_idx]}
+        next_id = 11
+        for folder, (fname, body) in part_bytes.items():
+            art_name = index["base"]["keys"][0] if folder == "base-1" else index[folder]["key"]
+            art = {"id": next_id, "name": art_name, "created_at": "2026-12-20T00:00:00Z", "expired": False,
+                   "size_in_bytes": len(body), "workflow_run": {"id": 200}}
+            artifacts_by_name[art_name] = [art]
+            zips[next_id] = make_zip_bytes({fname: body})
+            next_id += 1
+
+        class BlobHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                art_id = int(self.path.strip("/"))
+                body = zips[art_id]
+                ranged = self.headers.get("Range")
+                first, last = ranged.split("=")[1].split("-")
+                start, end = int(first), min(int(last), len(body) - 1)
+                chunk = body[start:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BlobHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(artifact_store._BLOB_POOL.close_all)
+        base_url = f"http://127.0.0.1:{server.server_port}"
+
+        def fake_api(path, sleep=None, uniform=None):
+            parsed = urllib.parse.urlparse(path)
+            if parsed.path.endswith("/actions/artifacts"):
+                name = urllib.parse.parse_qs(parsed.query).get("name", [""])[0]
+                return {"artifacts": list(artifacts_by_name.get(name, []))}
+            if "/actions/runs/" in parsed.path:
+                return run_rec
+            return {"workflow_runs": []}
+
+        parts = self.tmp / "parts"
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t", "TRIPWIRE_KEY": key}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch.object(artifact_store, "api", side_effect=fake_api), \
+                mock.patch.object(artifact_store, "redirect_location", side_effect=lambda a, **kw: f"{base_url}/{a['id']}"):
+            artifact_store.fetch_tree(prefix, parts, "main", check_signature=True, require_complete=True)
+            self.assertTrue((parts / artifact_store.INLINE_DIGESTS_FILE).is_file())
+            with mock.patch.object(snapshot_index.tree_scan, "digest", side_effect=AssertionError("should not re-read disk")):
+                verified = snapshot_index.verify_parts(index, str(parts))
+            self.assertEqual(verified["pieces"], [base_sha])
 
 
 if __name__ == "__main__":

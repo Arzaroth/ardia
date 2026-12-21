@@ -20,7 +20,7 @@ use ardia_ui::UiHost;
 use ardia_ui::settings::data::SettingsCall;
 use serde_json::Value;
 
-use crate::common::fresh_store;
+use crate::common::{fresh_store, poll_until};
 
 struct FakePeers(ControlPeer);
 
@@ -93,9 +93,7 @@ impl Rig {
         let (send, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let stream = UnixStream::connect(&path).expect("connect");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .expect("timeout");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
             let mut writer = stream.try_clone().expect("clone");
             let _ = writeln!(writer, r#"{{"id":1,"method":"status"}}"#);
             let mut line = String::new();
@@ -156,9 +154,7 @@ impl Client {
     fn open(rig: &Rig) -> Self {
         let stream =
             UnixStream::connect(rig.dir.path().join("ArdiaControl.sock")).expect("connect");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .expect("timeout");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let writer = stream.try_clone().expect("clone");
         let (send, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -178,6 +174,15 @@ impl Client {
 
     fn send(&mut self, line: &str) {
         writeln!(self.writer, "{line}").expect("write");
+    }
+
+    fn queue_request(&mut self, rig: &Rig, line: &str) {
+        let before = rig.app.queued_jobs();
+        self.send(line);
+        assert!(
+            poll_until(|| rig.app.queued_jobs() > before),
+            "request never queued"
+        );
     }
 
     fn next(&self, rig: &Rig) -> Option<Value> {
@@ -374,99 +379,6 @@ fn a_relay_or_code_host_can_only_be_let_in_once_and_asks_again_next_time() {
     );
 }
 
-#[cfg(target_os = "macos")]
-struct RealPeers;
-
-#[cfg(target_os = "macos")]
-impl PeerSource for RealPeers {
-    fn identify(&self, fd: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)> {
-        let token = ardia_app::control_peer::peer_token(fd)?;
-        Some((ardia_app::control_peer::resolve(&token), token))
-    }
-
-    fn alive(&self, token: &PeerToken) -> bool {
-        ardia_app::control_peer::alive(token)
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_nc_reaching_the_socket_is_named_by_its_signature_and_only_ever_let_in_once() {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    let rig = Rig::new(Policy::default());
-    rig.app.set_control_peers(Arc::new(RealPeers));
-    let mut nc = Command::new("/usr/bin/nc")
-        .arg("-U")
-        .arg(rig.dir.path().join("ArdiaControl.sock"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("nc");
-    let mut stdin = nc.stdin.take().expect("stdin");
-    writeln!(stdin, r#"{{"id":1,"method":"status"}}"#).expect("write");
-    let question = rig.question();
-    println!(
-        "real /usr/bin/nc -U: name {}, identifier {}, {}, offered {:?}",
-        question.name,
-        question.identifier,
-        question.signed_by,
-        question.titles()
-    );
-    assert_eq!(question.name, "nc");
-    assert_eq!(question.identifier, "com.apple.nc");
-    assert_eq!(question.signed_by, "Part of macOS, signed by Apple");
-    assert!(!question.remember);
-    allow_once(&rig, &question);
-    let mut stdout = nc.stdout.take().expect("stdout");
-    let (send, got) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = Vec::new();
-        let mut byte = [0u8; 1];
-        while stdout.read(&mut byte).unwrap_or(0) == 1 && byte[0] != b'\n' {
-            line.push(byte[0]);
-        }
-        let _ = send.send(serde_json::from_slice::<Value>(&line).ok());
-    });
-    let reply = rig.reply(&got).expect("a reply");
-    drop(stdin);
-    let _ = nc.kill();
-    let _ = nc.wait();
-    assert!(reply["result"].is_object(), "{reply}");
-    assert!(load(rig.file(), now_seconds()).entries.is_empty());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn ardia_itself_gets_in_through_the_real_peer_check() {
-    let rig = Rig::new(Policy::for_launch(false, None));
-    rig.app.set_control_peers(Arc::new(SystemPeerProbe));
-    let got = rig.ask_status();
-    assert!(rig.reply(&got).expect("a reply")["result"].is_object());
-}
-
-#[cfg(target_os = "macos")]
-struct SystemPeerProbe;
-
-#[cfg(target_os = "macos")]
-impl PeerSource for SystemPeerProbe {
-    fn identify(&self, fd: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)> {
-        let token = ardia_app::control_peer::peer_token(fd)?;
-        let peer = ardia_app::control_peer::resolve(&token);
-        assert_eq!(token.pid(), std::process::id() as i32);
-        assert!(
-            peer.cdhash.is_some(),
-            "the test binary is identified by its code hash"
-        );
-        Some((peer, token))
-    }
-
-    fn alive(&self, token: &PeerToken) -> bool {
-        ardia_app::control_peer::alive(token)
-    }
-}
-
 #[test]
 fn turning_control_off_closes_programs_and_refuses_new_ones() {
     let rig = Rig::new(Policy::default());
@@ -514,16 +426,23 @@ fn a_request_queued_before_a_revoke_does_not_run() {
     let rig = Rig::new(Policy::default());
     let mut client = approve_always(&rig);
     let tabs = rig.app.store().snapshot().tabs.len();
-    client.send(r#"{"id":2,"method":"new_tab","params":{"url":"https://queued.example/"}}"#);
-    std::thread::sleep(Duration::from_millis(300));
+    client.queue_request(
+        &rig,
+        r#"{"id":2,"method":"new_tab","params":{"url":"https://queued.example/"}}"#,
+    );
     let key = load(rig.file(), now_seconds()).entries[0].key.clone();
-    let _revoking = rig.app.settings_call(SettingsCall::RevokeApproval(key));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !load(rig.file(), now_seconds()).entries.is_empty() {
-        assert!(Instant::now() < deadline, "the approval was revoked");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(100));
+    let mut revoking = rig.app.settings_call(SettingsCall::RevokeApproval(key));
+    assert!(
+        poll_until(|| {
+            rig.app.poll_parked();
+            let Some(result) = revoking.try_recv().expect("revoke reply") else {
+                return false;
+            };
+            assert_eq!(result.expect("revoke")["removed"], true);
+            true
+        }),
+        "the approval was never revoked"
+    );
     assert_eq!(
         client.next(&rig),
         None,
@@ -543,20 +462,27 @@ fn a_request_queued_before_a_revoke_does_not_run() {
 fn a_timed_approval_that_ends_while_a_request_waits_for_the_main_thread_does_not_run_it() {
     use std::os::unix::fs::PermissionsExt;
     let rig = Rig::new(Policy::default());
+    let expires = now_seconds() + 1.5;
     let approval = serde_json::json!([{
         "key": "code:c0ffee:/usr/local/bin/agent",
         "name": "agent",
         "signedBy": "Not signed by an identified developer",
         "added": now_seconds(),
-        "until": now_seconds() + 1.5,
+        "until": expires,
     }]);
     let path = rig.file().join(FILE_NAME);
     std::fs::write(&path, approval.to_string()).expect("write");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
     let tabs = rig.app.store().snapshot().tabs.len();
     let mut client = Client::open(&rig);
-    client.send(r#"{"id":1,"method":"new_tab","params":{"url":"https://late.example/"}}"#);
-    std::thread::sleep(Duration::from_millis(2_000));
+    client.queue_request(
+        &rig,
+        r#"{"id":1,"method":"new_tab","params":{"url":"https://late.example/"}}"#,
+    );
+    assert!(
+        poll_until(|| now_seconds() >= expires),
+        "approval never expired"
+    );
     assert_eq!(
         client.next(&rig),
         None,

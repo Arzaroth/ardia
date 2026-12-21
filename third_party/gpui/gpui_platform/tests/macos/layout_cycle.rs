@@ -37,15 +37,165 @@ fn layout_probe() -> Retained<AnyObject> {
 }
 
 pub(super) fn run() {
+    check_resize_before_present();
+    check_zoom_from_occlusion();
     check_host_resize();
     check_deferred_mutations_in_layout_and_constraints();
     check_hosted_chrome_replacement_in_layout();
+    check_cancel_in_layout_outranks_a_later_claim();
     check_setter_order_across_callback_boundary();
     check_layout(window_params(None));
     let host = offscreen_host_window();
     check_layout(hosted_params(&host, None));
     let _: () = unsafe { msg_send![&*host, close] };
     check_observed_host();
+}
+
+fn check_zoom_from_occlusion() {
+    extern "C-unwind" fn zoom(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+        unsafe {
+            let mut frame: Rect = msg_send![this, frame];
+            frame.width -= 100.;
+            let _: () = msg_send![this, setFrame: frame, display: Bool::NO];
+        }
+    }
+
+    let mut class = ClassBuilder::new(c"GPUIZoomHost", class!(NSWindow)).unwrap();
+    unsafe {
+        class.add_method(sel!(zoom:), zoom as extern "C-unwind" fn(_, Sel, _));
+    }
+    let host = host_window(class.register());
+    let platform = MacPlatform::new_attached();
+    let (window, _) = open_hosted(&platform, 95, &host, None);
+    let window: Rc<dyn PlatformWindow> = window.into();
+    unsafe {
+        let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+        let name = ns_string(c"NSWindowDidChangeOcclusionStateNotification");
+        let _: () = msg_send![center, postNotificationName: &*name, object: &*host];
+    }
+    let mut scene = Scene::default();
+    scene.finish();
+    assert!(!window.draw(&scene));
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    window.on_resize(Box::new(|_, _| {}));
+    window.on_request_frame(Box::new({
+        let window = Rc::downgrade(&window);
+        let frames = frames.clone();
+        move |request| {
+            let window = window.upgrade().unwrap();
+            if request.require_presentation && window.draw(&scene) {
+                let layer = window.debug_state()["renderer"]["layer"]["drawable_size"].clone();
+                frames
+                    .borrow_mut()
+                    .push((window.content_size().width, layer));
+            }
+        }
+    }));
+    window.zoom();
+    assert!(run_main_queue_until(
+        || window.content_size().width == px(700.)
+    ));
+    let frames = frames.borrow();
+    assert_eq!(frames.len(), 2);
+    assert_eq!((frames[0].0, frames[1].0), (px(800.), px(700.)));
+    assert_eq!(frames[0].1, frames[1].1);
+    assert!(frames[0].1[0].as_f64().unwrap() >= 800. * f64::from(window.scale_factor()));
+    assert!(!window.draw(&Scene::default()));
+}
+
+fn check_resize_before_present() {
+    let platform = MacPlatform::new_attached();
+    let host = offscreen_host_window();
+    let (window, metal) = open_hosted(&platform, 96, &host, None);
+    let content: *mut AnyObject = unsafe { msg_send![&*host, contentView] };
+    window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+    window.set_backdrop_layer(Some(BackdropLayerSpec::default()));
+    let page: Retained<AnyObject> = unsafe { msg_send![class!(NSView), new] };
+    let id = NativeViewId::for_test(0);
+    let _attachment =
+        unsafe { window.attach_native_view(id, NonNull::from(&*page).cast()) }.unwrap();
+    window.set_native_view_corner_radius(id, px(10.).into());
+    let s = window.scale_factor();
+    let mut scene = Scene::default();
+    scene.insert_primitive(page_view(0, scaled(190. * s, 50. * s, 600. * s, 540. * s)));
+    scene.insert_visual_effect(material_region(
+        scaled(40. * s, 20. * s, 100. * s, 40. * s),
+        1.,
+    ));
+    scene.finish();
+    let draw = || {
+        assert!(window.draw(&scene), "{}", window.debug_state());
+        gpui_macos::wait_for_last_frame(&*window).unwrap();
+        assert!(run_main_queue_until(|| {
+            window.debug_state()["renderer"]["deferred_presents_pending"] == 0
+        }));
+        assert_eq!(
+            shown_classes(content)
+                .iter()
+                .filter(|name| **name == "GPUIBackdropBlurView")
+                .count(),
+            4
+        );
+    };
+    draw();
+    let resized_to = Rc::new(Cell::new(None));
+    let requested_at = Rc::new(Cell::new(None));
+    window.on_resize(Box::new({
+        let resized_to = resized_to.clone();
+        move |size, _| resized_to.set(Some(size))
+    }));
+    window.on_request_frame(Box::new({
+        let requested_at = requested_at.clone();
+        move |request| {
+            if request.require_presentation {
+                requested_at.set(resized_to.take());
+            }
+        }
+    }));
+    let original: Rect = unsafe { msg_send![&*host, frame] };
+    for delta in [25., -19., 0.] {
+        let resized = Rect {
+            width: original.width + 4. * delta,
+            height: original.height + delta,
+            ..original
+        };
+        unsafe {
+            let _: () = msg_send![&*host, setFrame: resized, display: Bool::NO];
+            let _: () = msg_send![&*host, layoutIfNeeded];
+        }
+        let bounds: Rect = unsafe { msg_send![content, bounds] };
+        assert_eq!(bounds.height, 600. + delta);
+        assert_eq!(requested_at.take(), Some(window.content_size()));
+        shown_subview_at(content, "GPUIBackdropHostView", 20., 1.);
+        shown_subview_at(content, "GPUIBackdropBlurView", 20., 1.);
+        shown_subview_at(content, "GPUIBackdropBlurView", bounds.width - 1., 1.);
+        shown_subview_at(content, "GPUIBackdropBlurView", 20., bounds.height - 1.);
+        if delta > 0. {
+            shown_subview_at(content, "GPUIBackdropBlurView", bounds.width - 1., 300.);
+            shown_subview_at(content, "GPUIBackdropBlurView", 400., bounds.height - 1.);
+        }
+        for (class, x, top) in [
+            ("GPUIVisualEffectView", 40., 20.),
+            ("GPUINativeViewContainer", 190., 50.),
+        ] {
+            let view = shown_subview_at(content, class, x + 1., top + 1.);
+            let frame: Rect = unsafe { msg_send![view, frame] };
+            assert_eq!((frame.x, bounds.height - frame.y - frame.height), (x, top));
+        }
+        unsafe {
+            let layer: *mut AnyObject = msg_send![metal, layer];
+            let scale: f64 = msg_send![layer, contentsScale];
+            assert_eq!(scale, f64::from(s));
+            let gravity: *mut AnyObject = msg_send![layer, contentsGravity];
+            let pinned: Bool = msg_send![gravity, isEqualToString: &*ns_string(c"topLeft")];
+            assert!(
+                pinned.as_bool(),
+                "the previous drawable must stay aligned with the page"
+            );
+        }
+    }
+    assert!(run_main_queue_until(|| !in_gesture_mode(&*window)));
+    draw();
 }
 
 fn check_deferred_mutations_in_layout_and_constraints() {
@@ -153,6 +303,65 @@ fn check_deferred_mutations_in_layout_and_constraints() {
     }));
     drop(attachment_b);
     let _: () = unsafe { msg_send![&*host, close] };
+}
+
+fn check_cancel_in_layout_outranks_a_later_claim() {
+    let platform = MacPlatform::new_attached();
+    let host = offscreen_host_window();
+    let content: *mut AnyObject = unsafe { msg_send![&*host, contentView] };
+    let bounds: Rect = unsafe { msg_send![content, bounds] };
+    let slot: Retained<AnyObject> =
+        unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: bounds] };
+    let probe = layout_probe();
+    unsafe {
+        let _: () = msg_send![content, addSubview: &*slot];
+        let _: () = msg_send![content, addSubview: &*probe];
+    }
+    let (window, _) = open_hosted(&platform, 97, &host, Some(&slot));
+    let _: () = unsafe { msg_send![&*host, layoutIfNeeded] };
+    let class = AnyClass::get(c"GPUINativeViewContainer").unwrap();
+    let page: Retained<AnyObject> = unsafe { msg_send![class!(NSView), new] };
+    let token: Retained<AnyObject> = unsafe { msg_send![class!(NSObject), new] };
+    let staged: Retained<AnyObject> = unsafe {
+        msg_send![class, gpui_v1_pendingContainerForPage: &*page, host: &*slot, frame: bounds, token: &*token]
+    };
+    assert!(!Retained::as_ptr(&staged).is_null());
+    let during = Rc::new(Cell::new(None));
+    ON_LAYOUT.set(Some(Box::new({
+        let (page, slot, staged, token, during) = (
+            page.clone(),
+            slot.clone(),
+            staged.clone(),
+            token.clone(),
+            during.clone(),
+        );
+        move || unsafe {
+            let cancelled: Bool =
+                msg_send![class, gpui_v1_cancelIfPending: &*staged, token: &*token];
+            let claimed: Bool =
+                msg_send![class, gpui_v1_claim: &*staged, page: &*page, host: &*slot];
+            let parent: *mut AnyObject = msg_send![&*page, superview];
+            during.set(Some((
+                cancelled.as_bool(),
+                claimed.as_bool(),
+                ptr::eq(parent, &*staged),
+            )));
+        }
+    })));
+    unsafe {
+        let _: () = msg_send![&*probe, setNeedsLayout: Bool::YES];
+        let _: () = msg_send![&*host, layoutIfNeeded];
+    }
+    assert_eq!(
+        during.get(),
+        Some((true, false, true)),
+        "a cancel accepted during layout leaves nothing to claim and defers only the teardown"
+    );
+    assert!(run_main_queue_until(|| unsafe {
+        let parent: *mut AnyObject = msg_send![&*page, superview];
+        parent.is_null()
+    }));
+    drop(window);
 }
 
 fn check_hosted_chrome_replacement_in_layout() {

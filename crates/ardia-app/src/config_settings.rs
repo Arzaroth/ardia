@@ -3,11 +3,14 @@ use std::path::Path;
 
 use ardia_state::ProfileId;
 use ardia_state::persistence::session::LoadOptions;
-use ardia_state::settings::{RETIRED_SETTING_KEYS, Settings};
+use ardia_state::settings::{PeekModifier, RETIRED_SETTING_KEYS, Settings, SplitLinkModifier};
 use ardia_state::shortcuts::{Platform, Shortcut, default_sources};
 use serde_json::{Map, Value};
 
 use crate::plugins::defaults::{CONFIG_FILE, CONFIG_SETTING_KEYS, same_value};
+use excluded::EXCLUDED;
+
+mod excluded;
 
 const MAX_PROVIDERS: usize = 32;
 const MAX_PROVIDER_ROWS: usize = 200;
@@ -43,6 +46,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
         "must be previouslyActive, tabAbove or tabBelow",
     ),
     ("tabSwitcherOrder", "must be recent or inOrder"),
+    ("tabSwitcherProfiles", "must be current or all"),
     ("tabSwitcherView", "must be thumbnails, compactList or none"),
     ("undoReopensClosedTab", "must be true or false"),
     ("warnBeforeMovingTabsToProfile", "must be true or false"),
@@ -55,6 +59,10 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("peekModifier", "must be alt, shift or off"),
     ("peekLinksToOtherSites", "must be true or false"),
     ("newTabLinksOpenIn", "must be tab, peek or littleArdia"),
+    (
+        "switchToExistingTab",
+        "must be off, sameWindow or everywhere",
+    ),
     ("popupsOpenAsTabs", "must be true or false"),
     ("peekButtons", "must be top, left or right"),
     ("splitLinkModifier", "must be altShift or alt"),
@@ -76,6 +84,11 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("developerModeSites", "must be an object"),
     ("pinnedTabsReopenAtPinnedUrl", "must be true or false"),
     ("autoPictureInPicture", "must be true or false"),
+    ("pipCaptionSize", "must be a whole number from 75 to 140"),
+    ("pipCaptionOpacity", "must be a whole number from 0 to 100"),
+    ("pipCaptionWeight", "must be regular, medium, or bold"),
+    ("pipCaptionPosition", "must be top or bottom"),
+    ("pipCaptionLines", "must be 1, 2, or 3"),
     ("playingNowAcrossProfiles", "must be true or false"),
     ("sidebarMediaControls", "must be true or false"),
     ("commandScrollZoom", "must be true or false"),
@@ -107,6 +120,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("windowButtons", "must be native, trafficLights or hidden"),
     ("glassTintWithTheme", "must be true or false"),
     ("glassTintAmount", "must be a number from 0 to 1"),
+    ("appIconTintWithTheme", "must be true or false"),
     ("fadeUnloadedTabs", "must be true or false"),
     ("strikeSleepingTabs", "must be true or false"),
     ("warnBeforeClosingTabGroup", "must be true or false"),
@@ -123,6 +137,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("showBookmarks", "must be true or false"),
     ("bookmarksBar", "must be always, newTab or never"),
     ("bookmarksImportDismissed", "must be true or false"),
+    ("copyUrlHintsShown", "must be a whole number"),
     ("appearance", "must be auto, light or dark"),
     ("adaptiveDarkMode", "must be true or false"),
     ("adaptiveDarkModeSites", "must be an object"),
@@ -130,6 +145,10 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("addressBar", "must be toolbar or sidebar"),
     ("compactToolbar", "must be true or false"),
     ("addressBarButtons", "must be hover or always"),
+    (
+        "addressBarAction",
+        "must be copyLink, bookmark, share or findOnPage",
+    ),
     ("borderlessMode", "must be true or false"),
     ("tabCornerRadius", "must be a number from 0 to 20 or null"),
     ("minimalismMode", "must be true or false"),
@@ -137,10 +156,14 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("pageFrame", "must be a number from 0 to 12"),
     ("pageFrameZeroInFullScreen", "must be true or false"),
     ("pageFrameZeroWhenTabsHidden", "must be true or false"),
+    ("dragWindowFromAnySite", "must be true or false"),
+    ("slidingTabHighlight", "must be true or false"),
     (
         "commandBarPlacement",
         "must be field, centred or centredOnClick",
     ),
+    ("newTabCommandBar", "must be expanded or compact"),
+    ("commandBarShowPinned", "must be true, false or null"),
     ("spacesFollowAppearance", "must be true or false"),
     ("adaptTextToColor", "must be true or false"),
     ("showProfileDots", "must be true or false"),
@@ -148,7 +171,9 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("shortcuts", "must be an object"),
     ("mouseShortcuts", "must be an object"),
     ("mouseGestures", "must be true or false"),
+    ("middleClickAutoscroll", "must be true or false"),
     ("openLinksInLittleArdia", "must be true or false"),
+    ("openLinksInApps", "must be true or false"),
     ("littleArdiaOpensNewTabLinks", "must be true or false"),
     ("littleArdiaShortcutFromAnyApp", "must be true or false"),
     ("littleArdiaSize", "must be a list of 2 numbers above 0"),
@@ -163,27 +188,6 @@ pub const DESCRIBED: &[(&str, &str)] = &[
         "must be small, medium, large, larger or largest",
     ),
     ("readerFont", "must be serif or sans"),
-];
-
-pub const EXCLUDED: &[&str] = &[
-    "customSearchUrl",
-    "newTabUrl",
-    "customSearchEngines",
-    "customSiteSearches",
-    "extensionSearchEngines",
-    "allowJavaScriptFromAppleEvents",
-    "cliControl",
-    "defaultProfileId",
-    "engineMode",
-    "pageEngine",
-    "websiteEngines",
-    "protectedVideoInWebKit",
-    "offerWebKitForProtectedVideo",
-    "engineSwitchKeepsPage",
-    "engineSwitchAsksAboutUnsavedWork",
-    "engineSwitchCarriesSiteData",
-    "showCliPill",
-    "webKitFraudWarnings",
 ];
 
 #[derive(Debug, Default, PartialEq)]
@@ -311,17 +315,13 @@ fn keep_link_keys_apart(out: &mut ConfigSettings, settings: &Settings) {
     let given = |key: &str| {
         out.values
             .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
+            .find_map(|(k, v)| (k == key).then_some(v == "alt"))
     };
     let (peek, split) = (given("peekModifier"), given("splitLinkModifier"));
-    if peek.is_none() && split.is_none() {
-        return;
-    }
-    let peek = peek.or_else(|| settings.get("peekModifier"));
-    let split = split.or_else(|| settings.get("splitLinkModifier"));
-    let alt = Some(Value::String("alt".into()));
-    if peek != alt || split != alt {
+    if (peek.is_none() && split.is_none())
+        || !peek.unwrap_or(settings.peek_modifier == PeekModifier::Alt)
+        || !split.unwrap_or(settings.split_link_modifier == SplitLinkModifier::Alt)
+    {
         return;
     }
     out.problems.push(format!(
@@ -329,10 +329,9 @@ fn keep_link_keys_apart(out: &mut ConfigSettings, settings: &Settings) {
     ));
     out.values
         .retain(|(k, _)| k != "peekModifier" && k != "splitLinkModifier");
+    out.values.push(("peekModifier".into(), "alt".into()));
     out.values
-        .push(("peekModifier".into(), Value::String("alt".into())));
-    out.values
-        .push(("splitLinkModifier".into(), Value::String("altShift".into())));
+        .push(("splitLinkModifier".into(), "altShift".into()));
 }
 
 pub fn changed(values: &[(String, Value)], settings: &Settings) -> Vec<(String, Value)> {
@@ -781,15 +780,7 @@ impl crate::coordinator::AppCoordinator {
 }
 
 pub fn launch_load_options(config_dir: &Path) -> LoadOptions {
-    let settings =
-        crate::plugins::folders::read_regular_capped(&config_dir.join(CONFIG_FILE), 1 << 20)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|mut doc| match doc.get_mut("settings")?.take() {
-                Value::Object(settings) => Some(settings),
-                _ => None,
-            })
-            .unwrap_or_default();
+    let settings = crate::plugins::folders::config_file_settings(config_dir);
     let flag = |key: &str| settings.get(key).and_then(Value::as_bool);
     LoadOptions {
         restore_session: flag("restoreSession"),

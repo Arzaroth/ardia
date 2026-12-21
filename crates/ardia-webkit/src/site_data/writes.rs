@@ -2,6 +2,30 @@ use super::*;
 
 pub type MutationSubmitted = Rc<dyn Fn()>;
 
+pub fn write_script(change: &StorageChange) -> String {
+    let set = serde_json::to_string(&change.set).unwrap_or_else(|_| "[]".into());
+    let remove = serde_json::to_string(&change.remove).unwrap_or_else(|_| "[]".into());
+    let remove_if = serde_json::to_string(&change.remove_if).unwrap_or_else(|_| "[]".into());
+    format!(
+        r#"const set = JSON.parse({});
+const remove = JSON.parse({});
+const removeIf = JSON.parse({});
+let count = 0;
+for (const [key, value] of set) {{
+  try {{ localStorage.setItem(key, value); count++; }} catch {{}}
+}}
+for (const key of remove) {{ localStorage.removeItem(key); count++; }}
+for (const [key, expected] of removeIf) {{
+  if (localStorage.getItem(key) === expected) localStorage.removeItem(key);
+  count++;
+}}
+return JSON.stringify(count);"#,
+        serde_json::Value::String(set),
+        serde_json::Value::String(remove),
+        serde_json::Value::String(remove_if),
+    )
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WebKitWritten {
     pub landed_cookies: Option<Base>,
@@ -38,29 +62,5 @@ pub fn verified_cookie_writes(
         }
     }
     result.landed_cookies = Some(landed);
-    result
-}
-
-#[cfg(any(target_os = "macos", test, feature = "test-hooks"))]
-pub async fn write_webkit_storage<F: Future<Output = u64>>(
-    mut result: WebKitWritten,
-    storage: BTreeMap<String, StorageChange>,
-    still: impl Fn() -> bool,
-    mut write: impl FnMut(&str, &StorageChange) -> F,
-) -> WebKitWritten {
-    for (origin, change) in storage {
-        if !still() {
-            break;
-        }
-        let wanted = (change.set.len() + change.remove.len()) as u64;
-        if wanted == 0 {
-            continue;
-        }
-        let written = write(&origin, &change).await;
-        result.storage += written;
-        if written >= wanted {
-            result.storage_origins.insert(origin);
-        }
-    }
     result
 }

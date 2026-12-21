@@ -186,18 +186,59 @@ struct PageMenuGapTests {
     let sites = SiteStore(defaults: defaults)
     var global = SiteNightShade.automatic
     let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-    let controller = NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] })
+    let controller = NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] }, defaults: defaults)
     #expect(controller.isOn(for: "a.example", isPrivate: false, dark: true))
     #expect(!controller.isOn(for: "a.example", isPrivate: false, dark: false))
     controller.setSite(false, host: "a.example", isPrivate: false)
     #expect(!controller.isOn(for: "a.example", isPrivate: false, dark: true))
     global = .always
     #expect(controller.isOn(for: "b.example", isPrivate: false, dark: false))
+    controller.recordTone(host: "www.dark.example", isPrivate: false, dark: true)
+    #expect(controller.knownDark(for: "dark.example", isPrivate: false))
+    controller.recordTone(host: "secret.example", isPrivate: true, dark: true)
+    #expect(controller.knownDark(for: "secret.example", isPrivate: true))
+    #expect(!controller.knownDark(for: "secret.example", isPrivate: false))
+    controller.endPrivateBrowsing()
+    #expect(!controller.knownDark(for: "secret.example", isPrivate: true))
+    let reopened = NightShadeController(sites: sites, globalMode: { global }, webViews: { [] }, defaults: defaults)
+    #expect(reopened.knownDark(for: "dark.example", isPrivate: false))
     controller.installAll()
     controller.installAll()
     let scripts = webView.configuration.userContentController.userScripts.filter { $0.source.contains("__ardiaNightShade") }
     #expect(scripts.count == 1)
+    #expect(NightShadeScript.source.contains("invert(0.87)"))
+    #expect(NightShadeScript.source.contains("if (wanted() && !knownDark)"))
     #expect(NightShadeScript.apply(.always) == "window.__ardiaNightShade && window.__ardiaNightShade(\"always\")")
     defaults.removePersistentDomain(forName: suite)
+  }
+
+  @Test("Blocking category toggles filter bundled lists and fall back to built-in rules")
+  func blockingCategoryToggles() {
+    let bundled = ["easylist", "easyprivacy", "annoyances-cookies"]
+    let allSelected = Set(bundled)
+    let all = BuiltInBlockRules.inputs(
+      bundled: bundled, selected: allSelected, adsEnabled: true, trackersEnabled: true, cookieBannersEnabled: true
+    )
+    #expect(all.map(\.id) == bundled)
+
+    let noCookies = BuiltInBlockRules.inputs(
+      bundled: bundled, selected: allSelected, adsEnabled: true, trackersEnabled: true, cookieBannersEnabled: false
+    )
+    #expect(noCookies.map(\.id) == ["easylist", "easyprivacy"])
+
+    let onlyCookies = BuiltInBlockRules.inputs(
+      bundled: bundled, selected: allSelected, adsEnabled: false, trackersEnabled: false, cookieBannersEnabled: true
+    )
+    #expect(onlyCookies.map(\.id) == ["annoyances-cookies"])
+
+    let fallback = BuiltInBlockRules.inputs(
+      bundled: [], selected: [], adsEnabled: true, trackersEnabled: false, cookieBannersEnabled: true
+    )
+    #expect(fallback.map(\.id) == [BuiltInBlockRules.adsId, BuiltInBlockRules.cookieBannersId])
+
+    let allOff = BuiltInBlockRules.inputs(
+      bundled: [], selected: [], adsEnabled: false, trackersEnabled: false, cookieBannersEnabled: false
+    )
+    #expect(allOff.isEmpty)
   }
 }

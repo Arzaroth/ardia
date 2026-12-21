@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES};
 use ardia_state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction};
-use ardia_state::sync_engine::{IndexMap, IndexSet};
+use ardia_state::sync_engine::{IndexMap, IndexSet, canonical};
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::{Value, json};
 
@@ -12,7 +12,8 @@ pub use ardia_sync_protocol::history::{
     HISTORY_WINDOW_MS as HISTORY_KEPT_MS, MAX_VISIT_TIMES as RECORD_VISIT_TIMES, SAME_VISIT_MS,
 };
 use ardia_sync_protocol::history::{
-    is_expired_ms, kept_visits_ms as kept_visits, near_ms as near, same_visits_ms as same_visits,
+    history_since_ms, is_expired_ms, kept_visits_ms as kept_visits, near_ms as near,
+    same_visits_ms as same_visits,
 };
 pub use ardia_sync_protocol::tabs::is_web_page_url;
 
@@ -67,7 +68,10 @@ pub fn local_value(entry: &HistoryEntry) -> HistoryValue {
 }
 
 pub fn visit_of(entry: &HistoryEntry, known: Option<HistoryValue>) -> HistoryValue {
-    let local = local_value(entry);
+    merged_visit(local_value(entry), known)
+}
+
+fn merged_visit(local: HistoryValue, known: Option<HistoryValue>) -> HistoryValue {
     match known {
         Some(known)
             if same_visits(&local.vt, &known.vt)
@@ -101,8 +105,19 @@ pub fn extract_values(
     now: i64,
     base: &dyn Fn(&str) -> Option<Value>,
 ) -> (IndexMap<String, Value>, HashSet<String>, Option<i64>) {
-    let since = now - HISTORY_KEPT_MS;
-    let mut values = IndexMap::new();
+    let (values, older) = extract_entries(history, now, |key, entry| {
+        visit_of(entry, history_value(base(key).as_ref())).to_value()
+    });
+    (values, older, floor_of(history))
+}
+
+fn extract_entries(
+    history: &History,
+    now: i64,
+    mut value: impl FnMut(&str, &HistoryEntry) -> Value,
+) -> (IndexMap<String, Value>, HashSet<String>) {
+    let since = history_since_ms(now);
+    let mut values = IndexMap::with_capacity(history.len());
     let mut older = HashSet::new();
     for entry in history.entries() {
         if !is_web_page_url(&entry.url) {
@@ -113,11 +128,13 @@ pub fn extract_values(
             older.insert(key);
             continue;
         }
-        let known = history_value(base(&key).as_ref());
-        values.insert(key, visit_of(entry, known).to_value());
+        let visit = value(&key, entry);
+        values.insert(key, visit);
     }
-    (values, older, floor_of(history))
+    (values, older)
 }
+
+const ENGINE_BATCH: usize = 128;
 
 impl Adapter for HistoryAdapter {
     fn prefix(&self) -> &str {
@@ -147,20 +164,42 @@ impl Adapter for HistoryAdapter {
         let state = self.cx.view.profile_view(&self.profile)?;
         let history = state.history_of(&self.profile)?.clone();
         let now = ardia_state::store::now_ms();
-        let since = now - HISTORY_KEPT_MS;
-        let (values, older, floor) = extract_values(&history, now, &|key| cx.base(key));
-        let base_lasts: HashMap<String, i64> = cx
-            .base_keys(HISTORY)
-            .into_iter()
-            .filter_map(|key| history_value(cx.base(&key).as_ref()).map(|v| (key, v.last_visit())))
-            .collect();
-        Some(Extraction::of(values).ignoring(move |key| {
-            if older.contains(key) || !is_web_page_url(record_id(HISTORY, key)) {
-                return true;
+        let since = history_since_ms(now);
+        let floor = floor_of(&history);
+        let outside = |last| last < since || floor.is_some_and(|f| last <= f);
+        let mut ignored = HashSet::new();
+        let (values, older) = extract_entries(&history, now, |key, entry| {
+            let local = local_value(entry);
+            let Some(base) = cx.base_json(key) else {
+                return local.to_value();
+            };
+            let value = local.to_value();
+            if canonical(&value) == base {
+                if outside(local.last_visit()) && cx.state().base.contains_key(key) {
+                    ignored.insert(key.to_owned());
+                }
+                return value;
             }
-            base_lasts
-                .get(key)
-                .is_some_and(|last| *last < since || floor.is_some_and(|f| *last <= f))
+            let known = history_value(serde_json::from_str(base).ok().as_ref());
+            if known.as_ref().is_some_and(|v| outside(v.last_visit()))
+                && cx.state().base.contains_key(key)
+            {
+                ignored.insert(key.to_owned());
+            }
+            merged_visit(local, known).to_value()
+        });
+        for key in cx.base_keys(HISTORY) {
+            if !values.contains_key(&key)
+                && !older.contains(&key)
+                && history_value(cx.base(&key).as_ref()).is_some_and(|v| outside(v.last_visit()))
+            {
+                ignored.insert(key);
+            }
+        }
+        Some(Extraction::of(values).ignoring(move |key| {
+            older.contains(key)
+                || ignored.contains(key)
+                || !is_web_page_url(record_id(HISTORY, key))
         }))
     }
 
@@ -188,9 +227,8 @@ impl Adapter for HistoryAdapter {
         if plan.updates.is_empty() {
             return true;
         }
-        if !plan.add.is_empty() {
-            let pages: Vec<Value> = plan
-                .add
+        for batch in plan.add.chunks(ENGINE_BATCH) {
+            let pages: Vec<Value> = batch
                 .iter()
                 .map(|(u, t, v)| json!({ "u": u, "t": t, "v": v }))
                 .collect();
@@ -205,24 +243,22 @@ impl Adapter for HistoryAdapter {
                 return false;
             }
         }
-        if !plan.remove.is_empty() {
+        for batch in plan.remove.chunks(ENGINE_BATCH) {
             let removed = data_engine::call(
                 &self.cx,
                 &self.profile,
                 "ac_history_delete_urls",
-                json!({ "urls": plan.remove }),
+                json!({ "urls": batch }),
             );
             if removed.is_none() {
                 log::warn!("[sync] the engine didn't remove synced history pages");
                 return false;
             }
         }
-        let profile = self.profile.clone();
-        let updates = plan.updates;
-        data_engine::edit_state(&self.cx, move |state| {
-            merged_state(state, &profile, &updates)
-        });
-        true
+        self.cx
+            .host
+            .update_state(|state| (merged_state(state, &self.profile, &plan.updates), ()))
+            .is_some()
     }
 }
 
@@ -238,7 +274,7 @@ pub fn plan_apply(
     changed: &IndexSet<String>,
     now: i64,
 ) -> Option<ApplyPlan> {
-    let since = now - HISTORY_KEPT_MS;
+    let since = history_since_ms(now);
     let mut plan = ApplyPlan {
         add: Vec::new(),
         remove: Vec::new(),
@@ -309,13 +345,12 @@ pub fn merged_state(
     let current = state.history.get(&engine).cloned().unwrap_or_default();
     let mut by_url: IndexMap<String, HistoryEntry> = current
         .entries()
+        .filter(|entry| !matches!(updates.get(&entry.url), Some(None)))
         .map(|e| (e.url.clone(), e.clone()))
         .collect();
     for (url, update) in updates {
         match update {
-            None => {
-                by_url.shift_remove(url);
-            }
+            None => continue,
             Some(update) => match by_url.get(url) {
                 None => {
                     by_url.insert(url.clone(), update.clone());
@@ -383,6 +418,59 @@ mod tests {
         state
     }
 
+    fn joined() -> ScopeState {
+        ScopeState {
+            joined: true,
+            ..ScopeState::default()
+        }
+    }
+
+    fn cycle(transport: &MemoryTransport, cx: &CycleContext, scope: &mut ScopeState, device: &str) {
+        run_cycle(
+            transport,
+            "p:x",
+            scope,
+            device,
+            vec![adapter(cx, &ProfileId::default_profile())],
+        );
+    }
+
+    #[test]
+    fn history_writes_bound_both_engine_calls_without_dropping_the_tail() {
+        let now = ardia_state::store::now_ms();
+        let (cx, engine) = fake::context(state_with(vec![]), "AAAA");
+        let mut history = HistoryAdapter {
+            cx,
+            profile: ProfileId::default_profile(),
+        };
+        let visible: IndexMap<_, _> = (0..257)
+            .map(|i| {
+                (
+                    format!("h:https://example.org/{i}"),
+                    json!({"t":"Page","n":1,"vt":[now]}),
+                )
+            })
+            .collect();
+        let changed = visible.keys().cloned().collect();
+        let scope = ScopeState::default();
+        let records = ApplyRecords::new(&scope, now, 0, false, &|| false);
+        assert!(history.apply(&visible, &changed, &records));
+        assert!(history.apply(&IndexMap::new(), &changed, &records));
+        for (service, key) in [
+            ("ac_history_add", "pages"),
+            ("ac_history_delete_urls", "urls"),
+        ] {
+            let sizes: Vec<_> = engine
+                .calls
+                .lock()
+                .iter()
+                .filter(|(name, _)| name == service)
+                .map(|(_, args)| args[key].as_array().unwrap().len())
+                .collect();
+            assert_eq!(sizes, [128, 128, 1]);
+        }
+    }
+
     #[test]
     fn values_match_the_old_shape_and_keep_known_records() {
         let now = ardia_state::store::now_ms();
@@ -425,35 +513,11 @@ mod tests {
             "BBBB",
         );
         let profile = ProfileId::default_profile();
-        let mut sa = ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        };
-        let mut sb = ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        };
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sa,
-            "AAAA",
-            vec![adapter(&a, &profile)],
-        );
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sb,
-            "BBBB",
-            vec![adapter(&b, &profile)],
-        );
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sa,
-            "AAAA",
-            vec![adapter(&a, &profile)],
-        );
+        let mut sa = joined();
+        let mut sb = joined();
+        cycle(&transport, &a, &mut sa, "AAAA");
+        cycle(&transport, &b, &mut sb, "BBBB");
+        cycle(&transport, &a, &mut sa, "AAAA");
         let state = a.host.state();
         let ha = state.history_of(&profile).unwrap();
         assert_eq!(
@@ -462,20 +526,8 @@ mod tests {
         );
         assert!(ha.get("https://b.com/").is_some());
         assert!(engine_a.names().contains(&"ac_history_add".to_owned()));
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sa,
-            "AAAA",
-            vec![adapter(&a, &profile)],
-        );
-        run_cycle(
-            &transport,
-            "p:x",
-            &mut sb,
-            "BBBB",
-            vec![adapter(&b, &profile)],
-        );
+        cycle(&transport, &a, &mut sa, "AAAA");
+        cycle(&transport, &b, &mut sb, "BBBB");
         assert_eq!(
             sa.records["h:https://a.com/"],
             sb.records["h:https://a.com/"]
@@ -504,27 +556,12 @@ mod tests {
             "BBBB",
         );
         let profile = ProfileId::default_profile();
-        let mut sa = ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        };
-        let mut sb = ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        };
-        let cycle = |cx: &CycleContext, scope: &mut ScopeState, device: &str| {
-            run_cycle(
-                &transport,
-                "p:x",
-                scope,
-                device,
-                vec![adapter(cx, &profile)],
-            )
-        };
-        cycle(&a, &mut sa, "AAAA");
-        cycle(&b, &mut sb, "BBBB");
+        let mut sa = joined();
+        let mut sb = joined();
+        cycle(&transport, &a, &mut sa, "AAAA");
+        cycle(&transport, &b, &mut sb, "BBBB");
         engine_a.failing.lock().push("ac_history_add".into());
-        cycle(&a, &mut sa, "AAAA");
+        cycle(&transport, &a, &mut sa, "AAAA");
         assert!(
             a.host
                 .state()
@@ -539,7 +576,7 @@ mod tests {
             "a refused write doesn't advance the base"
         );
         engine_a.failing.lock().clear();
-        cycle(&a, &mut sa, "AAAA");
+        cycle(&transport, &a, &mut sa, "AAAA");
         assert!(
             a.host
                 .state()
@@ -564,29 +601,14 @@ mod tests {
             "BBBB",
         );
         let profile = ProfileId::default_profile();
-        let mut sa = ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        };
-        let mut sb = ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        };
-        let cycle = |cx: &CycleContext, scope: &mut ScopeState, device: &str| {
-            run_cycle(
-                &transport,
-                "p:x",
-                scope,
-                device,
-                vec![adapter(cx, &profile)],
-            )
-        };
-        cycle(&a, &mut sa, "AAAA");
-        cycle(&b, &mut sb, "BBBB");
+        let mut sa = joined();
+        let mut sb = joined();
+        cycle(&transport, &a, &mut sa, "AAAA");
+        cycle(&transport, &b, &mut sb, "BBBB");
         engine_a.closed.lock().push(profile.clone());
         engine_a.calls.lock().clear();
         for _ in 0..3 {
-            cycle(&a, &mut sa, "AAAA");
+            cycle(&transport, &a, &mut sa, "AAAA");
         }
         assert!(
             !engine_a.names().iter().any(|name| name == "ac_history_add"),
@@ -595,7 +617,7 @@ mod tests {
         assert!(sa.unapplied.iter().any(|key| key == "h:https://b.com/"));
         assert!(sa.base.get("h:https://b.com/").is_none());
         engine_a.closed.lock().clear();
-        cycle(&a, &mut sa, "AAAA");
+        cycle(&transport, &a, &mut sa, "AAAA");
         assert!(
             a.host
                 .state()

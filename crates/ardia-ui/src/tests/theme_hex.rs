@@ -10,19 +10,15 @@ use gpui::{
     px,
 };
 
-use crate::settings::SettingsWindowView;
+use super::support::settings_window;
+use crate::UiHost;
 use crate::tests::support::{Browser, chord};
-use crate::{UiHost, open_settings_window};
 
 const SETTINGS_HEX: &str = "settings-theme-hex";
 
 fn open_settings_editor(browser: &Browser, cx: &mut TestAppContext) -> VisualTestContext {
     let shared: Arc<dyn UiHost> = browser.host.clone();
-    let handle = cx
-        .update(|cx| open_settings_window(shared, cx))
-        .expect("settings open")
-        .downcast::<SettingsWindowView>()
-        .expect("a settings window");
+    let handle = settings_window(cx, shared);
     cx.run_until_parked();
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.update(|window, _| window.activate_window());
@@ -240,7 +236,7 @@ fn settings_hex_field_follows_the_colour_pad(cx: &mut TestAppContext) {
 fn open_personalize(browser: &Browser, cx: &mut TestAppContext) -> VisualTestContext {
     browser.keys(cx, "cmd-t");
     browser.redraw(cx);
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     let button = visual
         .debug_bounds("ntp-customize")
         .expect("Personalize button");
@@ -399,26 +395,13 @@ fn a_hex_draft_never_lands_on_another_profile_with_the_same_colour(cx: &mut Test
         .expect("a profile")
         .color
         .preset();
-    browser.act(
-        cx,
-        Action::CreateProfile {
-            name: "Work".into(),
-            color: Some(colour),
-            icon: None,
-        },
-    );
+    browser.create_profile(cx, "Work", Some(colour));
     let second = browser.state().profile_order[1].clone();
     let mut visual = open_personalize(&browser, cx);
     focus(&mut visual, &personalize_hex(&browser));
     retype(&mut visual, "123");
 
-    browser.act(
-        cx,
-        Action::SwitchProfile {
-            window: browser.window.clone(),
-            profile: second.clone(),
-        },
-    );
+    browser.switch_profile(cx, &second);
     browser.redraw(cx);
     let field = personalize_hex(&browser);
     assert!(
@@ -437,4 +420,26 @@ fn a_hex_draft_never_lands_on_another_profile_with_the_same_colour(cx: &mut Test
         stored(&browser, &first).is_none(),
         "the abandoned draft never writes the profile it was typed for either"
     );
+}
+
+#[gpui::test]
+fn personalize_side_row_shares_the_panel_content_edges(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let mut visual = open_personalize(&browser, cx);
+    let side = visual
+        .debug_bounds("personalize-side")
+        .expect("the sidebar side control");
+    let sidebar_card = visual
+        .debug_bounds("personalize-layout-sidebar")
+        .expect("the sidebar layout card");
+    let top_card = visual
+        .debug_bounds("personalize-layout-top")
+        .expect("the classic layout card");
+    assert!(
+        (f32::from(side.right()) - f32::from(top_card.right())).abs() < 0.5,
+        "the Left/Right control ends on the cards' right edge ({:?} vs {:?})",
+        side.right(),
+        top_card.right()
+    );
+    assert!(sidebar_card.left() <= side.left());
 }

@@ -5,10 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from support import ROOT, SOURCE, DESKTOP_SOURCE
 
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src'
-DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
 FILES = [SOURCE / 'ardia/linux/ac_linux_media.cc', DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_tab_policy.cc']
 FIXTURE = ROOT / 'tests/fixtures/media.h'
 
@@ -58,7 +56,7 @@ class MediaPolicyTests(unittest.TestCase):
     def test_linux_page_media_routes_rate_commands_to_desktop_media_runner(self):
         page_media = (SOURCE / 'ardia/linux/ac_linux_page_media.cc').read_text()
         self.assertIn('command->action == LinuxMediaAction::kRate', page_media)
-        self.assertIn('ardia::desktop::RunDesktopMediaCommand(web_contents(), "rate", command->seconds);', page_media)
+        self.assertIn('ardia::desktop::RunDesktopMediaCommand(web_contents(), "rate", command->seconds, LinuxReportedVideoFrame(web_contents()));', page_media)
 
     def test_picture_in_picture_press_and_route(self):
         self.run_case('pip')

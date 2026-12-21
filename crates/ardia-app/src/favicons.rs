@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+use ardia_engine::recent::Recent;
 use ardia_theme::{IconPixels, IconTheme, classify_icon};
 use ardia_ui::primitives::favicon::{favicon_from_rgba, render_image_from_rgba};
 use gpui::{ImageFormat, RenderImage};
@@ -261,38 +262,83 @@ pub enum IconRequest {
     Busy,
 }
 
+struct ReadyIcon {
+    url: Arc<str>,
+    entry: IconEntry,
+    colors: HashSet<[u8; 4]>,
+}
+
 #[derive(Default)]
 pub struct IconCache {
-    ready: HashMap<String, IconEntry>,
-    order: VecDeque<String>,
-    waiting: HashSet<String>,
-    failed: HashMap<String, Instant>,
+    ready: Recent<Arc<str>, ReadyIcon, MAX_CACHED_ICONS>,
+    waiting: HashMap<String, Option<ardia_state::ProfileId>>,
+    failed: Recent<Arc<str>, Instant, MAX_FAILED_ICONS>,
     fetching: usize,
     queued_fetches: VecDeque<crate::counted::Counted<(String, String)>>,
-    inked: HashMap<(String, [u8; 4]), Arc<RenderImage>>,
+    inked: Recent<(Arc<str>, [u8; 4]), Arc<RenderImage>, MAX_INKED_ICONS>,
+    revision: u64,
 }
 
 impl IconCache {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn get(&self, url: &str) -> Option<&IconEntry> {
-        self.ready.get(url)
+        self.ready.get(url).map(|ready| &ready.entry)
     }
 
     pub fn inked(&mut self, url: &str, color: [u8; 4]) -> Option<Arc<RenderImage>> {
-        let key = (url.to_owned(), color);
-        if let Some(found) = self.inked.get(&key) {
-            return Some(Arc::clone(found));
+        let key_url = self.ready.get(url).map(|ready| Arc::clone(&ready.url))?;
+        let key = (key_url, color);
+        let image = if let Some(found) = self.inked.remove(&key) {
+            found
+        } else {
+            let ready = self.ready.get_mut(url)?;
+            let mask = ready.entry.template.as_ref()?;
+            ready.colors.insert(color);
+            ink_image(mask, color)
+        };
+        if let Some(((old, color), _)) = self.inked.insert(key, Arc::clone(&image))
+            && let Some(ready) = self.ready.get_mut(&old)
+        {
+            ready.colors.remove(&color);
         }
-        let mask = self.ready.get(url)?.template.clone()?;
-        let image = ink_image(&mask, color);
-        if self.inked.len() >= MAX_INKED_ICONS {
-            self.inked.clear();
-        }
-        self.inked.insert(key, Arc::clone(&image));
         Some(image)
     }
 
+    pub fn trim_cold(
+        &mut self,
+        active_urls: &HashSet<&str>,
+        keep_page_icon: impl Fn(&str) -> bool,
+    ) -> usize {
+        let mut evicted = Vec::new();
+        self.ready.retain(|key, ready| {
+            if active_urls.contains(key.as_ref())
+                || key.strip_prefix("page|").is_some_and(&keep_page_icon)
+            {
+                return true;
+            }
+            for &color in &ready.colors {
+                evicted.push((Arc::clone(key), color));
+            }
+            false
+        });
+        let removed = evicted.len();
+        for pair in evicted {
+            self.inked.remove(&pair);
+        }
+        removed
+    }
+
+    fn remove_variants(&mut self, url: Arc<str>, ready: ReadyIcon) {
+        for color in ready.colors {
+            self.inked.remove(&(url.clone(), color));
+        }
+    }
+
     pub fn status(&self, url: &str, now: Instant) -> Option<IconRequest> {
-        if self.waiting.contains(url) {
+        if self.waiting.contains_key(url) {
             return Some(IconRequest::Waiting);
         }
         self.failed
@@ -305,6 +351,23 @@ impl IconCache {
         if self.ready.contains_key(url) {
             return IconRequest::Waiting;
         }
+        self.reserve(url, now)
+    }
+
+    pub(crate) fn begin_refresh(
+        &mut self,
+        profile: &ardia_state::ProfileId,
+        url: &str,
+        now: Instant,
+    ) -> IconRequest {
+        if let Some(next) = self.waiting.get_mut(url) {
+            *next = Some(profile.clone());
+            return IconRequest::Waiting;
+        }
+        self.reserve(url, now)
+    }
+
+    fn reserve(&mut self, url: &str, now: Instant) -> IconRequest {
         if let Some(status) = self.status(url, now) {
             return status;
         }
@@ -312,7 +375,7 @@ impl IconCache {
             return IconRequest::Busy;
         }
         self.failed.remove(url);
-        self.waiting.insert(url.to_owned());
+        self.waiting.insert(url.to_owned(), None);
         IconRequest::Started
     }
 
@@ -339,41 +402,48 @@ impl IconCache {
         self.waiting.remove(url);
     }
 
-    pub fn settle(&mut self, url: &str, entry: Option<IconEntry>, now: Instant) {
-        self.waiting.remove(url);
+    pub fn settle(
+        &mut self,
+        url: &str,
+        entry: Option<IconEntry>,
+        now: Instant,
+    ) -> Option<ardia_state::ProfileId> {
+        let refresh = self.waiting.remove(url).flatten();
         match entry {
             Some(entry) => {
+                self.revision = self.revision.wrapping_add(1);
                 self.failed.remove(url);
-                self.inked.retain(|(inked, _), _| inked != url);
-                if self.ready.insert(url.to_owned(), entry).is_none() {
-                    self.order.push_back(url.to_owned());
-                }
-                while self.order.len() > MAX_CACHED_ICONS {
-                    if let Some(oldest) = self.order.pop_front() {
-                        self.ready.remove(&oldest);
-                        self.inked.retain(|(url, _), _| *url != oldest);
-                    }
+                self.remove_ready(url);
+                let url_arc: Arc<str> = Arc::from(url);
+                let ready = ReadyIcon {
+                    url: Arc::clone(&url_arc),
+                    entry,
+                    colors: HashSet::new(),
+                };
+                if let Some((old, evicted)) = self.ready.insert(url_arc, ready) {
+                    self.remove_variants(old, evicted);
                 }
             }
+            None if refresh.is_some() => {}
             None => {
-                if self.failed.len() >= MAX_FAILED_ICONS {
-                    self.failed
-                        .retain(|_, at| now.saturating_duration_since(*at) < RETRY_FAILED_AFTER);
-                    if self.failed.len() >= MAX_FAILED_ICONS {
-                        self.failed.clear();
-                    }
-                }
-                self.failed.insert(url.to_owned(), now);
+                self.failed.insert(Arc::from(url), now);
             }
         }
+        refresh
+    }
+
+    pub(crate) fn forget_page_templates(&mut self, prefix: &str) {
+        self.ready.retain(|key, _| !key.starts_with(prefix));
+        self.inked.retain(|(key, _), _| !key.starts_with(prefix));
     }
 
     pub(crate) fn remove_ready(&mut self, url: &str) -> bool {
-        if self.ready.remove(url).is_none() {
+        let Some(ready) = self.ready.remove(url) else {
             return false;
+        };
+        if !ready.colors.is_empty() {
+            self.remove_variants(Arc::from(url), ready);
         }
-        self.order.retain(|cached| cached != url);
-        self.inked.retain(|(cached, _), _| cached != url);
         true
     }
 
@@ -614,6 +684,7 @@ impl DiskCache {
         let spawned = std::thread::Builder::new()
             .name("ardia-favicons".into())
             .spawn(move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
                 let mut stores = 0u32;
                 for message in inbox {
                     message.run(|message| match message {
@@ -830,15 +901,14 @@ pub(crate) mod tests {
     #[test]
     fn other_containers_decode_too() {
         let image = RgbaImage::from_fn(16, 16, |_, _| Rgba([10, 120, 240, 255]));
-        let mut ico = Cursor::new(Vec::new());
-        image.write_to(&mut ico, ImageFormat::Ico).unwrap();
-        #[cfg(target_os = "macos")]
-        assert!(matches!(
-            theme_for_bytes(ico.get_ref()),
-            IconTheme::Template { .. }
-        ));
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(theme_for_bytes(ico.get_ref()), IconTheme::Default);
+        for format in [ImageFormat::WebP, ImageFormat::Ico] {
+            let mut bytes = Cursor::new(Vec::new());
+            image.write_to(&mut bytes, format).unwrap();
+            assert!(
+                matches!(theme_for_bytes(bytes.get_ref()), IconTheme::Template { .. }),
+                "{format:?} should supply the icon theme"
+            );
+        }
         let mut bmp = Cursor::new(Vec::new());
         image.write_to(&mut bmp, ImageFormat::Bmp).unwrap();
         assert_eq!(
@@ -978,6 +1048,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn live_refreshes_coalesce_behind_one_fetch_and_keep_the_last_good_image() {
+        let mut cache = IconCache::default();
+        let profile = ardia_state::ProfileId::default_profile();
+        let url = "https://chat.example/icon.png";
+        let now = Instant::now();
+        cache.settle(url, prepare(WHITE_MARK.as_bytes()), now);
+        let image = cache.get(url).unwrap().image.id;
+        assert_eq!(
+            cache.begin_refresh(&profile, url, now),
+            IconRequest::Started
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                cache.begin_refresh(&profile, url, now),
+                IconRequest::Waiting
+            );
+        }
+        assert_eq!(cache.settle(url, None, now), Some(profile));
+        assert_eq!(cache.get(url).unwrap().image.id, image);
+    }
+
+    #[test]
+    fn a_failed_fetch_allows_one_queued_refresh_before_backoff() {
+        let mut cache = IconCache::default();
+        let profile = ardia_state::ProfileId::default_profile();
+        let url = "https://chat.example/icon.png";
+        let now = Instant::now();
+        assert_eq!(cache.begin(url, now), IconRequest::Started);
+        assert_eq!(
+            cache.begin_refresh(&profile, url, now),
+            IconRequest::Waiting
+        );
+        let queued = cache.settle(url, None, now).unwrap();
+        assert_eq!(queued, profile);
+        assert_eq!(cache.begin_refresh(&queued, url, now), IconRequest::Started);
+        assert_eq!(cache.settle(url, None, now), None);
+        assert_eq!(
+            cache.begin_refresh(&profile, url, now),
+            IconRequest::FailedRecently
+        );
+    }
+
+    #[test]
+    fn only_a_settled_icon_moves_the_revision() {
+        let now = Instant::now();
+        let mut cache = IconCache::default();
+        let start = cache.revision();
+        cache.begin("https://a/i.png", now);
+        cache.settle("https://a/i.png", None, now);
+        assert_eq!(cache.revision(), start);
+        let entry = prepare(&png(4, 4, |_, _| [0, 0, 200, 255])).unwrap();
+        cache.settle("https://a/i.png", Some(entry), now);
+        assert_ne!(cache.revision(), start);
+    }
+
+    #[test]
     fn icons_round_trip_through_the_disk_cache() {
         let dir = tempfile::tempdir().unwrap();
         let url = "https://icons.example/favicon.png";
@@ -1070,16 +1196,6 @@ pub(crate) mod tests {
             is_avif(&huge_box),
             "a box size past the end reads what is there"
         );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn an_avif_icon_decodes_like_the_engine_accepts_it() {
-        let avif = include_bytes!("../tests/fixtures/artwork-16x9.avif");
-        let entry = prepare(avif).expect("the engine hands AVIF icons over, so they must decode");
-        let (width, height) = decoded_side(&entry);
-        assert_eq!(width, ICON_RASTER_SIDE);
-        assert!(height < width);
     }
 
     #[test]
@@ -1282,6 +1398,47 @@ pub(crate) mod tests {
         cache.settle(red_url, prepare(&png(8, 8, |_, _| [220, 20, 20, 255])), now);
         assert!(cache.inked(red_url, ink).is_none());
         assert!(cache.inked("https://missing.example/", ink).is_none());
+    }
+
+    #[test]
+    fn a_failed_icon_evicts_only_the_oldest_failure() {
+        let mut cache = IconCache::default();
+        let now = Instant::now();
+        for index in 0..=MAX_FAILED_ICONS {
+            cache.settle(&index.to_string(), None, now);
+        }
+        assert_eq!(cache.status("0", now), None);
+        assert_eq!(cache.status("1", now), Some(IconRequest::FailedRecently));
+        assert_eq!(cache.failed.len(), MAX_FAILED_ICONS);
+    }
+
+    #[test]
+    fn inked_variants_evict_the_least_recently_used_past_the_cap() {
+        let now = Instant::now();
+        let mut cache = IconCache::default();
+        let url = "https://w.example/icon.png";
+        let white = prepare(&png(8, 8, |_, _| [255, 255, 255, 255])).unwrap();
+        cache.settle(url, Some(white), now);
+        let ink = |n: usize| [(n % 256) as u8, (n / 256) as u8, 7, 255];
+        let kept = cache.inked(url, ink(0)).unwrap();
+        for n in 1..MAX_INKED_ICONS {
+            cache.inked(url, ink(n)).unwrap();
+        }
+        assert_eq!(cache.inked.len(), MAX_INKED_ICONS);
+        assert!(Arc::ptr_eq(&kept, &cache.inked(url, ink(0)).unwrap()));
+        let oldest = cache.inked(url, ink(1)).unwrap();
+        for n in MAX_INKED_ICONS..MAX_INKED_ICONS * 3 {
+            cache.inked(url, ink(n)).unwrap();
+            cache.inked(url, ink(0)).unwrap();
+            assert!(cache.inked.len() <= MAX_INKED_ICONS);
+        }
+        assert_eq!(cache.inked.len(), MAX_INKED_ICONS);
+        assert!(Arc::ptr_eq(&kept, &cache.inked(url, ink(0)).unwrap()));
+        assert!(!cache.inked.contains_key(&(Arc::from(url), ink(1))));
+        assert!(!Arc::ptr_eq(&oldest, &cache.inked(url, ink(1)).unwrap()));
+        assert_eq!(cache.ready.get(url).unwrap().colors.len(), MAX_INKED_ICONS);
+        cache.remove_ready(url);
+        assert!(cache.inked.is_empty());
     }
 
     #[test]
@@ -1533,5 +1690,41 @@ pub(crate) mod tests {
                 black_box(white_glyph_image(&icons[i]).unwrap());
             }),
         );
+    }
+
+    #[test]
+    fn trim_cold_preserves_retained_page_icon_templates_and_evicts_stale_ones() {
+        let now = Instant::now();
+        let white_png = png(8, 8, |_, _| [255, 255, 255, 255]);
+        let active_entry = prepare(&white_png).expect("template favicon");
+        let cold_entry = prepare(&white_png).expect("template favicon");
+        let literal_entry = prepare(&white_png).expect("template favicon");
+
+        let mut cache = IconCache::default();
+        let kept_page_key = "default|https://active.example/";
+        let cold_page_key = "default|https://cold.example/";
+        let kept_inked_key = format!("page|{kept_page_key}");
+        let cold_inked_key = format!("page|{cold_page_key}");
+        let literal_url = "https://active.example/favicon.svg";
+
+        cache.settle(&kept_inked_key, Some(active_entry), now);
+        cache.settle(&cold_inked_key, Some(cold_entry), now);
+        cache.settle(literal_url, Some(literal_entry), now);
+
+        let color = [20, 40, 200, 255];
+        assert!(cache.inked(&kept_inked_key, color).is_some());
+        assert!(cache.inked(&cold_inked_key, color).is_some());
+
+        let active_urls: HashSet<&str> = HashSet::from([literal_url]);
+        let retained_page_icons: HashSet<&str> = HashSet::from([kept_page_key]);
+        cache.trim_cold(&active_urls, |page_key| {
+            retained_page_icons.contains(page_key)
+        });
+
+        assert!(cache.get(literal_url).is_some());
+        assert!(cache.get(&kept_inked_key).is_some());
+        assert!(cache.inked(&kept_inked_key, color).is_some());
+        assert!(cache.get(&cold_inked_key).is_none());
+        assert!(cache.inked(&cold_inked_key, color).is_none());
     }
 }

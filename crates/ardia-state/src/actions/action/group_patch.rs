@@ -1,4 +1,5 @@
 use super::*;
+use crate::groups::ClosedGroupInfo;
 use crate::json::Fields;
 
 const CLOSED_CHROMIUM_IDS: &str = "chromiumGroupIds";
@@ -13,9 +14,48 @@ pub struct GroupPatch {
     pub collapsed: Option<bool>,
     pub pinned: Option<bool>,
     pub shown_tab_ids: Option<Vec<TabId>>,
+    pub auto_ungroup: Option<bool>,
+}
+
+impl GroupPatch {
+    pub(crate) fn apply_to(self, group: &mut TabGroup) {
+        if let Some(id) = self.chromium_group_id {
+            group.set_chromium_group_id(id);
+        }
+        if let Some(name) = self.name {
+            group.name = name.trim().to_owned();
+        }
+        if let Some(icon) = self.icon {
+            group.icon = icon;
+        }
+        if let Some(color) = self.color {
+            group.color = color;
+        }
+        if let Some(collapsed) = self.collapsed {
+            group.collapsed = collapsed;
+        }
+        if let Some(auto_ungroup) = self.auto_ungroup {
+            group.auto_ungroup = auto_ungroup;
+        }
+        if let Some(shown) = self.shown_tab_ids {
+            group.shown_tab_ids = (!shown.is_empty()).then_some(shown);
+        }
+    }
 }
 
 impl TabGroup {
+    pub fn info(&self) -> ClosedGroupInfo {
+        ClosedGroupInfo {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            icon: self.icon.clone(),
+            color: self.color,
+            pinned: self.pinned,
+            auto_ungroup: self.auto_ungroup && self.pinned_opener_id.is_none(),
+            extra: Fields::new(),
+        }
+    }
+
     pub(crate) fn reopened_id(taken: &groups::Groups, id: &GroupId, ids: &IdGen) -> GroupId {
         if taken.contains_key(id) {
             ids.group()
