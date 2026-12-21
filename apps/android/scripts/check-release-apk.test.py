@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 import importlib.machinery
 import importlib.util
+import os
 import pathlib
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
+import zipfile
 
 HELP = """Tests check-release-apk's manifest rules, component registrar and WorkManager checks and ELF alignment check on aapt2 and
 dexdump output and bytes built here, with no SDK and no APK: python3 -I apps/android/scripts/check-release-apk.test.py"""
@@ -199,11 +203,15 @@ class ComponentRegistrars(unittest.TestCase):
 
 INITIALIZER = "androidx.work.WorkManagerInitializer"
 REFLECTED = ["androidx.work.ArrayCreatingInputMerger", "androidx.work.OverwritingInputMerger", "androidx.work.impl.WorkDatabase_Impl"]
+REGISTERED = "WorkManager's initializer registered with App Startup"
 LOST = "Room and WorkManager classes without a no-argument constructor"
 
 
-def initializer(name=INITIALIZER):
-    return ["          E: provider (line=1)", attribute(12, "name", "androidx.startup.InitializationProvider"), "            E: meta-data (line=1)", attribute(14, "name", name), attribute(14, "value", "androidx.startup", "0x01010024")]
+def initializer(name=INITIALIZER, tag="provider", owner="androidx.startup.InitializationProvider", value="androidx.startup", enabled=None):
+    lines = [f"          E: {tag} (line=1)", attribute(12, "name", owner)]
+    if enabled is not None:
+        lines.append(attribute(12, "enabled", enabled, "0x0101000e"))
+    return lines + ["            E: meta-data (line=1)", attribute(14, "name", name), attribute(14, "value", value, "0x01010024")]
 
 
 def work_manager_failures(dexdump, components=None):
@@ -225,12 +233,17 @@ class WorkManagerConstructors(unittest.TestCase):
 
     def test_a_manifest_that_never_starts_work_manager_fails(self):
         kept = "\n".join(dex_class(name, "()V") for name in REFLECTED)
-        for components in ([], [initializer("androidx.emoji2.text.EmojiCompatInitializer")]):
-            self.assertEqual(work_manager_failures(kept, components), {"WorkManager's initializer named in the manifest": "no"})
-
-    def test_the_real_check_runs_on_apks_and_bundles(self):
-        source = (pathlib.Path(__file__).resolve().parent / "check-release-apk").read_text()
-        self.assertEqual(source.count("results += registrar_checks(manifest, kept) + work_manager_checks(manifest, kept)"), 2)
+        misplaced = [
+            [],
+            [initializer("androidx.emoji2.text.EmojiCompatInitializer")],
+            [initializer(owner="androidx.core.content.FileProvider")],
+            [initializer(tag="service")],
+            [initializer(value="androidx.work")],
+            [initializer(enabled=False)],
+            [["          E: meta-data (line=1)", attribute(12, "name", INITIALIZER), attribute(12, "value", "androidx.startup", "0x01010024")]],
+        ]
+        for components in misplaced:
+            self.assertEqual(work_manager_failures(kept, components), {REGISTERED: "no"}, components)
 
 
 def elf(align):
@@ -339,6 +352,60 @@ class PlayBundleRules(unittest.TestCase):
         table_bytes = encode_len(2, pkg_msg)
         parsed = checker.parse_proto_string_resources(table_bytes)
         self.assertEqual(parsed, {"ardia_build_commit": "a" * 40, "ardia_release_version": "1.1.0"})
+
+
+STUBS = {
+    "node": "echo name=1.1.0; echo code=101000999",
+    "dexdump": 'cat "$1"',
+    "aapt2": 'if [ "$2" = xmltree ]; then unzip -p "$5" AndroidManifest.xml; fi',
+}
+
+
+def proto_initializer(owner="androidx.startup.InitializationProvider"):
+    return encode_node("provider", (encode_attr("name", owner),), (encode_node("meta-data", (encode_attr("name", INITIALIZER), encode_attr("value", "androidx.startup"))),))
+
+
+class WholeArtifacts(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+        for place, names in (("sdk/build-tools/37.0.0", ("apksigner", "aapt2", "zipalign", "dexdump")), ("bin", ("node", "jarsigner", "keytool"))):
+            (self.root / place).mkdir(parents=True)
+            for name in names:
+                stub = self.root / place / name
+                stub.write_text(f"#!/bin/sh\n{STUBS.get(name, ':')}\n")
+                stub.chmod(0o755)
+
+    def reported(self, kind, constructors, owner="androidx.startup.InitializationProvider"):
+        classes = "\n".join(dex_class(name, "()V") for name in constructors)
+        artifact = self.root / f"Ardia.{kind}"
+        with zipfile.ZipFile(artifact, "w") as archive:
+            if kind == "apk":
+                archive.writestr("AndroidManifest.xml", dump(components=NATIVE + [initializer(owner=owner)]))
+                archive.writestr("classes2.dex", classes)
+            else:
+                archive.writestr("base/manifest/AndroidManifest.xml", encode_node("manifest", children=(encode_node("application", children=(proto_initializer(owner),)),)))
+                archive.writestr("base/dex/classes2.dex", classes)
+        script = pathlib.Path(__file__).resolve().parent / "check-release-apk"
+        environment = {"ANDROID_HOME": str(self.root / "sdk"), "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        ran = subprocess.run([sys.executable, "-I", str(script), str(artifact), "--commit", "a" * 40, "--version", "1.1.0", "--signer", "00"], capture_output=True, text=True, env=environment)
+        self.assertEqual(ran.stderr, "")
+        return [line for line in ran.stdout.splitlines() if REGISTERED in line or LOST in line]
+
+    def test_both_artifacts_report_what_was_kept(self):
+        for kind in ("apk", "aab"):
+            self.assertEqual(self.reported(kind, REFLECTED), [f"ok: {REGISTERED}: yes", f"ok: {LOST}: none"], kind)
+
+    def test_both_artifacts_fail_on_a_stripped_constructor(self):
+        for kind in ("apk", "aab"):
+            for lost in REFLECTED:
+                kept = [name for name in REFLECTED if name != lost]
+                self.assertEqual(self.reported(kind, kept), [f"ok: {REGISTERED}: yes", f"FAILED: {LOST}: {lost}, expected none"], kind)
+
+    def test_both_artifacts_fail_on_an_initializer_under_another_provider(self):
+        for kind in ("apk", "aab"):
+            self.assertEqual(self.reported(kind, REFLECTED, owner="androidx.core.content.FileProvider"), [f"FAILED: {REGISTERED}: no, expected yes", f"ok: {LOST}: none"], kind)
 
 
 if __name__ == "__main__":
