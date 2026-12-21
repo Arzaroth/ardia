@@ -40,6 +40,7 @@ test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const onMac = process.platform === "darwin";
 const hasCargo = spawnSync("cargo", ["--version"], { stdio: "ignore" }).status === 0;
+const hasClippy = hasCargo && spawnSync("cargo", ["clippy", "--version"], { stdio: "ignore" }).status === 0;
 const canLock = process.platform !== "win32" && spawnSync("bash", ["-c", "command -v lockf || command -v flock"]).status === 0;
 const SHA = "c".repeat(40);
 let serial = 0;
@@ -224,7 +225,8 @@ function makeCargoRepo(base) {
   write(path.join(seedRepo, "crates", "stamp", "build.rs"), 'fn main() {\n    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();\n    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("dir.rs");\n    std::fs::write(out, format!("pub const DIR: &str = {:?};\\n", dir)).unwrap();\n    println!("cargo:rerun-if-changed=build.rs");\n}\n');
   write(path.join(seedRepo, "crates", "stamp", "src", "lib.rs"), 'include!(concat!(env!("OUT_DIR"), "/dir.rs"));\n');
   write(path.join(seedRepo, "crates", "core", "Cargo.toml"), '[package]\nname = "core"\nversion = "0.1.0"\nedition = "2021"\n');
-  write(path.join(seedRepo, "crates", "core", "src", "lib.rs"), "pub fn answer() -> u32 {\n    1\n}\n");
+  write(path.join(seedRepo, "crates", "core", "src", "lib.rs"), "pub fn answer() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn manifest_dir() {\n        println!(\"core-manifest-dir={}\", env!(\"CARGO_MANIFEST_DIR\"));\n    }\n}\n");
+  write(path.join(seedRepo, "clippy.toml"), "too-many-lines-threshold = 200\n");
   write(path.join(seedRepo, ".gitignore"), "target/\n");
   git(base, "init", "-q", "-b", "main", seedRepo);
   git(seedRepo, "add", "-A");
@@ -257,7 +259,7 @@ test("sync builds a snapshot from origin/main, and a seeded worktree rebuilds on
       profiles: ["test"],
       env,
       home: base,
-      commandsFor: () => [["cargo", "build", "--offline"], ["cargo", "test", "--no-run", "--offline"]],
+      commandsFor: () => [["cargo", "build", "--offline"], ["cargo", "test", "--no-run", "--offline"], ...(hasClippy ? [["cargo", "clippy", "--offline", "--all-targets"]] : [])],
       run: (command, { cwd, env: runEnv }) => {
         commands.push(command.join(" "));
         const result = spawnSync(command[0], command.slice(1), { cwd, env: runEnv, encoding: "utf8" });
@@ -274,8 +276,8 @@ test("sync builds a snapshot from origin/main, and a seeded worktree rebuilds on
   assert.ok(JSON.parse(fs.readFileSync(path.join(snapshot, SOURCES), "utf8"))["crates/core/src/lib.rs"]);
   assert.deepEqual(
     JSON.parse(fs.readFileSync(path.join(snapshot, RELOCATED), "utf8")),
-    ["crates/paths/src/lib.rs", "crates/paths/tests/where.rs", "crates/stamp/build.rs"],
-    "only the crates whose build embeds the warm worktree's path are marked, never core or third-party code",
+    ["crates/core/src/lib.rs", "crates/paths/src/lib.rs", "crates/paths/tests/where.rs", "crates/stamp/build.rs"],
+    "only sources whose build embeds the warm worktree's path are marked, never app, which clippy.toml alone names",
   );
   assert.equal(fs.readdirSync(env.ARDIA_WARM_ROOT).filter((name) => name.startsWith(".")).length, 0, "no staging or old snapshot is left");
 
@@ -292,7 +294,8 @@ test("sync builds a snapshot from origin/main, and a seeded worktree rebuilds on
   assert.equal(seeded.seeded, true, seeded.reason);
   assert.equal(seeded.alignment.aligned, true, seeded.alignment.reason);
   assert.ok(seeded.alignment.backdated >= 5);
-  assert.equal(seeded.alignment.relocated, 3);
+  assert.equal(seeded.alignment.relocated, 0, "every unit that embeds the path is found, so no shared source is touched");
+  assert.ok(seeded.rebuilt >= 4, `${seeded.rebuilt} units`);
   assert.equal(seeded.alignment.touched, 1, "the changed file with an old mtime is touched so cargo sees it");
   const log = cargoBuild(aligned, path.join(aligned, "target"));
   assert.equal(status(log, "core"), "fresh", log);
@@ -303,6 +306,8 @@ test("sync builds a snapshot from origin/main, and a seeded worktree rebuilds on
   const ran = spawnSync(path.join(aligned, "target", "debug", "app"), { encoding: "utf8" });
   assert.equal(ran.stdout.trim(), `42 ${real}/crates/paths ${real}/crates/stamp`, "seeded crates see this worktree's CARGO_MANIFEST_DIR, not the warm worktree's");
   const tested = cargo(aligned, path.join(aligned, "target"), ["test", "--offline", "-p", "paths", "--test", "where", "--", "--nocapture"]);
+  const unitTest = cargo(aligned, path.join(aligned, "target"), ["test", "-v", "--offline", "-p", "core", "--", "--nocapture"]);
+  assert.match(unitTest.stdout, new RegExp(`core-manifest-dir=${real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/crates/core\n`), "a unit test that embeds the path is rebuilt even though its library stays fresh");
   assert.match(tested.stdout, new RegExp(`test-manifest-dir=${real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/crates/paths\n`));
   assert.doesNotMatch(tested.stdout + ran.stdout, /warm-worktree/);
 
