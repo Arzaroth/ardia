@@ -98,6 +98,7 @@ pub struct BarUi {
     pub line_fade: crate::primitives::tokens::Tween,
     pub drag_at: Option<(f32, f32)>,
     pub sidebar_edge: SidebarEdge,
+    cover: CoverProbe,
     pub appear: HashMap<String, Instant>,
     pub closing: Vec<Panel>,
     pub menus_shown: Presences<String, Panel>,
@@ -167,6 +168,7 @@ impl BarUi {
             line_fade: crate::primitives::tokens::Tween::at(0.0),
             drag_at: None,
             sidebar_edge: SidebarEdge::default(),
+            cover: CoverProbe::default(),
             appear: HashMap::new(),
             closing: Vec::new(),
             menus_shown: Presences::default(),
@@ -1301,7 +1303,7 @@ impl RenderOnce for BarView {
         let link_mover = ctx.clone();
         let link_dropper = ctx.clone();
         let ink_accent = p.accent;
-        let probe = CoverProbe::default();
+        let probe = ctx.ui.read(cx).cover.clone();
         let marker = probe.marker();
         let (tab_probe, link_probe) = (probe.clone(), probe.clone());
         let aims_here = line_slot.is_some()
