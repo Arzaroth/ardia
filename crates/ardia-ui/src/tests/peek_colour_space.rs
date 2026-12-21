@@ -52,11 +52,14 @@ fn colour_spaces(browser: &Browser, cx: &mut TestAppContext) -> Spaces {
     browser.update(cx, |view, _, _| view.peek.snap(1.0));
     browser.redraw(cx);
     let panel = browser.drawn(cx, "peek-sidebar");
-    let window = browser.view(cx, |view| {
-        view.backdrop
+    let (window, page_radius) = browser.view(cx, |view| {
+        let window = view
+            .backdrop
             .shown()
             .map(|spec| spec.display_p3)
-            .expect("a window backdrop")
+            .expect("a window backdrop");
+        let page_radius = view.chrome_layout().expect("a window layout").frame.radius;
+        (window, page_radius)
     });
     let panel = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
@@ -75,7 +78,17 @@ fn colour_spaces(browser: &Browser, cx: &mut TestAppContext) -> Spaces {
                     && near(region.bounds.size.height, panel.size.height)
             })
             .inspect(|region| {
-                assert!(region.continuous, "the hover sidebar has squircle corners");
+                assert!(
+                    !region.continuous,
+                    "the sidebar matches the page's circular curve"
+                );
+                assert!(
+                    region
+                        .corner_radii
+                        .map(|radius| near(*radius, px(page_radius)))
+                        == gpui::Corners::all(true),
+                    "the sidebar matches the page's corner radius"
+                );
                 assert!(
                     window.rendered_scene().quads.iter().any(|quad| {
                         quad.bounds == region.bounds
