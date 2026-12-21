@@ -6,6 +6,9 @@ use objc2_foundation::{NSHTTPURLResponse, NSURLResponse};
 use std::path::PathBuf;
 use std::sync::{Mutex as SafetyMutex, OnceLock as SafetyOnce};
 
+#[path = "page_safety/examined.rs"]
+mod examined;
+
 use crate::page_events::PageEvent;
 use crate::page_text::{self as text, Interstitial};
 use crate::{certs, downloads};
@@ -2107,10 +2110,7 @@ fn answer_challenge(
     check_challenge_off_main(
         answer,
         trust,
-        |trust| Examined {
-            errors: security::evaluate(trust.address()),
-            print: security::fingerprint(trust.address()),
-        },
+        |trust| examined::Examined::of(trust.address()),
         move |examined| {
             examined.allowed(|print, errors| certs::allows(&store, private, &host, print, errors))
         },
@@ -2132,21 +2132,6 @@ struct ExceptionCheck {
     store: String,
     private: bool,
     host: String,
-}
-
-struct Examined {
-    errors: Vec<String>,
-    print: Option<String>,
-}
-
-impl Examined {
-    fn allowed(&self, excepted: impl FnOnce(&str, &[String]) -> bool) -> bool {
-        !self.errors.is_empty()
-            && self
-                .print
-                .as_deref()
-                .is_some_and(|print| excepted(print, &self.errors))
-    }
 }
 
 unsafe fn exception_check(
@@ -4677,21 +4662,6 @@ mod challenge_tests {
         assert_eq!(watched.extra_holds(), 0);
         answer_parked_challenges();
         assert_eq!(replies.borrow().len(), 1);
-    }
-
-    #[test]
-    fn only_a_certificate_with_errors_and_a_matching_fingerprint_is_allowed() {
-        let examined = |errors: &[&str], print: Option<&str>| Examined {
-            errors: errors.iter().map(|error| (*error).to_owned()).collect(),
-            print: print.map(str::to_owned),
-        };
-        let excepted = |print: &str, errors: &[String]| print == "AA" && errors == ["expired"];
-        assert!(examined(&["expired"], Some("AA")).allowed(excepted));
-        assert!(!examined(&["expired"], Some("BB")).allowed(excepted));
-        assert!(!examined(&["invalid"], Some("AA")).allowed(excepted));
-        let never = |_: &str, _: &[String]| panic!("no exception is looked up");
-        assert!(!examined(&["expired"], None).allowed(never));
-        assert!(!examined(&[], Some("AA")).allowed(never));
     }
 
     #[test]

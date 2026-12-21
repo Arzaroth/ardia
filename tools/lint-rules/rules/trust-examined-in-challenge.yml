@@ -7,7 +7,10 @@ files:
   - crates/ardia-webkit/src/**/*.rs
 rule:
   all:
-    - pattern: security::$READ($$$)
+    - any:
+        - pattern: security::$READ($$$)
+        - pattern: Examined::of($$$)
+        - pattern: examined::Examined::of($$$)
     - inside:
         kind: function_item
         stopBy: end
