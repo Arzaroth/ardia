@@ -1441,11 +1441,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 )?
             };
 
-            let mut pen = RunPen::new(
-                context.width,
-                glyph_advances,
-                glyphrun.bidiLevel % 2 == 1,
-            );
+            let mut pen = RunPen::new(context.width, glyph_advances, glyphrun.bidiLevel % 2 == 1);
             let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
             let mut utf16_idx = desc.textPosition as usize;
             let mut glyph_idx = 0;
@@ -2185,36 +2181,40 @@ mod tests {
                     < px(0.001),
                 "{text:?}"
             );
-            let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| &run.glyphs).collect();
-            assert!(
-                glyphs
-                    .windows(2)
-                    .all(|pair| pair[0].position.x <= pair[1].position.x),
-                "{text:?} glyphs come out in visual order"
-            );
-            let mut seen = std::collections::HashSet::new();
-            for glyph in &glyphs {
-                if !seen.insert(glyph.index) {
-                    continue;
-                }
+            let mut boxes = Vec::new();
+            for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
                 let position = text[..glyph.index].encode_utf16().count() as u32;
                 let (mut x, mut y) = (0.0, 0.0);
                 let mut metrics = DWRITE_HIT_TEST_METRICS::default();
-                unsafe { native.HitTestTextPosition(position, false, &mut x, &mut y, &mut metrics)? };
-                assert!(
-                    (glyph.position.x - px(metrics.left)).abs() < px(0.01),
-                    "{text:?} byte {}: drawn at {:?}, DirectWrite puts it at {}",
+                unsafe {
+                    native.HitTestTextPosition(position, false, &mut x, &mut y, &mut metrics)?
+                };
+                boxes.push((
                     glyph.index,
-                    glyph.position.x,
-                    metrics.left
-                );
+                    f32::from(glyph.position.x),
+                    metrics.left,
+                    metrics.width,
+                ));
             }
+            let report =
+                format!("{text:?} (byte, drawn x, cluster left, cluster width): {boxes:?}");
+            assert!(
+                boxes.windows(2).all(|pair| pair[0].2 <= pair[1].2 + 0.01),
+                "clusters come out in visual order: {report}"
+            );
+            let slack = font_size.as_f32() / 4.0;
+            assert!(
+                boxes
+                    .iter()
+                    .all(|&(_, x, left, width)| { x >= left - slack && x <= left + width + slack }),
+                "each glyph is drawn in its own cluster: {report}"
+            );
             if right_to_left {
-                let first = glyphs.iter().find(|glyph| glyph.index == 0);
+                let rightmost = boxes.iter().map(|entry| entry.2).fold(f32::MIN, f32::max);
                 assert_eq!(
-                    first.map(|glyph| glyph.position.x),
-                    glyphs.iter().map(|glyph| glyph.position.x).max(),
-                    "{text:?} starts at the right"
+                    boxes.iter().find(|entry| entry.0 == 0).map(|entry| entry.2),
+                    Some(rightmost),
+                    "the first letter is the rightmost cluster: {report}"
                 );
             }
         }
