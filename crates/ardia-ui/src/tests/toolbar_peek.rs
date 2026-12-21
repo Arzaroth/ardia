@@ -412,3 +412,83 @@ fn the_floating_command_bar_leaves_a_scroll_compacted_toolbar_and_page_still(
         }
     }
 }
+
+#[gpui::test]
+fn repeated_interrupted_glides_return_the_page_to_its_resting_frame_at_every_scale(
+    cx: &mut TestAppContext,
+) {
+    for scale in [1.0_f32, 1.5, 2.0] {
+        let _stepped = SteppedClock::start();
+        let browser = Browser::open(cx);
+        let tab = browser.active();
+        browser.host.set_native_views(
+            tab.clone(),
+            Some(ardia_engine::NativeViewHandle(
+                0x4200_0300 as *mut std::ffi::c_void,
+            )),
+            None,
+        );
+        browser.visual(cx).simulate_scale_factor_change(scale);
+        browser.patch(
+            cx,
+            SettingsPatch::new().set("hideToolbarWhileScrolling", true),
+        );
+        let settle = |cx: &mut TestAppContext| {
+            for _ in 0..12 {
+                motion_clock::advance(GLIDE / 4);
+                cx.in_window(browser.handle.into(), |_, window, cx| {
+                    window.simulate_next_frame(cx)
+                });
+                cx.run_until_parked();
+            }
+            page_frame(&browser, cx)
+        };
+        let shown = settle(cx);
+        let toolbar = browser.drawn(cx, "toolbar");
+        browser.host.scroll_toolbar_down(&tab);
+        cx.run_until_parked();
+        let collapsed = settle(cx);
+        browser.host.reveal_toolbar(&tab);
+        cx.run_until_parked();
+        assert_eq!(settle(cx), shown, "scale {scale}");
+        assert!(
+            shown.shown_top >= f32::from(toolbar.bottom()) - 0.01,
+            "scale {scale}"
+        );
+        for round in 0..24_u32 {
+            let reverse_after = GLIDE * (round % 8) / 8;
+            browser.host.scroll_toolbar_down(&tab);
+            cx.run_until_parked();
+            motion_clock::advance(reverse_after);
+            cx.in_window(browser.handle.into(), |_, window, cx| {
+                window.simulate_next_frame(cx)
+            });
+            cx.run_until_parked();
+            if round % 3 == 0 {
+                browser.host.reveal_toolbar(&tab);
+                cx.run_until_parked();
+                motion_clock::advance(GLIDE * (round % 5) / 5);
+                cx.in_window(browser.handle.into(), |_, window, cx| {
+                    window.simulate_next_frame(cx)
+                });
+                cx.run_until_parked();
+                browser.host.scroll_toolbar_down(&tab);
+                cx.run_until_parked();
+            }
+            assert_eq!(
+                settle(cx),
+                collapsed,
+                "scale {scale} round {round} collapsed"
+            );
+            browser.host.reveal_toolbar(&tab);
+            cx.run_until_parked();
+            motion_clock::advance(GLIDE * (round % 7) / 7);
+            cx.in_window(browser.handle.into(), |_, window, cx| {
+                window.simulate_next_frame(cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(settle(cx), shown, "scale {scale} round {round} shown");
+        }
+        browser.remove_window(cx);
+    }
+}
