@@ -175,12 +175,6 @@ impl<T: DesktopTransport> crate::wire_engine::WireTransport for DesktopEngine<T>
 }
 
 impl<T: DesktopTransport> DesktopEngine<T> {
-    pub(crate) fn offer_page_script(&self, script: &str) {
-        if let Err(problem) = crate::BrowserEngine::set_page_script(self, Some(script)) {
-            log::warn!("the engine didn't take the page script: {problem}");
-        }
-    }
-
     fn wire_target(
         &self,
         target: crate::wire_engine::WireTarget,
@@ -1093,7 +1087,7 @@ mod tests {
     fn page_channel_commands_keep_the_shapes_macos_answers() {
         let s = setup(true);
         let key = key_of(&s);
-        s.engine.offer_page_script("(function (post) {})");
+        crate::offer_page_script(&s.engine, "(function (post) {})");
         assert_eq!(
             last(&s.host).1,
             json!({ "op": "setPageScript", "script": "(function (post) {})" })

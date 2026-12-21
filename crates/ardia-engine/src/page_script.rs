@@ -19,6 +19,12 @@ pub const LINUX_PAGE_SCRIPT: &str = page_script!("{ peek: true, theme: true }");
 pub const WINDOWS_PAGE_SCRIPT: &str =
     page_script!("{ peek: true, theme: true, passwordReveal: true }");
 
+pub fn offer_page_script(engine: &dyn crate::BrowserEngine, script: &str) {
+    if let Err(problem) = engine.set_page_script(Some(script)) {
+        log::warn!("the engine didn't take the page script: {problem}");
+    }
+}
+
 pub fn page_script_block(start: &str, end: &str) -> &'static str {
     let line_start = |at: usize| {
         PAGE_SCRIPT[..at]

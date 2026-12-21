@@ -15,7 +15,7 @@ pub type WindowsEngine = DesktopEngine<ApiTransport>;
 #[allow(clippy::missing_safety_doc)]
 pub unsafe fn from_api(api: *const ArdiaEngineApi) -> EngineResult<WindowsEngine> {
     let engine = DesktopEngine::new(unsafe { ApiTransport::new(api, EngineBackend::Windows) }?)?;
-    engine.offer_page_script(crate::WINDOWS_PAGE_SCRIPT);
+    crate::offer_page_script(&engine, crate::WINDOWS_PAGE_SCRIPT);
     Ok(engine)
 }
 

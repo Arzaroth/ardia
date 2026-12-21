@@ -14,6 +14,6 @@ pub unsafe fn from_api(api: *const ArdiaEngineApi) -> EngineResult<LinuxEngine> 
         return Err(EngineError::WrongThread);
     }
     let engine = DesktopEngine::new(unsafe { ApiTransport::new(api, EngineBackend::Linux) }?)?;
-    engine.offer_page_script(crate::LINUX_PAGE_SCRIPT);
+    crate::offer_page_script(&engine, crate::LINUX_PAGE_SCRIPT);
     Ok(engine)
 }
