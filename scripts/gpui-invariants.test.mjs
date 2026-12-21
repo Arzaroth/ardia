@@ -5473,13 +5473,24 @@ function checkWindowsA11yReleasedOnDestroy(source) {
   const destroy = functionBody(production(source(`${windows}/events.rs`)), "handle_destroy_msg") ?? "";
   assert.match(destroy, /^\{\s*release_a11y\(&self\.state\.a11y,\s*handle\);/,
     "WM_DESTROY must drop the AccessKit adapter before anything else, or UI Automation reaches accesskit_windows' ClientToScreen unwrap on a dead HWND and aborts the app (#12842)");
-  const release = functionBody(production(source(`${windows}/window.rs`)), "release_a11y") ?? "";
+  const window = production(source(`${windows}/window.rs`));
+  const release = functionBody(window, "release_a11y") ?? "";
   assert.match(release, /\.take\(\)/, "release_a11y must take the adapter out of the window state so its Context drops");
-  assert.match(release, /UiaReturnRawElementProvider\(\s*hwnd,\s*WPARAM\(0\),\s*LPARAM\(0\),\s*None/,
-    "release_a11y must tell UI Automation to release the window's providers");
-  const keepers = files(windows, (path) => path.endsWith(".rs"))
-    .filter((path) => /accesskit_windows::Adapter::new\(/.test(production(source(path))));
-  assert.deepEqual(keepers, [`${windows}/window.rs`], "every accesskit_windows adapter must live in the window state that WM_DESTROY releases");
+  const dropped = release.indexOf("drop(released);");
+  const providersReleased = release.search(/UiaReturnRawElementProvider\(\s*hwnd,\s*WPARAM\(0\),\s*LPARAM\(0\),\s*None/);
+  assert.ok(providersReleased >= 0, "release_a11y must tell UI Automation to release the window's providers");
+  assert.ok(dropped >= 0 && dropped < providersReleased,
+    "release_a11y must drop the adapter before UI Automation releases the providers, or a late UIA call still reaches the dead HWND (#12842)");
+  const constructions = files(windows, (path) => path.endsWith(".rs"))
+    .flatMap((path) => [...production(source(path)).matchAll(/accesskit_windows::Adapter::new\(/g)].map(() => path));
+  assert.deepEqual(constructions, [`${windows}/window.rs`], "exactly one accesskit_windows adapter is built, in the window that WM_DESTROY releases");
+  const fields = files(windows, (path) => path.endsWith(".rs"))
+    .flatMap((path) => [...production(source(path)).matchAll(/:\s*(?:Option<\s*)?accesskit_windows::Adapter\b/g)].map(() => path));
+  assert.deepEqual(fields, [`${windows}/window.rs`], "only A11yState holds an accesskit_windows adapter");
+  assert.match(window, /struct A11yState\s*\{\s*pub\(crate\) adapter: accesskit_windows::Adapter,/, "A11yState owns the adapter");
+  const init = functionBody(window, "a11y_init") ?? "";
+  assert.match(init, /let adapter = accesskit_windows::Adapter::new\([\s\S]*\*self\.state\.a11y\.borrow_mut\(\) = Some\(A11yState \{\s*adapter,/,
+    "a11y_init must move the adapter it builds into the a11y slot that release_a11y empties");
 }
 
 test("a Windows window releases its AccessKit adapter as WM_DESTROY begins", () => {
@@ -5491,6 +5502,14 @@ test("a Windows window releases its AccessKit adapter as WM_DESTROY begins", () 
   assert.throws(() => checkWindowsA11yReleasedOnDestroy((path) => path.endsWith("gpui_windows/src/window.rs")
     ? read(path).replace("None::<&windows::Win32::UI::Accessibility::IRawElementProviderSimple>", "&provider")
     : read(path)), assert.AssertionError);
+  const inWindow = (edit) => (path) => path.endsWith("gpui_windows/src/window.rs") ? edit(read(path)) : read(path);
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy(inWindow((text) => text
+    .replace("    drop(released);\n    unsafe {\n        windows::Win32::UI::Accessibility::UiaReturnRawElementProvider(", "    unsafe {\n        windows::Win32::UI::Accessibility::UiaReturnRawElementProvider(")
+    .replace("            None::<&windows::Win32::UI::Accessibility::IRawElementProviderSimple>,\n        );\n    }\n    true", "            None::<&windows::Win32::UI::Accessibility::IRawElementProviderSimple>,\n        );\n    }\n    drop(released);\n    true"))), assert.AssertionError);
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy(inWindow((text) => text
+    .replace("        let activation_handler = A11yActivationHandler {\n            callback: callbacks.activation,", "        let kept = accesskit_windows::Adapter::new(accesskit_windows::HWND(self.0.hwnd.0), is_focused, A11yActionHandler(Box::new(|_| {})));\n        std::mem::forget(kept);\n        let activation_handler = A11yActivationHandler {\n            callback: callbacks.activation,"))), assert.AssertionError);
+  assert.throws(() => checkWindowsA11yReleasedOnDestroy(inWindow((text) => text
+    .replace("pub(crate) struct A11yActivationHandler {", "pub(crate) struct KeptAdapter {\n    adapter: accesskit_windows::Adapter,\n}\n\npub(crate) struct A11yActivationHandler {"))), assert.AssertionError);
 });
 
 test("every DirectWrite glyph run is placed by its bidi level, so right-to-left text runs from its end (#12818)", () => {
