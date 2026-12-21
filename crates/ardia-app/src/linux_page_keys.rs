@@ -233,8 +233,6 @@ const CHROMIUM_KEEPS_KEYS: &[(u16, Modifiers)] = &[
     (0x53, CTRL),
     (0x76, BARE),
     (0x74, CTRL),
-    (0x6B, CTRL),
-    (0x6D, CTRL),
 ];
 
 pub fn chromium_keeps_key(event: &KeyEvent) -> bool {

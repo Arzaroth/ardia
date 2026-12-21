@@ -6338,17 +6338,25 @@ mod tests {
         let engine_window = h.app.engine_window(&h.window).expect("attached");
         let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
         h.app.take_effects();
-        let handle = |event: &KeyEvent| {
-            ardia_engine::HostPolicy::handle_key(&policy, engine_window, event)
-        };
+        let handle =
+            |event: &KeyEvent| ardia_engine::HostPolicy::handle_key(&policy, engine_window, event);
         for (event, what) in [
             (press(0x4B, "k", ctrl), "Ctrl+K, Chromium's search box"),
             (press(0x75, "", shift), "Shift+F6"),
             (press(0x70, "", Modifiers::NONE), "F1, Chromium's help tab"),
             (press(0x79, "", Modifiers::NONE), "F10"),
-            (press(0x73, "", ctrl), "Ctrl+F4, which closes Chromium's tab"),
-            (press(0x24, "", Modifiers::OPTION), "Alt+Home, Chromium's home page"),
-            (press(0x46, "f", Modifiers::OPTION), "Alt+F, Chromium's menu"),
+            (
+                press(0x73, "", ctrl),
+                "Ctrl+F4, which closes Chromium's tab",
+            ),
+            (
+                press(0x24, "", Modifiers::OPTION),
+                "Alt+Home, Chromium's home page",
+            ),
+            (
+                press(0x46, "f", Modifiers::OPTION),
+                "Alt+F, Chromium's menu",
+            ),
         ] {
             assert!(
                 handle(&event),
@@ -6374,8 +6382,6 @@ mod tests {
             (press(0x45, "e", ctrl), "Ctrl+E"),
             (press(0x74, "", ctrl), "Ctrl+F5"),
             (press(0x76, "", Modifiers::NONE), "F7"),
-            (press(0x6B, "", ctrl), "Ctrl+numpad plus, Chromium's zoom in"),
-            (press(0x6D, "", ctrl), "Ctrl+numpad minus, Chromium's zoom out"),
             (press(0x43, "\u{441}", ctrl), "Ctrl+C on a Cyrillic layout"),
             (press(0x4B, "k", Modifiers::NONE), "a plain K"),
             (press(0x10, "", shift), "Shift alone"),
