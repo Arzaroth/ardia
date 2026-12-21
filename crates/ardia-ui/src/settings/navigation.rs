@@ -1,4 +1,30 @@
 use super::rows::{Pane, Row};
+use crate::msg::Msg;
+use crate::primitives::controls::NavigationCapsule;
+use gpui::SharedString;
+
+impl super::SettingsWindowView {
+    pub(super) fn navigation(&self) -> NavigationCapsule {
+        let p = self.look.p;
+        NavigationCapsule {
+            id: "settings-navigation",
+            p,
+            labels: ["Back", "Forward"],
+            enabled: [self.can_go_back(), self.can_go_forward()],
+            on_navigate: std::rc::Rc::new({
+                let emit = self.emit.clone();
+                move |index, window, cx| {
+                    let command = if index == 0 {
+                        "settings:back"
+                    } else {
+                        "settings:forward"
+                    };
+                    emit.send(Msg::Command(SharedString::new_static(command)), window, cx);
+                }
+            }),
+        }
+    }
+}
 
 impl Pane {
     pub const fn tint(self) -> ardia_theme::ProfileColor {

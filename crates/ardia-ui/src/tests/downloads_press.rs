@@ -303,6 +303,7 @@ fn a_press_on_the_close_confirmation_dialog_keeps_the_downloads_panel_open(
 type Surface = (String, Option<[[f32; 2]; 3]>, [f32; 4]);
 
 fn downloads_surfaces(cx: &mut TestAppContext, glass: bool) -> Vec<Surface> {
+    let _mac = super::support::DrawnPlatform::on(cx, ardia_state::shortcuts::Platform::Mac);
     let browser = Browser::open(cx);
     let mut visual = browser.visual(cx);
     visual.set_composites_visual_effects(true);
@@ -633,6 +634,7 @@ fn downloads_at_the_window_corner_keep_their_rounded_edge(cx: &mut TestAppContex
 
 #[gpui::test]
 fn the_header_downloads_arrow_points_at_its_button_clear_of_the_corner(cx: &mut TestAppContext) {
+    let _mac = super::support::DrawnPlatform::on(cx, ardia_state::shortcuts::Platform::Mac);
     let browser = Browser::open(cx);
     let mut visual = browser.visual(cx);
     visual.set_composites_visual_effects(true);

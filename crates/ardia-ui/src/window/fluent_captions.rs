@@ -2,19 +2,19 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use ardia_state::shortcuts::Platform;
-use gpui::{
-    AnyElement, App, Hsla, IntoElement, ParentElement, Styled, Window, canvas, div, prelude::*,
-};
+use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, Window, canvas, div, prelude::*};
 
+use crate::look::Palette;
 use crate::primitives::a11y::Accessible;
 use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
 use crate::window::caption_buttons::{
-    CloseWith, Control, WindowFrame, close_hover_fill, close_pressed_fill, press_caption,
+    CloseWith, Control, MenuLook, WindowFrame, close_hover_fill, close_pressed_fill, press_caption,
 };
 use crate::window::chrome::Chrome;
 
 pub const BUTTON_WIDTH: f32 = 46.0;
+pub const WIDTH: f32 = BUTTON_WIDTH * 3.0;
 pub const BUTTON_HEIGHT: f32 = 32.0;
 pub const GLYPH_SIZE: f32 = 10.0;
 pub const REVEAL_BAND: f32 = 6.0;
@@ -29,6 +29,19 @@ struct Reveal {
 
 thread_local! {
     static REVEALED: RefCell<HashMap<gpui::WindowId, Reveal>> = RefCell::new(HashMap::new());
+}
+
+pub fn menu_button(center: [f32; 2]) -> (MenuLook, [f32; 2]) {
+    let size = ardia_theme::tokens::icon_button::TOOLBAR;
+    let look = MenuLook {
+        icon: crate::primitives::icons::Icon::Ellipsis,
+        size: size.box_size,
+        height: size.box_size,
+        radius: ardia_theme::tokens::radius::control(),
+        glyph: size.glyph,
+    };
+    let left_edge = ardia_theme::layout::sidebar::INSET;
+    (look, [left_edge + size.box_size / 2.0, center[1]])
 }
 
 pub fn wanted(platform: Platform, frame: WindowFrame) -> bool {
@@ -91,8 +104,7 @@ pub fn controls(maximized: bool) -> [Control; 3] {
 }
 
 pub fn strip_rect(viewport_width: f32) -> crate::window::layout::Rect {
-    let width = BUTTON_WIDTH * 3.0;
-    crate::window::layout::Rect::new(viewport_width - width, 0.0, width, BUTTON_HEIGHT)
+    crate::window::layout::Rect::new(viewport_width - WIDTH, 0.0, WIDTH, BUTTON_HEIGHT)
 }
 
 fn fills(dark: bool) -> (Hsla, Hsla) {
@@ -113,45 +125,63 @@ fn fills(dark: bool) -> (Hsla, Hsla) {
     }
 }
 
-fn button(control: Control, c: &Chrome, close_with: CloseWith) -> AnyElement {
+fn button(control: Control, p: &Palette, close_with: CloseWith) -> AnyElement {
     let selector = control.selector();
     let close = matches!(control, Control::Close);
     let (hover, pressed) = if close {
         (close_hover_fill(), close_pressed_fill())
     } else {
-        fills(c.p.dark)
+        fills(p.dark)
     };
     let lit = hsla(ardia_theme::tokens::system::WINDOWS_CLOSE_INK);
-    let ink = c.p.text;
-    let button = div()
-        .id(selector)
-        .debug_selector(move || format!("fluent-{selector}"))
-        .group(selector)
-        .w(px(BUTTON_WIDTH))
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
+    let symbol = div()
+        .id("caption-glyph")
         .font_family(GLYPH_FONT)
         .text_size(px(GLYPH_SIZE))
-        .text_color(ink)
-        .hover(move |style| {
-            let style = style.bg(hover);
-            if close { style.text_color(lit) } else { style }
-        })
-        .active(move |style| {
-            let style = style.bg(pressed);
-            if close { style.text_color(lit) } else { style }
-        })
-        .a11y_button(control.label())
-        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
-            press_caption(control, &close_with, window, cx)
+        .text_color(p.text)
+        .when(close, |symbol| {
+            symbol
+                .group_hover(selector, move |style| style.text_color(lit))
+                .group_active(selector, move |style| style.text_color(lit))
         })
         .child(glyph(control));
+    let button = crate::primitives::controls::IconButton::toolbar_surface_on(
+        div(),
+        selector,
+        control.label(),
+        BUTTON_WIDTH,
+        0.0,
+        false,
+        (hover, pressed),
+    )
+    .debug_selector(move || format!("fluent-{selector}"))
+    .h_full()
+    .group(selector)
+    .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+        press_caption(control, &close_with, window, cx)
+    })
+    .child(symbol);
     match control.area() {
         Some(area) => button.window_control_area(area).into_any_element(),
         None => button.into_any_element(),
     }
+}
+
+pub(super) fn buttons(p: &Palette, maximized: bool, height: f32, close: CloseWith) -> AnyElement {
+    div()
+        .absolute()
+        .right_0()
+        .top_0()
+        .w(px(WIDTH))
+        .h(px(height))
+        .occlude()
+        .flex()
+        .children(
+            controls(maximized)
+                .into_iter()
+                .map(|control| button(control, p, std::rc::Rc::clone(&close))),
+        )
+        .into_any_element()
 }
 
 fn spoken_only(
@@ -167,7 +197,6 @@ fn spoken_only(
         .top(px(rect.y))
         .w(px(rect.w))
         .h(px(REVEAL_BAND))
-        .occlude()
         .flex()
         .children(
             controls(maximized)
@@ -188,8 +217,54 @@ fn spoken_only(
         .into_any_element()
 }
 
-pub fn strip(c: &Chrome, maximized: bool, window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
-    let viewport = f32::from(window.viewport_size().width);
+pub(super) fn reserve_title_bar(layout: &mut super::layout::ChromeLayout, window: &Window) {
+    if super::caption_buttons::platform() != Platform::Windows || !revealed(window) {
+        return;
+    }
+    if layout.page_full_screen
+        || layout.window_frame.full_screen
+        || layout.layout == ardia_state::model::EffectiveLayout::TopStrip
+    {
+        forget(window.window_handle().window_id());
+        return;
+    }
+    layout.card = crate::sidebar::tab_strip::peeked_card(layout.card, BUTTON_HEIGHT);
+}
+
+pub fn strip(
+    c: &Chrome,
+    maximized: bool,
+    window: &mut Window,
+    strip_cover: f32,
+) -> Vec<AnyElement> {
+    let close_with = crate::window::caption_buttons::closes_the_browser_window(c);
+    if c.layout.layout == ardia_state::model::EffectiveLayout::TopStrip {
+        if let Some(band) = crate::sidebar::tab_strip::strip_band(c.layout, strip_cover) {
+            return vec![
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(WIDTH))
+                    .h(px(strip_cover))
+                    .overflow_hidden()
+                    .child(buttons(c.p, maximized, band.rect.h, close_with))
+                    .into_any_element(),
+            ];
+        }
+        return vec![spoken_only(
+            strip_rect(c.layout.width),
+            maximized,
+            close_with,
+        )];
+    }
+    let viewport = crate::scale::points(window.viewport_size().width);
+    let left = c
+        .layout
+        .sidebar
+        .filter(|_| !c.layout.trailing)
+        .map_or(0.0, |sidebar| sidebar.right())
+        .clamp(0.0, (viewport - WIDTH).max(0.0));
     let rect = strip_rect(viewport);
     let shown = revealed(window);
     let watcher = canvas(
@@ -197,7 +272,7 @@ pub fn strip(c: &Chrome, maximized: bool, window: &mut Window, _cx: &mut App) ->
         move |_, _, window, _| {
             let over_strip = move |position: gpui::Point<gpui::Pixels>| {
                 let (x, y) = crate::scale::logical_point(position);
-                x >= rect.x && y <= rect.y + rect.h
+                x >= left && x <= viewport && y <= BUTTON_HEIGHT
             };
             window.on_mouse_event(move |event: &gpui::MouseExitEvent, phase, window, cx| {
                 if phase != gpui::DispatchPhase::Capture {
@@ -223,8 +298,8 @@ pub fn strip(c: &Chrome, maximized: bool, window: &mut Window, _cx: &mut App) ->
                 if phase != gpui::DispatchPhase::Capture {
                     return;
                 }
-                let (_, y) = crate::scale::logical_point(event.position);
-                if y <= REVEAL_BAND && event.pressed_button.is_none() {
+                let (x, y) = crate::scale::logical_point(event.position);
+                if x >= left && y <= REVEAL_BAND && event.pressed_button.is_none() {
                     moved_inside(window);
                     reveal(window, true);
                 } else if over_strip(event.position) {
@@ -238,7 +313,6 @@ pub fn strip(c: &Chrome, maximized: bool, window: &mut Window, _cx: &mut App) ->
     .absolute()
     .size_0()
     .into_any_element();
-    let close_with = crate::window::caption_buttons::closes_the_browser_window(c);
     if !shown {
         return vec![watcher, spoken_only(rect, maximized, close_with)];
     }
@@ -246,20 +320,22 @@ pub fn strip(c: &Chrome, maximized: bool, window: &mut Window, _cx: &mut App) ->
         .id("fluent-captions")
         .debug_selector(|| "fluent-captions".into())
         .absolute()
-        .left(px(rect.x))
-        .top(px(rect.y))
-        .w(px(rect.w))
-        .h(px(rect.h))
-        .flex()
-        .bg(c.p.card.opacity(1.0))
-        .rounded_bl(px(c.layout.frame.radius))
+        .left(px(left))
+        .right_0()
+        .top_0()
+        .h(px(BUTTON_HEIGHT))
+        .when(c.layout.trailing || c.layout.peek.is_some(), |bar| {
+            bar.bg(crate::primitives::controls::flyout_fill(c.p))
+        })
         .occlude()
-        .child(crate::content::web_slot::page_hole(c.layout.frame.radius))
-        .children(
-            controls(maximized)
-                .into_iter()
-                .map(|control| button(control, c, std::rc::Rc::clone(&close_with))),
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .right(px(WIDTH))
+                .window_control_area(gpui::WindowControlArea::Drag),
         )
+        .child(buttons(c.p, maximized, BUTTON_HEIGHT, close_with))
         .into_any_element();
     vec![watcher, strip]
 }

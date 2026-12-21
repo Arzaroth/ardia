@@ -17,6 +17,8 @@ pub(crate) struct NavigationCapsule {
 impl RenderOnce for NavigationCapsule {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let size = icon_button::TOOLBAR;
+        let windows =
+            crate::window::caption_buttons::platform() == ardia_state::shortcuts::Platform::Windows;
         let height = size.box_size + 2. * space::XS;
         #[cfg(target_os = "macos")]
         if self.p.glass {
@@ -54,7 +56,7 @@ impl RenderOnce for NavigationCapsule {
                     IconButton::new((self.id, index), glyph, &self.p)
                         .selector(selector)
                         .size(size)
-                        .capsule()
+                        .when(!windows, |button| button.capsule())
                         .disabled(!self.enabled[index])
                         .tooltip(self.labels[index], &self.p)
                         .on_click(move |_, window, cx| navigate(index, window, cx)),
@@ -63,8 +65,9 @@ impl RenderOnce for NavigationCapsule {
         div()
             .flex_none()
             .flex()
-            .rounded_full()
-            .bg(self.p.prompt_fill)
+            .when(!windows, |group| {
+                group.rounded_full().bg(self.p.prompt_fill)
+            })
             .child(button(0, Icon::ChevronLeft, "settings-back"))
             .child(button(1, Icon::ChevronRight, "settings-forward"))
             .into_any_element()

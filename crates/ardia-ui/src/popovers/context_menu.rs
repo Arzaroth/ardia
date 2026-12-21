@@ -20,7 +20,10 @@ use crate::primitives::list::wrapped_step;
 use crate::window::chrome::Chrome;
 
 pub const MENU_WIDTH: f32 = 240.0;
-const SUBMENU_OVERLAP: f32 = 4.0;
+fn submenu_step() -> f32 {
+    MENU_WIDTH - crate::primitives::controls::submenu_overlap()
+}
+
 const HEADER_HEIGHT: f32 = 24.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1319,7 +1322,7 @@ fn sync_scrolls(
 }
 
 fn stacked_levels(lefts: &[f32]) -> Vec<bool> {
-    let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
+    let step = submenu_step();
     lefts
         .iter()
         .enumerate()
@@ -1422,7 +1425,7 @@ fn submenu_lefts(anchor_x: f32, viewport: f32, scale: f32, depths: usize) -> Vec
     let lo = margin;
     let hi = (viewport - margin - width).max(lo);
     let root_left = anchor_x.clamp(lo, hi);
-    let step = (MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP) * scale;
+    let step = submenu_step() * scale;
     let fits = |left: f32| left >= lo && left <= hi;
     let mut parent = root_left;
     let mut leftward: Option<bool> = None;
@@ -2474,7 +2477,7 @@ mod key_tests {
         }
         let from_left = drawn_submenus(0.0, 500.0, 1.0, 3);
         assert!(from_left.windows(2).all(|p| p[1] >= p[0]));
-        let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
+        let step = submenu_step();
         assert_eq!(submenu_lefts(40.0, 1200.0, 1.0, 2), vec![step, step * 2.0]);
         assert_eq!(submenu_lefts(940.0, 1200.0, 1.0, 1), vec![-step]);
         assert!(submenu_lefts(8.0, 300.0, 1.0, 1)[0] > 0.0);

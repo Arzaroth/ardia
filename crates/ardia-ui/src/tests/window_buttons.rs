@@ -95,6 +95,69 @@ fn sidebar_right(browser: &Browser, cx: &mut TestAppContext) -> Pixels {
 }
 
 #[gpui::test]
+fn windows_reveals_a_draggable_row_without_covering_the_page(cx: &mut TestAppContext) {
+    use crate::window::fluent_captions::{BUTTON_HEIGHT, BUTTON_WIDTH};
+    use gpui::{point, px};
+
+    let _windows = super::support::DrawnPlatform::on(cx, Platform::Windows);
+    let browser = Browser::open(cx);
+    browser.new_tab(cx, "https://example.com/");
+    set(&browser, cx, "addressBar", "sidebar");
+    let menu = browser.drawn(cx, "app-menu");
+    let toggle = browser.drawn(cx, "arc-sidebar-toggle");
+    assert_eq!(toggle.center().y, menu.center().y);
+    assert!((px(0.)..=px(6.)).contains(&(toggle.left() - menu.right())));
+    let move_to = |cx: &mut TestAppContext, x, y| {
+        browser
+            .visual(cx)
+            .simulate_mouse_move(point(px(x), px(y)), None, gpui::Modifiers::none());
+        browser.redraw(cx);
+    };
+    for hidden in [false, true] {
+        hide_sidebar(&browser, cx, hidden);
+        let page = page_rect(&browser, cx);
+        assert!(browser.bounds(cx, "fluent-captions").is_none());
+        move_to(cx, 620., 2.);
+        let bar = browser.drawn(cx, "fluent-captions");
+        assert_eq!(bar.size.height, px(BUTTON_HEIGHT));
+        assert!(bar.bottom() <= page_rect(&browser, cx).top());
+        assert_eq!(page.bottom(), page_rect(&browser, cx).bottom());
+        move_to(cx, 720., 21.);
+        let close = browser.drawn(cx, "fluent-caption-close");
+        assert_eq!(close.right(), bar.right());
+        assert_eq!(close.size.width, px(BUTTON_WIDTH));
+        move_to(cx, 720., 100.);
+        assert!(browser.bounds(cx, "fluent-captions").is_none());
+        assert_eq!(page, page_rect(&browser, cx));
+    }
+}
+
+#[gpui::test]
+fn windows_settings_navigation_and_captions_share_one_row(cx: &mut TestAppContext) {
+    let _windows = super::support::DrawnPlatform::on(cx, Platform::Windows);
+    let (_host, settings) = super::support::open_settings(cx);
+    let mut visual = VisualTestContext::from_window(settings.into(), cx);
+    visual.run_until_parked();
+    let mut previous = visual.debug_bounds("settings-back").unwrap();
+    for name in [
+        "settings-forward",
+        "settings-title",
+        "fluent-caption-minimize",
+        "fluent-caption-maximize",
+        "fluent-caption-close",
+    ] {
+        let next = visual.debug_bounds(name).unwrap();
+        assert!(previous.right() <= next.left(), "{name}");
+        assert_eq!(next.center().y, previous.center().y, "{name}");
+        previous = next;
+    }
+    assert_eq!(
+        previous.right(),
+        visual.debug_bounds("settings-toolbar").unwrap().right()
+    );
+}
+
+#[gpui::test]
 fn linux_sidebar_top_row_follows_each_window_buttons_style(cx: &mut TestAppContext) {
     let _linux = DrawnAsLinux::on();
     let browser = Browser::open(cx);

@@ -31,6 +31,9 @@ pub fn button(
         .on_click(move |event, window, cx| {
             let at = match event {
                 gpui::ClickEvent::Keyboard(_) => keyboard_anchor(),
+                _ if crate::window::caption_buttons::platform() == Platform::Windows => {
+                    keyboard_anchor()
+                }
                 _ => event.position(),
             };
             emit.send(Msg::Menu(Some((MenuTarget::App, at))), window, cx)

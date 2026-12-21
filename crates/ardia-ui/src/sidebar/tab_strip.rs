@@ -4293,6 +4293,13 @@ pub fn strip_tabs_left(
 ) -> f32 {
     let frame = layout.window_frame;
     let peeking = layout.strip.is_none();
+    if platform == ardia_state::shortcuts::Platform::Windows {
+        let (menu, center) = crate::window::fluent_captions::menu_button(
+            ardia_theme::layout::lights::TOP_STRIP_CENTER,
+        );
+        return (center[0] + menu.size / 2.0 + crate::sidebar::strip_layout::LIGHTS_GAP)
+            .max(first_tab_clear_of_card(layout, rect));
+    }
     if !insets::strip_keeps_light_slot(platform, frame, peeking) {
         strip_left(frame.with_full_screen(true), false)
     } else {
@@ -4345,7 +4352,12 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
         crate::sidebar::update_button::Fit::Label
     };
     let update = crate::sidebar::update_button::update_button(c, fit);
-    let controls = 96.0
+    let profile_room = if crate::sidebar::header::indicator_wanted(c) {
+        PROFILE_ROOM
+    } else {
+        0.0
+    };
+    let controls = profile_room
         + downloads * (CONTROLS_GAP + crate::sidebar::header::DOWNLOADS_SIZE)
         + if update.is_some() {
             CONTROLS_GAP + crate::sidebar::update_button::width(c, fit)
@@ -4836,6 +4848,10 @@ mod tests {
                                 continue;
                             }
                             let drawn_right = shown.last().map_or(0.0, |last| {
+                                if platform == Platform::Windows {
+                                    return ardia_theme::layout::sidebar::INSET
+                                        + ardia_theme::tokens::icon_button::TOOLBAR.box_size;
+                                }
                                 let width = if *last == Control::Menu {
                                     caption_metrics_of(platform).button
                                 } else {

@@ -63,6 +63,8 @@ pub const FULL_SCREEN_TOGGLE_X: f32 = 29.0;
 pub fn toggle_x(window_full_screen: bool) -> f32 {
     if window_full_screen {
         FULL_SCREEN_TOGGLE_X
+    } else if crate::window::caption_buttons::platform() == Platform::Windows {
+        sidebar::INSET + TOOLS_PLATE / 2.0 + TOOLS_PITCH
     } else if crate::window::caption_buttons::platform() == Platform::Mac {
         TOOLS_TOGGLE_X.max(mac_lights_end() + TOOLS_PLATE / 2.0)
     } else {
@@ -1025,12 +1027,27 @@ mod tests {
         );
         assert_eq!(step, TOOLS_PITCH);
         let (default_width, _) = nav_buttons_fitting(190.0, true, false);
-        assert_eq!(
-            default_width,
-            vec![HeaderButton::Back, HeaderButton::Reload]
-        );
-        let (narrow, _) = nav_buttons_fitting(160.0, true, false);
-        assert_eq!(narrow, vec![HeaderButton::Reload]);
+        if crate::window::caption_buttons::platform() == Platform::Windows {
+            assert_eq!(
+                default_width,
+                vec![
+                    HeaderButton::Back,
+                    HeaderButton::Forward,
+                    HeaderButton::Reload
+                ]
+            );
+            assert_eq!(
+                nav_buttons_fitting(160.0, true, false).0,
+                vec![HeaderButton::Back, HeaderButton::Reload]
+            );
+        } else {
+            assert_eq!(
+                default_width,
+                vec![HeaderButton::Back, HeaderButton::Reload]
+            );
+            let (narrow, _) = nav_buttons_fitting(160.0, true, false);
+            assert_eq!(narrow, vec![HeaderButton::Reload]);
+        }
         let (without_toggle, _) = nav_buttons_fitting(160.0, false, false);
         assert_eq!(
             without_toggle,
@@ -1073,27 +1090,28 @@ mod tests {
 
     #[test]
     fn the_sidebar_button_keeps_its_plate_and_back_stays_clear_of_it() {
+        let toggle = toggle_x(false);
         for width in (150..=320).map(|w| w as f32) {
             let (buttons, step) = nav_buttons_fitting(width, true, false);
             if buttons.is_empty() {
                 continue;
             }
             let back = nav_last_center(width) - (buttons.len() - 1) as f32 * step;
-            let plate = nav_plate(step, Some(back - TOOLS_TOGGLE_X));
+            let plate = nav_plate(step, Some(back - toggle));
             assert!(
-                back - plate / 2.0 >= TOOLS_TOGGLE_X + TOOLS_PLATE / 2.0 - 0.001,
+                back - plate / 2.0 >= toggle + TOOLS_PLATE / 2.0 - 0.001,
                 "back plate overlaps the sidebar button at {width}pt"
             );
             assert!(plate <= step, "nav plates overlap at {width}pt");
         }
         let (_, step) = nav_buttons_fitting(190.0, true, false);
         let back = nav_last_center(190.0) - step;
-        assert_eq!(nav_plate(step, Some(back - TOOLS_TOGGLE_X)), TOOLS_PLATE);
+        assert_eq!(nav_plate(step, Some(back - toggle)), TOOLS_PLATE);
     }
 
     #[test]
     fn the_sidebar_toggle_moves_into_the_lights_gap_in_full_screen() {
-        assert_eq!(toggle_x(false), 102.75);
+        assert!(toggle_x(false) > toggle_x(true));
         assert_eq!(toggle_x(true), 29.0);
         let (full, _) = nav_buttons_fitting(160.0, true, true);
         assert_eq!(full.len(), 3);
@@ -1109,6 +1127,11 @@ mod tests {
             let _platform = crate::tests::support::DrawnPlatform::on(cx, platform);
             crate::scale::for_each_test_scale(|scale| {
                 assert_eq!(toggle_x(true), 29.0);
+                if platform == Platform::Windows {
+                    let (_, menu) = crate::window::fluent_captions::menu_button(lights::ARC_CENTER);
+                    assert_eq!(toggle_x(false), menu[0] + TOOLS_PITCH);
+                    return;
+                }
                 if platform != Platform::Mac {
                     assert_eq!(toggle_x(false), 102.75);
                     assert_eq!(nav_left_bound(false, false), 63.75);

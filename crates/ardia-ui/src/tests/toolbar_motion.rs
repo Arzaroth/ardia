@@ -79,7 +79,7 @@ fn the_url_field_glides_as_caption_buttons_move_to_the_corner(cx: &mut TestAppCo
                 });
                 let case = format!("{desktop}, {layout:?}, hiding={hiding}");
                 let moves = match platform {
-                    Platform::Windows => true,
+                    Platform::Windows => false,
                     Platform::Linux => left || layout == TabLayout::Top,
                     Platform::Mac => false,
                 };

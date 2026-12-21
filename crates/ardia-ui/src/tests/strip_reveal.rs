@@ -315,6 +315,34 @@ fn auto_hidden_top_strip_with_open_peek(cx: &mut TestAppContext) -> Browser {
 }
 
 #[gpui::test]
+fn windows_top_right_reveals_hidden_tabs_and_their_window_buttons(cx: &mut TestAppContext) {
+    use ardia_state::settings::SettingsPatch;
+    use gpui::{Modifiers, point, px};
+
+    let _windows = super::support::DrawnPlatform::on(cx, ardia_state::shortcuts::Platform::Windows);
+    let browser = Browser::open(cx);
+    browser.set_tab_layout(cx, TabLayout::Top);
+    browser.patch(cx, SettingsPatch::new().set("autoHideTabs", true));
+    land_the_hidden_strip(&browser, cx);
+    let edge = browser.drawn(cx, "strip-peek-edge");
+    assert!(browser.bounds(cx, "fluent-caption-close").is_none());
+    browser.visual(cx).simulate_mouse_move(
+        point(edge.right() - px(20.), px(2.)),
+        None,
+        Modifiers::none(),
+    );
+    settle(&browser, cx);
+    let close = browser.drawn(cx, "fluent-caption-close");
+    assert_eq!(close.right(), edge.right());
+    assert!(browser.drawn(cx, "strip-peek").contains(&close.center()));
+    assert!(
+        browser.drawn(cx, "tab-strip-clip").right()
+            <= browser.drawn(cx, "fluent-caption-minimize").left()
+    );
+    motion_clock::run_freely();
+}
+
+#[gpui::test]
 fn leaving_the_window_through_the_top_edge_starts_closing_the_peeked_strip(
     cx: &mut TestAppContext,
 ) {

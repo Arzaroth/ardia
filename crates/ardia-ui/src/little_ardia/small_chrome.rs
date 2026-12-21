@@ -57,8 +57,16 @@ pub const fn small_window_frame(dark: bool) -> SmallWindowFrame {
     }
 }
 
-pub fn bar_trailing(window_edge_radius: f32) -> f32 {
-    SMALL_INSET.max(window_edge_radius)
+pub fn bar_trailing(c: &crate::window::chrome::Chrome) -> f32 {
+    let inset = SMALL_INSET.max(c.layout.window_edge_radius);
+    if crate::window::fluent_captions::wanted(
+        crate::window::caption_buttons::platform(),
+        c.layout.window_frame,
+    ) {
+        inset + crate::window::fluent_captions::WIDTH
+    } else {
+        inset
+    }
 }
 
 pub fn buttons_width(count: usize) -> f32 {

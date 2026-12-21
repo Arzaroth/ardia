@@ -258,11 +258,9 @@ fn with_the_sidebar_hidden_the_find_bar_clears_the_window_buttons_corner_plate(
             let scene = Scene::open(cx, panes, "sidebar", true);
             let case = format!("{desktop}, {panes:?}");
             let plate = scene.plate(cx);
-            let on_plate = platform == Platform::Windows;
-            assert_eq!(
-                plate.is_some(),
-                on_plate,
-                "{case}: only Windows sits its window buttons on a plate over the page"
+            assert!(
+                plate.is_none(),
+                "{case}: no permanent window controls over the page"
             );
             let cleared: Vec<bool> = scene
                 .bars(cx)
@@ -272,14 +270,10 @@ fn with_the_sidebar_hidden_the_find_bar_clears_the_window_buttons_corner_plate(
                     cleared_of(&format!("{case}, pane {index}"), bar, pane, plate)
                 })
                 .collect();
-            let expected = if on_plate {
-                panes.cleared()
-            } else {
-                vec![false; panes.cleared().len()]
-            };
             assert_eq!(
-                cleared, expected,
-                "{case}: only the pane under the window buttons moves its bar"
+                cleared,
+                vec![false; panes.cleared().len()],
+                "{case}: the find bars stay in their panes"
             );
         }
     }
@@ -370,7 +364,7 @@ fn with_the_sidebar_hidden_the_cast_picker_and_handoff_card_clear_the_corner_pla
         );
         browser.redraw(cx);
         let plate = browser.bounds(cx, "caption-corner-plate");
-        assert_eq!(plate.is_some(), platform == Platform::Windows, "{desktop}");
+        assert!(plate.is_none(), "{desktop}");
         let page_top = browser
             .view(cx, |view| view.layout.map(|layout| layout.page().y))
             .expect("the window is laid out");
@@ -405,9 +399,7 @@ fn with_the_sidebar_hidden_the_cast_picker_and_handoff_card_clear_the_corner_pla
 }
 
 #[gpui::test]
-fn toasts_clear_the_corner_plate_only_once_a_narrow_page_puts_them_under_it(
-    cx: &mut TestAppContext,
-) {
+fn toasts_keep_their_margin_on_narrow_and_wide_windows(cx: &mut TestAppContext) {
     use ardia_state::windows::{Toast, ToastKind};
     use ardia_theme::layout::panel::POPOVER_MARGIN;
     let [(desktop, platform, buttons), ..] = desktops();
@@ -431,45 +423,23 @@ fn toasts_clear_the_corner_plate_only_once_a_narrow_page_puts_them_under_it(
         },
     );
     browser.redraw(cx);
-    for (width, under) in [(1280.0, false), (560.0, true)] {
+    for width in [1280.0, 560.0] {
         gpui::VisualTestContext::from_window(browser.handle.into(), cx)
             .simulate_resize(gpui::size(gpui::px(width), gpui::px(700.0)));
         browser.redraw(cx);
         let case = format!("{desktop}, {width} pt wide");
-        let plate = scene.plate(cx).expect("the window buttons sit on a plate");
+        assert!(scene.plate(cx).is_none());
         let toast = browser
             .bounds(cx, "toast")
             .unwrap_or_else(|| panic!("{case}: the toast shows"));
         let page_top = f32::from(scene.page(cx).top());
-        let [left, top, right, bottom] = points(toast);
-        let [plate_left, plate_top, plate_right, plate_bottom] = points(plate);
-        let wide = right.min(plate_right) - left.max(plate_left);
-        let tall = bottom.min(plate_bottom) - top.max(plate_top);
+        let [left, top, right, _] = points(toast);
+        assert!(left >= 0.0 && right <= width, "{case}");
         assert!(
-            wide <= 0.0 || tall <= 0.0,
-            "{case}: the toast {toast:?} overlaps the corner plate {plate:?} by {wide:.1} x {tall:.1} pt"
-        );
-        assert_eq!(
-            right > plate_left,
-            under,
-            "{case}: {toast:?} beside {plate:?}"
-        );
-        let (edge, gap) = if under {
-            (plate_bottom, lowered_toast_gap())
-        } else {
-            (page_top, POPOVER_MARGIN)
-        };
-        assert!(
-            (top - edge - gap).abs() < 0.5,
-            "{case}: the toast sits {gap} pt under {edge}: {toast:?}"
+            (top - page_top - POPOVER_MARGIN).abs() < 0.5,
+            "{case}: {toast:?}"
         );
     }
-}
-
-fn lowered_toast_gap() -> f32 {
-    ardia_theme::layout::panel::POPOVER_MARGIN
-        .max(crate::popovers::toast_motion::ARRIVE_DROP)
-        .max(crate::popovers::toast_motion::LEAVE_RISE)
 }
 
 fn bare_layout(width: f32) -> crate::window::layout::ChromeLayout {
@@ -518,58 +488,24 @@ fn toast_with(action: Option<&str>) -> ardia_state::windows::Toast {
 }
 
 #[test]
-fn a_two_button_toast_and_its_entrance_stay_clear_of_the_corner_plate() {
+fn a_two_button_toast_keeps_the_same_top_margin_as_a_plain_toast() {
     use crate::popovers::toast::{PASSWORD_APP_COPY, has_two_buttons, placement};
-    use crate::primitives::toasts::toast_width;
-    use crate::window::caption_buttons::page_corner_plate;
-    use crate::window::layout::Rect;
-    use ardia_theme::layout::panel::POPOVER_MARGIN;
-    let [(desktop, platform, buttons), ..] = desktops();
-    let _drawn = Drawn::on(platform, buttons);
+    let _drawn = Drawn::on(Platform::Windows, None);
     let paired = toast_with(Some(PASSWORD_APP_COPY));
     assert!(has_two_buttons(&paired));
     let plain = toast_with(None);
     let layout = bare_layout(718.0);
     let page = layout.page();
-    let plate = page_corner_plate(&layout).expect("the buttons sit on a plate");
-    let travel =
-        crate::popovers::toast_motion::ARRIVE_DROP.max(crate::popovers::toast_motion::LEAVE_RISE);
-    for (name, toast) in [("two buttons", &paired), ("one line", &plain)] {
-        let width = toast_width(Some(page.w), has_two_buttons(toast));
-        let top = placement::stack(&layout, page, &[toast]).top;
-        let card = Rect::new(page.x + (page.w - width) / 2.0, top, width, 32.0);
-        let highest = Rect {
-            y: top - travel,
-            ..card
-        };
-        let case = format!("{desktop}, {name}, page {} pt", page.w);
-        assert!(!touches(card, plate), "{case}: {card:?} under {plate:?}");
-        if card.right() > plate.x {
-            assert!(
-                !touches(highest, plate),
-                "{case}: entering at {highest:?} crosses {plate:?}"
-            );
-        } else {
-            assert_eq!(
-                top,
-                page.y + POPOVER_MARGIN,
-                "{case}: a toast clear of the plate stays put"
-            );
-        }
+    for toast in [&paired, &plain] {
+        assert_eq!(
+            placement::stack(&layout, page, &[toast]).top,
+            page.y + ardia_theme::layout::panel::POPOVER_MARGIN
+        );
     }
-    let wide = toast_width(Some(page.w), true);
-    assert!(
-        page.x + (page.w + wide) / 2.0 > plate.x,
-        "{desktop}: the two-button card reaches under the plate at this width"
-    );
-    assert!(
-        page.x + (page.w + toast_width(Some(page.w), false)) / 2.0 <= plate.x,
-        "{desktop}: a one-line card does not"
-    );
 }
 
 #[test]
-fn the_extension_popup_fallback_clears_the_plate_where_it_is_finally_drawn() {
+fn the_extension_popup_fallback_preserves_the_page_margin() {
     use crate::popovers::extensions::{fallback_anchor, popup_origin};
     use crate::window::caption_buttons::page_corner_plate;
     use crate::window::layout::Rect;
@@ -582,7 +518,7 @@ fn the_extension_popup_fallback_clears_the_plate_where_it_is_finally_drawn() {
             layout.reserve_side_panel_room(panel);
         }
         let case = format!("{desktop}, side panel {panel} pt");
-        let plate = page_corner_plate(&layout).unwrap_or_else(|| panic!("{case}: a plate"));
+        assert_eq!(page_corner_plate(&layout), None);
         let anchor = fallback_anchor(&layout, width, window);
         let (left, top) = popup_origin(anchor, width, window);
         let entering = Rect::new(
@@ -592,13 +528,13 @@ fn the_extension_popup_fallback_clears_the_plate_where_it_is_finally_drawn() {
             crate::popovers::extensions::POPUP_MIN.1,
         );
         assert!(
-            !touches(entering, plate),
-            "{case}: the popup at {entering:?} crosses the plate {plate:?}"
+            entering.y >= 0.0 && entering.x >= 0.0 && entering.right() <= window,
+            "{case}: the popup at {entering:?} must fit"
         );
         let margin = ardia_theme::layout::panel::POPOVER_MARGIN;
         assert!(
-            (top - plate.bottom() - margin).abs() < 0.01,
-            "{case}: the popup sits {margin} pt under the plate: {top}"
+            (top - layout.page().y - margin).abs() < 0.01,
+            "{case}: the popup sits {margin} pt below the page edge: {top}"
         );
         if panel == 0.0 {
             assert!(
@@ -610,46 +546,19 @@ fn the_extension_popup_fallback_clears_the_plate_where_it_is_finally_drawn() {
 }
 
 #[test]
-fn the_downloads_popover_without_its_sidebar_button_opens_below_the_corner_plate() {
-    use crate::popovers::downloads::{FALLBACK_SIDEBAR_LEFT, MARGIN, clear_of_corner_plate, place};
+fn the_downloads_popover_keeps_its_fallback_on_either_side() {
+    use crate::popovers::downloads::{clear_of_corner_plate, place};
     use crate::window::caption_buttons::page_corner_plate;
-    use crate::window::layout::Rect;
     for (desktop, platform, buttons) in desktops() {
         let _drawn = Drawn::on(platform, buttons);
         for trailing in [true, false] {
             let layout = bare_layout_on(1280.0, trailing);
-            let case = format!("{desktop}, sidebar on the right {trailing}");
-            if platform == Platform::Linux {
-                assert_eq!(
-                    page_corner_plate(&layout),
-                    None,
-                    "{case}: no plate on Linux"
-                );
-                continue;
-            }
-            let plate = page_corner_plate(&layout).unwrap_or_else(|| panic!("{case}: a plate"));
             let fallback = place((layout.width, layout.height), None, false, trailing, false);
-            let placed = clear_of_corner_plate(fallback, Some(plate), 0.0);
-            let top = placed.top.expect("the fallback opens downward");
-            let opening = Rect::new(placed.left, top - MARGIN / 2.0, placed.width, 120.0);
-            assert!(
-                !touches(opening, plate),
-                "{case}: the popover opening at {opening:?} crosses the plate {plate:?}"
+            assert_eq!(
+                clear_of_corner_plate(fallback, page_corner_plate(&layout), 0.0),
+                fallback,
+                "{desktop}, trailing={trailing}"
             );
-            if placed.left + placed.width <= plate.x {
-                assert_eq!(placed, fallback, "{case}: clear of the plate it stays put");
-            } else {
-                assert_eq!(top, plate.bottom() + FALLBACK_SIDEBAR_LEFT, "{case}");
-                assert_eq!(
-                    layout.width - (placed.left + placed.width),
-                    FALLBACK_SIDEBAR_LEFT,
-                    "{case}: the gap under the plate matches the gap from the side"
-                );
-                assert_eq!(
-                    placed.room,
-                    fallback.room - (top - fallback.top.unwrap_or(top))
-                );
-            }
         }
     }
 }
@@ -666,7 +575,8 @@ fn the_selection_search_bar_flips_below_text_selected_under_the_corner_plate() {
     let _drawn = Drawn::on(platform, buttons);
     let layout = bare_layout(1280.0);
     let page = layout.page();
-    let window_plate = page_corner_plate(&layout).expect("the buttons sit on a plate");
+    assert_eq!(page_corner_plate(&layout), None);
+    let window_plate = crate::window::fluent_captions::strip_rect(layout.width);
     let plate = Rect::new(
         window_plate.x - page.x,
         window_plate.y - page.y,
@@ -705,7 +615,7 @@ fn the_selection_search_bar_flips_below_text_selected_under_the_corner_plate() {
 }
 
 #[test]
-fn a_tall_extension_popup_lowered_under_the_plate_keeps_its_bottom_in_a_short_window() {
+fn a_tall_extension_popup_keeps_its_bottom_in_a_short_window() {
     use crate::popovers::extensions::{
         POPUP_EDGE, POPUP_MIN, fallback_anchor, fitted_height, popup_origin,
     };
@@ -713,7 +623,7 @@ fn a_tall_extension_popup_lowered_under_the_plate_keeps_its_bottom_in_a_short_wi
     let _drawn = Drawn::on(platform, buttons);
     let mut layout = bare_layout(900.0);
     layout.height = 400.0;
-    let (width, height) = (320.0, 360.0);
+    let (width, height) = (320.0, 400.0);
     let (_, top) = popup_origin(
         fallback_anchor(&layout, width, layout.width),
         width,
@@ -722,7 +632,7 @@ fn a_tall_extension_popup_lowered_under_the_plate_keeps_its_bottom_in_a_short_wi
     let fitted = fitted_height(height, top, layout.height);
     assert!(
         top + height > layout.height - POPUP_EDGE,
-        "{desktop}: lowered under the plate the full popup would run off the window"
+        "{desktop}: the full popup would run off the window"
     );
     assert!(
         top + fitted <= layout.height - POPUP_EDGE + 0.01,

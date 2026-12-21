@@ -76,8 +76,22 @@ fn a_square_little_ardia_window_keeps_its_card_inset_trailing_edge(cx: &mut Test
     let profile = visual
         .debug_bounds("little-profile")
         .expect("profile button");
+    let end = if crate::window::caption_buttons::platform()
+        == ardia_state::shortcuts::Platform::Windows
+    {
+        assert_eq!(
+            visual.debug_bounds("fluent-caption-close").unwrap().right(),
+            width
+        );
+        visual
+            .debug_bounds("fluent-caption-minimize")
+            .unwrap()
+            .left()
+    } else {
+        width
+    };
     assert_eq!(
-        width - profile.right(),
+        end - profile.right(),
         px(crate::little_ardia::small_chrome::SMALL_INSET)
     );
 }

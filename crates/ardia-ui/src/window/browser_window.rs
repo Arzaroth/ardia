@@ -4328,7 +4328,7 @@ impl BrowserWindowView {
             float: self.float_morph.value(now),
             peek: self.float_peek.value(now),
         };
-        let computed = chrome_layout_morphing(
+        let mut computed = chrome_layout_morphing(
             LayoutInput {
                 width,
                 height,
@@ -4359,6 +4359,7 @@ impl BrowserWindowView {
             },
             morph,
         );
+        crate::window::fluent_captions::reserve_title_bar(&mut computed, window);
         self.layout = Some(computed);
         computed
     }
@@ -6258,11 +6259,12 @@ impl BrowserWindowView {
             window,
             cx,
         );
-        let fluent_captions = if crate::window::fluent_captions::wanted(control_platform, frame) {
-            crate::window::fluent_captions::strip(&chrome, maximized, window, cx)
-        } else {
-            Vec::new()
-        };
+        let fluent_captions =
+            if !page_full && crate::window::fluent_captions::wanted(control_platform, frame) {
+                crate::window::fluent_captions::strip(&chrome, maximized, window, strip_cover)
+            } else {
+                Vec::new()
+            };
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::strip_peek_window_controls(
                 &chrome,

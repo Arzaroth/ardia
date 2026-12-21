@@ -309,6 +309,7 @@ fn an_active_strip_chip_and_split_chip_keep_readable_titles_on_a_bright_dark_the
 
 #[gpui::test]
 fn incognito_light_visual_effect_popovers_use_dark_appearance(cx: &mut TestAppContext) {
+    let _mac = super::support::DrawnPlatform::on(cx, ardia_state::shortcuts::Platform::Mac);
     cx.update(bind_global_keybindings);
     let host = MockUiHost::fresh();
     host.dispatch(Action::UpdateSettings {
@@ -384,6 +385,7 @@ fn incognito_light_visual_effect_popovers_use_dark_appearance(cx: &mut TestAppCo
 fn settings_opened_from_incognito_light_stays_light_and_confirms_without_main_window(
     cx: &mut TestAppContext,
 ) {
+    let _mac = super::support::DrawnPlatform::on(cx, ardia_state::shortcuts::Platform::Mac);
     cx.update(bind_global_keybindings);
     let host = MockUiHost::fresh();
     host.dispatch(Action::CreateProfile {

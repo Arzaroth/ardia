@@ -185,8 +185,8 @@ fn solid_backing<E: Styled + ParentElement>(shell: E, radius: f32, p: &Palette) 
         return shell
             .bg(flyout_fill(p))
             .border(px(POPOVER_BORDER))
-            .border_color(p.popover_border)
-            .shadow(panel_shadows(p));
+            .border_color(flyout_edge(p))
+            .shadow(contact_shadows(p));
     }
     shell
         .bg(p.theme_panel)
@@ -302,6 +302,23 @@ pub(crate) fn selection_frame<E: Styled + ParentElement>(
 
 pub fn system_flyouts() -> bool {
     crate::window::caption_buttons::platform() == ardia_state::shortcuts::Platform::Windows
+}
+
+pub fn submenu_overlap() -> f32 {
+    if system_flyouts() {
+        0.0
+    } else {
+        panel::ROW_INSET + ardia_theme::tokens::space::XS
+    }
+}
+
+pub fn flyout_edge(p: &Palette) -> Hsla {
+    use ardia_theme::tokens::system::{WINDOWS_FLYOUT_EDGE_DARK, WINDOWS_FLYOUT_EDGE_LIGHT};
+    crate::primitives::theme_bridge::hsla(if p.dark {
+        WINDOWS_FLYOUT_EDGE_DARK
+    } else {
+        WINDOWS_FLYOUT_EDGE_LIGHT
+    })
 }
 
 pub fn flyout_fill(p: &Palette) -> gpui::Hsla {

@@ -641,7 +641,8 @@ pub(crate) fn native_pointer_fits(c: &Chrome, window: &gpui::Window, cx: &gpui::
 
 fn centered_pointer(target: f32, width: f32) -> Option<f32> {
     let x = popover_arrow_x(target, width, ARROW_WIDTH);
-    (width >= 2.0 * ardia_theme::tokens::radius::card() + ARROW_WIDTH && (target - x).abs() <= 0.5)
+    (width >= 2.0 * crate::primitives::controls::flyout_radius() + ARROW_WIDTH
+        && (target - x).abs() <= 0.5)
         .then_some(x)
 }
 
@@ -1357,7 +1358,7 @@ mod tests {
     fn every_button_position_budgets_only_the_clearance_it_draws() {
         let viewport = (640.0, 360.0);
         let side = crate::sidebar::header::DOWNLOADS_SIZE;
-        let inset = ardia_theme::tokens::radius::card() + ARROW_WIDTH / 2.0;
+        let inset = crate::primitives::controls::flyout_radius() + ARROW_WIDTH / 2.0;
         for footer in [false, true] {
             let y = if footer { viewport.1 - side - 7.0 } else { 7.0 };
             for half_point in -60..=1280 {
@@ -1506,7 +1507,7 @@ mod tests {
     #[test]
     fn pointers_clear_both_corners_without_moving_interior_targets() {
         let width = 300.0;
-        let inset = ardia_theme::tokens::radius::card() + ARROW_WIDTH / 2.0;
+        let inset = crate::primitives::controls::flyout_radius() + ARROW_WIDTH / 2.0;
         for target in [14.0, 150.0, 286.0] {
             let x = popover_arrow_x(target, width, ARROW_WIDTH);
             assert!((inset..=width - inset).contains(&x));

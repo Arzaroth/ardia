@@ -73,7 +73,23 @@ fn fill_of(quads: &[Quad], row: Bounds<Pixels>, scale: f32) -> Option<Quad> {
             && near(quad.bounds.origin.y, row.origin.y)
             && near(quad.bounds.size.width, row.size.width)
             && near(quad.bounds.size.height, row.size.height)
-            && quad.background.as_solid().is_some_and(|fill| fill.a > 0.15)
+            && quad.background.as_solid().is_some_and(|fill| {
+                if crate::window::caption_buttons::platform()
+                    == ardia_state::shortcuts::Platform::Windows
+                {
+                    use ardia_theme::tokens::system::{
+                        WINDOWS_TAB_ACTIVE_DARK, WINDOWS_TAB_ACTIVE_LIGHT,
+                    };
+                    [WINDOWS_TAB_ACTIVE_DARK, WINDOWS_TAB_ACTIVE_LIGHT]
+                        .into_iter()
+                        .any(|color| {
+                            same_colour(fill, crate::primitives::theme_bridge::hsla(color))
+                        })
+                        || fill.a > 0.15
+                } else {
+                    fill.a > 0.15
+                }
+            })
     })
 }
 

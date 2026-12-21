@@ -168,7 +168,18 @@ fn the_resting_selected_glow_reaches_its_full_tail_over_a_folded_group(cx: &mut 
     assert!(!below.is_empty(), "the selected row glows below itself");
     for g in &glow {
         assert!(g.white);
-        assert!((g.alpha - 0.15).abs() < 1e-3, "glow alpha {}", g.alpha);
+        let intensity = if crate::window::caption_buttons::platform()
+            == ardia_state::shortcuts::Platform::Windows
+        {
+            0.25
+        } else {
+            1.0
+        };
+        assert!(
+            (g.alpha - 0.15 * intensity).abs() < 1e-3,
+            "glow alpha {}",
+            g.alpha
+        );
         assert_eq!(g.blur, OLD_APP_GLOW_RADIUS);
     }
     let reach = OLD_APP_GLOW_RADIUS * 3.0;

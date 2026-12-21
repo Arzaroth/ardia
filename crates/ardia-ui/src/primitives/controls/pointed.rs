@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
-use ardia_theme::tokens::{radius, space};
+use ardia_theme::tokens::space;
 use gpui::{
     Bounds, ElementId, LiquidGlassStyle, PaintLiquidGlass, PaintVisualEffect, ParentElement,
     PathBuilder, Pixels, Styled, VisualEffectBlending, VisualEffectState, canvas, point, size,
 };
 
-use super::{POPOVER_BORDER, PagePanel, popover};
+use super::{
+    POPOVER_BORDER, PagePanel, flyout_edge, flyout_fill, flyout_radius, popover, system_flyouts,
+};
 use crate::look::Palette;
 use crate::primitives::{glass_glow, hairline};
 use crate::scale::px;
@@ -17,7 +19,7 @@ pub const ARROW_WIDTH: f32 = 20.0;
 pub const ARROW_HEIGHT: f32 = 9.0;
 
 pub fn popover_arrow_x(target: f32, width: f32, arrow_width: f32) -> f32 {
-    let inset = radius::card() + arrow_width / 2.0;
+    let inset = flyout_radius() + arrow_width / 2.0;
     if width <= 2.0 * inset {
         return width / 2.0;
     }
@@ -96,9 +98,16 @@ fn paint_pointer(bounds: Bounds<Pixels>, x: f32, up: bool, p: &Palette, window: 
         fill.line_to(points[2]);
         fill.close();
         if let Ok(path) = fill.build() {
-            window.paint_path(path, p.theme_panel);
+            window.paint_path(
+                path,
+                if system_flyouts() {
+                    flyout_fill(p)
+                } else {
+                    p.theme_panel
+                },
+            );
         }
-        if window.composites_visual_effects() {
+        if !system_flyouts() && window.composites_visual_effects() {
             let mut backdrop = p.theme_backdrop;
             let area = Rect::new(
                 (material.left() - bounds.left()).into(),
@@ -127,12 +136,14 @@ fn paint_pointer(bounds: Bounds<Pixels>, x: f32, up: bool, p: &Palette, window: 
     hairline::rounded_rect(
         &mut edge,
         rim,
-        px(radius::card()) - stroke / 2.,
+        px(flyout_radius()) - stroke / 2.,
         Some([point(x - half, rim_y), points[1], point(x + half, rim_y)]),
     );
     if let Ok(path) = edge.build() {
         let color = if p.glass {
             glass_glow::rim_gradient(p.dark)
+        } else if system_flyouts() {
+            flyout_edge(p).into()
         } else {
             p.popover_border.into()
         };

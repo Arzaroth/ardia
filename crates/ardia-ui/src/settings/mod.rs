@@ -51,11 +51,11 @@ use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
 use crate::primitives::icons::Icon;
+use crate::primitives::list::ListRow;
 use crate::primitives::reveal_highlight;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::tokens::typography::TextRole;
 use crate::primitives::tokens::{line_height, radius, space, type_size};
-use crate::primitives::{controls::NavigationCapsule, list::ListRow};
 use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
@@ -2563,6 +2563,23 @@ impl SettingsWindowView {
         let searching = !self.query.trim().is_empty();
         crate::sidebar::header::window_drag(div())
             .id("settings-nav")
+            .relative()
+            .when(
+                crate::window::caption_buttons::platform()
+                    == ardia_state::shortcuts::Platform::Windows,
+                |nav| {
+                    nav.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(space::M))
+                            .h(px(TITLEBAR))
+                            .flex()
+                            .items_center()
+                            .child(self.navigation()),
+                    )
+                },
+            )
             .bg(self.look.p.canvas().blend(self.look.p.group_fill))
             .flex_none()
             .w(px(NAV_WIDTH))
@@ -2587,7 +2604,8 @@ impl SettingsWindowView {
     }
 
     fn toolbar(&self) -> AnyElement {
-        let p = self.look.p;
+        let windows =
+            crate::window::caption_buttons::platform() == ardia_state::shortcuts::Platform::Windows;
         div()
             .id("settings-toolbar")
             .debug_selector(|| "settings-toolbar".into())
@@ -2605,34 +2623,22 @@ impl SettingsWindowView {
             .on_mouse_down(MouseButton::Left, |event, window, _| {
                 crate::sidebar::header::titlebar_press(event, window)
             })
-            .child(NavigationCapsule {
-                id: "settings-navigation",
-                p,
-                labels: ["Back", "Forward"],
-                enabled: [self.can_go_back(), self.can_go_forward()],
-                on_navigate: std::rc::Rc::new({
-                    let emit = self.emit.clone();
-                    move |index, window, cx| {
-                        let command = if index == 0 {
-                            "settings:back"
-                        } else {
-                            "settings:forward"
-                        };
-                        emit.send(Msg::Command(SharedString::new_static(command)), window, cx);
-                    }
-                }),
-            })
+            .when(!windows, |bar| bar.child(self.navigation()))
             .child(
                 TextRole::TitleEmphasis
                     .apply(div())
                     .debug_selector(|| "settings-title".into())
                     .absolute()
-                    .left(px(TITLEBAR * 2.))
-                    .right(px(TITLEBAR * 2.))
+                    .left(px(if windows { space::XXXL } else { TITLEBAR * 2. }))
+                    .right(px(if windows {
+                        crate::window::fluent_captions::WIDTH
+                    } else {
+                        TITLEBAR * 2.
+                    }))
                     .h_full()
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .when(!windows, |title| title.justify_center())
                     .truncate()
                     .child(self.title()),
             )

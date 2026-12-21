@@ -343,6 +343,28 @@ pub fn row_fill(c: &Chrome, active: bool, selected: bool) -> RowFill {
 pub fn row_fill_for(look: &Look, quiet: bool, active: bool, selected: bool) -> RowFill {
     let p = &look.p;
     let tokens = tokens_for(look);
+    let fluent = !quiet
+        && !look.theme.high_contrast_text
+        && look.theme.custom.is_none()
+        && crate::window::caption_buttons::platform() == ardia_state::shortcuts::Platform::Windows;
+    if fluent && (active || !selected) {
+        use ardia_theme::tokens::system::{
+            WINDOWS_CAPTION_HOVER_DARK, WINDOWS_CAPTION_HOVER_LIGHT, WINDOWS_TAB_ACTIVE_DARK,
+            WINDOWS_TAB_ACTIVE_LIGHT,
+        };
+        let (hover, current) = if p.dark {
+            (WINDOWS_CAPTION_HOVER_DARK, WINDOWS_TAB_ACTIVE_DARK)
+        } else {
+            (WINDOWS_CAPTION_HOVER_LIGHT, WINDOWS_TAB_ACTIVE_LIGHT)
+        };
+        return RowFill {
+            rest: active.then(|| hsla(current)),
+            hover: (!active).then(|| hsla(hover)),
+            pressed: (!active).then(|| hsla(current)),
+            border: None,
+            glow: active,
+        };
+    }
     let hover = if quiet {
         tokens.quiet_hover
     } else {
@@ -405,10 +427,16 @@ pub fn selected_glow_for(
     if quiet {
         return Vec::new();
     }
-    glow_shadows(
-        look.theme
-            .selected_tab_glow(settings.selected_tab_glow.glow()),
-    )
+    let mut glow = look
+        .theme
+        .selected_tab_glow(settings.selected_tab_glow.glow());
+    if crate::window::caption_buttons::platform() == ardia_state::shortcuts::Platform::Windows
+        && look.theme.custom.is_none()
+        && !look.theme.high_contrast_text
+    {
+        glow.opacity *= ardia_theme::tokens::opacity::MARKER;
+    }
+    glow_shadows(glow)
 }
 
 pub fn glow_shadows(glow: ardia_theme::profile_theme::Glow) -> Vec<BoxShadow> {
@@ -721,8 +749,10 @@ mod tests {
         assert!(favicon_lift_on(&look, &favicon, pill).chip.is_some());
     }
 
-    #[test]
-    fn transparent_selected_tab_borders_leave_the_fill_intact() {
+    #[gpui::test]
+    fn transparent_selected_tab_borders_leave_the_fill_intact(cx: &mut gpui::TestAppContext) {
+        let _mac =
+            crate::tests::support::DrawnPlatform::on(cx, ardia_state::shortcuts::Platform::Mac);
         use ardia_state::settings::{InterfaceStyle, SelectedTabGlowSetting};
         use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
         use gpui::WindowAppearance::{Dark, Light};

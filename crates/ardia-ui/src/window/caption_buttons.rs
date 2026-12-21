@@ -784,6 +784,14 @@ pub fn caption_buttons(
     frame: WindowFrame,
     close: CloseWith,
 ) -> Vec<AnyElement> {
+    if super::fluent_captions::wanted(platform, frame) {
+        return vec![super::fluent_captions::buttons(
+            p,
+            maximized,
+            first_light[1] * 2.0,
+            close,
+        )];
+    }
     let shown = captions(platform, maximized, frame);
     let m = utility_metrics(&shown, platform);
     shown
@@ -877,16 +885,10 @@ pub fn corner_in_strip(layout: &crate::window::layout::ChromeLayout) -> bool {
 }
 
 pub fn strip_corner_room(layout: &crate::window::layout::ChromeLayout, platform: Platform) -> f32 {
-    if corner_in_strip(layout) {
-        corner_room(
-            corner_controls_in(
-                layout,
-                platform,
-                false,
-                layout.window_frame.with_full_screen(false),
-            )
-            .len(),
-        )
+    if super::fluent_captions::wanted(platform, layout.window_frame) {
+        super::fluent_captions::WIDTH
+    } else if corner_in_strip(layout) {
+        corner_room(corner_count(layout, platform))
     } else {
         0.0
     }
@@ -1016,13 +1018,7 @@ pub fn corner_left(
     platform: Platform,
 ) -> Option<f32> {
     let corner = layout.caption_corner?;
-    let count = corner_controls_in(
-        layout,
-        platform,
-        false,
-        layout.window_frame.with_full_screen(false),
-    )
-    .len();
+    let count = corner_count(layout, platform);
     (count > 0).then(|| corner_first(corner, count)[0] - corner_metrics().button / 2.0)
 }
 
@@ -1066,16 +1062,17 @@ pub fn corner_plate(
 pub fn page_corner_plate(
     layout: &crate::window::layout::ChromeLayout,
 ) -> Option<crate::window::layout::Rect> {
-    corner_plate(
+    corner_plate(layout, corner_count(layout, platform()))
+}
+
+fn corner_count(layout: &crate::window::layout::ChromeLayout, platform: Platform) -> usize {
+    corner_controls_in(
         layout,
-        corner_controls_in(
-            layout,
-            platform(),
-            false,
-            layout.window_frame.with_full_screen(false),
-        )
-        .len(),
+        platform,
+        false,
+        layout.window_frame.with_full_screen(false),
     )
+    .len()
 }
 
 pub fn top_below_corner_plate(
@@ -1208,19 +1205,6 @@ impl MenuLook {
     }
 }
 
-pub fn windows_menu_button(center: [f32; 2]) -> (MenuLook, [f32; 2]) {
-    let size = ardia_theme::tokens::icon_button::TOOLBAR;
-    let look = MenuLook {
-        icon: Icon::Ellipsis,
-        size: size.box_size,
-        height: size.box_size,
-        radius: ardia_theme::tokens::radius::control(),
-        glyph: size.glyph,
-    };
-    let left_edge = ardia_theme::layout::sidebar::INSET;
-    (look, [left_edge + size.box_size / 2.0, center[1]])
-}
-
 fn menu_control(
     c: &Chrome,
     m: Metrics,
@@ -1231,7 +1215,7 @@ fn menu_control(
 ) -> AnyElement {
     let titlebar = c.layout.sidebar.is_some() && c.layout.peek.is_none();
     let (look, center) = if platform() == Platform::Windows {
-        windows_menu_button(center)
+        super::fluent_captions::menu_button(center)
     } else {
         (MenuLook::of(m), center)
     };
@@ -1977,7 +1961,7 @@ mod tests {
                 );
                 let windows = placement(Platform::Windows, spot, false, WindowFrame::OWN);
                 if spot.bare() {
-                    assert_eq!(windows.corner, vec![Minimize, Maximize, Close]);
+                    assert!(windows.corner.is_empty());
                     assert!(windows.spot.is_empty());
                 } else {
                     assert_eq!(windows.spot, vec![Menu], "{style:?} {spot:?}");
@@ -2254,52 +2238,28 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_sidebar_puts_the_caption_buttons_in_the_top_right_corner() {
+    fn windows_reveals_captions_at_the_window_edge_without_reserving_page_space() {
         let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
-        for (kind, has_sidebar) in [
-            (EffectiveLayout::Sidebar, true),
-            (EffectiveLayout::ArcSidebar, true),
-            (EffectiveLayout::TopStrip, false),
-            (EffectiveLayout::Sidebar, false),
+        for kind in [
+            EffectiveLayout::Sidebar,
+            EffectiveLayout::ArcSidebar,
+            EffectiveLayout::TopStrip,
         ] {
-            let layout = hidden_layout(kind, 0.0, 0.0, has_sidebar);
-            assert_eq!(layout.controls, None, "{kind:?}: no sidebar holds them");
-            let corner = layout
-                .caption_corner
-                .unwrap_or_else(|| panic!("{kind:?}: the caption buttons keep a spot"));
-            let count = captions(Platform::Windows, false, WindowFrame::OWN).len();
-            let first = corner_first(corner, count);
-            let last = [first[0] + (count - 1) as f32 * PITCH, first[1]];
-            let card = layout.card;
-            assert!(
-                (card.right() - (last[0] + BUTTON / 2.0) - CORNER_INSET).abs() < 0.01,
-                "{kind:?}: close sits at the card's right edge: {last:?} in {card:?}"
-            );
-            assert!(first[0] - BUTTON / 2.0 > card.x + card.w / 2.0, "{kind:?}");
-            assert!(
-                first[1] - BUTTON / 2.0 >= card.y,
-                "{kind:?}: below the window's top edge"
-            );
-            assert!(
-                first[1] + BUTTON / 2.0 <= card.y + ardia_theme::layout::toolbar::REGULAR.height,
-                "{kind:?}: within the toolbar row"
-            );
-            let room = toolbar_corner_room(&layout, Platform::Windows, card.w);
-            assert!(
-                card.right() - room <= first[0] - BUTTON / 2.0 - CORNER_GAP + 0.01,
-                "{kind:?}: the toolbar's trailing items stop short of minimize"
-            );
-            assert_eq!(
-                toolbar_corner_room(&layout, Platform::Windows, card.w / 2.0),
-                0.0,
-                "{kind:?}: only the rightmost toolbar makes room"
-            );
-            assert_eq!(
-                toolbar_corner_room(&layout, Platform::Mac, card.w),
-                0.0,
-                "{kind:?}: the Mac has no caption buttons to make room for"
-            );
+            for has_sidebar in [true, false] {
+                for side_panel in [0.0, 320.0] {
+                    let mut layout = hidden_layout(kind, 0.0, 0.0, has_sidebar);
+                    layout.reserve_side_panel_room(side_panel);
+                    assert_eq!(page_corner_plate(&layout), None);
+                    assert_eq!(
+                        toolbar_corner_room(&layout, Platform::Windows, layout.card.w),
+                        0.0
+                    );
+                    let rect = crate::window::fluent_captions::strip_rect(layout.width);
+                    assert_eq!(rect.right(), layout.width);
+                    assert_eq!(rect.y, 0.0);
+                }
+            }
         }
     }
 
@@ -2412,8 +2372,8 @@ mod tests {
                         assert_eq!(page_corner_plate(&layout), None, "{case}: no plate");
                         continue;
                     }
-                    let plate = page_corner_plate(&layout)
-                        .unwrap_or_else(|| panic!("{case}: the buttons sit on a plate"));
+                    assert_eq!(page_corner_plate(&layout), None, "{case}");
+                    let plate = crate::window::fluent_captions::strip_rect(layout.width);
                     for (name, covered) in [
                         ("docked", LayoutInput { dock: 1.0, ..input }),
                         (
@@ -2556,34 +2516,6 @@ mod tests {
     }
 
     #[test]
-    fn an_open_side_panel_moves_the_corner_caption_buttons_off_its_header() {
-        let _windows = Pinned::on(Platform::Windows);
-        use ardia_state::model::EffectiveLayout;
-        for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
-            let mut layout = hidden_layout(kind, 0.0, 0.0, true);
-            let panel_room = 320.0;
-            layout.reserve_side_panel_room(panel_room);
-            let corner = layout.caption_corner.expect("a corner");
-            assert_eq!(corner[0], layout.card.right(), "{kind:?}");
-            let count = captions(Platform::Windows, false, WindowFrame::OWN).len();
-            let first = corner_first(corner, count);
-            let close_right = first[0] + (count - 1) as f32 * PITCH + BUTTON / 2.0;
-            assert!(
-                close_right <= layout.card.right(),
-                "{kind:?}: close stays left of the side panel at {}: {close_right}",
-                layout.card.right()
-            );
-            assert!(
-                toolbar_corner_room(&layout, Platform::Windows, layout.card.w) > 0.0,
-                "{kind:?}: the narrowed toolbar still makes room"
-            );
-            if let Some(plate) = corner_plate(&layout, count) {
-                assert!(plate.right() <= layout.card.right(), "{kind:?}: {plate:?}");
-            }
-        }
-    }
-
-    #[test]
     fn only_linux_corner_buttons_over_a_peeking_right_sidebar_take_header_room() {
         use crate::sidebar::header_room::corner_over_peek;
         use crate::window::layout::{LayoutInput, chrome_layout};
@@ -2670,20 +2602,18 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_peek_items_stop_short_of_the_corner_caption_buttons() {
+    fn the_strip_peek_keeps_its_trailing_padding_while_windows_captions_are_hidden() {
         let _windows = Pinned::on(Platform::Windows);
-        use ardia_state::model::EffectiveLayout;
-        let layout = hidden_layout(EffectiveLayout::TopStrip, 0.0, 0.0, false);
-        let left = corner_left(&layout, Platform::Windows).expect("a corner");
-        let body_right = layout.resting_strip_peek().right();
-        let pad = strip_body_right(&layout, Platform::Windows, body_right, 8.0);
-        assert!(
-            body_right - pad <= left - CORNER_GAP + 0.01,
-            "the strip's items end left of minimize at {left}: {}",
-            body_right - pad
+        let layout = hidden_layout(
+            ardia_state::model::EffectiveLayout::TopStrip,
+            0.0,
+            0.0,
+            false,
         );
+        assert_eq!(corner_left(&layout, Platform::Windows), None);
+        let body_right = layout.resting_strip_peek().right();
         assert_eq!(
-            strip_body_right(&layout, Platform::Mac, body_right, 8.0),
+            strip_body_right(&layout, Platform::Windows, body_right, 8.0),
             8.0
         );
     }
@@ -2745,23 +2675,21 @@ mod tests {
     }
 
     #[test]
-    fn replacement_toolbars_stop_short_of_the_corner_caption_buttons() {
+    fn replacement_toolbars_use_the_full_width_while_windows_captions_are_hidden() {
         let _windows = Pinned::on(Platform::Windows);
-        use ardia_state::model::EffectiveLayout;
-        let layout = hidden_layout(EffectiveLayout::ArcSidebar, 0.0, 0.0, true);
-        let corner = layout.caption_corner.expect("a corner");
-        let count = captions(Platform::Windows, false, WindowFrame::OWN).len();
-        let minimize_left = corner_first(corner, count)[0] - BUTTON / 2.0;
+        let layout = hidden_layout(
+            ardia_state::model::EffectiveLayout::ArcSidebar,
+            0.0,
+            0.0,
+            true,
+        );
         let edge = crate::content::developer_bar::BUTTON_INSET;
-        let padded = bar_trailing_edge(&layout, Platform::Windows, layout.card.w, edge);
-        assert!(
-            layout.card.right() - padded <= minimize_left - CORNER_GAP + 0.01,
-            "a bar's trailing items end left of minimize"
-        );
-        assert_eq!(
-            bar_trailing_edge(&layout, Platform::Mac, layout.card.w, edge),
-            edge
-        );
+        for platform in [Platform::Windows, Platform::Mac] {
+            assert_eq!(
+                bar_trailing_edge(&layout, platform, layout.card.w, edge),
+                edge
+            );
+        }
     }
 
     #[test]
@@ -2855,7 +2783,7 @@ mod tests {
             )
             .len()
         };
-        assert_eq!(drawn(false), 3);
+        assert_eq!(drawn(false), 1, "one Windows caption group");
         assert_eq!(
             drawn(true),
             0,
