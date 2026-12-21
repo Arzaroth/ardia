@@ -549,12 +549,10 @@ impl Onboarding {
     }
 
     fn open_plugins_step(&mut self) {
-        self.handle
-            .update(&mut self.visual, |view, _, cx| {
-                view.flow.go_to(Step::Plugins, 0);
-                cx.notify();
-            })
-            .expect("open");
+        self.handle.with_view(&mut self.visual, |view, _, cx| {
+            view.flow.go_to(Step::Plugins, 0);
+            cx.notify();
+        });
         self.settle();
     }
 
@@ -565,12 +563,9 @@ impl Onboarding {
             .and_then(|plugins| plugins.into_iter().find(|p| p.name == "cli"))
             .map(|cli| cli.state)
             .expect("the Command Line plugin is offered");
-        let (step, phase) = self
-            .handle
-            .update(&mut self.visual, |view, _, _| {
-                (view.flow.step, view.plugins_step.phase)
-            })
-            .expect("open");
+        let (step, phase) = self.handle.with_view(&mut self.visual, |view, _, _| {
+            (view.flow.step, view.plugins_step.phase)
+        });
         (step, phase, state)
     }
 }
@@ -608,4 +603,53 @@ fn scrolling_past_the_plugins_step_leaves_command_line_uninstalled(cx: &mut Test
             "{name} moves on without installing Command Line"
         );
     }
+}
+
+#[gpui::test]
+fn a_gesture_waits_while_the_plugins_step_installs(cx: &mut TestAppContext) {
+    let mut onboarding = Onboarding::offering_command_line(cx);
+    onboarding.open_plugins_step();
+    onboarding
+        .handle
+        .with_view(&mut onboarding.visual, |view, _, _| {
+            view.plugins_step.phase = Phase::Working;
+        });
+    onboarding.wheel_notch();
+    onboarding.settle();
+    assert_eq!(
+        onboarding.plugins_offer(),
+        (
+            Step::Plugins,
+            Phase::Working,
+            OfficialPluginState::Available
+        )
+    );
+}
+
+#[gpui::test]
+fn a_gesture_moves_on_once_the_plugins_step_has_installed(cx: &mut TestAppContext) {
+    let mut onboarding = Onboarding::offering_command_line(cx);
+    onboarding.open_plugins_step();
+    let at = onboarding.bounds("onboarding-next").center();
+    onboarding
+        .visual
+        .simulate_click(at, gpui::Modifiers::none());
+    onboarding.visual.run_until_parked();
+    onboarding.settle();
+    assert_eq!(
+        onboarding.plugins_offer(),
+        (
+            Step::Plugins,
+            Phase::Installed,
+            OfficialPluginState::Installed
+        ),
+        "the Install button installs Command Line"
+    );
+    onboarding.wheel_notch();
+    onboarding.settle();
+    assert_eq!(
+        onboarding.plugins_offer(),
+        (Step::Outro, Phase::Offer, OfficialPluginState::Installed),
+        "a gesture continues past the finished step"
+    );
 }
