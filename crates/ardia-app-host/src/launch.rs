@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 pub(crate) fn launch_args(
     engine_args: Option<Vec<String>>,
     process_args: impl IntoIterator<Item = std::ffi::OsString>,
@@ -8,19 +10,20 @@ pub(crate) fn launch_args(
     }
 }
 
-pub(crate) fn check_profile_folder(
+pub(crate) fn shared_profile(
     config: &ardia_app::cli::LaunchConfig,
     engine_dir: Option<&str>,
-) -> anyhow::Result<()> {
-    if let Some(engine_dir) = engine_dir {
-        let expected = config.chromium_data_dir();
-        anyhow::ensure!(
-            ardia_app::cli::same_folder(std::path::Path::new(engine_dir), &expected),
-            "the engine keeps its profile in {engine_dir} but the app expects {}; start both on the same folder",
-            expected.display()
-        );
-    }
-    Ok(())
+) -> anyhow::Result<Option<PathBuf>> {
+    let Some(engine_dir) = engine_dir else {
+        return Ok(None);
+    };
+    let expected = config.chromium_data_dir();
+    anyhow::ensure!(
+        ardia_app::cli::same_folder(std::path::Path::new(engine_dir), &expected),
+        "the engine keeps its profile in {engine_dir} but the app expects {}; start both on the same folder",
+        expected.display()
+    );
+    Ok(Some(expected))
 }
 
 #[cfg(test)]
@@ -29,7 +32,7 @@ mod tests {
 
     use ardia_app::cli::{CliOutcome, parse};
 
-    use super::{check_profile_folder, launch_args};
+    use super::{launch_args, shared_profile};
 
     #[test]
     fn without_the_engines_launch_arguments_the_process_arguments_count() {
@@ -69,10 +72,15 @@ mod tests {
             };
             assert_eq!(config.scratch, scratch);
             assert!(config.switches.contains(&switch));
-            assert!(check_profile_folder(&config, other.to_str()).is_err());
+            assert!(shared_profile(&config, other.to_str()).is_err());
             let expected = config.chromium_data_dir();
-            assert!(check_profile_folder(&config, expected.to_str()).is_ok());
-            assert!(check_profile_folder(&config, None).is_ok());
+            assert_ne!(expected, other);
+            assert_eq!(
+                shared_profile(&config, expected.to_str()).unwrap(),
+                Some(expected),
+                "the profile is the engine's own, never the one --user-data-dir names"
+            );
+            assert_eq!(shared_profile(&config, None).unwrap(), None);
         }
     }
 }

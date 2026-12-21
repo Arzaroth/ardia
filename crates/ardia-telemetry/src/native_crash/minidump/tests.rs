@@ -77,7 +77,7 @@ fn pdb_id() -> Vec<u8> {
     id
 }
 
-struct Crash {
+pub(crate) struct Crash {
     arch: u16,
     platform: u32,
     code: u32,
@@ -88,10 +88,11 @@ struct Crash {
     stack: Vec<u64>,
     pc: u64,
     fp: u64,
+    stack_base: u64,
 }
 
 impl Crash {
-    fn linux() -> Self {
+    pub(crate) fn linux() -> Self {
         Self {
             arch: AMD64,
             platform: LINUX,
@@ -117,10 +118,18 @@ impl Crash {
             ],
             pc: APP + 0x100,
             fp: STACK + 0x10,
+            stack_base: STACK,
         }
     }
 
-    fn windows() -> Self {
+    pub(crate) fn of(process: &'static str) -> Self {
+        Self {
+            kind: Some(process),
+            ..Self::linux()
+        }
+    }
+
+    pub(crate) fn windows() -> Self {
         Self {
             platform: WINDOWS,
             code: 0xc000_0005,
@@ -139,7 +148,7 @@ impl Crash {
         }
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut dump = Dump::new();
         let mut system = vec![0; 56];
         system[0..2].copy_from_slice(&self.arch.to_le_bytes());
@@ -150,12 +159,17 @@ impl Crash {
         let places = if self.arch == ARM64 {
             [
                 (0x108, self.pc),
-                (0x100, STACK),
+                (0x100, self.stack_base),
                 (0xf0, self.fp),
                 (0xf8, LIBRARY + 0x150),
             ]
         } else {
-            [(0xf8, self.pc), (0x98, STACK), (0xa0, self.fp), (0x10, 0)]
+            [
+                (0xf8, self.pc),
+                (0x98, self.stack_base),
+                (0xa0, self.fp),
+                (0x10, 0),
+            ]
         };
         for (at, value) in places {
             context[at..at + 8].copy_from_slice(&value.to_le_bytes());
@@ -185,7 +199,7 @@ impl Crash {
         stack.extend_from_slice(SECRET.as_bytes());
         let memory = dump.put(&stack);
         let mut threads = words(&[1, 77, 0, 0, 0, 0, 0]);
-        threads.extend_from_slice(&STACK.to_le_bytes());
+        threads.extend_from_slice(&self.stack_base.to_le_bytes());
         threads.extend_from_slice(&words(&[
             u32::try_from(stack.len()).unwrap(),
             memory,
@@ -386,88 +400,32 @@ fn every_cut_and_every_damaged_byte_is_read_without_a_panic() {
 }
 
 #[test]
-fn only_new_dumps_are_read_and_at_most_five_of_each_kind() {
-    let dir = tempfile::tempdir().expect("dir");
-    for folder in ["pending", "reports"] {
-        std::fs::create_dir(dir.path().join(folder)).expect("folder");
-    }
-    let write = |name: &str, bytes: &[u8], at: u64| {
-        let path = dir.path().join(name);
-        std::fs::write(&path, bytes).expect("dump");
-        let when = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at);
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(when))
-            .expect("time");
+fn a_chain_of_repeated_return_addresses_stops_at_the_step_limit() {
+    let repeated = |records: usize| -> Vec<u64> {
+        (0..records as u64)
+            .flat_map(|index| [STACK + (index + 1) * 16, LIBRARY + 0x200])
+            .chain([0, SYSTEM + 0x300])
+            .collect()
     };
-    let helper = Crash {
-        kind: Some("renderer"),
-        ..Crash::linux()
+    let reached = |records| {
+        let crash = Crash {
+            stack: repeated(records),
+            fp: STACK,
+            ..Crash::linux()
+        };
+        functions(&crash.sent(), 0).contains(&"libc.so.6 + 0x300".to_owned())
     };
-    for n in 0..8 {
-        write(&format!("pending/{n}.dmp"), &helper.bytes(), 2_000 + n);
-    }
-    write("reports/old.dmp", &Crash::windows().bytes(), 1_000);
-    write("reports/new.dmp", &Crash::windows().bytes(), 3_000);
-    write("reports/new.meta", b"x", 3_000);
-    let scan = read_since(dir.path(), 1_000.0);
-    let found = scan.reports;
-    let times: Vec<f64> = found.iter().map(|report| report.file_time).collect();
-    assert_eq!(
-        times,
-        [2_003.0, 2_004.0, 2_005.0, 2_006.0, 2_007.0, 3_000.0]
-    );
-    assert_eq!(scan.until, 3_000.0);
-    assert!(read_since(dir.path(), 3_000.0).reports.is_empty());
-}
-
-fn folder_of(dumps: impl IntoIterator<Item = Vec<u8>>) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().expect("dir");
-    let pending = dir.path().join("pending");
-    std::fs::create_dir(&pending).expect("folder");
-    for (index, bytes) in dumps.into_iter().enumerate() {
-        let path = pending.join(format!("{index}.dmp"));
-        std::fs::write(&path, bytes).expect("dump");
-        let when = std::time::Duration::from_millis(1_000 + index as u64);
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(std::time::UNIX_EPOCH + when))
-            .expect("time");
-    }
-    dir
+    assert!(reached(MAX_WALK_STEPS - 1));
+    assert!(!reached(MAX_WALK_STEPS));
 }
 
 #[test]
-fn malformed_dumps_in_front_of_a_real_one_never_hide_it() {
-    let mut cut = Crash::linux().bytes();
-    cut.truncate(200);
-    let junk = (0..20).map(|n| if n % 2 == 0 { vec![7; 64] } else { cut.clone() });
-    let dir = folder_of(std::iter::once(Crash::linux().bytes()).chain(junk));
-    let scan = read_since(dir.path(), 0.0);
-    assert_eq!(scan.reports.len(), 1);
-    assert_eq!(scan.reports[0].file_time, 1_000.0);
-    assert_eq!(
-        scan.until, 1_020.0,
-        "the next scan starts past the rejected ones"
-    );
-    assert!(read_since(dir.path(), scan.until).reports.is_empty());
-}
-
-#[test]
-fn helper_crashes_in_front_of_a_browser_crash_never_use_up_its_place() {
-    let helper = Crash {
-        kind: Some("renderer"),
+fn a_stack_at_the_very_top_of_memory_is_read_without_overflow() {
+    let crash = Crash {
+        stack: vec![0],
+        fp: 3,
+        stack_base: u64::MAX - 7,
         ..Crash::linux()
     };
-    let dir =
-        folder_of(std::iter::once(Crash::linux().bytes()).chain((0..20).map(|_| helper.bytes())));
-    let kinds: Vec<String> = read_since(dir.path(), 0.0)
-        .reports
-        .into_iter()
-        .map(|report| report.process)
-        .collect();
-    assert_eq!(kinds[0], "browser");
-    assert_eq!(kinds[1..], vec!["renderer"; PER_PROCESS_KIND]);
+    assert_eq!(functions(&crash.sent(), 0), ["ardia + 0x100"]);
 }

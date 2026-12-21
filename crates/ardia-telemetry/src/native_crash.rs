@@ -1,8 +1,12 @@
 pub mod dump_folder;
+mod dump_scan;
 mod layout;
 pub mod minidump;
+mod sending;
 
+pub use dump_scan::report_new_dumps;
 pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
+pub use sending::report_new;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -1099,71 +1103,6 @@ pub fn properties(report: &Report, now: i64) -> (Map<String, Value>, Map<String,
     );
     raw.insert("crash_images".into(), json!(found.images));
     (props, raw)
-}
-
-pub fn report_new(
-    client: &Client,
-    owner: &Owner,
-    dir: &Path,
-    consent: Option<&Consent>,
-    context: &dyn Fn(&Report) -> Map<String, Value>,
-) -> usize {
-    let since = cursor(client);
-    let mut reports = read_since(dir, since, owner);
-    layout::restore(client, &mut reports, consent);
-    send_after(client, since, &reports, consent, context)
-}
-
-pub fn report_new_dumps(
-    client: &Client,
-    database: &Path,
-    consent: Option<&Consent>,
-    context: &dyn Fn(&Report) -> Map<String, Value>,
-) -> usize {
-    let since = cursor(client);
-    let scan = minidump::read_since(database, since);
-    send_after(client, scan.until, &scan.reports, consent, context)
-}
-
-fn cursor(client: &Client) -> f64 {
-    client.saved_number("crashCursor").unwrap_or(0) as f64
-}
-
-fn send_after(
-    client: &Client,
-    until: f64,
-    reports: &[Report],
-    consent: Option<&Consent>,
-    context: &dyn Fn(&Report) -> Map<String, Value>,
-) -> usize {
-    let now = now_ms();
-    let mut latest = until;
-    let mut sent = 0;
-    for report in reports {
-        latest = latest.max(report.file_time);
-        let (mut props, raw) = properties(report, now);
-        props.extend(context(report));
-        if client.capture(
-            "$exception",
-            &props,
-            consent,
-            CaptureOptions {
-                urgent: true,
-                persist: true,
-                raw: Some(raw),
-                ..CaptureOptions::default()
-            },
-        ) {
-            sent += 1;
-        }
-    }
-    if latest > cursor(client) {
-        client.save_fields(Map::from_iter([(
-            "crashCursor".to_owned(),
-            json!(latest as i64),
-        )]));
-    }
-    sent
 }
 
 #[cfg(test)]

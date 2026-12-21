@@ -183,7 +183,7 @@ GROUP BY where, type, message, app_version ORDER BY 5 DESC LIMIT 30;
 -- The stack is in properties['$exception_list'] (JSON). Plain warnings/errors (not events): telemetry.logs.
 ```
 
-A native crash is sent by the next launch, so `$app_version` names the build that reported it. `crashed_version` and `crashed_build` name the build that crashed, but only browser-process reports (`source = 'native_crash'`) carry them, and only when the crash report's version could be read. Helper reports (`source = 'helper_crash'`) never do, so the recipe falls back to `$app_version` for them, and after an update a helper crash is grouped under the reporting build.
+A native crash is sent by the next launch, so `$app_version` names the build that reported it. `crashed_version` and `crashed_build` name the build that crashed, but only browser-process reports (`source = 'native_crash'`) carry them, and only when the crash report's version could be read. Helper reports (`source = 'helper_crash'`) never do, so the recipe falls back to `$app_version` for them, and after an update a helper crash is grouped under the reporting build. Linux and Windows reports always carry it: `unknown` when the crash came before the running version's first launch and the dump names no version. Never count `unknown`, or a `native_crash` with no version, against the build that sent it.
 
 ## Replays
 

@@ -840,6 +840,8 @@ class PackagingTests(unittest.TestCase):
         (runtime / 'ardia').write_text(env.get('browser', '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n'))
         (runtime / 'ardia').chmod(0o755)
         proc = root / 'proc'
+        if env.get('hosts_app'):
+            (runtime / 'libardia_app.so').write_text('')
         for name, value in env.get('proc', {}).items():
             (proc / name).parent.mkdir(parents=True, exist_ok=True)
             (proc / name).write_text(value)
@@ -902,6 +904,22 @@ class PackagingTests(unittest.TestCase):
                 result = self.launcher_run(root, {'vars': variables, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [expected])
+
+    def test_the_app_always_writes_crash_dumps_inside_the_profile_it_opens(self):
+        home = {'HOME': '/home/me'}
+        inherited = {'BREAKPAD_DUMP_LOCATION': '/home/me/.local/share/ardia-gpui/Chromium/Ardia Crash Reports'}
+        cases = [
+            ('everyday', (), home, '/home/me/.local/share/ardia-gpui/Chromium'),
+            ('scratch', (), {**home, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('scratch that inherits the everyday folder', (), {**home, **inherited, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('named profile that inherits the everyday folder', ('--user-data-dir=/one',), {**home, **inherited}, '/one'),
+            ('config folders never matter', (), {**home, 'ARDIA_CONFIG_HOME': '/a', 'XDG_CONFIG_HOME': '/x'}, '/home/me/.local/share/ardia-gpui/Chromium'),
+        ]
+        for label, extra, variables, profile in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                result = self.launcher_run(pathlib.Path(scratch), {'vars': variables, 'hosts_app': True, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [f'{profile}/Ardia Crash Reports'])
 
     @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb is required')
     def test_the_deb_installs_under_usr_with_a_setuid_helper_the_policy_and_the_apparmor_profile(self):

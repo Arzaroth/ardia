@@ -363,35 +363,27 @@ fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
 }
 
 #[test]
-fn a_scratch_instance_never_reports_the_everyday_apps_crashes() {
+fn crashes_are_read_from_this_profile_alone_on_every_desktop_os() {
     use ardia_platform::OsKind;
-    use ardia_telemetry::native_crash::dump_folder::Launch;
-    let scratch = Launch {
-        scratch: true,
-        home: Some("/home/me".into()),
-        working_dir: "/work".into(),
-        profile: "/scratch/Chromium".into(),
-        ..Launch::default()
-    };
-    let folder = |os| crash_database(os, &scratch);
-    assert_eq!(folder(OsKind::Mac), None);
-    assert_eq!(folder(OsKind::Linux), None);
-    assert_eq!(
-        folder(OsKind::Windows),
-        Some("/scratch/Chromium/Crashpad".into())
-    );
-}
-
-#[test]
-fn the_named_profile_is_the_last_one_the_launcher_would_pass_on() {
-    let named = |args: &[&str]| named_profile(args.iter().map(Into::into));
-    assert_eq!(named(&["ardia"]), None);
-    assert_eq!(
-        named(&["ardia", "--user-data-dir=/one", "--user-data-dir=/two"]),
-        Some("/two".into())
-    );
-    assert_eq!(named(&["ardia", "--user-data-dir="]), None);
-    assert_eq!(named(&["ardia", "--", "--user-data-dir=/one"]), None);
+    let dir = tempfile::tempdir().expect("dir");
+    let everyday = dir.path().join("everyday");
+    let scratch = dir.path().join("scratch");
+    let linux = scratch.join("Ardia Crash Reports");
+    let inherited = everyday.join("Ardia Crash Reports");
+    for (os, dump_location, folder) in [
+        (OsKind::Mac, None, None),
+        (OsKind::Linux, None, None),
+        (OsKind::Linux, Some(&inherited), None),
+        (OsKind::Linux, Some(&linux), Some(linux.clone())),
+        (OsKind::Windows, None, Some(scratch.join("Crashpad"))),
+        (OsKind::Windows, Some(&inherited), None),
+    ] {
+        assert_eq!(
+            crash_database(os, &scratch, dump_location.map(std::path::PathBuf::as_path)),
+            folder,
+            "{os:?} {dump_location:?}"
+        );
+    }
 }
 
 #[test]

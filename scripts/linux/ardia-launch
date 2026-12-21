@@ -232,7 +232,9 @@ if [[ -f "$here/libardia_app.so" ]] && earlier=$(earlier_linux_profile "$@"); th
   set -- "--user-data-dir=$earlier" "$@"
 fi
 
-if [[ -z "${BREAKPAD_DUMP_LOCATION:-}" ]]; then
+if [[ -f "$here/libardia_app.so" ]]; then
+  export BREAKPAD_DUMP_LOCATION="$(chromium_folder "$@")/Ardia Crash Reports"
+elif [[ -z "${BREAKPAD_DUMP_LOCATION:-}" ]]; then
   for argument in "$@"; do
     [[ "$argument" == -- ]] && break
     if [[ "$argument" == --user-data-dir=?* ]]; then

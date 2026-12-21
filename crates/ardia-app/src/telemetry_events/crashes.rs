@@ -1,5 +1,4 @@
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ardia_platform::OsKind;
 use ardia_telemetry::native_crash::{self, dump_folder};
@@ -54,42 +53,21 @@ pub fn plist_string(plist: &str, key: &str) -> Option<String> {
     Some(rest[open..open + close].trim().to_owned()).filter(|s| !s.is_empty())
 }
 
-fn this_launch() -> Option<dump_folder::Launch> {
-    let coordinator = super::coordinator()?;
-    let config = coordinator.config();
-    let data_dir = config.data_dir.clone()?;
-    let scratch = config.scratch || config.data_dir_from_env;
-    Some(dump_folder::Launch {
-        scratch,
-        dump_location: std::env::var("BREAKPAD_DUMP_LOCATION").ok(),
-        user_data_dir: named_profile(std::env::args_os()),
-        ardia_config_home: std::env::var("ARDIA_CONFIG_HOME").ok(),
-        xdg_config_home: std::env::var("XDG_CONFIG_HOME").ok(),
-        home: std::env::var("HOME").ok(),
-        working_dir: std::env::current_dir().ok()?,
-        profile: data_dir.join(if scratch {
-            crate::adopt::ENGINE_DIR
-        } else {
-            "User Data"
-        }),
-    })
+fn own_database(os: OsKind) -> Option<PathBuf> {
+    let profile = super::coordinator()?.config().engine_profile.clone()?;
+    let dump_location = std::env::var_os("BREAKPAD_DUMP_LOCATION")
+        .filter(|chosen| !chosen.is_empty())
+        .map(PathBuf::from);
+    crash_database(os, &profile, dump_location.as_deref())
 }
 
-pub fn named_profile(args: impl IntoIterator<Item = OsString>) -> Option<PathBuf> {
-    args.into_iter()
-        .take_while(|arg| arg != "--")
-        .filter_map(|arg| {
-            let named = arg.to_str()?.strip_prefix("--user-data-dir=")?.to_owned();
-            (!named.is_empty()).then(|| PathBuf::from(named))
-        })
-        .last()
-}
-
-pub fn crash_database(os: OsKind, launch: &dump_folder::Launch) -> Option<PathBuf> {
+pub fn crash_database(os: OsKind, profile: &Path, dump_location: Option<&Path>) -> Option<PathBuf> {
     match os {
         OsKind::Mac => None,
-        OsKind::Linux => dump_folder::linux_database(launch),
-        OsKind::Windows => Some(dump_folder::windows_database(launch)),
+        OsKind::Linux => {
+            dump_folder::linux_database(profile, dump_location, crate::cli::same_folder)
+        }
+        OsKind::Windows => dump_folder::windows_database(profile, dump_location),
     }
 }
 
@@ -100,7 +78,7 @@ pub fn report_native_crashes() {
     let consent = crate::counted::token();
     let os = OsKind::current();
     if !os.is_mac() {
-        if let Some(database) = this_launch().and_then(|launch| crash_database(os, &launch)) {
+        if let Some(database) = own_database(os) {
             native_crash::report_new_dumps(&client, &database, consent.as_ref(), &crash_context);
         }
         return;

@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::Read;
-use std::path::{Path, PathBuf};
 
-use super::{MAX_FRAMES, MAX_IMAGES, NativeFrame, PER_PROCESS_KIND, Report};
+use super::{MAX_FRAMES, MAX_IMAGES, NativeFrame, Report};
 
 const SIGNATURE: u32 = 0x504d_444d;
 const THREAD_LIST: u32 = 3;
@@ -25,9 +23,8 @@ const PROCESS_TIMES: u32 = 2;
 const MAIN_QUEUE: &str = "com.apple.main-thread";
 const MAX_COUNT: u32 = 4096;
 const MAX_TEXT_BYTES: usize = 4096;
-const MAX_DUMP_BYTES: u64 = 32 * 1_048_576;
 const MAX_SCAN_BYTES: u64 = 64 * 1024;
-const MAX_DUMPS: usize = 512;
+const MAX_WALK_STEPS: usize = 4 * MAX_FRAMES;
 const NOT_A_CRASH: [u32; 3] = [0xffff_ffff, 0x0517_a7ed, 0x0cca_11ed];
 const APP_LIBRARY: &str = "libardia_app.so";
 const APP_BINARIES: [&str; 3] = ["ardia", "ardia.exe", "chrome"];
@@ -251,7 +248,10 @@ impl Stack<'_> {
 
     fn follow(&self, start: u64, floor: u64, out: &mut Vec<u64>) {
         let (mut frame, mut low) = (start, floor);
-        while out.len() < MAX_FRAMES && frame >= low && frame.is_multiple_of(8) {
+        for _ in 0..MAX_WALK_STEPS {
+            if out.len() >= MAX_FRAMES || frame < low || !frame.is_multiple_of(8) {
+                break;
+            }
             let Some(caller) = self.memory.word(frame) else {
                 break;
             };
@@ -277,7 +277,10 @@ impl Stack<'_> {
         let first = sp - sp % 8;
         (first..sp.saturating_add(MAX_SCAN_BYTES))
             .step_by(8)
-            .map_while(|slot| Some((slot, self.memory.word(slot)?, self.memory.word(slot + 8)?)))
+            .map_while(|slot| {
+                let caller = self.memory.word(slot)?;
+                Some((slot, caller, self.memory.word(slot.checked_add(8)?)?))
+            })
             .find(|(slot, caller, returns_to)| {
                 caller > slot
                     && caller - slot <= MAX_SCAN_BYTES
@@ -464,6 +467,10 @@ fn access(kind: u64) -> Option<&'static str> {
     }
 }
 
+pub(super) fn begins_a_dump(head: &[u8]) -> bool {
+    Reader(head).u32(0) == Some(SIGNATURE)
+}
+
 pub fn parse(bytes: &[u8], file_time: f64) -> Option<Report> {
     let reader = Reader(bytes);
     let streams = reader.streams()?;
@@ -559,76 +566,6 @@ pub fn parse(bytes: &[u8], file_time: f64) -> Option<Report> {
     Some(report)
 }
 
-fn written_after(folder: &Path, since: f64) -> Vec<(f64, PathBuf)> {
-    std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let meta = entry.metadata().ok()?;
-            let written = meta
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_millis() as f64;
-            let readable = meta.is_file() && (1..=MAX_DUMP_BYTES).contains(&meta.len());
-            (readable && written > since && path.extension().is_some_and(|kind| kind == "dmp"))
-                .then_some((written, path))
-        })
-        .collect()
-}
-
-#[derive(Debug, Default)]
-pub struct Scan {
-    pub reports: Vec<Report>,
-    pub until: f64,
-}
-
-fn dump_at(path: &Path, written: f64) -> Option<Report> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut bytes = vec![0; size_of::<u32>()];
-    file.read_exact(&mut bytes).ok()?;
-    if Reader(&bytes).u32(0)? != SIGNATURE {
-        return None;
-    }
-    file.take(MAX_DUMP_BYTES).read_to_end(&mut bytes).ok()?;
-    parse(&bytes, written)
-}
-
-pub fn read_since(database: &Path, since: f64) -> Scan {
-    let mut dumps: Vec<(f64, PathBuf)> = ["pending", "completed", "reports"]
-        .iter()
-        .flat_map(|folder| written_after(&database.join(folder), since))
-        .collect();
-    dumps.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let until = dumps.first().map_or(since, |(written, _)| *written);
-    let (mut browser, mut helpers) = (Vec::new(), Vec::new());
-    for (written, path) in dumps.into_iter().take(MAX_DUMPS) {
-        if browser.len() >= PER_PROCESS_KIND && helpers.len() >= PER_PROCESS_KIND {
-            break;
-        }
-        let Some(report) = dump_at(&path, written) else {
-            continue;
-        };
-        let kept = if report.process == "browser" {
-            &mut browser
-        } else {
-            &mut helpers
-        };
-        if kept.len() < PER_PROCESS_KIND {
-            kept.push(report);
-        }
-    }
-    browser.append(&mut helpers);
-    browser.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));
-    Scan {
-        reports: browser,
-        until,
-    }
-}
-
 #[cfg(test)]
 #[path = "minidump/tests.rs"]
-mod tests;
+pub(super) mod tests;
