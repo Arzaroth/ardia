@@ -562,9 +562,26 @@ fn the_cross_os_gap_list_names_only_fields_the_shared_builders_send() {
         None,
         |at| at,
     );
+    let freeze = ardia_profile::report::freeze_event(
+        &ardia_profile::Hang {
+            samples: Some(1),
+            leaf_samples: Some(1),
+            stack: ardia_profile::Stack::from_frames(&[ardia_profile::Frame {
+                image: ardia_profile::Image::Ardia,
+                offset: 1,
+            }]),
+            load: ardia_profile::Load {
+                page_ins: Some(1),
+                ..ardia_profile::Load::default()
+            },
+            ..ardia_profile::Hang::default()
+        },
+        Duration::from_secs(60),
+    );
     for key in gaps.fields.keys() {
         let (event, field) = key.split_once('.').expect("event.field");
         let built = checked.contains(key)
+            || (event == "app_freeze" && freeze.contains_key(field))
             || (event == "perf_launch"
                 && (launch_properties(&LaunchInput {
                     t0: 0,

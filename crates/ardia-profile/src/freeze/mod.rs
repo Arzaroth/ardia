@@ -68,8 +68,7 @@ impl Stack {
         frames: [NO_FRAME; MAX_FRAMES],
     };
 
-    #[cfg(test)]
-    pub(crate) fn from_frames(frames: &[Frame]) -> Self {
+    pub fn from_frames(frames: &[Frame]) -> Self {
         let mut stack = Self::EMPTY;
         for frame in frames.iter().take(MAX_FRAMES) {
             stack.frames[usize::from(stack.len)] = *frame;
