@@ -3,9 +3,8 @@ pub use super::canon::{log_payload, snapshot_payload};
 use super::hlc::{Clock, Hlc, MOST_CLOCK_LEAD, hlc_wall, is_hlc};
 use crate::Millis;
 use crate::json::Fields;
-pub use crate::outgoing::{
-    as_float, flush, recover_removed_outgoing, resequence_journal_before_pull,
-};
+use crate::outgoing::unsent_ops;
+pub use crate::outgoing::{as_float, flush, recover_removed_outgoing};
 use indexmap::{IndexMap, IndexSet};
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
@@ -1170,17 +1169,7 @@ pub fn ingest_snapshot(
             }
         }
     }
-    let unsent: HashSet<_> = state
-        .outbox
-        .iter()
-        .chain(
-            state
-                .journal
-                .iter()
-                .flat_map(|batches| batches.iter().flat_map(|batch| batch.ops.iter())),
-        )
-        .map(|op| (op.k.as_str(), op.h.as_str()))
-        .collect();
+    let unsent = unsent_ops(state);
     let gone: Vec<String> = state
         .records
         .iter()

@@ -18,28 +18,14 @@ pub fn as_float(ms: Millis) -> f64 {
     ms as f64
 }
 
-pub fn resequence_journal_before_pull(state: &mut ScopeState, server_highest_seq: u64) {
-    if server_highest_seq > state.seq {
-        state.seq = server_highest_seq;
-    }
-    let Some(batches) = state.journal.as_mut() else {
-        return;
-    };
-    let mut moved: Vec<(String, String, u64)> = Vec::new();
-    for batch in batches.iter_mut() {
-        state.seq += 1;
-        batch.seq = state.seq;
-        for op in &batch.ops {
-            moved.push((op.k.clone(), op.h.clone(), batch.seq));
-        }
-    }
-    for (key, hlc, new_seq) in moved {
-        if let Some(record) = state.records.get_mut(&key)
-            && record.h == hlc
-        {
-            record.o.1 = new_seq;
-        }
-    }
+pub(crate) fn unsent_ops(state: &ScopeState) -> HashSet<(&str, &str)> {
+    let journaled = state.journal.iter().flatten().flat_map(|batch| &batch.ops);
+    state
+        .outbox
+        .iter()
+        .chain(journaled)
+        .map(|op| (op.k.as_str(), op.h.as_str()))
+        .collect()
 }
 
 fn append_outgoing(

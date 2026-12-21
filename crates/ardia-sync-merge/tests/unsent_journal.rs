@@ -3,20 +3,17 @@ use std::collections::BTreeMap;
 use ardia_sync_merge::scope::{
     Listing, ScopeOptions, ScopeState, SyncRecord, Transport, TransportError, snapshot_payload,
 };
-use ardia_sync_merge::{
-    Clock, IndexMap, LogFile, Op, SnapshotFile, pull, resequence_journal_before_pull,
-};
+use ardia_sync_merge::{Clock, IndexMap, LogFile, Op, SnapshotFile, pull};
 use serde_json::json;
 
 #[test]
-fn resequence_before_pull_preserves_journal_and_base_without_snapshot_drop() {
+fn a_snapshot_never_drops_an_edit_still_waiting_in_the_journal() {
     let mut state = ScopeState {
         seq: 5,
         joined: true,
         ..ScopeState::default()
     };
     state.vv.insert("SELF".into(), 4);
-    state.put_base("pws:example", "{\"p\":\"old\"}".into());
     state.put_record(
         "kv:offline",
         SyncRecord {
@@ -37,16 +34,6 @@ fn resequence_before_pull_preserves_journal_and_base_without_snapshot_drop() {
             v: json!({"n": "offline-edit"}),
         }],
     }]);
-
-    resequence_journal_before_pull(&mut state, 12);
-    assert_eq!(state.seq, 13);
-    assert_eq!(state.journal.as_ref().unwrap()[0].seq, 13);
-    assert_eq!(state.records["kv:offline"].o, ("SELF".into(), 13));
-    assert_eq!(
-        state.base.get("pws:example").map(String::as_str),
-        Some("{\"p\":\"old\"}")
-    );
-    assert_eq!(state.vv.get("SELF").copied(), Some(4));
 
     let snap = SnapshotFile {
         v: 1,
