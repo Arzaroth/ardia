@@ -63,7 +63,7 @@ jobs:
         run: |
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/githubnext/pdd-kit/$PDD_KIT_VERSION/scripts/install.sh" | bash -s -- --version "$PDD_KIT_VERSION" --minimal
           "$HOME/.local/bin/pdd-kit" tool verus install
-          rustup toolchain install "$VERUS_RUST_TOOLCHAIN" --profile minimal --component rust-src
+          scripts/ci/rustup.sh toolchain install "$VERUS_RUST_TOOLCHAIN" --profile minimal --component rust-src
       - name: Check the committed trust gate matches the pinned PDD Kit
         run: |
           "$HOME/.local/bin/pdd-kit" tool verus trust-gate --check --dir .github/pdd-kit
