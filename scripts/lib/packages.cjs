@@ -25,7 +25,7 @@ function requirePackage(name, { root = ROOT, link = linkDependencies } = {}) {
 function linkDependencies(root) {
   const setup = join(root, "scripts", "lib", "worktree-deps.mjs");
   if (!existsSync(setup)) return "";
-  const result = spawnSync(process.execPath, [setup, "--if-missing", root], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
+  const result = spawnSync(process.execPath, [setup, "--if-missing", "--install", root], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
   return (result.stderr ?? "").trim();
 }
 

@@ -1179,6 +1179,20 @@ test("--if-missing links a worktree without node_modules from the main checkout'
   assert.equal(snapshot(path.join(main, "node_modules")), before);
 });
 
+test("--if-missing --install builds the cached tree when nothing matches, only in a linked worktree", () => {
+  const { main, worktree } = mainWithWorktree();
+  const cacheRoot = fresh("installed-cache");
+  const builds = [];
+  const options = { cacheRoot, runtime: RUNTIME, log: quiet, mainInstall: () => null, ownInstalls: [], home: fresh("home"), build: ({ worktree: from, cacheRoot: cache, runtime }) => builds.push(from) && buildCache({ worktree: from, cacheRoot: cache, runtime, install: fakeInstall }) };
+  assert.match(linkIfMissing(worktree, options).reason, /no cached install/);
+  fs.rmSync(path.join(main, "node_modules"), { recursive: true });
+  assert.match(linkIfMissing(main, { ...options, install: true }).reason, /no cached install/);
+  assert.deepEqual(builds, []);
+  assert.equal(linkIfMissing(worktree, { ...options, install: true }).source, "install");
+  assert.deepEqual(builds, [worktree]);
+  assert.equal(fs.readFileSync(path.join(worktree, "node_modules", "react", "index.js"), "utf8"), "module.exports = 'react from the tree';\n");
+});
+
 test("--if-missing prefers the read-only cache, refuses a main install whose inputs differ, and plain setup moves a main-linked worktree onto the cache", () => {
   const { main, worktree } = mainWithWorktree();
   const { cacheRoot, setup, installs } = harness();

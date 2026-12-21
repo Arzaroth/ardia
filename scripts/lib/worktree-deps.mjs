@@ -25,7 +25,7 @@ export const HELP = `worktree-setup: give a worktree or scratch export working n
 read-only dependency tree instead of an APFS clone (a clone writes 100k+ inodes and keeps fseventsd busy).
 
   scripts/agent/worktree-setup <worktree> [--cache <dir>] [--replace]
-  scripts/agent/worktree-setup --if-missing <worktree>
+  scripts/agent/worktree-setup --if-missing [--install] <worktree>
   scripts/agent/worktree-setup --status <worktree>
   scripts/agent/worktree-setup --undo <worktree>
   scripts/agent/worktree-setup --prune [--older-than <days>] [--cache <dir>]
@@ -67,7 +67,9 @@ What it does to <worktree>:
            for its install inputs when one exists, else per entry from the main checkout's own install when its inputs
            match (@ardia/* still point into the worktree). A project's own node_modules is refused unless --replace,
            as in setup. scripts/agent/locked cargo and scripts/agent/run call it, and so does a root Node check whose
-           package is missing (scripts/lib/packages.cjs); callers in one worktree take turns. Run plain setup later to move such a worktree onto a read-only cached tree.
+           package is missing (scripts/lib/packages.cjs); callers in one worktree take turns.
+           --install (which those checks pass) also builds the cached tree when none matches, once per set of install
+           inputs and only for a linked git worktree, never the main checkout. Run plain setup later to move such a worktree onto a read-only cached tree.
 --status   says which tree the worktree uses and whether it still matches its install inputs.
 --undo     removes the links, the guard, the marker and the worktree's record; the dependency tree is left alone.
 --prune    deletes a cached tree unused for --older-than days (default 7) only when every claim on it is provably
@@ -689,6 +691,11 @@ function mainInstallFor(worktree, key, runtime) {
   return installedLockfileMatches(main) ? fs.realpathSync(main) : null;
 }
 
+function isLinkedWorktree(worktree) {
+  const main = mainCheckoutOf(worktree);
+  return Boolean(main && fs.existsSync(main) && fs.realpathSync(main) !== worktree);
+}
+
 export function linkIfMissing(worktreeArg, options = {}) {
   const worktree = fs.realpathSync(worktreeArg);
   const lockDir = identityOf(worktree).gitDir ?? os.tmpdir();
@@ -711,6 +718,9 @@ function linkMissing(worktree, options) {
     return { linked: true, source: "cache", ...result };
   }
   const main = (options.mainInstall ?? mainInstallFor)(worktree, key, runtime);
+  if (!main && options.install && isLinkedWorktree(worktree)) {
+    return { linked: true, source: "install", ...setupWorktree(worktree, { ...options, cacheRoot, runtime, seed: false, log }) };
+  }
   if (!main) return { linked: false, worktree, reason: `no cached install for key ${key} and no main checkout install with the same inputs; run scripts/agent/worktree-setup ${worktree}` };
   checkGuardSlot(worktree);
   const plans = planAll(worktree, main, inputs.projects);
@@ -925,6 +935,9 @@ export function parseArgs(argv) {
       case "--older-than":
         options.olderThanDays = checkedAge(Number(value()));
         break;
+      case "--install":
+        options.install = true;
+        break;
       case "--replace":
         options.replace = true;
         break;
@@ -962,7 +975,7 @@ export function main(argv) {
     return 0;
   }
   if (options.command === "if-missing") {
-    const result = linkIfMissing(worktree, { cacheRoot, replace: options.replace });
+    const result = linkIfMissing(worktree, { cacheRoot, replace: options.replace, install: options.install });
     if (!result.linked) process.stderr.write(`worktree-setup: left ${result.worktree} alone: ${result.reason}\n`);
     return 0;
   }
