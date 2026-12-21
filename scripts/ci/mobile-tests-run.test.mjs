@@ -7,7 +7,6 @@ const LOGIN_TEST = `${SHARED_TESTS}com/ardia/logins/LoginStoreTest.kt`;
 const POLICY_TEST = `${SHARED_TESTS}com/ardia/research/ResearchAddressPolicyTest.kt`;
 const NOT_RUN = {
   "packages/phone/android/src/androidTest/": { files: 28, why: "needs a device, #13260" },
-  "packages/phone/ios/": { files: 133, why: "tests the Expo iPhone module, #13153" },
   "packages/sync/tests/": { files: 12, why: "tests the Swift sync core no app links, #13153" },
 };
 const MOST_UNCOMPILED = 162;
@@ -56,12 +55,13 @@ test("a new test file in no list is reported", () => {
 test("a boundary row citing a test CI doesn't run is reported on every platform", () => {
   const crate = "crates/ardia-demo/src/lib.rs";
   const texts = { [crate]: "#[test]\nfn unlisted() {}\n", "crates/ardia-shell/src/demo.rs": "#[test]\n#[ignore]\nfn skipped() {}\n\n#[test]\nfn kept() {}\n\nfn guard() {}\n" };
-  const demo = { ...repo, read: (path) => texts[path] ?? repo.read(path) };
+  const unhooked = "packages/phone/ios/Demo/Tests/DemoTests/DemoTests.swift";
+  const demo = { ...repo, files: [...repo.files, unhooked], read: (path) => texts[path] ?? repo.read(path) };
   const cited = (check) => boundaryTestsNothingRuns([{ id: "demo:row", checks: [check] }], demo).length === 1;
   for (const check of [
     `${SHARED_TESTS}${uncompiled[0]}`,
     "packages/phone/android/src/androidTest/java/com/ardia/logins/PageLoginsWorldTest.kt#a",
-    "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginOriginTests.swift#a",
+    `${unhooked}#a`,
     `${crate}#unlisted`,
     "crates/ardia-shell/src/demo.rs#skipped",
     "scripts/windows/engine/tests/webui_policy_test.cc#a",
