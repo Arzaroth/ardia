@@ -1287,6 +1287,19 @@ test("a pending WebKit navigation waits for the request before sampling the docu
     "wait for the held request because isLoading can be true before it reaches the server");
 });
 
+test("WebKit checks for a host exception before retaining trust and inspects certificates only on the worker", () => {
+  const source = maskLiterals(production(read(`${webkit}/page_safety.rs`)));
+  const check = functionBody(source, "exception_check");
+  const inspection = /\bsecurity::(?:fingerprint|evaluate|certificate_info|extended_validation)\b/;
+  assert.doesNotMatch(check, inspection);
+  assert.match(check, /\bcerts::has_exception\s*\([^]*\bHeldTrust::retain\s*\(/);
+  const answer = functionBody(source, "answer_challenge");
+  const [worker] = braceSpans(answer, /\bcheck_challenge_off_main\s*\(\s*[\w.]+,\s*[\w.]+,\s*\|\w+\|\s*\{/g);
+  assert.ok(worker, "the challenge must dispatch trust inspection to the worker");
+  assert.match(answer.slice(worker.start, worker.end), /\bsecurity::evaluate\s*\([^]*\bsecurity::fingerprint\s*\(/);
+  assert.doesNotMatch(answer.slice(0, worker.start) + answer.slice(worker.end), inspection);
+});
+
 test("a new WebKit page sends its first request, restored or not, only through the content-rules gate", () => {
   const source = maskLiterals(withoutComments(read("crates/ardia-webkit/src/page/macos/lifecycle.rs")));
   const open = functionBody(source, "open");
