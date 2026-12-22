@@ -109,8 +109,13 @@ pub(super) fn blocked_main(
     if start_ns < REPORTED_UNTIL_NS.load(Relaxed) {
         return;
     }
+    let slept_ns = awake::slept_inside_ns(us.saturating_mul(1_000), awake::slept_this_turn_ns());
+    let us = us - slept_ns.div_ceil(1_000);
+    if us < STALL_FLOOR_US {
+        return;
+    }
     REPORTED_UNTIL_NS.fetch_max(end_ns, Relaxed);
-    stall(start_ns, us, name, period);
+    stall(start_ns, us, slept_ns, name, period);
 }
 
 pub fn input_waited(waited: Duration) {
@@ -137,10 +142,10 @@ fn action_in_flight() -> &'static str {
 
 #[cfg(test)]
 pub(crate) fn note_stall(at_ns: u64, us: u64, culprit: &'static str) {
-    stall(at_ns, us, culprit, None);
+    stall(at_ns, us, 0, culprit, None);
 }
 
-fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
+fn stall(at_ns: u64, us: u64, slept_ns: u64, culprit: &'static str, period: Option<u64>) {
     let bucket = STALL_LIMITS_US
         .iter()
         .position(|limit| us < *limit)
@@ -149,7 +154,10 @@ fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
     LONGEST_PAUSE_US.fetch_max(us, Relaxed);
     let eventful = us >= HANG_EVENT_FLOOR_US;
     let action_in_flight = if eventful { action_in_flight() } else { "none" };
-    let captured = eventful.then(|| freeze::take(at_ns));
+    let captured = eventful.then(|| {
+        let slept_before_ns = awake::slept_this_turn_ns().saturating_sub(slept_ns);
+        freeze::take(at_ns.saturating_sub(slept_before_ns))
+    });
     let mut hang = Hang {
         at_ns,
         us,
@@ -168,7 +176,7 @@ fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
         ..Hang::default()
     };
     if eventful {
-        attribute(&mut hang);
+        attribute(&mut hang, slept_ns);
     }
     if trace::on() {
         trace::push(culprit, at_ns, Duration::from_micros(us));
@@ -248,7 +256,7 @@ pub(crate) fn stuck() -> Option<Hang> {
 
 pub fn main_busy_for() -> Option<Duration> {
     let since = BUSY_SINCE_NS.load(Relaxed);
-    (since != 0).then(|| Duration::from_nanos(now_ns().saturating_sub(since)))
+    (since != 0).then(|| Duration::from_nanos(turn_now_ns().saturating_sub(since)))
 }
 
 pub(super) fn recent_bytes() -> usize {
@@ -257,6 +265,7 @@ pub(super) fn recent_bytes() -> usize {
 
 #[cfg(test)]
 pub(super) fn clear_hangs() {
+    awake::reset_for_tests();
     if let Ok(mut hangs) = HANGS.lock() {
         hangs.recent = [None; MAX_HANGS];
         hangs.next = 0;
