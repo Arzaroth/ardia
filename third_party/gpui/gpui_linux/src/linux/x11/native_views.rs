@@ -472,6 +472,7 @@ pub(crate) struct X11NativeViews {
     key_window: Cell<Option<xproto::Window>>,
     view_with_keys: Cell<Option<NativeViewId>>,
     view_may_return: Cell<bool>,
+    leaves_keys_to_pointer: Cell<bool>,
     hit_test: Cell<Option<HitTestCallback>>,
     focused_callback: Cell<Option<FocusedCallback>>,
     host_visual: Cell<Option<Option<HostVisual>>>,
@@ -521,6 +522,7 @@ impl X11NativeViews {
             key_window: Cell::new(None),
             view_with_keys: Cell::new(None),
             view_may_return: Cell::new(false),
+            leaves_keys_to_pointer: Cell::new(false),
             hit_test: Cell::new(None),
             focused_callback: Cell::new(None),
             host_visual: Cell::new(None),
@@ -1398,8 +1400,22 @@ impl X11NativeViews {
         self.note_view_with_keys(None);
     }
 
+    pub(crate) fn leave_keys_to_pointer(&self, leaves: bool) {
+        self.leaves_keys_to_pointer.set(leaves);
+    }
+
+    fn leave_keys_on_window(&self) {
+        let focus = self.input_focus_ancestors();
+        if focus.first() != Some(&self.window) && focus.contains(&self.window) {
+            self.xcb
+                .set_input_focus(xproto::InputFocus::PARENT, self.window, x11rb::CURRENT_TIME)
+                .log_err();
+        }
+    }
+
     pub(crate) fn move_keys_off_window(&self) {
-        if !self.has_views() {
+        let leaves_keys = self.leaves_keys_to_pointer.get() && self.focused.get().is_none();
+        if leaves_keys || !self.has_views() {
             return;
         }
         let Ok(Ok(focus)) = self.xcb.get_input_focus().map(|cookie| cookie.reply()) else {
@@ -1453,7 +1469,9 @@ impl X11NativeViews {
             }
             None => {
                 self.note_view_with_keys(None);
-                if self.input_focus_is_in_a_view() {
+                if self.leaves_keys_to_pointer.get() {
+                    self.leave_keys_on_window();
+                } else if self.input_focus_is_in_a_view() {
                     self.focus_key_window();
                 } else {
                     self.move_keys_off_window();

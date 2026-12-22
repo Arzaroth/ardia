@@ -1148,6 +1148,23 @@ mod linux_host {
             );
             key_reaches_page(true, "a click on the page gives it the keys");
         }
+        for page_had_keys in [false, true] {
+            window.set_focused_native_view(page_had_keys.then_some(page_id));
+            host.pump_for(Duration::from_millis(20));
+            focused.borrow_mut().clear();
+            window.leave_keys_to_pointer(true);
+            window.set_focused_native_view(None);
+            key_reaches_page(true, "no field has the focus, so the page scrolls");
+            window_manager_focuses(xid);
+            key_reaches_page(true, "and still does once the window is focused again");
+            assert!(
+                focused.borrow().is_empty(),
+                "the pointer doesn't move GPUI's focus to the page"
+            );
+            window.leave_keys_to_pointer(false);
+            window.set_focused_native_view(None);
+            key_reaches_page(false, "a field takes the keys back");
+        }
         let other_app = create_page(engine);
         engine.map_window(other_app).unwrap();
         engine.sync().unwrap();
