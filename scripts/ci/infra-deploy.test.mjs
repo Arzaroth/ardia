@@ -25,8 +25,8 @@ function infra(t, { installed = false, npm = "" } = {}) {
   const tool = join(dir, TOOL);
   const works = `echo "hexclave $*" >> "${log}"`;
   if (installed) program(tool, works);
-  program(join(dir, "made-tool"), works);
-  program(join(dir, "bin/npm"), `echo "npm $*" >> "${log}"; ${npm || `mkdir -p "${dirname(tool)}" && cp "${join(dir, "made-tool")}" "${tool}"`}`);
+  program(join(dir, "bin/made-tool"), works);
+  program(join(dir, "bin/npm"), `echo "npm $*" >> "${log}"; ${npm || `mkdir -p "${dirname(tool)}" && cp "${join(dir, "bin/made-tool")}" "${tool}"`}`);
   program(join(dir, "bin/npx"), `echo "npx $*" >> "${log}"`);
   const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` };
   delete env.HEXCLAVE;
@@ -57,11 +57,11 @@ unixTest("a failed install stops the deploy", (t) => {
 });
 
 unixTest("an installed tool or a named one is used as it is", (t) => {
-  const { dir, run } = infra(t, { installed: true });
+  const { run } = infra(t, { installed: true });
   const first = run();
   assert.equal(first.status, 0, first.stderr);
   assert.equal(first.calls.length, 1);
   assert.match(first.calls[0], deployed);
-  const named = run({ HEXCLAVE: `${join(dir, "made-tool")} --quiet` });
+  const named = run({ HEXCLAVE: "made-tool --quiet" });
   assert.match(named.calls.at(-1), /^hexclave --quiet deploy /);
 });
