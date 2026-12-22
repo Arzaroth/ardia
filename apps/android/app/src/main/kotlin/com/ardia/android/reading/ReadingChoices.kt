@@ -58,14 +58,19 @@ data class ReaderLook(val step: Int, val serif: Boolean, val theme: ReaderTheme?
 class ReadingChoices(private val store: CoreStore, private val preferences: SharedPreferences) {
     init {
         val old = preferences.all
+        if (store.isExplicit(SettingKey.PAGE_SUMMARIES)) {
+            if (SUMMARIES in old) preferences.edit().remove(SUMMARIES).apply()
+        } else {
+            store.setFlag(SettingKey.PAGE_SUMMARIES, old[SUMMARIES] as? Boolean ?: false)
+        }
         fun carry(name: String, key: SettingKey, value: SettingValue?) {
-            if (store.isExplicit(key)) {
-                if (name in old) preferences.edit().remove(name).apply()
-            } else if (value != null) {
-                store.set(key, value)
+            val marker = "$name.carried"
+            if (old[marker] == true && store.isExplicit(key)) {
+                preferences.edit().remove(name).remove(marker).apply()
+            } else if (value != null && store.trySet(key, value)) {
+                preferences.edit().putBoolean(marker, true).apply()
             }
         }
-        carry(SUMMARIES, SettingKey.PAGE_SUMMARIES, SettingValue.Bool(old[SUMMARIES] as? Boolean ?: false))
         carry(READER_STEP, SettingKey.READER_SIZE_STEP, (old[READER_STEP] as? Number)?.let { SettingValue.Number(it.toDouble()) })
         carry(READER_SERIF, SettingKey.READER_SERIF, (old[READER_SERIF] as? Boolean)?.let { SettingValue.Bool(it) })
         carry(READER_THEME, SettingKey.READER_THEME, (old[READER_THEME] as? String)?.let { SettingValue.Text(it) })

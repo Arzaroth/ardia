@@ -31,10 +31,12 @@ nonisolated enum SettingsBridge {
         value = .text(theme)
       default: continue
       }
-      if entry.isExplicit {
+      let marker = name + ".carried"
+      if defaults.bool(forKey: marker) && entry.isExplicit {
         defaults.removeObject(forKey: name)
-      } else {
-        _ = try? settings.set(key: entry.key, value: value)
+        defaults.removeObject(forKey: marker)
+      } else if (try? settings.set(key: entry.key, value: value)) != nil {
+        defaults.set(true, forKey: marker)
       }
     }
   }

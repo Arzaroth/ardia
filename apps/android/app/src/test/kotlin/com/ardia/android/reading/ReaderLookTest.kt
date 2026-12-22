@@ -70,28 +70,33 @@ class ReaderLookTest {
 
     @Test
     fun carriesLocalChoicesOnceAndFollowsCoreChanges() = withStore { store ->
+        store.setNumber(SettingKey.READER_SIZE_STEP, 4.0)
+        store.setText(SettingKey.READER_THEME, "sepia")
         val local = MemorySharedPreferences()
         local.edit().putBoolean("enabled", true).putString("provider", "chatgpt")
-            .putFloat("readerStep", 4f).putBoolean("readerSerif", false).putString("readerTheme", "sepia").apply()
-        store.setFlag(SettingKey.READER_SERIF, true)
+            .putFloat("readerStep", 5f).putBoolean("readerSerif", false).putString("readerTheme", "dark")
+            .putBoolean("readerSerif.carried", true).apply()
         val choices = ReadingChoices(store, local)
-        assertEquals(ReaderLook(4, true, ReaderTheme.Sepia), choices.readerLook.value)
+        assertEquals(ReaderLook(5, false, ReaderTheme.Dark), choices.readerLook.value)
         assertTrue(choices.summariesOn.value)
         assertTrue(store.isExplicit(SettingKey.PAGE_SUMMARIES))
         assertEquals(SummaryWriterChoice.ChatGPT, choices.writer.value)
-        assertEquals(setOf("enabled", "provider", "readerStep", "readerTheme"), local.all.keys)
-        ReadingChoices(store, local)
-        assertEquals(setOf("provider"), local.all.keys)
+        assertTrue(local.contains("enabled"))
+        assertEquals(5f, local.all["readerStep"])
+        assertEquals("dark", local.all["readerTheme"])
         val watch = launch(start = CoroutineStart.UNDISPATCHED) { choices.followSettings {} }
         try {
-            store.setText(SettingKey.READER_THEME, "dark")
+            store.setText(SettingKey.READER_THEME, "light")
             store.setFlag(SettingKey.PAGE_SUMMARIES, false)
             withTimeout(5_000) {
-                choices.readerLook.first { it.theme == ReaderTheme.Dark }
+                choices.readerLook.first { it.theme == ReaderTheme.Light }
                 choices.summariesOn.first { !it }
             }
             assertEquals(1L, choices.revision)
-            assertFalse(ReadingChoices(store, local).summariesOn.value)
+            val reopened = ReadingChoices(store, local)
+            assertFalse(reopened.summariesOn.value)
+            assertEquals(ReaderTheme.Light, reopened.readerLook.value.theme)
+            assertEquals(mapOf("provider" to "chatgpt"), local.all)
         } finally {
             watch.cancelAndJoin()
         }
