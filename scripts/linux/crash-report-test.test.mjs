@@ -23,13 +23,14 @@ def crash(number, _):
     os.kill(os.getpid(), number)
 for number in (signal.SIGSEGV, signal.SIGABRT):
     signal.signal(number, crash)
-signal.signal(signal.SIGTERM, lambda *_: (bug == "dump-on-quit" and open(f"{dumps}/quit.dmp", "w").close(), os._exit(0)))
+signal.signal(signal.SIGTERM, lambda *_: (bug in ("dump-on-quit", "breaks-after-a-quit") and open(f"{dumps}/browser-SIGTERM-quit.dmp", "w").close(), os._exit(0)))
 def pause():
     while True:
         time.sleep(0.2)
 if page:
     pause()
 state = json.load(open(data + "/telemetry.json"))
+broken = bug == "breaks-after-a-quit" and glob.glob(dumps + "/*-quit.dmp")
 def send(event, **more):
     if state["sharing"] or bug == "sends-when-off":
         attributes = [{"key": k, "value": {"stringValue": v}} for k, v in {"event": event, "uuid": str(uuid.uuid4()), **more}.items()]
@@ -39,6 +40,8 @@ os.makedirs(data + "/Telemetry/local", exist_ok=True)
 with open(data + "/Telemetry/local/today.jsonl", "a") as log:
     log.write(json.dumps({"at": 1, "sent": state["sharing"], "event": "app_launched"}, separators=(",", ":")) + "\n")
 send("app_launched")
+if broken:
+    os._exit(1)
 folders = [dumps] if bug != "reads-other-folders" else glob.glob(os.environ["HOME"] + "/*/Chromium/Ardia Crash Reports")
 for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"))]:
     if os.path.getmtime(dump) * 1000 <= state["crashCursor"] and bug != "ignores-cursor":
@@ -103,6 +106,7 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["forgets", "on", /2 crash reports after a third start/],
     ["no-dump", "on", /0 dumps after SIGSEGV/],
     ["dump-on-quit", "on", /a normal quit left a crash dump/],
+    ["breaks-after-a-quit", "on", /a normal quit left a crash dump; the browser process wasn't running/],
     ["wrong-version", "on", /crashed version 0\.0\.1/],
     ["leaks-path", "on", /the home folder was sent/],
     ["sends-when-off", "off", /events were sent with sharing off/],

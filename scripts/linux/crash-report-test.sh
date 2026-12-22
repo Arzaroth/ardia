@@ -451,7 +451,9 @@ def run(name, number):
         result["state"] = "FAIL" if lab.problems else "PASS"
     except Exception as problem:
         text = str(problem) if isinstance(problem, Blocked) else f"{type(problem).__name__}: {problem}"
-        result["problems"] = (lab.problems if lab else []) + [text]
+        found = lab.problems if lab else []
+        result["state"] = "FAIL" if found else "BLOCKED"
+        result["problems"] = found + [text]
     finally:
         if lab:
             lab.close()
