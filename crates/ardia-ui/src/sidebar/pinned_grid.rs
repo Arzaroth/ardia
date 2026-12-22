@@ -99,8 +99,8 @@ pub fn selected_tile_look(theme: IconTheme, look: &Look) -> TileLook {
 }
 
 pub(crate) fn icon_theme(c: &Chrome, tab: &Tab) -> IconTheme {
-    c.host
-        .icon_theme_for(tab.id.clone())
+    crate::primitives::emoji_theme::of_tab(tab)
+        .or_else(|| c.host.icon_theme_for(tab.id.clone()))
         .or(tab.live.icon_theme)
         .unwrap_or(IconTheme::Default)
 }

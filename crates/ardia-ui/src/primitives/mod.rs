@@ -5,6 +5,7 @@ pub mod cap_letter;
 pub mod controls;
 pub mod cover_probe;
 pub mod edge_fade;
+pub mod emoji_theme;
 pub mod fade_label;
 pub mod favicon;
 pub mod field_keys;
