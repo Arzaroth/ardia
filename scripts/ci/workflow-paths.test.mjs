@@ -15,7 +15,18 @@ import { SUITES } from "./linux-fixture-scope.mjs";
 import { changeFilters, embeddedInputs, globPattern, matched, REPO, tracked, triggerPaths, workflow } from "./workflow-embeds.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 
-const YAML = requirePackage("yaml");
+const { parse: parseYaml } = requirePackage("yaml");
+const parsedYaml = new Map();
+const YAML = {
+  parse(text, options = {}) {
+    const key = `${JSON.stringify(options)}\n${text}`;
+    if (!parsedYaml.has(key)) parsedYaml.set(key, parseYaml(text, options));
+    return structuredClone(parsedYaml.get(key));
+  },
+};
+
+const SHORT_SLEEPS = "sleep() { /bin/sleep 0.01; }; export -f sleep\n";
+const LOGGED_SLEEPS = 'sleep() { echo "paused $1"; /bin/sleep 0.01; }; export -f sleep\n';
 
 const repoFile = (path) => readFileSync(join(REPO, path), "utf8").replace(/\r\n/g, "\n");
 
@@ -1543,7 +1554,7 @@ test("Linux binary uploads join the writer and propagate record, prune and timeo
     assert.equal(worker.status, 0, worker.stderr);
     assert.equal(readFileSync(output, "utf8").trim(), "maintenance=started");
     rmSync(output);
-    const result = run(finish);
+    const result = run(SHORT_SLEEPS + finish);
     assert.equal(result.status, record || prune, result.stderr);
     assert.equal(result.stdout.trim(), record ? "record" : "record\nprune-sticky");
     const imported = spawnSync("git", ["index-pack", "--stdin"], { cwd: dir, input: readFileSync(join(dir, "sources.pack")) });
@@ -2332,13 +2343,14 @@ test("Windows shards overlap source checkout with artifact download and join bef
   assert.equal(steps[start].run, YAML.parse(workflow("gpui.yml")).jobs.macos.steps.find((step) => step.env?.GPUI_SOURCES).run);
   const dir = mkdtempSync(join(tmpdir(), "shard checkout "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const run = (script) => spawnSync("bash", ["-c", script], {
+  const run = (script) => spawnSync("bash", ["-c", LOGGED_SLEEPS + script], {
     cwd: dir, encoding: "utf8", timeout: 10000, env: { ...process.env, RUNNER_TEMP: dir, ...steps[start].env },
   });
   const failure = run(steps[start].run + "\n" + steps[finish].run);
   assert.equal(failure.status, 1, failure.stderr);
   assert.match(failure.stdout, /::error::Windows source checkout failed/);
   assert.equal(failure.stdout.match(/Sparse checkout attempt/g)?.length, 3);
+  assert.deepEqual(failure.stdout.match(/^paused \d+$/gm), ["paused 1", "paused 2"]);
   const setup = run(`
     set -e
     git init -q
@@ -2902,7 +2914,7 @@ test("desktop builds expand sources during setup and join before reusing timesta
     for (const path of bootstrap) assert.ok(existsSync(join(dir, path)), path);
     assert.ok(!existsSync(join(dir, source)));
     run("bash", ["-c", steps[start].run]);
-    const finishScript = `${steps[start].env.GPUI_SOURCES ? "python3" : "python"}() { test -f ${source} && echo restored > restored; }\n${steps[finish].run}`;
+    const finishScript = `${SHORT_SLEEPS}${steps[start].env.GPUI_SOURCES ? "python3" : "python"}() { test -f ${source} && echo restored > restored; }\n${steps[finish].run}`;
     run("bash", ["-c", finishScript]);
     assert.ok(existsSync(join(dir, "restored")));
     for (const path of binaries) assert.ok(existsSync(join(dir, path)), path);
@@ -2954,7 +2966,7 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
       }
       mkfifo signal
     `;
-    const result = spawnSync("bash", ["-c", stub + run], {
+    const result = spawnSync("bash", ["-c", SHORT_SLEEPS + stub + run], {
       encoding: "utf8", cwd: dir, timeout: 10000,
       env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "1.2.3", SMOKE_CODE: smokeCode, PEEK_CODE: peekCode },
     });
@@ -3399,7 +3411,7 @@ test("Windows Defender runs detached and publishes the worker result after the l
   for (const code of [0, 42]) {
     run(start);
     assert.ok(!existsSync(join(dir, "defender.status")));
-    const output = run(`sleep() { echo ${code} > "$RUNNER_TEMP/release"; unset -f sleep; }\n${wait}`);
+    const output = run(`sleep() { echo ${code} > "$RUNNER_TEMP/release"; ${SHORT_SLEEPS}}\n${wait}`);
     assert.match(readFileSync(join(dir, "defender.pid"), "utf8"), /^\d+ 5678\n$/);
     assert.equal(readFileSync(join(dir, "defender.status"), "utf8"), `${code}\n`);
     assert.match(output, /-NoProfile -NonInteractive -ExecutionPolicy Bypass -File defender-exclusions.ps1\nworker finished\n/);

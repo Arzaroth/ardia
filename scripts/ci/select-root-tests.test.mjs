@@ -106,7 +106,7 @@ test("scoped PRs use one shard for small subsets and two for larger or slow subs
   assert.deepEqual(chooseShards({ full: false, files: [...files, "extra.test.mjs"] }), [1, 2]);
   const slow = ["scripts/agent/run.test.mjs", "scripts/agent/guard-git.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/linux/smoke-gpui-wayland-input.test.mjs"];
   assert.deepEqual(chooseShards({ full: false, files: slow }), [1, 2]);
-  assert.deepEqual(chooseShards({ full: false, files: [...slow.slice(0, 3), "scripts/ci/workflow-paths.test.mjs"] }), [1, 2]);
+  assert.deepEqual(chooseShards({ full: false, files: [...slow.slice(0, 3), "scripts/symbolicate-crash.test.mjs"] }), [1, 2]);
 });
 
 test("every root test lands exactly once with balanced work including shard one's extra steps", () => {
