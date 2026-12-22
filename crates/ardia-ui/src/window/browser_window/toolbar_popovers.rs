@@ -58,14 +58,15 @@ impl BrowserWindowView {
         self.ui.zoom_bubble = self.site.zoom_bubble();
     }
 
-    pub(super) fn panel_owner(
-        &self,
+    pub(super) fn panel_owner<'a>(
+        &'a self,
         popover: Option<&Popover>,
-        active: Option<&TabId>,
-    ) -> Option<TabId> {
+        active: Option<&'a TabId>,
+    ) -> Option<&'a TabId> {
         let zoomed = self.ui.zoom_pane.as_ref();
-        let zoomed = zoomed.filter(|_| popover == Some(&Popover::Zoom));
-        zoomed.or(active).cloned()
+        zoomed
+            .filter(|_| popover == Some(&Popover::Zoom))
+            .or(active)
     }
 
     pub(super) fn copy_tab_url_by_id(

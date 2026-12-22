@@ -5897,13 +5897,11 @@ impl BrowserWindowView {
         );
         let site_anchor =
             |popover: &Popover| crate::site::render::toolbar_button_anchor(&chrome, popover);
-        let panel_anchor = presentation.gpui.and_then(site_anchor);
-        let panel_owner = self.panel_owner(presentation.gpui, active_id.as_ref());
         let site_panels = crate::popovers::closing::site_panels(
             self.window_id.as_str(),
             presentation.gpui,
-            panel_owner.as_ref(),
-            panel_anchor,
+            self.panel_owner(presentation.gpui, active_id.as_ref()),
+            presentation.gpui.and_then(site_anchor),
             self.site
                 .panel_animation(presentation.gpui, presentation.immediate),
             crate::sidebar::motion_clock::now_in(cx),
