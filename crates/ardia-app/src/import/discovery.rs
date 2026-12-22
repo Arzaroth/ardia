@@ -213,15 +213,24 @@ fn sidebar_only_profile(user_data: &Path, id: &str) -> ImportBrowserProfile {
     }
 }
 
+fn sidebar_profile_ids(
+    sidebar: &crate::import_readers::arc_sidebar::ArcSidebar,
+) -> std::collections::BTreeSet<&str> {
+    let spaces = sidebar.spaces.iter().map(|s| s.profile_id.as_str());
+    spaces
+        .chain(sidebar.favorites.keys().map(String::as_str))
+        .collect()
+}
+
 fn attach_arc_spaces(home: &Path, user_data: &Path, profiles: &mut Vec<ImportBrowserProfile>) {
     use crate::import_readers::arc_sidebar;
     let Some(folder) = arc_folder_of(user_data) else {
         return;
     };
     let sidebar = arc_sidebar::load(folder);
-    for space in sidebar.iter().flat_map(|s| &s.spaces) {
-        if !profiles.iter().any(|p| p.id == space.profile_id) {
-            profiles.push(sidebar_only_profile(user_data, &space.profile_id));
+    for id in sidebar.iter().flat_map(sidebar_profile_ids) {
+        if !profiles.iter().any(|p| p.id == id) {
+            profiles.push(sidebar_only_profile(user_data, id));
         }
     }
     let names: std::collections::HashMap<String, String> = sidebar

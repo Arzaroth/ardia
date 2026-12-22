@@ -275,3 +275,52 @@ fn a_profile_folder_linked_out_of_arcs_folder_is_never_read() {
         assert!(read.search_engine.is_none());
     }
 }
+
+#[test]
+fn favorites_of_a_profile_without_a_folder_or_spaces_still_come_over() {
+    for left in Left::everywhere() {
+        std::fs::remove_dir_all(left.folder.join("User Data")).unwrap();
+        let mut sidebar: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(left.sidebar()).unwrap()).unwrap();
+        let containers = sidebar["sidebar"]["containers"].as_array_mut().unwrap();
+        for container in containers {
+            if let Some(spaces) = container.get_mut("spaces") {
+                *spaces = json!([]);
+            }
+        }
+        std::fs::write(left.sidebar(), sidebar.to_string()).unwrap();
+        let arc = left.arc().expect("Arc is offered for its favorites");
+        assert!(space_ids(&arc).is_empty() && has(&arc, "favorites"));
+        let app = lands();
+        left.import(&app, &left.plan(&["favorites"]));
+        let favorites = stage(&app, "favorites");
+        assert_eq!(favorites.state, StageState::Done);
+        assert!(favorites.done > 0 && !pages(&app).is_empty());
+    }
+}
+
+#[test]
+fn lost_pinned_tabs_fail_the_step_that_was_picked() {
+    let [left, _] = Left::everywhere();
+    let mut plan = left.plan(&["pinnedTabs"]);
+    plan.spaces = vec!["S-PERSONAL".into()];
+    plan.profiles.retain(|p| p.id == "Default");
+    let app = lands();
+    app.bridge.lock().import_batches_refused = 1;
+    left.import(&app, &plan);
+    let state = stage(&app, "pinnedTabs").state;
+    assert!(matches!(state, StageState::Failed(_)), "{state:?}");
+}
+
+#[test]
+fn a_windows_sidebar_never_lets_a_linked_user_data_folder_in() {
+    let [_, left] = Left::everywhere();
+    let user_data = left.folder.join("User Data");
+    let outside = tempfile::tempdir().unwrap();
+    copy_tree(&user_data, outside.path());
+    std::fs::remove_dir_all(&user_data).unwrap();
+    if !crate::import_readers::link_dir(outside.path(), &user_data) {
+        return;
+    }
+    assert!(left.arc().is_none());
+}

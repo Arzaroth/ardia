@@ -169,13 +169,20 @@ pub(super) fn windows_package_folder(
         })
         .collect();
     folders.sort();
-    let holding = |name: &str| {
-        folders
-            .iter()
-            .find(|(folder, package)| resolves_inside(&folder.join(name), package))
-            .map(|(folder, _)| folder.clone())
+    let holds = |(folder, package): &&(PathBuf, PathBuf), name: &str| {
+        resolves_inside(&folder.join(name), package)
     };
-    holding("User Data").or_else(|| holding(crate::import_readers::arc_sidebar::SIDEBAR_FILE))
+    let sidebar = crate::import_readers::arc_sidebar::SIDEBAR_FILE;
+    folders
+        .iter()
+        .find(|found| holds(found, "User Data"))
+        .or_else(|| {
+            folders.iter().find(|found| {
+                std::fs::symlink_metadata(found.0.join("User Data")).is_err()
+                    && holds(found, sidebar)
+            })
+        })
+        .map(|(folder, _)| folder.clone())
 }
 
 fn resolves_inside(path: &Path, real_root: &Path) -> bool {

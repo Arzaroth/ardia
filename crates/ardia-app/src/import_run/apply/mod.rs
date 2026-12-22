@@ -427,7 +427,7 @@ impl AppCoordinator {
         }
         let lost = std::mem::take(&mut self.bridge.lock().import_tabs_lost);
         if lost > 0 {
-            let kind = if wants(&plan, "tabs") {
+            let kind = if ["tabs", "pinnedTabs"].iter().any(|k| wants(&plan, k)) {
                 "tabs"
             } else {
                 "favorites"
