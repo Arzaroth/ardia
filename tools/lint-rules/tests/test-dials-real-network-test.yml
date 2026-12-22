@@ -7,6 +7,7 @@ valid:
   - '#[test] fn local() { connect(addr, "example.org"); resolve("cli", &spec); }'
   - '#[test] fn local() { assert_eq!(flow.resolve("addressBar", &cx), value); }'
   - '#[test] fn local() { connect("ws://127.0.0.1:9/socket"); ("localhost:80").to_socket_addrs(); }'
+  - '#[test] fn local() { connect("ws://127.0.0.1:9?x=1"); connect("ws://user:pw@localhost:9#a"); }'
 invalid:
   - '#[test] fn remote() { dial("10.255.255.1", 9, deadline, &dials, &canceled); }'
   - '#[test] fn remote() { assert!(resolve("example.invalid", 80).is_err()); }'
@@ -20,3 +21,4 @@ invalid:
   - '#[test] fn remote() { ("example.org:443").to_socket_addrs(); }'
   - '#[test] fn remote() { connect("tcp://10.255.255.1:9"); }'
   - '#[test] fn remote() { socket.connect("ws://example.org/chat"); }'
+  - '#[test] fn remote() { connect("ws://user:pw@example.org:443"); }'
