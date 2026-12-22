@@ -38,8 +38,25 @@ the saved addresses and builds the event signature.
 - `main_cpu_pct`, `machine_cpu_pct` and `page_ins` cover the time from the first sample to the freeze's end
   (`freeze/load.rs`), and are empty when that is under 50 ms. They split a `cpu` leaf whose thread barely ran into
   `page_in` (reading memory back from disk) and `starved` (every processor busy elsewhere).
+- A freeze that is force quit before its 10-second live report is sent by the next launch from `freeze-note`
+  (`stuck_note.rs`), with `freeze_ongoing: true`. Its frames, image UUIDs and `$app_version` are those of the build that
+  froze, not of the one that sends it, so readers need no special case. The note is taken once, at the first look 2
+  seconds in, so its `freeze_ms` is about 2,000 and means "at least"; a live report's is 10,000. The event's time and
+  `$session_id` are the sending launch's.
 - `signature` is `sig_<hash>` of the thread and the top 3 frames in our own images (UUID and offset, so a rebuild
   makes a new signature). With no own frame, or no sample, it stays `none_main`.
+
+## Crash reports that are lost on purpose
+
+The next launch reads the crash reports (`crates/ardia-telemetry/src/native_crash/`). Three rare ones are never sent,
+because the other choice is sending a crash twice or sending one that belongs to another copy:
+
+- **Ardia crashes again while it reports.** Scan progress and the queued crash are saved one after the other by the same
+  worker. Another save already waiting can write the progress first, so a crash within that moment loses the report.
+- **Windows, the first launch with an engine that keeps dumps apart.** Dumps count from a moment noted
+  as telemetry starts, so a crash before then, or before the note reaches the disk, is never read.
+- **macOS, a helper that started after the last mark of a run that then died.** Nothing proves the process ID was still
+  ours, so it isn't claimed.
 
 ## How it works
 
