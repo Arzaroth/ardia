@@ -198,34 +198,49 @@ export function withIdleTarget(target, action, { open = openPaths } = {}) {
 
 const holds = (open, dir) => open.some((file) => file === dir || file.startsWith(`${dir}/`));
 
-function realPathOf(file) {
-  const wanted = path.resolve(file);
-  for (let known = wanted; ; known = path.dirname(known)) {
-    try {
-      return path.join(fs.realpathSync(known), path.relative(known, wanted));
-    } catch (error) {
-      if (known === path.dirname(known)) throw error;
-    }
+function identityOf(file) {
+  try {
+    const { dev, ino } = fs.statSync(file);
+    return `${dev}:${ino}`;
+  } catch {
+    return null;
   }
 }
 
-const within = (parent, child) => child === parent || child.startsWith(`${parent}${path.sep}`);
+function identitiesUpFrom(file) {
+  let at = path.resolve(file);
+  while (at !== path.dirname(at) && !identityOf(at)) at = path.dirname(at);
+  const found = new Set();
+  for (at = fs.realpathSync(at); ; at = path.dirname(at)) {
+    found.add(identityOf(at));
+    if (at === path.dirname(at)) return found;
+  }
+}
 
-export function listFolders({ home = os.homedir(), env = process.env, idleHours = DEFAULT_IDLE_HOURS, now = Date.now(), open = openPaths() } = {}) {
+export function holdsOrSitsIn(dir, root) {
+  const [own, other] = [identityOf(dir), identityOf(root)];
+  return own === null || identitiesUpFrom(root).has(own) || (other !== null && identitiesUpFrom(dir).has(other));
+}
+
+export function listFolders({ home = os.homedir(), env = process.env, idleHours = DEFAULT_IDLE_HOURS, now = Date.now(), open = openPaths(), log = console.error } = {}) {
   const folders = [];
-  const snapshots = realPathOf(warmPaths(env, home).root);
+  const snapshots = warmPaths(env, home).root;
   for (const root of agentFolderRoots(home)) {
     for (const entry of entriesOf(root.dir)) {
       const dir = path.join(root.dir, entry.name);
       if (!entry.isDirectory() || !root.accepts(entry.name) || !isCargoTarget(dir)) continue;
-      const real = fs.realpathSync(dir);
-      if (within(snapshots, real) || within(real, snapshots)) continue;
-      const idleMs = Math.max(0, now - lastUsedMs(dir));
-      let busy = null;
-      if (idleMs < idleHours * HOUR_MS) busy = `used in the last ${idleHours} h`;
-      else if (!open) busy = "lsof can't tell whether a process holds it open";
-      else if (holds(open, real) || holds(open, dir)) busy = "a process holds it open";
-      folders.push({ path: dir, name: entry.name, idleMs, busy });
+      try {
+        const real = fs.realpathSync(dir);
+        if (holdsOrSitsIn(dir, snapshots)) continue;
+        const idleMs = Math.max(0, now - lastUsedMs(dir));
+        let busy = null;
+        if (idleMs < idleHours * HOUR_MS) busy = `used in the last ${idleHours} h`;
+        else if (!open) busy = "lsof can't tell whether a process holds it open";
+        else if (holds(open, real) || holds(open, dir)) busy = "a process holds it open";
+        folders.push({ path: dir, name: entry.name, idleMs, busy });
+      } catch (error) {
+        log(`build-folders: skipped ${dir}: ${error.message}`);
+      }
     }
   }
   return folders;

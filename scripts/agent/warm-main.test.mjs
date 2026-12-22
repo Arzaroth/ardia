@@ -1008,7 +1008,7 @@ const until = async (check, what) => {
   assert.fail(`timed out waiting until ${what}`);
 };
 
-test("killing a sync outright stops its build and removes its staging folder, and the snapshot stays", { skip: process.platform === "win32" && "needs process groups" }, async () => {
+test("killing a sync outright stops its build and removes its temporary folders, and the snapshot stays", { skip: process.platform === "win32" && "needs process groups" }, async () => {
   const base = fresh("killed");
   const env = envFor(base);
   const { main } = makeCargoRepo(base);
@@ -1019,7 +1019,7 @@ test("killing a sync outright stops its build and removes its staging folder, an
   const sync = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...env, HOME: base }, stdio: "ignore" });
   await until(() => fs.existsSync(pidFile), "the build starts");
   const builder = Number(fs.readFileSync(pidFile, "utf8"));
-  assert.equal(stagingIn(env.ARDIA_WARM_ROOT).length, 1);
+  assert.deepEqual(stagingIn(env.ARDIA_WARM_ROOT).sort(), [`.app-${sync.pid}`, `.test.building-${sync.pid}`]);
   sync.kill("SIGKILL");
   await until(() => gone(builder) && stagingIn(env.ARDIA_WARM_ROOT).length === 0, "the build and its staging folder are gone");
   assert.equal(readMeta(path.join(env.ARDIA_WARM_ROOT, "test")).sha, SHA);
@@ -1129,6 +1129,61 @@ test("a folder that only looks like a dead sync's leftover is kept and named", (
   recordTemporary(path.join(warm, names[0]));
   assert.deepEqual(reapOrphans({ root: warm, alive: () => false, log: quiet }), [names[0]]);
   assert.deepEqual(fs.readdirSync(path.join(warm, ".temporary")), [`${names[2]}.json`]);
+});
+
+test("a record proves only the folder it was written for, not a later one at the same path", () => {
+  const warm = path.join(fresh("same-path"), "warm");
+  const dir = path.join(warm, ".test.building-999991");
+  write(path.join(dir, "debug", "x"), "x");
+  recordTemporary(dir);
+  fs.renameSync(dir, `${dir}-moved`);
+  write(path.join(dir, "thesis.md"), "mine");
+  assert.deepEqual(reapOrphans({ root: warm, alive: () => false, log: quiet }), []);
+  assert.equal(fs.readFileSync(path.join(dir, "thesis.md"), "utf8"), "mine");
+});
+
+test("a .temporary that links elsewhere is refused before anything is written or removed there", { skip: !onMac && "APFS clones need macOS" }, () => {
+  const base = fresh("linked-records");
+  const { env, sync } = guardedSync(base, { command: ["true"] });
+  const elsewhere = path.join(base, "elsewhere");
+  write(path.join(elsewhere, `.test.building-${process.pid}.json`), "mine");
+  fs.symlinkSync(elsewhere, path.join(env.ARDIA_WARM_ROOT, ".temporary"));
+  assert.throws(sync, /isn't a folder of its own/);
+  assert.equal(fs.readFileSync(path.join(elsewhere, `.test.building-${process.pid}.json`), "utf8"), "mine");
+  assert.deepEqual(fs.readdirSync(env.ARDIA_WARM_ROOT).sort(), [".temporary", "test"]);
+});
+
+test("a release sync removes the app copy it made when the swap fails, and stops for one it didn't make", { skip: !onMac && "APFS clones need macOS" }, () => {
+  const base = fresh("partial-app");
+  const env = envFor(base);
+  const { main } = makeCargoRepo(base);
+  const partial = `${env.ARDIA_WARM_MAIN_APP}.partial-${process.pid}`;
+  const run = (command, options) => {
+    if (command[0] === "git") return defaultRun(command, { ...options, guard: null });
+    write(path.join(options.guard.cleanup[1], "Ardia.app", "Contents", "Info.plist"), "new");
+  };
+  let copied = 0;
+  const rename = (from, to) => {
+    fs.renameSync(from, to);
+    if (to !== partial) return;
+    copied++;
+  };
+  const swapFails = fs.renameSync;
+  const sync = () => syncWarm({ repo: main, profiles: ["release"], app: true, fetch: false, env, home: base, commandsFor: () => [["build"]], run, rename, available: () => true, shadersNeeded: () => false, log: quiet });
+  fs.renameSync = (from, to) => {
+    if (from === partial) throw new Error("swap failed");
+    return swapFails(from, to);
+  };
+  try {
+    assert.throws(sync, /couldn't publish release: swap failed/);
+  } finally {
+    fs.renameSync = swapFails;
+  }
+  assert.deepEqual([copied, fs.existsSync(partial)], [1, false]);
+  write(path.join(partial, "thesis.md"), "mine");
+  fs.rmSync(path.join(env.ARDIA_WARM_ROOT, "release"), { recursive: true, force: true });
+  assert.throws(sync, /partial-\d+ exists and no sync made it/);
+  assert.equal(fs.readFileSync(path.join(partial, "thesis.md"), "utf8"), "mine");
 });
 
 test("an app folder a sync didn't make stops it before anything is cloned", { skip: !onMac && "APFS clones need macOS" }, () => {

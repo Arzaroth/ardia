@@ -153,7 +153,8 @@ test("the configured warm root, everything in it and a folder that holds it are 
   const holder = cargoTarget(remote(home, "holder"));
   const snapshots = path.dirname(profile);
   fs.symlinkSync(snapshots, path.join(home, "link"));
-  for (const warm of [snapshots, path.join(home, "link"), profile]) {
+  const respelled = path.join(home, "ARDIA-REMOTE", "Target");
+  for (const warm of [snapshots, path.join(home, "link"), profile, ...(exists(respelled) ? [respelled] : [])]) {
     assert.equal(reclaim(home, { env: { ARDIA_WARM_ROOT: warm } }).removed.includes(profile), false, warm);
   }
   assert.equal(exists(profile), true);
@@ -161,6 +162,32 @@ test("the configured warm root, everything in it and a folder that holds it are 
   cargoTarget(holder);
   assert.deepEqual(reclaim(home, { env: { ARDIA_WARM_ROOT: path.join(holder, "warm", "not-made-yet") } }).removed, [profile]);
   assert.equal(exists(holder), true);
+});
+
+test("a recorded leftover inside the warm root is kept, even though its record is right", { skip }, () => {
+  const home = fresh();
+  const aside = remote(home, ".reclaiming-999991-wt");
+  setAsideWhenIdle({ from: cargoTarget(remote(home)), to: aside, usedBeforeMs: later() }, { open: () => [] });
+  const inside = reclaim(home, { alive: () => false, env: { ARDIA_WARM_ROOT: path.dirname(aside) } });
+  assert.deepEqual([inside.removed, exists(aside)], [[], true]);
+  assert.match(inside.kept[0].why, /warm snapshots/);
+  assert.deepEqual(reclaim(home, { alive: () => false }).removed, [remote(home)]);
+});
+
+test("a stale record that can't be removed is named, and the sweep carries on", { skip: skip || (process.getuid() === 0 && "root can't be refused") }, () => {
+  const home = fresh();
+  const dir = cargoTarget(remote(home));
+  const locked = path.join(home, "ardia", "target");
+  const gone = path.join(locked, ".reclaiming-999991-agent-run-x");
+  write(recordOf(gone), JSON.stringify({ from: path.join(locked, "agent-run-x"), to: gone, dev: 1, ino: 1 }));
+  fs.chmodSync(locked, 0o500);
+  const lines = [];
+  try {
+    assert.deepEqual(reclaim(home, { alive: () => false, log: (line) => lines.push(line) }).removed, [dir]);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+  }
+  assert.ok(lines.some((line) => line.startsWith(`build-folders: skipped ${recordOf(gone)}: EACCES`)), lines.join("\n"));
 });
 
 test("a root that can't be read is named and skipped, and the other one is still swept", { skip: skip || (process.getuid() === 0 && "root can't be refused") }, () => {
@@ -182,10 +209,10 @@ test("the idle limit is 6 h, never under 3, and 0 in the environment turns the s
   for (const hours of ["0", "1", "soon"]) assert.throws(() => idleHoursFrom({}, hours), RangeError);
 });
 
-function prepare(repo, { target = null, named = null } = {}) {
-  spawnSync("git", ["init", "-q", repo]);
+function prepare(repo, { target = null, named = null, seed = "1", git = true } = {}) {
+  if (git) spawnSync("git", ["init", "-q", repo]);
   write(path.join(repo, "Cargo.toml"));
-  const env = { ...process.env, ARDIA_WARM_ROOT: path.join(repo, "none"), ...(named && { CARGO_TARGET_DIR: named }) };
+  const env = { ...process.env, ARDIA_WARM_ROOT: path.join(repo, "none"), ARDIA_WARM_SEED: seed, ...(named && { CARGO_TARGET_DIR: named }) };
   if (!named) delete env.CARGO_TARGET_DIR;
   const result = spawnSync("bash", ["-c", '. "$1" && shift && ardia_warm_prepare "$@"', "bash", path.join(here, "..", "lib", "warm-seed.sh"), ...(target ? [target] : [])], { cwd: repo, env, encoding: "utf8" });
   assert.deepEqual([result.status, result.stderr], [0, ""]);
@@ -199,6 +226,14 @@ test("the last-used marker goes into a target with files, and an empty one stays
   for (const target of [empty, used]) prepare(path.join(home, "repo"), { target });
   assert.deepEqual(fs.readdirSync(empty), []);
   assert.equal(marker(used).isFile(), true);
+});
+
+test("a target counts as used with seeding turned off, and from a synced copy that isn't a git checkout", () => {
+  const home = fresh();
+  const [optedOut, synced] = ["opted-out", "synced"].map((name) => cargoTarget(path.join(home, name)));
+  prepare(path.join(home, "repo"), { target: optedOut, seed: "0" });
+  prepare(path.join(home, "copy"), { named: synced, git: false });
+  assert.deepEqual([optedOut, synced].map((dir) => marker(dir)?.isFile()), [true, true]);
 });
 
 test("a tracked symlink in place of the marker or the record never reaches the file it points to", { skip }, () => {

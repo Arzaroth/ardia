@@ -8,7 +8,7 @@ ardia_mark_used() {
   return 0
 }
 
-ardia_warm_prepare() {
+ardia_warm_seed() {
   local wrapper_forced=${RUSTC_WRAPPER+set} top target profile root lib
   [[ ${AC_LOCKED_WRAPPER_AUTO:-} == 1 ]] && wrapper_forced=""
   [[ ${ARDIA_WARM_SEED:-1} == 0 ]] && return 0
@@ -25,10 +25,18 @@ ardia_warm_prepare() {
   if [[ -f "$root/$profile/.warm-main.json" ]] && [[ ! -e "$target" || -z "$(ls -A "$target" 2>/dev/null)" ]]; then
     node "$lib/../agent/warm-main" --seed "$target" --profile "$profile" --worktree "$top" --quiet || true
   fi
-  ardia_mark_used "$target" "$top" "${1:-${CARGO_TARGET_DIR:-}}"
   if [[ -z "$wrapper_forced" && -f "$target/.warm-main.json" ]]; then
     export RUSTC_WRAPPER=""
     unset AC_LOCKED_WRAPPER_AUTO
   fi
+  return 0
+}
+
+ardia_warm_prepare() {
+  local top target
+  ardia_warm_seed "$@"
+  top=$(git rev-parse --show-toplevel 2>/dev/null)
+  target=${1:-${CARGO_TARGET_DIR:-${top:+$top/target}}}
+  [[ -n "$target" ]] && ardia_mark_used "$target" "$top" "${1:-${CARGO_TARGET_DIR:-}}"
   return 0
 }

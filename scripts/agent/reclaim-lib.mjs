@@ -3,8 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BusyTargetError, agentFolderRoots, formatGiB, isCargoTarget, lastUsedMs, listFolders, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
+import { BusyTargetError, agentFolderRoots, formatGiB, holdsOrSitsIn, isCargoTarget, lastUsedMs, listFolders, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
 import { processAlive, writeWithoutFollowing } from "./free-space.mjs";
+import { warmPaths } from "./warm-main-lib.mjs";
 
 export const MIN_IDLE_HOURS = 3;
 const DEFAULT_IDLE_HOURS = 6;
@@ -81,7 +82,11 @@ function leftovers(home, alive, log) {
       if (!pid || alive(pid)) continue;
       if (entry.isDirectory()) found.push(file);
       const aside = file.slice(0, -".json".length);
-      if (recordOf(aside) === file && !fs.existsSync(aside) && recordFor(aside)) fs.rmSync(file, { force: true });
+      try {
+        if (recordOf(aside) === file && !fs.existsSync(aside) && recordFor(aside)) fs.rmSync(file, { force: true });
+      } catch (error) {
+        log(`build-folders: skipped ${file}: ${error.message}`);
+      }
     }
   }
   return found;
@@ -92,10 +97,15 @@ export function reclaimFolders({ home = os.homedir(), env = process.env, idleHou
   const keep = (dir, why) => kept.push({ path: dir, why }) && log(`build-folders: kept ${dir}: ${why}`);
   const asides = [];
   for (const dir of leftovers(home, alive, log)) {
-    if (movedByReclaim(dir)) asides.push(dir);
-    else keep(dir, "no record shows that a reclaim moved it here");
+    try {
+      if (holdsOrSitsIn(dir, warmPaths(env, home).root)) keep(dir, "it holds or sits in the warm snapshots");
+      else if (movedByReclaim(dir)) asides.push(dir);
+      else keep(dir, "no record shows that a reclaim moved it here");
+    } catch (error) {
+      keep(dir, error.message);
+    }
   }
-  for (const folder of listFolders({ home, env, idleHours, now: now(), open: open() })) {
+  for (const folder of listFolders({ home, env, idleHours, now: now(), open: open(), log })) {
     if (folder.busy) continue;
     const to = path.join(path.dirname(folder.path), `.reclaiming-${process.pid}-${folder.name}`);
     try {
