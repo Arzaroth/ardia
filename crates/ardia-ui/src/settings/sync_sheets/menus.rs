@@ -5,6 +5,7 @@ use crate::host::NativeMenuItem;
 pub fn more_menu_items(has_data: bool, no_icloud: bool) -> Vec<NativeMenuItem> {
     let mut items = vec![
         NativeMenuItem::new("folder", "Choose Sync Folder…", "folder"),
+        NativeMenuItem::new("useS3", "Use S3 Storage…", "server.rack"),
         NativeMenuItem::separator(),
     ];
     if has_data {
