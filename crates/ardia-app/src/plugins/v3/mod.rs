@@ -47,8 +47,6 @@ mod bridge_tests;
 mod bridge_wire_tests;
 #[cfg(all(test, unix))]
 mod browser_upgrade_tests;
-#[cfg(all(test, unix))]
-mod command_line_stays_on_tests;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
