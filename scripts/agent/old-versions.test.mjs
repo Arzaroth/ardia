@@ -39,7 +39,7 @@ function version(target, crate, hash, { hours, kind = `lib-${crate.replace("-", 
   return dir;
 }
 
-const left = (target) => fs.globSync("*/build/*/*", { cwd: target }).map((file) => path.basename(file).replace(/^0+/, "")).sort();
+const left = (target) => fs.globSync(["*/build/*/*", "*/*/build/*/*"], { cwd: target }).map((file) => path.basename(file).replace(/^0+/, "")).sort();
 
 test("only older versions of this repository's crates go, and the newest of each crate, kind and profile stays", () => {
   const { home, target, env } = slotFolder();
@@ -56,6 +56,21 @@ test("only older versions of this repository's crates go, and the newest of each
   fs.mkdirSync(path.join(target, "debug/build/ardia-ui/00000000000000d1/out"), { recursive: true });
   assert.equal(pruneOldVersions(target, { own, home, env }).versions, 2);
   assert.deepEqual(left(target), ["a3", "a4", "a5", "b1", "b2", "c1", "c2", "d1", "notes"]);
+});
+
+test("a build with an explicit target is cleaned the same way, apart from the host's own profiles", () => {
+  const { home, target, env } = slotFolder();
+  const outside = path.join(root, `outside-${serial++}`);
+  version(target, "ardia-ui", "a1", { hours: 90 });
+  for (const [hash, hours] of [["b1", 9], ["b2", 5], ["b3", 1]]) version(target, "ardia-ui", hash, { hours, profile: "aarch64-apple-darwin/release" });
+  version(target, "ardia-ui", "c1", { hours: 90, profile: "x86_64-apple-darwin/release" });
+  for (const [hash, hours] of [["d1", 9], ["d2", 5]]) version(target, "ardia-ui", hash, { hours, profile: "my-old-note/debug" });
+  for (const [hash, hours] of [["e1", 9], ["e2", 5]]) version(outside, "ardia-ui", hash, { hours, profile: "release" });
+  fs.symlinkSync(outside, path.join(target, "aarch64-pc-windows-msvc"));
+  fs.symlinkSync(path.join(outside, "release"), path.join(target, "x86_64-apple-darwin/debug"));
+  assert.equal(pruneOldVersions(target, { own, home, env }).versions, 2);
+  assert.deepEqual(left(target).filter((name) => !name.startsWith("e")), ["a1", "b3", "c1", "d1", "d2"]);
+  assert.deepEqual(left(outside), ["e1", "e2"]);
 });
 
 test("nothing goes unless the Mac opted in and the caller holds this very slot", () => {

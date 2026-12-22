@@ -7,6 +7,7 @@ export const KEEP_HOURS = 2;
 const HOUR_MS = 3_600_000;
 const SLOT = /^agent-run-(cargo-(?:build|check)-\d{1,2})$/;
 const HASH = /^[0-9a-f]{16}$/;
+const TRIPLE = /^(?:aarch64|arm64|arm64e|armv7|i686|wasm32|x86_64)-(?:apple|linux|pc|unknown)-[a-z0-9_-]+$/;
 
 const isFolder = (file) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory());
 const foldersIn = (dir) => (isFolder(dir) ? fs.readdirSync(dir).filter((name) => isFolder(path.join(dir, name))) : []);
@@ -37,12 +38,17 @@ function versionAt(dir) {
   return { dir, kind: kinds[0], usedMs: Math.max(...names.map((name) => fs.lstatSync(path.join(prints, name)).mtimeMs)) };
 }
 
+function buildFolders(slot) {
+  const profiles = foldersIn(slot).map((name) => path.join(slot, name));
+  const crossProfiles = profiles.filter((dir) => TRIPLE.test(path.basename(dir))).flatMap((dir) => foldersIn(dir).map((name) => path.join(dir, name)));
+  return [...profiles, ...crossProfiles].map((dir) => path.join(dir, "build")).filter(isFolder);
+}
+
 export function oldVersions(target, { own, home = os.homedir(), now = Date.now(), keepHours = KEEP_HOURS }) {
   const known = slotOf(target, home);
   if (!known) throw new RangeError(`${target || "an empty path"} isn't a build slot's folder`);
   const old = [];
-  for (const profile of foldersIn(known.dir)) {
-    const build = path.join(known.dir, profile, "build");
+  for (const build of buildFolders(known.dir)) {
     for (const crate of foldersIn(build).filter((name) => own.has(name))) {
       const kinds = Map.groupBy(
         foldersIn(path.join(build, crate)).filter((name) => HASH.test(name)).map((name) => versionAt(path.join(build, crate, name))).filter(Boolean),
