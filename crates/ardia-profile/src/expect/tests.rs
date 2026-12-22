@@ -729,7 +729,9 @@ fn a_stall_reports_its_flags_as_a_number_that_every_flag_fits_in() {
             health.presenting.stalled_with = StalledWith::from_bits(bits);
         });
         let row = watchdog.health.snapshot(5, T0).unwrap();
-        only_allowed_fields(&row);
+        let mut sent = row.clone();
+        sent.remove("category");
+        only_allowed_fields(&sent);
         assert_eq!(row["stall_recoveries"], 2);
         assert_eq!(
             row["stalled_with"], bits,

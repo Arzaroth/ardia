@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 pub(crate) const STALL_FRAMES: u32 = 8;
 pub(crate) const STALL_FLOOR: Duration = Duration::from_millis(250);
 pub(crate) const RECOVERY_GAP: Duration = Duration::from_secs(2);
+pub(crate) const ATTEMPT_GAP: Duration = Duration::from_millis(250);
 
 pub(crate) fn threshold(refresh_interval: Option<Duration>) -> Duration {
     refresh_interval
@@ -13,8 +14,8 @@ pub(crate) fn threshold(refresh_interval: Option<Duration>) -> Duration {
 #[derive(Default)]
 pub(crate) struct FrameStall {
     watching: Option<(u64, Instant)>,
-    recovered_epoch: Option<u64>,
     last_recovery: Option<Instant>,
+    last_attempt: Option<Instant>,
 }
 
 impl FrameStall {
@@ -35,15 +36,20 @@ impl FrameStall {
                 now
             }
         };
-        self.recovered_epoch != Some(epoch)
-            && now.saturating_duration_since(since) >= threshold
+        now.saturating_duration_since(since) >= threshold
             && self
                 .last_recovery
                 .is_none_or(|last| now.saturating_duration_since(last) >= RECOVERY_GAP)
+            && self
+                .last_attempt
+                .is_none_or(|last| now.saturating_duration_since(last) >= ATTEMPT_GAP)
     }
 
-    pub(crate) fn recovered(&mut self, owed: Option<u64>, now: Instant) {
-        self.recovered_epoch = owed;
+    pub(crate) fn attempted(&mut self, now: Instant) {
+        self.last_attempt = Some(now);
+    }
+
+    pub(crate) fn recovered(&mut self, now: Instant) {
         self.last_recovery = Some(now);
     }
 }
@@ -76,33 +82,51 @@ mod tests {
     }
 
     #[test]
-    fn a_dirty_window_fed_input_recovers_once_per_stall() {
+    fn a_stall_that_outlasts_its_restart_is_restarted_again_at_most_every_two_seconds() {
         let start = Instant::now();
         let mut stall = FrameStall::default();
         let epoch = Some(7);
         assert!(!stall.recovery_due(epoch, start, 250 * MS));
         assert!(!stall.recovery_due(epoch, start + 249 * MS, 250 * MS));
         assert!(stall.recovery_due(epoch, start + 250 * MS, 250 * MS));
-        stall.recovered(epoch, start + 250 * MS);
-        for later in [300, 3_000, 30_000] {
+        stall.attempted(start + 250 * MS);
+        stall.recovered(start + 250 * MS);
+        for later in [300, 1_000, 2_249] {
             assert!(
                 !stall.recovery_due(epoch, start + MS * later, 250 * MS),
-                "the same stall is never restarted twice"
+                "no second restart inside 2 s ({later} ms)"
             );
         }
+        assert!(
+            stall.recovery_due(epoch, start + 2_250 * MS, 250 * MS),
+            "a stall the restart didn't end is restarted again"
+        );
     }
 
     #[test]
-    fn a_refused_recovery_stays_due() {
+    fn a_refused_recovery_retries_after_its_own_short_gap_not_the_recovery_gap() {
         let start = Instant::now();
         let mut stall = FrameStall::default();
         assert!(!stall.recovery_due(Some(1), start, 250 * MS));
         assert!(stall.recovery_due(Some(1), start + 300 * MS, 250 * MS));
-        assert!(stall.recovery_due(Some(1), start + 400 * MS, 250 * MS));
+        stall.attempted(start + 300 * MS);
+        for input in [316, 400, 549] {
+            assert!(
+                !stall.recovery_due(Some(1), start + MS * input, 250 * MS),
+                "a refused restart isn't retried on every input ({input} ms)"
+            );
+        }
+        assert!(
+            stall.recovery_due(Some(1), start + 550 * MS, 250 * MS),
+            "nor held back by the 2 s gap a successful restart starts"
+        );
+        stall.attempted(start + 550 * MS);
+        stall.recovered(start + 550 * MS);
+        assert!(!stall.recovery_due(Some(1), start + 2_000 * MS, 250 * MS));
     }
 
     #[test]
-    fn every_input_sequence_restarts_each_stall_at_most_once_and_never_inside_the_gap() {
+    fn every_input_sequence_restarts_only_stalled_windows_and_never_inside_the_gaps() {
         const STEPS: usize = 7;
         const EVENTS: usize = 4;
         for mut code in 0..EVENTS.pow(STEPS as u32) {
@@ -112,7 +136,6 @@ mod tests {
             let mut epoch = 0u64;
             let mut dirty = true;
             let mut dirty_since = now;
-            let mut recovered_epochs = Vec::new();
             let mut recoveries: Vec<Instant> = Vec::new();
             for _ in 0..STEPS {
                 let event = code % EVENTS;
@@ -131,20 +154,19 @@ mod tests {
                 }
                 let observed = dirty.then_some(epoch);
                 if stall.recovery_due(observed, now, 250 * MS) {
+                    stall.attempted(now);
                     assert!(dirty, "only a dirty window recovers");
                     assert!(
                         now.saturating_duration_since(dirty_since) >= 250 * MS,
                         "never before the window has been dirty for the threshold"
                     );
-                    assert!(!recovered_epochs.contains(&epoch), "once per stall");
                     assert!(
                         recoveries
                             .last()
                             .is_none_or(|last| now.saturating_duration_since(*last) >= RECOVERY_GAP),
                         "rate limited"
                     );
-                    stall.recovered(observed, now);
-                    recovered_epochs.push(epoch);
+                    stall.recovered(now);
                     recoveries.push(now);
                 }
             }
@@ -160,7 +182,8 @@ mod tests {
             for input in 0..200u32 {
                 let now = start + MS * (input * gap_ms);
                 if stall.recovery_due(Some(3), now, 250 * MS) {
-                    stall.recovered(Some(3), now);
+                    stall.attempted(now);
+                    stall.recovered(now);
                     recovered_at.get_or_insert(input * gap_ms);
                 }
             }

@@ -10431,10 +10431,12 @@ impl Window {
         let owed = self.owed_present();
         let now = cx.background_executor().now();
         let threshold = crate::fast::misc::frame_stall::threshold(self.refresh_interval(cx));
-        if self.frame_stall.recovery_due(owed, now, threshold)
-            && self.platform_window.recover_frame_source()
-        {
-            self.frame_stall.recovered(owed, now);
+        if !self.frame_stall.recovery_due(owed, now, threshold) {
+            return;
+        }
+        self.frame_stall.attempted(now);
+        if self.platform_window.recover_frame_source() {
+            self.frame_stall.recovered(now);
             self.refresh();
             self.invalidator.wake_platform();
         }
@@ -14128,7 +14130,7 @@ mod tests {
         assert_eq!(
             platform_window.frame_source_recoveries(),
             1,
-            "the same stall restarts at most once"
+            "no second restart inside the 2 s gap"
         );
         assert!(
             platform_window.simulate_scheduled_frame(),
@@ -14211,6 +14213,41 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         given_up_presents_recover(cx, Typing::InputMethodText);
+    }
+
+    #[gpui::test]
+    fn a_replacement_frame_the_platform_also_refuses_is_recovered_again(cx: &mut TestAppContext) {
+        let (window, mut platform_window) = stall_test_window(cx);
+        platform_window.set_skips_draws(true);
+        cx.update_window(window, |_, window, _| window.refresh())
+            .expect("dirty the window");
+        while platform_window.simulate_scheduled_frame() {}
+        type_for(cx, window, &mut platform_window, Typing::PlatformKeys, 18);
+        assert_eq!(platform_window.frame_source_recoveries(), 1);
+        platform_window.set_skips_draws(true);
+        while platform_window.simulate_scheduled_frame() {}
+        assert_eq!(
+            platform_window.take_presents(),
+            0,
+            "the redraw the recovery asked for was refused too"
+        );
+        type_for(cx, window, &mut platform_window, Typing::PlatformKeys, 100);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            1,
+            "a second restart waits out the 2 s gap"
+        );
+        type_for(cx, window, &mut platform_window, Typing::PlatformKeys, 40);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            2,
+            "the stall is recovered again while input keeps arriving"
+        );
+        while platform_window.simulate_scheduled_frame() {}
+        assert!(
+            platform_window.take_presents() > 0,
+            "and the window presents the redrawn frame"
+        );
     }
 
     #[gpui::test]

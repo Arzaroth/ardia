@@ -52,6 +52,13 @@ impl StalledWith {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PresentPath {
+    pub gesture_mode: bool,
+    pub pending_material_motion: bool,
+    pub presents_with_transaction: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Handoff {
     pub uses_chrome_surfaces: bool,
     pub chrome_surfaces_bound: bool,

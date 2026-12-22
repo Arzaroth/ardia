@@ -288,7 +288,8 @@ fn draw(
     for resources in renderer.fast_composition.overlays.values() {
         unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
             .ok()
-            .context("presenting GPUI composition swap chain")?;
+            .context("presenting GPUI composition swap chain")
+            .log_err();
     }
     Ok(true)
 }

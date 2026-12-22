@@ -3686,16 +3686,20 @@ impl PlatformWindow for MacWindow {
         if !renderer_health::may_recover(&lock) {
             return false;
         }
-        lock.stalled_with = renderer_health::stall_flags(&lock);
-        lock.stall_recoveries += 1;
-        lock.debug_stall.recovered();
+        let stalled_with = renderer_health::stall_flags(&lock);
         lock.exit_gesture_mode();
         lock.deferred_presents.invalidate_geometry();
         lock.renderer.release_chrome_surfaces();
         lock.frame_demand.request();
         lock.stop_display_link();
         lock.start_display_link(&self.0);
-        true
+        let armed = lock.frame_source_attached() || lock.commit_request.is_pending();
+        if armed {
+            lock.stalled_with = stalled_with;
+            lock.stall_recoveries += 1;
+            lock.debug_stall.recovered();
+        }
+        armed
     }
 
     fn liquid_glass_available(&self) -> bool {

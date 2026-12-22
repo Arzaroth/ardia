@@ -1048,7 +1048,7 @@ pub(crate) fn draw_composed(window: &MacWindow, scene: ComposedScene<'_>) -> boo
                 }
                 Err(error) => {
                     log::error!("replaying AppKit composition scene: {error:#}");
-                    return false;
+                    return base_submitted.unwrap_or(false);
                 }
             },
         };
