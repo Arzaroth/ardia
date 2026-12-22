@@ -1488,6 +1488,9 @@ longer reached from the GPUI app.
     falls back to a window manager frame and Ardia suppresses its own buttons. `WindowFrame` in
     `crates/ardia-ui/src/window/caption_buttons.rs` keeps layout and drawing in agreement. Resize edges and corner
     radii always follow the actual decorations. A decoration configure fires GPUI's appearance callback to redraw.
+    On a tiling desktop (`XDG_CURRENT_DESKTOP`, the list in `client_frame.rs`) the outer corners stay square even in
+    Ardia's own frame: niri grants the client frame Ardia asks for and then doesn't report the window as tiled. The
+    desktop's own border radius then clips the window.
   - **Resize edges.** A window that draws its own frame, isn't maximized or full screen and can be resized gets
     resize edges: 5 pt along each side and 10 pt squares at the corners, inside the window, skipping any edge the
     compositor reports as tiled (`resize_edges`). A press starts the compositor's own resize
@@ -2522,6 +2525,14 @@ It works as on the Mac ([cli.md](../../spec/cli.md), [automation.md](../../spec/
   without a crash (`DumpWithoutCrashing`) is skipped. Nothing else from the dump leaves the shell: it holds stack
   memory, which can hold page content. The shared client sends it under the same consent as the Mac (sharing on only);
   the browser binary is stripped, so its frames are offsets, named later against the engine's symbols by build ID.
+- **Core dumps.** A page has over 1 TB of address space reserved, so when one crashed, handing its memory to
+  `systemd-coredump` kept the dead process running for minutes with a core busy, and Ardia didn't see that the page was
+  gone (#14134). `ardia-launch` therefore starts the app with a `coredump_filter` that leaves memory out, which page, GPU
+  and helper processes inherit, and the app gives its own main process back the filter the launcher found
+  (`crates/ardia-app-host/src/linux.rs`). So a core dump of the main process is as complete as before, except in the first
+  moments of a launch. To debug a page with a full core dump, start Ardia with `ARDIA_CORE_DUMPS=full`. A filter that
+  already asks for more than the kernel's default is left alone, and core size limits are never changed. Ardia's own crash
+  dumps (above) don't depend on any of this.
 - **One owner for the choice.** A window that isn't the telemetry owner (Settings, a second browser window) doesn't
   write `telemetry.json`. Turning sharing on or off, dismissing the new-tab question, starting or stopping a report's
   14-day watch and making the first anonymous ID are `choice` requests the owner runs (`telemetryChoice.ts`,
@@ -2633,8 +2644,10 @@ Mac leaves `source` out too when it doesn't know.
   as on the Mac.
 - **`--incognito` and `--new-window` (GPUI app).** The app library adds `--no-startup-window`, so Chromium opens no
   window of its own for either switch. At launch the app reads them from its launch arguments (`take_launch` in
-  `crates/ardia-app/src/launch_open.rs`): once the restored windows are up, `--incognito` opens an Ardia private window
-  holding all the launch's links, which never reach a regular window or Little Ardia, and `--new-window` with links
+  `crates/ardia-app/src/launch_open.rs`): a cold `--incognito` launch shows only an Ardia private window
+  holding all the launch's links, which never reach a regular window or Little Ardia. The session loads, saves and syncs
+  as usual, but its regular windows are held (`crates/ardia-app/src/held_windows.rs`): no native window, no page and no
+  auto clean-up until something asks for a regular window. `--new-window` with links
   opens them all in a new window after `tab.opening` decides its first link, as for a link from another app. A second
   launch with either switch reaches a running Ardia through Chromium's singleton. `ShellWindowFor`
   (`ac_linux_open_urls.cc`) turns it into a window request with `private` set for `--incognito` and the launch's links
