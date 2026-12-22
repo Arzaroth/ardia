@@ -332,19 +332,42 @@ test("--help prints the header", () => {
   assert.match(result.stdout, /Ardia-<version>-uuids\.txt/);
 });
 
-test("publish-engine.sh copies the dSYMs with the framework, packs them before stripping and uploads them", () => {
+test("publish-engine.sh copies the dSYMs with the framework, verifies UUIDs before stripping, overlaps symbol archival and uploads them", () => {
   const source = readFileSync(join(scripts, "publish-engine.sh"), "utf8");
   const copy = source.indexOf('"$framework" "$work/Ardia.app/Contents/Frameworks/" "$(dirname "$framework")" "$out/dsyms")');
   const locked = source.indexOf('locked" chromium --wait 500 -- "${copy[@]}"');
-  const pack = source.indexOf('pack-symbols.sh" "$work/Ardia.app/Contents/Frameworks/Chromium Framework.framework" "$out/dsyms" "$symbols_archive" "$uuids_file"');
+  const match = source.indexOf('pack-symbols.sh" --match-only "$symbols_bundles" "$work/Ardia.app/Contents/Frameworks/Chromium Framework.framework" "$out/dsyms" "$symbols_uuids_part"');
+  const pack = source.indexOf('pack-symbols.sh" --pack-only "$symbols_bundles" "$out/dsyms" "$symbols_archive" "$symbols_uuids_part" "$uuids_file" &');
   const strip = source.indexOf('strip-engine.sh" "$work/Ardia.app" "$out/symbols"');
+  const waitSymbols = source.indexOf('wait "$symbols_pid" || symbols_status=$?');
+  const upload = source.indexOf('gh release upload "$tag"');
   assert.ok(copy > 0 && locked > copy, "the dSYMs are copied in the same locked command as the framework");
-  assert.ok(pack > locked && strip > pack, "pack-symbols.sh runs on the copies, before strip-engine.sh");
+  assert.ok(match > locked && pack > match && strip > pack, "dwarfdump UUID verification completes before strip-engine.sh and archival overlaps with strip+pack");
+  assert.ok(waitSymbols > strip && upload > waitSymbols, "symbol archival joins before upload");
+  assert.match(source, /\[ "\$symbols_status" -eq 0 \] \|\| exit "\$symbols_status"/);
   assert.match(source, /^symbols_archive="\$out\/\$\(engine_symbols_name "\$tag" "\$cpu"\)"$/m);
   assert.match(source, /^uuids_file="\$out\/\$\(engine_uuids_name "\$tag" "\$cpu"\)"$/m);
   assert.match(source, /^assets=\("\$archive" "\$archive\.sha256" "\$symbols_archive" "\$uuids_file" "\$source_archive"\)$/m);
   assert.match(source, /^  run gh release upload "\$tag" -R "\$REPO" --clobber "\$\{assets\[@\]\}"$/m);
   assert.match(source, /^  run gh release upload "\$tag" -R "\$REPO" "\$\{assets\[@\]\}"$/m);
+});
+
+test("pack-symbols --match-only and --pack-only produce the same archive and UUID map as a single pass", () => {
+  const split = makeApp("split-app", APP_UUID, APP_UUID);
+  const bundles = join(work, "split.bundles");
+  const uuidsPart = join(work, "split.uuids.part");
+  const uuids = join(work, "split.uuids.txt");
+  const archive = join(work, "split-symbols.tar.xz");
+  const matched = run(packSymbols, ["--app", "--match-only", bundles, split.app, split.dsyms, uuidsPart]);
+  assert.equal(matched.status, 0, matched.stderr);
+  assert.equal(existsSync(uuids), false);
+  const packed = run(packSymbols, ["--pack-only", bundles, split.dsyms, archive, uuidsPart, uuids]);
+  assert.equal(packed.status, 0, packed.stderr);
+  assert.equal(readFileSync(uuids, "utf8"), `${APP_UUID}\tarm64\t${APP_DWARF}\n`);
+  const members = execFileSync("tar", ["-tJf", archive], { encoding: "utf8" }).trimEnd().split("\n");
+  assert.ok(members.includes(APP_DWARF), members.join("\n"));
+  const bad = run(packSymbols, ["--pack-only", join(work, "missing.bundles"), split.dsyms, join(work, "bad.tar.xz"), uuidsPart, join(work, "bad.txt")]);
+  assert.notEqual(bad.status, 0);
 });
 
 test("the release names the symbolicate script looks for are the ones publish-engine.sh uploads", () => {

@@ -74,7 +74,9 @@ run_step() {
 trap 'on_signal 130 INT' INT
 trap 'on_signal 143 TERM' TERM
 trap 'on_signal 129 HUP' HUP
-run_step autoninja -j "${BINDINGS_JOBS:-3}" -k "${KEEP_GOING:-0}" -C "$out_dir" \
-  phony/third_party/blink/renderer/bindings/generate_bindings_all
+if [[ ! -f "$out_dir/chrome.dll" ]]; then
+  run_step autoninja -j "${BINDINGS_JOBS:-3}" -k "${KEEP_GOING:-0}" -C "$out_dir" \
+    phony/third_party/blink/renderer/bindings/generate_bindings_all
+fi
 run_step autoninja -j "${JOBS:-8}" -k "${KEEP_GOING:-0}" -C "$out_dir" "$@"
 run_step python3 "$AC_WIN_BUILD_DIR/package_win.py" --write-build-stamp --src "$PWD" --out "$out_dir" --cpu "$WIN_CPU"

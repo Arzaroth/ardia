@@ -53,7 +53,11 @@ repo=$(cd "$(dirname "$0")/../../.." && pwd)
 here=$repo/scripts/engine/ci
 export AC_CHROMIUM_BUILD=$root
 export CHROMIUM_SRC=$root/chromium_git/chromium/src
-export AC_LOCK_ROOT=$root/.locks
+if [ "$cmd" = package ] && [ -n "$dest" ]; then
+  export AC_LOCK_ROOT=$dest/.locks
+else
+  export AC_LOCK_ROOT=$root/.locks
+fi
 export DEPOT_TOOLS_UPDATE=0
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$AC_LOCK_ROOT"
@@ -271,10 +275,8 @@ case "$cmd" in
       win)
         (
           pkg_work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/package-work.XXXXXX")
-          trap 'rm -rf "$root/package" "$pkg_work"' EXIT
-          rm -rf "$root/package"
-          ln -s "$pkg_work" "$root/package"
-          PACKAGE_DIR=$dest/publish locked "$repo/scripts/windows/engine/06-package.sh" --apply </dev/null
+          trap 'rm -rf "$pkg_work"' EXIT
+          PACKAGE_WORK="$pkg_work" PACKAGE_DIR=$dest/publish AC_LOCK_ROOT="$dest/.locks" locked "$repo/scripts/windows/engine/06-package.sh" --apply </dev/null
         )
         find "$dest/publish" -maxdepth 1 -type f \( -name '*.zip' -o -name SHA256SUMS \) -exec mv {} "$dest/" \;
         rm -rf "$dest/publish" ;;

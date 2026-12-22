@@ -4829,10 +4829,15 @@ test("release preflight waits boundedly for in-progress checks and engine main-m
   assert.ok(plan.indexOf("has failed checks:") < plan.indexOf("while [ -n \"$unfinished\" ]"));
 
   const engine = YAML.parse(workflow("engine-ci.yml"));
+  assert.equal(engine.jobs.plan.permissions.actions, "read");
+  assert.equal(engine.jobs["pr-tree"]["runs-on"], "blacksmith-16vcpu-ubuntu-2404");
+  assert.equal(engine.jobs["main-tree"]["runs-on"], "blacksmith-16vcpu-ubuntu-2404");
+  assert.equal(engine.jobs["pr-mac"]["runs-on"], "blacksmith-6vcpu-macos-27");
   assert.equal(engine.jobs["main-mac"]["runs-on"], "blacksmith-6vcpu-macos-27");
   assert.equal(engine.jobs["main-mac"].concurrency["cancel-in-progress"], false);
   const publish = engine.jobs["main-mac"].steps.find((step) => step.id === "publish");
   const pack = engine.jobs["main-mac"].steps.find((step) => step.id === "pack");
+  assert.match(publish.run, /env -u TRIPWIRE_KEY -u GH_TOKEN scripts\/engine\/ci\/tree\.sh package/);
   assert.match(publish.run, /env -u TRIPWIRE_KEY scripts\/engine\/ci\/publish\.sh/);
   assert.match(publish.run, /env -u GH_TOKEN scripts\/engine\/ci\/mac_tree\.sh pack/);
   assert.equal(pack.env.PACKED, "${{ steps.publish.outputs.packed }}");

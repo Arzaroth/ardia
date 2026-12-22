@@ -13,7 +13,7 @@ source "$AC_MAC_BUILD_DIR/step-guard.sh" "$@"
 src="$CB/chromium_git/chromium/src"
 out="out/$GN_OUT_CONFIGS"
 package_dir="${PACKAGE_DIR:-$HOME/ardia-windows/out}"
-work="$CB/package/$WIN_CPU"
+work="${PACKAGE_WORK:-$CB/package/$WIN_CPU}"
 name="ardia-chromium-win-$WIN_CPU"
 case "$WIN_CPU" in
   x64) config=win-archive-rel.json ;;

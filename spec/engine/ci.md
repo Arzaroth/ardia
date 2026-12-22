@@ -6,11 +6,11 @@ the same jobs publish the prebuilt engine, so neither releases nor updates wait 
 
 | Platform | Runner | Where the built tree lives between runs |
 |---|---|---|
-| Linux x64 | `blacksmith-32vcpu-ubuntu-2404` | Blacksmith sticky disk `engine-tree-linux-x64-<generation>` at `/home/runner/cb` |
-| Windows x64 (cross-built) | `blacksmith-32vcpu-ubuntu-2404` | sticky disk `engine-tree-win-x64-<generation>` |
-| macOS arm64 | `blacksmith-12vcpu-macos-27` (`pr-mac`, seed), `blacksmith-6vcpu-macos-27` (`main-mac`) | Actions artifacts `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks, and their Actions cache is GitHub's own 10 GB one, too small for a Mac tree) |
+| Linux x64 | `blacksmith-16vcpu-ubuntu-2404` (`pr-tree`, `main-tree`; `blacksmith-32vcpu-ubuntu-2404` for seed) | Blacksmith sticky disk `engine-tree-linux-x64-<generation>` at `/home/runner/cb` |
+| Windows x64 (cross-built) | `blacksmith-16vcpu-ubuntu-2404` (`pr-tree`, `main-tree`; `blacksmith-32vcpu-ubuntu-2404` for seed) | sticky disk `engine-tree-win-x64-<generation>` |
+| macOS arm64 | `blacksmith-6vcpu-macos-27` (`pr-mac`, `main-mac`; `blacksmith-12vcpu-macos-27` for seed) | Actions artifacts `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks, and their Actions cache is GitHub's own 10 GB one, too small for a Mac tree) |
 | Windows arm64 | `blacksmith-6vcpu-macos-27` (`main-mac`, `blacksmith-12vcpu-macos-27` for seed; an arm64 host builds V8's arm64 snapshot natively) | Actions artifacts `engine-win-arm64-<generation>-<xcode build>-<sdk>-*` |
-| Linux arm64 (cross-built, main only) | `blacksmith-32vcpu-ubuntu-2404` (Chromium's Debian arm64 sysroot, which `.gclient`'s `target_cpu` fetches; V8's `clang_x64_v8_arm64` snapshot toolchain) | sticky disk `engine-tree-linux-arm64-<generation>` |
+| Linux arm64 (cross-built, main only) | `blacksmith-16vcpu-ubuntu-2404` (`main-tree`, `blacksmith-32vcpu-ubuntu-2404` for seed; Chromium's Debian arm64 sysroot, which `.gclient`'s `target_cpu` fetches; V8's `clang_x64_v8_arm64` snapshot toolchain) | sticky disk `engine-tree-linux-arm64-<generation>` |
 | macOS x64 (cross-built, main only) | `blacksmith-6vcpu-macos-27` (`main-mac`, `blacksmith-12vcpu-macos-27` for seed; V8's `clang_arm64_v8_x64` snapshot toolchain) | Actions artifacts `engine-mac-x64-<generation>-<xcode build>-<sdk>-*` |
 
 Pull requests build only Linux x64, Windows x64 and macOS arm64 (`plan.py`'s `PR_PLATFORMS`); Windows arm64, Linux
@@ -227,8 +227,8 @@ and main's own builds and publishing run when either `ENGINE_CI_ENABLED` or `ENG
 
 | Item | Cost |
 |---|---|
-| A PR build | about $1–1.6 on Linux or Windows (32 vCPU at $0.064/min) and $4–6.4 on the Mac (12 vCPU at $0.16/min) |
-| A main build | about $1.3–2.2 on Linux or Windows, $5.6–7.2 on the Mac |
+| A PR build | about $0.5–0.8 on Linux or Windows (16 vCPU at $0.032/min) and $2–3.2 on the Mac (6 vCPU at $0.080/min) |
+| A main build | about $0.7–1.1 on Linux or Windows, $2.8–3.6 on the Mac |
 | Sticky disks | about 110 GB at $0.50/GB-month, about $55 a month |
 | Seats | about $88 a month |
 | Blacksmith cache above 25 GB | ask Blacksmith; free up to 25 GB |

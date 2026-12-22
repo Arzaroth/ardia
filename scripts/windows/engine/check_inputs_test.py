@@ -1050,6 +1050,131 @@ class GnDefinesTest(unittest.TestCase):
             self.assertNotEqual(pack_after_step2.returncode, 0)
             self.assertIn('missing or unreadable build stamp', pack_after_step2.stderr)
 
+    def test_warm_build_skips_bindings_prepass_unchanged_gn_args_keeps_mtime_and_package_work_isolates_staging(self):
+        with tempfile.TemporaryDirectory(prefix='win-opt-') as tmp:
+            cb = os.path.join(tmp, 'cb')
+            locks = os.path.join(tmp, 'locks')
+            depot = os.path.join(cb, 'depot_tools')
+            src = os.path.join(cb, 'chromium_git', 'chromium', 'src')
+            out_rel = 'out/Release_GN_win_x64'
+            out_dir = os.path.join(src, out_rel)
+            os.makedirs(locks, exist_ok=True)
+            os.makedirs(depot, exist_ok=True)
+            os.makedirs(os.path.join(src, 'chrome/tools/build'), exist_ok=True)
+            os.makedirs(os.path.join(src, 'components/neterror/resources/game'), exist_ok=True)
+            os.makedirs(os.path.join(src, 'infra/archive_config'), exist_ok=True)
+            os.makedirs(out_dir, exist_ok=True)
+
+            gn_stub = os.path.join(depot, 'gn')
+            with open(gn_stub, 'w', encoding='utf-8') as f:
+                f.write(
+                    '#!/usr/bin/env bash\n'
+                    'if [[ "${1:-}" == desc ]]; then\n'
+                    '  printf "./chrome.exe\\n./chrome.dll\\n"\n'
+                    'fi\n'
+                )
+            os.chmod(gn_stub, 0o755)
+
+            autoninja_log = os.path.join(tmp, 'autoninja.log')
+            autoninja_stub = os.path.join(depot, 'autoninja')
+            with open(autoninja_stub, 'w', encoding='utf-8') as f:
+                f.write(
+                    '#!/usr/bin/env bash\n'
+                    'set -euo pipefail\n'
+                    'printf "%s\\n" "$*" >> "$AUTONINJA_LOG"\n'
+                    'if [[ " $* " == *" chrome "* ]]; then\n'
+                    '  printf "exe" > "out/$GN_OUT_CONFIGS/chrome.exe"\n'
+                    '  printf "dll" > "out/$GN_OUT_CONFIGS/chrome.dll"\n'
+                    'fi\n'
+                )
+            os.chmod(autoninja_stub, 0o755)
+
+            with open(os.path.join(src, 'chrome/tools/build/make_zip.py'), 'w', encoding='utf-8') as f:
+                f.write(
+                    'import os, sys, zipfile\n'
+                    'out_dir, _, stage = sys.argv[1], sys.argv[2], sys.argv[3]\n'
+                    'if os.environ.get("STUB_MAKE_ZIP_FAIL"):\n'
+                    '    with open(stage, "wb") as f:\n'
+                    '        f.write(b"partial")\n'
+                    '    sys.exit(2)\n'
+                    'with zipfile.ZipFile(stage, "w") as z:\n'
+                    '    for name in ("chrome.exe", "chrome.dll"):\n'
+                    '        z.write(os.path.join(out_dir, name), f"chrome-win/{name}")\n'
+                )
+            with open(os.path.join(src, 'infra/archive_config/win-archive-rel.json'), 'w', encoding='utf-8') as f:
+                json.dump({'archive_datas': [{'files': ['chrome.exe', 'chrome.dll']}]}, f)
+
+            base_env = {k: v for k, v in os.environ.items()
+                        if k not in (
+                            'WIN_CPU', 'AC_PGO_PHASE', 'AC_PGO_DATA', 'GN_OUT_CONFIGS',
+                            'GN_DEFINES', 'AC_REPO', 'AC_CHROMIUM_BUILD', 'AC_TARGET_OS',
+                            'AC_TARGET_CPU', 'AC_LOCK_ROOT', 'CHROMIUM_SRC', 'TARGETS',
+                            'PACKAGE_DIR', 'PACKAGE_WORK',
+                        ) and not k.startswith('AC_LOCKED_')}
+            base_env.update({
+                'AC_REPO': REPO,
+                'AC_CHROMIUM_BUILD': cb,
+                'AC_LOCK_ROOT': locks,
+                'WIN_CPU': 'x64',
+                'AUTONINJA_LOG': autoninja_log,
+            })
+
+            def run_locked(script_name, extra_env=None):
+                env = dict(base_env)
+                if extra_env:
+                    env.update(extra_env)
+                return subprocess.run(
+                    [
+                        os.path.join(REPO, 'scripts/agent/locked'), 'chromium', '--wait', '10', '--',
+                        os.path.join(HERE, script_name), '--apply',
+                    ],
+                    env=env, capture_output=True, text=True,
+                )
+
+            self.assertEqual(run_locked('02-gn-args.sh').returncode, 0)
+            args_gn = os.path.join(out_dir, 'args.gn')
+            os.utime(args_gn, (1_700_000_000, 1_700_000_000))
+            self.assertEqual(run_locked('02-gn-args.sh').returncode, 0)
+            self.assertEqual(int(os.stat(args_gn).st_mtime), 1_700_000_000)
+
+            cold = run_locked('05-build.sh', {'TARGETS': 'chrome'})
+            self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+            with open(autoninja_log, encoding='utf-8') as f:
+                cold_calls = f.read().splitlines()
+            self.assertEqual(len(cold_calls), 2, cold_calls)
+            self.assertIn('generate_bindings_all', cold_calls[0])
+            self.assertIn('chrome', cold_calls[1])
+
+            with open(autoninja_log, 'w', encoding='utf-8') as f:
+                f.write('')
+            warm = run_locked('05-build.sh', {'TARGETS': 'chrome'})
+            self.assertEqual(warm.returncode, 0, warm.stdout + warm.stderr)
+            with open(autoninja_log, encoding='utf-8') as f:
+                warm_calls = f.read().splitlines()
+            self.assertEqual(len(warm_calls), 1, warm_calls)
+            self.assertNotIn('generate_bindings_all', warm_calls[0])
+
+            pkg_dir = os.path.join(tmp, 'pkg-out')
+            pkg_work = os.path.join(tmp, 'pkg-work')
+            pkg_fail = run_locked('06-package.sh', {
+                'PACKAGE_DIR': pkg_dir,
+                'PACKAGE_WORK': pkg_work,
+                'STUB_MAKE_ZIP_FAIL': '1',
+            })
+            self.assertNotEqual(pkg_fail.returncode, 0)
+            self.assertFalse(os.path.exists(os.path.join(cb, 'package')))
+            self.assertEqual([n for n in os.listdir(pkg_dir) if n.endswith('.tmp.zip')], [])
+
+            pkg_ok = run_locked('06-package.sh', {'PACKAGE_DIR': pkg_dir, 'PACKAGE_WORK': pkg_work})
+            self.assertEqual(pkg_ok.returncode, 0, pkg_ok.stdout + pkg_ok.stderr)
+            self.assertFalse(os.path.exists(os.path.join(cb, 'package')))
+            self.assertFalse(os.path.exists(os.path.join(pkg_work, 'chrome-win.zip')))
+            self.assertTrue(os.path.isfile(os.path.join(pkg_work, 'missing-runtime-deps.txt')))
+            final_zip = os.path.join(pkg_dir, 'ardia-chromium-win-x64.zip')
+            with zipfile.ZipFile(final_zip) as z:
+                self.assertIn('chrome-win/RUN.txt', z.namelist())
+                self.assertIn('chrome-win/chrome.dll', z.namelist())
+
 
 if __name__ == '__main__':
     unittest.main()

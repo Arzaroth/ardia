@@ -173,6 +173,9 @@ jobs:
       (github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tree: ${{ steps.plan.outputs.tree }}
       build: ${{ steps.plan.outputs.build }}
@@ -205,13 +208,14 @@ jobs:
           GH_TOKEN: ${{ github.ref == 'refs/heads/main' && github.token || '' }}
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || '' }}
+          BEFORE: ${{ github.event.before || '' }}
           REF: ${{ github.ref }}
         run: |
           if [ "$EVENT" = workflow_dispatch ] && [ "$REF" != refs/heads/main ]; then
             EVENT=pull_request
             BASE=$(git merge-base HEAD origin/main)
           fi
-          plan=$(python3 -I scripts/engine/ci/plan.py --event "$EVENT" --base "$BASE")
+          plan=$(python3 -I scripts/engine/ci/plan.py --event "$EVENT" --base "$BASE" --before "$BEFORE")
           echo "$plan" | tee -a "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           reseed=$(echo "$plan" | sed -n 's/^reseed=//p')
@@ -224,7 +228,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.plan.outputs.build) }}
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 150
     concurrency:
       group: engine-pr-${{ github.event.pull_request.number || github.ref_name }}-${{ matrix.platform }}
@@ -317,7 +321,7 @@ jobs:
   pr-mac:
     needs: [gate, plan]
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
-    runs-on: blacksmith-12vcpu-macos-27
+    runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 150
     concurrency:
       group: engine-pr-${{ github.event.pull_request.number || github.ref_name }}-mac-arm64
@@ -415,7 +419,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.plan.outputs.tree) }}
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 340
     environment: engine-publish
     concurrency:
@@ -442,8 +446,28 @@ jobs:
       - id: todo
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PLATFORM: ${{ matrix.platform }}
+          GENERATION: ${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
         run: |
-          python3 -I scripts/engine/ci/plan.py --event push --only "${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = push ]; then
+            git fetch -q origin +refs/heads/main:refs/remotes/origin/main
+            head=$(git rev-parse HEAD)
+            tip=$(git rev-parse origin/main)
+            if [ "$tip" != "$head" ] && ! git merge-base --is-ancestor "$tip" "$head"; then
+              tip_gen=$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" --commit "$tip" 2>/dev/null | sed -n 's/^value=//p' || true)
+              if [ "$tip_gen" = "$GENERATION" ]; then
+                git checkout -q --detach "$tip"
+                checked_gen=$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" 2>/dev/null | sed -n 's/^value=//p' || true)
+                if [ "$checked_gen" != "$GENERATION" ]; then
+                  git checkout -q --detach "$head"
+                else
+                  echo "todo: fast-forwarded $PLATFORM from ${head:0:12} to ${tip:0:12}" >&2
+                fi
+              fi
+            fi
+          fi
+          python3 -I scripts/engine/ci/plan.py --event push --only "$PLATFORM" >> "$GITHUB_OUTPUT"
       - uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
         if: steps.todo.outputs.needed == 'true'
         with:
@@ -569,8 +593,28 @@ jobs:
       - id: todo
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PLATFORM: ${{ matrix.platform }}
+          GENERATION: ${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
         run: |
-          python3 -I scripts/engine/ci/plan.py --event push --only "${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = push ]; then
+            git fetch -q origin +refs/heads/main:refs/remotes/origin/main
+            head=$(git rev-parse HEAD)
+            tip=$(git rev-parse origin/main)
+            if [ "$tip" != "$head" ] && ! git merge-base --is-ancestor "$tip" "$head"; then
+              tip_gen=$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" --commit "$tip" 2>/dev/null | sed -n 's/^value=//p' || true)
+              if [ "$tip_gen" = "$GENERATION" ]; then
+                git checkout -q --detach "$tip"
+                checked_gen=$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" 2>/dev/null | sed -n 's/^value=//p' || true)
+                if [ "$checked_gen" != "$GENERATION" ]; then
+                  git checkout -q --detach "$head"
+                else
+                  echo "todo: fast-forwarded $PLATFORM from ${head:0:12} to ${tip:0:12}" >&2
+                fi
+              fi
+            fi
+          fi
+          python3 -I scripts/engine/ci/plan.py --event push --only "$PLATFORM" >> "$GITHUB_OUTPUT"
       - name: zstd before any cache step, so saves and restores agree on the cache version
         if: steps.todo.outputs.needed == 'true'
         run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
@@ -605,12 +649,8 @@ jobs:
             3) echo "result=stopped" >> "$GITHUB_OUTPUT" ;;
             *) echo "result=failed" >> "$GITHUB_OUTPUT"; echo "::error::the build failed with exit $code; the tree keeps its work for the next main build" ;;
           esac
-      - id: package
-        if: steps.todo.outputs.needed == 'true' && steps.build.outputs.result == 'built' && startsWith(matrix.platform, 'win-')
-        continue-on-error: true
-        run: scripts/engine/ci/tree.sh package --platform "${{ matrix.platform }}" --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
       - id: publish
-        if: steps.todo.outputs.needed == 'true' && steps.build.outputs.result == 'built' && (!startsWith(matrix.platform, 'win-') || steps.package.outcome == 'success')
+        if: steps.todo.outputs.needed == 'true' && steps.build.outputs.result == 'built'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -627,7 +667,13 @@ jobs:
           pub_pid=""
           pack_pid=""
           trap 'for pid in "$pub_pid" "$pack_pid"; do [ -z "$pid" ] || kill "$pid" 2>/dev/null || true; done' EXIT
-          env -u TRIPWIRE_KEY scripts/engine/ci/publish.sh --platform "$PLATFORM" --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine" > "$pub_out" &
+          (
+            set -euo pipefail
+            if [[ "$PLATFORM" == win-* ]]; then
+              env -u TRIPWIRE_KEY -u GH_TOKEN scripts/engine/ci/tree.sh package --platform "$PLATFORM" --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine" >&2
+            fi
+            env -u TRIPWIRE_KEY scripts/engine/ci/publish.sh --platform "$PLATFORM" --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
+          ) > "$pub_out" &
           pub_pid=$!
           if [ "$BUILD_STATUS" = complete ] || [ "$BUILD_STATUS" = stopped ]; then
             env -u GH_TOKEN scripts/engine/ci/mac_tree.sh pack --platform "$PLATFORM" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "$PREFIX" --run "$RUN_ID" --commit "$commit" --complete > "$pack_log" 2>&1 &
@@ -689,14 +735,13 @@ jobs:
         env:
           NEEDED: ${{ steps.todo.outputs.needed }}
           RESULT: ${{ steps.build.outputs.result }}
-          PACKAGE: ${{ steps.package.outcome }}
           PUBLISH: ${{ steps.publish.outcome }}
-        run: '[ "$NEEDED" = false ] || { [ "$NEEDED" = true ] && [ "$RESULT" = built ] && [ "$PUBLISH" = success ]; } || { echo "::error::build ${RESULT:-not run}, package ${PACKAGE:-not run}, publish ${PUBLISH:-not run}"; exit 1; }'
+        run: '[ "$NEEDED" = false ] || { [ "$NEEDED" = true ] && [ "$RESULT" = built ] && [ "$PUBLISH" = success ]; } || { echo "::error::build ${RESULT:-not run}, publish ${PUBLISH:-not run}"; exit 1; }'
 
   tables:
     needs: [plan, main-tree, main-mac]
     if: >-
-      ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      ${{ always() && needs.plan.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
       contains(toJSON(needs.*.outputs), '"row-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

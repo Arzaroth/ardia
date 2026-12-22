@@ -6,13 +6,16 @@
                                                each platform, and reseed=
                                                (platforms left out because the pull request changes what their tree is
                                                seeded from); only the PR_PLATFORMS build for a pull request
-  plan.py --event push|schedule|workflow_dispatch [--only <platform>]
+  plan.py --event push|schedule|workflow_dispatch [--only <platform>] [--before <sha>]
                                                tree= the Linux-runner trees whose key isn't published yet (on a
                                                schedule every one, so each sticky disk is mounted well inside
                                                Blacksmith's 7-day eviction), build= the ones to build, macrunner= the
                                                Mac-runner platforms (mac-arm64, mac-x64, win-arm64) to build; with
-                                               --only, needed=true|false for one platform
-  plan.py --generation-only --only <platform>  value=<chromium version>-<digest of the pins and the seed-only inputs>
+                                               --only, needed=true|false for one platform; on a main push with
+                                               --before, platforms whose key didn't change since --before are omitted
+                                               when an earlier main push run is in flight
+  plan.py --generation-only --only <platform> [--commit <rev>]
+                                               value=<chromium version>-<digest of the pins and the seed-only inputs>
 
 A tree's generation covers everything its seed reads that a build doesn't sync again: the Helium pins, step 1 and
 step 3 with the resources it copies, and on Windows its own step 1, toolchain, step 3 and resource list. A change to any
@@ -41,6 +44,7 @@ PLATFORMS = [("mac-arm64", "macos"), ("linux-x64", "linux"), ("win-x64", "win"),
              ("mac-x64", "macos"), ("linux-arm64", "linux")]
 MAC_RUNNER_PLATFORMS = ["mac-arm64", "win-arm64", "mac-x64"]
 PR_PLATFORMS = {"mac-arm64", "linux-x64", "win-x64"}
+IN_FLIGHT_STATUSES = {"in_progress", "queued", "waiting"}
 TABLES = {
     "mac-arm64": "packages/ardiacore/prebuilt-engines.tsv",
     "mac-x64": "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
@@ -131,8 +135,52 @@ def release_available(name, head_key, locked):
     return True
 
 
-def wanted_platforms(pr, base, head, gens, only="", check_releases=False):
+def earlier_in_flight_run():
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    repo = os.environ.get("GITHUB_REPOSITORY") or ""
+    run_id_raw = os.environ.get("GITHUB_RUN_ID") or ""
+    if not token or not repo or not run_id_raw.isdigit():
+        return None
+    current_id = int(run_id_raw)
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/actions/workflows/engine-ci.yml/runs?event=push&branch=main&per_page=30"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0 or not result.stdout:
+        return None
+    try:
+        runs = json.loads(result.stdout).get("workflow_runs") or []
+    except (ValueError, AttributeError):
+        return None
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        run_id = run.get("id")
+        if (
+            isinstance(run_id, int)
+            and not isinstance(run_id, bool)
+            and run_id < current_id
+            and run.get("event") == "push"
+            and run.get("head_branch") == "main"
+            and run.get("status") in IN_FLIGHT_STATUSES
+        ):
+            return run_id
+    return None
+
+
+def wanted_platforms(pr, base, head, gens, only="", check_releases=False, before="", event=""):
     wanted, reseed = {}, []
+    can_dedup = (
+        not pr
+        and not only
+        and check_releases
+        and event == "push"
+        and bool(re.fullmatch(r"[0-9a-f]{40}", before))
+        and before != "0" * 40
+    )
+    before_keys = {}
+    in_flight_checked = False
+    earlier_run = None
     for name, platform in PLATFORMS:
         if only and name != only:
             continue
@@ -154,6 +202,16 @@ def wanted_platforms(pr, base, head, gens, only="", check_releases=False):
             wanted[name] = not published(name, head_key)
             if wanted[name] and check_releases:
                 wanted[name] = not release_available(name, head_key, bool(only))
+            if wanted[name] and can_dedup:
+                if platform not in before_keys:
+                    before_keys[platform] = key(platform, before)
+                if before_keys[platform] == head_key:
+                    if not in_flight_checked:
+                        earlier_run = earlier_in_flight_run()
+                        in_flight_checked = True
+                    if earlier_run is not None:
+                        wanted[name] = False
+                        print(f"plan: omitting {name} (key unchanged since {before[:12]}; run {earlier_run} in flight)", file=sys.stderr)
     return wanted, reseed
 
 
@@ -171,13 +229,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--event", default="")
     p.add_argument("--base", default="")
+    p.add_argument("--before", default="")
+    p.add_argument("--commit", default="")
     p.add_argument("--only", default="", choices=["", *SEED_INPUTS])
     p.add_argument("--generation-only", action="store_true")
     a = p.parse_args()
     if a.generation_only:
         if not a.only:
             sys.exit("plan: --generation-only needs --only <platform>")
-        print(f"value={generation(a.only)}")
+        print(f"value={generation(a.only, a.commit or None)}")
         return
     pr = a.event == "pull_request"
     if pr and not re.fullmatch(r"[0-9a-f]{40}", a.base):
@@ -185,7 +245,7 @@ def main():
     head = git("rev-parse", "HEAD")
     gens = {name: generation(name) for name, _ in PLATFORMS}
     main_ref = os.environ.get("GITHUB_REF") == "refs/heads/main"
-    wanted, reseed = wanted_platforms(pr, a.base, head, gens, a.only, main_ref)
+    wanted, reseed = wanted_platforms(pr, a.base, head, gens, a.only, main_ref, a.before, a.event)
     if a.only:
         print(f"needed={'true' if wanted.get(a.only) else 'false'}")
         return

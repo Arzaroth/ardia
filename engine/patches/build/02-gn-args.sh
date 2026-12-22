@@ -23,7 +23,11 @@ for path in "$out_dir" "$out_dir/args.gn"; do
 done
 args_tmp=$(mktemp "$out_dir/.args.gn.XXXXXX")
 printf '%s\n' "${_gn_args[@]}" | sort >"$args_tmp"
-chmod 644 "$args_tmp"
-mv -f "$args_tmp" "$out_dir/args.gn"
+if cmp -s "$args_tmp" "$out_dir/args.gn"; then
+  rm -f "$args_tmp"
+else
+  chmod 644 "$args_tmp"
+  mv -f "$args_tmp" "$out_dir/args.gn"
+fi
 cd "$src"
 gn gen "out/$GN_OUT_CONFIGS"

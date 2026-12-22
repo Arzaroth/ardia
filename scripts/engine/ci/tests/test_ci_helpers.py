@@ -1649,14 +1649,131 @@ esac
         self.assertFalse(paths_check.covered("scripts/windows/engine/prebuilt.json", paths_check.workflow_patterns(path)))
         workflow = path.read_text()
         self.assertIn("needs: [plan, main-tree, main-mac]", workflow)
-        for job, platforms in (("main-tree", plan.TREE_PLATFORMS), ("main-mac", plan.MAC_RUNNER_PLATFORMS)):
-            body = workflow.split(f"\n  {job}:\n", 1)[1].split("\n\n  ", 1)[0]
-            package, publish = body.split("- id: package", 1)[1].split("- id: publish", 1)
-            self.assertIn("&& startsWith(matrix.platform, 'win-')", package)
-            self.assertIn("!startsWith(matrix.platform, 'win-') || steps.package.outcome == 'success'", publish)
+        main_tree = workflow.split("\n  main-tree:\n", 1)[1].split("\n\n  ", 1)[0]
+        package, publish = main_tree.split("- id: package", 1)[1].split("- id: publish", 1)
+        self.assertIn("&& startsWith(matrix.platform, 'win-')", package)
+        self.assertIn("!startsWith(matrix.platform, 'win-') || steps.package.outcome == 'success'", publish)
+        main_mac = workflow.split("\n  main-mac:\n", 1)[1].split("\n\n  ", 1)[0]
+        self.assertNotIn("- id: package", main_mac)
+        mac_publish = main_mac.split("- id: publish", 1)[1].split("- id: pack", 1)[0]
+        self.assertIn('if [[ "$PLATFORM" == win-* ]]; then', mac_publish)
+        self.assertIn("env -u TRIPWIRE_KEY -u GH_TOKEN scripts/engine/ci/tree.sh package", mac_publish)
+        for job, body, platforms in (("main-tree", main_tree, plan.TREE_PLATFORMS),
+                                     ("main-mac", main_mac, plan.MAC_RUNNER_PLATFORMS)):
             for platform in platforms:
                 self.assertIn(f"steps.plan.outputs.row-{platform}", workflow)
-                self.assertIn(f"steps.publish.outputs.row-{platform} || steps.todo.outputs.row-{platform}", body)
+                self.assertIn(f"steps.publish.outputs.row-{platform} || steps.todo.outputs.row-{platform}", body, job)
+
+    def test_plan_in_flight_dedup_omits_unchanged_platforms_and_falls_back_gracefully(self):
+        plan, repo, git = self.seed_repo()
+        for path in ("scripts/engine/series_base.py", "scripts/engine/ci/plan.py", "scripts/engine/ci/publish.sh",
+                     "scripts/lib/releases.sh"):
+            shutil.copy(plan.ROOT / path, write(repo / path, ""))
+        write(repo / "engine/engine-key.sh", """#!/bin/bash
+plat=$2
+rev=${3:-HEAD}
+git -C "$(dirname "$0")/.." show "$rev:keys/$plat"
+""", 0o755)
+        for table in plan.TABLES.values():
+            write(repo / table, "")
+        write(repo / "scripts/windows/engine/prebuilt.json", '{"key":""}')
+        write(repo / "keys/macos", "1" * 40 + "\n")
+        write(repo / "keys/linux", "2" * 40 + "\n")
+        write(repo / "keys/win", "3" * 40 + "\n")
+        git("branch", "-M", "main")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "before")
+        before_sha = git("rev-parse", "HEAD")
+        write(repo / "keys/linux", "4" * 40 + "\n")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "head")
+        git("remote", "add", "origin", repo.as_uri())
+        write(self.tmp / "bin/gh", f"""#!/bin/bash
+case "$1 $2" in
+  'api -i') printf 'HTTP/2 404 Not Found\\r\\n\\r\\n{{}}' ;;
+  'api repos/o/r/actions/workflows/engine-ci.yml/runs'*) cat "{self.tmp}/runs.json" ;;
+  *) exit 9 ;;
+esac
+""", 0o755)
+        base_env = dict(PATH=f"{self.tmp}/bin:{os.environ['PATH']}", GITHUB_REPOSITORY="o/r",
+                        GITHUB_REF="refs/heads/main", GH_TOKEN="fixture", GITHUB_RUN_ID="200")
+        for status in ("in_progress", "queued"):
+            write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
+                {"id": 200, "status": "in_progress", "event": "push", "head_branch": "main"},
+                {"id": 150, "status": status, "event": "push", "head_branch": "main"},
+            ]}))
+            out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", before_sha, env=base_env).stdout
+            parsed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+            self.assertEqual(json.loads(parsed["tree"]), ["linux-x64", "linux-arm64"], status)
+            self.assertEqual(json.loads(parsed["macrunner"]), [], status)
+        write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
+            {"id": 150, "status": "completed", "conclusion": "failure", "event": "push", "head_branch": "main"},
+            {"id": 250, "status": "in_progress", "event": "push", "head_branch": "main"},
+        ]}))
+        out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", before_sha, env=base_env).stdout
+        parsed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        self.assertEqual(json.loads(parsed["tree"]), ["linux-x64", "win-x64", "linux-arm64"])
+        self.assertEqual(json.loads(parsed["macrunner"]), ["mac-arm64", "win-arm64", "mac-x64"])
+        write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
+            {"id": 150, "status": "in_progress", "event": "push", "head_branch": "main"},
+        ]}))
+        for bad_before in ("", "0" * 40, "f" * 40):
+            out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", bad_before, env=base_env).stdout
+            parsed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+            self.assertEqual(json.loads(parsed["tree"]), ["linux-x64", "win-x64", "linux-arm64"], bad_before)
+            self.assertEqual(json.loads(parsed["macrunner"]), ["mac-arm64", "win-arm64", "mac-x64"], bad_before)
+        locked = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", before_sha, "--only", "win-arm64",
+                     env=base_env).stdout
+        self.assertEqual(locked.strip(), "needed=true")
+
+    def test_main_todo_fast_forwards_matching_generation_and_tables_survives_partial_cancel(self):
+        plan, repo, git = self.seed_repo()
+        for path in ("scripts/engine/series_base.py", "scripts/engine/ci/plan.py", "scripts/engine/ci/publish.sh",
+                     "scripts/lib/releases.sh"):
+            shutil.copy(plan.ROOT / path, write(repo / path, ""))
+        write(repo / "engine/engine-key.sh", '#!/bin/sh\ngit -C "$(dirname "$0")/.." rev-parse "${3:-HEAD}"\n', 0o755)
+        for table in plan.TABLES.values():
+            write(repo / table, "")
+        write(repo / "scripts/windows/engine/prebuilt.json", '{"key":""}')
+        git("branch", "-M", "main")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        first = git("rev-parse", "HEAD")
+        gen = run(repo / "scripts/engine/ci/plan.py", "--generation-only", "--only", "linux-x64").stdout.strip().split("=", 1)[1]
+        workflow = (CI.parents[2] / ".github/workflows/engine-ci.yml").read_text()
+        tables = workflow.split("\n  tables:\n", 1)[1]
+        self.assertIn("always() && needs.plan.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'", tables)
+        for job in ("main-tree", "main-mac"):
+            body = workflow.split(f"\n  {job}:\n", 1)[1].split("\n\n  ", 1)[0]
+            todo_step = body.split("      - id: todo\n", 1)[1].split("\n      - ", 1)[0]
+            todo_script = "\n".join(line[10:] for line in todo_step.split("        run: |\n", 1)[1].splitlines())
+            remote = self.tmp / f"remote-{job}"
+            shutil.copytree(repo, remote)
+            work = self.tmp / f"work-{job}"
+            subprocess.run(["git", "clone", "-q", remote.as_uri(), str(work)], check=True)
+            subprocess.run(["git", "-C", str(work), "checkout", "-q", "--detach", first], check=True)
+            write(remote / "unrelated.txt", "same-gen\n")
+            subprocess.run(["git", "-C", str(remote), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(remote), "-c", "user.name=t", "-c", "user.email=t@t",
+                            "-c", "commit.gpgsign=false", "commit", "-qm", "advance-same-gen"], check=True)
+            same_tip = subprocess.run(["git", "-C", str(remote), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+            gh_bin = self.tmp / f"bin-{job}"
+            write(gh_bin / "gh", "#!/bin/sh\nprintf 'HTTP/2 404 Not Found\\r\\n\\r\\n{}'\n", 0o755)
+            out_file = self.tmp / f"out-{job}"
+            out_file.write_text("")
+            env = dict(os.environ, PATH=f"{gh_bin}:{os.environ['PATH']}", GITHUB_OUTPUT=str(out_file),
+                       GITHUB_REF="refs/heads/main", GH_TOKEN="fixture", EVENT="push",
+                       PLATFORM="linux-x64", GENERATION=gen)
+            r = subprocess.run(["bash", "-euo", "pipefail", "-c", todo_script], cwd=work, capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip(), same_tip)
+            write(remote / "engine/patches/build/helium-pins.ini", (remote / "engine/patches/build/helium-pins.ini").read_text() + "\n")
+            subprocess.run(["git", "-C", str(remote), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(remote), "-c", "user.name=t", "-c", "user.email=t@t",
+                            "-c", "commit.gpgsign=false", "commit", "-qm", "advance-new-gen"], check=True)
+            r2 = subprocess.run(["bash", "-euo", "pipefail", "-c", todo_script], cwd=work, capture_output=True, text=True, env=env)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual(subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip(), same_tip)
 
     def test_main_mac_overlaps_publish_and_pack_with_isolated_lock_root(self):
         publish_sh = (CI / "publish.sh").read_text()
@@ -1766,6 +1883,67 @@ echo "overlay=fb-overlay"
         self.assertEqual(r_fb.returncode, 0, r_fb.stdout + r_fb.stderr)
         self.assertIn('"fallback":true', (index_dir / "index.json").read_text())
         self.assertIn("overlay=fb-overlay", fb_out.read_text())
+        for pkg_rc in (0, 7):
+            win_dir = self.tmp / f"overlap-win-{pkg_rc}"
+            repo = win_dir / "repo"
+            runner_temp = win_dir / "temp"
+            parts = win_dir / "parts"
+            index_dir = win_dir / "index"
+            tree_root = win_dir / "tree"
+            for folder in (repo / "scripts/engine/ci", runner_temp, parts, tree_root):
+                folder.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                            "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+            started = win_dir / "started"
+            write(repo / "scripts/engine/ci/tree.sh", f"""#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = package ] || exit 80
+[ -z "${{TRIPWIRE_KEY:-}}" ] || exit 81
+[ -z "${{GH_TOKEN:-}}" ] || exit 82
+echo pkg >> "{started}"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  grep -qx pack "{started}" 2>/dev/null && break
+  sleep 0.05
+done
+grep -qx pack "{started}" || exit 83
+echo "noisy-package-stdout-must-not-reach-github-output"
+exit {pkg_rc}
+""", 0o755)
+            write(repo / "scripts/engine/ci/publish.sh", f"""#!/usr/bin/env bash
+set -euo pipefail
+[ -z "${{TRIPWIRE_KEY:-}}" ] || exit 91
+echo pub >> "{started}"
+echo "row-win-arm64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\twindows-engine-aaaaaaaaaaaa\tbbbb"
+""", 0o755)
+            write(repo / "scripts/engine/ci/mac_tree.sh", f"""#!/usr/bin/env bash
+set -euo pipefail
+[ -z "${{GH_TOKEN:-}}" ] || exit 93
+echo pack >> "{started}"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  grep -qx pkg "{started}" 2>/dev/null && break
+  sleep 0.05
+done
+grep -qx pkg "{started}" || exit 94
+mkdir -p "{parts}"
+echo '{{}}' > "{parts}/index.json"
+""", 0o755)
+            win_out = win_dir / "pub_out"
+            win_out.write_text("")
+            win_env = dict(os.environ, RUNNER_TEMP=str(runner_temp), TREE_ROOT_MAC=str(tree_root),
+                           MAC_PARTS=str(parts), MAC_INDEX=str(index_dir), GITHUB_OUTPUT=str(win_out),
+                           GH_TOKEN="tok", TRIPWIRE_KEY="secret", PLATFORM="win-arm64",
+                           PREFIX="engine-win-arm64-g1-27A-27", RUN_ID="9-1", BUILD_STATUS="complete")
+            r_win = subprocess.run(["bash", "-c", pub_script], cwd=repo, capture_output=True, text=True, env=win_env)
+            self.assertEqual(r_win.returncode, pkg_rc, r_win.stdout + r_win.stderr)
+            out_text = win_out.read_text()
+            self.assertNotIn("noisy-package-stdout", out_text)
+            self.assertIn("packed=true", out_text)
+            if pkg_rc == 0:
+                self.assertIn("row-win-arm64=", out_text)
+            else:
+                self.assertNotIn("row-win-arm64=", out_text)
+                self.assertNotIn("pub", started.read_text().splitlines())
 
     def test_each_cpu_is_published_by_its_own_table(self):
         import plan
@@ -2002,9 +2180,10 @@ class TreePlatformTest(Scratch):
         for rel in ("scripts/agent/engine-build", "scripts/windows/engine/05-build.sh", "engine/engine-key.sh"):
             write(repo / rel, logger, 0o755)
         write(repo / "scripts/windows/engine/06-package.sh", f"""#!/bin/sh
-echo "06-package.sh $*" >> {log}
-mkdir -p "$AC_CHROMIUM_BUILD/package/$WIN_CPU" "$PACKAGE_DIR"
-echo work > "$AC_CHROMIUM_BUILD/package/$WIN_CPU/tmp.txt"
+echo "06-package.sh work=$PACKAGE_WORK lock=$AC_LOCK_ROOT $*" >> {log}
+work="${{PACKAGE_WORK:-$AC_CHROMIUM_BUILD/package/$WIN_CPU}}"
+mkdir -p "$work" "$PACKAGE_DIR"
+echo work > "$work/tmp.txt"
 echo zip > "$PACKAGE_DIR/ardia-chromium-win-$WIN_CPU.zip"
 echo sha > "$PACKAGE_DIR/SHA256SUMS"
 """, 0o755)
@@ -2041,6 +2220,7 @@ echo sha > "$PACKAGE_DIR/SHA256SUMS"
         self.assertFalse((root_resumed / "package").exists())
 
         dest = self.tmp / "pkg-dest"
+        log.write_text("")
         pkg = subprocess.run([str(repo / "scripts/engine/ci/tree.sh"), "package", "--platform", "win-x64",
                               "--root", str(root_resumed), "--dest", str(dest)],
                              capture_output=True, text=True, env=env)
@@ -2048,6 +2228,9 @@ echo sha > "$PACKAGE_DIR/SHA256SUMS"
         self.assertFalse((root_resumed / "package").exists())
         self.assertFalse((root_resumed / "package").is_symlink())
         self.assertTrue((dest / "ardia-chromium-win-x64.zip").is_file())
+        pkg_line = log.read_text().strip()
+        self.assertIn(f"work={env['RUNNER_TEMP']}/package-work.", pkg_line)
+        self.assertIn(f"lock={dest}/.locks", pkg_line)
 
         mac_root = self.fake_root("mac-build")
         log.write_text("")

@@ -89,17 +89,24 @@ case "$framework" in
   *) "${copy[@]}" ;;
 esac
 source_pid=""
-cleanup_source() {
-  if [ -n "$source_pid" ]; then
-    kill -TERM -- "-$source_pid" "$source_pid" 2>/dev/null || true
-    wait "$source_pid" 2>/dev/null || true
-  fi
+symbols_pid=""
+cleanup_bg() {
+  for pid in "$source_pid" "$symbols_pid"; do
+    if [ -n "$pid" ]; then
+      kill -TERM -- "-$pid" "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
 }
-trap cleanup_source EXIT
+trap cleanup_bg EXIT
 perl -e 'setpgrp(0, 0); exec @ARGV' -- "$root/scripts/engine-source.sh" "$tag" "$source_archive" >/dev/null &
 source_pid=$!
 echo "==> Symbols"
-"$root/scripts/lib/pack-symbols.sh" "$work/Ardia.app/Contents/Frameworks/Chromium Framework.framework" "$out/dsyms" "$symbols_archive" "$uuids_file"
+symbols_bundles="$out/symbols.bundles"
+symbols_uuids_part="$uuids_file.part"
+"$root/scripts/lib/pack-symbols.sh" --match-only "$symbols_bundles" "$work/Ardia.app/Contents/Frameworks/Chromium Framework.framework" "$out/dsyms" "$symbols_uuids_part"
+perl -e 'setpgrp(0, 0); exec @ARGV' -- "$root/scripts/lib/pack-symbols.sh" --pack-only "$symbols_bundles" "$out/dsyms" "$symbols_archive" "$symbols_uuids_part" "$uuids_file" &
+symbols_pid=$!
 echo "==> Strip"
 "$root/packages/ardiacore/scripts/strip-engine.sh" "$work/Ardia.app" "$out/symbols"
 echo "==> Pack"
@@ -107,6 +114,11 @@ tar --no-mac-metadata -cf - -C "$work/Ardia.app/Contents/Frameworks" "Chromium F
 packed="$work/Ardia.app/Contents/Frameworks/Chromium Framework.framework"
 sha="$(shasum -a 256 "$archive" | awk '{ print $1 }')"
 echo "$sha  $(basename "$archive")" >"$archive.sha256"
+symbols_status=0
+wait "$symbols_pid" || symbols_status=$?
+symbols_pid=""
+[ "$symbols_status" -eq 0 ] || exit "$symbols_status"
+rm -f "$symbols_bundles"
 echo "==> Source"
 source_status=0
 wait "$source_pid" || source_status=$?
