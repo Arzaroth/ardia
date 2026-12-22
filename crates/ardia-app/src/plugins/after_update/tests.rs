@@ -46,6 +46,7 @@ fn a_command_gives_its_exit_code_and_what_it_left_running_is_ended() {
         Ended::Code(3)
     );
     let left = dir.path().join("left");
+    let started = Instant::now();
     let child = shell(
         &runs,
         &format!(
@@ -56,14 +57,13 @@ fn a_command_gives_its_exit_code_and_what_it_left_running_is_ended() {
             left.display()
         ),
     );
-    let started = Instant::now();
     assert_eq!(runs.wait(child, STEP_DEADLINE, STEP_GRACE), Ended::Code(0));
     let orphan = read_pid(&left);
     assert!(
         crate::plugins::test_processes::pid_gone_within(orphan, LEFT_RUNNING / 2),
         "the group is ended"
     );
-    assert!(started.elapsed() < LEFT_RUNNING);
+    assert!(started.elapsed() < LEFT_RUNNING / 2);
     assert_eq!(runs.running(), 0);
 }
 
@@ -444,6 +444,7 @@ fn a_windows_step_gives_its_exit_code_and_what_it_left_running_is_ended() {
         )
         .expect("started");
     assert_eq!(runs.wait(child, STEP_DEADLINE, STEP_GRACE), Ended::Code(3));
+    let started = Instant::now();
     let child = runs
         .spawn(
             Path::new(r"C:\Windows\System32\cmd.exe"),
@@ -458,9 +459,8 @@ fn a_windows_step_gives_its_exit_code_and_what_it_left_running_is_ended() {
             &std::env::temp_dir(),
         )
         .expect("started");
-    let started = Instant::now();
     assert_eq!(runs.wait(child, STEP_DEADLINE, STEP_GRACE), Ended::Code(0));
-    assert!(started.elapsed() < LEFT_RUNNING);
+    assert!(started.elapsed() < LEFT_RUNNING / 2);
     assert_eq!(runs.running(), 0);
 }
 
@@ -570,15 +570,15 @@ fn a_windows_step_dies_with_its_job_when_ardia_goes_away() {
         format!("ping -n {} 127.0.0.1 >NUL", LEFT_RUNNING.as_secs() + 1),
     ]);
     os::prepare(&mut command);
+    let started = Instant::now();
     let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
     group.start().unwrap();
     assert!(os::kills_on_close(&group));
     assert!(until(Duration::from_secs(5), || group.members_left() >= 2));
-    let started = Instant::now();
     drop(group);
     child.wait().unwrap();
     assert!(
-        started.elapsed() < LEFT_RUNNING,
+        started.elapsed() < LEFT_RUNNING / 2,
         "closing the last job handle ends the step instead of letting ping run to its end"
     );
 }
