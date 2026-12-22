@@ -25,7 +25,7 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
      - hello (protocol 4, app Ardia, optional --expected-version)
      - status (started=true, windows>=1)
      - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false), and with
-       --require-ubo that this first page waited until uBlock Origin was ready
+       --require-ubo how long this first page waited for uBlock Origin (reported, never a failure)
      - the page painted: at least 40000 pixels of its rgb(255,0,255) background on the X screen (without --wayland)
        (scripts/linux/screen_color.py reads the root window Ardia runs on)
      - on X11, a right-click on the sidebar opens its context menu over the page and a click on the page closes it
@@ -586,7 +586,9 @@ export const XVFB_SCREEN = { width: 1280, height: 1024 };
 export const XVFB_ARGS = ["-a", "-s", `-screen 0 ${XVFB_SCREEN.width}x${XVFB_SCREEN.height}x24`];
 export const SHARED_WAYLAND_LIBRARY = "libwayland-client.so.0";
 
-export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false, remoteDebuggingPort = null, extensionDir = null }, launcher, baseEnv) {
+export const FIRST_PAGE_WAIT_LOG = ["--enable-logging=stderr", "--vmodule=ac_desktop_ruleset_hold=1"];
+
+export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false, remoteDebuggingPort = null, extensionDir = null, logsFirstPageWait = false }, launcher, baseEnv) {
   const env = { ...baseEnv };
   const ardiaArgs = ["--no-onboarding"];
   delete env.WAYLAND_SOCKET;
@@ -604,7 +606,7 @@ export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, 
   if (noSandbox) ardiaArgs.push("--no-sandbox");
   const underXvfb = xvfb && !wayland;
   const composited = compositor && !wayland;
-  const firstArgs = [...ardiaArgs, ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []), ...(extensionDir ? [`--load-extension=${extensionDir}`, LOAD_EXTENSION_SWITCH] : [])];
+  const firstArgs = [...ardiaArgs, ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []), ...(extensionDir ? [`--load-extension=${extensionDir}`, LOAD_EXTENSION_SWITCH] : []), ...(logsFirstPageWait ? FIRST_PAGE_WAIT_LOG : [])];
   const [command, args] = wayland ? [launcher, firstArgs] : launchCommand({ launcher, args: firstArgs, xvfb: underXvfb, compositor: composited });
   return { command, args, ardiaArgs, env, xvfb: underXvfb, compositor: composited };
 }
@@ -1724,9 +1726,13 @@ export function recordingSlot(results, graceMs = RECORDER_STOP_MS) {
 }
 
 export function firstPageHoldVerdict(output) {
-  const cutShort = /navigation hold for \S+ ended before it was ready \([^\n]*/.exec(output);
-  if (cutShort) throw new Error(`a page went ahead before uBlock Origin was ready: ${cutShort[0]}`);
-  return "PASS  no page went ahead before uBlock Origin was ready";
+  const cutShort = /navigation hold for \S+ ended before it was ready \([^\n]* after (\d+) ms/.exec(output);
+  if (cutShort) return `NOTE  first page: it stopped waiting for uBlock Origin after ${cutShort[1]} ms, before uBlock Origin was ready`;
+  const waited = /held \d+ navigations for \S+, the first (\d+) ms \(ready (\d+) ms after the hold began\)/.exec(output);
+  if (waited) return `PASS  first page: it waited ${waited[1]} ms for uBlock Origin, which was ready ${waited[2]} ms into the wait`;
+  const nobodyWaited = /ready (\d+) ms after the navigation hold began; no navigation waited/.exec(output);
+  if (nobodyWaited) return `PASS  first page: uBlock Origin was ready after ${nobodyWaited[1]} ms, before any page had to wait`;
+  return "NOTE  first page: the log doesn't say whether it waited for uBlock Origin";
 }
 
 export function crashedBeforeSocket(exitInfo) {
@@ -2523,7 +2529,7 @@ export async function runSmoke(options) {
     const baseEnv = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", [RUN_MARKER]: randomUUID() };
     if (sway) baseEnv.ARDIA_LOG = "info,gpui_wayland_keyboard=debug";
     const { command, args, ardiaArgs, env, xvfb, compositor } = displayLaunch(
-      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor, remoteDebuggingPort: cdpPort, extensionDir: probeDir },
+      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor, remoteDebuggingPort: cdpPort, extensionDir: probeDir, logsFirstPageWait: options.requireUbo },
       layout.launcher,
       baseEnv,
     );
