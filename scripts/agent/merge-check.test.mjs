@@ -1,25 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as pause } from "node:timers/promises";
 import { requirePackage } from "../lib/packages.cjs";
 import { PACKAGE_INPUTS, mergeCheck, parse, testEnvironment, testsToRun } from "./merge-check.mjs";
 
 const YAML = requirePackage("yaml");
 const RULE = 'execFileSync("git", ["ls-files"])';
-
-function running(pid) {
-  try {
-    return process.kill(pid, 0);
-  } catch (error) {
-    if (error.code === "ESRCH") return false;
-    throw error;
-  }
-}
 
 function repository(t, { forkedDaysAgo = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "merge-check-"));
@@ -121,23 +112,26 @@ for (const signal of ["SIGTERM", "SIGHUP"]) test(`the check fetches main itself 
   const { git, branch, scratch } = repository(t);
   const repo = git("rev-parse", "--show-toplevel");
   const source = join(import.meta.dirname, "..");
-  const files = { "scripts/ci/hang.test.mjs": 'import { renameSync, writeFileSync } from "node:fs"; writeFileSync(process.env.TMPDIR + "/starting", String(process.pid)); renameSync(process.env.TMPDIR + "/starting", process.env.TMPDIR + "/started"); setInterval(() => {}, 1000);' };
+  const server = createServer().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const files = { "scripts/ci/hang.test.mjs": `import { connect } from "node:net"; connect(${server.address().port}, "127.0.0.1").on("close", () => process.exit());` };
   for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs"]) files[`scripts/${file}`] = "";
   const pull = branch("pull", files);
   for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs"]) copyFileSync(join(source, file), join(repo, "scripts", file));
   git("remote", "add", "origin", repo);
   git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other");
-  const watcher = watch(scratch);
-  t.after(() => watcher.close());
-  const started = new Promise((resolve) => watcher.on("change", (event, name) => name === "started" && resolve("started")));
+  const connected = once(server, "connection");
   const child = spawn(process.execPath, ["scripts/agent/merge-check.mjs", pull], { cwd: repo, env: { PATH: process.env.PATH, HOME: scratch, TMPDIR: scratch }, stdio: "ignore" });
   const ended = once(child, "exit");
-  assert.equal(await Promise.race([started, ended]), "started");
+  const [hanging] = await Promise.race([connected, ended]);
+  assert.ok(hanging?.remoteAddress, "the check ended before its tests started");
+  t.after(() => hanging.destroy());
+  const gone = once(hanging.on("error", () => {}).resume(), "close");
   assert.equal(git("rev-parse", "refs/remotes/origin/main"), git("rev-parse", "main"));
-  const hanging = Number(readFileSync(join(scratch, "started"), "utf8"));
   child.kill(signal);
   assert.notEqual((await ended)[0], 0);
-  while (running(hanging)) await pause(20, undefined, { signal: t.signal });
+  await gone;
   assert.deepEqual(readdirSync(scratch).filter((name) => name.startsWith(".ardia-merge-check")), []);
   assert.equal(git("worktree", "list").split("\n").length, 1);
 });
