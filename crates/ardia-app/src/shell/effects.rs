@@ -33,6 +33,19 @@ impl Shell {
         }
     }
 
+    fn show_question(&mut self, window: ardia_state::WindowId, cx: &mut App) {
+        let Some(handle) = self.coordinator.gpui_window(&window) else {
+            return;
+        };
+        match cx.active_window() {
+            Some(active) if active != handle => self.request_focus(window, None, cx),
+            _ if self.coordinator.config().background => {}
+            _ => {
+                let _ = handle.update(cx, |_, window, _| window.request_attention());
+            }
+        }
+    }
+
     pub(super) fn apply(&mut self, effect: ShellEffect, cx: &mut App) {
         match effect {
             ShellEffect::OpenBrowserWindow { window, kind, host } => {
@@ -56,13 +69,7 @@ impl Shell {
             ShellEffect::FocusWindowWithToken { window, token } => {
                 self.request_focus(window, Some(token), cx)
             }
-            ShellEffect::RequestAttention { window } => {
-                if !self.coordinator.config().background
-                    && let Some(handle) = self.coordinator.gpui_window(&window)
-                {
-                    let _ = handle.update(cx, |_, window, _| window.request_attention());
-                }
-            }
+            ShellEffect::ShowQuestion { window } => self.show_question(window, cx),
             ShellEffect::DockReopened => self.coordinator.reopen(cx),
             ShellEffect::ActivateNotification { window, token } => {
                 if !self.coordinator.config().background

@@ -137,7 +137,7 @@ impl AppCoordinator {
             ardia_telemetry::counts::count("extension_tab_activations");
         } else if let Some(window) = window {
             if reason == QUESTION_ACTIVATION {
-                self.effect(ShellEffect::RequestAttention { window });
+                self.effect(ShellEffect::ShowQuestion { window });
                 return;
             }
             if !self.store.read(|state| focused_already(state, &window)) {

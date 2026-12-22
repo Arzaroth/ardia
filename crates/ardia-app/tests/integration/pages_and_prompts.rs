@@ -247,7 +247,7 @@ fn closing_a_background_tab_with_beforeunload_never_steals_focus_when_no_dialog_
 }
 
 #[test]
-fn a_question_shows_its_tab_and_asks_for_attention_without_taking_the_keyboard() {
+fn a_question_shows_its_tab_and_leaves_raising_the_window_to_the_shell() {
     let h = Harness::new("pages");
     let window = h.window();
     let draft = h.open(&window, "https://draft.example/");
@@ -264,7 +264,7 @@ fn a_question_shows_its_tab_and_asks_for_attention_without_taking_the_keyboard()
         h.pump();
         let effects = h.app.take_effects();
         (
-            effects.contains(&ShellEffect::RequestAttention {
+            effects.contains(&ShellEffect::ShowQuestion {
                 window: window.clone(),
             }),
             effects.contains(&ShellEffect::FocusWindow {
