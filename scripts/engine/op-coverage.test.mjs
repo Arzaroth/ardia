@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -769,12 +771,21 @@ function extractWindowsHandledOps(routing, shared) {
 }
 
 const SERVICE_LAYER = "engine/chromium/src/chrome/browser/ardia";
+const WINDOWS_OVERLAY = "scripts/windows/engine/src/chrome/browser/ardia";
 const MAC_CORE = "engine/ardiacore/src/ardia/core";
+const WINDOWS_CALL_TABLE = `
+import os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import series_win
+series_win.ARDIA_LAYER, series_win.LAYER_OVERLAY = sys.argv[2:4]
+with tempfile.TemporaryDirectory() as scratch:
+    print("\\n".join(series_win.engine_calls(series_win.overlaid_layer(os.path.join(scratch, "ardia")))))
+`;
 
 const servicesIn = (dir, files) =>
   files
     .filter((file) => /\.(?:cc|mm)$/.test(file))
-    .flatMap((file) => [...read(`${dir}/${file}`).matchAll(/^AC_(?:ENGINE|PROFILE|ARGS)_CALL\(\s*(ac_\w+)/gm)])
+    .flatMap((file) => [...readFileSync(join(dir, file), "utf8").matchAll(/^AC_(?:ENGINE|PROFILE|ARGS)_CALL\(\s*(ac_\w+)/gm)])
     .map((match) => `service.${match[1]}`);
 
 const layerSources = (build, os) => {
@@ -791,16 +802,24 @@ const layerSources = (build, os) => {
     .flatMap(([, , , names]) => [...names.matchAll(/"([^"]+)"/g)].map((name) => name[1]));
 };
 
-export function extractServices() {
-  const layer = read(`${SERVICE_LAYER}/BUILD.gn`);
+const windowsServices = (layer, overlay) => {
+  const table = spawnSync("python3", ["-I", "-B", "-c", WINDOWS_CALL_TABLE, join(ROOT, "scripts/windows/engine"), layer, overlay], { encoding: "utf8" });
+  assert.equal(table.status, 0, `series_win.py couldn't list the services Windows builds: ${table.stderr || table.error}`);
+  return table.stdout.trim().split("\n").map((name) => `service.${name}`);
+};
+
+export function extractServices(layer = join(ROOT, SERVICE_LAYER), overlay = join(ROOT, WINDOWS_OVERLAY)) {
+  const build = read(`${SERVICE_LAYER}/BUILD.gn`);
   const core = read(`${MAC_CORE}/BUILD.gn`);
-  const coreFiles = readdirSync(join(ROOT, MAC_CORE));
-  const builtOn = (os) => servicesIn(SERVICE_LAYER, layerSources(layer, os));
+  const coreDir = join(ROOT, MAC_CORE);
+  const coreFiles = readdirSync(coreDir);
+  const layerFiles = readdirSync(layer, { recursive: true }).filter((file) => !/^tests[\\/]/.test(file));
+  const windows = windowsServices(layer, overlay);
   return {
-    declared: [...servicesIn(SERVICE_LAYER, readdirSync(join(ROOT, SERVICE_LAYER))), ...servicesIn(MAC_CORE, coreFiles)],
-    mac: [...builtOn("mac"), ...servicesIn(MAC_CORE, coreFiles.filter((file) => core.includes(`"${file}"`)))],
-    linux: builtOn("linux"),
-    windows: builtOn("win"),
+    declared: sortedUnique([...servicesIn(layer, layerFiles), ...servicesIn(coreDir, coreFiles), ...windows]),
+    mac: [...servicesIn(layer, layerSources(build, "mac")), ...servicesIn(coreDir, coreFiles.filter((file) => core.includes(`"${file}"`)))],
+    linux: servicesIn(layer, layerSources(build, "linux")),
+    windows,
   };
 }
 
@@ -937,6 +956,29 @@ test("every engine service the app calls is defined in the engine", () => {
     .flatMap(servicesNamedIn);
   assert.ok(new Set(named).size >= 90, `expected >=90 services named in Rust, found ${new Set(named).size}`);
   validateNamedServices(named, defined, SERVICES_NOT_WRITTEN_YET);
+});
+
+test("Windows counts only the services its own build compiles", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "ardia-op-coverage-"));
+  try {
+    const layer = join(scratch, "layer");
+    const overlay = join(scratch, "overlay");
+    cpSync(join(ROOT, SERVICE_LAYER), layer, { recursive: true });
+    mkdirSync(overlay);
+    appendFileSync(join(layer, "pip/ac_pip_window.cc"), "\nAC_ARGS_CALL(ac_made_up_in_pip) {\n}\n");
+    appendFileSync(join(layer, "ac_zoom.cc"), "\nAC_ARGS_CALL(ac_made_up_shared) {\n}\n");
+    writeFileSync(join(overlay, "ac_zoom.cc"), "AC_ARGS_CALL(ac_made_up_overlay) {\n}\n");
+    const services = extractServices(layer, overlay);
+    const builtOn = (name) => ["mac", "linux", "windows"].filter((os) => services[os].includes(`service.${name}`));
+    assert.deepEqual(builtOn("ac_made_up_in_pip"), ["mac", "linux"]);
+    assert.deepEqual(builtOn("ac_made_up_shared"), ["mac", "linux"]);
+    assert.deepEqual(builtOn("ac_made_up_overlay"), ["windows"]);
+    for (const name of ["ac_made_up_in_pip", "ac_made_up_shared", "ac_made_up_overlay"]) {
+      assert.ok(services.declared.includes(`service.${name}`), `${name} is checked on every OS`);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test("the service name check refuses a made-up service and an exception that is no longer needed", () => {
