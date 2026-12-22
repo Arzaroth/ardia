@@ -3561,6 +3561,11 @@ mod macos {
 
     fn a_hidden_first_frame_stays_quiet_after_its_drawable_lands() {
         let (window, requested, presented) = first_frame_window(146);
+        assert!(
+            run_main_queue_until(|| window.debug_state()["occlusion_state_visible"] == false),
+            "the window settles hidden: {}",
+            window.debug_state()
+        );
         let hold = gpui_macos::hold_drawable_fetches(&*window).expect("hold the fetch");
         assert!(!window.draw_first_frame(&first_frame_scene()));
         drop(hold);
