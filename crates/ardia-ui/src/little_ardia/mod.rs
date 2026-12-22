@@ -1621,7 +1621,6 @@ impl LittleArdiaWindowView {
                 let card = crate::popovers::extensions::extension_popup(
                     &chrome,
                     &popup,
-                    chrome.layout.page(),
                     width,
                     window.scale_factor(),
                     body,

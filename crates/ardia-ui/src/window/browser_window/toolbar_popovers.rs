@@ -7,9 +7,7 @@ use ardia_state::{Action, BrowserState, TabId};
 use gpui::{Bounds, Context, Pixels, Point, Window};
 
 use super::BrowserWindowView;
-use crate::host_data::ExtensionPopupView;
 use crate::msg::MenuTarget;
-use crate::popovers::extensions::popup_room;
 use crate::popovers::menu_items::link_text;
 use crate::sidebar::motion_clock;
 use crate::window::chrome::Chrome;
@@ -43,43 +41,13 @@ impl BrowserWindowView {
         c: &Chrome,
         page: Rect,
         popover: &Popover,
-        owner: Option<&TabId>,
+        owner: &TabId,
         anchor: Option<Rect>,
     ) -> Rect {
-        let button_in_sidebar =
-            *popover == Popover::SiteControls && c.layout.sidebar_shows_address();
-        if anchor.is_some() || button_in_sidebar {
+        if *popover != Popover::Zoom || anchor.is_some() {
             return page;
         }
-        let room = crate::site::render::panel_room(popover);
-        self.panel_page(c, page, owner, room)
-    }
-
-    pub(super) fn site_controls_page(
-        &self,
-        c: &Chrome,
-        page: Rect,
-        active: Option<&TabId>,
-    ) -> Rect {
-        let popover = Popover::SiteControls;
-        let anchor = crate::site::render::toolbar_button_anchor(c, &popover);
-        self.site_panel_page(c, page, &popover, active, anchor)
-    }
-
-    pub(super) fn cast_page(&self, c: &Chrome, page: Rect, tab: &TabId) -> Rect {
-        self.panel_page(c, page, Some(tab), crate::popovers::cast::room())
-    }
-
-    pub(super) fn extension_popup_page(
-        &self,
-        c: &Chrome,
-        page: Rect,
-        popup: &ExtensionPopupView,
-        window: &Window,
-    ) -> Rect {
-        let width = crate::scale::points(window.viewport_size().width);
-        let room = popup_room(popup, width, window.scale_factor());
-        self.panel_page(c, page, c.active.map(|tab| &tab.id), room)
+        self.zoom_page(c, page, owner, crate::site::render::zoom_room())
     }
 
     pub(super) fn note_zoom_owner(&mut self) {
@@ -342,7 +310,7 @@ impl SiteLayerContext<'_> {
     ) -> Option<gpui::AnyElement> {
         let page = self
             .view
-            .site_panel_page(self.chrome, self.page, popover, Some(owner), anchor);
+            .site_panel_page(self.chrome, self.page, popover, owner, anchor);
         self.state.tab(owner.as_str()).and_then(|tab| {
             crate::site::render::popover_layer(
                 self.chrome,

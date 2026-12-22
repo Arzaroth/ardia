@@ -38,11 +38,8 @@ pub fn width_in(page_width: f32) -> f32 {
     WIDTH.min(page_width - 24.0).max(0.0)
 }
 
-pub fn room() -> (f32, f32) {
-    (WIDTH + 24.0, LIST_MAX_HEIGHT)
-}
-
-pub fn placement(c: &Chrome, page: Rect) -> Rect {
+pub fn placement(c: &Chrome) -> Rect {
+    let page = c.layout.page();
     let width = width_in(page.w);
     let left = page.right() - width - panel::POPOVER_MARGIN;
     let edge =
@@ -217,15 +214,10 @@ fn looking(c: &Chrome) -> AnyElement {
 
 const SOURCES_ANCHOR: &str = "cast-sources";
 
-pub fn cast_popover(
-    c: &Chrome,
-    tab: &TabId,
-    page: Rect,
-    data: Option<&CastPanel>,
-) -> Option<AnyElement> {
+pub fn cast_popover(c: &Chrome, tab: &TabId, data: Option<&CastPanel>) -> Option<AnyElement> {
     let data = data?;
     let p = c.p;
-    let at = placement(c, page);
+    let at = placement(c);
     let close = Msg::Store(Action::SetPopover {
         window: c.window.id.clone(),
         popover: None,

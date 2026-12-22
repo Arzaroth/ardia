@@ -144,8 +144,7 @@ impl BrowserWindowView {
             .find(|(panel, _)| panel.popover == Popover::Zoom);
         if let Some((panel, _)) = zoom.filter(|_| chrome.active.is_some()) {
             let anchor = crate::site::render::toolbar_button_anchor(chrome, &panel.popover);
-            let owner = Some(&panel.owner);
-            let page = self.site_panel_page(chrome, page, &panel.popover, owner, anchor);
+            let page = self.site_panel_page(chrome, page, &panel.popover, &panel.owner, anchor);
             claims.push(StageClaim {
                 key: StageKey::Zoom,
                 rect: crate::site::render::zoom_rect(chrome, page, sources.sidebar_toggle),

@@ -109,14 +109,6 @@ pub fn popup_size(popup: &ExtensionPopupView, window_scale: f32) -> (f32, f32) {
     )
 }
 
-pub fn popup_room(popup: &ExtensionPopupView, window_width: f32, window_scale: f32) -> (f32, f32) {
-    let (width, height) = popup_size(popup, window_scale);
-    (
-        fitted_width(width, window_width) + 2.0 * panel::POPOVER_MARGIN,
-        height + panel::POPOVER_MARGIN + POPUP_EDGE,
-    )
-}
-
 pub fn popup_corners() -> Corners<Pixels> {
     Corners::all(px(radius::card()))
 }
@@ -134,10 +126,10 @@ pub fn popup_origin(anchor: (f32, f32, f32, f32), width: f32, window_width: f32)
 
 pub fn fallback_anchor(
     layout: &crate::window::layout::ChromeLayout,
-    page: crate::window::layout::Rect,
     width: f32,
     window_width: f32,
 ) -> (f32, f32, f32, f32) {
+    let page = layout.page();
     let right = page.right() - panel::POPOVER_MARGIN;
     let (left, _) = popup_origin((right, page.y - POPUP_GAP, 0.0, 0.0), width, window_width);
     let edge =
@@ -190,7 +182,6 @@ pub(crate) fn popup_body(
 pub fn extension_popup(
     c: &Chrome,
     popup: &ExtensionPopupView,
-    page: crate::window::layout::Rect,
     window_width: f32,
     window_scale: f32,
     body: Option<AnyElement>,
@@ -216,7 +207,7 @@ pub fn extension_popup(
                 .anchor
                 .map(|anchor| (anchor.x, anchor.y, anchor.w, anchor.h))
         })
-        .unwrap_or_else(|| fallback_anchor(c.layout, page, width, window_width));
+        .unwrap_or_else(|| fallback_anchor(c.layout, width, window_width));
     let (left, top) = popup_origin(anchor, width, window_width);
     let top = fitted_top(top, height, c.layout.height);
     let height = fitted_height(height, top, c.layout.height);

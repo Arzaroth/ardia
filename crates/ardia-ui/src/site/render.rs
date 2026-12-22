@@ -11,8 +11,7 @@ use crate::site::controls::{
 };
 use crate::site::model::SitePage;
 use crate::site::parts::{
-    BLOCKED_POPUPS_WIDTH, HIDDEN_ELEMENTS_WIDTH, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_BAR,
-    ZOOM_WIDTH,
+    HIDDEN_ELEMENTS_WIDTH, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_BAR, ZOOM_WIDTH,
 };
 use crate::site::prompts::{PromptPlace, blocked_popups_prompt, page_prompts};
 use crate::site::selection::selection_popover;
@@ -60,7 +59,6 @@ pub fn beside_peek(page: Rect, peek: Option<Rect>, trailing: bool) -> Rect {
 }
 
 const WIDEST_PAGE_PANEL: f32 = HIDDEN_ELEMENTS_WIDTH;
-const BLOCKED_POPUPS_HEIGHT: f32 = 260.0;
 
 pub fn site_page_of(c: &Chrome, tab: &Tab) -> SitePage {
     c.host
@@ -134,17 +132,6 @@ pub fn viewport_prompt_layer(
     )
 }
 
-pub fn panel_room(popover: &Popover) -> (f32, f32) {
-    let (width, height) = match popover {
-        Popover::SiteControls => (SITE_PANEL_WIDTH, 3.0 * SETTING_HEIGHT),
-        Popover::Zoom => (ZOOM_WIDTH, ZOOM_BAR),
-        Popover::BlockedPopups => (BLOCKED_POPUPS_WIDTH, BLOCKED_POPUPS_HEIGHT),
-        _ => (HIDDEN_ELEMENTS_WIDTH, BLOCKED_POPUPS_HEIGHT),
-    };
-    let margin = ardia_theme::layout::panel::POPOVER_MARGIN;
-    (width + 2.0 * PAGE_MARGIN, height + 2.0 * margin)
-}
-
 fn popover_place(
     c: &Chrome,
     page: Rect,
@@ -162,7 +149,7 @@ fn popover_place(
                     .min((c.layout.height - min_height).max(margin))
             }
             Popover::BlockedPopups => {
-                let min_height = BLOCKED_POPUPS_HEIGHT + 2.0 * margin;
+                let min_height = 260.0 + 2.0 * margin;
                 anchor
                     .bottom()
                     .min((c.layout.height - min_height).max(margin))
@@ -252,6 +239,12 @@ pub fn native_site_wanted(
     let data = c.host.site_panel(&tab.id);
     let spec = crate::site::spec::panel_spec(c, ui, tab, &data);
     crate::native_popover::site_wanted(c, &spec, native_site_anchor(c, page, sidebar_toggle))
+}
+
+pub fn zoom_room() -> (f32, f32) {
+    let margin = ardia_theme::layout::panel::POPOVER_MARGIN;
+    let bar = ZOOM_BAR + 2.0 * crate::primitives::controls::POPOVER_BORDER;
+    (ZOOM_WIDTH + 2.0 * PAGE_MARGIN, bar + 2.0 * margin)
 }
 
 pub fn zoom_rect(c: &Chrome, page: Rect, sidebar_toggle: bool) -> Rect {

@@ -5878,7 +5878,6 @@ impl BrowserWindowView {
             .filter(|_| !page_full)
             .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let peek_shown = peek_tab.as_ref().and_then(|_| self.peek_shown(cx));
-        let site_page = self.site_controls_page(&chrome, page, active_id.as_ref());
         let presentation = crate::native_popover::present(
             &mut self.native_popovers,
             &chrome,
@@ -5886,7 +5885,7 @@ impl BrowserWindowView {
             crate::native_popover::Surface {
                 site: &self.site,
                 tab: active.as_ref().map(|tab| -> &Tab { tab }),
-                page: site_page,
+                page,
                 sidebar_toggle,
             },
             window,
@@ -6594,9 +6593,8 @@ impl BrowserWindowView {
                         .chain(peek_tab.iter())
                         .any(|page| page.id == tab) =>
                 {
-                    let page = self.cast_page(&chrome, page, &tab);
                     this.children(
-                        cast_popover(&chrome, &tab, page, self.host.cast_panel(&tab).as_ref())
+                        cast_popover(&chrome, &tab, self.host.cast_panel(&tab).as_ref())
                             .map(|picker| deferred(picker).with_priority(2)),
                     )
                 }
@@ -6614,7 +6612,6 @@ impl BrowserWindowView {
                     deferred(extension_popup(
                         &chrome,
                         &popup,
-                        self.extension_popup_page(&chrome, page, &popup, window),
                         width,
                         window.scale_factor(),
                         popup_body,
