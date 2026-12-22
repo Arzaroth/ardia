@@ -704,7 +704,7 @@ mod tests {
     #[test]
     fn workspaces_folders_and_essentials() {
         let main = "Profiles/zen12345.Default (release)";
-        let sidebar = load(&profile(main), main).unwrap();
+        let sidebar = load(&profile(main), main, |_| None).unwrap();
         assert_eq!(
             sidebar
                 .spaces
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn containers_keep_their_pins_and_essentials_apart() {
         let dir = profile("Profiles/cnt00000.Containers");
-        let sidebar = load(&dir, "boxes").unwrap();
+        let sidebar = load(&dir, "boxes", |_| None).unwrap();
         assert_eq!(
             sidebar
                 .spaces
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn workspaces_come_from_places_before_zen_kept_them_in_its_session() {
-        let sidebar = load(&profile("Profiles/plc00000.Places"), "places").unwrap();
+        let sidebar = load(&profile("Profiles/plc00000.Places"), "places", |_| None).unwrap();
         assert_eq!(
             sidebar
                 .spaces
