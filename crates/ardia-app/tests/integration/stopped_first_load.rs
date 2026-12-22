@@ -1,10 +1,11 @@
 use ardia_app::CoordinatorConfig;
 use ardia_app::control_scope::ControlScope;
 use ardia_engine::{EngineTabId, MockBrowserEngine};
-use ardia_state::TabId;
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::model::TabPin;
+use ardia_state::persistence::session::LoadOptions;
 use ardia_state::tabs::is_blank_address;
+use ardia_state::{BrowserStore, DataDir, TabId};
 use ardia_ui::{HostCommand, UiHost};
 use serde_json::json;
 
@@ -346,5 +347,44 @@ fn a_blank_page_a_site_controls_never_shows_a_stopped_address() {
         assert!(is_blank_address(&h.url(&walk.tab)));
         assert!(walk.take(Step::Reload));
         assert_eq!(h.engine.loading_address(walk.page).as_deref(), Some(SECOND));
+    }
+}
+
+fn relaunched(dir: &std::path::Path, reports_initial: bool) -> Harness {
+    let engine = MockBrowserEngine::started();
+    engine.load_slowly(reports_initial);
+    let (store, _) = BrowserStore::open(DataDir::new(dir), LoadOptions::default()).unwrap();
+    Harness::started(store, engine, CoordinatorConfig::default())
+}
+
+#[test]
+fn a_stopped_tab_comes_back_at_its_address_after_a_relaunch() {
+    for start in [Start::Blank, Start::PinOpenedBlank] {
+        for reports_initial in [true, false] {
+            let _scope = ControlScope::isolated();
+            let dir = tempfile::tempdir().unwrap();
+            let h = relaunched(dir.path(), reports_initial);
+            let mut walk = Walk::begin(&h, start);
+            if start == Start::Blank {
+                assert!(walk.take(Step::First));
+            }
+            assert!(walk.take(Step::Stop));
+            let asked = walk.asked.expect("an address was asked for");
+            let tab = walk.tab.clone();
+            assert_eq!(h.url(&tab), asked, "{start:?} before the quit");
+            h.engine.quit().unwrap();
+            h.pump();
+            assert!(!h.app.store().has_unsaved_changes(), "the quit saves");
+            drop(h);
+
+            let h = relaunched(dir.path(), reports_initial);
+            assert_eq!(h.url(&tab), asked, "{start:?} after the relaunch");
+            h.act(Action::ActivateTab { tab: tab.clone() });
+            assert_eq!(
+                h.engine.loading_address(h.live(&tab)).as_deref(),
+                Some(asked),
+                "{start:?} loads its address again"
+            );
+        }
     }
 }
