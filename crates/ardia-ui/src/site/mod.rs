@@ -207,7 +207,8 @@ impl SiteUi {
             SiteMsg::Answer(tab, answer) => {
                 match &answer {
                     SiteAnswer::ExternalApp { .. } => self.external_always = None,
-                    SiteAnswer::ChooseDevice { .. } | SiteAnswer::CancelDevice(_) => {
+                    SiteAnswer::ChooseDevice { .. }
+                    | SiteAnswer::Device(_, ardia_engine::DevicePickerAction::Cancel) => {
                         self.device_selected = None
                     }
                     SiteAnswer::EngineOffer { .. } => self.offer_remember = false,

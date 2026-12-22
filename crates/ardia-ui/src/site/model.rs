@@ -93,6 +93,7 @@ pub struct DeviceAsk {
     pub ok_label: String,
     pub cancel_label: String,
     pub no_options_text: String,
+    pub help_label: String,
     pub scanning_text: String,
     pub refreshing: bool,
     pub can_refresh: bool,
@@ -514,9 +515,7 @@ pub enum SiteAnswer {
         chooser: i32,
         index: i32,
     },
-    CancelDevice(i32),
-    RescanDevices(i32),
-    BluetoothSettings(i32),
+    Device(i32, ardia_engine::DevicePickerAction),
     EngineOffer {
         accept: bool,
         remember: bool,

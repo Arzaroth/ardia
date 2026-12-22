@@ -21,6 +21,7 @@ struct DeviceChooserHost {
   base::RepeatingCallback<bool(content::WebContents*)> shows;
   base::RepeatingCallback<void(content::WebContents*, base::DictValue)> tell;
   base::RepeatingCallback<bool()> opens_settings_itself;
+  bool offers_help = false;
 };
 
 void InstallDeviceChoosers(DeviceChooserHost host);

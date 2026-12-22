@@ -10,6 +10,8 @@ CHOOSER_STUBS = {name: STUBS[name] for name in (
     'base/functional/callback.h', 'base/functional/bind.h', 'base/location.h', 'base/memory/weak_ptr.h',
     'base/no_destructor.h', 'base/strings/string_number_conversions.h', 'base/task/single_thread_task_runner.h', 'content/public/browser/navigation_handle.h',
     'content/public/browser/web_contents.h', 'url/origin.h')} | {
+    'components/strings/grit/components_strings.h': '#pragma once\n#define IDS_LEARN_MORE 7\n',
+    'ui/base/l10n/l10n_util.h': '#pragma once\n#include <string>\nnamespace l10n_util { inline std::string GetStringUTF8(int id) { return id == 7 ? "Learn more" : ""; } }\n',
     'ardia/core/ac_hooks.h': r'''
 #pragma once
 #include <memory>
@@ -88,6 +90,9 @@ class ChooserController {
   std::u16string GetNoOptionsText() { return u"No devices"; }
   std::pair<std::u16string, std::u16string> GetThrobberLabelAndTooltip() { return {u"Scanning", u""}; }
   bool ShouldShowReScanButton() { return bluetooth; }
+  bool help = true;
+  bool ShouldShowHelpButton() const { return help; }
+  void OpenHelpCenterUrl() const { chooser_log += "help "; }
   bool ShouldShowAdapterOffView() { return bluetooth; }
   bool ShouldShowAdapterUnauthorizedView() { return bluetooth; }
   bool BothButtonsAlwaysEnabled() { return both_buttons; }
@@ -155,7 +160,18 @@ struct Page {
 };
 
 int main() {
+  {
+    ardia::DeviceChooserHost host;
+    host.shows = [](content::WebContents* contents) { return contents->shown; };
+    host.tell = [](content::WebContents*, base::DictValue state) { told.push_back(std::move(state)); };
+    ardia::InstallDeviceChoosers(std::move(host));
+    Page page;
+    assert(!told.back().text.contains("helpLabel"));
+    ardia::ActOnDeviceChooser(page.id(), "help");
+    assert(chooser_log.empty());
+  }
   ardia::DeviceChooserHost host;
+  host.offers_help = true;
   host.shows = [](content::WebContents* contents) { return contents->shown; };
   host.tell = [](content::WebContents*, base::DictValue state) { told.push_back(std::move(state)); };
   host.opens_settings_itself = [] { return settings_taken; };
@@ -241,6 +257,17 @@ int main() {
     assert(chooser_log.empty());
     ardia::ActOnDeviceChooser(page.id(), "cancel");
     RunTasks();
+  }
+  {
+    Page page;
+    assert(told.back().text["helpLabel"] == "Learn more");
+    ardia::ActOnDeviceChooser(page.id(), "help");
+    assert(chooser_log == "help ");
+    page.controller->help = false;
+    page.controller->view->OnRefreshStateChanged(true);
+    assert(!told.back().text.contains("helpLabel"));
+    ardia::ActOnDeviceChooser(page.id(), "help");
+    assert(chooser_log == "help ");
   }
   {
     Page page(false, true);

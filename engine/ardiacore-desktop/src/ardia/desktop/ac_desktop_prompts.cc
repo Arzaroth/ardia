@@ -75,6 +75,7 @@ void InstallDevices(const DesktopBridgeEventEmitter& emit) {
                    std::move(state));
       },
       emit);
+  host.offers_help = true;
   InstallDeviceChoosers(std::move(host));
 }
 

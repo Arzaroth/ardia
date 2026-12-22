@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use ardia_engine::{AutofillPromptAction, PasswordPromptAction, PermissionResult};
+use ardia_engine::{
+    AutofillPromptAction, DevicePickerAction, PasswordPromptAction, PermissionResult,
+};
 use ardia_state::TabId;
 use ardia_state::tabs::Tab;
 use ardia_theme::layout::panel;
@@ -12,7 +14,7 @@ use gpui::{
 use crate::icon_picker::symbols::SymbolWeight;
 use crate::msg::Msg;
 use crate::primitives::a11y::{Accessible, Role};
-use crate::primitives::controls::{ButtonKind, PushButton, spinner};
+use crate::primitives::controls::spinner;
 use crate::primitives::presence::Showing;
 use crate::primitives::tokens::typography::TextRole;
 use crate::primitives::tokens::{line_height, type_size};
@@ -24,14 +26,16 @@ use crate::site::model::{
 use crate::site::parts::{
     self, BLOCKED_POPUPS_WIDTH, Click, DEVICE_CHOOSER_WIDTH, ENGINE_OFFER_WIDTH,
     EXTERNAL_APP_WIDTH, PERMISSION_WIDTH, PanelRow, PromptBody, UNAVAILABLE_OPACITY, check_row,
-    panel_separator, pill, prompt_body, prompt_popover, sym, sym_weight, well,
+    panel_separator, pill, prompt_body, prompt_popover, sym_weight, well,
 };
 use crate::site::{PageAnchor, PageSurface, SiteMsg, SiteUi, page_surface_left};
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
+mod device_links;
 mod stack;
 
+use device_links::{chooser_link, help_link, notice};
 pub use stack::page_prompts;
 use stack::{PROMPT_RISE, shown};
 
@@ -803,42 +807,6 @@ fn signal(c: &Chrome, level: i32) -> AnyElement {
         .into_any_element()
 }
 
-fn notice(
-    c: &Chrome,
-    icon: &'static str,
-    text: &'static str,
-    link: Option<(&'static str, Msg)>,
-) -> AnyElement {
-    let p = c.p;
-    div()
-        .flex()
-        .flex_row()
-        .gap(px(space::M))
-        .py(px(space::S))
-        .child(sym(c, icon, 13., 18., p.text_secondary))
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(space::XS))
-                .child(
-                    TextRole::Supporting
-                        .apply(div())
-                        .text_color(p.text_secondary)
-                        .child(text),
-                )
-                .when_some(link, |this, (title, msg)| {
-                    this.child(
-                        PushButton::new("device-notice-link", title, p)
-                            .kind(ButtonKind::Link)
-                            .on_click(c.emit.click(msg)),
-                    )
-                }),
-        )
-        .into_any_element()
-}
-
 pub fn device_chooser(
     c: &Chrome,
     ui: &SiteUi,
@@ -877,15 +845,16 @@ pub fn device_chooser(
         })
         .unwrap_or_default()
     };
-    let cancel = answer(tab, SiteAnswer::CancelDevice(chooser.id));
-    let detail: Vec<AnyElement> = if chooser.unauthorized {
+    let device = |action| answer(tab, SiteAnswer::Device(chooser.id, action));
+    let cancel = device(DevicePickerAction::Cancel);
+    let mut detail: Vec<AnyElement> = if chooser.unauthorized {
         vec![notice(
             c,
             "lock",
             "Ardia needs access to Bluetooth to find devices.",
             Some((
                 "Open Bluetooth Settings",
-                answer(tab, SiteAnswer::BluetoothSettings(chooser.id)),
+                device(DevicePickerAction::Settings),
             )),
         )]
     } else if chooser.adapter_off {
@@ -978,16 +947,13 @@ pub fn device_chooser(
                     )
                 })
                 .when(chooser.can_refresh, |this| {
-                    this.child(
-                        div().debug_selector(|| "device-rescan".into()).child(
-                            PushButton::new("device-rescan", "Scan Again", p)
-                                .kind(ButtonKind::Link)
-                                .on_click(
-                                    c.emit
-                                        .click(answer(tab, SiteAnswer::RescanDevices(chooser.id))),
-                                ),
-                        ),
-                    )
+                    let rescan = device(DevicePickerAction::Refresh);
+                    this.child(chooser_link(
+                        c,
+                        "device-rescan",
+                        "Scan Again".into(),
+                        rescan,
+                    ))
                 })
         };
         vec![
@@ -1006,6 +972,8 @@ pub fn device_chooser(
             status.into_any_element(),
         ]
     };
+    let help = device(DevicePickerAction::Help);
+    detail.extend(help_link(c, &chooser.help_label, help));
     let enabled = valid && !blocked;
     let connect = div()
         .when(!enabled, |this| this.opacity(UNAVAILABLE_OPACITY))

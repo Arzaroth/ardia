@@ -16,7 +16,9 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "components/permissions/chooser_controller.h"
+#include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/base/l10n/l10n_util.h"
 
 namespace ardia {
 
@@ -96,6 +98,16 @@ class HostedDeviceChooser : public Controller::View {
   void Refresh() {
     if (open_) {
       controller_->RefreshOptions();
+    }
+  }
+
+  bool OffersHelp() const {
+    return Host().offers_help && open_ && controller_->ShouldShowHelpButton();
+  }
+
+  void OpenHelp() {
+    if (OffersHelp()) {
+      controller_->OpenHelpCenterUrl();
     }
   }
 
@@ -188,6 +200,9 @@ class HostedDeviceChooser : public Controller::View {
                 c->ShouldShowAdapterUnauthorizedView() && !authorized_);
       state.Set("bothButtonsEnabled", c->BothButtonsAlwaysEnabled());
       state.Set("showSignal", signal);
+      if (OffersHelp()) {
+        state.Set("helpLabel", l10n_util::GetStringUTF8(IDS_LEARN_MORE));
+      }
       for (size_t i = 0; i < c->NumOptions(); ++i) {
         base::DictValue option;
         option.Set("id", base::NumberToString(option_ids_[i]));
@@ -280,6 +295,8 @@ void ActOnDeviceChooser(int chooser_id, std::string_view action) {
     chooser->Refresh();
   } else if (action == "settings") {
     chooser->OpenSettings();
+  } else if (action == "help") {
+    chooser->OpenHelp();
   }
 }
 

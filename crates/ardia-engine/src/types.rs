@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 mod container_id;
+mod device_picker;
 mod tab_offer;
 pub use container_id::{MAX_CONTAINER_ID_BYTES, valid_container_id};
+pub use device_picker::DevicePickerAction;
 pub use tab_offer::TabOffer;
 
 macro_rules! engine_id {
@@ -377,14 +379,6 @@ pub enum PermissionResult {
     Accept,
     Deny,
     Dismiss,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DevicePickerAction {
-    Cancel,
-    Refresh,
-    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

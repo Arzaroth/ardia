@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ardia_engine::{
-    DeviceChooser, DevicePickerAction, EngineEvent, EngineTabId, PermissionResult, SecurityInfo,
-    SecurityLevel, Services,
+    DeviceChooser, EngineEvent, EngineTabId, PermissionResult, SecurityInfo, SecurityLevel,
+    Services,
 };
 use ardia_state::TabId;
 use ardia_state::windows::Popover;
@@ -272,6 +272,7 @@ pub fn device_ask(chooser: &DeviceChooser) -> DeviceAsk {
         ok_label: text(&extra, "okLabel"),
         cancel_label: text(&extra, "cancelLabel"),
         no_options_text: text(&extra, "noOptionsText"),
+        help_label: text(&extra, "helpLabel"),
         scanning_text: text(&extra, "scanningText"),
         refreshing: flag(&extra, "refreshing"),
         can_refresh: flag(&extra, "canRefresh"),
@@ -926,15 +927,9 @@ impl AppCoordinator {
             SiteAnswer::ChooseDevice { chooser, index } => {
                 self.device_action(chooser, |media| media.select_device(chooser, index))
             }
-            SiteAnswer::CancelDevice(chooser) => self.device_action(chooser, |media| {
-                media.device_chooser(chooser, DevicePickerAction::Cancel)
-            }),
-            SiteAnswer::RescanDevices(chooser) => self.device_action(chooser, |media| {
-                media.device_chooser(chooser, DevicePickerAction::Refresh)
-            }),
-            SiteAnswer::BluetoothSettings(chooser) => self.device_action(chooser, |media| {
-                media.device_chooser(chooser, DevicePickerAction::Settings)
-            }),
+            SiteAnswer::Device(chooser, action) => {
+                self.device_action(chooser, |media| media.device_chooser(chooser, action))
+            }
             SiteAnswer::EngineOffer { accept, remember } => {
                 self.answer_engine_offer(&tab, accept, remember)
             }
@@ -1844,13 +1839,14 @@ mod tests {
     #[test]
     fn engine_prompts_map_to_site_page_asks() {
         let chooser: DeviceChooser = serde_json::from_value(json!({
-            "id": 3, "open": true, "title": "Pick a device", "canRefresh": true,
+            "id": 3, "open": true, "title": "Pick a device", "canRefresh": true, "helpLabel": "Learn more",
             "showSignal": 1, "options": [{"name": "Pen", "paired": true, "signal": 2}, {"name": "Pad", "id": "9"}]
         }))
         .expect("chooser");
         let ask = device_ask(&chooser);
         assert_eq!(ask.title, "Pick a device");
         assert!(ask.can_refresh && ask.show_signal);
+        assert_eq!(ask.help_label, "Learn more");
         assert_eq!(ask.options[0].signal, 2);
         assert_eq!((ask.options[0].pick, ask.options[1].pick), (0, 9));
         assert!(external_app_ask(&json!({"id": "x", "title": "Open Zoom?"})).is_none());

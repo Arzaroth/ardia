@@ -332,12 +332,44 @@ fn device_chooser_connects_the_device_that_was_picked(cx: &mut TestAppContext) {
     assert_eq!(
         answers(&browser),
         [
-            SiteAnswer::RescanDevices(4),
+            SiteAnswer::Device(4, ardia_engine::DevicePickerAction::Refresh),
             SiteAnswer::ChooseDevice {
                 chooser: 4,
                 index: 13
             }
         ]
+    );
+}
+
+#[gpui::test]
+fn the_device_chooser_links_to_help_only_when_the_engine_offers_it(cx: &mut TestAppContext) {
+    let (browser, tab) = web_browser(cx);
+    for label in ["", "Learn more"] {
+        browser.host.set_site_page(
+            tab.clone(),
+            Some(SitePage {
+                device: Some(DeviceAsk {
+                    id: 4,
+                    title: "news.example wants to connect".into(),
+                    help_label: label.into(),
+                    ..DeviceAsk::default()
+                }),
+                ..SitePage::default()
+            }),
+        );
+        browser.redraw(cx);
+        assert_eq!(
+            browser.bounds(cx, "device-help").is_some(),
+            !label.is_empty()
+        );
+    }
+    browser.click(cx, "device-help");
+    assert_eq!(
+        answers(&browser),
+        [SiteAnswer::Device(
+            4,
+            ardia_engine::DevicePickerAction::Help
+        )]
     );
 }
 
