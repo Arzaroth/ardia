@@ -10,7 +10,7 @@
       } else return el;
     }
   };
-  const isTextField = (el) => !el.readOnly && !el.disabled &&
+  const isTextField = (el) => !el.readOnly && !el.matches(":disabled") &&
     (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && /^(text|search|url|email|tel|)$/i.test(el.getAttribute("type") || "")));
   const editable = (el) => (el && (isTextField(el) || el.isContentEditable) ? el : null);
   const kept = () => {
