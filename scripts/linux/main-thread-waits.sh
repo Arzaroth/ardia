@@ -44,6 +44,7 @@ done
 dpkg-query -W "${graphics[@]}"
 
 node scripts/ci/tripwire.mjs selftest | tail -1
+node scripts/ci/tripwire.mjs unwatched "$library"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

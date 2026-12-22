@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { KINDS, Namer, RECORDER, kindOf, namedWaits, nearestSymbols, openTripwire, plainName, readTripwire } from "../lib/tripwire.mjs";
 import { agreedLines, checkBaseline, compareRuns, isIdle, listOf, readBaseline, siteOf, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
-import { UsageError, countAt, fromReport, graphicsLibraries, group, orderProblems, parseArgs, recorderEnv, selftestProblems, testBinaries, timesOf } from "./tripwire.mjs";
+import { UsageError, countAt, fromReport, graphicsLibraries, group, orderProblems, parseArgs, recorderEnv, selftestProblems, testBinaries, timesOf, unwatched } from "./tripwire.mjs";
 
 const HEADER = 312;
 const MODULE = 280;
@@ -147,6 +147,13 @@ test("the recorder goes before anything already preloaded", () => {
 
 test("the selftest fails when nothing was seen", () => {
   assert.ok(selftestProblems([], [0, 0, 0]).length > 10);
+});
+
+test("a call that may block and isn't watched is named, under its older names too", () => {
+  const called = ["__fxstatat64", "__xstat", "statx", "open64", "pidfd_spawnp", "futimens", "pthread_cond_timedwait", "pthread_mutex_lock", "__read_chk", "memcpy", "pthread_mutex_unlock", "pthread_cond_signal", "closedir", "openlog", "posix_spawnattr_init", "sem_post"];
+  assert.deepEqual(unwatched(called, new Set()), ["__fxstatat64", "__read_chk", "__xstat", "futimens", "open64", "pidfd_spawnp", "pthread_cond_timedwait", "pthread_mutex_lock", "statx"]);
+  assert.deepEqual(unwatched(called, new Set(called)), []);
+  assert.throws(() => parseArgs(["unwatched"]), /needs a library/);
 });
 
 test("options are checked", () => {
@@ -381,7 +388,7 @@ test("a stripped browser stays unnamed and says so, instead of borrowing its nea
 });
 
 test("the self-test notices two calls that changed places inside one function", () => {
-  const steps = [["wait_for_a_file", "open", "write", "fstat", "fsync"], ["wait_for_a_condition", "pthread_cond_wait", "pthread_cond_wait", "pthread_mutex_lock", "pthread_join"], ["wait_for_a_socket", "recv", "poll", "poll", "poll"], ["wait_for_a_lock", "futex"], ["wait_for_a_program", "fork", "waitpid"], ["wait_for_a_semaphore", "sem_wait"], ["first_site", "stat"], ["second_site", "stat"], ["look_inside_a_callback", "stat"]].flatMap(([site, ...calls]) => calls.map((call) => ({ site, call })));
+  const steps = [["wait_for_a_file", "open", "write", "fstat", "fsync"], ["wait_for_a_condition", "pthread_cond_wait", "pthread_cond_wait", "pthread_mutex_lock", "pthread_join"], ["wait_for_a_socket", "recv", "poll", "poll", "poll"], ["wait_for_a_lock", "futex"], ["wait_for_a_program", "fork", "waitpid"], ["wait_for_a_semaphore", "sem_wait"], ["check_a_file_the_old_way", "fstatat"], ["first_site", "stat"], ["second_site", "stat"], ["look_inside_a_callback", "stat"]].flatMap(([site, ...calls]) => calls.map((call) => ({ site, call })));
   const check = (list) => {
     const waits = list.map(({ site, call }, slot) => ({ slot, call, stack: frames(site, "main") }));
     return orderProblems({ mark: () => list.length, steps: () => list.map((_, slot) => ({ slot })) }, waits);

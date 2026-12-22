@@ -11,6 +11,7 @@ The recorder is a small library loaded from outside (`LD_PRELOAD`). The program 
 - `scripts/ci/tripwire.mjs --help`: `run` a command under the recorder, `report` the ranked list with names, `count` the waits below a function, `compare` runs, `check` a list against a baseline.
 - `scripts/ci/tripwire.mjs selftest` proves on this machine that every kind of call is seen, with its stack and in order.
 - `scripts/linux/main-thread-waits.sh` runs the packaged Linux app and compares its list with `baseline-<display>.txt`. The Linux workflow runs it after the smoke test, on pushes to main that build the package and on pull requests that change the recorder. For now it only prints.
+- `scripts/ci/tripwire.mjs unwatched LIBRARY` names calls that may block and that the recorder doesn't watch. Release builds use older names for some file checks (`__fxstatat`), so run it on the build you record.
 
 ## Read the results
 
