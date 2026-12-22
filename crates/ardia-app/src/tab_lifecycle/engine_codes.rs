@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::SleepVeto;
 
-const OVERRIDDEN_BY_ASKING: [i32; 10] = [6, 7, 13, 14, 23, 25, 100, 101, 102, 103];
+const OVERRIDDEN_BY_ASKING: [i32; 13] = [6, 7, 13, 14, 23, 25, 100, 101, 102, 103, 106, 107, 108];
 
 pub fn slept_past_soft_keeps(kept_by: &[i32]) -> bool {
     kept_by == [ardia_engine::KEPT_SLEPT_PAST_SOFT_KEEPS]
@@ -45,7 +45,7 @@ fn engine_code_veto(code: i32) -> SleepVeto {
         101 => SleepVeto::BeforeUnload,
         102 => SleepVeto::Download,
         103 => SleepVeto::CliSession,
-        104 => SleepVeto::LiveConnection,
+        104 | 106 => SleepVeto::LiveConnection,
         _ => SleepVeto::Other,
     }
 }

@@ -98,6 +98,7 @@ weights = {
     "patches-build-test_browser_lifetime": 2,
     "ardiacore-linux-test_site_controls": 13,
     "ardiacore-linux-test_tab_sleep": 8,
+    "ardiacore-linux-test_kept_awake": 6,
     "chromium-ardia-test_passkey_defaults": 3,
     "patches-build-test_linux_distro_packages": 4,
     "ardiacore-linux-test_document_validation": 8,
