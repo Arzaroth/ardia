@@ -13,7 +13,7 @@ static SLEPT_BEFORE_TURN_NS: AtomicU64 = AtomicU64::new(u64::MAX);
 #[cfg(test)]
 static TEST_SLEPT_NS: AtomicU64 = AtomicU64::new(0);
 
-fn slept_ns() -> u64 {
+pub(crate) fn slept_ns() -> u64 {
     let slept = platform::slept_ns();
     #[cfg(test)]
     let slept = slept + TEST_SLEPT_NS.load(Relaxed);
@@ -24,9 +24,13 @@ pub(super) fn turn_began() {
     SLEPT_BEFORE_TURN_NS.store(slept_ns(), Relaxed);
 }
 
-pub(super) fn slept_this_turn_ns() -> u64 {
-    let slept = slept_ns().saturating_sub(SLEPT_BEFORE_TURN_NS.load(Relaxed));
+pub(crate) fn slept_since_ns(before_ns: u64) -> u64 {
+    let slept = slept_ns().saturating_sub(before_ns);
     if slept < CLOCK_NOISE_NS { 0 } else { slept }
+}
+
+pub(super) fn slept_this_turn_ns() -> u64 {
+    slept_since_ns(SLEPT_BEFORE_TURN_NS.load(Relaxed))
 }
 
 pub(crate) fn turn_now_ns() -> u64 {

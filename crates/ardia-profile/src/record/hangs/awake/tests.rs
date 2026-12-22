@@ -244,6 +244,45 @@ fn every_order_of_work_sleep_and_looks_reports_exactly_the_awake_time() {
 }
 
 #[test]
+fn a_span_that_starts_anywhere_in_a_turn_reports_exactly_its_own_awake_time() {
+    let steps = [
+        (SECOND_NS / 10, 0),
+        (6 * SECOND_NS, 0),
+        (0, SECOND_NS),
+        (0, HOUR_NS),
+    ];
+    on_every_machine(|machine| {
+        for path in 0..steps.len().pow(4) {
+            let steps: [_; 4] =
+                std::array::from_fn(|at| steps[path / steps.len().pow(at as u32) % steps.len()]);
+            for begins_at in 0..steps.len() {
+                machine.restart();
+                let hangs = machine.turn(|machine| {
+                    let mut measured = None;
+                    for (at, (work_ns, sleep_ns)) in steps.into_iter().enumerate() {
+                        if at == begins_at {
+                            measured = Some(span(Span::SessionSave));
+                        }
+                        machine.work(work_ns);
+                        machine.sleep(sleep_ns);
+                    }
+                    drop(measured);
+                });
+                let awake_us = |steps: &[(u64, u64)]| -> u64 {
+                    steps.iter().map(|(work_ns, _)| work_ns / 1_000).sum()
+                };
+                let expected: Vec<u64> = [awake_us(&steps[begins_at..]), awake_us(&steps)]
+                    .into_iter()
+                    .find(|us| *us >= STALL_FLOOR_US)
+                    .into_iter()
+                    .collect();
+                assert_eq!(lengths(&hangs), expected, "{steps:?} from {begins_at}");
+            }
+        }
+    });
+}
+
+#[test]
 fn a_sleep_inside_a_stretch_never_adds_to_it_at_any_edge() {
     let edges = [
         0,

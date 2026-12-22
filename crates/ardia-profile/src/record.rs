@@ -187,6 +187,7 @@ pub struct SpanGuard {
     start: Option<Instant>,
     period: u64,
     previous: u8,
+    slept_before_ns: u64,
 }
 
 #[cfg_attr(debug_assertions, track_caller)]
@@ -202,12 +203,13 @@ pub fn span(span: Span) -> SpanGuard {
             start: None,
             period: 0,
             previous: OFF_MAIN,
+            slept_before_ns: 0,
         };
     }
-    let previous = if on_main() {
-        CURRENT_SPAN.swap(span as u8, Relaxed)
+    let (previous, slept_before_ns) = if on_main() {
+        (CURRENT_SPAN.swap(span as u8, Relaxed), slept_ns())
     } else {
-        OFF_MAIN
+        (OFF_MAIN, 0)
     };
     let period = current_period();
     SpanGuard {
@@ -215,6 +217,7 @@ pub fn span(span: Span) -> SpanGuard {
         start: Some(clock_now()),
         period,
         previous,
+        slept_before_ns,
     }
 }
 
@@ -232,6 +235,7 @@ impl SpanGuard {
                     ns_at(start),
                     ns_at(end),
                     us,
+                    slept_since_ns(self.slept_before_ns),
                     self.span.name(),
                     Some(self.period),
                 );

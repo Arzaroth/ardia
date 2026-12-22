@@ -102,10 +102,11 @@ pub(super) fn blocked_main(
     start_ns: u64,
     end_ns: u64,
     us: u64,
+    slept_ns: u64,
     name: &'static str,
     period: Option<u64>,
 ) {
-    let slept_ns = awake::slept_inside_ns(us.saturating_mul(1_000), awake::slept_this_turn_ns());
+    let slept_ns = slept_ns.min(us.saturating_mul(1_000));
     let us = us - slept_ns.div_ceil(1_000);
     if us < STALL_FLOOR_US {
         return;
