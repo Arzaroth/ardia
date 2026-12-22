@@ -515,9 +515,9 @@ impl UiHost for AppCoordinator {
     fn search_suggestions(
         &self,
         profile_id: ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
-        self.fetch_search_suggestions(&profile_id, url)
+        self.fetch_search_suggestions(&profile_id, request)
     }
 
     fn ntp_extras(&self) -> ardia_state::ntp_extras::NtpExtras {
@@ -1125,7 +1125,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn installed_app(&self, tab_id: &TabId) -> Option<String> {
-        self.installed_app_for(tab_id).map(|app| app.name)
+        self.shown_installed_app(tab_id).map(|app| app.name)
     }
 
     fn note_system_dark(&self, dark: bool) {
