@@ -761,28 +761,32 @@ function directSites(workspace) {
   return sites;
 }
 
-function blockingHelpers(workspace, sites) {
-  const helpers = workspace.entries.filter((entry) => sharedHelpers.test(entry.file)).flatMap((entry) => entry.functions);
-  const blocksOn = new Map(helpers.map((fn) => [fn, sites.has(fn) ? fn.entry.platform : 0]));
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const fn of helpers) {
-      const through = [...workspace.callees(fn).keys()].reduce((sum, target) => sum | (blocksOn.get(target) ?? 0), 0);
-      const platform = blocksOn.get(fn) | (through & fn.entry.platform);
-      changed ||= platform !== blocksOn.get(fn);
-      blocksOn.set(fn, platform);
+function blockingPlatforms(workspace, sites) {
+  const callers = new Map();
+  for (const entry of workspace.entries) {
+    for (const fn of entry.functions) for (const target of workspace.callees(fn).keys()) lookup(callers, target, () => []).push(fn);
+  }
+  const blocksOn = new Map([...sites.keys()].map((fn) => [fn, fn.entry.platform]));
+  const queue = [...blocksOn.keys()];
+  for (const fn of queue) {
+    for (const caller of callers.get(fn) ?? []) {
+      const known = blocksOn.get(caller) ?? 0;
+      const platform = known | (blocksOn.get(fn) & caller.entry.platform);
+      if (platform === known) continue;
+      blocksOn.set(caller, platform);
+      queue.push(caller);
     }
   }
   return blocksOn;
 }
 
-function helperSites(workspace, fn, helpers, platform) {
+function helperSites(workspace, fn, blocksOn, platform) {
   return fn.calls
-    .filter((call) => !call.background && workspace.targets(call).some((target) => (helpers.get(target) ?? 0) & platform))
+    .filter((call) => !call.background && workspace.targets(call).some((target) => sharedHelpers.test(target.file) && (blocksOn.get(target) ?? 0) & platform))
     .map((call) => ({ call, text: fn.entry.text.slice(backOver(wordOrColon, fn.entry.text, call.start), closeOf(fn.entry.text, fn.entry.text.indexOf("(", call.end)) + 1) }));
 }
 
-function callersOf(workspace, reached) {
+function callersOf(workspace, reached, posts) {
   const callers = new Map();
   const note = (target, step, line) => {
     const name = step.fn.file === target.file ? workspace.label(step.fn) : `${step.fn.file}::${workspace.label(step.fn)}`;
@@ -797,6 +801,7 @@ function callersOf(workspace, reached) {
       for (const [target, line] of workspace.callees(step.fn)) if ((step.platform & target.entry.platform) !== 0) note(target, step, line);
     }
   }
+  for (const { target, step, line } of posts) note(target, step, line);
   return callers;
 }
 
@@ -808,11 +813,16 @@ function chainTo(fn, caller) {
   return chain;
 }
 
-function blockingSites(workspace, reached, insideHelpers) {
+function postedCalls(workspace, reached) {
+  const functions = workspace.entries.flatMap((entry) => entry.functions).filter((fn) => !(reached.get(fn.key)?.length > 0));
+  return functions.flatMap((fn) => fn.calls.filter((call) => call.posted).map((call) => ({ fn, call })));
+}
+
+function blockingSites(workspace, reached, { direct, blocksOn, posted, insideHelpers }) {
   const groups = new Map();
-  const direct = directSites(workspace);
-  const helpers = insideHelpers ? new Map() : blockingHelpers(workspace, direct);
-  const callers = callersOf(workspace, reached);
+  const helpers = insideHelpers ? new Map() : blocksOn;
+  const posts = posted.flatMap(({ fn, call }) => workspace.targets(call).map((target) => ({ target, step: { fn, platform: fn.entry.platform, via: null }, line: call.line })));
+  const callers = callersOf(workspace, reached, posts);
   const report = (fn, sites, name, caller) => {
     const chain = chainTo(fn, caller?.step ? caller : null);
     const found = sites.map(({ call, text }) => ({ file: fn.file, line: call.line, call: text.split("\n")[0].trim(), name: call.name, function: fn.name, caller: name, chain }));
@@ -823,8 +833,7 @@ function blockingSites(workspace, reached, insideHelpers) {
     if (!fn || (!insideHelpers && sharedHelpers.test(fn.file))) continue;
     for (const [name, caller] of callers.get(fn.key)) report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, caller.platform)], name, caller);
   }
-  for (const fn of insideHelpers ? [] : workspace.entries.flatMap((entry) => entry.functions)) {
-    if (reached.get(fn.key)?.length > 0 || !fn.calls.some((call) => call.posted)) continue;
+  for (const fn of new Set(posted.map((post) => post.fn))) {
     report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, fn.entry.platform)].filter(({ call }) => call.posted), "main", null);
   }
   return groups;
@@ -858,26 +867,9 @@ function reach(workspace, { depth: limit, from }) {
   return reached;
 }
 
-function ableToBlock(workspace) {
-  const callers = new Map();
-  for (const entry of workspace.entries) {
-    for (const fn of entry.functions) for (const target of workspace.callees(fn).keys()) lookup(callers, target, () => []).push(fn);
-  }
-  const able = new Set(directSites(workspace).keys());
-  for (const fn of able) for (const caller of callers.get(fn) ?? []) able.add(caller);
-  return able;
-}
-
-function skippedCalls(workspace, reached) {
-  const able = ableToBlock(workspace);
-  let skipped = 0;
-  for (const steps of reached.values()) {
-    const fn = steps[0]?.fn;
-    for (const call of fn?.calls ?? []) {
-      if (!call.background && call.unknown?.some((target) => able.has(target) && call.entry.platform & target.entry.platform)) skipped += 1;
-    }
-  }
-  return skipped;
+function skippedCalls(reached, blocksOn, posted) {
+  const calls = [...[...reached.values()].flatMap((steps) => steps[0]?.fn.calls ?? []), ...posted.map((post) => post.call)];
+  return calls.filter((call) => !call.background && call.unknown?.some((target) => (blocksOn.get(target) ?? 0) & call.entry.platform)).length;
 }
 
 function tally(names) {
@@ -908,7 +900,10 @@ async function main() {
   const allowed = options.from ? new Map() : loadAllowed();
   const workspace = new Workspace(await scan(options.paths));
   const reached = reach(workspace, options);
-  const groups = blockingSites(workspace, reached, Boolean(options.from));
+  const direct = directSites(workspace);
+  const blocksOn = blockingPlatforms(workspace, direct);
+  const posted = options.from ? [] : postedCalls(workspace, reached);
+  const groups = blockingSites(workspace, reached, { direct, blocksOn, posted, insideHelpers: Boolean(options.from) });
   const findings = [];
   const stale = [];
   const fullScan = options.paths.join() === "crates" && options.depth === Infinity && !options.from;
@@ -922,7 +917,7 @@ async function main() {
   for (const key of allowed.keys()) if (!groups.has(key)) stale.push(`${key} matches nothing; remove it`);
   if (!fullScan) stale.length = 0;
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-  const skipped = skippedCalls(workspace, reached);
+  const skipped = skippedCalls(reached, blocksOn, posted);
   const ms = Date.now() - started;
   if (options.json) process.stdout.write(JSON.stringify({ findings, stale, reached: reached.size, skipped, ms }, null, 2) + "\n");
   else {

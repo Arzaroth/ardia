@@ -310,6 +310,22 @@ test("blind spot: a blocking call written directly in a posted closure is report
   assert.equal(findings[0].entry, `${app}/reader.rs::runs_on_a_worker from main read_to_string+replace`);
 });
 
+test("blind spot: two workers that post the same blocking call back are two callers", () => {
+  const posts = (name) => `fn ${name}(app: Weak<Reader>) { app.post(|_| flush()); }\n`;
+  const accepted = `${app}/two.rs::flush from first_worker read_to_string a test entry\n`;
+  const { findings, stale } = finds({ [`${app}/two.rs`]: `fn flush() { ${reads} }\n` + posts("first_worker") + posts("second_worker") }, ["flush"], { accepted });
+  assert.deepEqual([findings.map((finding) => finding.caller), stale], [["second_worker"], []]);
+});
+
+test("blind spot: a shared helper that blocks through other code counts where it is used", () => {
+  const { findings } = finds({
+    [`${app}/state_files.rs`]: "pub fn save() { crate::other::slow() }\n",
+    [`${app}/other.rs`]: `pub fn slow() { ${reads} }\n`,
+    [`${app}/view.rs`]: "fn on_click(cx: &mut App) { crate::state_files::save(); }\n",
+  }, ["on_click", "slow"]);
+  assert.deepEqual(findings.map((finding) => finding.entry).sort(), [`${app}/other.rs::slow from ${app}/state_files.rs::save read_to_string`, `${app}/view.rs::on_click from main save`]);
+});
+
 test("blind spot: methods of two types with one name are two callers", () => {
   const method = (type) => `pub struct ${type};\nimpl ${type} { fn on_click(&self, cx: &mut App) { flush() } }\n`;
   const accepted = `${app}/two.rs::flush from First::on_click read_to_string a test entry\n`;
@@ -324,6 +340,7 @@ test("a skipped method call is counted when a method of that name can block", ()
     [`${app}/view.rs`]: "fn on_click(cx: &mut App) {\n    unknown.load();\n    unknown.len();\n    std::thread::spawn(|| unknown.load());\n}\n",
   };
   assert.equal(finds(files, []).skipped, 1);
+  assert.equal(finds({ ...files, [`${app}/view.rs`]: "fn runs_on_a_worker(app: Weak<Reader>) {\n    unknown.load();\n    app.post(|_| unknown.load());\n}\n" }, []).skipped, 1);
   assert.equal(finds({ ...files, [`${app}/view.rs`]: "fn on_click(cx: &mut App, known: &crate::stores::Store) { known.load(); }\n" }, ["load"]).skipped, 0);
 });
 
