@@ -108,13 +108,11 @@ for (const what of ["downloads", "site"]) {
   }
   for (const [speed, delay] of [["normal", 0], ["slow", 1000]]) {
     await filmed(`${what}-${speed}`, 11, async (ask, note) => {
-      const sent = Date.now();
+      note(`main thread: ${JSON.stringify((await ask("profile")).main_thread)}`);
       await open[what](ask);
-      note(`${what} asked for, answered after ${Date.now() - sent} ms`);
-      const next = Date.now();
-      await ask("status");
-      note(`next answer after ${Date.now() - next} ms`);
+      note(`${what} asked for`);
       await wait(2500);
+      note(`main thread: ${JSON.stringify((await ask("profile")).main_thread)}`);
       await key(ask, "escape");
       await wait(900);
       await open[what](ask);
