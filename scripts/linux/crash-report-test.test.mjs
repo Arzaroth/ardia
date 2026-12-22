@@ -28,6 +28,7 @@ def pause():
     while True:
         time.sleep(0.2)
 if page:
+    urllib.request.urlopen(sys.argv[2] + "/shown").read()
     pause()
 state = json.load(open(data + "/telemetry.json"))
 broken = bug == "breaks-after-a-quit" and glob.glob(dumps + "/*-quit.dmp")
@@ -46,7 +47,7 @@ def control(server):
             asked = json.loads(line)
             if asked["method"] == "new_tab":
                 urllib.request.urlopen(asked["params"]["url"]).read()
-                subprocess.Popen([sys.executable, os.path.abspath(__file__), "--type=renderer"])
+                subprocess.Popen([sys.executable, os.path.abspath(__file__), "--type=renderer", asked["params"]["url"]])
             client.sendall((json.dumps({"id": asked["id"], "result": {}}) + "\n").encode())
 if os.path.exists(data + "/ArdiaControl.sock"):
     os.unlink(data + "/ArdiaControl.sock")
@@ -131,7 +132,7 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["breaks-after-a-quit", "on", /a normal quit left a crash dump; the browser process wasn't running/],
     ["wrong-version", "on", /crashed version 0\.0\.1/],
     ["leaks-path", "on", /the home folder was sent/],
-    ["sends-when-off", "off", /sent with sharing off: app_launched/],
+    ["sends-when-off", "off", /sent with sharing off: .*app_launched/],
     ["names-the-install-in-the-daily-count", "off", /the install ID was sent with sharing off/],
     ["sends-something-unreadable", "off", /1 uploads couldn't be read|2 uploads couldn't be read/],
     ["uploads-elsewhere", "off", /uploads couldn't be read or went to another path/],

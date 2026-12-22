@@ -209,9 +209,9 @@ class Receiver:
                 self.wfile.write(body)
 
             def do_GET(self):
-                if self.path == f"/{outer.token}":
+                if self.path == f"/{outer.token}/shown":
                     outer.pages += 1
-                self.answer(f"<title>title{outer.token}</title><p>page</p>".encode(), "text/html")
+                self.answer(f"<title>title{outer.token}</title><img src='/{outer.token}/shown'>".encode(), "text/html")
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
