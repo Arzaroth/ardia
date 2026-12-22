@@ -33,7 +33,7 @@ use xkbcommon::xkb::{self, Keycode, Keysym, State};
 use crate::linux::{
     ATTACHED_NEEDS_X11, Backend, DisplayConnection, FdInterest, HeadlessConnection, HostLoop,
     HostWatch, LinuxDispatcher, PriorityQueueCalloopReceiver,
-    host_turn::{HostTurn, HostTurnEnd, TurnLimit, is_readable},
+    host_turn::{HOST_SHARE, HostTurn, HostTurnEnd, TurnLimit, is_readable},
     select_backend,
 };
 use gpui::{
@@ -357,6 +357,7 @@ struct AttachedLoop {
     launched: Cell<bool>,
     suspended: Cell<bool>,
     host_turn: OnceCell<Option<HostTurn>>,
+    clock: Cell<fn() -> std::time::Instant>,
     quit: Cell<AttachedQuit>,
 }
 
@@ -482,6 +483,7 @@ impl LinuxPlatform {
                 launched: Cell::new(false),
                 suspended: Cell::new(false),
                 host_turn: OnceCell::new(),
+                clock: Cell::new(std::time::Instant::now),
                 quit: Cell::new(AttachedQuit::Idle),
             });
             platform
@@ -523,6 +525,8 @@ impl LinuxPlatform {
             return;
         };
         let _turn = gpui::main_loop::main_loop_turn();
+        let clock = attached.clock.get();
+        let began = clock();
         match attached.event_loop.try_borrow_mut() {
             Ok(mut event_loop) => {
                 let Some(event_loop) = event_loop.as_mut() else {
@@ -553,7 +557,10 @@ impl LinuxPlatform {
         self.apply_pending_mode();
         if attached.suspended.get() {
             self.resume_host_watch();
-        } else if attached.watch.get().is_some() && is_readable(attached.fd) {
+        } else if attached.watch.get().is_some()
+            && clock().saturating_duration_since(began) >= HOST_SHARE
+            && is_readable(attached.fd)
+        {
             self.begin_host_turn(attached);
         }
     }
@@ -2273,7 +2280,14 @@ mod tests {
         }
     }
 
+    thread_local! {
+        static NOW: Cell<std::time::Instant> = Cell::new(std::time::Instant::now());
+    }
+
+    const LATE: std::time::Duration = std::time::Duration::from_millis(20);
+
     struct LateFrames {
+        takes: Rc<Cell<std::time::Duration>>,
         host: Rc<TurnHost>,
         platform: Rc<LinuxPlatform>,
         due: Rc<Cell<bool>>,
@@ -2287,16 +2301,19 @@ mod tests {
             let host = Rc::new(TurnHost::default());
             let platform = LinuxPlatform::attached_shell(host.clone(), WindowingModes::HEADLESS);
             let (next_frame, frame_due) = calloop::ping::make_ping().unwrap();
+            platform.attached.as_ref().unwrap().clock.set(|| NOW.get());
+            let takes = Rc::new(Cell::new(LATE));
             let due = Rc::new(Cell::new(false));
             let frames = Rc::new(Cell::new(0));
             let during_frame = Rc::new(RefCell::new(None::<HostTask>));
             platform
                 .loop_handle
                 .insert_source(frame_due, {
-                    let (due, frames) = (due.clone(), frames.clone());
+                    let (due, frames, takes) = (due.clone(), frames.clone(), takes.clone());
                     let (during_frame, next_frame) = (during_frame.clone(), next_frame.clone());
                     move |_, _, _| {
                         frames.set(frames.get() + 1);
+                        NOW.set(NOW.get() + takes.get());
                         let during_frame = during_frame.borrow_mut().take();
                         if let Some(during_frame) = during_frame {
                             during_frame();
@@ -2309,6 +2326,7 @@ mod tests {
                 .unwrap();
             platform.watch_host_loop().unwrap();
             Self {
+                takes,
                 host,
                 platform,
                 due,
@@ -2419,6 +2437,38 @@ mod tests {
         assert_eq!(late.host.watches.borrow().len(), 1);
         assert_eq!(late.host.minted.get(), 1);
         assert!(late.host.tasks.borrow().is_empty());
+    }
+
+    #[test]
+    fn short_turns_never_step_back_however_often_they_are_due_again() {
+        let late = LateFrames::new();
+        late.takes.set(std::time::Duration::from_millis(1));
+        late.start();
+        for expected in 1..=200 {
+            late.run_loop();
+            assert_eq!(late.frames.get(), expected);
+        }
+        assert!(late.host_turn().is_none());
+        assert_eq!(late.host.minted.get(), 1);
+        assert!(late.host.tasks.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_turn_steps_back_from_the_hosts_share_on() {
+        for (takes, steps_back) in [
+            (HOST_SHARE - std::time::Duration::from_nanos(1), false),
+            (HOST_SHARE, true),
+        ] {
+            let late = LateFrames::new();
+            late.takes.set(takes);
+            late.start();
+            late.run_loop();
+            assert_eq!(late.is_paused(), steps_back, "{takes:?}");
+            assert_eq!(
+                late.host.watches_of(late.loop_fd()),
+                usize::from(!steps_back)
+            );
+        }
     }
 
     #[test]

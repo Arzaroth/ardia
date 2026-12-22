@@ -7,7 +7,7 @@ use std::{
 
 use super::HostWatch;
 
-const HOST_TURN_LIMIT: Duration = Duration::from_millis(8);
+pub(crate) const HOST_SHARE: Duration = Duration::from_millis(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HostTurnEnd {
@@ -69,7 +69,7 @@ impl HostTurn {
     }
 
     pub(crate) fn begin(&self) -> io::Result<u64> {
-        self.limit.set(HOST_TURN_LIMIT)?;
+        self.limit.set(HOST_SHARE)?;
         let turn = self.begun.get() + 1;
         self.begun.set(turn);
         self.running.set(Some(turn));
