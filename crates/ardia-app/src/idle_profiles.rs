@@ -473,7 +473,7 @@ impl AppCoordinator {
                 return UnloadOutcome::Busy("history".into());
             }
             self.unbind_tab(tab);
-            self.bridge.lock().lifecycle.history_bound.remove(tab);
+            self.bridge.lock().lifecycle.history_pages.unload(tab);
             unloaded_tabs.push(tab.clone());
         }
         self.close_blocker_for_profile(engine_profile);

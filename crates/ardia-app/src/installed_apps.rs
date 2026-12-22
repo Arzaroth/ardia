@@ -89,8 +89,21 @@ impl AppCoordinator {
 
     fn refresh_shims(&self, state: &ardia_state::BrowserState, profile: &ardia_state::ProfileId) {
         if let Some(folder) = self.shims_folder(state, profile) {
-            shims::read(&folder, Instant::now());
+            self.read_shims_now(&folder);
         }
+    }
+
+    fn read_shims_now(&self, folder: &ShimsFolder) {
+        if shims::read(folder, Instant::now()) {
+            self.tell_installed_apps_changed();
+        }
+    }
+
+    fn tell_installed_apps_changed(&self) {
+        self.post(|c| {
+            c.note_menu_change();
+            c.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
+        });
     }
 
     fn match_app_shim(
@@ -121,10 +134,7 @@ impl AppCoordinator {
                     changed
                 });
                 if changed && let Some(me) = me.upgrade() {
-                    me.post(|c| {
-                        c.note_menu_change();
-                        c.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
-                    });
+                    me.tell_installed_apps_changed();
                 }
             });
         if let Err(problem) = spawned {

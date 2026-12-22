@@ -2523,11 +2523,7 @@ impl AppCoordinator {
         if profile.is_incognito() {
             return;
         }
-        self.bridge
-            .lock()
-            .lifecycle
-            .history_bound
-            .insert(tab.clone());
+        self.bridge.lock().lifecycle.history_pages.bind(tab);
         let Ok(info) = engine.tab_info(engine_tab) else {
             return;
         };

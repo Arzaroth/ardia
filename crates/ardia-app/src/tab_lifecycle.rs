@@ -636,7 +636,7 @@ pub struct LifecycleBook {
     pub(crate) reopening: HashMap<TabId, Option<Consent>>,
     counted_vetoes: HashSet<(TabId, SleepVeto)>,
     counted_in: CountedConsent,
-    pub(crate) history_bound: HashSet<TabId>,
+    pub(crate) history_pages: crate::saved_history::HistoryPages,
     pub(crate) profiles: crate::idle_profiles::ProfileUnloading,
     pub(crate) busy: crate::busy_tabs::BusyBook,
 }
@@ -867,7 +867,7 @@ impl LifecycleBook {
         self.ask_again_at.remove(tab);
         self.kept_at.remove(tab);
         self.menu_sleeps.remove(tab);
-        self.history_bound.remove(tab);
+        self.history_pages.forget(tab);
     }
 
     fn next_sweep_at(&self, rules: &SleepRules) -> Option<Millis> {
@@ -899,7 +899,7 @@ impl LifecycleBook {
             .retain(|tab, at| listed(tab) && now - *at < KEPT_RECENTLY_MS);
         self.menu_sleeps
             .retain(|tab, (at, _)| listed(tab) && now - *at < MENU_SLEEP_SETTLES_MS);
-        self.history_bound.retain(|tab| listed(tab));
+        self.history_pages.retain(listed);
     }
 }
 
@@ -3288,6 +3288,31 @@ pub(crate) mod tests {
             "each reopened page counts once: {reopened:?}"
         );
         drop(started);
+    }
+
+    #[test]
+    fn only_a_tab_that_never_had_a_page_skips_looking_for_its_saved_history() {
+        let world = World::new(1);
+        let app = &world.app;
+        let mut tab = (*app.store().snapshot().tabs[&world.hidden[0]]).clone();
+        tab.id = app.store().ids().tab();
+        tab.restored_at = None;
+        assert!(app.never_had_a_page(&tab));
+        let reopened = ardia_state::tabs::Tab {
+            restored_at: Some(1),
+            ..tab.clone()
+        };
+        assert!(!app.never_had_a_page(&reopened));
+        let from_an_earlier_launch = ardia_state::tabs::Tab {
+            id: TabId::new("tab-earlier-1"),
+            ..tab.clone()
+        };
+        assert!(!app.never_had_a_page(&from_an_earlier_launch));
+        app.bridge.lock().lifecycle.history_pages.bind(&tab.id);
+        assert!(!app.never_had_a_page(&tab));
+        app.bridge.lock().lifecycle.history_pages.unload(&tab.id);
+        assert!(!app.never_had_a_page(&tab), "its page saved a history");
+        assert!(!app.bridge.lock().lifecycle.history_pages.is_bound(&tab.id));
     }
 
     fn reopen_with_saved_file(chromium: Option<&'static str>) -> (usize, bool, bool) {

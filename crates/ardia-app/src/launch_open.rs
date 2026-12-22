@@ -260,7 +260,7 @@ impl LaunchProgress {
                 }),
             };
             let profile = ask.profile.clone();
-            app.decide_opening_then(ask, move |_, verdict| {
+            app.decide_outside_opening_then(ask, move |_, verdict| {
                 let _ = send.send(verdict);
             });
             profile

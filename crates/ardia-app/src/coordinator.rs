@@ -77,6 +77,7 @@ pub struct CoordinatorConfig {
     pub app_version: Option<String>,
     pub safe_mode: bool,
     pub relaunch_flags: crate::relaunch::RelaunchFlags,
+    pub link_rules_wait: std::time::Duration,
 }
 
 impl Default for CoordinatorConfig {
@@ -100,6 +101,7 @@ impl Default for CoordinatorConfig {
             app_version: None,
             safe_mode: false,
             relaunch_flags: Default::default(),
+            link_rules_wait: std::time::Duration::from_secs(60),
         }
     }
 }
