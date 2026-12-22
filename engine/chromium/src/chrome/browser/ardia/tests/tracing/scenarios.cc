@@ -27,6 +27,7 @@ void Advance(int ms) {
 
 void Fresh() {
   Controller() = content::TracingController();
+  *base::SequencedTaskRunner::GetCurrentDefault() = {};
   fake::files.clear();
   fake::folders.clear();
   fake::downloads = "/downloads";

@@ -311,17 +311,19 @@ using Answers = std::deque<std::string>;
 class Reply {
  public:
   explicit Reply(Answers* answers) : answers_(answers) {}
-  Reply(Reply&& other) : answers_(std::exchange(other.answers_, nullptr)) {}
+  Reply(Reply&& other) : answers_(other.answers_), waiting_(std::exchange(other.waiting_, false)) {}
   ~Reply() {
-    if (answers_) answers_->push_back("no reply");
+    if (waiting_) answers_->push_back("no reply");
   }
   void Send(base::DictValue result) {
     assert(fake::on_ui_thread);
-    if (answers_) std::exchange(answers_, nullptr)->push_back(result.text);
+    waiting_ = false;
+    answers_->push_back(result.text);
   }
 
  private:
   Answers* answers_;
+  bool waiting_ = true;
 };
 
 class ArgsCall {
