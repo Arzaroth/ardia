@@ -164,7 +164,7 @@ internal fun GeneralPane(browser: Browser, open: (SettingsPane) -> Unit) {
                 "Clear Data on Exit",
                 clearsOnExit,
                 leading = { SettingsIconBadge(ArdiaSymbols.handRaisedFill, SettingsBadgeTints.pink) },
-            ) { browser.store.setFlag(SettingKey.CLEAR_DATA_ON_EXIT, it) }
+            ) { browser.setClearsDataOnExit(it) }
         }
         usageSharingRows(browser) { open(SettingsPane.WhatsSent) }
     }
@@ -533,7 +533,7 @@ internal fun AppearancePane(browser: Browser, sync: AndroidSync?, open: (Setting
     val syncEnabled = syncStateOf(sync)?.isEnabled == true
     AppearancePreviewCard(choice, interfaceStyle, clarity)
     ColorGroup(browser, choice, syncEnabled, open)
-    SchemeGroup(browser, choice, offersSync = sync != null)
+    SchemeGroup(browser, choice, offersSync = syncEnabled)
     InterfaceStyleGroup(browser, choice, interfaceStyle)
     if (glass != GlassClarityOffer.Hidden) GlassGroup(browser, clarity, reduced = glass == GlassClarityOffer.Reduced)
     if (!choice.material) BarGroups(browser, choice)
@@ -648,10 +648,10 @@ internal fun ClearDataPane(browser: Browser, syncOffered: Boolean, done: () -> U
                     clearing = true
                     val from = range.since(System.currentTimeMillis())
                     scope.launch {
-                        browser.clearBrowsingData(from, choice.history, choice.cookies, choice.cache)
+                        val cleared = browser.clearBrowsingData(from, choice.history, choice.cookies, choice.cache)
                         if (choice.archive) browser.clearArchive()
                         clearing = false
-                        browser.notice("Cleared Browsing Data")
+                        browser.notice(if (cleared) "Cleared Browsing Data" else "Some browsing data couldn’t be cleared")
                         done()
                     }
                 }) { Text("Clear Data", color = scheme.error) }

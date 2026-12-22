@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -14,7 +14,7 @@ import {
   validateDesktopStubs,
 } from "./desktop-stubs.mjs";
 
-import { closedIssueErrors, trackedIssueRefs } from "./parity-open-issues.mjs";
+import { closedIssueErrors, errorsAfterMerge, issuesClosedBy, trackedIssueRefs } from "./parity-open-issues.mjs";
 
 import {
   ALLOWED_DESKTOP_ONLY_REASONS,
@@ -22,12 +22,14 @@ import {
   collectUnmetNeeds,
   DESKTOP_ONLY_CATCHALL_CEILINGS,
   extractCargoDependencies,
+  extractCommandRefusals,
   extractDesktopCommands,
   extractDesktopSettings,
   extractMobileActions,
   extractMobileSettings,
   needErrors,
   readMatrix,
+  refusalErrors,
   repositoryUnmetNeeds,
   resolveWorkspaceCrates,
   validateParity,
@@ -209,6 +211,18 @@ test("tracked gaps must point at open issues", () => {
   assert.equal(errors.length, 2);
   assert.match(errors[0], /#2 is closed.*b\.json y/);
   assert.match(errors[1], /#3 wasn't found.*c\.json z/);
+});
+
+test("an issue the pull request closes counts as closed, even when it leaves the tables alone", async () => {
+  const refs = new Map([[1, ["a.json x"]], [2, ["b.json y"]], [3, ["c.json z"]]]);
+  const states = new Map([[1, "OPEN"], [2, "CLOSED"], [3, "OPEN"]]);
+  const named = (closing, tablesChanged) => errorsAfterMerge(refs, states, closing, { tablesChanged }).map((error) => error.split(" ")[0]);
+  assert.deepEqual(named([1, 9], false), ["#1"]);
+  assert.deepEqual(named([], false), []);
+  assert.deepEqual(named([1], true), ["#1", "#2"]);
+  const answering = (pullRequest) => ({ repository: "o/n", token: "t", request: async () => ({ status: 200, json: async () => ({ data: { repository: { pullRequest } } }) }) });
+  assert.deepEqual(await issuesClosedBy(7, answering({ closingIssuesReferences: { nodes: [{ number: 1, repository: { nameWithOwner: "O/n" } }, { number: 4, repository: { nameWithOwner: "o/other" } }] } })), [1]);
+  await assert.rejects(issuesClosedBy(7, answering(null)), /didn't find pull request #7/);
 });
 
 test("extractors parse settings, commands, mobile actions, and Cargo.toml dependencies", () => {
@@ -714,6 +728,32 @@ const fixtureCrate = {
   )}\n`,
 };
 
+test("the matrix and Availability::of must agree on what each desktop refuses", () => {
+  const commands = 'string_enum!(Command {\n    NewTab = "newTab",\n    Hide = "std:hide:",\n    Cast = "cast",\n    VideoTour = "videoTour",\n} default NewTab);';
+  const availability = (arms, tour = "None") =>
+    `pub const VIDEO_TOUR_URL: Option<&str> = ${tour};\nimpl Availability {\n    pub(super) const fn of(command: Command) -> Self {\n        use Command::*;\n        match command {\n${arms}\n            _ => Self::Everywhere,\n        }\n    }\n}`;
+  const arms = [
+    '            Hide | Cast => Self::MacOnly("only on macOS"),',
+    '            VideoTour if VIDEO_TOUR_URL.is_none() => {\n                Self::Nowhere("There\'s no video")\n            }',
+  ].join("\n");
+  const refusals = extractCommandRefusals(commands, availability(arms));
+  assert.deepEqual(Object.fromEntries(refusals), {
+    "std:hide:": ["windows", "linux"],
+    cast: ["windows", "linux"],
+    videoTour: ["macos", "windows", "linux"],
+  });
+  assert.equal(extractCommandRefusals(commands, availability(arms, 'Some("https://a.example")')).has("videoTour"), false);
+  assert.throws(() => extractCommandRefusals(commands, availability("            NewTab => gone(),")), /can't read: NewTab/);
+  assert.throws(() => extractCommandRefusals(commands, availability('            Gone => Self::MacOnly("x"),')), /isn't a Command/);
+
+  const na = "not-applicable:app-hiding-is-a-macos-concept";
+  const row = (macos, windows, linux) => ({ macos, windows, linux });
+  const good = { newTab: row("implemented", "shared", "implemented"), "std:hide:": row("implemented", na, na), cast: row("implemented", "tracked:#1", "tracked:#1"), videoTour: row("tracked:#2", "tracked:#2", "tracked:#2") };
+  assert.deepEqual(refusalErrors(good, refusals), []);
+  assert.match(refusalErrors({ ...good, cast: row("implemented", "implemented", "tracked:#1") }, refusals).join(), /"cast" claims "implemented" on windows/);
+  assert.match(refusalErrors({ ...good, newTab: row("implemented", "implemented", na) }, refusals).join(), /"newTab" is .* on linux, but Availability::of still offers it/);
+});
+
 test("desktop stub gate passes a fixture whose every non-macOS stub is baselined", () => {
   const root = stubFixture(fixtureCrate);
   try {
@@ -870,4 +910,25 @@ test("stub parser sees through turbofish types and return around a no-op", () =>
   ].join("\n");
   const { stubs } = parseItems(maskRust(source), source);
   assert.deepEqual(stubs.map((s) => s.symbol), ["link", "rows", "done", "callbacks", "allowed", "missing", "early"]);
+});
+
+test("the shared feature catalog names the same settings, phone keys and desktop-only features as the feature matrix", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const catalog = readFileSync(join(root, "crates/ardia-browsing-core/src/features.rs"), "utf8");
+  const { settings } = JSON.parse(readFileSync(join(root, "spec/feature-matrix.json"), "utf8"));
+  const specs = [...catalog.matchAll(/\bFeatureSpec \{\n([\s\S]*?)\n {4}\}/g)]
+    .map(([, body]) => ({
+      support: body.match(/mobile_support: MobileSupport::(\w+)/)?.[1],
+      desktop: body.match(/desktop_setting_key:\s*Some\("([^"]+)"\)/)?.[1],
+      mobile: body.match(/mobile_setting_key:\s*Some\("([^"]+)"\)/)?.[1],
+    }))
+    .filter(({ desktop }) => desktop);
+  assert.ok(specs.length >= 5, "the catalog still names desktop settings");
+  for (const { support, desktop, mobile } of specs) {
+    const row = settings[desktop];
+    assert.ok(row, `${desktop} is a setting in spec/feature-matrix.json`);
+    assert.equal(mobile, row.mobileKey, `${desktop} has one phone key`);
+    const desktopOnly = [row.iphone, row.android].every((status) => status.startsWith("desktop-only:"));
+    assert.equal(support === "DesktopOnly", desktopOnly, `${desktop} is desktop-only in both or neither`);
+  }
 });
