@@ -584,6 +584,9 @@ For a stable release with a Linux x64 tarball, it also writes `nix/stable.json` 
 Commit the updated Nix pin with the site metadata and README. If GitHub hasn't published the digest yet, rerun
 the command once it has.
 
+Every site build also runs `site-version.mjs --published`, which moves the Windows, Linux and Android downloads to
+their newest published releases, so none of those needs a commit.
+
 The Intel DMG lands when the Release workflow's `intel-publish` job finishes. Run this once that job
 is done, or run it again then, or the Intel download stays on the previous version. If a release changes a
 claim on the landing page (below), change the README's matching line too.
