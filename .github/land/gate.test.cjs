@@ -503,6 +503,7 @@ function fakeGithub({ pulls = {}, search = {}, queue = [], sweepPages = [], list
       if (!page) throw new Error("unexpected sweep query");
       return { repository: { pullRequests: { pageInfo: { hasNextPage: page.more || false, endCursor: "p" }, nodes: page.nodes } } };
     },
+    hook: { after: () => {} },
     rest,
   };
 }
@@ -692,13 +693,13 @@ test("a request that hangs ends the whole run, so a late answer can't write afte
   const armed = [];
   const clock = { ...serveClock(), watchdog: (ms) => { const timer = { ms, on: true }; armed.push(timer); return () => { timer.on = false; }; } };
   await gate.serve({ github: fakeGithub({ sweepPages: [{ nodes: [] }, { nodes: [] }] }), context: finishedElsewhere, core: null, ...clock });
-  assert.ok(armed.length > 3);
+  assert.equal(armed.length, 3);
   assert.deepEqual(armed.filter(({ ms, on }) => on || ms !== gate.SILENCE_LIMIT_MS), []);
   const script = `const gate = require(${JSON.stringify(path.join(__dirname, "gate.cjs"))});
     const keepAlive = setInterval(() => {}, 1000);
     const { setTimeout: real } = globalThis;
     globalThis.setTimeout = (run, ms) => real(run, ms / 1_000);
-    gate.serve({ github: { graphql: () => new Promise(() => {}) }, context: { repo: { owner: "o", repo: "r" }, eventName: "schedule", payload: {} }, core: null });`;
+    gate.serve({ github: { hook: { after: () => {} }, graphql: () => new Promise(() => {}) }, context: { repo: { owner: "o", repo: "r" }, eventName: "schedule", payload: {} }, core: null });`;
   const hung = require("node:child_process").spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 20_000 });
   assert.equal(hung.status, 1);
   assert.match(hung.stdout, /::error::GitHub answered nothing for 2 minutes/);
@@ -719,6 +720,30 @@ test("two PRs on one settled head count as nothing changed, still wait when it w
   assert.deepEqual(written(unread), ["4:in_progress"]);
   await assert.rejects(gate.serve({ github: fakeGithub(), context: dispatch, core: null, sha: "main; echo", ...serveClock() }), /isn't a commit id/);
   await assert.rejects(gate.serve({ github: fakeGithub(), context: dispatch, core: null, sha: sha(1), numbers: "x", ...serveClock() }), /isn't a list of PR numbers/);
+});
+
+test("every answer from GitHub, REST or GraphQL, restarts the watchdog, and none does between passes", async () => {
+  let answered;
+  let running = 0;
+  const armed = [];
+  const watchdog = () => { running += 1; armed.push(running); return () => { running -= 1; }; };
+  const github = fakeGithub({ queue: () => { answered(); answered(); return []; }, sweepPages: [{ nodes: [] }, { nodes: [] }] });
+  github.hook = { after: (name, run) => { assert.equal(name, "request"); answered = run; } };
+  const clock = serveClock();
+  const sleep = async (ms) => { assert.equal(running, 0); answered(); assert.equal(running, 0); await clock.sleep(ms); };
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock, sleep, watchdog });
+  assert.deepEqual([running, armed.length, Math.max(...armed)], [0, 7, 1]);
+});
+
+test("a run that waited hours for a runner still reads a PR that lost its land label while it waited", async () => {
+  const hours = 60 * 60_000;
+  for (const [name, payload] of [["workflow_run", (at) => ({ workflow_run: { ...finishedElsewhere.payload.workflow_run, updated_at: at } })], ["check_run", (at) => ({ check_run: { head_sha: sha(8), completed_at: at } })], ["issue_comment", (at) => ({ issue: { number: 9 }, comment: { updated_at: at } })], ["pull_request_target", (at) => ({ pull_request: { number: 8, head: { sha: sha(8) }, updated_at: at } })]]) {
+    const clock = serveClock();
+    const unlabelled = graphNode({ number: 2, defaultLabels: ["vouch:trusted"], updatedAt: new Date(clock.now() - 3 * hours - 5 * 60_000).toISOString(), contexts: [conventionsNode, greenGate()] });
+    const github = fakeGithub({ sweepPages: [{ nodes: [unlabelled] }, { nodes: [] }, { nodes: [] }], pulls: { 2: unlabelled, 8: graphNode({ number: 8, state: "CLOSED" }) } });
+    await gate.serve({ github, context: { repo: REPO, eventName: name, payload: payload(new Date(clock.now() - 3 * hours).toISOString()) }, core: null, ...clock });
+    assert.deepEqual(written(github), ["2:failure"], name);
+  }
 });
 
 test("only a scheduled or manual run looks back three days, once, and events look back twenty minutes", async () => {

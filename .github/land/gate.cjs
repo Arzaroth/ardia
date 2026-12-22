@@ -1263,18 +1263,18 @@ function endRunAfter(ms) {
 
 async function serve({ github, context, core, sha = "", numbers = "", watchdog = endRunAfter, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   github = tolerateIpAllowList(github, (message) => core && core.warning(message));
-  const answers = github;
-  let disarm = () => {};
+  let stop = null;
   const arm = () => {
-    disarm();
-    disarm = watchdog(SILENCE_LIMIT_MS);
+    if (stop) stop();
+    stop = watchdog(SILENCE_LIMIT_MS);
   };
-  github = Object.create(answers);
-  github.graphql = async (query, variables) => {
-    const data = await answers.graphql(query, variables);
-    arm();
-    return data;
+  const disarm = () => {
+    if (stop) stop();
+    stop = null;
   };
+  github.hook.after("request", () => {
+    if (stop) arm();
+  });
   const repo = context.repo;
   requireTarget(sha, numbers);
   const started = now();
@@ -1292,7 +1292,7 @@ async function serve({ github, context, core, sha = "", numbers = "", watchdog =
     }
   }
   const write = (head, known) => gateHead(github, repo, head, known, core);
-  let since = started - PASS_WINDOW_MS;
+  let since = Math.min(started, eventTime(context.payload) || started) - PASS_WINDOW_MS;
   let full = everything;
   for (;;) {
     const at = now();
@@ -1315,6 +1315,11 @@ async function serve({ github, context, core, sha = "", numbers = "", watchdog =
     await sleep(PASS_EVERY_MS);
   }
   if (eventFailure || failure) throw eventFailure || failure;
+}
+
+function eventTime(payload) {
+  const { workflow_run: run, check_run: check, comment, pull_request: pull } = payload;
+  return Date.parse((run && run.updated_at) || (check && check.completed_at) || (comment && comment.updated_at) || (pull && pull.updated_at) || "") || 0;
 }
 
 function eventTargets(eventName, payload) {
