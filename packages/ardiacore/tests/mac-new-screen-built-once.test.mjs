@@ -52,12 +52,15 @@ const program = (update, lookup) => `
     printf("%d %d ", built, wrong);
     @autoreleasepool { screens = {Plug(2, 55)}; }
     mac.displays_mac_.clear();
-    wrong = mac.GetCachedDisplayForScreen(nil).value != 0;
+    wrong = 0;
+    const size_t kept = mac.displays_before_notification_.size();
+    for (int query = 0; query < 20; query++) wrong += mac.GetCachedDisplayForScreen(nil).value != 0;
+    const size_t stored = mac.displays_before_notification_.size() - kept;
     @autoreleasepool { wrong += mac.GetCachedDisplayForScreen(screens[0]).value != 55; }
     mac.UpdateDisplays();
     built = 0;
     @autoreleasepool { wrong += mac.GetCachedDisplayForScreen(screens[0]).value != 55; }
-    printf("%d %d %zu", wrong, built, mac.displays_before_notification_.size());
+    printf("%zu %d %d %zu", stored, wrong, built, mac.displays_before_notification_.size());
   }
 `;
 
@@ -73,9 +76,13 @@ function run(update, lookup) {
 }
 
 test("a replaced screen is built once however often it's asked for, and a reused display ID never returns the old monitor", { skip: process.platform !== "darwin" }, () => {
-  assert.deepEqual(run(update, lookup), [2, 0, 0, 0, 0], "builds for 40 queries, wrong answers, wrong answers after replugging, builds after the update, entries kept");
+  assert.deepEqual(run(update, lookup), [2, 0, 0, 0, 0, 0], "builds for 40 queries, wrong answers, entries stored for no screen, wrong answers after replugging, builds after the update, entries kept");
   const chromium = lookup.replace(/displays_before_notification_\.push_back\((BuildDisplayForScreen\(screen\))\);\n\s+return displays_before_notification_\.back\(\)\.display;/, "return $1.display;");
   assert.equal(run(update, chromium)[0], 40, "Chromium builds on every query");
   assert.ok(run(update.split("\n")[0], lookup).at(-1) > 0, "without the clear, old screens stay");
-  assert.equal(run(update, lookup.replace("screen && ", ""))[2], 1, "without the check, no screen gets an unplugged monitor's data");
+  const noScreen = /    if \(!screen\) \{\n[^\n]+\n    \}\n/;
+  assert.match(lookup, noScreen);
+  assert.equal(run(update, lookup.replace(noScreen, ""))[3], 20, "without the check, no screen gets an unplugged monitor's data");
+  const matchesOnly = lookup.replace(noScreen, "").replace(/if \(display_mac\.ns_screen == screen\) \{/, "if (screen && display_mac.ns_screen == screen) {");
+  assert.equal(run(update, matchesOnly)[2], 20, "guarding only the match stores an entry for every query");
 });
