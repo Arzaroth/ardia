@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*};
 
-use crate::look::Palette;
+use crate::look::Look as AppLook;
 use crate::primitives::ambient;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::tokens::space;
@@ -224,13 +224,13 @@ fn playing(id: &'static str, colors: Colors, kind: Loop) -> AnyElement {
     ambient::isolated(id, style, Playing { colors, kind }, draw_playing).into_any_element()
 }
 
-pub fn preview(p: &Palette, mode: &str) -> AnyElement {
-    let look = Look::settings(p);
+pub fn preview(app: &AppLook, mode: &str) -> AnyElement {
+    let look = Look::settings(app);
     let colors = Colors {
         bar: look.bar,
-        accent: p.form_accent,
+        accent: app.p.form_accent,
         faint: look.bar.opacity(opacity::DIMMED),
-        ink: p.text_secondary,
+        ink: app.p.text_secondary,
     };
     let animated: AnyElement = match mode {
         "genius" => playing("strip-mode-genius", colors, Loop::Genius),

@@ -5,7 +5,7 @@ use crate::primitives::theme_bridge::hsla;
 use crate::primitives::tokens::radius;
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*, relative};
 
-use crate::look::Palette;
+use crate::look::Look as AppLook;
 use crate::primitives::tokens::space;
 use crate::scale::px;
 
@@ -117,15 +117,23 @@ pub struct Look {
 }
 
 impl Look {
-    pub fn settings(p: &Palette) -> Look {
-        Look {
-            window: p.canvas().blend(p.control),
-            bar: p.row_selected,
-            page: p.control,
+    fn themed(theme: &ardia_theme::Theme, bar: Hsla) -> Self {
+        Self {
+            window: hsla(theme.window_tint[0]),
+            bar,
+            page: super::theme_section::preview_page_fill(theme.dark()),
             field: None,
-            accent: Some(p.form_accent),
+            accent: None,
             edge: None,
-            closed: Some(p.icon_disabled),
+            closed: None,
+        }
+    }
+
+    pub fn settings(app: &AppLook) -> Self {
+        Self {
+            accent: Some(app.p.form_accent),
+            closed: Some(app.p.icon_disabled),
+            ..Self::themed(&app.theme, app.p.row_selected)
         }
     }
 
@@ -394,7 +402,7 @@ fn line(width: f32, color: Hsla) -> gpui::Div {
         .bg(color)
 }
 
-pub fn after_closing(p: &Palette, mode: &str, top: bool, right: bool) -> AnyElement {
+pub fn after_closing(app: &AppLook, mode: &str, top: bool, right: bool) -> AnyElement {
     let accent = match mode {
         "tabAbove" => 1,
         "tabBelow" => 3,
@@ -403,7 +411,7 @@ pub fn after_closing(p: &Palette, mode: &str, top: bool, right: bool) -> AnyElem
     let rows: &[f32] = if top { &TOP_TAB_ROWS } else { &TAB_ROWS };
     MiniWindow::new(
         if top { Layout::Top } else { Layout::Side },
-        Look::settings(p),
+        Look::settings(app),
         LARGE,
     )
     .right(right)
@@ -413,17 +421,17 @@ pub fn after_closing(p: &Palette, mode: &str, top: bool, right: bool) -> AnyElem
     .render()
 }
 
-pub fn switcher_order(p: &Palette, order: &str) -> AnyElement {
+pub fn switcher_order(app: &AppLook, order: &str) -> AnyElement {
     let (faint, accent) = if order == "recent" { (2, 0) } else { (1, 2) };
-    MiniWindow::new(Layout::Side, Look::settings(p), LARGE)
+    MiniWindow::new(Layout::Side, Look::settings(app), LARGE)
         .bars(&TAB_ROWS)
         .faint(faint)
         .accent(accent)
         .render()
 }
 
-pub fn switcher_view(p: &Palette, view: &str) -> AnyElement {
-    let look = Look::settings(p);
+pub fn switcher_view(app: &AppLook, view: &str) -> AnyElement {
+    let look = Look::settings(app);
     if view == "none" {
         return MiniWindow::new(Layout::Side, look, LARGE)
             .bars(&TAB_ROWS)
@@ -431,7 +439,7 @@ pub fn switcher_view(p: &Palette, view: &str) -> AnyElement {
             .accent(2)
             .render();
     }
-    let accent = p.form_accent;
+    let accent = app.p.form_accent;
     let lit_fill = accent.opacity(LIT_ALPHA);
     let corner = TILE_RADIUS * PREVIEW_SCALE;
     let overlay = if view == "thumbnails" {
@@ -503,15 +511,15 @@ fn field_of(address_bar: &str) -> Field {
     }
 }
 
-pub fn address_bar(p: &Palette, address_bar: &str) -> AnyElement {
-    MiniWindow::new(Layout::Side, Look::settings(p), LARGE)
+pub fn address_bar(app: &AppLook, address_bar: &str) -> AnyElement {
+    MiniWindow::new(Layout::Side, Look::settings(app), LARGE)
         .bars(&SHORT_TAB_ROWS)
         .field(field_of(address_bar), true)
         .render()
 }
 
-pub fn command_bar(p: &Palette, placement: &str, address_bar: &str) -> AnyElement {
-    let look = Look::settings(p);
+pub fn command_bar(app: &AppLook, placement: &str, address_bar: &str) -> AnyElement {
+    let look = Look::settings(app);
     let field = field_of(address_bar);
     if placement == "field" {
         return MiniWindow::new(Layout::Side, look, LARGE)
@@ -532,7 +540,7 @@ pub fn command_bar(p: &Palette, placement: &str, address_bar: &str) -> AnyElemen
                 .h(px(COMMAND_FIELD))
                 .rounded(px(COMMAND_FIELD / 2.))
                 .border(px(LIT_BORDER / 1.5))
-                .border_color(p.form_accent)
+                .border_color(app.p.form_accent)
                 .bg(look.page),
         )
         .children(
@@ -548,7 +556,7 @@ pub fn command_bar(p: &Palette, placement: &str, address_bar: &str) -> AnyElemen
         .render()
 }
 
-pub fn tab_layout(p: &Palette, top: bool, right: bool) -> AnyElement {
+pub fn tab_layout(app: &AppLook, top: bool, right: bool) -> AnyElement {
     let rows: &[f32] = if top {
         &[1., 1., 1.]
     } else {
@@ -556,7 +564,7 @@ pub fn tab_layout(p: &Palette, top: bool, right: bool) -> AnyElement {
     };
     MiniWindow::new(
         if top { Layout::Top } else { Layout::Side },
-        Look::settings(p),
+        Look::settings(app),
         LARGE,
     )
     .right(right)
@@ -566,27 +574,13 @@ pub fn tab_layout(p: &Palette, top: bool, right: bool) -> AnyElement {
 }
 
 pub fn mode(theme: &ardia_theme::Theme, corners: (f32, f32)) -> AnyElement {
-    let page = super::theme_section::preview_page_fill(theme.dark());
-    let window = hsla(theme.window_tint[0]);
-    let line = hsla(theme.sidebar_ink().roles.row_selected);
-    MiniWindow::new(
-        Layout::Side,
-        Look {
-            window,
-            bar: line,
-            page,
-            field: None,
-            accent: None,
-            edge: None,
-            closed: None,
-        },
-        MEDIUM,
-    )
-    .corners(corners.0, corners.1)
-    .render()
+    let bar = hsla(theme.sidebar_ink().roles.row_selected);
+    MiniWindow::new(Layout::Side, Look::themed(theme, bar), MEDIUM)
+        .corners(corners.0, corners.1)
+        .render()
 }
 
-pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
+pub fn style(look: &AppLook, glass: bool) -> AnyElement {
     let p = &look.ink().p;
     let tint = look.profile_accent();
     let backdrop = hsla(look.theme.window_tint[0]);
@@ -654,6 +648,24 @@ pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_pages_stand_out_from_the_window_in_both_appearances() {
+        use ardia_theme::{ProfileColor, Theme, ThemeFamily};
+
+        for color in ProfileColor::ALL {
+            for dark in [false, true] {
+                let theme = Theme::preset(ThemeFamily::Preset(color), dark);
+                let app = AppLook::gallery(theme, None);
+                let preview = Look::settings(&app);
+                let page = preview.window.blend(preview.page);
+                assert!(
+                    (page.l - preview.window.l).abs() >= 0.03,
+                    "{color:?} dark={dark}: {preview:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn geometry_scales_chrome_and_caps_it_at_half_the_bar_height() {
