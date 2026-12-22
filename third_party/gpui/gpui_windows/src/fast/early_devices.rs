@@ -23,11 +23,12 @@ impl<T: Send + 'static> Early<T> {
 
 pub(crate) fn take_or_make<T>(
     early: Option<Early<T>>,
+    usable: impl Fn(&T) -> bool,
     make: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let asked = Instant::now();
     match early.and_then(|early| early.0.join().ok()) {
-        Some((Ok(made), took)) => {
+        Some((Ok(made), took)) if usable(&made) => {
             log::info!(
                 "the graphics device took {} ms on its own thread and held the start up for {} ms",
                 took.as_millis(),
@@ -39,7 +40,7 @@ pub(crate) fn take_or_make<T>(
             log::warn!("the early graphics device failed, so it is made again: {problem:#}");
             make()
         }
-        None => make(),
+        _ => make(),
     }
 }
 
@@ -57,17 +58,22 @@ mod tests {
         });
         let maker = seen.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_ne!(maker, std::thread::current().id());
-        assert_eq!(take_or_make(early, || panic!("made twice")).unwrap(), 1);
+        assert_eq!(
+            take_or_make(early, |_| true, || panic!("made twice")).unwrap(),
+            1
+        );
     }
 
     #[test]
-    fn a_missing_failed_or_panicked_early_device_is_made_by_the_caller() {
-        assert_eq!(take_or_make(None, || Ok(2)).unwrap(), 2);
+    fn a_missing_failed_panicked_or_lost_early_device_is_made_by_the_caller() {
+        assert_eq!(take_or_make(None, |_| true, || Ok(2)).unwrap(), 2);
         let failed = Early::<i32>::start(|| anyhow::bail!("no adapter"));
-        assert_eq!(take_or_make(failed, || Ok(3)).unwrap(), 3);
+        assert_eq!(take_or_make(failed, |_| true, || Ok(3)).unwrap(), 3);
         let panicked = Early::<i32>::start(|| panic!("driver"));
-        assert_eq!(take_or_make(panicked, || Ok(4)).unwrap(), 4);
+        assert_eq!(take_or_make(panicked, |_| true, || Ok(4)).unwrap(), 4);
+        let lost = Early::start(|| Ok(1));
+        assert_eq!(take_or_make(lost, |_| false, || Ok(5)).unwrap(), 5);
         let failed = Early::<i32>::start(|| anyhow::bail!("no adapter"));
-        assert!(take_or_make(failed, || anyhow::bail!("still none")).is_err());
+        assert!(take_or_make(failed, |_| true, || anyhow::bail!("still none")).is_err());
     }
 }

@@ -1,8 +1,10 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-fn until_expiry(oldest: Option<Duration>, lifetime: Duration) -> Option<Duration> {
-    oldest.map(|age| lifetime.saturating_sub(age))
+const RECHECK_AFTER_SLEEP: Duration = Duration::from_secs(3600);
+
+fn until_recheck(oldest: Option<Duration>, lifetime: Duration) -> Option<Duration> {
+    oldest.map(|age| lifetime.saturating_sub(age).min(RECHECK_AFTER_SLEEP))
 }
 
 pub(crate) fn next_job<T>(
@@ -10,7 +12,7 @@ pub(crate) fn next_job<T>(
     oldest: Option<Duration>,
     lifetime: Duration,
 ) -> Result<T, RecvTimeoutError> {
-    match until_expiry(oldest, lifetime) {
+    match until_recheck(oldest, lifetime) {
         Some(left) => inbox.recv_timeout(left),
         None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
     }
@@ -24,15 +26,15 @@ mod tests {
     const DAY: Duration = Duration::from_secs(24 * 3600);
 
     #[test]
-    fn a_shown_toast_wakes_its_worker_once_a_day_and_no_toast_never_does() {
+    fn a_shown_toast_wakes_its_worker_hourly_and_no_toast_never_does() {
         let mut age = Duration::ZERO;
         let mut wakes = 0;
         while age < DAY {
-            age += until_expiry(Some(age), DAY).expect("a shown toast expires");
+            age += until_recheck(Some(age), DAY).expect("a shown toast expires");
             wakes += 1;
         }
-        assert_eq!((wakes, age), (1, DAY));
-        assert_eq!(until_expiry(None, DAY), None);
+        assert_eq!((wakes, age), (24, DAY));
+        assert_eq!(until_recheck(None, DAY), None);
     }
 
     #[test]
