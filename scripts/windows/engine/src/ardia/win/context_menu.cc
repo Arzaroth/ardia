@@ -1,6 +1,7 @@
 #include "ardia/win/context_menu.h"
 
 #include <memory>
+#include <utility>
 
 #include "ardia/desktop/ac_desktop_link_to_copy.h"
 #include "ardia/win/api.h"
@@ -9,7 +10,10 @@
 #include "ardia/win/page_links_internal.h"
 #include "ardia/win/tab_state.h"
 #include "base/functional/bind.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/values.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/extensions/context_menu_matcher.h"
 #include "chrome/browser/ui/views/renderer_context_menu/render_view_context_menu_views.h"
 #include "chrome/grit/generated_resources.h"
 #include "content/public/browser/context_menu_params.h"
@@ -26,7 +30,6 @@ constexpr int kOpenLinkInProfileItems = 100;
 
 bool AppCannotDo(int command) {
   switch (command) {
-    case IDC_ROUTE_MEDIA:
     case IDC_CONTENT_CONTEXT_OPENLINKINPROFILE:
     case IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE:
     case IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE:
@@ -76,6 +79,7 @@ class HostedPageMenu : public RenderViewContextMenuViews {
 
   void ExecuteCommand(int command_id, int event_flags) override {
     if (command_id != IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW) {
+      TellAppAboutExtensionItem(command_id);
       RenderViewContextMenuViews::ExecuteCommand(command_id, event_flags);
       return;
     }
@@ -97,6 +101,24 @@ class HostedPageMenu : public RenderViewContextMenuViews {
   }
 
  private:
+  void TellAppAboutExtensionItem(int command_id) {
+    if (!extensions::ContextMenuMatcher::IsExtensionsCustomCommandId(command_id)) {
+      return;
+    }
+    TabState* state = TabState::FromWebContents(GetWebContents());
+    const auto index = menu_model_.GetIndexOfCommandId(command_id);
+    if (!state || !index) {
+      return;
+    }
+    base::DictValue event;
+    event.Set("event", "pageMenuPicked");
+    event.Set("key", state->key());
+    event.Set("title", base::UTF16ToUTF8(menu_model_.GetLabelAt(*index)));
+    event.Set("x", params().x);
+    event.Set("y", params().y);
+    Emit("bridge", std::move(event));
+  }
+
   bool CanSplitLink() const {
     const auto& url = params().link_url;
     return links::Web(url) && url.spec().size() <= links::kLongestUrl &&
