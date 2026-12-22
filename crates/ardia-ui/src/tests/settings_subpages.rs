@@ -641,6 +641,33 @@ fn addresses_save_through_the_sheet(cx: &mut TestAppContext) {
     let saved = saved.expect("an address was saved");
     assert_eq!(saved["name"], "Ada");
     assert_eq!(saved["street"], "1 Main St");
+    assert!(handle.read_view(cx, |view, _| view.sub.sheet.is_none()));
+}
+
+#[gpui::test]
+fn an_address_that_was_not_saved_keeps_the_editor_and_what_was_typed(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let profile = profile(&host);
+    host.set_settings_value(SettingsQuery::Addresses(profile), json!({"addresses": []}));
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, crate::settings::subpages::OPEN_ADDRESSES);
+    click_collection_add(cx, handle);
+    let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
+    cx.update(|cx| fields[0].update(cx, |input, cx| input.set_text("Ada", false, cx)));
+    let editor = |cx: &mut TestAppContext| {
+        handle.read_view(cx, |view, cx| match &view.sub.sheet {
+            Some(Sheet::Address { busy, error, .. }) => {
+                let name = view.sub.fields[0].read(cx).text().to_string();
+                Some((*busy, error.is_some(), name))
+            }
+            _ => None,
+        })
+    };
+    host.refuse_settings("SaveAddress", "the change wasn't saved");
+    send(cx, handle, "settings:sub:sheetSave");
+    assert_eq!(editor(cx), Some((false, true, "Ada".to_owned())));
+    send(cx, handle, "settings:sub:sheetSave");
+    assert_eq!(editor(cx), None, "a save that works closes the editor");
 }
 
 #[gpui::test]
