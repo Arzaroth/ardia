@@ -78,6 +78,15 @@ test("an uncaught exception is named by the system calls nearest our code, not b
   assert.match(crashCause(thrown, () => "popover::reposition").label, /< popover::reposition$/);
 });
 
+test("an exception with no stack of its own is placed by the crash stack behind it", () => {
+  const entry = (type, frames) => ({ type, stacktrace: { frames: frames.slice().reverse() } });
+  const row = (...entries) => ({ ...crash("x", []), list: JSON.stringify(entries) });
+  const stack = [frame("__pthread_kill"), frame("abort"), frame("-[PopoverHost update:]", { in_app: true, module: "Ardia" })];
+  assert.deepEqual(crashCause(row(entry("NSException", []), entry("EXC_CRASH", stack))), { label: "browser · uncaught exception · -[PopoverHost update:]", actionable: true, detail: "" });
+  assert.match(crashCause(row(entry("NSException", [frame("-[Thrower go]", { in_app: true })]), entry("EXC_CRASH", stack))).label, /· -\[Thrower go\]$/);
+  for (const other of ["PostedTask", "StalledCompositor"]) assert.equal(crashCause(row(entry("EXC_CRASH", []), entry(other, stack))).actionable, false);
+});
+
 test("a function the crash report already named needs no symbols", () => {
   const named = crash("EXC_BREAKPOINT", [frame("-[PopoverHost update:]", { in_app: true, module: "Ardia" })]);
   assert.deepEqual(crashCause(named), { label: "browser · failed check · -[PopoverHost update:]", actionable: true, detail: "" });
@@ -98,7 +107,7 @@ test("the same known crash at another offset is one cause, compared across build
   const row = (version, person, offset, at) => [version, "macOS", person, "browser", "SIGTRAP", at, "", "", "", "", list(offset), ""];
   const answers = [
     [/GROUP BY app_version$/, [[now, "100"], [was, "100"]]],
-    [/GROUP BY app_version, os$/, [[now, "macOS", "100"], [was, "macOS", "100"]]],
+    [/GROUP BY build, os$/, [[now, "macOS", "100"], [was, "macOS", "100"]]],
     [/crash_process/, [row(now, "a", "0x7", "render_frame.cc:12"), row(was, "b", "0x9", "render_frame.cc:12"), row(now, "a", "0x5", "")]],
     [/./, []],
   ];
@@ -112,7 +121,13 @@ test("the same known crash at another offset is one cause, compared across build
 test("a crash belongs to the version that crashed, and rates count everyone seen on a build", () => {
   const crashes = crashesSql(["0.2.53-nightly.3"], 24);
   assert.equal(crashes.split("multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', app_version)").length, 3, "a browser crash with no version stays unknown, never the build that sent it");
-  for (const sql of [buildsSql(24), peopleSql(["0.2.53-nightly.3"], 24)]) assert.doesNotMatch(sql, /event\s*=/);
+  assert.doesNotMatch(buildsSql(24), /event\s*=/);
+  const people = peopleSql(["0.2.53-nightly.3"], 24);
+  const [everyone, crashed] = people.split("UNION ALL");
+  assert.doesNotMatch(everyone, /event\s*=|properties/);
+  const [, version] = /^SELECT (multiIf\(.*?\)), os/.exec(crashes);
+  const [, rows] = crashes.split("WHERE ");
+  assert.ok(crashed.includes(`SELECT ${version} AS build`) && crashed.includes(`WHERE ${rows}`), "whoever counts as crashed on a build is one of its people");
 });
 
 test("how a page ended is not why it ended", () => {
@@ -126,7 +141,7 @@ test("causes rank by people, compare rates, and never compare a bare offset acro
   const row = (version, person, cause, frames = "") => [version, "macOS", person, cause, "run_loop", "unattributed", frames, "", ""];
   const answers = [
     [/GROUP BY app_version$/, [[now, "100"], [was, "50"]]],
-    [/GROUP BY app_version, os$/, [[now, "macOS", "100"], [was, "macOS", "50"]]],
+    [/GROUP BY build, os$/, [[now, "macOS", "100"], [was, "macOS", "50"]]],
     [/'app_freeze'/, [
       row(now, "a", "sheet_slide"), row(now, "a", "sheet_slide"), row(now, "b", "sheet_slide"), row(was, "c", "sheet_slide"),
       row(now, "a", "file_panel"), row(now, "a", "", "A1"), row(was, "b", "dock_restore"),

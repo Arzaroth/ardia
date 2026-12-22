@@ -108,10 +108,14 @@ export function freezeCause(row, name = () => null) {
   return { label: frame ? `${vague} · ${frame.image} + ${frame.offset}` : vague, actionable: false };
 }
 
+const NOT_THE_CRASH = new Set(["PostedTask", "StalledCompositor"]);
+const framesOf = (entry) => (Array.isArray(entry?.stacktrace?.frames) ? entry.stacktrace.frames.slice().reverse() : []);
+
 export function crashStack(listText) {
   const list = parsed(listText);
-  const first = Array.isArray(list) ? list[0] : null;
-  const frames = Array.isArray(first?.stacktrace?.frames) ? first.stacktrace.frames.slice().reverse() : [];
+  const [first, second] = Array.isArray(list) ? list : [];
+  const thrownFrames = framesOf(first);
+  const frames = thrownFrames.length || NOT_THE_CRASH.has(second?.type) ? thrownFrames : framesOf(second);
   const thrown = frames.findLastIndex((f) => f?.function === THROW);
   return { type: String(first?.type ?? "Crash"), frames: frames.slice(thrown + 1).filter((f) => !MACHINERY.test(String(f?.function ?? ""))) };
 }
@@ -194,9 +198,6 @@ const since = (hours) => `timestamp >= now() - INTERVAL ${hours} HOUR`;
 export const buildsSql = (hours) => `SELECT app_version, uniqExact(distinct_id) FROM telemetry.events
 WHERE ${since(hours)} AND app_version != '' GROUP BY app_version`;
 
-export const peopleSql = (versions, hours) => `SELECT app_version, os, uniqExact(distinct_id) FROM telemetry.events
-WHERE ${since(hours)} AND app_version IN (${quoted(versions)}) GROUP BY app_version, os`;
-
 export const freezesSql = (versions, hours) => `SELECT app_version, os, distinct_id, properties['cause'], properties['wait'],
   properties['activity'], properties['freeze_frames'], properties['freeze_late_frames'], properties['freeze_images']
 FROM telemetry.events
@@ -204,12 +205,20 @@ WHERE event = 'app_freeze' AND ${since(hours)} AND app_version IN (${quoted(vers
 
 const CRASHED = "multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', app_version)";
 
+const crashedOn = (versions, hours) => `event = '$exception' AND properties['source'] IN ('native_crash', 'helper_crash') AND ${since(hours)}
+  AND ${CRASHED} IN (${quoted(versions)})`;
+
+export const peopleSql = (versions, hours) => `SELECT build, os, uniqExact(person) FROM (
+  SELECT app_version AS build, os, distinct_id AS person FROM telemetry.events WHERE ${since(hours)} AND app_version IN (${quoted(versions)})
+  UNION ALL
+  SELECT ${CRASHED} AS build, os, distinct_id AS person FROM telemetry.events WHERE ${crashedOn(versions, hours)}
+) GROUP BY build, os`;
+
 export const crashesSql = (versions, hours) => `SELECT ${CRASHED}, os, distinct_id, properties['crash_process'], properties['crash_signal'],
   properties['crash_fatal_at'], properties['crash_layout_exception'], properties['objc_exception'],
   properties['crash_fault_near_null'], properties['crash_gpu_compositor_hang'], properties['$exception_list'], properties['crash_images']
 FROM telemetry.events
-WHERE event = '$exception' AND properties['source'] IN ('native_crash', 'helper_crash') AND ${since(hours)}
-  AND ${CRASHED} IN (${quoted(versions)})`;
+WHERE ${crashedOn(versions, hours)}`;
 
 export const failuresSql = (versions, hours) => `SELECT app_version, os, distinct_id, event, properties['reason']
 FROM telemetry.events
