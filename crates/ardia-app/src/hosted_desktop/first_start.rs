@@ -2,17 +2,44 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use ardia_engine::{BrowserEngine, EngineEvent, EventSubscription};
+use parking_lot::Mutex;
 
 use crate::adopt::{Answer, Refusal, Unanswered};
 use crate::instance::InstanceLock;
 
 type RestOfTheStart = Box<dyn FnOnce() -> anyhow::Result<super::Booted>>;
 
+struct Arrivals {
+    kept: Arc<Mutex<Vec<EngineEvent>>>,
+    _listening: EventSubscription,
+}
+
+impl Arrivals {
+    fn until_the_app_listens(engine: &dyn BrowserEngine) -> Arrivals {
+        let kept: Arc<Mutex<Vec<EngineEvent>>> = Arc::default();
+        let listening = engine.subscribe();
+        let (keeping, bus) = (kept.clone(), engine.events().clone());
+        listening.set_tap(move |event| {
+            if asks_for_pages(event) && bus.subscriber_count() == 1 {
+                keeping.lock().push(event.clone());
+            }
+        });
+        Arrivals {
+            kept,
+            _listening: listening,
+        }
+    }
+
+    fn take(self) -> Vec<EngineEvent> {
+        std::mem::take(&mut *self.kept.lock())
+    }
+}
+
 struct Asking {
     instance: InstanceLock,
     engine: Arc<dyn BrowserEngine>,
     rest: Option<RestOfTheStart>,
-    arrivals: EventSubscription,
+    arrivals: Arrivals,
     app: Option<gpui::ApplicationHandle>,
 }
 
@@ -44,7 +71,7 @@ pub(super) fn ask(
     rest: RestOfTheStart,
 ) -> anyhow::Result<()> {
     let refusal = unanswered.refusal().clone();
-    let arrivals = engine.subscribe();
+    let arrivals = Arrivals::until_the_app_listens(engine.as_ref());
     ASKING.set(Some(Asking {
         instance,
         engine,
@@ -112,9 +139,7 @@ fn go_on(cx: &mut gpui::App) -> anyhow::Result<()> {
         booted.wakes,
         crate::shell::ShellMode::Hosted,
     );
-    let arrived = asking.arrivals.drain();
-    drop(asking.arrivals);
-    for event in arrived.into_iter().filter(asks_for_pages) {
+    for event in asking.arrivals.take() {
         asking.engine.events().publish(event);
     }
     Ok(())
@@ -148,6 +173,29 @@ pub(super) fn stop() {
 mod tests {
     use super::*;
     use ardia_engine::LinkActivation;
+
+    #[test]
+    fn a_link_reaches_either_the_question_or_the_app_and_never_both() {
+        let engine = ardia_engine::MockBrowserEngine::started();
+        let link = |url: &str| EngineEvent::OpenUrls {
+            urls: vec![url.to_owned()],
+            sender: None,
+            activation: LinkActivation::default(),
+        };
+        let arrivals = Arrivals::until_the_app_listens(&engine);
+        engine.events().publish(link("https://before.test/"));
+        engine.events().publish(EngineEvent::DockReopen);
+        let app = engine.subscribe();
+        engine.events().publish(link("https://during.test/"));
+        assert_eq!(app.drain(), [link("https://during.test/")]);
+        let kept = arrivals.take();
+        assert_eq!(kept, [link("https://before.test/")]);
+        assert_eq!(engine.events().subscriber_count(), 1);
+        for event in kept {
+            engine.events().publish(event);
+        }
+        assert_eq!(app.drain(), [link("https://before.test/")]);
+    }
 
     #[test]
     fn a_link_opened_while_the_question_shows_is_kept_and_a_bare_second_launch_is_not() {
