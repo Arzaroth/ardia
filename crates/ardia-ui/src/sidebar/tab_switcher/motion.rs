@@ -16,6 +16,7 @@ pub const SETTLE_VEL_EPS: f32 = 0.005;
 pub const OPEN_START_SCALE: f32 = 0.96;
 pub const OPEN_LIFT_PX: f32 = 5.0;
 pub const FAST_JUMP_THRESHOLD: f32 = 6.0;
+pub const MAX_FOCUS_TRAIL: f64 = 1.0;
 
 crate::window::forget::window_state! {
     static MOTION_TRACKS: HashMap<String, MotionTrack>;
@@ -54,6 +55,17 @@ impl Spring {
         self.value = value;
         self.target = value;
         self.velocity = 0.0;
+    }
+
+    fn trail_within(&mut self, target: f64, limit: f64) {
+        let onward = (target - self.target) * (self.target - self.value) > 0.0;
+        if !onward || self.is_settled() {
+            return;
+        }
+        let direction = (target - self.target).signum();
+        if (target - self.value) * direction > limit {
+            self.value = target - direction * limit;
+        }
     }
 
     fn step_focus(&mut self, dt: f32) -> bool {
@@ -175,8 +187,11 @@ impl MotionTrack {
         } else if (target_focus - self.focus.value).abs() > f64::from(FAST_JUMP_THRESHOLD) {
             self.focus.snap(target_focus);
             self.scroll.snap(target_scroll);
-        } else if track_scroll {
-            self.scroll.target = target_scroll;
+        } else {
+            self.focus.trail_within(target_focus, MAX_FOCUS_TRAIL);
+            if track_scroll {
+                self.scroll.target = target_scroll;
+            }
         }
 
         self.open.target = 1.0;
@@ -397,6 +412,106 @@ mod tests {
         let later = now + Duration::from_millis(16);
         assert!(!track.tick(later, 3, 3.0, 0.0, false, true));
         assert_eq!(track.pulse_progress(later), 1.0);
+    }
+
+    fn pick(track: &mut MotionTrack, start: Instant, millis: u64, index: usize) {
+        track.tick(
+            start + Duration::from_millis(millis),
+            index,
+            index as f32,
+            0.0,
+            false,
+            false,
+        );
+    }
+
+    #[test]
+    fn rapid_steps_finish_the_previous_glide_before_starting_the_next() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        pick(&mut track, now, 16, 1);
+        let mid_glide = track.focus.value;
+        assert!(mid_glide > 0.0 && mid_glide < 1.0);
+        pick(&mut track, now, 32, 2);
+        assert!(
+            (1.0..2.0).contains(&track.focus.value),
+            "the deck trails near {}",
+            track.focus.value
+        );
+    }
+
+    #[test]
+    fn a_quick_reversal_turns_back_without_jumping_forward() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        pick(&mut track, now, 16, 1);
+        pick(&mut track, now, 32, 2);
+        let mid_glide = track.focus.value;
+        pick(&mut track, now, 48, 1);
+        assert!(
+            track.focus.value <= mid_glide,
+            "the deck jumped forward from {mid_glide} to {}",
+            track.focus.value
+        );
+        let mut previous = track.focus.value;
+        for frame in 4..40 {
+            pick(&mut track, now, frame * 16, 1);
+            assert!(track.focus.value <= previous + 1e-9);
+            previous = track.focus.value;
+        }
+        assert_eq!(track.focus.value, 1.0);
+    }
+
+    #[test]
+    fn presses_landing_in_one_frame_leave_the_deck_a_card_behind_at_most() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        pick(&mut track, now, 16, 1);
+        pick(&mut track, now, 32, 4);
+        assert!(
+            track.focus.value >= 3.0,
+            "the deck trails near {} for a pick at 4",
+            track.focus.value
+        );
+    }
+
+    #[test]
+    fn twelve_fast_presses_keep_the_deck_within_a_card_of_the_pick() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        let mut worst = 0.0f64;
+        for frame in 1..=120u64 {
+            let at = frame * 16;
+            let index = (at / 33).min(12) as usize;
+            pick(&mut track, now, at, index);
+            worst = worst.max(index as f64 - track.focus.value);
+        }
+        assert!(worst <= 1.0, "the deck trailed the pick by {worst} cards");
+        assert_eq!(track.focus.value, 12.0);
+    }
+
+    #[test]
+    fn a_jump_from_rest_still_glides_the_whole_way() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        pick(&mut track, now, 16, 3);
+        assert!(
+            track.focus.value > 0.0 && track.focus.value < 1.0,
+            "the jump started at {}",
+            track.focus.value
+        );
+    }
+
+    #[test]
+    fn a_background_close_shifts_the_deck_without_snapping_it() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 3, false);
+        pick(&mut track, now, 16, 4);
+        let mid_glide = track.focus.value;
+        track.focus.value -= 1.0;
+        track.focus.target -= 1.0;
+        pick(&mut track, now, 32, 3);
+        assert!(track.focus.value > mid_glide - 1.0 && track.focus.value < 3.0);
     }
 
     #[test]
