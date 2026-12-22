@@ -16,7 +16,7 @@ impl BrowserWindowView {
     }
 
     pub(super) fn owe_page_focus(&mut self, tab: &TabId) -> bool {
-        let owes = !self.removed && self.overlay_covers_page();
+        let owes = !self.removed && !self.menu_blocks_commit_focus() && self.overlay_covers_page();
         if owes {
             self.owed_page_focus.0 = Some(tab.clone());
         }
