@@ -1,4 +1,4 @@
-use super::{RECOVERY_SESSION, SessionFiles, usable_session};
+use super::{LoadReport, RECOVERY_SESSION, SessionFiles, SessionSource, usable_session};
 use crate::model::Millis;
 use crate::persistence::{DataDir, Limits, PersistError};
 
@@ -27,6 +27,12 @@ pub(super) fn read_problem(dir: &DataDir, problem: &PersistError) -> &'static st
         PersistError::Json(problem) => problem.code(),
         problem if dir.is_locked(problem) => LOCKED,
         _ => "unreadable",
+    }
+}
+
+impl LoadReport {
+    pub(crate) fn opened_another_file(&self) -> bool {
+        self.problem.is_some() || matches!(self.source, SessionSource::Backup { .. })
     }
 }
 

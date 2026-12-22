@@ -296,6 +296,7 @@ impl BrowserStore {
             true,
             Some(Arc::clone(files.dir().fence())),
         );
+        shared.queue.lock().session_waiters.session_lacks_this_state = report.opened_another_file();
         let pin_guard = PinGuard::new(Arc::clone(&shared.published.latest().state));
         let worker = Arc::clone(&shared);
         let persister = std::thread::Builder::new()
@@ -894,7 +895,7 @@ fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
     queue.stopped = true;
     queue.saving = false;
     queue.flush_done = queue.flush_requested;
-    queue.session_waiters = Default::default();
+    queue.session_waiters.forget_everyone();
     drop(queue);
     if ended.is_err() {
         *shared.last_error.lock() = Some("the save thread stopped".to_owned());
@@ -979,6 +980,10 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         };
         let mut queue = shared.queue.lock();
         queue.saving = false;
+        if dirty.session {
+            queue.session_waiters.session_lacks_this_state =
+                outcome.failed.session || files.saves_beside_the_session();
+        }
         if dirty.downloads && !outcome.failed.downloads {
             queue.download_progress_saved = progress;
         }
@@ -1019,7 +1024,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         }
         let finished = stopping && (!queue.dirty.any() || outcome.failed.any());
         drop(queue);
-        shared.tell_session_waiters(!outcome.failed.session && !files.saves_beside_the_session());
+        shared.tell_session_waiters();
         shared.saved.notify_all();
         if finished {
             return;

@@ -25,6 +25,12 @@ pub(crate) struct DeletedProfile {
     pub containers: Vec<ContainerData>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WhenItCant {
+    SaySo,
+    StaySilent,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum DataLeft {
     Nothing,
@@ -209,6 +215,7 @@ impl AppCoordinator {
     pub(crate) fn finish_profile_deletions(&self) {
         let state = self.store().snapshot();
         let notes = state.persisted.data_to_delete.iter();
+        let already_saved = self.store().loaded_state_is_in_the_session();
         for note in notes.filter(|note| !note.chromium_done) {
             let folder = chromium_profile_folder(&note.data);
             let containers = note.containers.iter().map(|container| ContainerData {
@@ -217,15 +224,24 @@ impl AppCoordinator {
                 container: container.clone(),
                 tabs: Vec::new(),
             });
-            self.delete_saved_profile(DeletedProfile {
+            let deleted = DeletedProfile {
                 containers: containers.collect(),
                 engine: None,
                 note: note.clone(),
-            });
+            };
+            if already_saved {
+                self.delete_saved_profile(deleted);
+            } else {
+                self.delete_once_saved(deleted, WhenItCant::StaySilent);
+            }
         }
     }
 
     pub(crate) fn delete_profile_once_saved(&self, deleted: DeletedProfile) {
+        self.delete_once_saved(deleted, WhenItCant::SaySo);
+    }
+
+    fn delete_once_saved(&self, deleted: DeletedProfile, when_it_cant: WhenItCant) {
         let (tell, mut saves) = mpsc::unbounded();
         self.store().when_session_saved(move |saved| {
             let _ = tell.unbounded_send(saved);
@@ -237,7 +253,7 @@ impl AppCoordinator {
         let me = self.weak();
         self.spawn(async move {
             let mut saves = futures::stream::iter(first).chain(saves);
-            let mut told = false;
+            let mut told = when_it_cant == WhenItCant::StaySilent;
             while let Some(saved) = saves.next().await {
                 let Some(me) = me.upgrade() else {
                     return;

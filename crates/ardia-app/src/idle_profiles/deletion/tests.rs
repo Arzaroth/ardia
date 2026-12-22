@@ -159,6 +159,27 @@ impl Computer {
     }
 
     fn launch(&self, life: &Life) -> Run {
+        self.launch_with(self.open(), life)
+    }
+
+    fn launch_while_locked(&self, life: &Life) -> Option<Run> {
+        let session = self.path("Ardia").join(SESSION);
+        let release = lock(&session)?;
+        let dir = DataDir::without_lock_waits(self.path("Ardia"), is_locked);
+        let store = BrowserStore::open(dir, LoadOptions::default()).unwrap().0;
+        release();
+        Some(self.launch_with(Arc::new(store), life))
+    }
+
+    fn back_up_the_session(&self) {
+        let folder = self.path("Ardia");
+        let session = std::fs::read_to_string(folder.join(SESSION)).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+        let backup = format!("{{\"backupAt\":{now},\"session\":{session}}}");
+        std::fs::write(folder.join("session-backup-99.json"), backup).unwrap();
+    }
+
+    fn launch_with(&self, store: Arc<BrowserStore>, life: &Life) -> Run {
         let listed = self.path("listed");
         if let Ok(folder) = std::fs::read_to_string(&listed)
             && life.step()
@@ -188,12 +209,44 @@ impl Computer {
             }
             Ok(json!({ "deleted": true }))
         });
-        let store = self.open();
         store.hold_saves();
         let app = AppCoordinator::new(store, engine.clone(), CoordinatorConfig::default());
         app.start();
         Run { app, engine }
     }
+}
+
+#[cfg(windows)]
+fn lock(session: &Path) -> Option<Box<dyn FnOnce()>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.read(true).share_mode(0).open(session).unwrap();
+    Some(Box::new(move || drop(file)))
+}
+
+#[cfg(windows)]
+fn is_locked(problem: &std::io::Error) -> bool {
+    problem.raw_os_error() == Some(32)
+}
+
+#[cfg(unix)]
+fn lock(session: &Path) -> Option<Box<dyn FnOnce()>> {
+    use std::os::unix::fs::PermissionsExt;
+    let allow = |session: &Path, mode| {
+        std::fs::set_permissions(session, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(session, 0o000);
+    let session = session.to_path_buf();
+    if std::fs::File::open(&session).is_ok() {
+        allow(&session, 0o600);
+        return None;
+    }
+    Some(Box::new(move || allow(&session, 0o600)))
+}
+
+#[cfg(unix)]
+fn is_locked(problem: &std::io::Error) -> bool {
+    problem.kind() == std::io::ErrorKind::PermissionDenied
 }
 
 struct Run {
@@ -254,6 +307,29 @@ impl Run {
             self.pump();
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn save_a_change(&self) {
+        let store = self.app.store();
+        store.release_saves();
+        let more = Action::CreateProfileAs {
+            id: ProfileId::new("more"),
+            name: "more".into(),
+            color: None,
+            icon: None,
+        };
+        self.app.dispatch_action(more).unwrap();
+        self.pump();
+        assert!(store.flush(WAIT));
+        self.pump();
+    }
+
+    fn asked_to_delete(&self) -> bool {
+        self.engine.take_calls().iter().any(|call| match call {
+            MockCall::ContainerDelete(..) => true,
+            MockCall::Service { name, .. } => name == DELETE_PROFILE_DATA,
+            _ => false,
+        })
     }
 
     fn toasts(&self) -> Vec<String> {
@@ -691,7 +767,7 @@ fn a_failed_save_deletes_nothing_says_so_once_and_tries_again() {
             run.app.store().release_saves();
             run.delete();
             run.wait_for("the message", || !run.toasts().is_empty());
-            run.app.store().flush_soon();
+            assert!(!run.app.store().flush(WAIT));
             run.pump();
             assert_eq!(run.toasts(), [told]);
             assert!(computer.is_whole());
@@ -719,5 +795,78 @@ fn a_failed_save_deletes_nothing_says_so_once_and_tries_again() {
                 assert!(check_after_a_kill(&computer, "the save never worked"));
             }
         }
+    }
+}
+
+#[test]
+fn a_profile_deleted_after_a_lock_is_back_with_its_data_even_after_a_second_lock() {
+    let _scope = ControlScope::isolated();
+    let forever = Life::of(FOREVER);
+    for shared in shared_or_not() {
+        let computer = Computer::new(shared);
+        computer.back_up_the_session();
+
+        let Some(run) = computer.launch_while_locked(&forever) else {
+            return;
+        };
+        assert!(run.app.store().snapshot().profiles.contains_key(&side()));
+        run.app.store().release_saves();
+        run.delete();
+        run.wait_for("the message", || !run.toasts().is_empty());
+        assert!(run.app.store().flush(WAIT));
+        run.pump();
+        assert!(computer.is_whole() && !run.asked_to_delete());
+        run.die();
+
+        let run = computer.launch_while_locked(&forever).unwrap();
+        let state = run.app.store().snapshot();
+        assert!(!state.profiles.contains_key(&side()));
+        assert_eq!(state.persisted.data_to_delete.len(), 1);
+        run.pump();
+        run.save_a_change();
+        assert!(computer.is_whole() && !run.asked_to_delete());
+        assert_eq!(run.toasts(), Vec::<String>::new());
+        run.die();
+
+        let run = computer.launch(&forever);
+        run.live(&computer, &forever);
+        run.die();
+        let saved = computer.saved();
+        assert!(saved.profiles.contains_key(&side()));
+        assert!(saved.persisted.data_to_delete.is_empty());
+        assert!(computer.is_whole());
+    }
+}
+
+#[test]
+fn a_deletion_noted_beside_a_damaged_session_ends_once_the_session_has_it() {
+    let _scope = ControlScope::isolated();
+    let forever = Life::of(FOREVER);
+    for shared in shared_or_not() {
+        let computer = Computer::new(shared);
+        let store = computer.open();
+        store
+            .dispatch(Action::DeleteProfile { profile: side() })
+            .unwrap();
+        assert!(store.flush(WAIT));
+        drop(store);
+        let folder = computer.path("Ardia");
+        std::fs::rename(folder.join(SESSION), folder.join("session-recovery.json")).unwrap();
+        std::fs::write(folder.join(SESSION), "{ cut").unwrap();
+
+        let run = computer.launch(&forever);
+        run.pump();
+        assert!(computer.is_whole() && !run.asked_to_delete());
+        run.save_a_change();
+        run.wait_for("the deletion", || {
+            run.live(&computer, &forever);
+            computer.is_gone()
+        });
+        run.live(&computer, &forever);
+        assert_eq!(run.toasts(), Vec::<String>::new());
+        run.die();
+        let saved = computer.saved();
+        assert!(!saved.profiles.contains_key(&side()));
+        assert!(saved.persisted.data_to_delete.is_empty());
     }
 }

@@ -290,3 +290,59 @@ fn a_save_beside_a_session_that_was_locked_does_not_count_as_saved() {
         assert_eq!(root.join(RECOVERY).exists(), locked);
     }
 }
+
+#[test]
+fn a_question_after_a_save_beside_the_session_hears_that_the_session_lacks_it() {
+    if locks().is_empty() {
+        return;
+    }
+    let wait = Duration::from_secs(20);
+    for locked in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(SESSION), saved_session("newest")).unwrap();
+        let release = locked.then(|| (locks()[0].0)(&root.join(SESSION)));
+        let (store, _) = BrowserStore::open(without_waiting(root), Default::default()).unwrap();
+        if let Some(release) = release {
+            release();
+        }
+        let open_window = Action::OpenWindow {
+            kind: crate::windows::WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        };
+        store.dispatch(open_window).unwrap();
+        assert!(store.flush(wait));
+        assert!(!store.has_unsaved_changes());
+        assert_eq!(root.join(RECOVERY).exists(), locked);
+        let (told, heard) = std::sync::mpsc::channel();
+        store.when_session_saved(move |saved| {
+            let _ = told.send(saved);
+        });
+        assert_eq!(heard.try_recv(), Ok(!locked), "locked: {locked}");
+    }
+}
+
+#[test]
+fn a_launch_that_opened_the_recovery_file_says_the_session_lacks_this_state() {
+    if locks().is_empty() {
+        return;
+    }
+    for locked in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(SESSION), saved_session("newest")).unwrap();
+        std::fs::write(root.join(RECOVERY), saved_session("beside")).unwrap();
+        let release = locked.then(|| (locks()[0].0)(&root.join(SESSION)));
+        let (store, _) = BrowserStore::open(without_waiting(root), Default::default()).unwrap();
+        if let Some(release) = release {
+            release();
+        }
+        let (told, heard) = std::sync::mpsc::channel();
+        store.when_session_saved(move |saved| {
+            let _ = told.send(saved);
+        });
+        assert_eq!(heard.try_recv(), Ok(!locked), "locked: {locked}");
+    }
+}

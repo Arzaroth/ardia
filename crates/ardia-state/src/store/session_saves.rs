@@ -9,22 +9,28 @@ struct Waiter {
 pub(super) struct SessionWaiters {
     started: u64,
     waiting: Vec<Waiter>,
+    pub(super) session_lacks_this_state: bool,
 }
 
 impl SessionWaiters {
     pub(super) fn save_started(&mut self) {
         self.started += 1;
     }
+
+    pub(super) fn forget_everyone(&mut self) {
+        self.waiting.clear();
+    }
 }
 
 impl Shared {
-    pub(super) fn tell_session_waiters(&self, saved: bool) {
-        let (mut due, waiting): (Vec<_>, Vec<_>) = {
+    pub(super) fn tell_session_waiters(&self) {
+        let (saved, (mut due, waiting)): (_, (Vec<_>, Vec<_>)) = {
             let waiters = &mut self.queue.lock().session_waiters;
             let started = waiters.started;
-            std::mem::take(&mut waiters.waiting)
+            let split = std::mem::take(&mut waiters.waiting)
                 .into_iter()
-                .partition(|waiter| waiter.after <= started)
+                .partition(|waiter| waiter.after <= started);
+            (!waiters.session_lacks_this_state, split)
         };
         for waiter in &mut due {
             (waiter.told)(saved);
@@ -38,6 +44,15 @@ impl Shared {
 }
 
 impl BrowserStore {
+    pub fn loaded_state_is_in_the_session(&self) -> bool {
+        !self
+            .shared
+            .queue
+            .lock()
+            .session_waiters
+            .session_lacks_this_state
+    }
+
     pub fn when_session_saved(&self, mut told: impl FnMut(bool) + Send + 'static) {
         if !self.shared.persists {
             return told(true);
@@ -50,8 +65,14 @@ impl BrowserStore {
             (true, _) => queue.session_waiters.started + 1,
             (false, true) => queue.session_waiters.started,
             (false, false) => {
+                let saved = !queue.session_waiters.session_lacks_this_state;
                 drop(queue);
-                return told(true);
+                told(saved);
+                if saved {
+                    return;
+                }
+                queue = self.shared.queue.lock();
+                queue.session_waiters.started
             }
         };
         queue.flush_requested += u64::from(queue.dirty.session);
