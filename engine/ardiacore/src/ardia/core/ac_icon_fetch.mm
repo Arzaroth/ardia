@@ -14,14 +14,9 @@
 #include "chrome/browser/ardia/ac_image_fetch.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
-#include "content/public/browser/storage_partition.h"
 #include "net/base/mime_sniffer.h"
-#include "net/base/net_errors.h"
-#include "net/http/http_response_headers.h"
 #include "ardia/core/ardiacore_internal.h"
-#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
-#include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/mime_util/mime_util.h"
 #include "url/gurl.h"
 
@@ -333,8 +328,12 @@ class IconFetch : public ProfileObserver {
   static void Start(Profile* profile,
                     const GURL& url,
                     size_t max_bytes,
+                    std::optional<ardia::ImagePage> page,
                     void (^completion)(NSData* _Nullable)) {
-    (new IconFetch(profile, completion))->Load(profile, url, max_bytes);
+    IconFetch* fetch = new IconFetch(profile, completion);
+    fetch->load_.Start(
+        profile, url, max_bytes, std::move(page),
+        base::BindOnce(&IconFetch::OnLoaded, base::Unretained(fetch)));
   }
 
   IconFetch(const IconFetch&) = delete;
@@ -347,25 +346,8 @@ class IconFetch : public ProfileObserver {
   }
   ~IconFetch() override = default;
 
-  void Load(Profile* profile, const GURL& url, size_t max_bytes) {
-    loader_ = ardia::CreatePublicImageLoader(
-        url, base::BindRepeating(&IconFetch::OnRedirectRefused,
-                                 base::Unretained(this)));
-    loader_->DownloadToString(
-        profile->GetDefaultStoragePartition()
-            ->GetURLLoaderFactoryForBrowserProcess()
-            .get(),
-        base::BindOnce(&IconFetch::OnLoaded, base::Unretained(this)),
-        max_bytes);
-  }
-
-  void OnRedirectRefused() { Finish(nil); }
-
-  void OnLoaded(std::optional<std::string> body) {
-    const network::mojom::URLResponseHead* head = loader_->ResponseInfo();
-    const bool ok = loader_->NetError() == net::OK && body && head &&
-                    head->headers && head->headers->response_code() == 200 &&
-                    IsIconBody(*body, head->mime_type);
+  void OnLoaded(std::optional<std::string> body, std::string mime_type) {
+    const bool ok = body && IsIconBody(*body, mime_type);
     Finish(ok ? [NSData dataWithBytes:body->data() length:body->size()] : nil);
   }
 
@@ -380,7 +362,7 @@ class IconFetch : public ProfileObserver {
   }
 
   void (^completion_)(NSData* _Nullable);
-  std::unique_ptr<network::SimpleURLLoader> loader_;
+  ardia::ImageLoad load_;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
 };
 
@@ -391,6 +373,28 @@ class IconFetch : public ProfileObserver {
 - (void)fetchIcon:(NSString*)url
          maxBytes:(NSUInteger)maxBytes
        completion:(void (^)(NSData* _Nullable body))completion {
+  [self fetchImage:url
+          maxBytes:maxBytes
+              page:std::nullopt
+        completion:completion];
+}
+
+- (void)fetchArtwork:(NSString*)url
+            maxBytes:(NSUInteger)maxBytes
+                 tab:(ArdiaCoreTab*)tab
+              origin:(NSString*)origin
+          completion:(void (^)(NSData* _Nullable body))completion {
+  [self fetchImage:url
+          maxBytes:maxBytes
+              page:ardia::ImagePage(tab.contents,
+                                    base::SysNSStringToUTF8(origin ?: @""))
+        completion:completion];
+}
+
+- (void)fetchImage:(NSString*)url
+          maxBytes:(NSUInteger)maxBytes
+              page:(std::optional<ardia::ImagePage>)page
+        completion:(void (^)(NSData* _Nullable body))completion {
   const GURL target(base::SysNSStringToUTF8(url ?: @""));
   Profile* profile = self.chromeProfile;
   if (!profile || ardiacore::IsProfileDying(profile) ||
@@ -404,7 +408,7 @@ class IconFetch : public ProfileObserver {
       profile, target,
       std::min<size_t>(maxBytes,
                        network::SimpleURLLoader::kMaxBoundedStringDownloadSize),
-      completion);
+      std::move(page), completion);
 }
 
 @end

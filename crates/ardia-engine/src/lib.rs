@@ -29,7 +29,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 pub use bridge_event::LinkActivation;
-pub use capture::{CaptureArea, CaptureFrame, CapturedImage};
+pub use capture::{CaptureArea, CaptureFrame, CapturedImage, ImageSource};
 pub use commands::{
     EngineQuery, GlobalCommand, ProfileCommand, TabAction, TabCommand, WindowCommand,
 };
@@ -116,7 +116,7 @@ pub trait BrowserEngine {
     fn fetch_icon(
         &self,
         profile: EngineProfileId,
-        url: &str,
+        image: ImageSource<'_>,
         max_bytes: usize,
     ) -> Reply<Option<Vec<u8>>>;
     fn clear_browsing_data(

@@ -3269,9 +3269,19 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
                     }];
     } else if ([op isEqualToString:@"fetchIcon"]) {
       const int64_t maxBytes = Integer(args, @"maxBytes", 0, 1LL << 40);
-      [profile fetchIcon:Str(args, @"url")
-                maxBytes:(NSUInteger)maxBytes
-              completion:^(NSData *body) { [done finishBytes:body]; }];
+      void (^finish)(NSData *) = ^(NSData *body) { [done finishBytes:body]; };
+      ArdiaCoreTab *tab = args[@"tab"] ? TabFor(Ident(args, @"tab")) : nil;
+      if (args[@"tab"] && !tab) {
+        finish(nil);
+      } else if (tab && [profile respondsToSelector:@selector(fetchArtwork:maxBytes:tab:origin:completion:)]) {
+        [profile fetchArtwork:Str(args, @"url")
+                     maxBytes:(NSUInteger)maxBytes
+                          tab:tab
+                       origin:Str(args, @"origin")
+                   completion:finish];
+      } else {
+        [profile fetchIcon:Str(args, @"url") maxBytes:(NSUInteger)maxBytes completion:finish];
+      }
     } else {
       Bad(@"unknown profile request");
     }

@@ -43,17 +43,12 @@
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/spare_render_process_host_manager.h"
-#include "content/public/browser/storage_partition.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
 #include "net/base/mime_sniffer.h"
-#include "net/base/net_errors.h"
-#include "net/http/http_response_headers.h"
-#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
-#include "services/network/public/mojom/url_response_head.mojom.h"
 #include "skia/ext/image_operations.h"
 #include "third_party/blink/public/common/mime_util/mime_util.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -917,11 +912,14 @@ class DesktopIconFetch : public ProfileObserver {
   static void Start(Profile* profile,
                     const GURL& url,
                     size_t max_bytes,
+                    std::optional<ardia::ImagePage> page,
                     DesktopProfileOpReply done,
                     base::RepeatingCallback<bool()> is_shutting_down) {
-    (new DesktopIconFetch(profile, max_bytes, std::move(done),
-                          std::move(is_shutting_down)))
-        ->Load(profile, url);
+    auto* fetch = new DesktopIconFetch(profile, max_bytes, std::move(done),
+                                       std::move(is_shutting_down));
+    fetch->load_.Start(
+        profile, url, max_bytes, std::move(page),
+        base::BindOnce(&DesktopIconFetch::OnLoaded, base::Unretained(fetch)));
   }
 
   DesktopIconFetch(const DesktopIconFetch&) = delete;
@@ -939,33 +937,9 @@ class DesktopIconFetch : public ProfileObserver {
     observation_.Observe(profile);
   }
 
-  void Load(Profile* profile, const GURL& url) {
-    content::StoragePartition* partition = profile->GetDefaultStoragePartition();
-    scoped_refptr<network::SharedURLLoaderFactory> factory =
-        partition ? partition->GetURLLoaderFactoryForBrowserProcess() : nullptr;
-    if (!factory) {
-      Finish(NoIconDict());
-      return;
-    }
-    loader_ = ardia::CreatePublicImageLoader(
-        url, base::BindRepeating(&DesktopIconFetch::OnRedirectRefused,
-                                 base::Unretained(this)));
-    loader_->DownloadToString(
-        factory.get(),
-        base::BindOnce(&DesktopIconFetch::OnLoaded, base::Unretained(this)),
-        max_bytes_);
-  }
-
-  void OnRedirectRefused() { Finish(NoIconDict()); }
-
-  void OnLoaded(std::optional<std::string> body) {
-    const network::mojom::URLResponseHead* head =
-        loader_ ? loader_->ResponseInfo() : nullptr;
-    const bool ok = !(is_shutting_down_ && is_shutting_down_.Run()) &&
-                    loader_ && loader_->NetError() == net::OK && body && head &&
-                    head->headers && head->headers->response_code() == 200 &&
-                    IsIconBody(*body, head->mime_type);
-    loader_.reset();
+  void OnLoaded(std::optional<std::string> body, std::string mime_type) {
+    const bool ok = !(is_shutting_down_ && is_shutting_down_.Run()) && body &&
+                    IsIconBody(*body, mime_type);
     if (!ok) {
       Finish(NoIconDict());
       return;
@@ -1079,7 +1053,7 @@ class DesktopIconFetch : public ProfileObserver {
   const size_t max_bytes_;
   DesktopProfileOpReply done_;
   base::RepeatingCallback<bool()> is_shutting_down_;
-  std::unique_ptr<network::SimpleURLLoader> loader_;
+  ardia::ImageLoad load_;
   ImageDecoderImpl decoder_;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
   base::WeakPtrFactory<DesktopIconFetch> weak_factory_{this};
@@ -1087,6 +1061,7 @@ class DesktopIconFetch : public ProfileObserver {
 
 void StartDesktopIconFetch(GURL target,
                            size_t max_bytes,
+                           std::optional<ardia::ImagePage> page,
                            DesktopProfileOpReply done,
                            base::RepeatingCallback<bool()> is_shutting_down,
                            Profile* profile) {
@@ -1095,8 +1070,8 @@ void StartDesktopIconFetch(GURL target,
     std::move(done).Run(NoIconDict());
     return;
   }
-  DesktopIconFetch::Start(profile, target, max_bytes, std::move(done),
-                          std::move(is_shutting_down));
+  DesktopIconFetch::Start(profile, target, max_bytes, std::move(page),
+                          std::move(done), std::move(is_shutting_down));
 }
 
 }
@@ -1243,10 +1218,17 @@ void DispatchDesktopProfileOp(const base::DictValue& args,
     }
     const size_t limit = std::min<size_t>(
         *max_bytes, network::SimpleURLLoader::kMaxBoundedStringDownloadSize);
+    std::optional<ardia::ImagePage> page;
+    if (args.contains("key")) {
+      page.emplace(options.find_tab
+                       ? options.find_tab.Run(StringArg(args, "key"))
+                       : nullptr,
+                   StringArg(args, "origin"));
+    }
     ResolveDesktopProfile(
         profile, false,
-        base::BindOnce(&StartDesktopIconFetch, target, limit, std::move(done),
-                       std::move(options.is_shutting_down)),
+        base::BindOnce(&StartDesktopIconFetch, target, limit, std::move(page),
+                       std::move(done), std::move(options.is_shutting_down)),
         std::move(options.profile_directory));
     return;
   }

@@ -462,7 +462,7 @@ pub fn time_bar(
 
 pub fn artwork(c: &Chrome, tab: &Tab, session: &Session) -> Option<Arc<gpui::Image>> {
     let url = session.now.artwork.as_deref()?;
-    c.host.media_artwork(&tab.profile_id, url)
+    c.host.media_artwork(&tab.id, url)
 }
 
 fn art_fade(url: &str) -> f32 {

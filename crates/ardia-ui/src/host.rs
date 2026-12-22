@@ -449,7 +449,7 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn choose_sidebar_player(&self, _window_id: &WindowId, _profile_id: &ProfileId, _tab: TabId) {}
 
-    fn media_artwork(&self, _profile: &ProfileId, _url: &str) -> Option<Arc<Image>> {
+    fn media_artwork(&self, _tab: &TabId, _url: &str) -> Option<Arc<Image>> {
         None
     }
 

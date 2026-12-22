@@ -2942,6 +2942,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
           return !host || host->library_stopped_ || host->quit_committed_;
         },
         weak_factory_.GetWeakPtr());
+    options.find_tab = base::BindRepeating(
+        [](base::WeakPtr<LinuxAppHost> host,
+           const std::string& key) -> content::WebContents* {
+          return host ? host->FindTab(key) : nullptr;
+        },
+        weak_factory_.GetWeakPtr());
     options.service_call = base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host,
            std::shared_ptr<AppReply> shared_reply, std::string_view service,

@@ -273,6 +273,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   mojo::Receiver<media_session::mojom::MediaSessionObserver>
       media_session_receiver_{this};
   desktop_media::DesktopMediaSessionSample media_session_sample_;
+  std::string artwork_origin_;
   std::optional<media_session::MediaPosition> media_position_;
   std::optional<desktop_media::DesktopNowPlaying> last_now_playing_;
   std::string last_visible_url_;

@@ -1210,22 +1210,18 @@ impl BrowserEngine for MacEngine {
     fn fetch_icon(
         &self,
         profile: EngineProfileId,
-        url: &str,
+        image: crate::ImageSource<'_>,
         max_bytes: usize,
     ) -> Reply<Option<Vec<u8>>> {
-        self.profile_async(
-            profile,
-            &json!({ "op": "fetchIcon", "url": url, "maxBytes": max_bytes }),
-            |completion| {
-                let bytes = completion.bytes.clone();
-                let found: bool = field(&payload(completion)?, "bytes")?;
-                Ok(if found {
-                    Some(bytes.unwrap_or_default())
-                } else {
-                    None
-                })
-            },
-        )
+        self.profile_async(profile, &image.request(max_bytes), |completion| {
+            let bytes = completion.bytes.clone();
+            let found: bool = field(&payload(completion)?, "bytes")?;
+            Ok(if found {
+                Some(bytes.unwrap_or_default())
+            } else {
+                None
+            })
+        })
     }
 
     fn create_window(&self, frame: Rect) -> EngineResult<EngineWindowId> {

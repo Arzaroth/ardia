@@ -1,6 +1,8 @@
-use base64::Engine as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+#[path = "desktop_ops/images.rs"]
+mod images;
 
 use super::*;
 use crate::wire_engine::{field_desktop as field, kept_by, typed_desktop as typed};
@@ -482,39 +484,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             "sleepIdleProfile",
             self.now("profile.op", self.profile_target(profile, payload))?,
         )
-    }
-
-    pub(super) fn fetch_icon_op(
-        &self,
-        profile: EngineProfileId,
-        url: &str,
-        max_bytes: usize,
-    ) -> Reply<Option<Vec<u8>>> {
-        let mut payload = op("fetchIcon");
-        payload["url"] = json!(url);
-        payload["maxBytes"] = json!(max_bytes);
-        let target = self.profile_target(profile, payload);
-        let decode = move |answer: Value| {
-            if !field::<bool>("fetchIcon", &answer, "bytes")? {
-                return Ok(None);
-            }
-            let data: String = field("fetchIcon", &answer, "data")?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data.as_bytes())
-                .map_err(|e| EngineError::BadReply(format!("fetchIcon: {e}")))?;
-            if bytes.len() > max_bytes {
-                return Err(EngineError::BadReply(format!(
-                    "fetchIcon sent {} bytes, over the {max_bytes} asked for",
-                    bytes.len()
-                )));
-            }
-            Ok(Some(bytes))
-        };
-        if self.supports_shared_profile_ops() {
-            self.later_on_any_engine("profile.op", target, decode)
-        } else {
-            self.later("profile.op", target, decode)
-        }
     }
 
     pub(super) fn window_op_command(
@@ -1394,18 +1363,36 @@ mod tests {
         );
         assert_eq!(
             s.engine
-                .fetch_icon(s.profile, "https://a.test/i.png", 8)
+                .fetch_icon(s.profile, "https://a.test/i.png".into(), 8)
                 .block()
                 .unwrap(),
             Some(vec![1, 2, 3])
         );
         assert!(
             s.engine
-                .fetch_icon(s.profile, "https://a.test/i.png", 2)
+                .fetch_icon(s.profile, "https://a.test/i.png".into(), 2)
                 .block()
                 .is_err(),
             "an icon over the limit is refused"
         );
+        let artwork = |tab| crate::ImageSource {
+            url: "http://nas/a.png",
+            page: Some((tab, "http://nas")),
+        };
+        assert_eq!(
+            s.engine.fetch_icon(s.profile, artwork(s.tab), 8).block(),
+            Ok(Some(vec![1, 2, 3]))
+        );
+        let key = key_of(&s);
+        let sent = json!({ "op": "fetchIcon", "profile": "Work", "url": "http://nas/a.png", "maxBytes": 8, "key": key, "origin": "http://nas" });
+        assert_eq!(last(&s.host).1, sent);
+        let closed = EngineTabId::from_raw(999).unwrap();
+        let calls = s.host.calls.lock().len();
+        assert_eq!(
+            s.engine.fetch_icon(s.profile, artwork(closed), 8).block(),
+            Ok(None)
+        );
+        assert_eq!(s.host.calls.lock().len(), calls, "no request at all");
         answer(&s.host, "tab.op nativeView", json!({ "handle": "4096" }));
         assert_eq!(
             s.engine
@@ -1739,7 +1726,7 @@ mod tests {
             );
             assert_eq!(
                 s.engine
-                    .fetch_icon(s.profile, "https://a.test/i.png", 8)
+                    .fetch_icon(s.profile, "https://a.test/i.png".into(), 8)
                     .block()
                     .unwrap(),
                 Some(vec![1, 2, 3])
@@ -1973,7 +1960,7 @@ mod tests {
         assert_eq!(v2.engine.unsupported_ops(), 2);
         assert!(matches!(
             v2.engine
-                .fetch_icon(v2.profile, "https://ardia.dev/icon.png", 1024)
+                .fetch_icon(v2.profile, "https://ardia.dev/icon.png".into(), 1024)
                 .block(),
             Err(EngineError::Unsupported(_))
         ));

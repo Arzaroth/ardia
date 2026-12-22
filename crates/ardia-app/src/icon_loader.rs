@@ -205,7 +205,7 @@ impl AppCoordinator {
             self.next_icon_fetch();
             return;
         };
-        let reply = engine.fetch_icon(engine_profile, url, favicons::MAX_ICON_BYTES);
+        let reply = engine.fetch_icon(engine_profile, url.into(), favicons::MAX_ICON_BYTES);
         let me = self.weak();
         let url = url.to_owned();
         self.spawn(async move {

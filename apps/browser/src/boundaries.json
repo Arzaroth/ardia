@@ -478,11 +478,13 @@
     {
       "id": "gpui-media:artwork",
       "source": "page",
-      "guard": "crates/ardia-app/src/media_artwork.rs: a page's Media Session artwork or video poster address is only fetched when it is plain http(s) under 2048 bytes (favicons::is_remote), through the engine's public-web image fetch (the shared:public-image-fetch row) capped at 2 MiB; decode_artwork refuses empty, oversized and SVG bytes and decodes only through web_image::thumbnail (4096 px source limit, 256 px out) on a worker thread; at most 4 fetches run, at most 32 images are kept in all (keyed by profile and address, oldest dropped first), and a failed address waits 2 minutes before another try",
+      "guard": "crates/ardia-app/src/media_artwork.rs: a page's Media Session artwork or video poster address is only fetched when it is plain http(s) under 2048 bytes (favicons::is_remote), through the engine's public-web image fetch (the shared:public-image-fetch row) capped at 2 MiB; decode_artwork refuses empty, oversized and SVG bytes and decodes only through web_image::thumbnail (4096 px source limit, 256 px out) on a worker thread; at most 4 fetches run, at most 32 images are kept in all (keyed by profile and address, oldest dropped first), and a failed address waits 2 minutes before the same page tries again. A request and a failure belong to one page (tab, visit and origin), so an answer that arrives after its page has left is dropped and a refusal never blocks another page; a page can show an image another page of its profile already loaded, which makes no request and which the page can't read",
       "detected": false,
       "checks": [
         "crates/ardia-app/src/media_artwork.rs#fn hostile_artwork_bytes_are_refused",
-        "crates/ardia-app/src/media_artwork.rs#fn the_cache_and_its_fetches_stay_bounded"
+        "crates/ardia-app/src/media_artwork.rs#fn the_cache_and_its_fetches_stay_bounded",
+        "crates/ardia-app/src/media_artwork.rs#fn a_page_that_left_keeps_what_had_loaded_and_drops_what_had_not",
+        "crates/ardia-app/src/media_artwork.rs#fn a_refusal_belongs_to_the_page_that_asked"
       ]
     },
     {
@@ -3991,20 +3993,35 @@
     {
       "id": "shared:public-image-fetch",
       "source": "page",
-      "guard": "CreatePublicImageLoader (ac_image_fetch.cc) makes the request for every icon, artwork and notification icon fetchIcon downloads on macOS, Windows and Linux. The request carries a public ClientSecurityState with LocalNetworkAccessRequestPolicy::kBlock, so Chromium refuses a private, local or loopback address when it connects, on each redirect too, before any request is sent; a redirect may only go to https, or from http to http; and CredentialsMode::kOmitBug_775438_Workaround sends no cookies, HTTP auth or client certificate. Through a proxy Chromium can't see the final address, as for pages",
+      "guard": "ImageLoad (ac_image_fetch.cc) makes the request for every icon, artwork and notification icon fetchIcon downloads on macOS, Windows and Linux. The request carries a public ClientSecurityState with LocalNetworkAccessRequestPolicy::kBlock (artwork may carry the live page's own address space, the shared:page-artwork row), so Chromium refuses a private, local or loopback address when it connects, on each redirect too, before any request is sent; a redirect may only go to https, or from http to http; and CredentialsMode::kOmitBug_775438_Workaround sends no cookies, HTTP auth or client certificate. Through a proxy Chromium can't see the final address, as for pages",
       "checks": [
         "engine/chromium/src/chrome/browser/ardia/ac_image_fetch.cc#MayFollow",
-        "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#ardia::CreatePublicImageLoader(",
-        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc#ardia::CreatePublicImageLoader(",
+        "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#ardia::ImageLoad load_;",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc#ardia::ImageLoad load_;",
         "engine/chromium/src/chrome/browser/ardia/tests/test_image_fetch.py#test_only_public_addresses_load_and_https_never_becomes_http",
         "engine/chromium/src/chrome/browser/ardia/tests/test_image_fetch.py#test_every_engine_image_request_is_made_by_the_shared_loader"
       ],
       "detected": false
     },
     {
+      "id": "shared:page-artwork",
+      "source": "page",
+      "guard": "ImagePage (ac_image_fetch.cc) decides whether artwork a page names may come from the local network. The app names only a tab and the origin that reported the artwork; the address space comes from the tab's live primary page, as the most public of its http and https frames, each read with network::CalculateResourceAddressSpace from the address its document came from. A frame a service worker answered counts by its own address alone (network::GetAddressSpaceFromUrl: localhost, a .local name or an IP address, never what the worker inherited), and as public when that says nothing. A frame that came through a proxy, an error page, a frame without a response, any other scheme, a page that is still loading or an unknown address counts as public. A closed or crashed tab, a tab of another profile, a page that has navigated or an origin no web frame of the page has makes no request at all, and a redirect or an answer after the page has gone ends the download",
+      "checks": [
+        "engine/chromium/src/chrome/browser/ardia/ac_image_fetch.cc#ImagePage::AddressSpaceIn",
+        "engine/chromium/src/chrome/browser/ardia/ac_image_fetch.cc#ImagePage::IsGone",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_image_fetch.py#test_a_local_page_reaches_its_own_network_and_anything_unexpected_is_public",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_image_fetch.py#test_a_page_that_navigated_gets_no_late_image_and_no_further_request",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_image_fetch.py#test_a_closed_tab_makes_no_request",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_image_fetch.py#test_a_tab_in_another_profile_makes_no_request",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_image_fetch.py#test_a_caller_can_name_a_tab_but_never_an_address_space"
+      ],
+      "detected": false
+    },
+    {
       "id": "desktop:profile-ops-flags-and-icon-fetch",
       "source": "page",
-      "guard": "Desktop GPUI profile.op (ac_desktop_profile_ops.cc, shared by Linux and Windows) validates profile directory names through ParseDesktopProfile before any lookup, restricts setFlag to IsKnownDesktopProfileFlag (passwordsOffered, addressesAutofilled, cardsAutofilled, preloadPages) with a boolean value, refuses off-the-record targets on load, and on fetchIcon validates maxBytes (OptionalMaxBytesArg, capped at SimpleURLLoader::kMaxBoundedStringDownloadSize), allows only HTTP/HTTPS URLs through CreatePublicImageLoader (the shared:public-image-fetch row), cancels on profile destruction via ProfileObserver and shutdown, sniffs image MIME types and SVG root markup (IsIconBody), and decodes AVIF and WebP bodies asynchronously through Chromium's sandboxed ImageDecoderImpl before downscaling to 512 px and re-encoding to PNG off the UI thread (EncodeDecodedBitmap, rejecting empty/null bitmaps, dimensions above kMaxDecodedIconSide = 4096 px, and PNG outputs over max_bytes_) rather than returning raw AVIF or WebP bytes. Windows EngineCall (api.cc) only normalizes absolute profile paths whose basename is Default or a canonical Ardia profile encoding",
+      "guard": "Desktop GPUI profile.op (ac_desktop_profile_ops.cc, shared by Linux and Windows) validates profile directory names through ParseDesktopProfile before any lookup, restricts setFlag to IsKnownDesktopProfileFlag (passwordsOffered, addressesAutofilled, cardsAutofilled, preloadPages) with a boolean value, refuses off-the-record targets on load, and on fetchIcon validates maxBytes (OptionalMaxBytesArg, capped at SimpleURLLoader::kMaxBoundedStringDownloadSize), allows only HTTP/HTTPS URLs through ImageLoad (the shared:public-image-fetch row), cancels on profile destruction via ProfileObserver and shutdown, sniffs image MIME types and SVG root markup (IsIconBody), and decodes AVIF and WebP bodies asynchronously through Chromium's sandboxed ImageDecoderImpl before downscaling to 512 px and re-encoding to PNG off the UI thread (EncodeDecodedBitmap, rejecting empty/null bitmaps, dimensions above kMaxDecodedIconSide = 4096 px, and PNG outputs over max_bytes_) rather than returning raw AVIF or WebP bytes. Windows EngineCall (api.cc) only normalizes absolute profile paths whose basename is Default or a canonical Ardia profile encoding",
       "checks": [
         "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc#IsKnownDesktopProfileFlag",
         "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc#OptionalMaxBytesArg",

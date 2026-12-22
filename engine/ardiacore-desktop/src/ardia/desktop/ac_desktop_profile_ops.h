@@ -20,6 +20,10 @@
 class Profile;
 class ProfileManager;
 
+namespace content {
+class WebContents;
+}
+
 namespace ardia::desktop {
 
 using ProfileDirectoryFn = base::RepeatingCallback<std::optional<std::string>(
@@ -64,6 +68,7 @@ struct DesktopProfileOpOptions {
   DesktopProfileServiceCall service_call;
   base::RepeatingCallback<void(std::string_view)> release_session;
   base::RepeatingCallback<bool()> is_shutting_down;
+  base::RepeatingCallback<content::WebContents*(const std::string&)> find_tab;
 };
 
 bool SafeProfileDirectoryComponent(std::string_view name);

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 mod capture_fixtures;
 mod extension_tabs;
+mod images;
 pub mod navigation;
 mod page_chrome;
 mod services;
@@ -148,8 +149,7 @@ struct MockState {
     refuses_terminate_answers: bool,
     refuses_prompt_answers: bool,
     refuses_download_answers: bool,
-    icons: HashMap<String, Vec<u8>>,
-    icon_fetches: Vec<(EngineProfileId, String)>,
+    images: images::MockImages,
     cli_holds: Vec<CliHold>,
     soft_keeps: BTreeMap<EngineTabId, Vec<i32>>,
     lacks_sleep_if_unused: bool,
@@ -822,14 +822,6 @@ impl MockBrowserEngine {
         }
     }
 
-    pub fn set_icon(&self, url: &str, bytes: Vec<u8>) {
-        self.state.lock().icons.insert(url.to_owned(), bytes);
-    }
-
-    pub fn icon_fetches(&self) -> Vec<(EngineProfileId, String)> {
-        self.state.lock().icon_fetches.clone()
-    }
-
     pub fn redirect(&self, from: &str, to: &str) {
         self.state
             .lock()
@@ -1461,23 +1453,10 @@ impl BrowserEngine for MockBrowserEngine {
     fn fetch_icon(
         &self,
         profile: EngineProfileId,
-        url: &str,
+        image: crate::ImageSource<'_>,
         max_bytes: usize,
     ) -> Reply<Option<Vec<u8>>> {
-        let mut state = self.state.lock();
-        if let Err(error) = state.profile(profile) {
-            return Reply::err(error);
-        }
-        state.icon_fetches.push((profile, url.to_owned()));
-        if let Some(icon) = state.icons.get(url) {
-            return Reply::ok((icon.len() <= max_bytes).then(|| icon.clone()));
-        }
-        let icon: Vec<u8> = b"\x89PNG\r\n\x1a\nmock"
-            .iter()
-            .copied()
-            .chain(url.bytes())
-            .collect();
-        Reply::ok((icon.len() <= max_bytes).then_some(icon))
+        self.fetch_image(profile, image, max_bytes)
     }
 
     fn clear_browsing_data(
@@ -3469,9 +3448,9 @@ mod tests {
     fn icons_can_be_scripted_and_fetches_are_logged() {
         let (engine, _, profile) = engine_with_window();
         engine.set_icon("https://i.example/a.png", vec![1, 2, 3]);
-        let mut scripted = engine.fetch_icon(profile, "https://i.example/a.png", 10);
+        let mut scripted = engine.fetch_icon(profile, "https://i.example/a.png".into(), 10);
         assert_eq!(scripted.try_take(), Some(Ok(Some(vec![1, 2, 3]))));
-        let mut capped = engine.fetch_icon(profile, "https://i.example/a.png", 2);
+        let mut capped = engine.fetch_icon(profile, "https://i.example/a.png".into(), 2);
         assert_eq!(capped.try_take(), Some(Ok(None)));
         assert_eq!(engine.icon_fetches().len(), 2);
     }

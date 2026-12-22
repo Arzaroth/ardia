@@ -521,7 +521,7 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `loadComponentExtension` | `profile.op` | `path` | `{id}` or null | `load_component_extension`; the one op also sent to a v1 engine, and the Windows host serves it ahead of v2 (`profile_ops.cc`), loading only a folder under the launcher's `Resources\Extensions`; the Linux host loads only a folder whose canonical path sits under the launcher's `Resources/Extensions` (`ac_linux_app_host.cc`, `ac_linux_component_extension_policy.h`), hands Chromium the manifest it checked, and answers `{id}` only once that id is enabled from that folder |
 | `sleepIdleProfile` | `profile.op` | `tabs` (keys) | reason or null | `sleep_idle_profile` |
 | `unloadIdleProfile` | `profile.op` | none | outcome string | `unload_idle_profile` |
-| `fetchIcon` | `profile.op` | `url, maxBytes` | `{bytes}` with base64 `data` | `fetch_icon` |
+| `fetchIcon` | `profile.op` | `url, maxBytes`; for artwork also `key, origin` (the tab and the origin that reported it) | `{bytes}` with base64 `data` | `fetch_icon` |
 | `clearBrowsingData` | `profile.op` | `types, sinceMs` | `{ok}` | `clear_browsing_data` |
 | `container_clear` | `profile.op` | `container, types` (`siteData`, `cache`), `since?, until?, origin?` | `{ok}` | `clear_container`; clears the container's partition, limited to the origin's registrable domain when one is given |
 | `container_delete` | `profile.op` | `container` | `{ok}` | `delete_container`; obliterates the container's partition domain (a loaded partition is wiped in place) |

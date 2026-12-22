@@ -1873,6 +1873,7 @@ struct Value {
 
 class DictValue {
  public:
+  bool contains(std::string_view key) const { return entries_.contains(std::string(key)); }
   void Set(std::string_view key, bool v) { entries_[std::string(key)] = Value(v); }
   void Set(std::string_view key, int v) { entries_[std::string(key)] = Value(v); }
   void Set(std::string_view key, double v) { entries_[std::string(key)] = Value(v); }
@@ -2066,6 +2067,18 @@ bool SniffMimeTypeFromLocalData(std::string_view body, std::string* out) {
 }
 }
 
+namespace content {
+struct WebContents {};
+}
+
+namespace ardia {
+struct ImagePage {
+  ImagePage(content::WebContents* tab, std::string origin) : tab(tab), origin(std::move(origin)) {}
+  content::WebContents* tab;
+  std::string origin;
+};
+}
+
 namespace ardia::desktop {
 
 using ProfileDirectoryFn = base::RepeatingCallback<std::optional<std::string>(std::string_view)>;
@@ -2080,6 +2093,7 @@ struct ParsedDesktopProfile {
 struct DesktopProfileOpOptions {
   ProfileDirectoryFn profile_directory;
   base::RepeatingCallback<bool()> is_shutting_down;
+  base::RepeatingCallback<content::WebContents*(const std::string&)> find_tab;
 };
 
 struct DesktopPrivateSessions {
@@ -2140,8 +2154,10 @@ void ResolveDesktopProfile(std::string_view name,
 }
 
 std::vector<std::pair<std::string, size_t>> g_icon_fetches;
+std::vector<std::optional<ardia::ImagePage>> g_icon_pages;
 void StartDesktopIconFetch(GURL target,
                            size_t max_bytes,
+                           std::optional<ardia::ImagePage> page,
                            DesktopProfileOpReply done,
                            base::RepeatingCallback<bool()>,
                            Profile* profile) {
@@ -2152,6 +2168,7 @@ void StartDesktopIconFetch(GURL target,
     return;
   }
   g_icon_fetches.emplace_back(target.spec, max_bytes);
+  g_icon_pages.push_back(std::move(page));
   base::DictValue d;
   d.Set("bytes", true);
   d.Set("data", "AQID");
@@ -2423,6 +2440,20 @@ int main() {
     assert(*fetched.FindString("data") == "AQID");
     assert(g_icon_fetches.size() == 1);
     assert(g_icon_fetches[0].second == network::SimpleURLLoader::kMaxBoundedStringDownloadSize);
+    assert(!g_icon_pages[0]);
+
+    content::WebContents open_tab;
+    const auto fetch_for = [&](const std::string& key) {
+      base::DictValue artwork = ok_icon;
+      artwork.Set("key", key);
+      artwork.Set("origin", "http://nas");
+      DesktopProfileOpOptions options;
+      options.find_tab = [&](const std::string& asked) { return asked == "tab-1" ? &open_tab : nullptr; };
+      DispatchDesktopProfileOp(artwork, [](base::DictValue) {}, std::move(options));
+      return g_icon_pages.back();
+    };
+    assert(fetch_for("tab-1")->tab == &open_tab && fetch_for("tab-1")->origin == "http://nas");
+    assert(fetch_for("closed") && !fetch_for("closed")->tab);
 
     assert(IsIconBody("<svg/>", "image/svg+xml"));
     assert(IsIconBody("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", "image/svg+xml"));
@@ -2522,19 +2553,6 @@ int main() {
 #include <vector>
 
 #define FROM_HERE 0
-
-template <typename T>
-class scoped_refptr {
- public:
-  scoped_refptr() = default;
-  scoped_refptr(std::nullptr_t) : ptr_(nullptr) {}
-  explicit scoped_refptr(T* ptr) : ptr_(ptr) {}
-  T* get() const { return ptr_; }
-  T* operator->() const { return ptr_; }
-  explicit operator bool() const { return ptr_ != nullptr; }
- private:
-  T* ptr_ = nullptr;
-};
 
 namespace base {
 struct TimeDelta {
@@ -2785,11 +2803,6 @@ struct GURL {
 };
 
 namespace net {
-constexpr int OK = 0;
-struct HttpResponseHeaders {
-  int code = 200;
-  int response_code() const { return code; }
-};
 bool SniffMimeTypeFromLocalData(std::string_view body, std::string* out) {
   if (body.starts_with("\x89PNG\r\n")) {
     *out = "image/png";
@@ -2815,72 +2828,34 @@ bool IsSupportedImageMimeType(std::string_view mime) {
 }
 }
 
-namespace network {
-namespace mojom {
-struct URLResponseHead {
-  std::unique_ptr<net::HttpResponseHeaders> headers;
-  std::string mime_type;
-};
-}
+class Profile;
 
-struct SharedURLLoaderFactory {};
+namespace ardia {
+struct ImagePage {};
+class ImageLoad;
+ImageLoad* g_active_load = nullptr;
 
-class SimpleURLLoader;
-SimpleURLLoader* g_active_loader = nullptr;
-
-class SimpleURLLoader {
+class ImageLoad {
  public:
-  using BodyCallback = base::OnceCallback<void(std::optional<std::string>)>;
-  ~SimpleURLLoader() {
-    if (g_active_loader == this) g_active_loader = nullptr;
+  using Answer = base::OnceCallback<void(std::optional<std::string>, std::string)>;
+  ~ImageLoad() {
+    if (g_active_load == this) g_active_load = nullptr;
   }
-  void DownloadToString(SharedURLLoaderFactory*, BodyCallback cb, size_t max_bytes) {
-    callback = std::move(cb);
-    downloaded_max_bytes = max_bytes;
-    g_active_loader = this;
+  void Start(Profile*, const GURL& address, size_t, std::optional<ImagePage>, Answer done) {
+    url = address.spec;
+    answer = std::move(done);
+    g_active_load = this;
   }
-  const mojom::URLResponseHead* ResponseInfo() const { return &response_head; }
-  int NetError() const { return net_error; }
-  void Deliver(std::optional<std::string> body, std::string mime, int status = 200, int err = net::OK) {
-    net_error = err;
-    response_head.mime_type = std::move(mime);
-    response_head.headers = std::make_unique<net::HttpResponseHeaders>();
-    response_head.headers->code = status;
-    auto cb = std::move(callback);
-    std::move(cb).Run(std::move(body));
+  void Deliver(std::optional<std::string> body, std::string mime) {
+    auto done = std::move(answer);
+    std::move(done).Run(std::move(body), std::move(mime));
   }
 
   std::string url;
-  base::RepeatingCallback<void()> on_redirect_refused;
-  BodyCallback callback;
-  size_t downloaded_max_bytes = 0;
-  mojom::URLResponseHead response_head;
-  int net_error = net::OK;
+  Answer answer;
 };
 }
 
-namespace ardia {
-std::unique_ptr<network::SimpleURLLoader> CreatePublicImageLoader(
-    const GURL& url, base::RepeatingCallback<void()> on_redirect_refused) {
-  auto loader = std::make_unique<network::SimpleURLLoader>();
-  loader->url = url.spec;
-  loader->on_redirect_refused = std::move(on_redirect_refused);
-  return loader;
-}
-}
-
-namespace content {
-struct StoragePartition {
-  network::SharedURLLoaderFactory factory;
-  bool provide_factory = true;
-  scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactoryForBrowserProcess() {
-    return provide_factory ? scoped_refptr<network::SharedURLLoaderFactory>(&factory)
-                           : scoped_refptr<network::SharedURLLoaderFactory>(nullptr);
-  }
-};
-}
-
-class Profile;
 
 class ProfileObserver {
  public:
@@ -2892,11 +2867,9 @@ int g_live_observers = 0;
 
 class Profile {
  public:
-  content::StoragePartition partition;
   bool shutdown_started = false;
   std::set<ProfileObserver*> observers;
   bool ShutdownStarted() const { return shutdown_started; }
-  content::StoragePartition* GetDefaultStoragePartition() { return &partition; }
   void AddObserver(ProfileObserver* o) {
     if (observers.insert(o).second) ++g_live_observers;
   }
@@ -3053,7 +3026,7 @@ int main() {
     *reply_count = 0;
     *reply_out = base::DictValue();
     StartDesktopIconFetch(
-        GURL("https://i.ytimg.com/vi/abc/hqdefault.jpg"), max_bytes,
+        GURL("https://i.ytimg.com/vi/abc/hqdefault.jpg"), max_bytes, std::nullopt,
         [reply_count, reply_out](base::DictValue reply) {
           ++(*reply_count);
           *reply_out = std::move(reply);
@@ -3073,9 +3046,9 @@ int main() {
     gfx::g_next_png = fake_png;
 
     start(profile, 64, &shutting_down, &replies, &out);
-    assert(network::g_active_loader != nullptr);
-    assert(network::g_active_loader->url == "https://i.ytimg.com/vi/abc/hqdefault.jpg");
-    network::g_active_loader->Deliver(kAvifBody, "image/avif");
+    assert(ardia::g_active_load != nullptr);
+    assert(ardia::g_active_load->url == "https://i.ytimg.com/vi/abc/hqdefault.jpg");
+    ardia::g_active_load->Deliver(kAvifBody, "image/avif");
     assert(replies == 0);
     assert(g_decode_calls == 1);
     assert(g_last_decoded_input == kAvifBody);
@@ -3111,7 +3084,7 @@ int main() {
     gfx::g_next_png = fake_png;
 
     start(profile, 64, &shutting_down, &replies, &out);
-    network::g_active_loader->Deliver(kWebpBody, "image/webp");
+    ardia::g_active_load->Deliver(kWebpBody, "image/webp");
     assert(replies == 0);
     assert(g_decode_calls == 1);
     assert(g_last_decoded_input == kWebpBody);
@@ -3138,7 +3111,7 @@ int main() {
     gfx::g_next_png = max_png;
 
     start(profile, 16, &shutting_down, &replies, &out);
-    network::g_active_loader->Deliver(kAvisBody, "image/avif");
+    ardia::g_active_load->Deliver(kAvisBody, "image/avif");
     auto handle = ImageDecoderImpl::PendingDecodes().back();
     ImageDecoderImpl::PendingDecodes().clear();
     handle.Complete(gfx::Image(SkBitmap::Valid(4096, 4096), false));
@@ -3172,7 +3145,7 @@ int main() {
       gfx::g_next_png = std::vector<uint8_t>{1, 2, 3};
 
       start(profile, 64, &shutting_down, &replies, &out);
-      network::g_active_loader->Deliver(kAvifBody, "image/avif");
+      ardia::g_active_load->Deliver(kAvifBody, "image/avif");
       auto handle = ImageDecoderImpl::PendingDecodes().back();
       ImageDecoderImpl::PendingDecodes().clear();
       handle.Complete(bad);
@@ -3200,7 +3173,7 @@ int main() {
       gfx::g_next_png = encoded;
 
       start(profile, 16, &shutting_down, &replies, &out);
-      network::g_active_loader->Deliver(kAvifBody, "image/avif");
+      ardia::g_active_load->Deliver(kAvifBody, "image/avif");
       auto handle = ImageDecoderImpl::PendingDecodes().back();
       ImageDecoderImpl::PendingDecodes().clear();
       handle.Complete(gfx::Image(SkBitmap::Valid(64, 64), false));
@@ -3221,7 +3194,7 @@ int main() {
     gfx::g_next_png = std::vector<uint8_t>{1, 2, 3};
 
     start(profile, 64, &shutting_down, &replies, &out);
-    network::g_active_loader->Deliver(kAvifBody, "image/avif");
+    ardia::g_active_load->Deliver(kAvifBody, "image/avif");
     auto handle = ImageDecoderImpl::PendingDecodes().back();
     ImageDecoderImpl::PendingDecodes().clear();
     handle.Complete(gfx::Image(SkBitmap::Valid(64, 64), false));
@@ -3246,7 +3219,7 @@ int main() {
     gfx::g_next_png = std::vector<uint8_t>{1, 2, 3};
 
     start(profile, 64, &shutting_down, &replies, &out);
-    network::g_active_loader->Deliver(kAvifBody, "image/avif");
+    ardia::g_active_load->Deliver(kAvifBody, "image/avif");
     assert(replies == 0);
     assert(ImageDecoderImpl::PendingDecodes().size() == 1);
     auto handle = ImageDecoderImpl::PendingDecodes().back();
@@ -3274,7 +3247,7 @@ int main() {
     gfx::g_next_png = std::vector<uint8_t>{1, 2, 3};
 
     start(profile, 64, &shutting_down, &replies, &out);
-    network::g_active_loader->Deliver(kAvifBody, "image/avif");
+    ardia::g_active_load->Deliver(kAvifBody, "image/avif");
     auto handle = ImageDecoderImpl::PendingDecodes().back();
     ImageDecoderImpl::PendingDecodes().clear();
     shutting_down = true;
@@ -3289,7 +3262,7 @@ int main() {
     g_decode_calls = 0;
     start(profile, 64, &shutting_down, &replies, &out);
     shutting_down = true;
-    network::g_active_loader->Deliver(kAvifBody, "image/avif");
+    ardia::g_active_load->Deliver(kAvifBody, "image/avif");
     assert(replies == 1);
     assert(g_decode_calls == 0);
     assert(out.FindBool("bytes") == false);
@@ -3302,11 +3275,10 @@ int main() {
     int replies = 0;
     base::DictValue out;
     start(profile, 64, &shutting_down, &replies, &out);
-    const auto refused = network::g_active_loader->on_redirect_refused;
-    refused.Run();
+    ardia::g_active_load->Deliver(std::nullopt, "");
     assert(replies == 1);
     assert(out.FindBool("bytes") == false);
-    assert(network::g_active_loader == nullptr);
+    assert(ardia::g_active_load == nullptr);
     assert(g_live_decoders == 0 && g_live_observers == 0);
   }
 
@@ -3324,7 +3296,7 @@ int main() {
       g_decode_calls = 0;
 
       start(profile, 1024, &shutting_down, &replies, &out);
-      network::g_active_loader->Deliver(body, mime);
+      ardia::g_active_load->Deliver(body, mime);
       assert(replies == 1);
       assert(g_decode_calls == 0);
       assert(out.FindBool("bytes") == true);

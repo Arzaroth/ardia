@@ -1007,8 +1007,8 @@ impl UiHost for AppCoordinator {
         self.choose_sidebar_player_for(window_id, profile_id, &tab);
     }
 
-    fn media_artwork(&self, profile: &ProfileId, url: &str) -> Option<Arc<gpui::Image>> {
-        AppCoordinator::media_artwork(self, profile, url)
+    fn media_artwork(&self, tab: &TabId, url: &str) -> Option<Arc<gpui::Image>> {
+        AppCoordinator::media_artwork(self, tab, url)
     }
 
     fn media_pip_tabs(&self) -> ardia_ui::host::PipTabs {

@@ -1028,7 +1028,8 @@ class MediaSession {
   }
   void SeekTo(base::TimeDelta d) { calls_.emplace_back("seekTo", d.InSecondsF()); }
   void EnterPictureInPicture() { ++enter_pip_calls_; }
-  RenderFrameHost* GetRoutedFrame() { return nullptr; }
+  RenderFrameHost* GetRoutedFrame() { return routed_frame_; }
+  RenderFrameHost* routed_frame_ = nullptr;
   media_session::mojom::MediaSessionInfo::SessionState sync_state_ =
       media_session::mojom::MediaSessionInfo::SessionState::kInactive;
   media_session::mojom::MediaPlaybackState sync_playback_ =
@@ -4122,7 +4123,12 @@ void TestDesktopTabObserverMediaSession() {
       {GURL("https://img.ardia.test/small.png"), {gfx::Size(64, 64)}},
       {GURL("https://img.ardia.test/large.png"), {gfx::Size(512, 512)}},
   };
+  content::RenderFrameHost player;
+  player.origin_ = url::Origin("https://player.ardia.test");
+  content::MediaSession::GetIfExists(wc.get())->routed_frame_ = &player;
   obs->MediaSessionImagesChanged(images);
+  assert(*sent.back().payload.FindString("origin") == "https://player.ardia.test");
+  content::MediaSession::GetIfExists(wc.get())->routed_frame_ = nullptr;
   assert(sent.size() == 4);
   assert(sent[3].payload.FindString("json")->find("\"artwork\":\"https://img.ardia.test/large.png\"") != std::string::npos);
 
@@ -4130,6 +4136,7 @@ void TestDesktopTabObserverMediaSession() {
       media_session::MediaPosition(1.0, base::Seconds(180.0), base::Seconds(10.0), base::TimeTicks{100.0}));
   assert(sent.size() == 5);
   assert(sent[4].payload.FindString("json")->find("\"duration\":180") != std::string::npos);
+  assert(*sent[4].payload.FindString("origin") == "https://player.ardia.test");
 
   base::g_test_now_ms += 2000.0;
   base::g_test_ticks_s += 2.0;
@@ -4161,6 +4168,7 @@ void TestDesktopTabObserverMediaSession() {
       MediaPlaybackState::kPaused, false, {}));
   assert(sent.size() == 8);
 
+  obs->MediaSessionImagesChanged({});
   wc->main_frame_.origin_ = url::Origin();
   obs->MediaSessionInfoChanged(MakeInfo(
       MediaSessionInfo::SessionState::kActive,

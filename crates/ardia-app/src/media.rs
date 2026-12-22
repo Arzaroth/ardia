@@ -1,4 +1,5 @@
 mod autoplay;
+mod page_reports;
 mod pip;
 
 pub use autoplay::autoplay_blocked;
@@ -206,6 +207,7 @@ impl AppCoordinator {
             }
             EngineEvent::LoadingChanged { tab, loading } => {
                 if let Some(tab) = self.state_tab(*tab) {
+                    self.artwork_load_changed(&tab, *loading);
                     self.waking_load_changed(&tab, *loading);
                 }
             }
@@ -219,6 +221,7 @@ impl AppCoordinator {
                 let report = message.data().as_ref().and_then(NowPlaying::sanitized);
                 let selected = {
                     let mut bridge = self.bridge.lock();
+                    bridge.artwork.reported(tab, message);
                     bridge.media.frames.entry(tab.clone()).or_default().note(
                         &message.frame_id,
                         report,
@@ -325,22 +328,10 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn reset_page_media(&self, tab: &TabId) {
-        let had = self
-            .bridge
-            .lock()
-            .media
-            .frames
-            .get_mut(tab)
-            .is_some_and(FrameReports::reset);
-        if had {
-            self.set_now_playing(tab, None);
-        }
-    }
-
     pub(crate) fn clear_page_media(&self, tab: &TabId) {
         let (card, pip, capture) = {
             let mut bridge = self.bridge.lock();
+            bridge.artwork.leave_page(tab);
             let media = &mut bridge.media;
             media.frames.remove(tab);
             media.waking.remove(tab);

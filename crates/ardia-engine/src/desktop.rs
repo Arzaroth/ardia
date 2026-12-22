@@ -2933,10 +2933,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     fn fetch_icon(
         &self,
         profile: EngineProfileId,
-        url: &str,
+        image: crate::ImageSource<'_>,
         max_bytes: usize,
     ) -> Reply<Option<Vec<u8>>> {
-        self.fetch_icon_op(profile, url, max_bytes)
+        self.fetch_icon_op(profile, image, max_bytes)
     }
 
     fn create_window(&self, frame: Rect) -> EngineResult<EngineWindowId> {

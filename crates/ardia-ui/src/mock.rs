@@ -2523,7 +2523,7 @@ impl UiHost for MockUiHost {
         self.recorded.lock().favicons.get(url).cloned()
     }
 
-    fn media_artwork(&self, _profile: &ProfileId, url: &str) -> Option<Arc<Image>> {
+    fn media_artwork(&self, _tab: &TabId, url: &str) -> Option<Arc<Image>> {
         self.recorded.lock().artworks.get(url).cloned()
     }
 

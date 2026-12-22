@@ -102,14 +102,22 @@ std::optional<desktop_media::DesktopMediaSessionAction> MapMediaSessionAction(
   }
 }
 
-std::string PrimaryFrameOrigin(content::WebContents* contents) {
-  content::RenderFrameHost* frame =
-      contents ? contents->GetPrimaryMainFrame() : nullptr;
+std::string FrameOrigin(content::RenderFrameHost* frame) {
   if (!frame) {
     return std::string();
   }
   const url::Origin origin = frame->GetLastCommittedOrigin();
   return origin.opaque() ? std::string() : origin.Serialize();
+}
+
+std::string PrimaryFrameOrigin(content::WebContents* contents) {
+  return FrameOrigin(contents ? contents->GetPrimaryMainFrame() : nullptr);
+}
+
+std::string MediaFrameOrigin(content::WebContents* contents) {
+  auto* session =
+      contents ? content::MediaSession::GetIfExists(contents) : nullptr;
+  return FrameOrigin(session ? session->GetRoutedFrame() : nullptr);
 }
 
 }
@@ -474,6 +482,7 @@ void DesktopTabObserver::MediaSessionImagesChanged(
     const base::flat_map<media_session::mojom::MediaSessionImageType,
                          std::vector<media_session::MediaImage>>& images) {
   media_session_sample_.artwork.reset();
+  artwork_origin_ = MediaFrameOrigin(web_contents());
   const auto artwork =
       images.find(media_session::mojom::MediaSessionImageType::kArtwork);
   if (artwork != images.end()) {
@@ -574,7 +583,9 @@ void DesktopTabObserver::EmitNowPlaying(
   event.Set("json", std::move(json));
   event.Set("frame", "");
   event.Set("main", true);
-  event.Set("origin", PrimaryFrameOrigin(web_contents()));
+  event.Set("origin", state && state->artwork
+                          ? artwork_origin_
+                          : PrimaryFrameOrigin(web_contents()));
   delegate_.send.Run("bridge", std::move(event));
 }
 

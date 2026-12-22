@@ -153,6 +153,11 @@ ARDIACORE_EXPORT
 - (void)fetchIcon:(NSString*)url
          maxBytes:(NSUInteger)maxBytes
        completion:(void (^)(NSData* _Nullable body))completion;
+- (void)fetchArtwork:(NSString*)url
+            maxBytes:(NSUInteger)maxBytes
+                 tab:(nullable ArdiaCoreTab*)tab
+              origin:(nullable NSString*)origin
+          completion:(void (^)(NSData* _Nullable body))completion;
 @end
 
 typedef NS_ENUM(NSInteger, ArdiaCoreAdoption) {

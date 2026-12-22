@@ -11,6 +11,7 @@
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "ardia/win/ac_calls.h"
+#include "ardia/win/host.h"
 #include "ardia/win/private_sessions.h"
 #include "ardia/win/profile_op_policy.h"
 #include "ardia/win/profiles.h"
@@ -120,6 +121,8 @@ void RunProfileOp(base::DictValue args, Reply reply) {
       shared_reply);
   options.is_shutting_down =
       base::BindRepeating(&browser_shutdown::HasShutdownStarted);
+  options.find_tab = base::BindRepeating(
+      [](const std::string& key) { return Host::Get()->Find(key); });
   ardia::desktop::DispatchDesktopProfileOp(
       args,
       base::BindOnce(

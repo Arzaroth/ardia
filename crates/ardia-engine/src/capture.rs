@@ -1,4 +1,30 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::types::EngineTabId;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageSource<'a> {
+    pub url: &'a str,
+    pub page: Option<(EngineTabId, &'a str)>,
+}
+
+impl<'a> From<&'a str> for ImageSource<'a> {
+    fn from(url: &'a str) -> Self {
+        Self { url, page: None }
+    }
+}
+
+impl ImageSource<'_> {
+    pub(crate) fn request(&self, max_bytes: usize) -> Value {
+        let mut request = json!({ "op": "fetchIcon", "url": self.url, "maxBytes": max_bytes });
+        if let Some((tab, origin)) = self.page {
+            request["tab"] = json!(tab);
+            request["origin"] = json!(origin);
+        }
+        request
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CaptureFrame {

@@ -1292,7 +1292,7 @@ impl AppCoordinator {
         let fetch = if is_remote_icon(&icon) {
             match (self.engine(), self.engine_profile(&listed.profile_id)) {
                 (Some(engine), Some(profile)) => {
-                    Some(engine.fetch_icon(profile, &icon, MAX_FETCHED_ICON_BYTES))
+                    Some(engine.fetch_icon(profile, icon.as_str().into(), MAX_FETCHED_ICON_BYTES))
                 }
                 _ => {
                     self.post_web(
