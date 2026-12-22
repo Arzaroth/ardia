@@ -11,12 +11,14 @@ use crate::coordinator::AppCoordinator;
 use crate::counted::Counted;
 use crate::download_watch::closes_little_on_download;
 
-const UNLISTED_WAIT: Duration = Duration::from_secs(3);
-const STARTED_BEFORE_THE_PAGE_SAID_SO_MS: f64 = 1000.0;
+const UNLISTED_WAIT: Duration = Duration::from_secs(30);
+const LAST_LOOK: Duration = Duration::from_secs(5);
+const LATEST_NEWS_MS: f64 = 600_000.0;
 
 pub(crate) struct LittleDownload {
     urls: [String; 2],
-    noted_at: f64,
+    since: f64,
+    private: bool,
     overdue: bool,
 }
 
@@ -27,14 +29,16 @@ enum Place {
     Decided(Box<Download>),
 }
 
+fn could_have_started(opened_at: f64, noted_at: f64) -> f64 {
+    opened_at.max(noted_at - LATEST_NEWS_MS)
+}
+
 impl LittleDownload {
     fn is(&self, download: &Download) -> bool {
         self.urls
             .iter()
             .any(|url| !url.is_empty() && *url == download.url)
-            && download
-                .start_time
-                .is_some_and(|at| at >= self.noted_at - STARTED_BEFORE_THE_PAGE_SAID_SO_MS)
+            && download.start_time.is_some_and(|at| at >= self.since)
     }
 
     fn place(&self, state: &BrowserState) -> Place {
@@ -78,15 +82,14 @@ impl AppCoordinator {
         let Some(tab) = self.little_tab_to_close(engine_tab) else {
             return;
         };
-        let asked = self
-            .store()
-            .snapshot()
-            .tab(tab.as_str())
-            .map(|tab| tab.url.clone())
-            .unwrap_or_default();
+        let state = self.store().snapshot();
+        let Some(page) = state.tab(tab.as_str()) else {
+            return;
+        };
         let download = LittleDownload {
-            urls: [url, asked],
-            noted_at: now_ms() as f64,
+            urls: [url, page.url.clone()],
+            since: could_have_started(page.created_at as f64, now_ms() as f64),
+            private: page.profile_id.is_incognito(),
             overdue: false,
         };
         self.bridge
@@ -97,7 +100,7 @@ impl AppCoordinator {
             "ardia-little-download",
             crate::counted::token(),
             UNLISTED_WAIT,
-            move |me| me.little_download_is_overdue(engine_tab),
+            move |me| me.look_again_for_little_download(engine_tab),
         );
         self.settle_little_download(engine_tab);
     }
@@ -115,6 +118,25 @@ impl AppCoordinator {
         }
     }
 
+    fn look_again_for_little_download(&self, engine_tab: EngineTabId) {
+        if !self
+            .bridge
+            .lock()
+            .little_downloads
+            .contains_key(&engine_tab)
+        {
+            return;
+        }
+        self.relist_engine_downloads();
+        self.watch_engine_downloads();
+        self.later_under(
+            "ardia-little-download",
+            crate::counted::token(),
+            LAST_LOOK,
+            move |me| me.little_download_is_overdue(engine_tab),
+        );
+    }
+
     fn little_download_is_overdue(&self, engine_tab: EngineTabId) {
         if let Some(waiting) = self.bridge.lock().little_downloads.get_mut(&engine_tab) {
             waiting.get_mut().overdue = true;
@@ -124,14 +146,15 @@ impl AppCoordinator {
 
     fn settle_little_download(&self, engine_tab: EngineTabId) {
         let state = self.store().snapshot();
-        let (place, overdue) = {
+        let (place, closes_unlisted) = {
             let bridge = self.bridge.lock();
             let Some(waiting) = bridge.little_downloads.get(&engine_tab) else {
                 return;
             };
-            (waiting.get().place(&state), waiting.get().overdue)
+            let waiting = waiting.get();
+            (waiting.place(&state), waiting.overdue && !waiting.private)
         };
-        if place == Place::Asking || (place == Place::Unlisted && !overdue) {
+        if place == Place::Asking || (place == Place::Unlisted && !closes_unlisted) {
             return;
         }
         let Some(waiting) = self.bridge.lock().little_downloads.remove(&engine_tab) else {
@@ -365,5 +388,65 @@ mod tests {
         s.download("d1", "/tmp/file.pdf", "downloading", now());
         assert!(s.little_is_open());
         assert!(s.app.bridge.lock().little_downloads.is_empty());
+    }
+
+    #[test]
+    fn a_download_listed_only_after_the_wait_still_asks() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let s = scene();
+        s.became_download();
+        s.app.look_again_for_little_download(s.page);
+        assert!(s.little_is_open(), "the engine is asked once more first");
+        s.download("d1", "", "downloading", now());
+        s.app.little_download_is_overdue(s.page);
+        assert!(s.little_is_open());
+        s.download("d1", "/tmp/file.pdf", "downloading", now());
+        assert!(!s.little_is_open());
+    }
+
+    #[test]
+    fn a_download_counts_from_when_its_link_was_opened() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let s = scene();
+        let state = s.app.store().snapshot();
+        let opened = state
+            .tabs
+            .values()
+            .find(|tab| tab.window_id == s.little)
+            .expect("its tab")
+            .created_at as f64;
+        s.became_download();
+        let since = s
+            .app
+            .bridge
+            .lock()
+            .little_downloads
+            .get(&s.page)
+            .expect("a waiting download")
+            .get()
+            .since;
+        assert_eq!(since, opened);
+        assert_eq!(could_have_started(1_000.0, 20_000.0), 1_000.0);
+        assert_eq!(
+            could_have_started(1_000.0, LATEST_NEWS_MS * 9.0),
+            LATEST_NEWS_MS * 8.0
+        );
+    }
+
+    #[test]
+    fn no_time_limit_closes_a_private_page() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let s = scene();
+        s.became_download();
+        s.app
+            .bridge
+            .lock()
+            .little_downloads
+            .get_mut(&s.page)
+            .expect("a waiting download")
+            .get_mut()
+            .private = true;
+        s.app.little_download_is_overdue(s.page);
+        assert!(s.little_is_open());
     }
 }
