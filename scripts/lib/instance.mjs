@@ -7,7 +7,7 @@ import { createServer as createNetServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
-import { forBuild, launchVariables, mergeLaunchEnv, scratchInstance } from "./launchEnv.mjs";
+import { forBuild, launchVariables, mergeLaunchEnv, scratchInstance, testCopyArgs } from "./launchEnv.mjs";
 
 import { isAlive } from "./pid.mjs";
 
@@ -443,9 +443,10 @@ export async function launch(app, opts = {}) {
     }),
   }, opts.env));
   const log = resolve(opts.log ?? join(data, "app.out.log"));
+  const args = testCopyArgs(opts.args, { cast: opts.cast, env: { ARDIA_TEST: launchVariables({ test: opts.test }).ARDIA_TEST ?? opts.env?.ARDIA_TEST } });
   const before = binaryPids(binary);
   const openArgs = ["-g", "-n", ...(opts.arch ? ["--arch", opts.arch] : []), ...Object.entries(env).filter(([, v]) => v !== null && v !== undefined).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
-    "--stdout", log, "--stderr", log, ...(opts.urls?.length ? ["-a", app, ...opts.urls] : [app]), ...(opts.args?.length ? ["--args", ...opts.args] : [])];
+    "--stdout", log, "--stderr", log, ...(opts.urls?.length ? ["-a", app, ...opts.urls] : [app]), ...(args.length ? ["--args", ...args] : [])];
   const launchedAt = Date.now();
   opts.beforeOpen?.(launchedAt);
   await new Promise((done, fail) => execFile("open", openArgs, { timeout: 30000 }, (error) => (error ? fail(error) : done())));
