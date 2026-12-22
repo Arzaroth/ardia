@@ -110,6 +110,8 @@ class DownloadCenter internal constructor(
 
     fun cancel(id: Long) = system.cancel(id)
 
+    internal fun isTracking(id: Long): Boolean = records.containsKey(id)
+
     private fun put(record: DownloadRecord) {
         writes.trySend(record)
     }

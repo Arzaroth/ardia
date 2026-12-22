@@ -88,7 +88,8 @@ class DownloadRecordsTest {
 
     private fun states(name: String) = saved.filter { it.fileName == name }.map { it.state }
 
-    private fun finishAnother() {
+    private fun finishAnotherAfter(vararg ids: Long) {
+        waitUntil { ids.none(center::isTracking) }
         val last = Transfer("last.bin")
         start(last)
         last.release.countDown()
@@ -102,7 +103,7 @@ class DownloadRecordsTest {
         assertTrue(transfer.reading.await(10, TimeUnit.SECONDS))
         center.cancel(id)
         transfer.release.countDown()
-        finishAnother()
+        finishAnotherAfter(id)
         assertEquals(listOf(DownloadState.RUNNING, DownloadState.CANCELLED), states("a.bin"))
         val (running, cancelled) = saved.filter { it.fileName == "a.bin" }
         assertEquals(running.id, cancelled.id)
@@ -114,11 +115,12 @@ class DownloadRecordsTest {
     @Test
     fun aDownloadCancelledWhileItWaitsItsTurnIsSavedAsCancelled() {
         val first = Transfer("first.bin")
-        start(first)
+        val finishing = start(first)
         assertTrue(first.reading.await(10, TimeUnit.SECONDS))
-        center.cancel(start(Transfer("queued.bin")))
+        val queued = start(Transfer("queued.bin"))
+        center.cancel(queued)
         first.release.countDown()
-        finishAnother()
+        finishAnotherAfter(finishing, queued)
         assertEquals(listOf(DownloadState.RUNNING, DownloadState.CANCELLED), states("queued.bin"))
         assertEquals(listOf(DownloadState.RUNNING, DownloadState.FINISHED), states("first.bin"))
     }
@@ -129,7 +131,7 @@ class DownloadRecordsTest {
         val transfer = Transfer("a.bin") { center.cancel(id) }
         id = start(transfer)
         transfer.release.countDown()
-        finishAnother()
+        finishAnotherAfter(id)
         assertEquals(listOf(DownloadState.RUNNING, DownloadState.CANCELLED), states("a.bin"))
     }
 
@@ -142,7 +144,7 @@ class DownloadRecordsTest {
             waitUntil { center.active.value.isEmpty() }
             center.cancel(id)
         }
-        finishAnother()
+        finishAnotherAfter(id)
         assertEquals(listOf(DownloadState.RUNNING, DownloadState.FINISHED), states("a.bin"))
     }
 
@@ -153,7 +155,7 @@ class DownloadRecordsTest {
         assertTrue(transfer.reading.await(10, TimeUnit.SECONDS))
         center.cancel(id)
         transfer.release.countDown()
-        finishAnother()
+        finishAnotherAfter(id)
         assertEquals(setOf("last.bin"), saved.map { it.fileName }.toSet())
     }
 }
