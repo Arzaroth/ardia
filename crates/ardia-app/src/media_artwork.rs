@@ -492,6 +492,7 @@ mod tests {
     fn wait_for_answers(world: &World) {
         let waits = || !world.app.bridge.lock().artwork.loading.is_empty();
         for _ in 0..500 {
+            world.app.poll_parked();
             world.pump();
             if !waits() {
                 break;
