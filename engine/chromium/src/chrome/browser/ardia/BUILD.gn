@@ -122,6 +122,7 @@ ardia_sources = [
   "ac_favicon_touch_throttle.h",
   "ac_favicons.cc",
   "ac_history.cc",
+  "ac_known_args.h",
   "ac_load_signals.h",
   "ac_memory.cc",
   "ac_memory_saver.cc",
