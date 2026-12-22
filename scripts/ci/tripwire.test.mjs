@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { KINDS, Namer, RECORDER, kindOf, namedWaits, nearestSymbols, openTripwire, plainName, readTripwire } from "../lib/tripwire.mjs";
 import { checkBaseline, compareRuns, isIdle, listOf, readBaseline, siteOf, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
-import { UsageError, countAt, fromReport, graphicsLibraries, group, parseArgs, recorderEnv, selftestProblems, testBinaries, timesOf } from "./tripwire.mjs";
+import { UsageError, countAt, fromReport, graphicsLibraries, group, orderProblems, parseArgs, recorderEnv, selftestProblems, testBinaries, timesOf } from "./tripwire.mjs";
 
 const HEADER = 312;
 const MODULE = 280;
@@ -327,5 +327,24 @@ test("a stripped browser stays unnamed and says so, instead of borrowing its nea
     assert.equal(namer.name([browser, library], { module: 0, offset: 64 }), "ardia+0x40");
     assert.equal(namer.name([browser, library], { module: 1, offset: 64 }), "wrong_neighbour");
     assert.deepEqual([...namer.withoutSymbols.keys()], ["ardia"]);
+    const deleted = { path: join(folder, "gone/ardia"), buildId: "ab12" };
+    const later = new Namer([], tools);
+    later.learn([deleted, { path: join(folder, "gone/libother.so"), buildId: "cd34" }], [{ frames: [{ module: 0, offset: 64 }, { module: 1, offset: 64 }] }]);
+    assert.deepEqual([...later.withoutSymbols], [["ardia", "ab12"]]);
   });
+});
+
+test("the self-test notices two calls that changed places inside one function", () => {
+  const steps = [["wait_for_a_file", "open", "write", "fstat", "fsync"], ["wait_for_a_condition", "pthread_cond_wait", "pthread_cond_wait", "pthread_mutex_lock", "pthread_join"], ["wait_for_a_socket", "recv", "poll", "poll", "poll"], ["wait_for_a_lock", "futex"], ["wait_for_a_program", "fork", "waitpid"], ["wait_for_a_semaphore", "sem_wait"], ["first_site", "stat"], ["second_site", "stat"], ["look_inside_a_callback", "stat"]].flatMap(([site, ...calls]) => calls.map((call) => ({ site, call })));
+  const check = (list) => {
+    const waits = list.map(({ site, call }, slot) => ({ slot, call, stack: frames(site, "main") }));
+    return orderProblems({ mark: () => list.length, steps: () => list.map((_, slot) => ({ slot })) }, waits);
+  };
+  assert.deepEqual(check(steps), []);
+  const at = steps.findIndex(({ call }) => call === "recv");
+  const swapped = [...steps];
+  [swapped[at], swapped[at + 1]] = [swapped[at + 1], swapped[at]];
+  assert.match(check(swapped)[0], /should be wait_for_a_socket recv, but wait_for_a_socket poll/);
+  assert.match(check(steps.slice(0, -1))[0], /look_inside_a_callback stat, but nothing/);
+  assert.match(check([...steps, steps.at(-1)])[0], /should be the end/);
 });

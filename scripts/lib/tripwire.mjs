@@ -226,7 +226,10 @@ export class Namer {
       const missing = [...offsets].filter((offset) => !known.has(offset));
       if (!missing.length) continue;
       const file = symbolFile(module, this.symbols);
-      if (!file) continue;
+      if (!file) {
+        if (OURS.test(module.path)) this.withoutSymbols.set(module.path.split("/").pop(), module.buildId);
+        continue;
+      }
       let found = nearestSymbols(run(this.tools.nm, ["-n", "--defined-only", file]), missing);
       const stripped = [...found.values()].every((name) => !name);
       if (stripped && OURS.test(module.path)) {

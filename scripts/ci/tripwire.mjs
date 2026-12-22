@@ -99,12 +99,31 @@ export function selftestProblems(waits, [before, afterWorker, end]) {
   return problems;
 }
 
+const selftestOrder = [
+  ["wait_for_a_file", "open", "write", "fstat", "fsync"],
+  ["wait_for_a_condition", "pthread_cond_wait", "pthread_join"],
+  ["wait_for_a_socket", "recv", "poll", "poll", "poll"],
+  ["wait_for_a_lock", "futex"],
+  ["wait_for_a_program", "fork", "waitpid"],
+  ["wait_for_a_semaphore", "sem_wait"],
+  ["first_site", "stat"],
+  ["second_site", "stat"],
+  ["look_inside_a_callback", "stat"],
+].flatMap(([site, ...calls]) => calls.map((call) => `${site} ${call}`));
+
 export function orderProblems(table, waits) {
-  const sites = ["wait_for_a_file", "wait_for_a_condition", "wait_for_a_socket", "wait_for_a_lock", "wait_for_a_program", "wait_for_a_semaphore", "first_site", "second_site", "look_inside_a_callback"];
-  const bySlot = new Map(waits.map((wait) => [wait.slot, wait.stack.map(({ name }) => name)]));
-  const seen = table.steps(0, table.mark()).map(({ slot }) => sites.find((site) => bySlot.get(slot)?.includes(site))).filter(Boolean);
-  const order = seen.filter((site, index) => site !== seen[index - 1]);
-  return order.join() === sites.join() ? [] : [`calls were recorded in another order: ${order.join(", ")}`];
+  const sites = [...new Set(selftestOrder.map((step) => step.split(" ")[0]))];
+  const bySlot = new Map(waits.map((wait) => [wait.slot, { call: wait.call, site: sites.find((site) => wait.stack.some(({ name }) => name === site)) }]));
+  const seen = table
+    .steps(0, table.mark())
+    .map(({ slot }) => bySlot.get(slot))
+    .filter((step) => step?.site && step.call !== "pthread_mutex_lock")
+    .map(({ site, call }) => `${site} ${call}`)
+    .filter((step, index, all) => !(step.endsWith("pthread_cond_wait") && step === all[index - 1]));
+  const wrong = selftestOrder.findIndex((step, index) => step !== seen[index]);
+  if (wrong === -1 && seen.length === selftestOrder.length) return [];
+  const at = wrong === -1 ? selftestOrder.length : wrong;
+  return [`call ${at + 1} should be ${selftestOrder[at] ?? "the end"}, but ${seen[at] ?? "nothing"} was recorded`];
 }
 
 async function stuckProblems(library, program, folder) {
