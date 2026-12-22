@@ -5,14 +5,18 @@ use ardia_state::ProfileId;
 pub use ardia_sync::choices::{ChoiceAck, SyncChoice};
 use ardia_sync::choices::{WriteChoices, write_choices_each};
 use ardia_ui::host_data::{HostTopics, SyncDevice, SyncFolderState, SyncStatus, SyncedProfile};
-use ardia_ui::sync_api::{SyncAction, SyncAnswer, SyncReply};
+use ardia_ui::sync_api::{SyncAction, SyncAnswer, SyncReply, SyncState};
 
 use super::SyncEngine;
+use super::unfinished_loads::UnfinishedLoads;
 use crate::coordinator::AppCoordinator;
 use crate::shared_folders::SharedFolders;
 
 mod folders;
+mod paused;
 pub(crate) use folders::start_shared_folders;
+use paused::Load;
+pub use paused::{first_refresh, refresh};
 
 type Waiter = Box<dyn FnOnce(Option<Arc<SyncEngine>>) + Send>;
 
@@ -61,6 +65,8 @@ impl Drop for FinishColdStart {
 
 #[derive(Default)]
 pub struct SyncInit {
+    load: Load,
+    status_wanted: bool,
     building: bool,
     pub(crate) closed: bool,
     waiters: Vec<Waiter>,
@@ -236,30 +242,6 @@ fn write_choices(
     )
 }
 
-fn preview_choices(coordinator: &AppCoordinator, status: &mut SyncStatus) {
-    for held in &coordinator.bridge.lock().sync_init.choices {
-        match &held.choice {
-            SyncChoice::Type(data_type, on) => {
-                status.data_types.insert(data_type.clone(), *on);
-            }
-            SyncChoice::Profile(profile, on) => {
-                if let Some(link) = status
-                    .profiles
-                    .iter_mut()
-                    .find(|link| link.profile_id == *profile)
-                {
-                    link.enabled = *on;
-                }
-            }
-            SyncChoice::OpenTabs(..) => {}
-            SyncChoice::Stop => {
-                status.enabled = false;
-                status.folder_state = SyncFolderState::Unset;
-            }
-        }
-    }
-}
-
 pub(crate) fn can_build(coordinator: &AppCoordinator) -> bool {
     !coordinator.is_shutting_down() && coordinator.config.data_dir.is_some()
 }
@@ -273,7 +255,7 @@ fn warm(coordinator: &AppCoordinator) {
         return;
     };
     let cold_start = Arc::new(ColdStart::default());
-    let folder_watch = {
+    let (load, folders_missing, folder_watch) = {
         let mut bridge = coordinator.bridge.lock();
         if bridge.sync_init.closed
             || !can_build(coordinator)
@@ -282,9 +264,19 @@ fn warm(coordinator: &AppCoordinator) {
         {
             return;
         }
+        let load = bridge.sync_init.load;
+        if load == Load::Paused {
+            drop(bridge);
+            answer_waiters(coordinator, None);
+            return;
+        }
         bridge.sync_init.building = true;
         bridge.sync_init.cold_start = Some(cold_start.clone());
-        bridge.sync_init.folder_watch.clone()
+        (
+            load,
+            bridge.shared_folders.is_none(),
+            bridge.sync_init.folder_watch.clone(),
+        )
     };
     let scratch = coordinator.config.scratch;
     let store = coordinator.store.clone();
@@ -295,11 +287,21 @@ fn warm(coordinator: &AppCoordinator) {
         .name("ardia-sync-init".into())
         .spawn(move || {
             let _finish = finish;
+            let loads = UnfinishedLoads::of(&data_dir);
+            let pauses = load != Load::Resumed && paused::pauses(&me, &loads, consent.clone());
+            let shared = folders_missing
+                .then(|| SharedFolders::new(&data_dir, scratch, store.clone(), me.clone()));
+            if pauses {
+                if let Some(coordinator) = me.upgrade() {
+                    coordinator.post_under(consent, move |app| paused::install(app, shared));
+                }
+                return;
+            }
             let started = std::time::Instant::now();
             let engine = SyncEngine::with_parts(
                 &data_dir,
                 !super::keys::uses_keychain(&data_dir, scratch),
-                store.clone(),
+                store,
                 Some(me.clone()),
                 super::keys::store_for(&data_dir, scratch),
                 super::vault::ubiquity(),
@@ -310,7 +312,9 @@ fn warm(coordinator: &AppCoordinator) {
                 engine.prepare();
                 folder_watch.start(&engine);
             });
-            let shared = SharedFolders::new(&data_dir, scratch, store, me.clone());
+            if engine.status().state == SyncState::Off {
+                loads.forget();
+            }
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),
                 "sync_cold_init_ms",
@@ -340,7 +344,11 @@ fn answer_waiters(coordinator: &AppCoordinator, engine: Option<Arc<SyncEngine>>)
     }
 }
 
-fn install(coordinator: &AppCoordinator, engine: Arc<SyncEngine>, shared: Arc<SharedFolders>) {
+fn install(
+    coordinator: &AppCoordinator,
+    engine: Arc<SyncEngine>,
+    shared: Option<Arc<SharedFolders>>,
+) {
     let (known, closed) = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_init.building = false;
@@ -358,10 +366,11 @@ fn install(coordinator: &AppCoordinator, engine: Arc<SyncEngine>, shared: Arc<Sh
         return;
     }
     let me = coordinator.weak();
-    engine.set_sink(Arc::new(move |_| {
+    engine.set_sink(Arc::new(move |engine| {
         if let Some(coordinator) = me.upgrade() {
             super::folder_watch::SyncFolderWatch::sync_coordinator(&coordinator);
             coordinator.signal.emit(HostTopics::SYNC);
+            paused::note_round(&coordinator, engine);
         }
     }));
     let held = {
@@ -373,9 +382,12 @@ fn install(coordinator: &AppCoordinator, engine: Arc<SyncEngine>, shared: Arc<Sh
         apply_choice(&engine, choice);
     }
     super::recovery_kit::remove_temporary_kits_in_background();
-    start_shared_folders(coordinator, shared);
+    if let Some(shared) = shared {
+        start_shared_folders(coordinator, shared);
+    }
     watch_store(coordinator, &engine);
     engine.start_loop();
+    paused::settle_after_a_while(coordinator);
     coordinator.signal.emit(HostTopics::SYNC);
     answer_waiters(coordinator, Some(engine));
 }
@@ -429,6 +441,7 @@ pub fn shutdown_saving_choices_by(
     let folders =
         shared_folders(coordinator).map_or(Settled::DONE, |shared| shared.stop_by(deadline));
     let engine = running(coordinator).map_or(Settled::DONE, |engine| engine.shutdown_by(deadline));
+    paused::note_clean_quit(coordinator);
     let tried_again_later =
         !unretried_error && !coordinator.bridge.lock().sync_init.choices.is_empty();
     Settled::of(true, choices_saved || tried_again_later)
@@ -524,7 +537,7 @@ pub fn status(coordinator: &AppCoordinator) -> SyncStatus {
         base.shared_folders = shared.statuses();
     }
     let Some(engine) = running(coordinator) else {
-        preview_choices(coordinator, &mut base);
+        paused::show_before_engine(coordinator, &mut base);
         return base;
     };
     let published = engine.published();
@@ -602,6 +615,10 @@ pub fn status(coordinator: &AppCoordinator) -> SyncStatus {
 }
 
 pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
+    let action = match paused::unless_paused(coordinator, action) {
+        Ok(action) => action,
+        Err(reply) => return reply,
+    };
     if matches!(action, SyncAction::Stop { .. }) {
         let held = {
             let mut bridge = coordinator.bridge.lock();

@@ -158,7 +158,7 @@ pub fn shared_mark(c: &Chrome, group: &TabGroup) -> Option<SharedMark> {
     }
     let status = c.host.sync_status();
     if !status.loaded {
-        c.host.sync_command(crate::host::SyncCommand::Refresh);
+        c.host.sync_command(crate::host::SyncCommand::FirstRefresh);
         return None;
     }
     let folder = status

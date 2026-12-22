@@ -1728,15 +1728,8 @@ impl UiHost for AppCoordinator {
     fn sync_command(&self, command: ardia_ui::host::SyncCommand) {
         use ardia_ui::host::SyncCommand;
         match command {
-            SyncCommand::Refresh => {
-                if crate::sync_engine::ui_bridge::running(self).is_none() {
-                    self.post(|coordinator| {
-                        crate::sync_engine::ui_bridge::engine(coordinator);
-                    });
-                }
-                self.bridge.lock().sync_folder_probe.mark_stale();
-                self.refresh_sync();
-            }
+            SyncCommand::Refresh => crate::sync_engine::ui_bridge::refresh(self),
+            SyncCommand::FirstRefresh => crate::sync_engine::ui_bridge::first_refresh(self),
             SyncCommand::SetType { data_type, on } => self.write_sync_type(&data_type, on),
             SyncCommand::SetOpenTabs(on) => self.write_open_tabs_synced(on),
             SyncCommand::SetProfile { profile, on } => self.write_profile_synced(profile, on),

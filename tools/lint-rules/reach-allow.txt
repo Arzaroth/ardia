@@ -231,6 +231,7 @@ crates/ardia-app/src/settings_services.rs::export_bookmarks_for_settings from ma
 crates/ardia-app/src/settings_services.rs::export_bookmarks_for_settings from run_settings_call write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
 crates/ardia-app/src/settings_services.rs::import_passwords_csv from run_settings_call read_to_string reads the CSV the person picked, which can be on a network share (#13194)
 crates/ardia-app/src/shared_folders/storage.rs::save_folders from crates/ardia-app/src/shared_folders/bindings.rs::save replace saves the shared folder list with a disk flush when one is removed (#13501)
+crates/ardia-app/src/sync_engine/unfinished_loads.rs::forget from crates/ardia-app/src/sync_engine/ui_bridge/paused.rs::note_clean_quit remove at quit, removes one small file after sync's own save there
 crates/ardia-app/src/system_probe/linux.rs::is_flatpak from login_item_supported exists one check for /.flatpak-info, cached for the whole run
 crates/ardia-app/src/system_probe/linux.rs::is_flatpak from set_open_at_login exists one check for /.flatpak-info, cached for the whole run
 crates/ardia-app/src/system_probe/linux_login.rs::create_temp_autostart_file from linux_set_open_at_login_in open writes the login entry with a disk flush when the person changes the setting (#13501)

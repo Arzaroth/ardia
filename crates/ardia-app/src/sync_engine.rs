@@ -8,3 +8,4 @@ pub mod keys;
 mod pinned_tests;
 pub mod recovery_kit;
 pub mod ui_bridge;
+mod unfinished_loads;

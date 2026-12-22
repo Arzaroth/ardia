@@ -580,7 +580,7 @@ pub fn run(
     };
     let status = view.sync_status.clone();
     let info = info_of(&status, &view.sync);
-    let locked = status.engine.state == SyncState::Locked;
+    let locked = status.engine.state == SyncState::Locked || status.engine.is_paused();
     match command {
         "turnOn" => turn_on(view, None, cx),
         "more" => show_menu(view, MORE_MENU, more_items(info.as_ref()), window, cx),
@@ -2150,7 +2150,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             "sync-connect",
             "Connect Another Device…",
             ButtonKind::Plain,
-            offline || engine.reseeding || engine.data_missing,
+            offline || engine.reseeding || engine.data_missing || engine.is_paused(),
             cmd("connect"),
         )
     };
@@ -2168,7 +2168,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                     "Advanced…",
                     "advanced",
                     ADVANCED_MENU,
-                    || advanced_items(locked, info.as_ref()),
+                    || advanced_items(locked || engine.is_paused(), info.as_ref()),
                 ),
             ],
         ),
@@ -2204,7 +2204,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             &p,
             None,
             Some("Devices".into()),
-            engine.devices.is_empty().then(|| {
+            (engine.devices.is_empty() && !engine.is_paused()).then(|| {
                 format!("Just this {COMPUTER} so far. Other devices show here once they sync.")
             }),
             Vec::new(),

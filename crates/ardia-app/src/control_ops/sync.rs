@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use ardia_ui::host_data::SyncStatus;
-use ardia_ui::sync_api::{DeviceKind, RemoteProfile, SyncAction, SyncAnswer, SyncState};
+use ardia_ui::sync_api::{
+    DeviceKind, PAUSED_AFTER_CRASHES, RemoteProfile, SyncAction, SyncAnswer, SyncState,
+};
 use serde_json::{Map, Value, json};
 
 use super::kit::{
@@ -23,7 +25,7 @@ fn state_name(state: SyncState) -> &'static str {
         SyncState::Starting => "starting",
         SyncState::Updating => "updating",
         SyncState::Updated => "updated",
-        SyncState::Stalled => "stalled",
+        SyncState::Stalled | SyncState::Paused => "stalled",
         SyncState::Offline => "offline",
         SyncState::Locked => "locked",
         SyncState::Unavailable => "unavailable",
@@ -154,6 +156,7 @@ fn syncing(c: &AppCoordinator, what: &str) -> Result<SyncStatus, ControlError> {
         SyncState::Locked => Err(refused(
             "Sync is locked; enter the recovery phrase in Settings › General first.",
         )),
+        SyncState::Paused => Err(refused(PAUSED_AFTER_CRASHES)),
         _ => Ok(s),
     }
 }

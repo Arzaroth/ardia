@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ardia_ui::sync_api::{PhraseProblem, SyncAction, SyncAnswer};
+use ardia_ui::sync_api::{PAUSED_AFTER_CRASHES, PhraseProblem, SyncAction, SyncAnswer};
 
 use super::host::SyncHost;
 use super::{SyncEngine, owner_check, recovery_kit};
@@ -23,7 +23,7 @@ fn disclose<T>(
     context: &ActionContext,
     reveal: impl FnOnce(Vec<String>) -> Option<T>,
 ) -> Option<T> {
-    let words = context.engine.recovery_words()?;
+    let words = context.engine.as_ref()?.recovery_words()?;
     if !platform::confirm_disclosure(context, owner_check::REASON) {
         return None;
     }
@@ -46,7 +46,7 @@ fn kit_device() -> String {
 type App = std::sync::Weak<crate::coordinator::AppCoordinator>;
 
 pub struct ActionContext {
-    engine: Arc<SyncEngine>,
+    engine: Option<Arc<SyncEngine>>,
     host: SyncHost,
     pub app: App,
 }
@@ -55,7 +55,15 @@ impl ActionContext {
     pub fn new(engine: Arc<SyncEngine>, app: App) -> Self {
         ActionContext {
             host: engine.host().clone(),
-            engine,
+            engine: Some(engine),
+            app,
+        }
+    }
+
+    pub fn paused(store: Arc<ardia_state::BrowserStore>, app: App) -> Self {
+        ActionContext {
+            engine: None,
+            host: SyncHost::new(store, Some(app.clone()), Arc::default()),
             app,
         }
     }
@@ -78,7 +86,9 @@ impl ActionContext {
 }
 
 pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
-    let engine = &context.engine;
+    let Some(engine) = &context.engine else {
+        return run_while_paused(context, action);
+    };
     match action {
         SyncAction::TurnOn { folder } => match engine.turn_on(&folder) {
             Ok(()) => SyncAnswer::Done,
@@ -243,6 +253,28 @@ pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
         } => SyncAnswer::Flag(ardia_sync::remote_tab::open(
             engine, window, profile, device, url,
         )),
+    }
+}
+
+fn run_while_paused(context: &ActionContext, action: SyncAction) -> SyncAnswer {
+    match action {
+        SyncAction::RevealFolder(path) => {
+            platform::reveal(&path);
+            SyncAnswer::Done
+        }
+        SyncAction::AddSharedFolder { window } => {
+            crate::shared_folders::add_shared_folder(context, &window)
+        }
+        SyncAction::ShareFolder { window, group } => {
+            crate::shared_folders::share_folder(context, &window, &group)
+        }
+        SyncAction::RevealSharedFolder { group } => {
+            crate::shared_folders::reveal_group_folder(context, &group)
+        }
+        SyncAction::StopSyncingFolder { group } => {
+            crate::shared_folders::stop_syncing_group(context, &group)
+        }
+        _ => SyncAnswer::Failed(PAUSED_AFTER_CRASHES.to_owned()),
     }
 }
 

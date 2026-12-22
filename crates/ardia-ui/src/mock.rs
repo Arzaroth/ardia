@@ -2476,7 +2476,7 @@ impl UiHost for MockUiHost {
     fn sync_command(&self, command: crate::host::SyncCommand) {
         use crate::host::SyncCommand;
         match command {
-            SyncCommand::Refresh => self.record(HostCall::RefreshSync),
+            SyncCommand::Refresh | SyncCommand::FirstRefresh => self.record(HostCall::RefreshSync),
             SyncCommand::SetType { data_type, on } => {
                 self.record(HostCall::SyncType {
                     data_type: data_type.clone(),
