@@ -37,6 +37,66 @@ pub fn google_drive_location(account: &str) -> String {
     format!("{GOOGLE_DRIVE_PREFIX}{account}")
 }
 
+const S3_PREFIX: &str = "ardia-s3:";
+
+pub fn s3_location_id(location: &str) -> Option<&str> {
+    let id = location.strip_prefix(S3_PREFIX)?;
+    ((1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then_some(id)
+}
+
+pub fn s3_location(id: &str) -> String {
+    format!("{S3_PREFIX}{id}")
+}
+
+#[derive(Clone)]
+pub struct S3Secret(pub zeroize::Zeroizing<String>);
+
+impl std::fmt::Debug for S3Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("S3Secret(..)")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct S3Form {
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub access_key_id: String,
+    pub secret_access_key: S3Secret,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum S3Field {
+    Endpoint,
+    Region,
+    Bucket,
+    Prefix,
+    AccessKeyId,
+    SecretAccessKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct S3Refusal {
+    pub message: String,
+    pub fields: &'static [S3Field],
+}
+
+impl S3Refusal {
+    pub fn new(message: impl Into<String>, fields: &'static [S3Field]) -> Self {
+        Self {
+            message: message.into(),
+            fields,
+        }
+    }
+}
+
+pub fn is_remote_location(location: &str) -> bool {
+    google_drive_account(location).is_some() || s3_location_id(location).is_some()
+}
+
 pub const STALE_ICLOUD_DEFAULTS: [&str; 2] = [
     "Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync",
     "Library/Mobile Documents/com~apple~CloudDocs/Netnyahoo Sync",

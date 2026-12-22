@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ardia_state::sync::SyncDoc;
+use ardia_state::sync_api::{google_drive_account, s3_location_id};
 use ardia_state::sync_engine::scope::{LogFile, ScopeState, SyncRecord};
 use ardia_state::sync_engine::sync_core::SyncKeys;
 use serde::{Deserialize, Serialize};
@@ -178,12 +179,25 @@ pub enum Effect {
     ForgetDrive {
         account: String,
     },
+    ForgetS3 {
+        id: String,
+    },
     ForgetKey {
         device: String,
     },
 }
 
 impl Effect {
+    pub fn forget_remote(location: Option<&str>) -> Option<Effect> {
+        let location = location?;
+        if let Some(account) = google_drive_account(location) {
+            return Some(Effect::ForgetDrive {
+                account: account.to_owned(),
+            });
+        }
+        s3_location_id(location).map(|id| Effect::ForgetS3 { id: id.to_owned() })
+    }
+
     pub fn runs_again_at_launch(&self) -> bool {
         !matches!(self, Effect::StoreMark { .. })
     }

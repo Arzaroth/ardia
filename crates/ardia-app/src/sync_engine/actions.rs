@@ -107,6 +107,10 @@ pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
                 Err(error) => SyncAnswer::Failed(error),
             }
         }
+        SyncAction::ChooseS3(form) => match engine.choose_s3(&form) {
+            Ok(location) => SyncAnswer::Path(Some(location)),
+            Err(refusal) => SyncAnswer::S3Refused(refusal),
+        },
         SyncAction::FolderInfo(path) => SyncAnswer::Folder(engine.folder_answer(path)),
         SyncAction::AddRemoteProfile(sync_id) => {
             SyncAnswer::Flag(engine.add_remote_profile(&sync_id).is_some())
@@ -205,9 +209,7 @@ pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
             })
             .is_some(),
         ),
-        SyncAction::RevealFolder(path)
-            if ardia_ui::sync_api::google_drive_account(&path).is_some() =>
-        {
+        SyncAction::RevealFolder(path) if ardia_ui::sync_api::is_remote_location(&path) => {
             SyncAnswer::Done
         }
         SyncAction::RevealFolder(path) => {

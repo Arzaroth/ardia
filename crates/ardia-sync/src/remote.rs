@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use ardia_state::sync_engine::scope::TransportError;
 
-use super::drive;
+use super::{drive, s3};
 
 pub(super) static HTTP: LazyLock<Option<(tokio::runtime::Runtime, reqwest::Client)>> =
     LazyLock::new(|| {
@@ -40,6 +40,8 @@ impl Entry {
 pub(super) enum RemoteError {
     #[error(transparent)]
     Drive(#[from] drive::Problem),
+    #[error(transparent)]
+    S3(#[from] s3::Problem),
 }
 
 impl RemoteError {
@@ -52,6 +54,7 @@ impl From<RemoteError> for std::io::Error {
     fn from(value: RemoteError) -> Self {
         match value {
             RemoteError::Drive(problem) => problem.into(),
+            RemoteError::S3(problem) => problem.into(),
         }
     }
 }
@@ -60,6 +63,7 @@ impl From<RemoteError> for TransportError {
     fn from(value: RemoteError) -> Self {
         match value {
             RemoteError::Drive(problem) => problem.into(),
+            RemoteError::S3(problem) => problem.into(),
         }
     }
 }
@@ -103,14 +107,27 @@ pub(super) trait RemoteStore: Send + Sync {
     fn reject_copy(&self, _row: Entry) {}
 }
 
-pub(super) fn is_remote_location(location: &str) -> bool {
-    ardia_state::sync_api::google_drive_account(location).is_some()
+pub(super) fn storage_name(location: &str) -> Option<&'static str> {
+    if ardia_state::sync_api::google_drive_account(location).is_some() {
+        Some("Google Drive")
+    } else {
+        ardia_state::sync_api::s3_location_id(location).map(|_| "S3")
+    }
 }
 
 impl crate::SyncEngine {
     pub(super) fn remote_store(&self, location: &str) -> Option<Box<dyn RemoteStore>> {
-        ardia_state::sync_api::google_drive_account(location).map(|account| {
-            Box::new(drive::Drive::new(self.drive_credentials(account))) as Box<dyn RemoteStore>
-        })
+        if let Some(account) = ardia_state::sync_api::google_drive_account(location) {
+            return Some(Box::new(drive::Drive::new(self.drive_credentials(account))));
+        }
+        let id = ardia_state::sync_api::s3_location_id(location)?;
+        Some(Box::new(self.s3_store(id)))
+    }
+
+    pub(super) fn forget_remote(&self, location: Option<&str>) {
+        if let Some(account) = location.and_then(ardia_state::sync_api::google_drive_account) {
+            self.drive_credentials(account).forget();
+        }
+        self.forget_s3(location);
     }
 }

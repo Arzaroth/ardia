@@ -22,6 +22,7 @@ pub fn survives_new_setup(effect: &Effect) -> bool {
             | Effect::DeleteChain { .. }
             | Effect::ForgetRetired { .. }
             | Effect::ForgetDrive { .. }
+            | Effect::ForgetS3 { .. }
     )
 }
 

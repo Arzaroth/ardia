@@ -566,8 +566,7 @@ pub fn status(coordinator: &AppCoordinator) -> SyncStatus {
     let (probed_state, folder_exists) = if published
         .folder
         .as_deref()
-        .and_then(ardia_ui::sync_api::google_drive_account)
-        .is_some()
+        .is_some_and(ardia_ui::sync_api::is_remote_location)
     {
         if published.status.data_missing {
             (SyncFolderState::Missing, false)

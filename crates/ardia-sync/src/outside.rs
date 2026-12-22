@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use ardia_state::ProfileId;
 use ardia_state::actions::Action;
+use ardia_state::sync_api::s3_location_id;
 use ardia_state::sync_engine::sync_core::SyncKeys;
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
 use super::host::SyncHost;
 use super::keys::{ENTROPY_BYTES, KeyState, KeyStore};
+use super::s3::{S3, S3Settings, Saved, secret_account};
 use super::store::{Effect, EffectOutcome, Outside};
 use super::vault::{Ubiquity, Vault, is_dir};
 
@@ -159,6 +161,9 @@ impl EngineOutside {
                 }
             };
         }
+        if let Some(id) = s3_location_id(folder) {
+            return self.delete_s3_chain(id, keys);
+        }
         let vault = Vault::new(Path::new(folder), keys, self.ubiquity.clone());
         let Some(in_use) = self.in_use(Path::new(folder), &vault.chain_path()) else {
             return EffectOutcome::Later;
@@ -178,6 +183,61 @@ impl EngineOutside {
                 EffectOutcome::Later
             }
         }
+    }
+
+    fn active_s3(&self) -> Option<String> {
+        let active = self.active.lock();
+        let location = active.folder.as_deref().and_then(Path::to_str)?;
+        s3_location_id(location).map(str::to_owned)
+    }
+
+    fn delete_s3_chain(&self, id: &str, keys: Arc<SyncKeys>) -> EffectOutcome {
+        let (settings, secret) = match Saved::find(&self.data_dir, self.key_store.as_ref(), id) {
+            Saved::Ready(settings, secret) => (settings, secret),
+            Saved::Locked => return EffectOutcome::Later,
+            Saved::Gone => {
+                log::warn!("[sync] S3 sync data can't be deleted without its keys, so it stays");
+                return EffectOutcome::Done;
+            }
+        };
+        let set_up_again = self
+            .active_s3()
+            .and_then(|id| S3Settings::load(&self.data_dir, &id))
+            .is_some_and(|active| active.same_place(&settings));
+        if set_up_again {
+            let Some(active) = self.keys.keys() else {
+                return EffectOutcome::Later;
+            };
+            if active.chain_tag() == keys.chain_tag() {
+                log::warn!("[sync] sync was set up again on this data, so it stays");
+                ardia_telemetry::counts::count("sync_chain_deletes_skipped_for_rejoin");
+                return EffectOutcome::Done;
+            }
+        }
+        match Vault::remote(keys, Box::new(S3::new(settings, secret))).delete_chain() {
+            Ok(()) => EffectOutcome::Done,
+            Err(problem) => {
+                log::warn!("[sync] deleting S3 sync data is pending: {problem}");
+                EffectOutcome::Later
+            }
+        }
+    }
+
+    fn forget_s3(&self, id: &str, at_launch: bool) -> EffectOutcome {
+        if self.active_s3().as_deref() == Some(id) {
+            return EffectOutcome::Done;
+        }
+        let account = secret_account(id);
+        if self.waits_for_next_launch(&account, at_launch) {
+            return EffectOutcome::Later;
+        }
+        self.key_store.delete(&account);
+        if !self.reachable(&account) || !matches!(self.stored_key(&account), Ok(None)) {
+            log::warn!("[sync] the S3 keys couldn't be removed yet");
+            return EffectOutcome::Later;
+        }
+        S3Settings::forget(&self.data_dir, id);
+        EffectOutcome::Done
     }
 
     fn create_profile(&self, profile: &str, details: &serde_json::Value) -> EffectOutcome {
@@ -247,6 +307,7 @@ impl Outside for EngineOutside {
                     EffectOutcome::Later
                 }
             }
+            Effect::ForgetS3 { id } => self.forget_s3(id, at_launch),
             Effect::ForgetKey { device } => self.forget_key(device, at_launch),
         }
     }

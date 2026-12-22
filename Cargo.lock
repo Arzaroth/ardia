@@ -744,6 +744,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "winapi-util",
+ "zeroize",
 ]
 
 [[package]]
