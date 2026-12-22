@@ -95,7 +95,7 @@ struct DiffState {
 
 struct Inner {
     disk_tx: Option<mpsc::Sender<DiskOp>>,
-    purged: Option<u64>,
+    covered: u64,
     path: Option<PathBuf>,
     disk_bytes: u64,
     next_seq: u64,
@@ -160,7 +160,7 @@ impl EventJournal {
         Self {
             inner: Mutex::new(Inner {
                 disk_tx: None,
-                purged: None,
+                covered: 0,
                 path,
                 disk_bytes,
                 next_seq,
@@ -178,7 +178,7 @@ impl EventJournal {
         Self {
             inner: Mutex::new(Inner {
                 disk_tx: None,
-                purged: None,
+                covered: 0,
                 path: None,
                 disk_bytes: 0,
                 next_seq: 1,
@@ -235,6 +235,14 @@ impl EventJournal {
     pub fn prime(&self, state: &Arc<BrowserState>) {
         let mut inner = self.inner.lock();
         prime_diff(&mut inner.diff, state);
+        let Some(mark) = &self.disk.mark else {
+            return;
+        };
+        let missed = mark.owed().is_some();
+        inner.covered = mark.deletions();
+        if missed {
+            self.empty_of_addresses(&mut inner);
+        }
     }
 
     pub fn latest_cursor(&self) -> u64 {
@@ -521,8 +529,14 @@ impl EventJournal {
                 !purged_profile_ids.is_empty() || !purged_engine_profiles.is_empty();
             if purge_requested {
                 let _ = purge_navigations(&mut inner, &purged_profile_ids, &purged_engine_profiles);
-                inner.purged = self.disk.mark.as_ref().and_then(|mark| mark.owed());
             }
+            let noted = self.disk.mark.as_ref().map_or(0, |mark| mark.deletions());
+            let missed = noted > inner.covered + u64::from(purge_requested);
+            inner.covered = inner.covered.max(noted);
+            if missed {
+                drop_addresses(&mut inner);
+            }
+            let purge_requested = purge_requested || missed;
             let disk_op = if !produced.is_empty() {
                 let mut appended = Vec::with_capacity(produced.len());
                 for (kind, payload) in produced {
@@ -662,6 +676,11 @@ fn purge_navigations(
     }
     inner.earliest_seq = inner.events.front().map_or(inner.next_seq, |e| e.seq);
     true
+}
+
+fn drop_addresses(inner: &mut Inner) {
+    inner.events.retain(|event| event.kind != "navigation");
+    inner.earliest_seq = inner.events.front().map_or(inner.next_seq, |e| e.seq);
 }
 
 fn serialize_lines<'a>(events: impl Iterator<Item = &'a JournalEvent>) -> (Vec<String>, u64) {

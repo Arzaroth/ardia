@@ -94,7 +94,7 @@ impl Session {
             for profile in deleted {
                 seen.enqueue_wipe_profile(data_dir.clone(), profile);
             }
-            seen.settle_mark();
+            seen.settle_mark(&data_dir, &update.state);
         });
         for profile in [OWN, OTHER] {
             let window = open_window(&store, WindowKind::Main, Some(ProfileId::new(profile)));
@@ -168,11 +168,17 @@ fn the_mark_stays_until_the_journal_is_on_disk() {
         assert!(session.mark.owed().is_some(), "{launch}");
         assert!(owes_emptying(data.path()), "{launch}");
         drop(refused);
-        session.clear(OTHER);
+        let window = open_window(
+            &session.store,
+            WindowKind::Main,
+            Some(ProfileId::new(OTHER)),
+        );
+        open_tab(&session.store, window, "https://later.example");
         session.settle();
         assert_eq!(session.mark.owed(), None, "{launch}");
         assert!(!owes_emptying(data.path()), "{launch}");
         assert!(!on_disk(data.path(), OWN), "{launch}");
+        assert!(on_disk(data.path(), OTHER), "{launch}");
     }
 }
 
@@ -360,6 +366,82 @@ fn everything_the_journal_purges_is_marked_and_nothing_else() {
         let purged = !on_disk(data.path(), OWN) || !on_disk(data.path(), OTHER);
         assert_eq!(purged, deletes, "{name}");
     }
+}
+
+#[test]
+fn a_deletion_the_journal_did_not_see_is_never_taken_as_done() {
+    for primed_first in [false, true] {
+        let data = tempfile::tempdir().expect("data");
+        let earlier = Session::new("mark-missed", data.path());
+        let Session {
+            store,
+            mark,
+            journal,
+            _watches: (_marking, observing),
+        } = earlier;
+        drop((observing, journal));
+        let clear = |profile: &str| {
+            store
+                .dispatch(Action::ClearHistory {
+                    profile: ProfileId::new(profile),
+                    since: None,
+                    until: i64::MAX,
+                })
+                .expect("history clears");
+        };
+        let next = Arc::new(EventJournal::open_marked(
+            data.path(),
+            true,
+            Some(Arc::clone(&mark)),
+        ));
+        if primed_first {
+            next.prime(&store.snapshot());
+            clear(OWN);
+        } else {
+            clear(OWN);
+            next.prime(&store.snapshot());
+        }
+        let seen = Arc::clone(&next);
+        let data_dir = data.path().to_path_buf();
+        let _watching = store.subscribe(Interest::Topics(Topics::ALL), move |update| {
+            seen.observe_update(&update.state, &update.changes.history_deleted_profiles);
+            seen.settle_mark(&data_dir, &update.state);
+        });
+        clear(OTHER);
+        next.flush();
+        assert!(mark.saved_within(GIVE_UP));
+        assert_eq!(mark.owed(), None, "{primed_first}");
+        for profile in [OWN, OTHER] {
+            assert!(!shows(&next, profile), "{primed_first} {profile}");
+            assert!(!on_disk(data.path(), profile), "{primed_first} {profile}");
+        }
+    }
+}
+
+#[test]
+fn a_deleted_profile_the_journal_did_not_see_loses_its_plugin_storage() {
+    let data = tempfile::tempdir().expect("data");
+    let plugin = data.path().join(STORAGE_FOLDER).join("plugin");
+    let stored = plugin.join("profiles").join(OTHER);
+    std::fs::create_dir_all(&stored).expect("storage");
+    let Session {
+        store,
+        mark,
+        journal,
+        _watches: (_marking, observing),
+    } = Session::new("mark-missed-profile", data.path());
+    drop((observing, journal));
+    store
+        .dispatch(Action::DeleteProfile {
+            profile: ProfileId::new(OTHER),
+        })
+        .expect("the profile goes");
+    let next = EventJournal::open_marked(data.path(), true, Some(Arc::clone(&mark)));
+    next.prime(&store.snapshot());
+    next.settle_mark(data.path(), &store.snapshot());
+    next.flush();
+    assert!(!stored.exists());
+    assert_eq!(mark.owed(), None);
 }
 
 #[test]

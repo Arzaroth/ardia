@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::sync::mpsc;
 use ardia_state::{BrowserState, ProfileId};
 use parking_lot::Mutex;
 
-use super::{EventJournal, Inner, prepare_rewrite_journal};
+use super::{EventJournal, Inner, drop_addresses, prepare_rewrite_journal};
 use crate::plugins::v3::host::storage::{set_private_dir, set_private_file, wipe_profile_storage};
 use crate::plugins::v3::journal_mark::{self, Earlier, JournalMark};
 
@@ -77,7 +78,7 @@ pub(super) enum DiskOp {
 #[derive(Clone, Default)]
 pub(super) struct Disk {
     pub(super) rewrite_dirty: Arc<AtomicBool>,
-    purge_unsynced: Arc<AtomicBool>,
+    purge_unsynced: Arc<Mutex<Option<PathBuf>>>,
     pub(super) pending_wipes: Arc<Mutex<Vec<(PathBuf, String)>>>,
     pub(super) mark: Option<Arc<JournalMark>>,
 }
@@ -92,8 +93,18 @@ impl Disk {
 
     fn deletions_landed(&self) -> bool {
         !self.rewrite_dirty.load(Ordering::Acquire)
-            && !self.purge_unsynced.load(Ordering::Acquire)
+            && self.purge_synced()
             && self.pending_wipes.lock().is_empty()
+    }
+
+    fn purge_synced(&self) -> bool {
+        let mut unsynced = self.purge_unsynced.lock();
+        if let Some(path) = unsynced.as_ref()
+            && ardia_fs::durable::sync_folder_again(path).is_ok()
+        {
+            *unsynced = None;
+        }
+        unsynced.is_none()
     }
 
     pub(super) fn queue(&self, inner: &mut Inner, op: DiskOp) {
@@ -215,8 +226,7 @@ fn run_disk_op(op: DiskOp, disk: &Disk, writer: &mut DiskWriter) {
             disk.rewrite_dirty
                 .store(saved == Saved::Refused, Ordering::Release);
             if for_purge || saved == Saved::Synced {
-                disk.purge_unsynced
-                    .store(saved == Saved::Unsynced, Ordering::Release);
+                *disk.purge_unsynced.lock() = (saved == Saved::Unsynced).then(|| path.clone());
             }
             if saved == Saved::Refused && for_purge {
                 let _ = std::fs::remove_file(&path);
@@ -247,14 +257,15 @@ fn run_disk_op(op: DiskOp, disk: &Disk, writer: &mut DiskWriter) {
 }
 
 impl EventJournal {
-    pub fn settle_mark(&self) {
+    pub fn settle_mark(&self, data_dir: &Path, state: &BrowserState) {
         let Some(mark) = &self.disk.mark else {
             return;
         };
         let mut inner = self.inner.lock();
         if let Some(deletion) = mark.owed()
-            && inner.purged == Some(deletion)
+            && inner.covered == deletion
         {
+            self.wipe_missing(&mut inner, mark.deleted_profiles(), data_dir, state);
             self.queue(&mut inner, DiskOp::Settle(deletion));
         }
     }
@@ -273,27 +284,40 @@ impl EventJournal {
         journal
     }
 
-    fn finish_earlier(&self, earlier: Earlier, data_dir: &Path, state: Option<&BrowserState>) {
-        let mut inner = self.inner.lock();
-        if earlier.mark.empty_journal {
-            inner.events.retain(|event| event.kind != "navigation");
-            inner.earliest_seq = inner.events.front().map_or(inner.next_seq, |e| e.seq);
-            if let Some(rewrite) = prepare_rewrite_journal(&mut inner, true) {
-                self.queue(&mut inner, rewrite);
-            }
+    pub(super) fn empty_of_addresses(&self, inner: &mut Inner) {
+        drop_addresses(inner);
+        if let Some(rewrite) = prepare_rewrite_journal(inner, true) {
+            self.queue(inner, rewrite);
         }
-        let Some(state) = state else {
-            return;
-        };
-        for profile in earlier.mark.deleted_profiles {
+    }
+
+    fn wipe_missing(
+        &self,
+        inner: &mut Inner,
+        deleted: BTreeSet<String>,
+        data_dir: &Path,
+        state: &BrowserState,
+    ) {
+        for profile in deleted {
             if !state
                 .profiles
                 .contains_key(&ProfileId::new(profile.as_str()))
             {
                 let data_dir = data_dir.to_path_buf();
-                self.queue(&mut inner, DiskOp::WipeProfile { data_dir, profile });
+                self.queue(inner, DiskOp::WipeProfile { data_dir, profile });
             }
         }
+    }
+
+    fn finish_earlier(&self, earlier: Earlier, data_dir: &Path, state: Option<&BrowserState>) {
+        let mut inner = self.inner.lock();
+        if earlier.mark.empty_journal {
+            self.empty_of_addresses(&mut inner);
+        }
+        let Some(state) = state else {
+            return;
+        };
+        self.wipe_missing(&mut inner, earlier.mark.deleted_profiles, data_dir, state);
         if !earlier.files.is_empty() {
             self.queue(&mut inner, DiskOp::ForgetMarks(earlier.files));
         }

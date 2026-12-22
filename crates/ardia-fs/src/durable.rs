@@ -271,6 +271,10 @@ fn publish(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<()>> {
     Ok(moved.settled)
 }
 
+pub fn sync_folder_again(target: &Path) -> io::Result<()> {
+    sync_folder_of(target, folder_of(target))
+}
+
 fn sync_folder_of(target: &Path, folder: &Path) -> io::Result<()> {
     #[cfg(any(test, feature = "test-hooks"))]
     {

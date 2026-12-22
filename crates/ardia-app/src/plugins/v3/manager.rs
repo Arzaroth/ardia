@@ -335,7 +335,7 @@ impl Manager {
                 }
                 journal.enqueue_wipe_profile(data_dir.clone(), profile);
             }
-            journal.settle_mark();
+            journal.settle_mark(&data_dir, &update.state);
         }));
         let mut slot = self.journal_watch.lock();
         if self.closing() || slot.is_some() {

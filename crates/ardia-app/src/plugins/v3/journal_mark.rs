@@ -98,6 +98,14 @@ impl JournalMark {
         }
     }
 
+    pub fn deletions(&self) -> u64 {
+        self.noted.lock().deletions
+    }
+
+    pub fn deleted_profiles(&self) -> BTreeSet<String> {
+        self.noted.lock().mark.deleted_profiles.clone()
+    }
+
     pub fn owed(&self) -> Option<u64> {
         let noted = self.noted.lock();
         (noted.deletions > noted.settled).then_some(noted.deletions)
@@ -141,7 +149,12 @@ impl Earlier {
                 return earlier;
             }
         };
-        for file in entries.flatten().map(|entry| entry.path()) {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                earlier.mark.empty_journal = true;
+                continue;
+            };
+            let file = entry.path();
             if !is_mark(&file) || Some(file.as_path()) == own {
                 continue;
             }
