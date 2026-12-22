@@ -6,6 +6,7 @@ use crate::splits::{SplitSlot, SplitView};
 use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+mod whole_closes;
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_CLOSED_WINDOWS: usize = 10;
@@ -524,14 +525,7 @@ impl ClosedLists {
 
     pub fn push_tabs(&mut self, entries: impl IntoIterator<Item = ClosedTab>) {
         self.tabs.extend(entries);
-        let mut over = self.tabs.len().saturating_sub(MAX_CLOSED_TABS);
-        while over > 0
-            && self.tabs[over].close_batch.is_some()
-            && self.tabs[over - 1].close_batch == self.tabs[over].close_batch
-        {
-            over -= 1;
-        }
-        self.tabs.drain(..over);
+        whole_closes::trim(&mut self.tabs);
     }
 
     pub fn push_cleaned_batch(
