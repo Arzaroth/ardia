@@ -136,10 +136,13 @@ struct StackOrderTests {
     app.send(.openDeck)
     deck.enter(focusing: ids[0])
     #expect(source.perform(.closeAll))
+    _ = try runtime.apply(.open(url: "https://4.example/", isPrivate: false, fromAnotherApp: false), nowMs: 5)
+    app.refreshTabs()
     deck.refresh()
     #expect(source.perform(.reopenLastClosed))
     deck.refresh()
-    #expect(deck.tabs.last?.id == app.tabs.selectedId)
+    #expect(app.tabs.selectedId == ids[0])
+    #expect(deck.tabs.suffix(3).map(\.id) == [ids[1], ids[2], ids[0]])
     await runtime.close()
   }
 }
