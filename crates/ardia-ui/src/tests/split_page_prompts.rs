@@ -183,6 +183,30 @@ fn a_peek_starts_at_the_click_in_the_pane_below_its_toolbar_at_any_interface_sca
     }
 }
 
+#[gpui::test]
+fn a_peek_from_a_full_screen_pane_starts_from_the_page_it_fills(cx: &mut TestAppContext) {
+    let (_clock, browser, _, second) = split_browser(cx, Orientation::Horizontal);
+    let update = PageUpdate {
+        fullscreen: Some(true),
+        ..PageUpdate::default()
+    };
+    browser.update_page(cx, &second, update);
+    browser.redraw(cx);
+    browser.view(cx, |view| {
+        let layout = view.layout.expect("laid out");
+        let page = layout.page();
+        let peek = ardia_state::windows::PeekCard {
+            tab_id: TabId::new("p"),
+            source_tab_id: Some(second.clone()),
+            click_px: Some([100.0, 50.0]),
+        };
+        let [left, top] = view.peek_start(&layout, page, &peek, 2.0).expect("a start");
+        let scale = crate::scale::current();
+        assert!((left - (page.x + 50.0 / scale)).abs() < 0.01);
+        assert!((top - (page.y + 25.0 / scale)).abs() < 0.01);
+    });
+}
+
 fn ask_camera(browser: &Browser, tab: &TabId, id: &str) {
     browser.host.set_site_page(
         tab.clone(),

@@ -22,6 +22,7 @@ impl BrowserWindowView {
         let source = peek
             .source_tab_id
             .as_ref()
+            .filter(|_| self.state.fullscreen_tab(self.window_id.as_str()).is_none())
             .and_then(|tab| self.state.tab(tab.as_str()));
         let clicked_in = source.map_or(page, |tab| {
             let pane = self.active_pane(page, &tab.id);
