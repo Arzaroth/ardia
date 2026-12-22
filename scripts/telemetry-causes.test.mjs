@@ -78,6 +78,12 @@ test("an uncaught exception is named by the system calls nearest our code, not b
   assert.match(crashCause(thrown, () => "popover::reposition").label, /< popover::reposition$/);
 });
 
+test("a function the crash report already named needs no symbols", () => {
+  const named = crash("EXC_BREAKPOINT", [frame("-[PopoverHost update:]", { in_app: true, module: "Ardia" })]);
+  assert.deepEqual(crashCause(named), { label: "browser · failed check · -[PopoverHost update:]", actionable: true, detail: "" });
+  assert.match(crashCause(named, () => "PopoverHost.update(json:)").label, /· PopoverHost\.update$/);
+});
+
 test("crash reasons come from fixed fields, and an offset alone is not a cause", () => {
   assert.deepEqual(crashCause(crash("EXC_BREAKPOINT", [ours("0x7")])), { label: "browser · failed check · Ardia + 0x7", actionable: false, detail: "" });
   assert.equal(crashCause(crash("EXC_BAD_ACCESS", [ours("0x7")], { near_null: "true" })).label, "browser · null pointer · Ardia + 0x7");

@@ -135,7 +135,7 @@ export function crashCause(row, name = () => null) {
   const ours = frames.find((f) => f?.in_app);
   const above = ours ? frames.slice(0, frames.indexOf(ours)) : frames;
   const system = above.filter((f) => f?.resolved).slice(-2).map((f) => f.function).join(" < ");
-  const symbol = ours && name(row.images, { image: ours.module, offset: ours.image_offset });
+  const symbol = ours && (name(row.images, { image: ours.module, offset: ours.image_offset }) || (ours.resolved ? ours.function : null));
   const place = symbol && !PLACEHOLDER.test(symbol) ? shortName(symbol) : "";
   const known = Boolean(row.fatal_at || row.layout_exception || system || place);
   const calls = [system, place || (known || !ours ? "" : ours.function)].filter(Boolean).join(" < ");
