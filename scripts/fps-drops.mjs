@@ -16,7 +16,8 @@ At most 6 of each a minute, up to 10 seconds late. A quiet screen here doesn't m
 run ardia call profile --json for totals that count every missed refresh.
 
 node scripts/fps-drops.mjs --prod
-Show one aggregate production report covering the past hour, with the same limits applied to older versions.`;
+Show one aggregate production report covering the past hour. Small stutters from older versions are left out too,
+but only newer versions keep to 6 of each a minute, so older ones can weigh more.`;
 
 const events = ["app_fps_drop", "app_slow_frame", "app_suspected_dead_click"];
 const activities = ["profile_swipe", "tab_drag", "scroll", "animation", "keyboard", "click", "pointer", "gesture", "drag", "redraw"];
@@ -68,7 +69,7 @@ function describe(event, props) {
   }
   const { fps_source, fps, frame_gap_us, missed_refreshes, pre_draw_wait_us, between_frames_us } = props;
   if (!sources.includes(fps_source) || !Number.isFinite(fps) || fps <= 0 || fps > 1000
-    || !integer(frame_gap_us, 1, 2000000) || !integer(missed_refreshes, 1, 2000)) return;
+    || !integer(frame_gap_us, 1, 2000000) || !integer(missed_refreshes, 1, 1000000)) return;
   const waited = integer(pre_draw_wait_us, 0, frame_gap_us) && integer(between_frames_us, 0, pre_draw_wait_us)
     ? `  wait ${ms(pre_draw_wait_us)} ms (between frames ${ms(between_frames_us)} ms)` : "";
   return `${activity} ${window_kind} ${fps_source}  ${fps.toFixed(1)} FPS / ${target_hz} Hz  gap ${ms(frame_gap_us)} ms  work ${ms(work_us)} ms${waited}  missed ${missed_refreshes}${site}`;
@@ -208,7 +209,7 @@ export async function production(query = queryProduction) {
       lines.push(`${category} ${window} ${detail} ${hz} Hz  ${n} bursts  median ${fps.toFixed(1)} FPS  p95 gap ${ms(gap)} ms  p95 work ${ms(work)} ms${waited}${site}`);
     }
   }
-  return lines.length ? ["Recorded production events over the last hour (visible stutters only, at most 6 of each kind a minute per app)", ...lines].join("\n") : "No production FPS drops, slow frames or suspected dead clicks recorded in the last hour.";
+  return lines.length ? ["Recorded production events over the last hour (visible stutters only; older versions have no limit per minute, so they can weigh more)", ...lines].join("\n") : "No production FPS drops, slow frames or suspected dead clicks recorded in the last hour.";
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {

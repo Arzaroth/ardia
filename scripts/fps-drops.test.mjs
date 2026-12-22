@@ -433,6 +433,16 @@ test("a report says how many the per-minute limit left out before it", (t) => {
   assert.doesNotMatch(lines[2], /left out|secret/);
 });
 
+test("a long burst's running count is shown in full", (t) => {
+  const { dir, file, reader, lines } = fixture(t);
+  mkdirSync(dir);
+  const scan = reader();
+  writeFileSync(file, record(start + 1, { missed_refreshes: 2002 }));
+  scan();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /missed 2002$/);
+});
+
 test("production uses one bounded aggregate query and displays only validated metrics", async () => {
   let calls = 0;
   const output = await production(async (sql) => {
@@ -463,6 +473,7 @@ test("production uses one bounded aggregate query and displays only validated me
   assert.match(output, /keyboard main 120 Hz  12 slow frames  p95 work 18.20 ms  omnibox/);
   assert.match(output, /profile_swipe main displayed 120 Hz  21 bursts  median 54.2 FPS  p95 gap 25.00 ms  p95 work 11.11 ms  p95 wait 13.89 ms  media/);
   assert.match(output, /import button no_dispatch  2 suspected dead clicks/);
+  assert.match(output, /older versions have no limit per minute/);
   assert.equal(output.split("\n").length, 5);
   assert.doesNotMatch(output, /secret/);
   assert.match(await production(async () => []), /No production FPS drops/);
