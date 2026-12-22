@@ -199,22 +199,31 @@ pub fn stop() -> bool {
     let_go(hosted)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct LastSaves {
+    drained: bool,
+    settings_ended: bool,
+}
+
 fn save_profile_then_settings(
     deadline: std::time::Instant,
     drain: impl FnOnce() -> bool,
-    settings: impl FnOnce(std::time::Duration),
-) -> bool {
+    settings: impl FnOnce(std::time::Duration) -> bool,
+) -> LastSaves {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let drained = catch_unwind(AssertUnwindSafe(drain)).unwrap_or(false);
     let left = deadline.saturating_duration_since(std::time::Instant::now());
-    if catch_unwind(AssertUnwindSafe(|| {
-        settings(crate::windows_updates::PREFS_FLUSH_AT_QUIT.min(left));
+    let settings_ended = catch_unwind(AssertUnwindSafe(|| {
+        settings(crate::windows_updates::PREFS_FLUSH_AT_QUIT.min(left))
     }))
-    .is_err()
-    {
+    .unwrap_or_else(|_| {
         log::error!("the app panicked while it saved the update settings");
+        false
+    });
+    LastSaves {
+        drained,
+        settings_ended,
     }
-    drained
 }
 
 fn let_go(hosted: Hosted) -> bool {
@@ -247,7 +256,10 @@ fn let_go(hosted: Hosted) -> bool {
     {
         log::error!("the app panicked while it started the held update");
     }
-    let drained = save_profile_then_settings(
+    let LastSaves {
+        drained,
+        settings_ended,
+    } = save_profile_then_settings(
         deadline,
         || drain_profile_writers_by(&coordinator, QUIT_DRAIN, deadline),
         crate::updater::flush_settings,
@@ -289,11 +301,11 @@ fn let_go(hosted: Hosted) -> bool {
         kept.clear();
         crate::profiling::stop();
     });
-    if std::time::Instant::now() < deadline {
+    if settings_ended && std::time::Instant::now() < deadline {
         drop(instance);
     } else {
         log::warn!(
-            "the quit ran past its limit; the data folder stays locked until the process ends"
+            "the quit ran past its limit or a settings write may still run; the data folder stays locked until the process ends"
         );
         std::mem::forget(instance);
     }
@@ -311,7 +323,11 @@ mod tests {
     #[test]
     fn quitting_saves_the_session_before_it_waits_for_the_update_settings() {
         use std::time::{Duration, Instant};
-        for (left, drained) in [(Duration::from_secs(60), true), (Duration::ZERO, false)] {
+        for (left, drained, settings_ended) in [
+            (Duration::from_secs(60), true, true),
+            (Duration::from_secs(60), true, false),
+            (Duration::ZERO, false, true),
+        ] {
             let session_saved = std::cell::Cell::new(false);
             let waited = std::cell::Cell::new(None);
             let answer = save_profile_then_settings(
@@ -323,9 +339,16 @@ mod tests {
                 |at_most| {
                     assert!(session_saved.get(), "the session comes first");
                     waited.set(Some(at_most));
+                    settings_ended
                 },
             );
-            assert_eq!(answer, drained);
+            assert_eq!(
+                answer,
+                LastSaves {
+                    drained,
+                    settings_ended
+                }
+            );
             assert_eq!(
                 waited.get(),
                 Some(crate::windows_updates::PREFS_FLUSH_AT_QUIT.min(left))
