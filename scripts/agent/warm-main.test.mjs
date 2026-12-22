@@ -1014,12 +1014,17 @@ test("killing a sync outright stops its build and removes its temporary folders,
   const { main } = makeCargoRepo(base);
   makeSnapshot(env.ARDIA_WARM_ROOT, "test");
   const pidFile = path.join(base, "builder.pid");
-  const build = ["bash", "-c", 'echo $$ >"$0.part"; mv "$0.part" "$0"; while [ $SECONDS -lt 30 ]; do echo x >>"$CARGO_TARGET_DIR/grow"; sleep 0.05; done', pidFile];
+  const build = ["bash", "-c", 'echo $$ >"$0.part"; mv "$0.part" "$0"; while [ $SECONDS -lt 60 ]; do echo x >>"$CARGO_TARGET_DIR/grow"; sleep 0.05; done', pidFile];
   const script = `import { syncWarm } from ${JSON.stringify(path.join(here, "warm-main-lib.mjs"))}; syncWarm({ repo: ${JSON.stringify(main)}, fetch: false, commandsFor: () => [${JSON.stringify(build)}], available: () => true, shadersNeeded: () => false });`;
   const sync = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...env, HOME: base }, stdio: "ignore" });
   t.after(() => {
     sync.kill("SIGKILL");
-    if (fs.existsSync(pidFile) && !gone(Number(fs.readFileSync(pidFile, "utf8")))) process.kill(-Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
+    if (!fs.existsSync(pidFile)) return;
+    try {
+      process.kill(-Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
   });
   await until(() => fs.existsSync(pidFile), "the build starts");
   const builder = Number(fs.readFileSync(pidFile, "utf8"));
