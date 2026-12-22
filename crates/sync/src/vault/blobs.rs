@@ -28,7 +28,7 @@ fn blob_scope(scope: &str) -> String {
 
 impl Vault {
     pub fn carries_files(&self) -> bool {
-        self.drive.is_none()
+        self.remote.is_none()
     }
 
     pub fn folder(&self) -> &Path {

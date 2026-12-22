@@ -1,8 +1,6 @@
 use std::path::Path;
 
-use state::sync_api::google_drive_account;
-
-use super::{SyncEngine, TurnOnError, drive, vault};
+use super::{SyncEngine, TurnOnError, vault};
 
 const HOLDS_DATA: &str = "it already holds synced data. Enter your recovery phrase to join it.";
 
@@ -20,9 +18,9 @@ impl SyncEngine {
         location: &str,
         beside_data: bool,
     ) -> Result<(), TurnOnError> {
-        let holds_data = match google_drive_account(location) {
+        let holds_data = match self.remote_store(location) {
             Some(_) if beside_data => return Ok(()),
-            Some(account) => drive::Drive::new(self.drive_credentials(account))
+            Some(storage) => storage
                 .chains()
                 .map(|chains| !chains.is_empty())
                 .map_err(|problem| problem.to_string()),

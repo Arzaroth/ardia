@@ -19,6 +19,7 @@ mod platform;
 pub mod policy;
 pub mod profile_sync;
 pub mod quit;
+mod remote;
 pub mod remote_tab;
 pub mod session_marks;
 mod setting_edits;
@@ -92,6 +93,7 @@ pub use host::{device_name, this_device_details};
 pub use keys::phrase_entropy;
 use keys::{KeyState, KeyStore};
 use outside::EngineOutside;
+use remote::is_remote_location;
 pub use store::Scopes;
 use store::{CommitError, Durable, RealFs, StoreHandle};
 use vault::{ChainStatus, NewFolderError, Ubiquity, Vault};
@@ -536,10 +538,9 @@ impl SyncEngine {
 
     pub fn folder_info(&self, path: Option<&str>) -> FolderInfo {
         let default = self.default_folder().unwrap_or_default();
-        if let Some((location, account)) =
-            path.and_then(|path| google_drive_account(path).map(|account| (path, account)))
+        if let Some((location, storage)) =
+            path.and_then(|path| self.remote_store(path).map(|storage| (path, storage)))
         {
-            let storage = drive::Drive::new(self.drive_credentials(account));
             let chains = storage.chains().ok();
             return FolderInfo {
                 path: location.to_owned(),
@@ -613,8 +614,8 @@ impl SyncEngine {
         folder: &str,
         keys: Arc<state::sync_engine::sync_core::SyncKeys>,
     ) -> Vault {
-        if let Some(account) = google_drive_account(folder) {
-            Vault::google_drive(keys, self.drive_credentials(account))
+        if let Some(store) = self.remote_store(folder) {
+            Vault::remote(keys, store)
         } else {
             Vault::new(Path::new(folder), keys, self.ubiquity.clone())
         }
@@ -979,7 +980,7 @@ impl SyncEngine {
         doc.enabled
             .then(|| doc.folder.clone())
             .flatten()
-            .filter(|f| !f.trim().is_empty() && google_drive_account(f).is_none())
+            .filter(|f| !f.trim().is_empty() && !is_remote_location(f))
     }
 
     pub fn note_folder_changed_paths(&self, paths: &[String]) {
@@ -2017,7 +2018,7 @@ impl SyncEngine {
     }
 
     fn set_up_in(&self, folder: &str, beside_data: bool) -> Result<(), TurnOnError> {
-        if !self.policy().folder_sync_supported && google_drive_account(folder).is_none() {
+        if !self.policy().folder_sync_supported && !is_remote_location(folder) {
             return Err(TurnOnError::Folder(SYNC_FOLDERS_UNSUPPORTED.to_owned()));
         }
         self.check_location(folder, beside_data)?;
@@ -2029,7 +2030,7 @@ impl SyncEngine {
             return Err(TurnOnError::Keychain(SECRET_STORE.to_owned()));
         }
         self.keys.set(Some(&entropy[..]));
-        let ready = if google_drive_account(folder).is_some() {
+        let ready = if is_remote_location(folder) {
             Ok(())
         } else {
             std::fs::create_dir_all(folder).map_err(|e| e.to_string())
@@ -2078,8 +2079,8 @@ impl SyncEngine {
         let entropy = phrase_entropy(text)?;
         let keys = Arc::new(state::sync_engine::sync_core::SyncKeys::new(&entropy[..]));
         let probe = self.vault_with_keys(&folder, keys);
-        let matches = match probe.drive_chain_exists() {
-            Some(Err(drive::Problem::MarkerNotVisible)) => false,
+        let matches = match probe.remote_chain_exists() {
+            Some(Err(problem)) if problem.marker_not_visible() => false,
             Some(result) => result.map_err(|_| PhraseProblem::Unavailable)?,
             None => probe.local_chain_state().map_err(|_| {
                 if vault::is_dir(Path::new(&folder)) {
@@ -2090,8 +2091,8 @@ impl SyncEngine {
             })?,
         };
         if !matches {
-            let found = if let Some(account) = google_drive_account(&folder) {
-                !drive::Drive::new(self.drive_credentials(account))
+            let found = if let Some(storage) = self.remote_store(&folder) {
+                !storage
                     .chains()
                     .map_err(|_| PhraseProblem::Unavailable)?
                     .is_empty()

@@ -3735,7 +3735,7 @@
       "guard": "The download is bounded by its declared size and the transport cap. Each candidate must authenticate against the logical scope and file ID before merge.",
       "checks": [
         "crates/sync/src/drive.rs#fn download",
-        "crates/sync/src/vault/mod.rs#fn open_drive_copies"
+        "crates/sync/src/vault/mod.rs#fn open_remote_copies"
       ],
       "detected": false
     },

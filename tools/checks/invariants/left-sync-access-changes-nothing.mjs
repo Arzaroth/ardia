@@ -30,7 +30,7 @@ test("a change to the sync folder asks whether its sync still waits (#16366)", (
     ["vault/unix.rs", "remove_local_files", unix],
     ["vault/windows.rs", "write_local", windows],
     ["vault/windows.rs", "remove_local_files", windows],
-    ["vault/changes.rs", "remove_from_drive", /drive\.delete\(/],
+    ["vault/changes.rs", "remove_from_remote", /remote\.delete\(/],
     ["drive.rs", "create", /Method::POST/],
   ]) assert.equal(ungated(bodyOf(path, name), change), undefined, `${path}: ${name} changes the folder outside access.change, so it can still land after a quit gave up on it`);
 });

@@ -1,26 +1,26 @@
 use super::*;
 
 impl Vault {
-    pub(super) fn write_to_drive(
+    pub(super) fn write_to_remote(
         &self,
-        drive: &Drive,
+        remote: &dyn RemoteStore,
         scope_tag: &str,
         id: &str,
         sealed: &[u8],
         access: &Access,
     ) -> Result<(), TransportError> {
         let chain = self.keys.chain_tag();
-        if !drive.state(chain)? {
+        if !remote.state(chain)? {
             return Err(TransportError::ChainMissing);
         }
-        drive
+        remote
             .write(chain, scope_tag, id, sealed, access)
             .map_err(Into::into)
     }
 
-    fn remove_from_drive(
+    fn remove_from_remote(
         &self,
-        drive: &Drive,
+        remote: &dyn RemoteStore,
         scope: &str,
         ids: &[String],
         access: &Access,
@@ -28,10 +28,10 @@ impl Vault {
         let chain = self.keys.chain_tag();
         let scope = self.keys.scope_tag(scope);
         let covered: HashSet<_> = ids.iter().map(String::as_str).collect();
-        for (id, copies) in drive.scope(chain, &scope)? {
+        for (id, copies) in remote.scope(chain, &scope)? {
             if covered.contains(id.as_str()) {
                 for row in copies {
-                    access.change(|| drive.delete(&row))?;
+                    access.change(|| remote.delete(&row))?;
                 }
             }
         }
@@ -58,8 +58,8 @@ impl Vault {
         scope: &str,
         ids: &[String],
     ) -> Result<(), TransportError> {
-        if let Some(drive) = &self.drive {
-            return self.remove_from_drive(drive, scope, ids, access);
+        if let Some(remote) = &self.remote {
+            return self.remove_from_remote(remote.as_ref(), scope, ids, access);
         }
         self.remove_local_files(&self.keys.scope_tag(scope), ids, access)
     }

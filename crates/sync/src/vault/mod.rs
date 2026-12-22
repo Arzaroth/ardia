@@ -18,7 +18,8 @@ pub use blobs::BlobRead;
 pub(crate) use contents::any_sync_data;
 pub use contents::has_sync_data;
 
-use super::drive::{Credentials, Drive, MEDIA_LIMIT};
+use super::drive::{Credentials, Drive};
+use super::remote::{Entry, RemoteError, RemoteStore};
 use access::Access;
 use rejected::{InFolder, Rejected, Snapshot, age_ms};
 use std::collections::HashSet;
@@ -108,7 +109,7 @@ impl Ubiquity for PlainFolders {
     fn start_download(&self, _path: &Path) {}
 }
 
-enum DriveRead {
+enum RemoteRead {
     Opened(String),
     Deferred,
     Damaged,
@@ -121,7 +122,7 @@ pub struct Vault {
     sealed_limit: usize,
     part_bytes: u64,
     fills_the_trash: bool,
-    drive: Option<Drive>,
+    remote: Option<Box<dyn RemoteStore>>,
     rejected: Arc<Rejected>,
 }
 
@@ -138,20 +139,24 @@ impl Vault {
             sealed_limit: MAX_SEALED_FILE_BYTES,
             part_bytes: PART_BYTES,
             fills_the_trash: crate::host::removing_fills_the_trash(folder),
-            drive: None,
+            remote: None,
             rejected: Arc::default(),
         }
     }
 
     pub(super) fn google_drive(keys: Arc<SyncKeys>, credentials: Arc<Credentials>) -> Self {
+        Self::remote(keys, Box::new(Drive::new(credentials)))
+    }
+
+    pub(super) fn remote(keys: Arc<SyncKeys>, store: Box<dyn RemoteStore>) -> Self {
         Self {
             folder: PathBuf::new(),
             keys,
             ubiquity: Arc::new(PlainFolders),
-            sealed_limit: MEDIA_LIMIT,
+            sealed_limit: store.sealed_limit(),
             part_bytes: PART_BYTES,
             fills_the_trash: false,
-            drive: Some(Drive::new(credentials)),
+            remote: Some(store),
             rejected: Arc::default(),
         }
     }
@@ -161,10 +166,10 @@ impl Vault {
         self
     }
 
-    pub(super) fn drive_chain_exists(&self) -> Option<Result<bool, super::drive::Problem>> {
-        self.drive
+    pub(super) fn remote_chain_exists(&self) -> Option<Result<bool, RemoteError>> {
+        self.remote
             .as_ref()
-            .map(|drive| drive.state(self.keys.chain_tag()))
+            .map(|remote| remote.state(self.keys.chain_tag()))
     }
 
     #[cfg(test)]
@@ -190,7 +195,7 @@ impl Vault {
     }
 
     pub fn chain_exists(&self) -> bool {
-        if let Some(exists) = self.drive_chain_exists() {
+        if let Some(exists) = self.remote_chain_exists() {
             return exists.unwrap_or(false);
         }
         match self.local_chain_state() {
@@ -200,8 +205,8 @@ impl Vault {
     }
 
     pub fn create_chain(&self) -> std::io::Result<()> {
-        if let Some(drive) = &self.drive {
-            return drive
+        if let Some(remote) = &self.remote {
+            return remote
                 .create_chain(self.keys.chain_tag())
                 .map_err(Into::into);
         }
@@ -209,7 +214,7 @@ impl Vault {
     }
 
     pub fn status(&self) -> ChainStatus {
-        if let Some(exists) = self.drive_chain_exists() {
+        if let Some(exists) = self.remote_chain_exists() {
             return match exists {
                 Ok(true) => ChainStatus::Ok,
                 Ok(false) => ChainStatus::Missing,
@@ -227,8 +232,8 @@ impl Vault {
     }
 
     pub fn delete_chain(&self) -> std::io::Result<()> {
-        if let Some(drive) = &self.drive {
-            return drive
+        if let Some(remote) = &self.remote {
+            return remote
                 .delete_chain(self.keys.chain_tag())
                 .map_err(Into::into);
         }
@@ -259,8 +264,8 @@ impl Vault {
             .keys
             .seal(payload, &tag, id)
             .map_err(|e| TransportError::Failed(e.code().into()))?;
-        if let Some(drive) = &self.drive {
-            return self.write_to_drive(drive, &tag, id, &sealed, access);
+        if let Some(remote) = &self.remote {
+            return self.write_to_remote(remote.as_ref(), &tag, id, &sealed, access);
         }
         self.write_local(&tag, id, &sealed, access)
     }
@@ -290,9 +295,9 @@ impl Vault {
     where
         F: Fn(&str) -> bool,
     {
-        if let Some(drive) = &self.drive {
+        if let Some(remote) = &self.remote {
             return self
-                .read_drive_with(drive, scope, &is_known)
+                .read_remote_with(remote.as_ref(), scope, &is_known)
                 .map(Overview::whole);
         }
         let mut overview = Overview::default();
@@ -382,9 +387,9 @@ impl Vault {
         self.chain_checked(overview)
     }
 
-    fn read_drive_with<F>(
+    fn read_remote_with<F>(
         &self,
-        drive: &Drive,
+        remote: &dyn RemoteStore,
         scope: &str,
         is_known: &F,
     ) -> Result<Listing, TransportError>
@@ -392,27 +397,27 @@ impl Vault {
         F: Fn(&str) -> bool,
     {
         let chain = self.keys.chain_tag();
-        if !drive.state(chain)? {
+        if !remote.state(chain)? {
             return Err(TransportError::ChainMissing);
         }
         let scope = self.keys.scope_tag(scope);
         let mut listing = Listing::default();
         let scope_key = format!("{chain}.{scope}");
-        drive.begin_read();
-        for (id, candidates) in drive.prioritize(&scope_key, drive.scope(chain, &scope)?) {
+        remote.begin_read();
+        for (id, candidates) in remote.prioritize(&scope_key, remote.scope(chain, &scope)?) {
             listing.present.push(id.clone());
             if is_known(&id) {
                 continue;
             }
             let age = candidates.iter().map(|row| row.age()).min().unwrap_or(0);
-            let result = if candidates.iter().all(|row| drive.rejected(row)) {
-                DriveRead::Damaged
+            let result = if candidates.iter().all(|row| remote.rejected(row)) {
+                RemoteRead::Damaged
             } else {
-                match self.open_drive_copies(drive, &scope_key, candidates, &scope, &id)? {
-                    DriveRead::Damaged if drive.has_read_time() => self.open_drive_copies(
-                        drive,
+                match self.open_remote_copies(remote, &scope_key, candidates, &scope, &id)? {
+                    RemoteRead::Damaged if remote.has_read_time() => self.open_remote_copies(
+                        remote,
                         &scope_key,
-                        drive.candidates(chain, &scope, &id)?,
+                        remote.candidates(chain, &scope, &id)?,
                         &scope,
                         &id,
                     )?,
@@ -420,39 +425,39 @@ impl Vault {
                 }
             };
             match result {
-                DriveRead::Opened(payload) => listing.files.push((id, payload)),
-                DriveRead::Deferred => listing.pending.push(id),
-                DriveRead::Damaged => listing.damaged.push((id, age)),
+                RemoteRead::Opened(payload) => listing.files.push((id, payload)),
+                RemoteRead::Deferred => listing.pending.push(id),
+                RemoteRead::Damaged => listing.damaged.push((id, age)),
             }
         }
-        drive.finish_read(&scope_key);
+        remote.finish_read(&scope_key);
         Ok(listing)
     }
 
-    fn open_drive_copies(
+    fn open_remote_copies(
         &self,
-        drive: &Drive,
+        remote: &dyn RemoteStore,
         scope_key: &str,
-        candidates: Vec<super::drive::Entry>,
+        candidates: Vec<Entry>,
         scope: &str,
         id: &str,
-    ) -> Result<DriveRead, TransportError> {
+    ) -> Result<RemoteRead, TransportError> {
         for row in candidates {
-            if drive.rejected(&row) {
+            if remote.rejected(&row) {
                 continue;
             }
-            if !drive.admit_read(scope_key, id, row.size) {
-                return Ok(DriveRead::Deferred);
+            if !remote.admit_read(scope_key, id, row.size) {
+                return Ok(RemoteRead::Deferred);
             }
-            if let Some(sealed) = drive.download(&row)?
+            if let Some(sealed) = remote.download(&row)?
                 && let Ok(payload) = self.keys.open(&sealed, scope, id)
                 && let Some(payload) = hide_legacy_passwords(&payload, &self.keys)
             {
-                return Ok(DriveRead::Opened(payload));
+                return Ok(RemoteRead::Opened(payload));
             }
-            drive.reject_copy(row);
+            remote.reject_copy(row);
         }
-        Ok(DriveRead::Damaged)
+        Ok(RemoteRead::Damaged)
     }
 
     fn open_scope(&self, scope_tag: &str) -> std::io::Result<Folder> {
@@ -470,7 +475,9 @@ impl Vault {
 
 impl Transport for Vault {
     fn max_payload_bytes(&self) -> Option<usize> {
-        self.drive.as_ref().map(|_| MEDIA_LIMIT - 4096)
+        self.remote
+            .as_ref()
+            .map(|remote| remote.sealed_limit() - 4096)
     }
 
     fn count_oversized(&self, count: u64) {
