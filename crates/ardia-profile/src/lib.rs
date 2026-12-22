@@ -8,9 +8,11 @@ mod platform;
 pub mod report;
 use platform::{freeze, record, runloop};
 pub mod strict;
+mod stuck_note;
 pub mod trace;
 
 pub use expect::gate;
+pub use stuck_note::set_freeze_details;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,6 +161,7 @@ pub fn start(mode: Mode, data_dir: Option<&Path>) -> bool {
     }
     if let Some(dir) = data_dir {
         expect::launched(dir, wall_ms());
+        stuck_note::launched(dir);
     }
     if strict::enabled() {
         log::info!(target: "ardia::strict", "strict mode on: main-thread blocking, frames over {} ms and allocation-heavy frames are logged (ARDIA_STRICT=0 silences)", strict::FRAME_LIMIT_US / 1_000);
@@ -230,6 +233,7 @@ pub fn stop() {
     expect::quitting(wall_ms(), current_epoch().as_deref());
     freeze::stop_watching();
     wake_reporter();
+    stuck_note::wait_until_gone();
     write_trace(trace::finish);
 }
 
@@ -242,6 +246,7 @@ pub(crate) fn reset_telemetry_for_tests() {
     if let Ok(mut slot) = TELEMETRY.lock() {
         *slot = None;
     }
+    stuck_note::reset_for_tests();
 }
 
 fn wall_ms() -> u64 {
@@ -307,6 +312,7 @@ fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
     let mut written = 0;
     let mut last_telemetry = Instant::now();
     let mut last_diagnostic = last_telemetry;
+    stuck_note::collect();
     send_telemetry(&mut telemetry, Instant::now(), interval);
     while !STOPPING.load(Ordering::Acquire) {
         let wait = match mode {
@@ -338,20 +344,21 @@ fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
             send_telemetry(&mut telemetry, Instant::now(), interval);
         }
     }
+    stuck_note::close();
 }
 
 fn send_telemetry(telemetry: &mut report::Telemetry, now: Instant, interval: Duration) -> usize {
     let wired = TELEMETRY.lock().ok().and_then(|slot| slot.clone());
-    let Some((consent, sink)) = wired else {
-        telemetry.tick(None, now, interval);
+    let epoch = wired
+        .as_ref()
+        .and_then(|(consent, _)| consent())
+        .filter(|epoch| !epoch.is_empty());
+    let mut events = telemetry.tick(epoch.as_deref(), now, interval);
+    stuck_note::settle(epoch.as_deref().map(|epoch| (epoch, telemetry.uptime(now))));
+    let (Some((_, sink)), Some(epoch)) = (wired, epoch) else {
         return 0;
     };
-    let epoch = consent();
-    let Some(epoch) = epoch.filter(|epoch| !epoch.is_empty()) else {
-        telemetry.tick(None, now, interval);
-        return 0;
-    };
-    let events = telemetry.tick(Some(&epoch), now, interval);
+    events.extend(stuck_note::take_left(&epoch).map(|fields| (report::FREEZE_EVENT, fields)));
     let sent = events.len();
     for (name, fields) in events {
         sink(name, fields, &epoch);
@@ -917,6 +924,51 @@ pub(crate) mod tests {
         assert_eq!(sc(S::SessionSave), 0);
         assert!(record::take_queued_hangs().is_empty());
         assert_eq!(recent_hangs().len(), 1);
+    }
+
+    #[test]
+    fn the_last_freeze_is_the_newest_real_one_and_says_what_was_running() {
+        let _guard = setup();
+        assert_eq!(report::last_freeze_text(), None);
+        let clock = record::freeze_clock(60_000_000_000);
+        record::note_stall(now_ns(), 300_000, "session.save");
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some("No freeze since Ardia started. The longest pause was 300 ms.")
+        );
+        record::note_stall(now_ns(), 900_000, "sync.cycle");
+        clock.advance(ms(5_000));
+        record::note_stall(now_ns(), 300_000, "session.save");
+        clock.advance(ms(7_000));
+        let text = report::last_freeze_text().expect("a freeze");
+        assert!(
+            text.starts_with("The main thread froze for 900 ms, 12 s ago\n"),
+            "{text}"
+        );
+        assert!(text.contains("\"activity\": \"sync_cycle\""), "{text}");
+        for _ in 0..record::MAX_HANGS {
+            record::note_stall(now_ns(), 300_000, "session.save");
+        }
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some(
+                "No freeze in the recent record. The longest pause since Ardia started was 900 ms."
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_pause_around_a_shorter_recorded_one_still_counts_as_the_longest() {
+        let _guard = setup();
+        mark_main_thread();
+        busy(900, || span(S::OmniboxQuery).end_after(ms(300)));
+        assert_eq!(recent_hangs()[0].us, 300_000);
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some(
+                "No freeze in the recent record. The longest pause since Ardia started was 900 ms."
+            )
+        );
     }
 
     #[test]

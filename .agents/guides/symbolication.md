@@ -38,8 +38,25 @@ the saved addresses and builds the event signature.
 - `main_cpu_pct`, `machine_cpu_pct` and `page_ins` cover the time from the first sample to the freeze's end
   (`freeze/load.rs`), and are empty when that is under 50 ms. They split a `cpu` leaf whose thread barely ran into
   `page_in` (reading memory back from disk) and `starved` (every processor busy elsewhere).
+- A freeze that is force quit before its 10-second live report is sent by the next launch from `freeze-note`
+  (`stuck_note.rs`), with `freeze_ongoing: true`. Its frames, image UUIDs and `$app_version` are those of the build that
+  froze, not of the one that sends it, so readers need no special case. The note is taken once, at the first look 2
+  seconds in, so its `freeze_ms` is about 2,000 and means "at least"; a live report's is 10,000. The event's time and
+  `$session_id` are the sending launch's.
 - `signature` is `sig_<hash>` of the thread and the top 3 frames in our own images (UUID and offset, so a rebuild
   makes a new signature). With no own frame, or no sample, it stays `none_main`.
+
+## Crash reports that are lost on purpose
+
+The next launch reads the crash reports (`crates/ardia-telemetry/src/native_crash/`). Three rare ones are never sent,
+because the other choice is sending a crash twice or sending one that belongs to another copy:
+
+- **Ardia crashes again while it reports.** Scan progress and the queued crash are saved one after the other by the same
+  worker. Another save already waiting can write the progress first, so a crash within that moment loses the report.
+- **Windows, the first launch with an engine that keeps dumps apart.** Dumps count from a moment noted
+  as telemetry starts, so a crash before then, or before the note reaches the disk, is never read.
+- **macOS, a helper that started after the last mark of a run that then died.** Nothing proves the process ID was still
+  ours, so it isn't claimed.
 
 ## How it works
 
@@ -52,6 +69,8 @@ the saved addresses and builds the event signature.
      symbols archive and unpacks only that image's DWARF file;
    - it reads the file's Mach-O symbol table and demangles the names (`swift-demangle`, `c++filt`). There is no
      `atos`, so it runs on Linux;
+   - a stack holds the crashing instruction first and return addresses after it. A return address is looked up one byte
+     earlier, because after a call that never returns it is already the start of the next function;
    - it writes one row per frame to `sandbox.ardia_frame_symbols`: UUID, offset, image, function, offset inside the
      function, and source.
    Maps are cached per UUID (`dist/frame-symbols/maps`, gzipped, with the Actions cache keyed by their content), so a
@@ -65,6 +84,29 @@ the saved addresses and builds the event signature.
 
 The engine's dSYMs carry function names only (`symbol_level=0`, no line tables), so names have no file and line.
 For file and line in the app's own code, use `scripts/symbolicate-crash.sh` (atos) on a Mac.
+
+## Ranking causes
+
+`node scripts/telemetry-causes.mjs` ranks what froze, crashed or stopped a page by the people it reached, for the newest
+nightly against the one before it (`--build`, `--against`), as people per 1,000 on that build. It says what share of the
+events has a cause someone can act on. An exception is named by the system calls nearest our code, not by the exception
+machinery above them. An offset means something else in every build, so it is never compared; `--names` turns offsets
+into function names from the published symbols (slow the first time, then cached in `dist/frame-symbols`).
+
+`scripts/queries/` holds saved queries; run one with `node scripts/telemetry-sql.mjs < scripts/queries/<name>.sql`.
+`linux-long-freezes.sql` lists Linux freezes of 5 seconds or more over 7 days, one row per `wait`. Its columns are: wait,
+people, ended, still frozen at 10 s, median seconds, longest seconds, median minutes since the same session's last one,
+main thread and machine processor share, commonest activities, commonest last actions, builds. A freeze over 10 seconds
+can count in both `ended` and `still frozen`. A session sends at most 5 freezes, so a repeating one is undercounted.
+Builds up to 0.2.53-nightly.4 send no `wait`.
+
+## Out-of-memory crashes
+
+Every process that runs out of memory stops at the same address, `partition_alloc::internal::OnNoMemoryInternal`, so the
+address and the signal say nothing about the cause. `apps/dashboard/src/lib/memory-stop.ts` finds the first function
+below that stop which isn't the allocator or V8's own way of giving up, and that function is the group. Dashboard ›
+Errors and `scripts/telemetry-causes.mjs --names` both use it. It needs function names: a crash whose stop has no name
+stays in its signal's group. When a new helper shows up as a cause, add it to `PASSES_IT_ON`.
 
 ## Builds without a dSYM
 

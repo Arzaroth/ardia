@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use ardia_state::commands::Command;
 use ardia_state::tabs::Tab;
 use gpui::Image;
 
@@ -75,7 +76,7 @@ fn actions(c: &Chrome, tab: &Tab, data: &SitePanel) -> Vec<ActionSpec> {
     let (pip, video) = video_state(c, tab, data);
     let web = origin.is_some();
     let mut actions = Vec::new();
-    if web {
+    if web && Command::Share.refusal().is_none() {
         actions.push(ActionSpec {
             id: "site-share",
             symbol: "square.and.arrow.up",
@@ -112,7 +113,7 @@ fn actions(c: &Chrome, tab: &Tab, data: &SitePanel) -> Vec<ActionSpec> {
             on: pip,
             msgs: vec![Msg::Pip(tab.id.clone()), Msg::CloseOverlays],
         });
-    } else if web {
+    } else if web && Command::Cast.refusal().is_none() {
         actions.push(ActionSpec {
             id: "site-cast",
             symbol: "tv.and.mediabox",

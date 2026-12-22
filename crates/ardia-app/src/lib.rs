@@ -75,10 +75,12 @@ pub use platform::file_arms;
 pub mod find_replace;
 pub(crate) use ardia_fs::fs_modes;
 pub use platform::folder_watch;
+mod front_window;
 pub mod full_screen_menu_bar;
 pub mod global_hotkey;
 pub mod gpu_access;
 pub mod handoff;
+mod held_windows;
 pub mod hidden_frames;
 #[path = "hidden_pages/mod.rs"]
 mod hidden_page_state;

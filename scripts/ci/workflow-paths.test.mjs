@@ -2,17 +2,20 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
 import { CHECK_CLIENT_SOURCE } from "../verify-packaged-features.mjs";
 import { citations, DOC } from "./parity-tests.mjs";
 import { LOCK, parseLock } from "./promises.mjs";
 import { globToRegExp, readRootTestGlobs } from "./select-root-tests.mjs";
 import { SUITES } from "./linux-fixture-scope.mjs";
 import { changeFilters, embeddedInputs, globPattern, matched, REPO, tracked, triggerPaths, workflow } from "./workflow-embeds.mjs";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const repoFile = (path) => readFileSync(join(REPO, path), "utf8").replace(/\r\n/g, "\n");
 
@@ -1274,6 +1277,9 @@ test("publish and AUR keep their scripts and keys and forward only verified tarb
 
 test("preflight and both signing jobs expand sparse checkouts for release videos before reading notes", () => {
   const { jobs } = YAML.parse(workflow("release.yml"));
+  for (const id of ["build", "intel-build"]) {
+    assert.equal(jobs[id].steps.some((step) => step.run?.includes("release-videos")), false, `${id} does not fetch release videos`);
+  }
   for (const id of ["preflight", "sign-package", "intel-sign-package"]) {
     const { steps } = jobs[id];
     const checkout = steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
@@ -1345,7 +1351,7 @@ test("appcast generation and Intel launch check out their scripts without build 
   assert.deepEqual(selected("intel-launch", [...launch, ...excluded]), launch);
 });
 
-test("Mac release checkouts omit unrelated media and restore referenced videos before building", (t) => {
+test("Mac release checkouts omit unrelated media and skip release videos before building", (t) => {
   const { jobs } = YAML.parse(workflow("release.yml"));
   const bootstrap = sparseSelection(t, (id) => jobs[id].steps.find((s) => s.uses?.startsWith("actions/checkout@")).with);
   const selected = sparseSelection(t, (id) => ({
@@ -1364,22 +1370,50 @@ test("Mac release checkouts omit unrelated media and restore referenced videos b
     "scripts/ci/rustup.sh", "scripts/ci/xcode-cache-build.sh", "scripts/ci/metal-inputs.py",
     "scripts/ci/metal-toolchain.sh", "scripts/ci/metal-fallback/xcrun",
     "packages/ardiacore/prebuilt-engines.tsv", "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
-    ...tracked().filter((path) => path.startsWith("engine/")).flatMap((path) => path.endsWith("/copies.tsv")
-      ? [path, ...repoFile(path).trim().split("\n").map((line) => line.split("\t")[0])] : [path]),
+    ...tracked().filter((path) => (
+      (path.startsWith("engine/") && !path.startsWith("engine/ardiacore-linux/") && !path.startsWith("engine/ardiacore-desktop/"))
+      || ((path.startsWith("engine/") || path.startsWith("scripts/windows/engine/")) && /(?:^|\/)(?:BUILD\.gn|[^/]+\.gni|copies\.tsv)$/.test(path))
+    )),
   ];
-  const required = ["Cargo.toml", "rust-toolchain.toml", ".github/release/pack-build.sh", "scripts/release.sh", "apps/site/src/content/release-notes/0.2.46.md", "apps/browser/official-plugins.json", ...embeddedInputs().inputs.flatMap((input) => input.reads)];
+  const engineMetadata = tracked().filter((path) => (
+    (path.startsWith("engine/") || path.startsWith("scripts/windows/engine/"))
+    && /(?:^|\/)(?:BUILD\.gn|[^/]+\.gni|copies\.tsv)$/.test(path)
+  ));
+  const required = ["Cargo.toml", "rust-toolchain.toml", ".github/release/pack-build.sh", "scripts/release.sh", "apps/site/src/content/release-notes/0.2.46.md", "apps/browser/official-plugins.json", ...engineMetadata, ...embeddedInputs().inputs.flatMap((input) => input.reads)];
   for (const id of ["build", "intel-build"]) {
-    const excluded = ["apps/videos/test.mp4", "apps/iphone/project.yml", "apps/site/public/release-videos/release-0246.mp4"];
+    const excluded = [
+      "apps/videos/test.mp4",
+      "apps/iphone/project.yml",
+      "apps/site/public/release-videos/release-0246.mp4",
+      "apps/site/public/og.png",
+      "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_status.cc",
+      "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_crash.h",
+      "scripts/dmg/background.tiff",
+      "scripts/linux/release.sh",
+      "scripts/windows/release.ps1",
+      "packages/shaders/glass.wgsl",
+      "packages/import/fixtures/bookmarks.html",
+      "packages/sync/sync.md",
+      "scripts/benchmarks/desktop/speedometer.mjs",
+      "scripts/agent/run",
+      "spec/example.md",
+      "infra/example.md",
+    ];
     assert.deepEqual(bootstrap(id, [...setup, "crates/ardia-app/src/control_ops/features.rs", ...excluded]), setup);
     assert.deepEqual(selected(id, [...required, ...excluded]), required);
     const { steps } = jobs[id];
+    const portCheckout = steps.find((s) => s.uses?.startsWith("actions/checkout@") && s.with?.path === "gpui");
+    assert.equal(portCheckout.with.filter, "blob:none");
+    assert.equal(portCheckout.with["sparse-checkout-cone-mode"], false);
+    assert.equal(portCheckout.with["sparse-checkout"], steps.find((s) => s.env?.RELEASE_SOURCES).env.RELEASE_SOURCES);
     const start = steps.findIndex((s) => s.env?.RELEASE_SOURCES);
     const finish = steps.findIndex((s) => s.run?.includes("wait_bg sources"));
     const video = steps.findIndex((s) => s.run === jobs["sign-package"].steps[2].run);
     assert.match(steps[start].run, /start_bg sources .*printenv RELEASE_SOURCES \| git sparse-checkout set --no-cone --stdin/);
     assert.equal(steps[start].if, "steps.paths.outcome == 'success'");
     assert.ok(steps.findIndex((s) => s.run?.includes("start_bg engine")) < start && start < steps.findIndex((s) => s.id === "rustup-cache"));
-    assert.ok(steps.findIndex((s) => s.id === "metal") < finish && finish < video && video < steps.findIndex((s) => s.name === "Build"));
+    assert.equal(video, -1, `${id} skips release videos`);
+    assert.ok(steps.findIndex((s) => s.id === "metal") < finish && finish < steps.findIndex((s) => s.name === "Build"));
     assert.match(steps[finish].run, /wait_bg sources[\s\S]*gpui-cache-times\.py" restore[\s\S]*p_times=\$![\s\S]*wait "\$p_times"/);
   }
 });
@@ -2084,6 +2118,15 @@ test("the Linux reauth check allows a dropped question only with an engine that 
   assert.equal(allows("true", unfixed), true, "this commit's engine, before the fix");
   assert.equal(allows("true", fixed), false, "this commit's engine, with the fix");
   assert.equal(allows("true", []), false, "a checkout without the engine sources proves nothing");
+});
+
+test("the engine fix for #13236 lands with the marker that ends the reauth check's gap", () => {
+  const [, marker] = repoFile("scripts/linux/reauth-check.mjs").match(/^export const FIX_MARKER = "([^"]{20,})";$/m) ?? [];
+  assert.ok(marker, "reauth-check.mjs names the fixed engine's marker");
+  assert.equal(
+    repoFile("engine/chromium/src/chrome/browser/ardia/ac_reauth_linux.cc").includes(marker),
+    existsSync(join(REPO, "engine/ardiacore-linux/src/ardia/linux/ac_linux_password_turn.h")),
+  );
 });
 
 function sparseSelection(t, checkout) {
@@ -3806,10 +3849,10 @@ test("Windows main push narrows arm64 builds to ARM64-impacting paths", async ()
   assert.equal((await run(["crates/ardia-engine/src/lib.rs"], { full: false, build: true })).arm64_build, "false");
 });
 
-test("gpui.yml cancels superseded pull requests and main pushes but isolates every release tag run", () => {
+test("gpui.yml cancels superseded pull requests, finishes in-flight main pushes, and isolates every release tag run", () => {
   assert.deepEqual(YAML.parse(workflow("gpui.yml")).concurrency, {
-    group: "gpui-${{ github.ref_type == 'tag' && github.run_id || github.ref }}",
-    "cancel-in-progress": "${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}",
+    group: "gpui-${{ github.ref_type == 'tag' && github.run_id || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}",
+    "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
   });
 });
 
@@ -3990,7 +4033,7 @@ test("Rust sparse checkouts include each job's actions, build inputs and cross-p
       "packages/sync/ios/Core/Wordlist.swift", "packages/phone/android/src/main/java/com/ardia/sync/core/Wordlist.kt"],
     "core-linux-exports": [...keys, "packages/core-rs/tests/check_exports.py"],
     "core-linux-boringssl": ["packages/core-rs/tests/boringssl/check.sh"],
-    "core-macos": [...imports, "packages/import/ios/Core/NetscapeBookmarks.swift"],
+    "core-macos": ["scripts/ci/core-smoke.sh", "packages/import/ios/Core/NetscapeBookmarks.swift"],
     "core-windows": [...keys, hostile],
     "linux-update-helper": [logo, "scripts/linux/update-helper-test.sh", "scripts/linux/arch/PKGBUILD", "scripts/linux/linux_formats_test.py",
       "packages/core-rs/crates/ardia-update-verify/src/main.rs"],
@@ -4194,15 +4237,22 @@ test("Rust smoke suites isolate outputs and report every failure in launch order
     assert.equal(result.status, 1, result.stdout + result.stderr);
     const groups = [...result.stdout.matchAll(/^::group::(\S+) \(exit \d+\)\nsuite=(\S+)/gm)];
     assert.deepEqual(groups.map((match) => match[1]), groups.map((match) => match[2]));
-    assert.match(result.stdout, /::group::import-netscape-LinuxNetscapeBookmarks /);
     assert.match(result.stdout, /::error::apple-core failed with exit code 17\n::group::apple-import \(exit 0\)/);
     if (platform === "linux") {
+      assert.match(result.stdout, /::group::import-netscape-LinuxNetscapeBookmarks /);
+      assert.match(result.stdout, /::group::import-netscape-RustNetscapeBookmarksThroughTheCAbi /);
+      assert.match(result.stdout, /::group::import-bookmarks-RustChromiumBookmarksThroughTheCAbi /);
+      assert.match(result.stdout, /::group::import-bookmarks-HostileInputsThroughTheCAbi /);
+      assert.doesNotMatch(result.stdout, /Swift(?:Netscape|Chromium)Bookmarks/);
       assert.match(result.stdout, /::error::windows-sign failed with exit code 23[\s\S]*::group::import-cpp-asan .*\n.*-fsanitize=address,undefined/);
       assert.match(result.stdout, /^rust,linux$/m);
+      assert.match(result.stdout, /^rust$/m);
     } else {
+      assert.match(result.stdout, /::group::import-netscape-SwiftNetscapeBookmarks /);
       assert.match(result.stdout, /::group::import-bookmarks-SwiftChromiumBookmarks /);
-      assert.match(result.stdout, /^rust,swift,linux$/m);
-      assert.match(result.stdout, /^rust,swift$/m);
+      assert.doesNotMatch(result.stdout, /LinuxNetscapeBookmarks|Rust(?:Netscape|Chromium)BookmarksThroughTheCAbi|HostileInputsThroughTheCAbi/);
+      assert.match(result.stdout, /^swift$/m);
+      assert.doesNotMatch(result.stdout, /^rust/m);
     }
   }
 });
@@ -5230,4 +5280,141 @@ test("Linux release and verify apt caches fall back to warm verify and prior-epo
       "${{ steps.apt-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}",
     );
   }
+});
+
+const DRAFT_AWARE = ["gpui.yml", "linux.yml", "mobile-core.yml", "windows.yml"];
+
+function pullRequestRun(file, { draft, id }) {
+  const { name, concurrency, jobs } = YAML.parse(workflow(file));
+  const github = { ref: "refs/pull/1/merge", ref_type: "branch", event_name: "pull_request", workflow: name, run_id: id, event: { pull_request: { draft } } };
+  const fill = (text) => String(text).replace(/\$\{\{(.*?)\}\}/g, (_, expression) => new Function("github", "inputs", `return ${expression}`)(github, {}));
+  assert.equal(fill(concurrency["cancel-in-progress"]), "true", file);
+  const names = Object.values(jobs).map((job) => job.name).filter((job) => job && /pull_request\.draft/.test(job)).map(fill);
+  assert.equal(names.length, 1, `${file} marks one job of a run that started as a draft`);
+  return { id, draft, workflow: name, group: fill(concurrency.group), job: names[0], conclusion: "SUCCESS" };
+}
+
+test("a run that started as a draft never stands in for the ready one, whatever order the push and ready events arrive in", () => {
+  const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
+  const readsDraft = globSync("*.yml", { cwd: join(REPO, ".github/workflows") }).filter((file) => {
+    const doc = YAML.parse(workflow(file));
+    return doc.concurrency && /pull_request\.draft|pr\.draft/.test(workflow(file));
+  });
+  assert.deepEqual(readsDraft.sort(), DRAFT_AWARE);
+  const check = (entry, name = entry.job) => ({ kind: "check", id: entry.id, suiteId: entry.id, app: "github-actions", workflow: entry.workflow, event: "pull_request", name, status: "COMPLETED", conclusion: entry.conclusion });
+  const suite = (entry, status = "COMPLETED") => ({ id: entry.id, app: "github-actions", workflow: entry.workflow, event: "pull_request", hasRun: true, status, conclusion: status === "COMPLETED" ? entry.conclusion : "" });
+  const anchor = { id: 1, workflow: gate.ANCHOR_WORKFLOW, conclusion: "SUCCESS" };
+  const land = (runs, suites = runs.map((entry) => suite(entry))) => gate.evaluate({
+    labels: ["vouch:trusted", gate.LAND], issue: { state: "linked", numbers: [1] }, visual: { state: "unneeded" }, uiSurface: { state: "unneeded" },
+    codex: { head: "a", complete: true, review: { commit_sha: "a", status: "completed", has_any_findings: false } },
+    contexts: [check(anchor, "conventions"), ...runs.map((entry) => check(entry))], suites,
+  });
+  const enter = (entries) => entries.forEach((entry, at) => {
+    if (entries.slice(at + 1).some((later) => later.group === entry.group)) entry.conclusion = "CANCELLED";
+  });
+  for (const file of DRAFT_AWARE) {
+    for (const [order, drafts] of [["push, then ready", [true, false]], ["ready, then push", [false, false]]]) {
+      for (const ids of [[10, 20], [20, 10]]) {
+        for (const reversed of [false, true]) {
+          const runs = drafts.map((draft, at) => pullRequestRun(file, { draft, id: ids[at] }));
+          enter(reversed ? [...runs].reverse() : runs);
+          const about = `${file}: ${order}, ids ${ids}, ${reversed ? "second" : "first"} run enters first`;
+          assert.ok(runs.some((entry) => !entry.draft && entry.conclusion === "SUCCESS"), `${about}: a ready run finishes`);
+          if (order === "push, then ready") {
+            const [draft, real] = runs;
+            assert.equal(real.conclusion, "SUCCESS", about);
+            assert.equal(land(runs).state, "success", `${about}: ${land(runs).reasons}`);
+            real.conclusion = "FAILURE";
+            assert.equal(land(runs).state, "failure", `${about}: the ready run's failure counts`);
+            assert.equal(land([draft], [suite(draft), suite(real, "QUEUED")]).state, "pending", `${about}: the ready run hasn't started a job`);
+            assert.deepEqual(land([draft]).reasons, [`Ran only as a draft: ${draft.workflow} (push again if no new run starts)`], about);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("Engine CI and PGO blobless checkouts use sparse checkout covering every engine-key input and stream macOS PGO restore", (t) => {
+  const engineCi = YAML.parse(workflow("engine-ci.yml"));
+  const enginePgo = YAML.parse(workflow("engine-pgo.yml"));
+  const seedMac = YAML.parse(workflow("engine-seed-mac.yml"));
+  const seedTree = YAML.parse(workflow("engine-seed-tree.yml"));
+  const seriesBase = YAML.parse(workflow("engine-series-base.yml"));
+  const targets = [
+    ...["plan", "pr-tree", "pr-mac", "main-tree", "main-mac"].map((id) => ({
+      name: `engine-ci.yml:${id}`,
+      step: engineCi.jobs[id].steps.find((s) => s.uses?.startsWith("actions/checkout@")),
+    })),
+    {
+      name: "engine-pgo.yml:build",
+      step: enginePgo.jobs.build.steps.find((s) => s.uses?.startsWith("actions/checkout@")),
+    },
+    {
+      name: "engine-seed-mac.yml:chunk",
+      step: seedMac.jobs.chunk.steps.find((s) => s.uses?.startsWith("actions/checkout@")),
+    },
+    {
+      name: "engine-seed-tree.yml:chunk",
+      step: seedTree.jobs.chunk.steps.find((s) => s.uses?.startsWith("actions/checkout@")),
+    },
+    ...["pack-linux", "pack-mac", "publish"].map((id) => ({
+      name: `engine-series-base.yml:${id}`,
+      step: seriesBase.jobs[id].steps.find((s) => s.uses?.startsWith("actions/checkout@")),
+    })),
+  ];
+  const engineInputs = new Set([
+    "engine/engine-key.sh",
+    "scripts/engine/ci/plan.py",
+    "scripts/engine/ci/tree.sh",
+    "scripts/engine/ci/mac_tree.sh",
+    "scripts/engine/ci/artifact_store.py",
+    "scripts/engine/ci/publish.sh",
+    "scripts/publish-engine.sh",
+    "scripts/linux/publish-engine.sh",
+    "scripts/ci/metal-toolchain.sh",
+    "packages/ardiacore/prebuilt-engines.tsv",
+    "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
+    "packages/ardiacore/prebuilt-engines-linux.tsv",
+    "packages/ardiacore/prebuilt-engines-linux-arm64.tsv",
+    "packages/core-rs/BUILD.gn",
+    "apps/browser/assets/offline-game/index.html",
+    ".github/engine-ci/age-recipient.txt",
+  ]);
+  const repoFiles = tracked();
+  for (const platform of ["macos", "linux", "win"]) {
+    const out = spawnSync(join(REPO, "engine/engine-key.sh"), ["--platform", platform, "--paths"], { cwd: REPO, encoding: "utf8" });
+    assert.equal(out.status, 0, out.stderr);
+    for (const line of out.stdout.split("\n")) {
+      if (!line || line.startsWith(":(")) continue;
+      const prefix = `${line}/`;
+      const matchedFiles = repoFiles.filter((file) => file === line || file.startsWith(prefix));
+      if (matchedFiles.length > 0) {
+        for (const file of matchedFiles) engineInputs.add(file);
+      } else {
+        engineInputs.add(`${line}/probe.txt`);
+      }
+    }
+  }
+  const required = [...engineInputs];
+  const excluded = [
+    "apps/site/public/release-videos/release-0246.mp4",
+    "apps/videos/public/launch/daybreak.mp4",
+    "apps/iphone/project.yml",
+    "apps/android/build.gradle.kts",
+    "crates/ardia-app/src/main.rs",
+    "third_party/gpui/gpui/src/lib.rs",
+    "packages/phone/android/build.gradle.kts",
+  ];
+  const selected = sparseSelection(t, (name) => targets.find((item) => item.name === name).step.with);
+  for (const { name, step } of targets) {
+    assert.equal(step.with.filter, "blob:none", name);
+    assert.equal(step.with["sparse-checkout-cone-mode"], false, name);
+    assert.deepEqual(selected(name, [...required, ...excluded]), required, name);
+  }
+  const pgoSteps = enginePgo.jobs.build.steps;
+  assert.match(pgoSteps[0].run ?? "", /git config --global checkout\.workers 0/);
+  const pgoMacRestore = pgoSteps.find((s) => s.run?.includes("artifact_store.py fetch-tree"));
+  assert.match(pgoMacRestore.run, /--unpack-root "\$TREE"/);
+  assert.match(pgoMacRestore.run, /--finish-preunpacked/);
 });

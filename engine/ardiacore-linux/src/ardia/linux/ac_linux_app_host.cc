@@ -27,6 +27,7 @@
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_link_to_copy.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
@@ -49,6 +50,7 @@
 #include "ardia/linux/ac_linux_page_holes.h"
 #include "ardia/linux/ac_linux_page_media.h"
 #include "ardia/linux/ac_linux_page_shortcuts.h"
+#include "ardia/linux/ac_linux_password_prompt.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_wayland_host.h"
 #include "ardia/linux/ac_linux_x11_host.h"
@@ -113,6 +115,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
 #include "chrome/browser/ardia/ac_page_commands.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_tab_info_shared.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
@@ -689,6 +692,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ardia::desktop::InstallDesktopNavigationHold();
+    ardia::desktop::InstallDesktopLinkToCopy(
+        base::BindRepeating([](const base::DictValue& question) {
+          return TheHost().AskQuestion(question);
+        }));
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
     ardia::desktop::InstallDesktopExtensionInstallPrompt(base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
@@ -1015,6 +1022,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!TheLifecycle().OnUiThread()) {
       return;
     }
+    ardia::linux_password::HostWindowGone(window_handle);
     keyboard_wanted_.erase(window_handle);
     extension_view_browsers_.erase(window_handle);
     automation_parents_.erase(window_handle);
@@ -1281,6 +1289,30 @@ class LinuxAppHost : public BrowserCollectionObserver,
                           KeyEventDict(event, kind));
   }
 
+  LinuxDialogParent DialogParent(uint64_t asked_from) {
+    base::DictValue question;
+    question.Set("question", "dialogParent");
+    if (asked_from != 0) {
+      question.Set("window", FormatDecimalUint64(asked_from));
+    }
+    const std::optional<std::string> answer_json = AskQuestion(question);
+    if (!answer_json) {
+      return {};
+    }
+    const std::optional<base::DictValue> answer =
+        base::JSONReader::ReadDict(*answer_json, base::JSON_PARSE_RFC);
+    if (!answer) {
+      return {};
+    }
+    const std::string* window = answer->FindString("window");
+    const std::string* toplevel = answer->FindString("toplevel");
+    return {
+        window ? ParseDecimalUint64(*window).value_or(0) : 0,
+        toplevel ? reinterpret_cast<void*>(static_cast<uintptr_t>(
+                       ParseDecimalUint64(*toplevel).value_or(0)))
+                 : nullptr};
+  }
+
   bool AskKeyQuestion(const char* name,
                       uint64_t parent,
                       content::WebContents* contents,
@@ -1405,11 +1437,21 @@ class LinuxAppHost : public BrowserCollectionObserver,
                                         base::Unretained(this));
     delegate.tab_destroyed = base::BindRepeating(&LinuxAppHost::TabDestroyed,
                                                  base::Unretained(this));
+    delegate.delete_closed_tab = base::BindRepeating(
+        &LinuxAppHost::DeleteClosedTab, base::Unretained(this));
     return delegate;
   }
 
   void TabDestroyed(DesktopTabObserver* observer) {
     core_.TabDestroyed(observer);
+  }
+
+  void DeleteClosedTab(content::WebContents* contents) {
+    core_.DeleteClosedTab(contents);
+  }
+
+  void ForgetProfile(Profile* profile) {
+    profile_names_.erase(profile);
   }
 
  private:
@@ -2400,7 +2442,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return OkDict();
     }
     return core_.CloseTab(
-        key, false,
+        key, true,
         base::BindOnce(
             [](LinuxAppHost* host, const std::string& tab_key,
                Browser* browser) {
@@ -3396,10 +3438,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     reply.SendError("unsupported");
   }
 
-  void ForgetProfile(Profile* profile) {
-    profile_names_.erase(profile);
-  }
-
   std::string NameOfProfile(Browser* browser,
                             TabStripModel* model,
                             int index) const {
@@ -3615,6 +3653,17 @@ LinuxAppHost& TheHost() {
   return *host;
 }
 
+class LinuxDeletionHost : public ardia::ProfileDeletionHost {
+ public:
+  std::optional<std::string> FolderOnDisk(
+      std::string_view app_folder) override {
+    return std::string(app_folder);
+  }
+  void ReleaseProfile(Profile* profile) override {
+    TheHost().ForgetProfile(profile);
+  }
+};
+
 void PageShortcutHandler::OnKeyEvent(ui::KeyEvent* event) {
   TheHost().OfferPageShortcut(event);
 }
@@ -3626,12 +3675,21 @@ bool LinuxAppHostActive() {
   return LinuxAppLibraryMode();
 }
 
+LinuxDialogParent LinuxAppDialogParent(uint64_t asked_from) {
+  return LinuxAppLibraryMode() ? TheHost().DialogParent(asked_from)
+                               : LinuxDialogParent();
+}
+
 void PrepareLinuxAppHost() {
   CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
   if (!LinuxAppLibraryMode()) {
     return;
   }
   TheHost().Prepare();
+}
+
+std::unique_ptr<ardia::ProfileDeletionHost> LinuxProfileDeletionHost() {
+  return std::make_unique<LinuxDeletionHost>();
 }
 
 bool StartLinuxAppHost() {

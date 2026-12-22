@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describePrune, pruneStaleObjects, usablePython } from "./build-folders-lib.mjs";
 import { LOW_DISK_STATUS } from "./disk-guard.mjs";
+import { idleHoursFrom } from "./reclaim-lib.mjs";
 import { freeBytesOn, nearestExisting } from "./free-space.mjs";
 
 export { freeBytesOn };
@@ -14,6 +15,7 @@ export const PROFILES = ["test", "release", "kani"];
 export const META = ".warm-main.json";
 export const SOURCES = ".warm-main-sources.json";
 export const RELOCATED = ".warm-main-relocated.json";
+export const RELOCATED_UNITS = ".warm-main-relocated-units.json";
 export const LAUNCHD_LABEL = "com.ardia.warm-main";
 export const DEFAULT_INTERVAL_SECONDS = 1800;
 export const DEFAULT_MIN_FREE_GIB = 35;
@@ -250,12 +252,42 @@ function generatedText(file, name) {
   return (lstatOrNull(file)?.size ?? Infinity) <= 1024 * 1024;
 }
 
-export function relocatedSources({ target, worktree }) {
+const HASHED = /(?:^|-)[0-9a-f]{16}$/;
+
+function fingerprintOf(file, target) {
+  const parts = path.relative(target, file).split(path.sep);
+  const build = parts.lastIndexOf("build");
+  if (build >= 0 && /^[0-9a-f]{16}$/.test(parts[build + 2] ?? "")) return path.join(...parts.slice(0, build + 3), "fingerprint");
+  if (build >= 0 && HASHED.test(parts[build + 1] ?? "")) return path.join(...parts.slice(0, build), ".fingerprint", parts[build + 1]);
+  const hash = /-([0-9a-f]{16})\.d$/.exec(file)?.[1];
+  const folder = path.join(...parts.slice(0, -2), ".fingerprint");
+  let units = [];
+  try {
+    units = fs.readdirSync(path.join(target, folder));
+  } catch {}
+  const unit = hash && units.find((name) => name.endsWith(`-${hash}`));
+  return unit ? path.join(folder, unit) : null;
+}
+
+const scriptUnit = (file) => /.*\/build\/([^/]+(?:\/[0-9a-f]{16}(?=\/))?)/.exec(file)?.[1] ?? null;
+
+const CLIPPY_READS = new Set(["clippy.toml", ".clippy.toml", "Cargo.toml"]);
+
+export function relocatedBuilds({ target, worktree }) {
   const roots = [...new Set([worktree, fs.realpathSync(worktree)])];
   const mentions = (text) => roots.some((root) => text.includes(`${root}/`) || text.includes(`=${root}\n`) || text.endsWith(`=${root}`));
   const relocated = new Set();
   const buildScripts = new Map();
   const rerun = new Set();
+  const units = new Set();
+  const unplaced = new Set();
+  const generated = new Set();
+  const includers = [];
+  const relocate = (file, sources) => {
+    const unit = fingerprintOf(file, target);
+    if (unit) units.add(unit);
+    else for (const source of sources) unplaced.add(source);
+  };
   const visit = (dir) => {
     let entries = [];
     try {
@@ -273,25 +305,56 @@ export function relocatedSources({ target, worktree }) {
       if (entry.name.endsWith(".d")) {
         const text = fs.readFileSync(file, "utf8");
         const root = roots.find((candidate) => text.includes(candidate)) ?? roots[0];
-        const sources = dependencySources(text, root);
+        const sources = dependencySources(text, root).filter((source) => !CLIPPY_READS.has(source));
         if (entry.name.startsWith("build_script_build")) {
           const key = buildPackageKey(file, target);
           if (key) buildScripts.set(key, [...(buildScripts.get(key) ?? []), ...sources]);
         }
         const envHit = text.split("\n").some((line) => line.startsWith("# env-dep:") && mentions(`${line}\n`));
-        const sourceHit = text.split("\n").some((line) => line.endsWith(":") && roots.some((candidate) => line.startsWith(`${candidate}/`)));
-        if (envHit || sourceHit) for (const source of sources) relocated.add(source);
+        const sourceHit = text.split("\n").some((line) => line.endsWith(":") && roots.some((candidate) => line.startsWith(`${candidate}/`) && !CLIPPY_READS.has(line.slice(candidate.length + 1, -1))));
+        const outDir = /^# env-dep:OUT_DIR=(.+)$/m.exec(text)?.[1];
+        if (outDir) includers.push({ file, sources, script: scriptUnit(outDir) });
+        if (envHit || sourceHit) {
+          for (const source of sources) relocated.add(source);
+          relocate(file, sources);
+        }
       } else if (entry.name === "stdout" || entry.name === "output" || generatedText(file, entry.name)) {
         if (mentions(fs.readFileSync(file, "utf8"))) {
           const key = buildPackageKey(file, target);
           if (key) rerun.add(key);
+          relocate(file, []);
+          generated.add(scriptUnit(file));
         }
       }
     }
   };
   visit(target);
+  for (const { file, sources, script } of includers) if (generated.has(script)) relocate(file, sources);
   for (const key of rerun) for (const source of buildScripts.get(key) ?? []) relocated.add(source);
-  return [...relocated].sort();
+  return { sources: [...relocated].sort(), units: [...units].sort(), unplaced: [...unplaced].sort() };
+}
+
+export function readRelocatedUnits(dir) {
+  try {
+    const { build, units, unplaced } = JSON.parse(fs.readFileSync(path.join(dir, RELOCATED_UNITS), "utf8"));
+    const meta = readMeta(dir);
+    if (!meta || build.sha !== meta.sha || build.builtAtMs !== meta.builtAtMs) return null;
+    return units.every((unit) => !path.isAbsolute(unit) && !unit.split(/[\\/]/).includes("..")) ? { units, unplaced } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function forgetRelocatedUnits(dir) {
+  const units = readRelocatedUnits(dir)?.units ?? [];
+  for (const unit of units) fs.rmSync(path.join(dir, unit), { recursive: true, force: true });
+  return units.length;
+}
+
+function parentsOf(names) {
+  const parents = new Set();
+  for (const name of names) for (let dir = path.posix.dirname(name); dir !== "." && !parents.has(dir); dir = path.posix.dirname(dir)) parents.add(dir);
+  return parents;
 }
 
 export function alignSources({ worktree, target, snapshot, meta, now = Date.now() }) {
@@ -309,7 +372,7 @@ export function alignSources({ worktree, target, snapshot, meta, now = Date.now(
   }
   let relocated;
   try {
-    relocated = new Set(JSON.parse(fs.readFileSync(path.join(target, RELOCATED), "utf8")));
+    relocated = new Set(readRelocatedUnits(target)?.unplaced ?? JSON.parse(fs.readFileSync(path.join(target, RELOCATED), "utf8")));
   } catch {
     return { aligned: false, reason: `the snapshot has no ${RELOCATED}, so crates that embed its worktree path can't be told apart` };
   }
@@ -344,6 +407,12 @@ export function alignSources({ worktree, target, snapshot, meta, now = Date.now(
       fs.utimesSync(file, nowSeconds, nowSeconds);
       touched++;
     }
+  }
+  const oldest = secondsFromNs(Object.values(sources).reduce((least, ns) => (BigInt(ns) < least ? BigInt(ns) : least), BigInt(Math.trunc(meta.builtAtMs)) * 1_000_000n));
+  const changedFolders = parentsOf([...changed, ...untracked]);
+  for (const dir of parentsOf(tracked)) {
+    const folder = path.join(worktree, dir);
+    if (!changedFolders.has(dir) && lstatOrNull(folder)?.isDirectory()) fs.utimesSync(folder, oldest, oldest);
   }
   return { aligned: true, backdated, touched, relocated: relocated.size };
 }
@@ -408,6 +477,7 @@ export function seedTarget({
     fs.rmSync(staging, { recursive: true, force: true });
     return skip(`${snapshot} changed while it was being cloned; seed again`);
   }
+  const rebuilt = forgetRelocatedUnits(staging);
   const seededMeta = { ...clonedMeta, seededFrom: snapshot, seededAtMs: now() };
   fs.writeFileSync(path.join(staging, META), `${JSON.stringify(seededMeta, null, 2)}\n`);
   try {
@@ -424,7 +494,7 @@ export function seedTarget({
     : root && lstatOrNull(path.join(root, "Cargo.toml"))
       ? alignSources({ worktree: root, target, snapshot, meta: seededMeta, now: now() })
       : { aligned: false, reason: "no Cargo workspace to align" };
-  return { seeded: true, target, snapshot, profile, sha: clonedMeta.sha, ms, via: cloned.via ?? "clone", alignment };
+  return { seeded: true, target, snapshot, profile, sha: clonedMeta.sha, ms, via: cloned.via ?? "clone", rebuilt, alignment };
 }
 
 export function appStatus({ env = process.env, home = os.homedir(), sha = null } = {}) {
@@ -453,22 +523,26 @@ export function mainCheckoutOf(dir) {
 
 function writeMetaFiles(dir, meta, sources, relocated) {
   fs.writeFileSync(path.join(dir, SOURCES), `${JSON.stringify(sources)}\n`);
-  fs.writeFileSync(path.join(dir, RELOCATED), `${JSON.stringify(relocated)}\n`);
+  fs.writeFileSync(path.join(dir, RELOCATED), `${JSON.stringify(relocated.sources)}\n`);
+  fs.writeFileSync(path.join(dir, RELOCATED_UNITS), `${JSON.stringify({ build: { sha: meta.sha, builtAtMs: meta.builtAtMs }, units: relocated.units, unplaced: relocated.unplaced })}\n`);
   fs.writeFileSync(path.join(dir, META), `${JSON.stringify(meta, null, 2)}\n`);
 }
 
-function swapInto(staging, final, { rename = fs.renameSync, swapped = () => {} } = {}) {
+function swapInto(staging, final, { rename = fs.renameSync, swapped = () => {}, record = false } = {}) {
   const old = `${final}.old-${process.pid}-${randomBytes(4).toString("hex")}`;
   const replacing = Boolean(lstatOrNull(final));
+  if (replacing && record) recordTemporary(old, { moving: final });
   if (replacing) rename(final, old);
   try {
     rename(staging, final);
   } catch (error) {
     if (replacing) rename(old, final);
+    if (record) forgetTemporary(old);
     throw error;
   }
   swapped();
   fs.rmSync(old, { recursive: true, force: true });
+  if (record) forgetTemporary(old);
 }
 
 export function parseMinFreeGiB(value, source) {
@@ -501,6 +575,70 @@ export function processAlive(pid) {
 
 const ORPHAN_PATTERNS = [/^\.(?:test|release|kani)\.building-(\d+)$/, /^\.app-(\d+)$/, /^(?:test|release|kani)\.old-(\d+)-[0-9a-f]+$/];
 
+const TEMPORARY = ".temporary";
+
+function temporaryRecord(dir) {
+  const records = path.join(path.dirname(dir), TEMPORARY);
+  const stat = lstatOrNull(records);
+  if (stat && !stat.isDirectory()) throw new Error(`${records} isn't a folder of its own, so its records can't be trusted; move it away`);
+  return path.join(records, `${path.basename(dir)}.json`);
+}
+
+export function recordTemporary(dir, { moving = dir } = {}) {
+  const { dev, ino } = fs.lstatSync(moving);
+  const record = temporaryRecord(dir);
+  fs.mkdirSync(path.dirname(record), { recursive: true });
+  fs.rmSync(record, { force: true });
+  fs.writeFileSync(record, JSON.stringify({ path: dir, dev, ino }), { flag: "wx" });
+}
+
+export function madeBySync(dir) {
+  try {
+    const record = JSON.parse(fs.readFileSync(temporaryRecord(dir), "utf8"));
+    const { dev, ino } = fs.lstatSync(dir);
+    return record.path === dir && record.dev === dev && record.ino === ino;
+  } catch {
+    return false;
+  }
+}
+
+function forgetTemporary(dir) {
+  const record = temporaryRecord(dir);
+  fs.rmSync(record, { force: true });
+  if (lstatOrNull(path.dirname(record)) && fs.readdirSync(path.dirname(record)).length === 0) fs.rmdirSync(path.dirname(record));
+}
+
+function removeTemporary(dir) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  forgetTemporary(dir);
+}
+
+function claimTemporary(dir) {
+  if (!lstatOrNull(dir)) return;
+  if (!madeBySync(dir)) throw new Error(`${dir} exists and no sync made it; move it away`);
+  removeTemporary(dir);
+}
+
+function createTemporary(dir, make = () => fs.mkdirSync(dir)) {
+  make();
+  try {
+    recordTemporary(dir);
+  } catch (error) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function cloneInto(staging, snapshot, clone) {
+  if (fs.readdirSync(snapshot).every((name) => clone(path.join(snapshot, name), path.join(staging, name)).ok)) return;
+  for (const name of fs.readdirSync(staging)) fs.rmSync(path.join(staging, name), { recursive: true, force: true });
+}
+
+function dropTemporary(dir) {
+  if (madeBySync(dir)) removeTemporary(dir);
+  else if (!lstatOrNull(dir)) forgetTemporary(dir);
+}
+
 export function reapOrphans({ root, alive = processAlive, self = process.pid, log = console.log }) {
   let names = [];
   try {
@@ -512,13 +650,19 @@ export function reapOrphans({ root, alive = processAlive, self = process.pid, lo
   for (const name of names) {
     const pid = ORPHAN_PATTERNS.map((pattern) => name.match(pattern)).find(Boolean)?.slice(1).find(Boolean);
     if (!pid || Number(pid) === self || alive(Number(pid))) continue;
+    const dir = path.join(root, name);
+    if (!madeBySync(dir)) {
+      log(`warm-main: kept ${dir}: no record shows that a sync made it`);
+      continue;
+    }
     const profile = /^(\w+)\.old-/.exec(name)?.[1];
     if (profile && !lstatOrNull(path.join(root, profile)) && readMeta(path.join(root, name))) {
-      fs.renameSync(path.join(root, name), path.join(root, profile));
+      fs.renameSync(dir, path.join(root, profile));
+      forgetTemporary(dir);
       log(`warm-main: put the ${profile} snapshot back that a sync stopped halfway through swapping`);
       continue;
     }
-    fs.rmSync(path.join(root, name), { recursive: true, force: true });
+    removeTemporary(dir);
     reaped.push(name);
   }
   if (reaped.length) log(`warm-main: removed ${reaped.length} leftover build folder(s) of dead syncs from ${root}: ${reaped.join(", ")}`);
@@ -569,6 +713,16 @@ export function prepareWorktree({ repo, worktree, sha, run }) {
   run(["git", "-C", worktree, "-c", "core.hooksPath=/dev/null", "checkout", "--detach", "--force", sha], { cwd: worktree, env: process.env });
 }
 
+export function checkOutLatestCopy({ repo, env = process.env, home = os.homedir(), run = defaultRun }) {
+  if (!repo) throw new Error("couldn't find the main checkout to sync from");
+  run(["git", "-C", repo, "fetch", "--quiet", "origin", "main"], { cwd: repo, env });
+  const sha = resolveSha("origin/main", { cwd: repo });
+  if (!sha) throw new Error(`${repo} has no origin/main`);
+  const { worktree } = warmPaths(env, home);
+  prepareWorktree({ repo, worktree, sha, run });
+  return path.join(worktree, "scripts", "agent", "warm-main");
+}
+
 export function syncWarm({
   repo,
   profiles = ["test"],
@@ -590,12 +744,18 @@ export function syncWarm({
   freeBytes = freeBytesOn,
   alive = processAlive,
   prune = pruneStaleObjects,
+  reclaim = () => {},
 }) {
   const paths = warmPaths(env, home);
   if (!repo) throw new Error("couldn't find the main checkout to sync from");
   const headroomGiB = minFreeGiBFrom(env, minFreeGiB);
   const floor = floorGiBFrom(env, floorGiB);
   reapOrphans({ root: paths.root, alive, log });
+  try {
+    reclaim();
+  } catch (error) {
+    log(`warm-main: idle build folders weren't checked: ${error.message}`);
+  }
   const cargoEnv = withCargoPath(env);
   if (fetch) run(["git", "-C", repo, "fetch", "--quiet", "origin", "main"], { cwd: repo, env: cargoEnv });
   const sha = resolveSha("origin/main", { cwd: repo });
@@ -635,18 +795,18 @@ export function syncWarm({
     if (short) return { sha, built: done, upToDate: false, lowDisk: short };
     const final = path.join(paths.root, profile);
     const staging = path.join(paths.root, `.${profile}.building-${process.pid}`);
-    fs.rmSync(staging, { recursive: true, force: true });
-    if (lstatOrNull(final)) {
-      const cloned = clone(final, staging);
-      if (!cloned.ok) fs.rmSync(staging, { recursive: true, force: true });
-    }
-    fs.mkdirSync(staging, { recursive: true });
-    fs.rmSync(path.join(staging, META), { force: true });
     const appOut = path.join(paths.root, `.app-${process.pid}`);
+    const appStaging = app && profile === "release" ? `${paths.app}.partial-${process.pid}` : null;
+    const temporaries = [staging, appOut, appStaging].filter(Boolean);
+    for (const dir of temporaries) claimTemporary(dir);
     const startedMs = now();
     const changed = [];
     let publishing = false;
     try {
+      createTemporary(staging);
+      if (lstatOrNull(final)) cloneInto(staging, final, clone);
+      createTemporary(appOut);
+      fs.rmSync(path.join(staging, META), { force: true });
       for (const command of commandsFor(profile, { appOut, runtimeShaders, shaderFlags })) {
         log(`warm-main: ${profile}: ${command.join(" ")}`);
         try {
@@ -665,17 +825,15 @@ export function syncWarm({
         staging,
         { version: META_VERSION, profile, sha, runtimeShaders, startedAtMs: startedMs, builtAtMs },
         recordSources(paths.worktree),
-        relocatedSources({ target: staging, worktree: paths.worktree }),
+        relocatedBuilds({ target: staging, worktree: paths.worktree }),
       );
       publishing = true;
-      swapInto(staging, final, { rename, swapped: () => changed.push(`the ${profile} snapshot is now ${sha.slice(0, 12)}`) });
+      swapInto(staging, final, { rename, record: true, swapped: () => changed.push(`the ${profile} snapshot is now ${sha.slice(0, 12)}`) });
       if (app && profile === "release") {
         const built = path.join(appOut, "Ardia.app");
         if (!lstatOrNull(built)) throw new Error(`the release build left no ${built}`);
         fs.mkdirSync(path.dirname(paths.app), { recursive: true });
-        const appStaging = `${paths.app}.partial-${process.pid}`;
-        fs.rmSync(appStaging, { recursive: true, force: true });
-        moveTree(built, appStaging, { rename });
+        createTemporary(appStaging, () => moveTree(built, appStaging, { rename }));
         fs.rmSync(paths.appSha, { force: true });
         changed.push(`${paths.app} has no stamp`);
         swapInto(appStaging, paths.app, { swapped: () => changed.push(`${paths.app} is the new app`) });
@@ -687,8 +845,7 @@ export function syncWarm({
       if (!publishing) throw error;
       throw new Error(`couldn't publish ${profile}: ${error.message}; ${changed.length ? `already changed: ${changed.join(", ")}` : "nothing published changed"}`, { cause: error });
     } finally {
-      fs.rmSync(staging, { recursive: true, force: true });
-      fs.rmSync(appOut, { recursive: true, force: true });
+      for (const dir of temporaries) dropTemporary(dir);
     }
   }
   return { sha, built: done, upToDate: false };
@@ -723,7 +880,7 @@ export function launchdScript(script = WARM_MAIN_SCRIPT) {
 
 export function launchdPlist({ script = WARM_MAIN_SCRIPT, workingDirectory = path.dirname(script), node = process.execPath, interval = DEFAULT_INTERVAL_SECONDS, log, profiles = ["test"], app = true, path: searchPath, environment = {} }) {
   const escape = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const args = [node, script, "--sync", "--profiles", profiles.join(","), ...(app ? ["--app"] : [])];
+  const args = [node, script, "--sync", "--profiles", profiles.join(","), ...(app ? ["--app"] : []), "--latest"];
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -777,7 +934,7 @@ export function installLaunchd({
     return { plistPath, removed: true };
   }
   const searchPath = [...new Set([...cargoDirs({ ...env, HOME: env.HOME ?? home }), path.join(home, ".cargo", "bin"), ...SYSTEM_PATH])].join(":");
-  const environment = { ARDIA_WARM_ROOT: paths.root, ARDIA_WARM_MAIN_APP: paths.app, ARDIA_WARM_WORKTREE: paths.worktree };
+  const environment = { ARDIA_WARM_ROOT: paths.root, ARDIA_WARM_MAIN_APP: paths.app, ARDIA_WARM_WORKTREE: paths.worktree, ...(env.ARDIA_BUILD_FOLDER_IDLE_HOURS && { ARDIA_BUILD_FOLDER_IDLE_HOURS: String(idleHoursFrom(env)) }) };
   const plist = launchdPlist({ ...launchdScript(script), interval, log: paths.log, profiles, app, path: searchPath, environment });
   if (dryRun) return { plistPath, plist, dryRun: true };
   fs.mkdirSync(agentsDir, { recursive: true });
@@ -791,7 +948,7 @@ export function installLaunchd({
 }
 
 export function parseArgs(argv) {
-  const options = { command: null, profile: "test", profiles: ["test"], app: false, json: false, quiet: false, align: true, dryRun: false, interval: DEFAULT_INTERVAL_SECONDS, fetch: true, minFreeGiB: null, floorGiB: null };
+  const options = { command: null, profile: "test", profiles: ["test"], app: false, json: false, quiet: false, align: true, dryRun: false, interval: DEFAULT_INTERVAL_SECONDS, fetch: true, latest: false, minFreeGiB: null, floorGiB: null };
   const setCommand = (command) => {
     if (options.command && options.command !== command) throw new UsageError(`--${options.command} and --${command} don't go together`);
     options.command = command;
@@ -822,12 +979,14 @@ export function parseArgs(argv) {
     else if (flag === "--floor-gb") options.floorGiB = parseMinFreeGiB(value(), "--floor-gb");
     else if (flag === "--app") options.app = true;
     else if (flag === "--no-fetch") options.fetch = false;
+    else if (flag === "--latest") options.latest = true;
     else if (flag === "--no-align") options.align = false;
     else if (flag === "--json") options.json = true;
     else if (flag === "--quiet") options.quiet = true;
     else if (flag === "--dry-run") options.dryRun = true;
     else throw new UsageError(`unknown argument ${flag}`);
   }
+  if (options.latest && (options.command !== "sync" || !options.fetch)) throw new UsageError("--latest goes with --sync, and not with --no-fetch");
   if (!options.command) throw new UsageError("pick one of --seed, --sync, --status, --app-path, --install-launchd, --uninstall-launchd");
   for (const profile of [options.profile, ...options.profiles]) {
     if (!PROFILES.includes(profile)) throw new UsageError(`unknown profile ${profile}; use ${PROFILES.join(", ")}`);

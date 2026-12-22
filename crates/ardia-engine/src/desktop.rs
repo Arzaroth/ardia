@@ -42,8 +42,12 @@ mod extension_requests;
 #[cfg(not(windows))]
 mod hidden_windows;
 mod host_info;
+mod host_questions;
 #[path = "desktop_ops.rs"]
 mod ops;
+mod page_chrome;
+#[path = "desktop_peek.rs"]
+mod peek;
 #[path = "desktop_window_flags.rs"]
 mod window_flags;
 
@@ -897,6 +901,7 @@ impl DesktopState {
                     profile: Some(profile),
                     zoom_factor: 1.0,
                     pinch_scale: 1.0,
+                    fullscreen: Some(false),
                     ..TabInfo::default()
                 },
                 phase: Phase::Opening {
@@ -1059,46 +1064,6 @@ impl DesktopShared {
         }
     }
 
-    fn answer(&self, question: &Value) -> Option<Value> {
-        let Value::Object(question) = question else {
-            return None;
-        };
-        if question.get("question").and_then(Value::as_str) == Some("holdsTerminate") {
-            return None;
-        }
-        let mut question = question.clone();
-        {
-            let state = self.state.try_lock()?;
-            let tab = match question.remove("tab") {
-                None | Some(Value::Null) => None,
-                Some(key) => Some(*state.keys.get(key.as_str()?)?),
-            };
-            let window = match question.remove("window") {
-                None | Some(Value::Null) => None,
-                Some(handle) => {
-                    let native = handle.as_str()?.parse::<u64>().ok()?;
-                    let (id, _) = state
-                        .windows
-                        .iter()
-                        .find(|(_, window)| window.native == native)?;
-                    Some(*id)
-                }
-            };
-            if let Some(tab) = tab {
-                question.insert("tab".into(), json!(tab.get()));
-            }
-            if let Some(window) = window {
-                question.insert("window".into(), json!(window.get()));
-            }
-        }
-        let policy = self.policy.read().clone();
-        crate::policy::answer(
-            &*policy,
-            &|| self.bus.has_subscribers(),
-            &Value::Object(question),
-        )
-    }
-
     fn deliver(&self, topic: &str, payload: HostPayload<'_>) {
         let json = match payload {
             HostPayload::Json(json) if admits(topic, json.as_bytes()) => json,
@@ -1259,14 +1224,14 @@ impl DesktopShared {
         }
         match decode_bridge_value(&Value::Object(event)) {
             Some(mut decoded) => {
-                self.remember_prompt(&mut decoded);
+                self.remember(&mut decoded);
                 self.bus.publish(decoded);
             }
             None => self.reject("a bridge event its decoder refused"),
         }
     }
 
-    fn remember_prompt(&self, event: &mut EngineEvent) {
+    fn remember(&self, event: &mut EngineEvent) {
         let mut state = self.state.lock();
         match event {
             EngineEvent::PasswordPrompt { tab, prompt, .. } => {
@@ -1280,6 +1245,7 @@ impl DesktopShared {
                         matches!(prompt.state.as_str(), "save" | "update").then(|| prompt.clone());
                 }
             }
+            EngineEvent::DevToolsChanged { tab, open, .. } => state.note_dev_tools(*tab, *open),
             EngineEvent::AutofillPrompt { tab, prompt, .. } => {
                 if let Some(entry) = state.tabs.get_mut(tab) {
                     if !prompt.closed {
@@ -1454,6 +1420,9 @@ impl DesktopShared {
                         None => origin.is_some() && origin != entry.info.committed_origin,
                     };
                     if documents.is_some() || !committed.is_empty() {
+                        if origin != entry.info.committed_origin {
+                            entry.info.favicon_url = None;
+                        }
                         entry.info.committed_origin = origin.clone();
                         entry.info.document_origin = origin;
                     }
@@ -1502,10 +1471,7 @@ impl DesktopShared {
                         progress: entry.info.progress,
                     });
                 }
-                "favicon" => events.push(EngineEvent::FaviconChanged {
-                    tab,
-                    url: Some(text("url")).filter(|u| !u.is_empty()),
-                }),
+                "favicon" => events.push(entry.favicon_changed(tab, text("url"))),
                 "status" => events.push(EngineEvent::StatusText {
                     tab,
                     text: text("text"),
@@ -1545,11 +1511,13 @@ impl DesktopShared {
                     description: text("text"),
                 }),
                 "fullscreen" => {
+                    let fullscreen = flag("fullscreen");
+                    entry.info.fullscreen = Some(fullscreen);
                     if let Some(window) = window {
                         events.push(EngineEvent::FullscreenChanged {
                             window,
                             tab,
-                            fullscreen: flag("fullscreen"),
+                            fullscreen,
                         });
                     }
                 }
@@ -1903,6 +1871,11 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .and_then(Value::as_str)
             .filter(|dir| !dir.is_empty())
             .map(str::to_owned)
+    }
+
+    pub fn host_keeps_crashes_in_profile(&self) -> bool {
+        self.host_info()
+            .is_ok_and(|info| info.get("crashesStayInProfile") == Some(&Value::Bool(true)))
     }
 
     pub fn stop(&self) {
@@ -2787,14 +2760,12 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         }
     }
 
+    fn set_pages_peeking_other_sites(&self, pages: &[EngineTabId]) -> EngineResult<()> {
+        self.send_pages_peeking_other_sites(pages)
+    }
+
     fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
-        if self.backend() != EngineBackend::Windows {
-            self.shared.note_unsupported_op();
-            return Err(EngineError::Unsupported("set the link peek keys"));
-        }
-        self.require_host("set the link peek keys")?;
-        self.sync("peek.config", json!({ "peek": peek, "split": split }), 0)
-            .map(|_| ())
+        self.send_link_keys(peek, split)
     }
 
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {
@@ -3426,6 +3397,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.detach_app_window_now(window)
     }
 
+    fn app_window_closed(&self, native: u64) {
+        self.app_window_closed_now(native)
+    }
+
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {
         let prepared = self
             .on_owner()
@@ -3759,6 +3734,59 @@ mod tests {
         (engine, host, window, profile)
     }
 
+    struct FrontWindow(Option<u64>);
+
+    impl HostPolicy for FrontWindow {
+        fn dialog_parent(&self) -> Option<u64> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn an_engine_dialog_belongs_to_the_front_window_and_opens_alone_when_none_is_known() {
+        let (engine, _host, _window, _profile) = desktop();
+        let ask = |question: Value| engine.shared.answer(&question);
+        let front = || ask(json!({ "question": "dialogParent" }));
+        assert_eq!(front(), None);
+        engine.set_policy(Arc::new(FrontWindow(None)));
+        assert_eq!(front(), None);
+        engine.set_policy(Arc::new(FrontWindow(Some(0x7000))));
+        assert_eq!(
+            front(),
+            Some(json!({ "window": "28672", "toplevel": null }))
+        );
+        assert_eq!(
+            ask(json!({ "question": "dialogParent", "window": "42" })),
+            Some(json!({ "window": "42", "toplevel": null })),
+            "asking again after a wrong password keeps the window that asked first"
+        );
+        for broken in [json!("x"), json!(42), Value::Null] {
+            assert_eq!(
+                ask(json!({ "question": "dialogParent", "window": broken })),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn the_engine_hears_that_a_window_without_pages_closed_and_a_page_window_detaches_once() {
+        let (engine, host, _window, _profile) = desktop();
+        engine.app_window_closed(0x7000);
+        assert!(
+            host.detached.lock().is_empty(),
+            "only Linux asks from app windows"
+        );
+        *host.linux.lock() = true;
+        let pages = engine
+            .attach_app_window(NativeWindowHandle(0x6000 as *mut c_void), None)
+            .unwrap();
+        engine.app_window_closed(0x6000);
+        assert!(host.detached.lock().is_empty());
+        engine.detach_app_window(pages);
+        engine.app_window_closed(0x7000);
+        assert_eq!(*host.detached.lock(), vec![0x6000, 0x7000]);
+    }
+
     fn send(host: &FakeHost, topic: &str, payload: Value) {
         let sink = host.sink.lock().clone().unwrap();
         sink(topic, HostPayload::Json(&payload.to_string()));
@@ -3814,6 +3842,31 @@ mod tests {
             before,
             "Linux takes no peek.config"
         );
+    }
+
+    #[test]
+    fn the_windows_host_learns_which_pages_peek_other_sites_by_their_keys() {
+        let (engine, host, window, profile) = desktop();
+        let pinned = open(&engine, window, profile, true);
+        let key = key_of(&engine, pinned);
+        let gone = EngineTabId::from_raw(9_999).expect("an id no tab has");
+        engine
+            .set_pages_peeking_other_sites(&[pinned, gone])
+            .unwrap();
+        let (verb, args, native) = host.calls.lock().last().cloned().unwrap();
+        assert_eq!(verb, "peek.config");
+        assert_eq!(args, json!({ "otherSitePages": [key] }));
+        assert_eq!(native, 0);
+        engine.set_pages_peeking_other_sites(&[]).unwrap();
+        let (_, args, _) = host.calls.lock().last().cloned().unwrap();
+        assert_eq!(args, json!({ "otherSitePages": [] }));
+        *host.linux.lock() = true;
+        let before = host.calls.lock().len();
+        assert!(matches!(
+            engine.set_pages_peeking_other_sites(&[pinned]),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(host.calls.lock().len(), before);
     }
 
     #[test]
@@ -5984,6 +6037,48 @@ mod tests {
                 "{reply} is refused"
             );
         }
+    }
+
+    #[test]
+    fn tab_info_keeps_the_icon_devtools_and_full_screen_the_host_last_reported() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let report = |name: &str, data: Value| {
+            send(
+                &host,
+                "tab",
+                json!({ "key": key, "name": name, "data": data }),
+            );
+        };
+        let devtools = |open: bool| {
+            send(
+                &host,
+                "bridge",
+                json!({ "event": "devToolsChanged", "key": key, "open": open }),
+            );
+        };
+        let shown = || {
+            let info = engine.tab_info(tab).unwrap();
+            (info.favicon_url, info.has_dev_tools, info.fullscreen)
+        };
+        assert_eq!(shown(), (None, false, Some(false)));
+        let icon = "https://a.example/icon.svg".to_owned();
+        let page = |site: &str, count: u32| {
+            json!({ "url": format!("https://{site}/"), "committedUrl": format!("https://{site}/"),
+                    "committedOrigin": format!("https://{site}"), "documentCount": count })
+        };
+        report("navigation", page("a.example", 1));
+        report("favicon", json!({ "url": icon }));
+        report("fullscreen", json!({ "fullscreen": true }));
+        devtools(true);
+        assert_eq!(shown(), (Some(icon.clone()), true, Some(true)));
+        report("navigation", page("a.example", 2));
+        assert_eq!(shown().0, Some(icon), "a page of the same site keeps it");
+        report("fullscreen", json!({ "fullscreen": false }));
+        devtools(false);
+        report("navigation", page("b.example", 3));
+        assert_eq!(shown(), (None, false, Some(false)));
     }
 
     #[test]
