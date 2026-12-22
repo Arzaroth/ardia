@@ -335,6 +335,7 @@ public final class WebTab: NSObject {
       resetMedia()
       session?.mediaChanged(self)
     }
+    unseenSound.forget()
   }
 
   func discard() {
@@ -1004,6 +1005,7 @@ extension WebTab: WKNavigationDelegate {
       resetMedia()
       session?.mediaChanged(self)
     }
+    unseenSound.forget()
     state.cancelRequests()
     switch recovery.processEnded(shown: state.isLive, at: ProcessInfo.processInfo.systemUptime) {
     case .reload: restartAfterProcessEnded(in: webView)
