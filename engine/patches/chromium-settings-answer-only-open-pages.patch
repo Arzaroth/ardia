@@ -1,10 +1,14 @@
+Lands only together with `chromium-mac-password-prompt-on-worker.patch`, never alone: that patch lets a page close while
+its password prompt is open, and this one makes the late answer harmless.
+
 A password prompt opened from Chromium's own Settings or password page answers only while that page is open. The prompt
 no longer holds the browser still, so its page can close first.
 Cards: the functions behind the card and autofill settings keep themselves alive, and after the answer used the
 `ContentAutofillClient` of a tab that was gone, a `CHECK` or a null pointer. They now stop.
 Passwords: the delegate that asks is shared by every password page of the profile and by Ardia's own settings, and
 cancels its prompt only when the last of them lets go. A closing page now cancels it, so "Delete all", import, copy and
-the reauthentication switch can't act for a page that is gone.
+the reauthentication switch can't act for a page that is gone. If another password page opened that prompt, it gets a
+"no" and the person can ask again. Ardia's own settings ask through `ac_reauth.cc` and aren't affected.
 
 --- a/chrome/browser/extensions/api/autofill_private/autofill_private_api.cc
 +++ b/chrome/browser/extensions/api/autofill_private/autofill_private_api.cc
@@ -59,7 +63,7 @@ the reauthentication switch can't act for a page that is gone.
    virtual void DeleteAllPasswordManagerData(
        base::OnceCallback<void(bool)> success_callback) = 0;
  
-+  virtual void CancelAuthentication() {}
++  virtual void CancelAuthentication() = 0;
 +
    virtual std::optional<password_manager::CredentialUIEntry>
    GetCredentialFromId(int credential_id) = 0;
