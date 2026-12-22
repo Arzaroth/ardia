@@ -359,7 +359,18 @@ FD_HOOK(ssize_t, __pread_chk, (int fd, void *into, size_t bytes, off_t at, size_
 FD_HOOK(ssize_t, __pread64_chk, (int fd, void *into, size_t bytes, off64_t at, size_t room), (fd, into, bytes, at, room), fd)
 FD_HOOK(ssize_t, pwrite64, (int fd, const void *from, size_t bytes, off64_t at), (fd, from, bytes, at), fd)
 FD_HOOK(ssize_t, copy_file_range, (int from, off64_t *from_at, int to, off64_t *to_at, size_t bytes, unsigned flags), (from, from_at, to, to_at, bytes, flags), from)
-HOOK(ssize_t, splice, (int from, off64_t *from_at, int to, off64_t *to_at, size_t bytes, unsigned flags), (from, from_at, to, to_at, bytes, flags), note_fd("splice", from, (flags & SPLICE_F_NONBLOCK) != 0))
+
+static int blocking_end(int from, int to, unsigned flags) {
+  int ends[] = {from, to};
+  for (int index = 0; index < 2; index += 1) {
+    mode_t type = fd_type(ends[index]);
+    int pipe_waits = !(flags & SPLICE_F_NONBLOCK);
+    if (S_ISREG(type) || S_ISBLK(type) || (fd_blocks(ends[index]) && (!S_ISFIFO(type) || pipe_waits))) return ends[index];
+  }
+  return -1;
+}
+
+HOOK(ssize_t, splice, (int from, off64_t *from_at, int to, off64_t *to_at, size_t bytes, unsigned flags), (from, from_at, to, to_at, bytes, flags), note_fd("splice", blocking_end(from, to, flags), 0))
 int pidfd_spawnp(int *restrict child, const char *restrict path, const posix_spawn_file_actions_t *restrict actions, const posix_spawnattr_t *restrict attributes, char *const arguments[restrict], char *const environment[restrict]);
 HOOK(int, pidfd_spawnp, (int *restrict child, const char *restrict path, const posix_spawn_file_actions_t *restrict actions, const posix_spawnattr_t *restrict attributes, char *const arguments[restrict], char *const environment[restrict]), (child, path, actions, attributes, arguments, environment), note(TRIPWIRE_PROCESS, "pidfd_spawnp", path))
 FD_HOOK(ssize_t, sendfile, (int to, int from, off_t *at, size_t bytes), (to, from, at, bytes), from)

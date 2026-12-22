@@ -359,7 +359,8 @@ test("the CI step also runs when only the nearest engine is published, and says 
   assert.doesNotMatch(condition, /engine_exact/);
   assert.match(step, /ENGINE_EXACT: \$\{\{ steps\.prep\.outputs\.engine_exact \}\}/);
   const script = readFileSync(new URL("../linux/main-thread-waits.sh", import.meta.url), "utf8");
-  assert.match(script, /if \[\[ "\$exact" != true \]\]; then\n  echo "::notice::[^\n]*isn't compared"\n  exit 0/);
+  assert.match(script, /if \[\[ "\$exact" != true \]\]; then\n  echo "::notice::[^\n]*isn't compared"\n  exit "\$unwatched"/);
+  assert.match(script, /^node scripts\/ci\/tripwire\.mjs unwatched "\$library" \|\| unwatched=\$\?$/m, "a call that is not watched still leaves a recording");
 });
 
 test("a stripped browser stays unnamed and says so, instead of borrowing its nearest exported name", () => {
