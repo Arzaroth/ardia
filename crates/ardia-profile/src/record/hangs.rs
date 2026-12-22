@@ -16,13 +16,14 @@ use crate::freeze::{self, Stack};
 use crate::trace;
 
 pub const STALL_FLOOR_US: u64 = 250_000;
-const MAX_HANGS: usize = 8;
+pub(crate) const MAX_HANGS: usize = 8;
 pub const MAX_HANG_EVENTS: usize = 5;
 pub const STALL_LIMITS_US: [u64; 5] = [500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000];
 pub const STALL_NAMES: [&str; 6] = ["250_500ms", "500ms_1s", "1_2s", "2_5s", "5_10s", "over_10s"];
 
 pub(crate) static STALLS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 pub(crate) static LONGEST_STALL_US: AtomicU64 = AtomicU64::new(0);
+pub(crate) static LONGEST_PAUSE_US: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BUSY_SINCE_NS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +80,7 @@ struct Hangs {
     queued: Vec<Hang>,
     queued_ever: usize,
     still_busy: StillBusyEvents,
+    stuck: Option<Hang>,
 }
 
 static HANGS: Mutex<Hangs> = Mutex::new(Hangs {
@@ -88,6 +90,7 @@ static HANGS: Mutex<Hangs> = Mutex::new(Hangs {
     queued: Vec::new(),
     queued_ever: 0,
     still_busy: StillBusyEvents::EMPTY,
+    stuck: None,
 });
 
 pub const HANG_EVENT_FLOOR_US: u64 = 400_000;
@@ -102,6 +105,7 @@ pub(super) fn blocked_main(
     name: &'static str,
     period: Option<u64>,
 ) {
+    LONGEST_PAUSE_US.fetch_max(us, Relaxed);
     if start_ns < REPORTED_UNTIL_NS.load(Relaxed) {
         return;
     }
@@ -142,6 +146,7 @@ fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
         .position(|limit| us < *limit)
         .unwrap_or(STALL_LIMITS_US.len());
     LONGEST_STALL_US.fetch_max(us, Relaxed);
+    LONGEST_PAUSE_US.fetch_max(us, Relaxed);
     let eventful = us >= HANG_EVENT_FLOOR_US;
     let action_in_flight = if eventful { action_in_flight() } else { "none" };
     let captured = eventful.then(|| freeze::take(at_ns));
@@ -177,6 +182,7 @@ fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
     let Ok(mut hangs) = HANGS.lock() else {
         return;
     };
+    hangs.stuck = None;
     let slot = hangs.next;
     hangs.recent[slot] = Some(hang);
     hangs.next = (slot + 1) % MAX_HANGS;
@@ -222,6 +228,7 @@ pub(crate) fn begin_period<T>(baseline: impl FnOnce() -> T) -> T {
         hangs.queued.clear();
         hangs.queued_ever = 0;
         hangs.still_busy = StillBusyEvents::EMPTY;
+        hangs.stuck = None;
     }
     let baseline = baseline();
     PERIOD_WRITERS.fetch_and(!PERIOD_CLOSED, Release);
@@ -233,6 +240,10 @@ pub(crate) fn take_queued_hangs() -> Vec<Hang> {
         .lock()
         .map(|mut hangs| std::mem::take(&mut hangs.queued))
         .unwrap_or_default()
+}
+
+pub(crate) fn stuck() -> Option<Hang> {
+    HANGS.lock().ok()?.stuck
 }
 
 pub fn main_busy_for() -> Option<Duration> {
@@ -253,5 +264,6 @@ pub(super) fn clear_hangs() {
         hangs.queued.clear();
         hangs.queued_ever = 0;
         hangs.still_busy = StillBusyEvents::EMPTY;
+        hangs.stuck = None;
     }
 }
