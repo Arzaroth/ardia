@@ -897,6 +897,10 @@ impl Prefs {
         }
     }
 
+    pub fn is_unread(&self) -> bool {
+        self.unread
+    }
+
     pub fn flag(&self, key: &str) -> Option<bool> {
         self.values.get(key)?.as_bool()
     }
@@ -962,7 +966,44 @@ pub(crate) fn read_current_install() -> Option<Install> {
 }
 
 #[cfg(test)]
+pub(crate) mod unreadable {
+    #[cfg(windows)]
+    use std::fs::{File, OpenOptions};
+    use std::path::Path;
+
+    #[cfg(windows)]
+    pub(crate) fn hold_unreadable(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn let_read(held: File, _path: &Path) {
+        drop(held);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn hold_unreadable(path: &Path) -> std::fs::Permissions {
+        use std::os::unix::fs::PermissionsExt;
+        let readable = std::fs::metadata(path).unwrap().permissions();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        readable
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn let_read(readable: std::fs::Permissions, path: &Path) {
+        std::fs::set_permissions(path, readable).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::unreadable::{hold_unreadable, let_read};
     use super::*;
     use crate::net::Reply;
     use crate::net::stub::StubTransport;
@@ -1696,35 +1737,6 @@ mod tests {
             Prefs::open(Some(path)).string("ACUpdateChannel").as_deref(),
             Some("nightly")
         );
-    }
-
-    #[cfg(windows)]
-    fn hold_unreadable(path: &Path) -> File {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
-        OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_DELETE)
-            .open(path)
-            .unwrap()
-    }
-
-    #[cfg(windows)]
-    fn let_read(held: File, _path: &Path) {
-        drop(held);
-    }
-
-    #[cfg(unix)]
-    fn hold_unreadable(path: &Path) -> std::fs::Permissions {
-        use std::os::unix::fs::PermissionsExt;
-        let readable = std::fs::metadata(path).unwrap().permissions();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        readable
-    }
-
-    #[cfg(unix)]
-    fn let_read(readable: std::fs::Permissions, path: &Path) {
-        std::fs::set_permissions(path, readable).unwrap();
     }
 
     #[test]
