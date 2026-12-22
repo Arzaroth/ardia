@@ -104,14 +104,28 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+fn little_ardia_opens_on_top(
+    coordinator: &AppCoordinator,
+    window: &WindowId,
+    cx: &mut gpui::App,
+) -> bool {
+    let extension_popup = coordinator.take_opening_extension_popup(window);
+    coordinator
+        .store()
+        .snapshot()
+        .settings
+        .little_ardia_stays_on_top
+        || (extension_popup && floating_browser_open(coordinator, cx))
+}
+
 pub fn mark_browser_window(
+    coordinator: &AppCoordinator,
     handle: gpui::AnyWindowHandle,
     window: &WindowId,
     kind: WindowKind,
-    little_ardia_stays_on_top: bool,
     cx: &mut gpui::App,
 ) {
-    let layer = browser_layer(kind, little_ardia_stays_on_top);
+    let layer = browser_layer(kind, little_ardia_opens_on_top(coordinator, window, cx));
     let kept = handle
         .update(cx, |_, native_window, _| {
             if let Some(native) = crate::window_frames::utility_native(native_window) {

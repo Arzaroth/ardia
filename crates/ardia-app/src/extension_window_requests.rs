@@ -265,6 +265,12 @@ impl AppCoordinator {
                 })?
                 .window
                 .ok_or("no window opened")?;
+            if kind == WindowKind::LittleArdia {
+                self.bridge
+                    .lock()
+                    .opening_extension_popups
+                    .insert(window.clone());
+            }
             self.gather_into_new_window(&window, &tabs)?;
             window
         } else {
@@ -315,6 +321,11 @@ impl AppCoordinator {
         let awaits = awaits.filter(|look| *look != ExtensionWindowState::Minimized);
         self.note_extension_request_done(&window, request, awaits, wanted.focused);
         Ok(())
+    }
+
+    pub(crate) fn take_opening_extension_popup(&self, window: &WindowId) -> bool {
+        let mut bridge = self.bridge.lock();
+        bridge.opening_extension_popups.remove(window) || bridge.engine_popups.contains(window)
     }
 
     fn torn_off_group(&self, tabs: &[TabId], kind: WindowKind) -> Vec<TabId> {

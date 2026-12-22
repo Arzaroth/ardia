@@ -322,8 +322,13 @@ impl Shell {
         if self.coordinator.gpui_window(&window).is_some() {
             return;
         }
-        let state = self.coordinator.store().snapshot();
-        if state.window(window.as_str()).is_none() {
+        if self
+            .coordinator
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .is_none()
+        {
             return;
         }
         self.coordinator.theme_stale();
@@ -374,13 +379,7 @@ impl Shell {
             }
         };
         crate::window_watch::opened(handle, crate::window_watch::category(kind), cx);
-        crate::window_roles::mark_browser_window(
-            handle,
-            &window,
-            kind,
-            state.settings.little_ardia_stays_on_top,
-            cx,
-        );
+        crate::window_roles::mark_browser_window(&self.coordinator, handle, &window, kind, cx);
         self.coordinator
             .register_gpui_window(window.clone(), handle);
         self.observe_browser(&window, kind, handle, cx);

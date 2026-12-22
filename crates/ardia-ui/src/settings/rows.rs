@@ -1874,6 +1874,23 @@ mod tests {
     }
 
     #[test]
+    fn little_ardia_stays_on_top_is_offered_only_where_windows_can_float() {
+        let settings = Settings::default();
+        let r = row("tabs.littleArdiaStaysOnTop");
+        for (keep_on_top, offered) in [(true, true), (false, false)] {
+            let system = System {
+                desktop: DesktopCapabilities {
+                    keep_on_top,
+                    ..DesktopCapabilities::default()
+                },
+                ..linux_system()
+            };
+            assert_eq!(r.shown_in(&settings, &system), offered);
+            assert_eq!(found_by_title(r, &settings, &system), offered);
+        }
+    }
+
+    #[test]
     fn rows_for_mac_only_system_features_leave_linux_and_windows() {
         let settings = Settings::default();
         let mac = mac_system();
