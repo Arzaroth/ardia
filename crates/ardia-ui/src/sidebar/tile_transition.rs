@@ -24,7 +24,7 @@ pub use paint::{
     FILL_BODY_SHIFT, Frame, Phase, Settle, TileEffect, TileSwatch, blend_glyphs, layers, mix,
     settled, sidebar_frame, tile_layers, with_mark,
 };
-pub use perimeter::{Outline, RING_FEATHER, arc_distance, lit};
+pub use perimeter::{Outline, RING_FEATHER, lit};
 
 const DRAIN_SHARE: f32 = 0.7;
 const FILL_DELAY_SHARE: f32 = 0.12;

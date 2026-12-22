@@ -302,8 +302,7 @@ pub struct FieldInputs {
     pub mode: AddressBarButtons,
     pub hovered: bool,
     pub in_split: bool,
-    pub reader_active: bool,
-    pub reader_available: bool,
+    pub reader: crate::pages::reader::ReaderStatus,
     pub translate_offered: bool,
     pub translated: bool,
     pub zoomed: bool,
@@ -326,7 +325,7 @@ fn buttons_for(inputs: &FieldInputs, shown: bool) -> FieldButtons {
         page: shown,
         split: shown && !inputs.in_split,
         site_controls: shown,
-        reader: inputs.reader_active || (inputs.reader_available && !quiet),
+        reader: inputs.reader.button_shown(quiet),
         translate: inputs.translated || (inputs.translate_offered && !quiet),
         zoom: (inputs.zoomed && !quiet) || inputs.zoom_open,
         popups: inputs.popups > 0,
@@ -789,15 +788,15 @@ fn address(
     let row = bar.row;
     let site_open = popover_is(c, &Popover::SiteControls);
     let hovered = crate::window::hover_hold::address_field_hovered(c);
-    let reader = c.host.reader_status(&tab.id);
+    let mut reader = c.host.reader_status(&tab.id);
+    reader.available |= feed.reader_available.contains(&tab.id);
     let translate = c.host.translate_view(&tab.id);
     let installed_app = c.host.installed_app(&tab.id);
     let inputs = FieldInputs {
         mode: c.state.settings.address_bar_buttons,
         hovered,
         in_split,
-        reader_active: reader.active,
-        reader_available: reader.available || feed.reader_available.contains(&tab.id),
+        reader,
         translate_offered: translate.available && translate.source.is_some(),
         translated: translate.available && translate.translated,
         zoomed: (tab.zoom - c.state.settings.page_zoom()).abs() > 0.001,
@@ -814,7 +813,7 @@ fn address(
     let mut tools = developer;
     let mut show_capture = capture.any();
     let on_hover = in_split && inputs.mode != AddressBarButtons::Always;
-    let hover_reader = on_hover && !inputs.reader_active;
+    let hover_reader = on_hover && !reader.active;
     let hover_translate = on_hover && !inputs.translated;
     let hover_zoom = on_hover && !inputs.zoom_open;
     let mut overflow = PaneOverflow::default();
@@ -854,7 +853,7 @@ fn address(
         shown.site_controls &= !site_overflow;
         shown.zoom |= reserve(hover_zoom && hovered && inputs.zoomed, 1);
         shown.translate |= reserve(hover_translate && hovered && inputs.translate_offered, 1);
-        shown.reader |= reserve(hover_reader && hovered && inputs.reader_available, 1);
+        shown.reader |= reserve(hover_reader && hovered && reader.available, 1);
         shown.split = reserve(shown.split, 1);
         shown.page = reserve(shown.page, 1);
         overflow.buttons = Some(requested.hidden_by(shown, site_overflow));
@@ -2616,8 +2615,10 @@ mod tests {
             mode: AddressBarButtons::Hover,
             hovered: false,
             in_split: false,
-            reader_active: false,
-            reader_available: true,
+            reader: crate::pages::reader::ReaderStatus {
+                available: true,
+                active: false,
+            },
             translate_offered: true,
             translated: false,
             zoomed: true,
@@ -2651,8 +2652,10 @@ mod tests {
         });
         assert!(always.page && !always.split && always.popups && always.lock);
         let reading = field_buttons(&FieldInputs {
-            reader_active: true,
-            reader_available: false,
+            reader: crate::pages::reader::ReaderStatus {
+                available: false,
+                active: true,
+            },
             ..base.clone()
         });
         assert!(reading.reader);

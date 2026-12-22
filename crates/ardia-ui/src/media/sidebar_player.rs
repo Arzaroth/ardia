@@ -1620,7 +1620,7 @@ fn card(
                     .opacity(r.trailing * step.switch)
                     .when(!show_time_left, |this| {
                         this.on_hover(move |hovered, window, _| {
-                            with_motion(&trailing_key, |m| m.trailing_hovered = *hovered);
+                            with_motion(&trailing_key, |m| m.set_trailing_hovered(*hovered));
                             window.refresh();
                         })
                     })

@@ -330,19 +330,6 @@ impl HistoryIndex {
     }
 }
 
-pub fn entries_newest_first(history: Option<&History>) -> Vec<&HistoryEntry> {
-    let Some(history) = history else {
-        return Vec::new();
-    };
-    let mut entries: Vec<&HistoryEntry> = history.entries().collect();
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_visit));
-    entries
-}
-
-pub fn layout_history(entries: &[&HistoryEntry], query: &str, now: i64) -> HistoryLayout {
-    layout_history_iter(entries.iter().copied(), entries.len(), query, now, true)
-}
-
 fn layout_history_iter<'a>(
     entries: impl Iterator<Item = &'a HistoryEntry>,
     expected: usize,
@@ -674,8 +661,21 @@ pub fn history_row_menu(count: usize, alternate: bool) -> Vec<Vec<(RowMenuItem, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn entries_newest_first(history: Option<&History>) -> Vec<&HistoryEntry> {
+        let Some(history) = history else {
+            return Vec::new();
+        };
+        let mut entries: Vec<&HistoryEntry> = history.entries().collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_visit));
+        entries
+    }
+
+    fn layout_history(entries: &[&HistoryEntry], query: &str, now: i64) -> HistoryLayout {
+        layout_history_iter(entries.iter().copied(), entries.len(), query, now, true)
+    }
 
     fn entry(url: &str, title: &str, at: i64) -> HistoryEntry {
         HistoryEntry {

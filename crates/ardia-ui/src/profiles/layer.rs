@@ -506,12 +506,7 @@ impl PeopleLayer {
         );
         let toggle = Toggle::new("create-share", form.share, p)
             .label(share_title(single))
-            .on_toggle(cx.processor(|layer, on, _, cx| {
-                if let Some(sheet) = layer.create.as_mut() {
-                    sheet.form.share = on;
-                    cx.notify();
-                }
-            }));
+            .on_toggle(cx.processor(|layer, on, _, cx| layer.set_share(on, cx)));
         let share_row = Row::new("create-share-row", p)
             .title(share_title(single))
             .when(form.share, |row| row.description(share_description(single)))

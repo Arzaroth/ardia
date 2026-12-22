@@ -70,7 +70,7 @@ fn selected_rows_are_deleted_after_confirming(cx: &mut TestAppContext) {
     let first = {
         let profile = profile(&browser);
         let state = browser.state();
-        let entries = crate::pages::history_model::entries_newest_first(
+        let entries = crate::pages::history_model::tests::entries_newest_first(
             state.history_of(&profile).map(|h| h.as_ref()),
         );
         entries[0].url.clone()

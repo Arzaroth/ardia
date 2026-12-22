@@ -91,8 +91,20 @@ const TILE: Outline = Outline {
     radius: 10.0,
 };
 
+fn arc_distance(s: f32, origin: f32) -> f32 {
+    let d = (s - origin).rem_euclid(1.0);
+    d.min(1.0 - d) * 2.0
+}
+
 fn coverage(fx: &TileEffect, s: f32) -> f32 {
-    fx.ring_lit(&TILE, s)
+    if !fx.directional() {
+        return fx.presence();
+    }
+    lit(
+        arc_distance(s, fx.origin(&TILE)),
+        fx.reach(RING_FEATHER),
+        RING_FEATHER,
+    )
 }
 
 fn perimeter() -> Vec<f32> {

@@ -51,18 +51,6 @@ pub mod live {
         ms(TokenSlot::HoverOutMs, super::HOVER_OUT_MS)
     }
 
-    pub fn peek_in() -> Duration {
-        ms(TokenSlot::PeekInMs, super::PEEK_IN_MS)
-    }
-
-    pub fn sidebar_show() -> Spring {
-        spring_or(
-            TokenSlot::SpringSidebarResponse,
-            TokenSlot::SpringSidebarDamping,
-            Spring::SIDEBAR_SHOW,
-        )
-    }
-
     pub fn snappy() -> Spring {
         spring_or(
             TokenSlot::SpringSnappyResponse,
@@ -320,7 +308,6 @@ pub(crate) fn scaled_damping_ratio(ratio: f64, scale: f64) -> f64 {
 }
 
 impl Spring {
-    pub const SIDEBAR_SHOW: Self = Self::new(0.215, 0.79);
     pub const SIDEBAR_DOCK: Self = Self::new(0.215, 1.0);
     pub const STRIP_DOCK: Self = Self::new(0.13, 1.0);
     pub const COLOR_ENTER: Self = Self::new(0.20, 1.0);
@@ -577,19 +564,8 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_spring_covers_ninety_percent_in_a_tenth_of_a_second() {
-        let v = Spring::SIDEBAR_SHOW.value(0.1, 0.0);
-        assert!((v - 0.896).abs() < 0.01, "{v}");
-        let peak = (1..120)
-            .map(|i| Spring::SIDEBAR_SHOW.value(i as f64 / 240.0, 0.0))
-            .fold(0.0, f64::max);
-        assert!(peak > 1.0 && peak < 1.03);
-    }
-
-    #[test]
     fn theme_damping_preserves_spring_floors() {
         for spring in [
-            Spring::SIDEBAR_SHOW,
             Spring::SIDEBAR_DOCK,
             Spring::STRIP_DOCK,
             Spring::COLOR_ENTER,
@@ -645,7 +621,7 @@ mod tests {
     fn analytical_settling_time_matches_grid_scan() {
         let step = 1.0 / 240.0;
         for spring in [
-            Spring::SIDEBAR_SHOW,
+            Spring::new(0.215, 0.79),
             Spring::STRIP_DOCK,
             Spring::COLOR_ENTER,
             Spring::SPLIT_SIZE,
@@ -691,9 +667,9 @@ mod tests {
         assert_eq!(Spring::SNAPPY.settling_time(f64::NAN), step);
         assert_eq!(Spring::SNAPPY.settling_time(f64::INFINITY), step);
         for (spring, eps) in [
-            (Spring::SIDEBAR_SHOW, 1e-320),
-            (Spring::SIDEBAR_SHOW, f64::EPSILON),
-            (Spring::SIDEBAR_SHOW, 2.2e-16),
+            (Spring::new(0.215, 0.79), 1e-320),
+            (Spring::new(0.215, 0.79), f64::EPSILON),
+            (Spring::new(0.215, 0.79), 2.2e-16),
             (Spring::new(0.18, 1.000000001), 1e-16),
             (Spring::new(1.0, 1.00000001), 1e-15),
             (Spring::new(0.2, 0.3), 1.49 * f64::EPSILON),

@@ -76,7 +76,7 @@ fn full_payload() -> Value {
         "glass.control_fill_share": 0.3,
         "glass.shadow_panel_scale": 2,
         "motion.base_ms": 180,
-        "motion.peek_in_ms": 90,
+        "motion.slow_ms": 90,
         "spring.pill_response": 0.3,
         "spring.pill_damping": 0.75,
         "layout.card_inset": 6,
@@ -133,12 +133,11 @@ fn nothing_changes_until_a_token_is_set() {
         Duration::from_millis(motion::HOVER_OUT_MS)
     );
     assert_eq!(live::hover_in(), Duration::from_millis(motion::HOVER_IN_MS));
-    assert_eq!(live::sidebar_show(), Spring::SIDEBAR_SHOW);
     assert_eq!(live::snappy(), Spring::SNAPPY);
     assert_eq!(tokens::display_points(), tokens::DISPLAY_POINTS);
     assert_eq!(tokens::hero_points(), tokens::HERO_POINTS);
     assert_eq!(f32_or(TokenSlot::GlassTintLift, 0.25), 0.25);
-    assert_eq!(duration_ms_or(TokenSlot::PeekInMs, 150), 150);
+    assert_eq!(duration_ms_or(TokenSlot::DurationSlowMs, 150), 150);
     assert_eq!(snapshot_json(), "{}");
     assert_eq!(overlay_roles(tokens::DARK), tokens::DARK);
 }
@@ -163,7 +162,7 @@ fn a_full_patch_reaches_every_domain_and_reset_restores_the_defaults() {
     assert_eq!(f32_or(TokenSlot::GlassControlFillShare, 0.15), 0.3);
     assert_eq!(f32_or(TokenSlot::GlassShadowPanelScale, 1.25), 2.0);
     assert_eq!(live::base(), Duration::from_millis(180));
-    assert_eq!(live::peek_in(), Duration::from_millis(90));
+    assert_eq!(live::slow(), Duration::from_millis(90));
     assert_eq!(live::pill(), Spring::new(0.3_f32 as f64, 0.75));
     assert_eq!(live::smooth(), Spring::SMOOTH);
     assert_eq!(layout::card_inset(), 6.0);

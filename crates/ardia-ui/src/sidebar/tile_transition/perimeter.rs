@@ -182,11 +182,6 @@ impl Outline {
     }
 }
 
-pub fn arc_distance(s: f32, origin: f32) -> f32 {
-    let d = (s - origin).rem_euclid(1.0);
-    d.min(1.0 - d) * 2.0
-}
-
 pub fn lit(distance: f32, reach: f32, feather: f32) -> f32 {
     ((reach - distance) / feather).clamp(0.0, 1.0)
 }
@@ -253,17 +248,6 @@ impl TileEffect {
         } else {
             1.0 + feather
         }
-    }
-
-    pub fn ring_lit(&self, outline: &Outline, s: f32) -> f32 {
-        if !self.directional() {
-            return self.presence();
-        }
-        lit(
-            arc_distance(s, self.origin(outline)),
-            self.reach(RING_FEATHER),
-            RING_FEATHER,
-        )
     }
 
     pub fn core(&self) -> f32 {

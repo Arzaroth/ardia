@@ -44,9 +44,6 @@ pub enum TokenSlot {
     DurationLongMs,
     HoverInMs,
     HoverOutMs,
-    PeekInMs,
-    SpringSidebarResponse,
-    SpringSidebarDamping,
     SpringSnappyResponse,
     SpringSnappyDamping,
     SpringSmoothResponse,
@@ -144,17 +141,6 @@ const SLOTS: [(TokenSlot, &str, (f32, f32)); SLOT_COUNT] = [
     (TokenSlot::DurationLongMs, "motion.long_ms", MILLIS),
     (TokenSlot::HoverInMs, "motion.hover_in_ms", MILLIS),
     (TokenSlot::HoverOutMs, "motion.hover_out_ms", MILLIS),
-    (TokenSlot::PeekInMs, "motion.peek_in_ms", MILLIS),
-    (
-        TokenSlot::SpringSidebarResponse,
-        "spring.sidebar_response",
-        RESPONSE,
-    ),
-    (
-        TokenSlot::SpringSidebarDamping,
-        "spring.sidebar_damping",
-        DAMPING,
-    ),
     (
         TokenSlot::SpringSnappyResponse,
         "spring.snappy_response",
