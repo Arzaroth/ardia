@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod login_change;
 #[cfg(any(test, windows))]
 pub(crate) mod windows_login;
 
@@ -117,6 +118,17 @@ impl<T: Copy + PartialEq + Send + 'static> ProbeCache<T> {
         );
     }
 
+    pub fn known(&self) -> Option<T> {
+        self.known.lock().map(|(value, _)| value)
+    }
+
+    pub fn expect(&self, value: T) -> u64 {
+        let mut known = self.known.lock();
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        *known = Some((value, Instant::now()));
+        generation
+    }
+
     pub fn forget(&self) -> u64 {
         let mut known = self.known.lock();
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -194,6 +206,7 @@ impl<T: Copy + PartialEq + Send + 'static> ProbeCache<T> {
 const LOGIN_ITEM_FRESH_FOR: Duration = Duration::from_secs(2);
 
 static LOGIN_ITEM: ProbeCache<LoginItem> = ProbeCache::new(LOGIN_ITEM_FRESH_FOR);
+static LOGIN_CHANGES: login_change::LoginChanges = login_change::LoginChanges::new();
 static SCRATCH_INSTANCE: AtomicBool = AtomicBool::new(false);
 
 pub fn note_instance(scratch: bool) {
@@ -215,7 +228,32 @@ pub fn cached_login_item(on_change: impl FnOnce() + Send + 'static) -> Option<Lo
     if !login_item_supported() {
         return None;
     }
+    if LOGIN_CHANGES.working() {
+        return LOGIN_ITEM.known();
+    }
     LOGIN_ITEM.peek(login_item, on_change)
+}
+
+pub fn change_open_at_login(on: bool, told: impl FnOnce() + Send + 'static) {
+    let expected = if on {
+        LoginItem::Enabled
+    } else {
+        LoginItem::NotRegistered
+    };
+    LOGIN_CHANGES.ask(
+        on,
+        LOGIN_ITEM.expect(expected),
+        told,
+        |on, generation| {
+            set_open_at_login(on);
+            LOGIN_ITEM.store_if_current(login_item(), generation);
+        },
+        |job| crate::counted::thread_under("ardia-login-item", crate::counted::token(), job),
+    );
+}
+
+pub fn finish_login_change_by(deadline: Instant) -> bool {
+    LOGIN_CHANGES.finish_by(deadline)
 }
 
 pub fn prewarm_login_item() {

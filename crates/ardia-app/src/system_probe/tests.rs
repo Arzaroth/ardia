@@ -707,3 +707,79 @@ fn a_prewarmed_value_needs_no_probe_on_first_use_and_forget_probes_again() {
     assert_eq!(WARM_CACHE.get(warm_probe, || {}), 3);
     assert_eq!(WARM_PROBES.load(Ordering::SeqCst), 2);
 }
+
+mod login_changes {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::{Duration, Instant};
+
+    use parking_lot::Mutex;
+
+    use super::super::login_change::LoginChanges;
+    use super::super::{LoginItem, ProbeCache};
+
+    static CHANGES: LoginChanges = LoginChanges::new();
+    static SHOWN: ProbeCache<LoginItem> = ProbeCache::new(Duration::from_secs(3600));
+    static SERVICE: Mutex<Option<(Sender<bool>, Receiver<LoginItem>)>> = Mutex::new(None);
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    fn ask(on: bool, expected: LoginItem, told: &Sender<()>) {
+        let told = told.clone();
+        CHANGES.ask(
+            on,
+            SHOWN.expect(expected),
+            move || told.send(()).unwrap(),
+            |on, generation| {
+                let service = SERVICE.lock();
+                let (called, answers) = service.as_ref().unwrap();
+                called.send(on).unwrap();
+                let answer = answers.recv().unwrap();
+                SHOWN.store_if_current(answer, generation);
+            },
+            |job| std::thread::Builder::new().spawn(job).map(|_| ()),
+        );
+    }
+
+    #[test]
+    fn a_slow_login_service_holds_neither_the_switch_nor_a_later_change() {
+        let (called, calls) = channel();
+        let (answer, answers) = channel();
+        *SERVICE.lock() = Some((called, answers));
+        let (told, was_told) = channel();
+        let shown = || SHOWN.known().map(LoginItem::shown_on);
+
+        ask(true, LoginItem::Enabled, &told);
+        assert_eq!(calls.recv_timeout(PATIENCE), Ok(true));
+        assert_eq!(shown(), Some(true), "the switch moves before the answer");
+        ask(false, LoginItem::NotRegistered, &told);
+        assert_eq!(shown(), Some(false));
+        ask(true, LoginItem::Enabled, &told);
+        assert!(CHANGES.working());
+        assert!(was_told.try_recv().is_err());
+        assert!(
+            !CHANGES.finish_by(Instant::now()),
+            "quitting gives up at its deadline"
+        );
+
+        answer.send(LoginItem::NotRegistered).unwrap();
+        assert_eq!(calls.recv_timeout(PATIENCE), Ok(true), "the last ask wins");
+        assert_eq!(
+            shown(),
+            Some(true),
+            "an older answer doesn't move the switch"
+        );
+        answer.send(LoginItem::RequiresApproval).unwrap();
+        for _ in 0..3 {
+            was_told.recv_timeout(PATIENCE).unwrap();
+        }
+        assert!(CHANGES.finish_by(Instant::now()));
+        assert!(
+            calls.try_recv().is_err(),
+            "the change in between is skipped"
+        );
+        assert_eq!(
+            SHOWN.known(),
+            Some(LoginItem::RequiresApproval),
+            "the system's own answer replaces the expected one"
+        );
+    }
+}

@@ -288,6 +288,19 @@ impl AppCoordinator {
         self.wake();
     }
 
+    pub(crate) fn shows_sync_later(&self) -> impl FnOnce() + Send + 'static {
+        let coordinator = self.weak();
+        move || {
+            if let Some(coordinator) = coordinator.upgrade() {
+                coordinator.post(|coordinator| {
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                });
+            }
+        }
+    }
+
     pub(crate) fn after_first_windows(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {
         self.launch_tail
             .lock()

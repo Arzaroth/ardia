@@ -6093,5 +6093,27 @@ test("the native popovers load on a worker after the first window, never while d
   ]) {
     assert.ok(read(path).includes(now), `${path}: ${now}`);
     assert.throws(() => checkPopoversLoadOffMain((asked) => asked === path ? read(asked).replace(now, back) : read(asked)), assert.AssertionError, now);
+});
+
+function checkLoginItemChangesOffMain(source) {
+  const callers = [...rust("crates")].filter((path) => /\bset_open_at_login\((?:on|enabled|true|false)\)/.test(production(source(path)).replace(/\bfn set_open_at_login\(/g, "")));
+  assert.deepEqual(callers, [`${app}/system_probe/mod.rs`], "only the probe module talks to the system's login service");
+  const probe = production(source(`${app}/system_probe/mod.rs`));
+  assert.match(functionBody(probe, "change_open_at_login"), /\|job\| crate::counted::thread_under\(/, "the change runs on a worker");
+  const host = functionBody(production(source(`${app}/coordinator/ui_host.rs`)), "set_open_at_login");
+  assert.match(host, /change_open_at_login\(on,/);
+  assert.doesNotMatch(host, /set_open_at_login_now|reprobe_login_item|login_item\(\)/, "the settings switch never waits for the system");
+  assert.match(functionBody(production(source(`${app}/coordinator/quit.rs`)), "finish_shutdown_by"), /finish_login_change_by\(deadline\)/, "quitting gives a running change its chance, up to the deadline");
+}
+
+test("the open at login switch changes the system on a worker, and quitting waits for it only until its deadline", () => {
+  checkLoginItemChangesOffMain(read);
+  for (const [path, now, back] of [
+    [`${app}/coordinator/ui_host.rs`, "crate::system_probe::change_open_at_login(on, self.shows_sync_later());", "crate::system_probe::set_open_at_login_now(on);"],
+    [`${app}/system_probe/mod.rs`, '|job| crate::counted::thread_under("ardia-login-item", crate::counted::token(), job)', "|job| Ok(job())"],
+    [`${app}/coordinator/quit.rs`, "crate::system_probe::finish_login_change_by(deadline)", "true"],
+  ]) {
+    assert.ok(read(path).includes(now), `${path}: ${now}`);
+    assert.throws(() => checkLoginItemChangesOffMain((asked) => asked === path ? read(asked).replace(now, back) : read(asked)), assert.AssertionError, now);
   }
 });

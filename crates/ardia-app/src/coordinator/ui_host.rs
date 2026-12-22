@@ -587,16 +587,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn open_at_login(&self) -> Option<ardia_ui::LoginItemState> {
-        let coordinator = self.weak();
-        let item = crate::system_probe::cached_login_item(move || {
-            if let Some(coordinator) = coordinator.upgrade() {
-                coordinator.post(|coordinator| {
-                    coordinator
-                        .signal
-                        .emit(ardia_ui::host_data::HostTopics::SYNC);
-                });
-            }
-        })?;
+        let item = crate::system_probe::cached_login_item(self.shows_sync_later())?;
         Some(ardia_ui::LoginItemState {
             on: item.shown_on(),
             needs_approval: item == crate::system_probe::LoginItem::RequiresApproval,
@@ -800,12 +791,11 @@ impl UiHost for AppCoordinator {
     }
 
     fn set_open_at_login(&self, on: bool) {
-        if !self.config.background && !self.config.scratch {
-            crate::system_probe::set_open_at_login(on);
-        } else {
+        if self.config.background || self.config.scratch {
             log::info!("open-at-login: refused in a background or scratch instance");
+        } else {
+            crate::system_probe::change_open_at_login(on, self.shows_sync_later());
         }
-        crate::system_probe::reprobe_login_item();
         self.signal.emit(ardia_ui::host_data::HostTopics::SYNC);
     }
 
