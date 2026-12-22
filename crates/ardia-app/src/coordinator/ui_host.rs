@@ -32,6 +32,7 @@ impl UiHost for AppCoordinator {
 
     fn dispatch(&self, action: Action) {
         self.note_find_closed(&action);
+        self.show_held_windows_clicked_into(&action);
         super::new_tab::dispatch(self, action);
     }
 
