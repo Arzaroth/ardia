@@ -13,6 +13,7 @@ const sameKeys = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]
 const ALLOWED_STATUSES = new Set(["tracked", "macOS-only", "linux-only"]);
 const ALLOWED_SCHEMA_PLATFORM_STATUSES = new Set(["supported", "tracked", "macOS-only", "linux-only"]);
 const ENVELOPE_KEYS = new Set(["op", "key"]);
+const SERVICES_NOT_WRITTEN_YET = new Map([["ac_tab_resolve_password", 13139]]);
 const DESKTOP_HOSTS_ONLY_OPS = new Map([
   [
     "engine.setDefaultSearchEngine",
@@ -803,6 +804,23 @@ export function extractServices() {
   };
 }
 
+const servicesNamedIn = (rust) => [...production(rust).matchAll(/"(ac_(?!engine_)[a-z0-9_]+)"/g)].map((match) => match[1]);
+
+function validateNamedServices(named, defined, notWrittenYet) {
+  const undefinedServices = sortedUnique(named).filter((name) => !defined.has(name) && !notWrittenYet.has(name));
+  assert.deepEqual(
+    undefinedServices,
+    [],
+    `the app calls engine services that no engine source defines: ${undefinedServices.join(", ")}`,
+  );
+  const stale = [...notWrittenYet.keys()].filter((name) => defined.has(name) || !named.includes(name));
+  assert.deepEqual(
+    stale,
+    [],
+    `remove these from SERVICES_NOT_WRITTEN_YET, the engine defines them now or the app stopped calling them: ${stale.join(", ")}`,
+  );
+}
+
 function validatePlatformCoverage(platform, declared, handled, entries) {
   const missing = [...declared.keys()].filter((op) => !handled.has(op)).sort();
   const missingSet = new Set(missing);
@@ -907,6 +925,39 @@ test("DesktopEngine ops and engine services stay covered on macOS, Linux, and Wi
 
   validatePlatformCoverage("linux", declared, linux.handled, allowlist.linux);
   validatePlatformCoverage("windows", declared, windows.handled, allowlist.windows);
+});
+
+test("every engine service the app calls is defined in the engine", () => {
+  const defined = new Set(extractServices().declared.map((service) => service.replace("service.", "")));
+  const named = readdirSync(join(ROOT, "crates"), { recursive: true })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => /^[^/]+\/src\/.*\.rs$/.test(file))
+    .map((file) => read(`crates/${file}`))
+    .filter((rust) => rust.includes('"ac_'))
+    .flatMap(servicesNamedIn);
+  assert.ok(new Set(named).size >= 90, `expected >=90 services named in Rust, found ${new Set(named).size}`);
+  validateNamedServices(named, defined, SERVICES_NOT_WRITTEN_YET);
+});
+
+test("the service name check refuses a made-up service and an exception that is no longer needed", () => {
+  const defined = new Set(["ac_tracing_begin"]);
+  const known = new Map([["ac_tab_resolve_password", 13139]]);
+  const calls = servicesNamedIn(`
+    fn call(&self) { self.call_service("ac_tracing_begin", "", "{}"); self.call_service("ac_tab_resolve_password", "", "{}"); }
+    #[cfg(test)]
+    mod tests { fn call() { call_service("ac_only_in_a_test", "", "{}"); } }
+  `);
+  assert.deepEqual(calls, ["ac_tracing_begin", "ac_tab_resolve_password"]);
+  validateNamedServices(calls, defined, known);
+  assert.throws(() => validateNamedServices([...calls, "ac_made_up"], defined, known), /no engine source defines: ac_made_up/);
+  assert.throws(
+    () => validateNamedServices(calls, new Set([...defined, "ac_tab_resolve_password"]), known),
+    /remove these from SERVICES_NOT_WRITTEN_YET.*ac_tab_resolve_password/,
+  );
+  assert.throws(
+    () => validateNamedServices(["ac_tracing_begin"], defined, known),
+    /remove these from SERVICES_NOT_WRITTEN_YET.*ac_tab_resolve_password/,
+  );
 });
 
 const extractJsonMacroKeys = (objBody) => {
