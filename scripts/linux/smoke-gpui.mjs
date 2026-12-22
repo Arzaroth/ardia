@@ -49,7 +49,7 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
        lists it, a click on it opens its popup over the page once loaded, a click inside reaches the popup and a second
        one closes it with window.close(), and Ardia keeps running (x11-extension-*.png, wayland-extension-*.png)
      - with --wayland, Ctrl+W on a page with a leave handler closes it, and then the page open before it and one opened
-       afterwards each take a click, a key and a scroll
+       afterwards each take a click, a key and a wheel event
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
@@ -75,7 +75,7 @@ Options:
                          with --wayland, report Ardia ignoring input while no web page is open as WARN instead of
                          FAIL, for an engine that isn't this commit's own (Linux CI's nearest engine)
   --no-leave-page        with --wayland, skip closing a page with a leave handler and checking that other pages still take
-                         clicks, keys and scrolling, for an engine that isn't this commit's own
+                         clicks, keys and wheel events, for an engine that isn't this commit's own
   --record               film the run to an MP4 beside smoke-gpui.md, 30 fps 4:2:0 H.264: wayland-smoke.mp4 from
                          wf-recorder on sway's output with --wayland (-D, since a damage-driven wf-recorder hangs on
                          SIGINT while the screen is still), x11-smoke.mp4 from ffmpeg x11grab on the X display
@@ -1332,14 +1332,14 @@ export async function verifyPagesAfterLeavePage({ server, control, locate, click
   const takesInput = async (page, what) => {
     await grows(page, "click", () => click(point), `${what} to take a click after a page with a leave handler closed`);
     await grows(page, "input", () => keys(TYPE_KEYS), `${what} to take a key after a page with a leave handler closed`);
-    await grows(page, "wheel", () => wheel(point), `${what} to take a scroll after a page with a leave handler closed`);
+    await grows(page, "wheel", () => wheel(point), `${what} to take a wheel event after a page with a leave handler closed`);
   };
   await control("activate_tab", { tab: kept });
   await waitTick(500);
   await takesInput("", "the page open before it");
   await open(server.url, "after", "a new page");
   await takesInput("after", "a page opened afterwards");
-  results.push("PASS  leave page: after Ctrl+W closed a page with a leave handler, the page open before it and one opened afterwards both took a click, a key and a scroll");
+  results.push("PASS  leave page: after Ctrl+W closed the tab of a page with a leave handler, the page open before it and one opened afterwards both took a click, a key and a wheel event");
 }
 
 export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, setSettings = async () => {}, setLook = async () => {}, tools = {} }) {

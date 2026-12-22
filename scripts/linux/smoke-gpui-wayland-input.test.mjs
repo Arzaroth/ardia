@@ -68,13 +68,13 @@ function browserWithLeavePage({ blocked = [], staysOnKeptPage = false } = {}) {
   };
 }
 
-test("pages that still take a click, a key and a scroll after a leave page closed pass", async () => {
+test("pages that still take a click, a key and a wheel event after a leave page closed pass", async () => {
   const results = [];
   await verifyPagesAfterLeavePage({ ...browserWithLeavePage(), results });
   assert.match(results.join("\n"), /^PASS  leave page: /);
 });
 
-for (const [type, what] of [["click", "a click"], ["input", "a key"], ["wheel", "a scroll"]]) {
+for (const [type, what] of [["click", "a click"], ["input", "a key"], ["wheel", "a wheel event"]]) {
   test(`pages that lose ${what} once a leave page closed fail`, async () => {
     const results = [];
     await assert.rejects(verifyPagesAfterLeavePage({ ...browserWithLeavePage({ blocked: [type] }), results }), new RegExp(`the page open before it to take ${what} after a page with a leave handler closed`));
