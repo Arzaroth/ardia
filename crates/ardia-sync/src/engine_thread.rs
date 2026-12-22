@@ -196,11 +196,13 @@ fn run_loop(
             schedule.next_wake = NextWake::None;
             (me, force, reconcile)
         };
-        me.ensure_relay_stream();
-        if reconcile {
-            me.mark_relay_reconcile_due();
-        }
-        me.cycle(false, job);
+        ardia_platform::scheduling::drained(|| {
+            me.ensure_relay_stream();
+            if reconcile {
+                me.mark_relay_reconcile_due();
+            }
+            me.cycle(false, job);
+        });
         let mut schedule = schedule_lock.lock();
         let enabled = me.inner.try_lock().is_none_or(|i| i.doc.lock().enabled);
         schedule.finish_run_with_delay(enabled, Instant::now(), Some(me.idle_cycle_delay()));

@@ -147,6 +147,7 @@ pub(crate) struct TabRuntime {
     pub action_states: Option<Arc<crate::extensions::TabActions>>,
     pub media_access: Option<ardia_engine::MediaAccess>,
     pub replace_note: Option<ardia_ui::host::ReplaceNote>,
+    pub find_field: crate::find_replace::FindField,
     link_peek: Option<std::time::Instant>,
 }
 
@@ -285,6 +286,7 @@ pub struct Bridge {
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
+    pub(crate) pages_peeking_other_sites: Vec<EngineTabId>,
     pub(crate) search_settings_sent: Option<Arc<ardia_state::settings::Settings>>,
     pub(crate) adaptive_dark_sent: Option<crate::adaptive_dark::Plan>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
@@ -332,6 +334,7 @@ pub struct Bridge {
     pub(crate) history_loaded: HashMap<ProfileId, crate::history_sync::HistoryLoadState>,
     pub downloads_watched: HashSet<String>,
     pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
+    pub(crate) downloads_shown: HashSet<(String, bool)>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
@@ -392,6 +395,10 @@ pub struct Bridge {
     pub import: Option<ImportProgress>,
     pub import_runs: u64,
     pub import_groups_made: usize,
+    pub import_tabs_lost: usize,
+    pub import_favorites_lost: usize,
+    #[cfg(test)]
+    pub import_batches_refused: usize,
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub import_browser_scans: u64,

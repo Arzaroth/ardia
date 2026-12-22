@@ -1,5 +1,5 @@
 import { frameKey, wantedFrames } from "./frames.mjs";
-import { lookup } from "./symbol-map.mjs";
+import { lookupFrame } from "./symbol-map.mjs";
 
 export const TABLE = "ardia_frame_symbols";
 export const RETRY_MISSING_MS = 24 * 60 * 60_000;
@@ -24,7 +24,8 @@ ORDER BY (uuid, offset)`;
 const EVENTS_SQL = `SELECT DISTINCT
     if(event = 'app_freeze', 'freeze', 'crash') AS kind,
     if(event = 'app_freeze', properties['freeze_images'], properties['crash_images']) AS images,
-    if(event = 'app_freeze', properties['freeze_frames'], properties['$exception_list']) AS frames
+    if(event = 'app_freeze', properties['freeze_frames'], properties['$exception_list']) AS frames,
+    if(event = 'app_freeze', properties['freeze_late_frames'], '') AS late_frames
 FROM telemetry.events
 WHERE event IN ('app_freeze', '$exception')
   AND timestamp >= now() - INTERVAL {days:UInt32} DAY
@@ -53,7 +54,7 @@ export function resolve(todo, maps, now, known = []) {
   const kept = new Map(known.filter((k) => k.symbol).map((k) => [frameKey(k.uuid, Number(k.offset)), k]));
   return todo.map((frame) => {
     const map = maps.get(frame.uuid);
-    const found = map ? lookup(map, frame.offset) : null;
+    const found = map ? lookupFrame(map, frame) : null;
     const hit = found?.name ? found : null;
     const previous = kept.get(frameKey(frame.uuid, frame.offset));
     if (!hit && previous) {

@@ -20,7 +20,6 @@
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "ardia/win/api.h"
-#include "ardia/win/external_apps.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/host.h"
@@ -28,6 +27,7 @@
 #include "ardia/win/launch_features.h"
 #include "ardia/win/launch_guard.h"
 #include "ardia/win/page_links.h"
+#include "ardia/win/profiles.h"
 #include "ardia/win/renderer_efficiency.h"
 #include "ardia/win/test_gate.h"
 #include "ardia/win/webui/webui_mode.h"
@@ -53,6 +53,7 @@
 #include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_network_ring.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/chrome_elf/chrome_elf_main.h"
 #include "chrome/install_static/user_data_dir.h"
@@ -686,7 +687,24 @@ class MainParts : public ChromeBrowserMainExtraParts {
   }
 };
 
+class WindowsProfileDeletionHost : public ardia::ProfileDeletionHost {
+ public:
+  std::optional<std::string> FolderOnDisk(
+      std::string_view app_folder) override {
+    return DirectoryOfAppFolder(app_folder);
+  }
+  void ReleaseProfile(Profile* profile) override {
+    Host::Get()->ForgetProfile(profile);
+  }
+};
+
+void AddProfileDeletionParts(ChromeBrowserMainParts* main_parts) {
+  main_parts->AddParts(std::make_unique<ardia::ProfileDeletionParts>(
+      std::make_unique<WindowsProfileDeletionHost>()));
+}
+
 void AddMainParts(ChromeBrowserMainParts* main_parts) {
+  AddProfileDeletionParts(main_parts);
   main_parts->AddParts(std::make_unique<MainParts>());
 }
 
@@ -729,6 +747,7 @@ class WebUIMainParts : public ChromeBrowserMainExtraParts {
 };
 
 void AddWebUIMainParts(ChromeBrowserMainParts* main_parts) {
+  AddProfileDeletionParts(main_parts);
   main_parts->AddParts(std::make_unique<WebUIMainParts>());
 }
 
@@ -975,7 +994,6 @@ void BeforeChromeMain() {
   g_ardia_win_add_main_parts = &AddMainParts;
   g_ardia_win_relaunched = &Relaunched;
   g_ardia_linux_page_host_binder = &PageLinks::RegisterHostBinder;
-  InstallExternalAppAsks();
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
   InstallWinAgentHooks();
 }
