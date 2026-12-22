@@ -9,9 +9,11 @@ use windows_sys::Win32::System::Registry::{
     RegQueryValueExW, RegSetValueExW,
 };
 
-pub use crate::platform::browser_settings::app_version;
-
 pub const SETTINGS_CAN_CHANGE_SYSTEM: bool = true;
+
+pub fn app_version() -> Option<String> {
+    None
+}
 
 pub fn is_default_browser() -> bool {
     use crate::system_setup::{PlatformSystem, SystemCalls};
@@ -251,4 +253,14 @@ pub fn set_open_at_login(on: bool) -> bool {
         return false;
     }
     true
+}
+
+#[test]
+fn settings_is_offered_the_login_item_and_the_default_browser() {
+    use crate::system_probe::*;
+
+    let default = reprobe_default_browser();
+    let login = reprobe_login_item();
+    assert_eq!(cached_default_browser(|| {}), Some(default));
+    assert_eq!(cached_login_item(|| {}), Some(login));
 }

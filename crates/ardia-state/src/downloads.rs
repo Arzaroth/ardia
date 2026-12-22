@@ -8,6 +8,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+mod running;
+pub use running::{WindowDownloads, downloads_running_in};
+
 #[cfg(unix)]
 #[path = "downloads/unix.rs"]
 mod platform;
@@ -365,35 +368,6 @@ pub fn download_visible_in(state: &BrowserState, download: &Download, window: &W
         return session.is_some() && session == private_session(state, &shown.profile_id);
     }
     session.is_none() && download_belongs_to(state, download, &shown.profile_id)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WindowDownloads {
-    pub part: Option<f64>,
-    pub paused: bool,
-}
-
-pub fn downloads_running_in(state: &BrowserState, window: &WindowId) -> Option<WindowDownloads> {
-    let mut running = 0usize;
-    let mut measured = 0usize;
-    let mut paused = 0usize;
-    let (mut received, mut total) = (0.0, 0.0);
-    for download in state.downloads.items().iter() {
-        if !download.is_active() || !download_visible_in(state, download, window) {
-            continue;
-        }
-        running += 1;
-        paused += usize::from(download.paused);
-        if let Some((done, size)) = download.progress_bytes() {
-            measured += 1;
-            received += done;
-            total += size;
-        }
-    }
-    (running > 0).then(|| WindowDownloads {
-        part: (measured == running).then(|| received / total),
-        paused: paused == running,
-    })
 }
 
 fn finite_start(download: &Download) -> Option<f64> {

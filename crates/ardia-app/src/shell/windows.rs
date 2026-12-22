@@ -91,7 +91,7 @@ impl Shell {
             offer_tasks();
             reopen_after_windows_restarts();
         }
-        let state = self.coordinator.store().snapshot();
+        let state = self.coordinator.shown_state();
         let running = state
             .downloads
             .items()
