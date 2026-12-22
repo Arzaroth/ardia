@@ -453,6 +453,7 @@ case $artifact in
 esac
 "$@"
 status=$?
+declare -F ardia_mark_disposable >/dev/null && ardia_mark_disposable "$CARGO_TARGET_DIR"
 case $artifact in
   target/?*)
     built="$CARGO_TARGET_DIR/${artifact#target/}"

@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { withKernelLock } from "../lib/worktree-deps.mjs";
-import { idleHoursFrom, isDisposable, moveAside, movedByReclaim, reclaimFolders } from "./reclaim-lib.mjs";
+import { disposableIdentity, idleHoursFrom, moveAside, movedByReclaim, reclaimFolders } from "./reclaim-lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "reclaim-")));
@@ -99,7 +99,7 @@ test("our build scripts mark the folders they build in, and reclaim takes exactl
   prepare(home, ours[0], { seed: "0" });
   prepare(home, ours[1], { named: true });
   prepare(home, ours[2]);
-  assert.deepEqual(ours.map(isDisposable), [true, true, true]);
+  assert.deepEqual(ours.map((dir) => disposableIdentity(dir) !== null), [true, true, true]);
   const others = [cargoTarget(remote(home, "snapshot")), cargoTarget(path.join(home, "ardia", "target", "debug-app")), cargoTarget(path.join(home, "elsewhere"))];
   write(path.join(others[0], ".warm-main.json"), "{}");
   const link = remote(home, "link");
@@ -132,7 +132,7 @@ test("the marker replaces a symlink in its place and never writes through it", {
   fs.symlinkSync(victim, path.join(target, MARKER));
   prepare(home, target);
   assert.equal(fs.readFileSync(victim, "utf8"), "precious");
-  assert.equal(isDisposable(target), true);
+  assert.notEqual(disposableIdentity(target), null);
 });
 
 test("nothing that overlaps the warm root in use goes, marked or moved, even through a link", { skip }, () => {
@@ -157,6 +157,29 @@ test("a build that starts while the folder is being checked keeps it", { skip },
   };
   assert.match(reclaim(home, { open }).kept[0].why, /used after it was listed/);
   assert.deepEqual([exists(dir), asidesOf(home)], [true, []]);
+});
+
+test("a folder that takes the checked one's place just before the move is never deleted", { skip }, (t) => {
+  for (const [step, why] of [["writeFileSync", /another folder took its place/], ["renameSync", /no record shows that a reclaim moved it here/]]) {
+    const home = fresh();
+    const dir = marked(remote(home));
+    const { [step]: real, renameSync } = fs;
+    let swaps = 0;
+    const mock = t.mock.method(fs, step, (...args) => {
+      if (args.some((arg) => String(arg).includes(".reclaiming-")) && swaps++ === 0) {
+        renameSync(dir, path.join(home, "checked"));
+        fs.mkdirSync(dir);
+        fs.closeSync(fs.openSync(path.join(dir, "thesis.md"), "w"));
+      }
+      return real(...args);
+    });
+    const swept = reclaim(home);
+    mock.mock.restore();
+    assert.deepEqual([swaps > 0, swept.removed], [true, []], step);
+    assert.match(swept.kept[0].why, why);
+    assert.equal(exists(path.join(asidesOf(home)[0] ?? dir, "thesis.md")), true, step);
+    assert.equal(exists(path.join(home, "checked", "CACHEDIR.TAG")), true);
+  }
 });
 
 test("a taken slot, a held cargo lock and a lock that can't be opened each keep one folder and let the rest go", { skip: asUser }, () => {

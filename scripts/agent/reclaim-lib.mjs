@@ -22,12 +22,12 @@ export function idleHoursFrom(env = process.env, override = null) {
   return Number(text);
 }
 
-export function isDisposable(dir) {
+export function disposableIdentity(dir) {
   try {
     const { dev, ino } = fs.lstatSync(dir);
-    return fs.readFileSync(path.join(dir, ".ardia-disposable"), "utf8") === `${fs.realpathSync(dir)}\n${dev}:${ino}\n`;
+    return fs.readFileSync(path.join(dir, ".ardia-disposable"), "utf8") === `${fs.realpathSync(dir)}\n${dev}:${ino}\n` ? { dev, ino } : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -54,13 +54,15 @@ export function moveAside(dir, { home = os.homedir(), env = process.env, usedBef
   withIdleTarget(
     dir,
     () => {
-      if (!isDisposable(dir)) throw new BusyTargetError("no marker of our own tools shows that it can go");
+      const proven = disposableIdentity(dir);
+      if (!proven) throw new BusyTargetError("no marker of our own tools shows that it can go");
       if (overlapsWarmRoot(dir, env, home)) throw new BusyTargetError("it overlaps the warm snapshots");
       if (lastUsedMs(dir) >= usedBeforeMs) throw new BusyTargetError("it was used after it was listed");
-      const { dev, ino } = fs.lstatSync(dir);
       const to = path.join(path.dirname(dir), `.reclaiming-${randomBytes(4).toString("hex")}-${name}`);
-      fs.writeFileSync(recordOf(to), JSON.stringify({ from: dir, to, dev, ino }), { flag: "wx" });
+      fs.writeFileSync(recordOf(to), JSON.stringify({ from: dir, to, ...proven }), { flag: "wx" });
       try {
+        const { dev, ino } = fs.lstatSync(dir);
+        if (dev !== proven.dev || ino !== proven.ino) throw new BusyTargetError("another folder took its place while it was checked");
         fs.renameSync(dir, to);
       } catch (error) {
         fs.rmSync(recordOf(to), { force: true });
