@@ -78,7 +78,8 @@ field, hidden, and screen readers get only what was typed (#13688).
 ## Tabs in use
 
 A page counts as using the camera or microphone from the moment it is allowed to until its document ends, even
-after a call is over, because WebView doesn't report when a page stops capturing (`PagesInUse`, #13855).
+after a call is over, because WebView doesn't report when a page stops capturing (`PagesInUse`, #13855). Such a page, or one making
+sound, is also never unloaded for memory (#14406).
 
 ## System entry points
 
