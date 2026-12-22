@@ -162,8 +162,6 @@ const CONTRACT_TEST = "scripts/ci/select-root-tests.test.mjs";
 const FIXTURE_NAMES = {
   "engine/engine-key.test.mjs": [".gitignore", "README.md"],
   "packages/ardiacore/tests/engine-match.test.mjs": [".gitignore"],
-  "scripts/agent/guard-git-stack.test.mjs": ["README.md"],
-  "scripts/agent/guard-git.test.mjs": [".gitignore", "README.md"],
   "scripts/agent/run.test.mjs": [".gitignore"],
   "scripts/agent/warm-main.test.mjs": [".gitignore"],
   "scripts/ci/linux-fixture-scope.test.mjs": ["spec/control-socket.md"],

@@ -22,11 +22,7 @@ const HEAVY_SECONDS = {
   "scripts/release/appcast.test.mjs": 33,
   "scripts/agent/guard-git.test.mjs": 32,
   "scripts/linux/smoke-gpui.test.mjs": 30,
-  "scripts/agent/guard-git-ci.test.mjs": 24,
   "scripts/agent/locked.test.mjs": 21,
-  "scripts/agent/guard-git-stack.test.mjs": 20,
-  "scripts/agent/guard-git-checks.test.mjs": 19,
-  "scripts/agent/guard-git-stack-rebase.test.mjs": 16,
   "engine/engine-key.test.mjs": 16,
   "scripts/ci/workflow-embeds.test.mjs": 13,
   "scripts/ci/linux-fixture-scope.test.mjs": 13,
@@ -35,7 +31,6 @@ const HEAVY_SECONDS = {
   "scripts/linux/drm-check.test.mjs": 12,
   "scripts/gpui-checks.test.mjs": 12,
   "scripts/agent/warm-main.test.mjs": 11,
-  "scripts/agent/guard-git-main.test.mjs": 11,
   "scripts/gpui-invariants.test.mjs": 11,
   "scripts/benchmarks/desktop/processes.test.mjs": 10,
   "scripts/agent/deadline.test.mjs": 10,
@@ -62,7 +57,6 @@ const HEAVY_SECONDS = {
   "packages/ardiacore/tests/fullscreen-own-capture-wiring.test.mjs": 4,
   "scripts/benchmarks/desktop/bench-sweep.test.mjs": 4,
   "scripts/agent/ci-status.test.mjs": 4,
-  "scripts/agent/guard-kill.test.mjs": 4,
 };
 
 const FULL_RUN_FILES = new Set([
