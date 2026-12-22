@@ -1,18 +1,18 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { globToRegExp, readRootTestGlobs } from "../ci/select-root-tests.mjs";
+import { fileWeight, globToRegExp, readRootTestGlobs } from "../ci/select-root-tests.mjs";
 
 const HELP = `Test a pull request against today's main just before it merges, so two green pull requests can't break main together.
 
   node scripts/agent/merge-check.mjs <commit> [--main <ref>] [--remote <name>] [--jobs <n>]
 
-Merges <commit> into <ref> (default origin/main, fetched first) in a scratch checkout, then runs the tests that
-scan the whole repository and that either side changed since they parted, and the conventions tests. It needs no
-GitHub API and writes nothing to the branch. --jobs is how many test files run at once (default 2).
+Merges <commit> into <ref> (default origin/main, fetched first) in a scratch checkout, then runs the
+repository tests either side changed since they parted, the tests beside changed scripts, and the conventions tests.
+It leaves out slow tests that never scan the repository. It needs no GitHub API and writes nothing to the branch. --jobs is how many test files run at once (default 2).
 
 It runs the pull request's own code on this machine, like checking it out and testing it. Use it only for authors you
 trust. The tests get an empty home folder and none of your environment's tokens, which is not a sandbox.
@@ -22,6 +22,8 @@ needs other npm packages than this checkout has: bring this checkout up to date,
 const ALWAYS = ["apps/browser/src/conventions.test.mjs"];
 const SCANS_REPOSITORY = /\bls-files\b|\bglobSync\b|\bgit grep\b|\breadRootTestGlobs\b|\btrackedFiles\b|\breaddirSync\((?:workflows\b|(?:path\.)?join\((?:repo|root)\b|(?:fileURLToPath\()?new URL\()/i;
 export const PACKAGE_INPUTS = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"];
+const SLOW_SECONDS = 15;
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 const PASSED_ON = ["PATH", "TMPDIR", "LANG", "CI"];
 
 export function testEnvironment(env, home) {
@@ -30,8 +32,10 @@ export function testEnvironment(env, home) {
 
 export function testsToRun({ changed, globs, read }) {
   const patterns = globs.map(globToRegExp);
-  const rules = changed.filter((file) => patterns.some((pattern) => pattern.test(file)) && SCANS_REPOSITORY.test(read(file)));
-  return [...new Set([...ALWAYS.filter((file) => read(file)), ...rules])].sort();
+  const beside = changed.filter((file) => !file.includes(".test.")).map((file) => file.replace(/\.[^./]+$/, ".test.mjs"));
+  const tests = [...changed, ...beside].filter((file) => patterns.some((pattern) => pattern.test(file)) && read(file));
+  const slowFixture = (file) => fileWeight(file) > SLOW_SECONDS && !SCANS_REPOSITORY.test(read(file));
+  return [...new Set([...ALWAYS.filter((file) => read(file)), ...tests.filter((file) => !slowFixture(file))])].sort();
 }
 
 function gitIn(cwd) {
@@ -41,7 +45,7 @@ function gitIn(cwd) {
   };
 }
 
-export function mergeCheck({ repo, commit, main = "origin/main", scratchRoot = homedir(), log = console.log, runTests }) {
+export async function mergeCheck({ repo, commit, main = "origin/main", scratchRoot = homedir(), log = console.log, runTests }) {
   const git = gitIn(repo);
   const must = (...args) => {
     const result = git(...args);
@@ -75,10 +79,10 @@ export function mergeCheck({ repo, commit, main = "origin/main", scratchRoot = h
       globs: readRootTestGlobs(join(checkout, "package.json")),
       read: (file) => contents(checkout, file),
     });
-    log(`${head.slice(0, 10)} merged into ${base.slice(0, 10)}: ${files.length} rule test files`);
+    log(`${head.slice(0, 10)} merged into ${base.slice(0, 10)}: ${files.length} test files`);
     const home = join(scratch, "home");
     mkdirSync(home);
-    return runTests(checkout, files, testEnvironment(process.env, home)) === 0 ? 0 : 1;
+    return (await runTests(checkout, files, testEnvironment(process.env, home))) === 0 ? 0 : 1;
   } finally {
     git("worktree", "remove", "--force", checkout);
     rmSync(scratch, { recursive: true, force: true });
@@ -86,7 +90,21 @@ export function mergeCheck({ repo, commit, main = "origin/main", scratchRoot = h
 }
 
 const runNodeTests = (jobs) => (cwd, files, env) =>
-  spawnSync(process.execPath, ["--no-warnings", "--test", "--test-reporter=dot", `--test-concurrency=${jobs}`, ...files], { cwd, env, stdio: "inherit" }).status;
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["--no-warnings", "--test", "--test-reporter=dot", `--test-concurrency=${jobs}`, ...files], { cwd, env, stdio: "inherit" });
+    let stopped = "";
+    const stop = (signal) => {
+      stopped = signal;
+      child.kill(signal);
+    };
+    for (const signal of SIGNALS) process.on(signal, stop);
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      for (const signal of SIGNALS) process.off(signal, stop);
+      if (stopped) reject(new Error(`stopped by ${stopped}`));
+      else resolve(code);
+    });
+  });
 
 export function parse(argv) {
   const options = { commit: "", main: "", remote: "origin", jobs: "2" };
@@ -99,7 +117,7 @@ export function parse(argv) {
   return options.commit && /^[1-9]\d?$/.test(options.jobs) ? options : null;
 }
 
-function cli(argv) {
+async function cli(argv) {
   if (argv.includes("-h") || argv.includes("--help")) {
     console.log(HELP);
     return 0;
@@ -111,12 +129,12 @@ function cli(argv) {
   }
   const repo = fileURLToPath(new URL("../../", import.meta.url));
   if (!options.main) {
-    const fetched = spawnSync("git", ["fetch", "--quiet", options.remote, "main"], { cwd: repo, stdio: "inherit" });
+    const fetched = spawnSync("git", ["fetch", "--quiet", options.remote, `+refs/heads/main:refs/remotes/${options.remote}/main`], { cwd: repo, stdio: "inherit" });
     if (fetched.status !== 0) throw new Error(`couldn't fetch ${options.remote} main, so there is no current main to test against`);
   }
-  return mergeCheck({ repo, commit: options.commit, main: options.main || `${options.remote}/main`, runTests: runNodeTests(options.jobs) });
+  return mergeCheck({ repo, commit: options.commit, main: options.main || `refs/remotes/${options.remote}/main`, runTests: runNodeTests(options.jobs) });
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = cli(process.argv.slice(2));
+  process.exitCode = await cli(process.argv.slice(2));
 }

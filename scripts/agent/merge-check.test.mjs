@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -35,7 +36,7 @@ function repository(t) {
   return { git, branch, check, scratch };
 }
 
-test("a rule test that landed on main runs against a green PR, whichever of the two landed first", (t) => {
+test("a rule test that landed on main runs against a green PR, whichever of the two landed first", async (t) => {
   const { git, branch, check, scratch } = repository(t);
   const rule = { "scripts/lib/rule.test.mjs": RULE };
   const file = { "scripts/ci/new.mjs": "breaks the rule" };
@@ -43,58 +44,77 @@ test("a rule test that landed on main runs against a green PR, whichever of the 
     branch("main", landed);
     const pull = branch("pull", open);
     const seen = [];
-    const result = check(pull, (cwd, files) => {
+    const result = await check(pull, (cwd, files) => {
       seen.push(...files, ...readdirSync(join(cwd, "scripts/ci")), ...readdirSync(join(cwd, "scripts/lib")));
       return 1;
     });
     assert.equal(result, 1);
     assert.deepEqual(seen, ["scripts/lib/rule.test.mjs", "new.mjs", "rule.test.mjs"]);
-    assert.equal(check(pull, () => 0), 0);
+    assert.equal(await check(pull, () => 0), 0);
   }
   assert.deepEqual(readdirSync(scratch), []);
   assert.equal(git("worktree", "list").split("\n").length, 1);
 });
 
-test("a conflict is reported without running tests, and a crash still removes the scratch checkout", (t) => {
+test("a conflict is reported without running tests, and a crash still removes the scratch checkout", async (t) => {
   const { git, branch, check, scratch } = repository(t);
   branch("main", { "shared.txt": "main\n" });
-  assert.equal(check(branch("pull", { "shared.txt": "pull\n" }), () => assert.fail("ran")), 3);
-  assert.throws(() => check(branch("other", { "other.txt": "x\n" }), () => { throw new Error("stopped"); }), /stopped/);
+  assert.equal(await check(branch("pull", { "shared.txt": "pull\n" }), () => assert.fail("ran")), 3);
+  await assert.rejects(check(branch("other", { "other.txt": "x\n" }), () => { throw new Error("stopped"); }), /stopped/);
   assert.deepEqual(readdirSync(scratch), []);
   assert.equal(git("worktree", "list").split("\n").length, 1);
 });
 
-test("only changed tests that scan the repository run, beside the conventions tests", () => {
-  const sources = { "scripts/a.test.mjs": RULE, "scripts/b.test.mjs": "one fixture", "scripts/a.mjs": RULE, "apps/browser/src/conventions.test.mjs": RULE };
-  const changed = ["scripts/a.test.mjs", "scripts/b.test.mjs", "scripts/a.mjs", "scripts/deleted.test.mjs"];
-  assert.deepEqual(testsToRun({ changed, globs: ["scripts/**/*.test.mjs"], read: (file) => sources[file] || "" }), ["apps/browser/src/conventions.test.mjs", "scripts/a.test.mjs"]);
+test("changed tests and the tests beside changed scripts run, except slow ones that never scan the repository", () => {
+  const picks = (changed, source = "one fixture") => testsToRun({ changed, globs: ["scripts/**/*.test.mjs"], read: (file) => (file.includes("deleted") ? "" : file.includes("conventions") ? RULE : source) }).slice(1);
+  assert.deepEqual(picks(["scripts/a.test.mjs", "scripts/deleted.test.mjs", "docs/a.md"]), ["scripts/a.test.mjs"]);
+  assert.deepEqual(picks(["scripts/lint-pipefail-readers.mjs", "scripts/linux/apt.sh"]), ["scripts/lint-pipefail-readers.test.mjs", "scripts/linux/apt.test.mjs"]);
+  const slow = "scripts/ci/workflow-paths.test.mjs";
+  assert.deepEqual([picks([slow]), picks([slow], RULE), picks([slow], "readdirSync(WORKFLOWS)")], [[], [slow], [slow]]);
 });
 
-test("tests that list a repository folder count as rules, and ones that list a scratch folder don't", () => {
-  const picked = (source) => testsToRun({ changed: ["scripts/a.test.mjs"], globs: ["scripts/**/*.test.mjs"], read: (file) => (file === "scripts/a.test.mjs" ? source : "") }).length === 1;
-  for (const source of ["readdirSync(WORKFLOWS)", 'readdirSync(join(REPO, "crates"))', "fs.readdirSync(path.join(repo, top))", 'readdirSync(new URL(".", import.meta.url))']) assert.ok(picked(source), source);
-  for (const source of ["readdirSync(scratch)", "fs.readdirSync(env.ARDIA_WARM_ROOT)", "one fixture"]) assert.ok(!picked(source), source);
+test("the check fetches main itself and cleans up when it is interrupted", async (t) => {
+  const { git, branch, scratch } = repository(t);
+  const repo = git("rev-parse", "--show-toplevel");
+  const source = join(import.meta.dirname, "..");
+  const files = { "scripts/ci/hang.test.mjs": 'import { writeFileSync } from "node:fs"; writeFileSync(process.env.TMPDIR + "/started", ""); setInterval(() => {}, 1000);' };
+  for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs"]) files[`scripts/${file}`] = "";
+  const pull = branch("pull", files);
+  for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs"]) copyFileSync(join(source, file), join(repo, "scripts", file));
+  git("remote", "add", "origin", repo);
+  git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other");
+  const watcher = watch(scratch);
+  t.after(() => watcher.close());
+  const started = new Promise((resolve) => watcher.on("change", (event, name) => name === "started" && resolve("started")));
+  const child = spawn(process.execPath, ["scripts/agent/merge-check.mjs", pull], { cwd: repo, env: { PATH: process.env.PATH, HOME: scratch, TMPDIR: scratch }, stdio: "ignore" });
+  const ended = once(child, "exit");
+  assert.equal(await Promise.race([started, ended]), "started");
+  assert.equal(git("rev-parse", "refs/remotes/origin/main"), git("rev-parse", "main"));
+  child.kill("SIGTERM");
+  assert.notEqual((await ended)[0], 0);
+  assert.deepEqual(readdirSync(scratch).filter((name) => name.startsWith(".ardia-merge-check")), []);
+  assert.equal(git("worktree", "list").split("\n").length, 1);
 });
 
-test("a merge that changes the packages stops before any test, whichever side changed them", (t) => {
+test("a merge that changes the packages stops before any test, whichever side changed them", async (t) => {
   const { git, branch, check, scratch } = repository(t);
   const other = { [PACKAGE_INPUTS[1]]: "other\n" };
   branch("main", { "main.txt": "x\n" });
   const changing = branch("pull", other);
   git("checkout", "-q", "main");
-  assert.equal(check(changing, () => assert.fail("ran")), 4);
+  assert.equal(await check(changing, () => assert.fail("ran")), 4);
   const pull = branch("pull", { "pull.txt": "x\n" });
   branch("main", other);
   git("checkout", "-q", pull);
-  assert.equal(check(pull, () => assert.fail("ran")), 4);
+  assert.equal(await check(pull, () => assert.fail("ran")), 4);
   assert.deepEqual(readdirSync(scratch), []);
 });
 
-test("a pull request's tests get no tokens and an empty home folder", (t) => {
+test("a pull request's tests get no tokens and an empty home folder", async (t) => {
   assert.deepEqual(testEnvironment({ PATH: "/bin", GH_TOKEN: "x", SSH_AUTH_SOCK: "y", HOME: "/me" }, "/empty"), { PATH: "/bin", HOME: "/empty", RUSTUP_HOME: "/me/.rustup" });
   const { branch, check, scratch } = repository(t);
   const pull = branch("pull", { "pull.txt": "x\n" });
-  assert.equal(check(pull, (cwd, files, env) => { assert.ok(env.HOME.startsWith(scratch)); assert.deepEqual(readdirSync(env.HOME), []); return 0; }), 0);
+  assert.equal(await check(pull, (cwd, files, env) => { assert.ok(env.HOME.startsWith(scratch)); assert.deepEqual(readdirSync(env.HOME), []); return 0; }), 0);
 });
 
 test("a commit is required and unknown flags are refused", () => {

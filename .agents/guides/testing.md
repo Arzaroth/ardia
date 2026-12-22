@@ -32,7 +32,7 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
 ## CI
 
 - **Just before a merge**, `node scripts/agent/merge-check.mjs <head>` merges the PR into the current `main` in a scratch
-  checkout and runs the repository-wide rule tests either side changed. Nothing else runs a finished PR again after `main`
+  checkout and runs the repository tests either side changed. Nothing else runs a finished PR again after `main`
   moves, which is how two green PRs broke `main` together (#13508). It took 9 to 32 s on a hosted runner. It doesn't
   compile Rust, so two PRs whose code clashes still need CI.
 - `checks.yml` starts only on the paths one of its jobs reads. The `which checks run` job uses a local Git diff
