@@ -19,7 +19,7 @@
   };
   const field = () => {
     const at = focused();
-    if (at === OUT_OF_REACH) {
+    if (at === OUT_OF_REACH || (at && !editable(at) && /^(TEXTAREA|INPUT)$/.test(at.tagName))) {
       delete globalThis[KEPT];
       return null;
     }
@@ -28,14 +28,13 @@
     globalThis[KEPT] = el;
     return el;
   };
-  const remember = (fresh) => {
-    if (fresh) delete globalThis[KEPT];
-    return !!field();
-  };
+  const remember = () => !!field();
+  const forget = () => delete globalThis[KEPT];
+  const fold = (text) => Array.from(text, (c) => (c.toLowerCase().length === c.length ? c.toLowerCase() : c)).join("");
   const replace = (query, replacement, all) => {
     const el = field();
     const done = (found, count) => ({ field: found, count });
-    const q = query.toLowerCase();
+    const q = fold(query);
     if (!el || !q) return done(false, 0);
     const doc = el.ownerDocument, win = doc.defaultView;
     if (isTextField(el)) {
@@ -54,7 +53,7 @@
           el.dispatchEvent(new win.InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: text }));
         }
       };
-      const value = el.value, lower = value.toLowerCase();
+      const value = el.value, lower = fold(value);
       if (all) {
         let out = "", last = 0, count = 0;
         for (let i = lower.indexOf(q); i !== -1; i = lower.indexOf(q, i + q.length), count++) {
@@ -69,7 +68,7 @@
       if (at === -1) at = lower.indexOf(q);
       if (at === -1) return done(true, 0);
       insert(at, at + q.length, replacement);
-      const after = el.value.toLowerCase();
+      const after = fold(el.value);
       let next = after.indexOf(q, at + replacement.length);
       if (next === -1) next = after.indexOf(q);
       if (selects && next !== -1) el.setSelectionRange(next, next + q.length);
@@ -79,7 +78,7 @@
       const found = [];
       const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       for (let n; (n = walker.nextNode()); ) {
-        const t = n.data.toLowerCase();
+        const t = fold(n.data);
         for (let i = t.indexOf(q); i !== -1; i = t.indexOf(q, i + q.length)) {
           const r = doc.createRange();
           r.setStart(n, i);
@@ -119,5 +118,5 @@
     if (next) select(next);
     return done(true, 1);
   };
-  return { remember, replace };
+  return { remember, forget, replace };
 })()

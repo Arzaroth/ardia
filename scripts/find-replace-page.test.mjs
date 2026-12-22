@@ -59,10 +59,10 @@ const ALONE = {
     run({ call, blur }) {
       const [a, b] = ["a", "b"].map((id) => document.getElementById(id));
       a.focus();
-      call("remember", true);
+      call("remember");
       blur();
       b.focus();
-      call("remember", false);
+      call("remember");
       blur();
       return [call("replace", "away", "here", true), a.value, b.value];
     },
@@ -73,7 +73,7 @@ const ALONE = {
     run({ call, blur }) {
       const [a, b] = ["a", "b"].map((id) => document.getElementById(id));
       a.focus();
-      call("remember", true);
+      call("remember");
       blur();
       b.focus();
       const inside = call("replace", "away", "here", true);
@@ -82,23 +82,46 @@ const ALONE = {
     },
     gives: [{ field: false, count: 0 }, { field: false, count: 0 }, TEXT],
   },
-  "a new search forgets the last one's field": {
+  "closing the bar forgets the field": {
     html: `<textarea id="a">${TEXT}</textarea>`,
     run({ call, blur }) {
       document.getElementById("a").focus();
-      call("remember", true);
+      call("remember");
       blur();
-      call("remember", true);
+      call("forget");
+      call("remember");
       return [call("replace", "away", "here", true), document.getElementById("a").value];
     },
     gives: [{ field: false, count: 0 }, TEXT],
+  },
+  "clicking into a read-only field stops the replacement": {
+    html: `<textarea id="a">${TEXT}</textarea><textarea id="b" readonly>${TEXT}</textarea>`,
+    run({ call, blur }) {
+      const [a, b] = ["a", "b"].map((id) => document.getElementById(id));
+      a.focus();
+      call("remember");
+      blur();
+      b.focus();
+      return [call("replace", "away", "here", true), a.value, b.value];
+    },
+    gives: [{ field: false, count: 0 }, TEXT, TEXT],
+  },
+  "a letter that grows in lower case doesn't shift the match": {
+    html: `<textarea id="a">\u0130away away</textarea>`,
+    run({ call }) {
+      const a = document.getElementById("a");
+      a.focus();
+      const one = [call("replace", "AWAY", "here", false), a.value];
+      return [one, call("replace", "away", "here", true), a.value];
+    },
+    gives: [[{ field: true, count: 1 }, "\u0130here away"], { field: true, count: 1 }, "\u0130here here"],
   },
   "a field that became read-only is left alone": {
     html: `<textarea id="a">${TEXT}</textarea>`,
     run({ call, blur }) {
       const a = document.getElementById("a");
       a.focus();
-      call("remember", true);
+      call("remember");
       blur();
       a.readOnly = true;
       return [call("replace", "away", "here", true), a.value];
@@ -110,7 +133,7 @@ const ALONE = {
     run({ call, blur }) {
       const a = document.getElementById("a");
       a.focus();
-      call("remember", true);
+      call("remember");
       blur();
       const one = [call("replace", "away", "here", false), a.value];
       return [one, call("replace", "away", "here", true), a.value];
@@ -124,7 +147,7 @@ const ALONE = {
       let heard = 0;
       a.addEventListener("input", () => (heard += 1));
       a.focus();
-      call("remember", true);
+      call("remember");
       blur();
       call("replace", "away", "here", true);
       return heard;
@@ -150,7 +173,7 @@ function helpers(page, field) {
   };
   const find = (first = true) => {
     if (first) field().focus();
-    call("remember", first);
+    call("remember");
     blur();
   };
   const text = (el = field()) => el.value ?? el.textContent;

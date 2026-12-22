@@ -170,78 +170,86 @@ fn a_search_remembers_the_text_field_before_it_takes_the_focus_away() {
         page_work(&mock)
     };
     mock.take_calls();
-    assert_eq!(searched("a", false), ["remember(true)", "find a"]);
-    assert_eq!(searched("aw", false), ["find aw"], "plain find asks once");
-    assert_eq!(searched("aw", true), ["remember(false)", "find aw"]);
+    assert_eq!(searched("a", false), ["remember()", "find a"]);
+    assert_eq!(searched("aw", true), ["remember()", "find aw"]);
     host.send(HostCommand::ReplaceInPage {
         tab: tab.clone(),
         query: "aw".into(),
         replacement: "here".into(),
         all: true,
     });
-    let replaced = [
-        "remember(false)",
-        r#"replace("aw", "here", true)"#,
-        "find aw",
-    ];
+    let replaced = ["remember()", r#"replace("aw", "here", true)"#, "find aw"];
     assert_eq!(page_work(&mock), replaced);
     host.send(HostCommand::StopFinding(tab.clone()));
     show_find(host, &tab, "", true, true);
     let cleared = searched("a", true);
-    assert_eq!(cleared, ["remember(false)", "find a"], "clearing keeps it");
+    assert_eq!(cleared, ["remember()", "find a"], "clearing keeps it");
     host.send(HostCommand::StopFinding(tab.clone()));
     show_find(host, &tab, "a", false, true);
-    let reopened = searched("a", true);
-    assert_eq!(reopened, ["remember(true)", "find a"], "closing forgets it");
+    assert_eq!(page_work(&mock), ["forget()"], "closing forgets it");
+    assert_eq!(searched("a", true), ["remember()", "find a"]);
     let window = app.window_of(&tab).expect("the tab's window");
     assert!(app.handle_unclaimed_escape_in_window(window));
     app.pump();
-    let after_escape = searched("a", true);
-    assert_eq!(after_escape, ["remember(true)", "find a"], "so does Escape");
+    assert_eq!(page_work(&mock), ["forget()"], "so does Escape");
 }
 
 #[test]
-fn searches_typed_before_the_field_is_remembered_wait_and_run_once() {
+fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
+    use ardia_engine::mock_gate::HeldKind;
+
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, mock) = plain_app();
     let tab = app.active_tab().expect("active tab");
     let host: &dyn UiHost = app.as_ref();
     let idle = app.poll_parked();
-    mock.take_calls();
-    mock.gate().hold(|kind| {
-        matches!(kind, ardia_engine::mock_gate::HeldKind::DevTools { method, .. } if method == "Page.getFrameTree")
-    });
-    for query in ["a", "aw", "away"] {
-        search(host, &tab, query, false);
-    }
-    assert_eq!(page_work(&mock), Vec::<String>::new(), "nothing runs yet");
-    mock.gate().stop_holding();
-    mock.gate().release_all();
-    assert_eq!(app.poll_parked(), idle, "no search is left waiting");
-    assert_eq!(page_work(&mock), ["remember(true)", "find away"]);
-    search(host, &tab, "aways", false);
-    assert_eq!(page_work(&mock), ["find aways"]);
-    mock.gate().hold(|kind| {
-        matches!(kind, ardia_engine::mock_gate::HeldKind::DevTools { method, .. } if method == "Runtime.evaluate")
-    });
-    search(host, &tab, "aways", true);
-    for forward in [true, false] {
-        host.send(HostCommand::FindInPage {
-            tab: tab.clone(),
-            query: "aways".into(),
-            forward,
+    let while_the_page_is_slow = |ask: &dyn Fn()| {
+        mock.take_calls();
+        mock.gate()
+            .hold(|kind| matches!(kind, HeldKind::DevTools { .. }));
+        ask();
+        let early = mock.take_calls().into_iter().any(|call| {
+            matches!(
+                call,
+                MockCall::Tab(_, ardia_engine::TabCommand::Find { .. })
+            )
         });
-    }
-    mock.gate().stop_holding();
-    mock.gate().release_all();
-    app.poll_parked();
-    let steps = [
-        "remember(false)",
-        "find aways",
-        "find aways",
-        "find aways back",
-    ];
-    assert_eq!(page_work(&mock), steps, "each Next and Previous counts");
+        assert!(!early, "nothing is searched before the page answers");
+        mock.gate().stop_holding();
+        mock.gate().release_all();
+        assert_eq!(app.poll_parked(), idle, "nothing is left waiting");
+        let mut work = page_work(&mock);
+        work.retain(|step| step != "remember()");
+        work
+    };
+    let typed = while_the_page_is_slow(&|| {
+        for query in ["a", "aw", "away"] {
+            search(host, &tab, query, false);
+        }
+    });
+    assert_eq!(typed, ["find away"], "only the newest text is searched");
+    let stepped = while_the_page_is_slow(&|| {
+        search(host, &tab, "away", true);
+        for forward in [true, false] {
+            host.send(HostCommand::FindInPage {
+                tab: tab.clone(),
+                query: "away".into(),
+                forward,
+            });
+        }
+    });
+    let steps = ["find away", "find away", "find away back"];
+    assert_eq!(stepped, steps, "each Next and Previous counts");
+    let reopened = while_the_page_is_slow(&|| {
+        search(host, &tab, "away", true);
+        show_find(host, &tab, "away", false, true);
+        search(host, &tab, "away", true);
+    });
+    assert_eq!(
+        reopened,
+        ["forget()", "find away"],
+        "a reopened bar starts over"
+    );
 }
 
 fn open_window(
