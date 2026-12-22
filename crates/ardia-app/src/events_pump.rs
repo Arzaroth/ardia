@@ -2869,16 +2869,10 @@ impl AppCoordinator {
         let Some(tab) = self.store.snapshot().tab(state_tab.as_str()).cloned() else {
             return;
         };
-        let (previous_theme, refresh) = {
-            let mut bridge = self.bridge.lock();
-            let entry = bridge.tab_icons.entry(state_tab.clone()).or_default();
-            entry.page = Some(tab.url.clone());
-            entry.url = url.clone();
-            (
-                entry.theme,
-                std::mem::take(&mut entry.refresh_on_next_report),
-            )
-        };
+        let (previous_theme, refresh) =
+            self.bridge
+                .lock()
+                .note_tab_icon_report(&state_tab, tab.url.clone(), url.clone());
         self.dispatch_quietly(Action::UpdatePage {
             tab: state_tab.clone(),
             update: PageUpdate {

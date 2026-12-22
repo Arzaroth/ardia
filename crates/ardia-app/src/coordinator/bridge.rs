@@ -179,6 +179,21 @@ impl Bridge {
         self.tab_runtime.get(tab).unwrap_or_else(|| &EMPTY)
     }
 
+    pub(crate) fn note_tab_icon_report(
+        &mut self,
+        tab: &TabId,
+        page: String,
+        url: Option<String>,
+    ) -> (Option<IconTheme>, bool) {
+        let entry = self.tab_icons.entry(tab.clone()).or_default();
+        entry.page = Some(page);
+        entry.url = url;
+        (
+            entry.theme,
+            std::mem::take(&mut entry.refresh_on_next_report),
+        )
+    }
+
     pub(crate) fn note_first_page(&mut self, tab: &TabId, first_page: FirstPage) {
         self.runtime_mut(tab).engine.first_page = first_page;
     }

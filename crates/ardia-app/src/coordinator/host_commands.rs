@@ -433,7 +433,7 @@ impl AppCoordinator {
                 .tab_icons
                 .entry(tab.clone())
                 .or_default()
-                .refresh_on_next_report = ignore_cache;
+                .refresh_on_next_report |= ignore_cache;
             bridge.cancel_reload(tab);
             bridge.pending_openings.remove(tab);
             bridge.new_tab_pages.cancel_waiter(tab);
