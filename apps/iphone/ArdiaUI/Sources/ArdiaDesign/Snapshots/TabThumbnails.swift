@@ -15,12 +15,18 @@ nonisolated public final class TabThumbnails: Sendable {
     var waiters: [String: [UUID: CheckedContinuation<CGImage?, Never>]] = [:]
   }
 
+  private let freshWait: Duration
   private let locate: Locate
   private let fallback = Mutex<Locate?>(nil)
   private let cache: Mutex<CostCache<CGImage>>
   private let arrivals = Mutex(Arrivals())
 
-  public init(costLimit: Int = TabThumbnails.defaultCostLimit, locate: @escaping Locate = { _ in nil }) {
+  public convenience init(costLimit: Int = TabThumbnails.defaultCostLimit, locate: @escaping Locate = { _ in nil }) {
+    self.init(costLimit: costLimit, freshWait: Self.freshWait, locate: locate)
+  }
+
+  init(costLimit: Int = TabThumbnails.defaultCostLimit, freshWait: Duration, locate: @escaping Locate) {
+    self.freshWait = freshWait
     self.locate = locate
     cache = Mutex(CostCache(limit: costLimit))
   }
@@ -117,7 +123,7 @@ nonisolated public final class TabThumbnails: Sendable {
         }
       }
       group.addTask {
-        try? await Task.sleep(for: Self.freshWait)
+        try? await Task.sleep(for: self.freshWait)
         let waiter = self.arrivals.withLock { arrivals in
           arrivals.expected.remove(id)
           return arrivals.waiters[id]?.removeValue(forKey: ticket)
