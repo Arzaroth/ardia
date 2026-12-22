@@ -216,6 +216,11 @@ fn activate_summoned(window: &AnyObject) {
     if app.is_null() || app_in_front() {
         return;
     }
+    let on_this_screen: bool = unsafe { msg_send![window, isOnActiveSpace] };
+    if !on_this_screen {
+        log::info!("the new Little Ardia window is on another Space, so the app in front stays");
+        return;
+    }
     let now = Instant::now();
     with(|order| {
         order.shortcut_at = Some(now);
