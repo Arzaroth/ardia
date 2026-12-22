@@ -10,12 +10,7 @@ const DORMANT_SHELL = "covers only the Windows WebUI shell, which no package sta
 const NOT_RUN = {
   "apps/android/scripts/sign-release-apk.test.sh": "only a hand-started Android release runs it, #13675",
   "apps/browser/src/state/automation/devToolsBatch.test.mjs": "covers React Native code that nothing uses any more, #13675",
-  "apps/dashboard/pipeline/test_attention.py": "#13675",
-  "apps/dashboard/pipeline/test_lead_metrics.py": "#13675",
-  "apps/relay/test/relay.test.mjs": "#13675",
   "apps/site/scripts/web-vitals.test.mjs": "needs the site's packages, #13675",
-  "engine/ardiacore-desktop/tests/media_command_script.test.mjs": "#13675",
-  "extras/plugins/kitchen-sink/test/sink.test.ts": "#13675",
   "engine/chromium/src/chrome/browser/ardia/tests/extension_summary.m": "a benchmark that extension_summary.sh runs by hand against a built engine framework",
   "scripts/windows/engine/tests/webui_extension_policy_test.cc": DORMANT_SHELL,
   "scripts/windows/engine/tests/webui_page_evaluation_test.cc": DORMANT_SHELL,
@@ -27,9 +22,6 @@ const NOT_RUN = {
 
 const NOT_RUN_FOLDERS = {
   "apps/bot/src/": { files: 3, why: "needs the bot's packages, #13675" },
-  "apps/dashboard/src/": { files: 27, why: "#13675" },
-  "extras/plugins/pdf-viewer/test/": { files: 7, why: "#13675" },
-  "infra/feedback/test/": { files: 5, why: "#13675" },
 };
 
 const repo = repository();
@@ -54,7 +46,7 @@ test("a workflow, script or Cargo target runs every standalone C++, Python, Node
 });
 
 test("a new Node test outside the folders CI runs is reported, and one inside them isn't", () => {
-  const added = ["apps/relay/test/new.test.mjs", "infra/new/test/new.test.ts", "scripts/new.test.sh"];
+  const added = ["apps/relay/lib/new.test.mjs", "infra/new/test/new.test.ts", "scripts/new.test.sh"];
   const inside = ["scripts/new.test.mjs", "packages/core/src/new.test.ts", "packages/sync/src/new.test.ts", "apps/vault/test/new.test.ts", "packages/phone/android/scripts/new.test.mjs"];
   const read = (path) => ([...added, ...inside].includes(path) ? "" : repo.read(path));
   assert.deepEqual(newOrphans({ ...repo, read, fixtureTasks: () => fixtureTasks, files: new Set([...repo.files, ...added, ...inside]) }), added);
