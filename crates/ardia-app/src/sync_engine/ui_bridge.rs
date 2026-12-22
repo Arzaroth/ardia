@@ -532,6 +532,7 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
                     engine.host().quitting(),
                 );
                 engine.record_open_tab_closes(&closes);
+                engine.note_cleaned_tabs(&prev, &update.state);
                 let edited = update.changes.topics.intersects(
                     Topics::BOOKMARKS | Topics::SETTINGS | Topics::PROFILES | Topics::GROUPS,
                 );

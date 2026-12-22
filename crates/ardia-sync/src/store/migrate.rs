@@ -17,6 +17,7 @@ use super::model::{
 };
 use super::writer::store_root;
 use super::{StoreHandle, SyncStore, shared};
+use crate::tab_lists::LISTS;
 
 pub const LEGACY_DOC: &str = "sync.json";
 pub const LEGACY_STATE: &str = "sync-state.nns";
@@ -191,7 +192,7 @@ fn legacy_preserved(raw: &Value, decoded: &Value) -> bool {
     })
 }
 
-fn patch_value(
+pub(crate) fn patch_value(
     raw: &mut Map<String, Value>,
     before: &Map<String, Value>,
     after: &Map<String, Value>,
@@ -207,13 +208,13 @@ fn patch_value(
         }
         path.push(key.clone());
         let problem = |why| format!("sync.json {} {why}", path.join("."));
-        let remove_queue = path.len() == 1 && key == "tabCloses" && next.is_none();
+        let remove_queue = path.len() == 1 && LISTS.contains(&key.as_str()) && next.is_none();
         let empty_queue = Map::new();
         let updated_object = next
             .and_then(Value::as_object)
             .or_else(|| remove_queue.then_some(&empty_queue));
         if path.len() == 2
-            && path[0] == "tabCloses"
+            && LISTS.contains(&path[0].as_str())
             && was.is_none_or(Value::is_array)
             && next.is_none_or(Value::is_array)
         {
@@ -300,26 +301,6 @@ fn legacy_preserved_profile(saved: &Value, was: &Value) -> bool {
                     was.len() == saved.len() + 1
                         && saved.iter().all(|(key, val)| was.get(key) == Some(val))
                 }))
-}
-
-pub fn replay_tab_closes(
-    baseline: &SyncDoc,
-    local: &SyncDoc,
-    migrated: &SyncDoc,
-) -> Result<Option<Value>, String> {
-    let queue = |doc: &SyncDoc| {
-        doc.extra.get("tabCloses").map_or_else(Map::new, |value| {
-            Map::from_iter([("tabCloses".to_owned(), value.clone())])
-        })
-    };
-    let mut result = queue(migrated);
-    patch_value(
-        &mut result,
-        &queue(baseline),
-        &queue(local),
-        &mut Vec::new(),
-    )?;
-    Ok(result.shift_remove("tabCloses"))
 }
 
 pub fn waiting_legacy_doc(fs: &dyn Durable, data_dir: &Path) -> Result<SyncDoc, String> {
@@ -3574,6 +3555,7 @@ mod tests {
 
     #[test]
     fn waiting_legacy_doc_edits_and_deferred_tab_closes_preserve_unknown_and_concurrent_data() {
+        use crate::tab_lists::replay;
         let _quiet = quiet();
         let wait_doc = |d: &Path| waiting_legacy_doc(&RealFs, d).unwrap();
         let d = with_device();
@@ -3607,15 +3589,15 @@ mod tests {
         let b = with(json!({"p:1":["old", "mine"]}));
         let c = with(json!({"p:1":["sent", "old", "another writer"]}));
         let want1 = json!({"p:1":["old", "another writer", "mine"]});
-        assert_eq!(replay_tab_closes(&a, &b, &c).unwrap(), Some(want1));
+        assert_eq!(replay("tabCloses", &a, &b, &c).unwrap(), Some(want1));
         let (base, local) = (with(json!({"p:1":["sent"]})), SyncDoc::default());
         let mig = with(json!({"p:1":["sent", "concurrent"], "p:2":["other"]}));
         let want2 = json!({"p:1":["concurrent"], "p:2":["other"]});
         assert_eq!(
-            replay_tab_closes(&base, &local, &mig).unwrap(),
+            replay("tabCloses", &base, &local, &mig).unwrap(),
             Some(want2.clone())
         );
-        assert_eq!(replay_tab_closes(&base, &local, &base).unwrap(), None);
+        assert_eq!(replay("tabCloses", &base, &local, &base).unwrap(), None);
         let d = temp_dir();
         let bytes = serde_json::to_vec(&mig.to_value()).unwrap();
         fs::write(d.join(LEGACY_DOC), bytes).unwrap();

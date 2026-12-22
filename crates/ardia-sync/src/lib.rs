@@ -19,6 +19,7 @@ pub mod remote_tab;
 pub mod session_marks;
 pub mod store;
 pub mod summary;
+pub mod tab_lists;
 pub mod telemetry_events;
 pub mod vault;
 mod vault_cloud;
@@ -848,7 +849,7 @@ impl SyncEngine {
             log::warn!("[sync] sync's saved state couldn't be opened: {problem}");
             return false;
         }
-        if !Self::carry_deferred_tab_closes(
+        if !Self::carry_deferred_tab_lists(
             &inner.writer,
             &mut inner.doc.lock(),
             &handle.lock().head().doc,
@@ -866,21 +867,13 @@ impl SyncEngine {
         true
     }
 
-    fn carry_deferred_tab_closes(writer: &Writer, live: &mut SyncDoc, saved: &SyncDoc) -> bool {
+    fn carry_deferred_tab_lists(writer: &Writer, live: &mut SyncDoc, saved: &SyncDoc) -> bool {
         let Some(baseline) = writer.deferred_baseline() else {
             return true;
         };
-        match store::migrate::replay_tab_closes(baseline, live, saved) {
-            Ok(Some(closes)) => {
-                live.extra.insert("tabCloses".into(), closes);
-            }
-            Ok(None) => {
-                live.extra.shift_remove("tabCloses");
-            }
-            Err(problem) => {
-                log::warn!("[sync] queued tab closes couldn't be moved: {problem}");
-                return false;
-            }
+        if let Err(problem) = tab_lists::carry_deferred(baseline, live, saved) {
+            log::warn!("[sync] the saved tab lists couldn't be moved: {problem}");
+            return false;
         }
         true
     }
@@ -897,7 +890,7 @@ impl SyncEngine {
             return false;
         };
         if writer.deferred() {
-            if !Self::carry_deferred_tab_closes(writer, &mut doc.lock(), &head.doc) {
+            if !Self::carry_deferred_tab_lists(writer, &mut doc.lock(), &head.doc) {
                 return false;
             }
             writer.migrated();
@@ -2076,7 +2069,7 @@ impl SyncEngine {
                 ..SyncDoc::default()
             };
             if let Some(head) = writer.head() {
-                commits::carry_legacy_markers(&head.doc, &mut fresh);
+                commits::carry_between_setups(&head.doc, &mut fresh);
             }
             writer.consent_from(ardia_telemetry::counts::consent_in_scope());
             let here = self.host.state();
@@ -2302,8 +2295,9 @@ impl SyncEngine {
                 ..SyncDoc::default()
             };
             if let Some(head) = writer.head() {
-                commits::carry_legacy_markers(&head.doc, &mut fresh);
+                commits::carry_between_setups(&head.doc, &mut fresh);
             }
+            tab_lists::carry(tab_lists::CLEANED, &doc.lock(), &mut fresh);
             let consent = ardia_telemetry::counts::consent_in_scope();
             writer.consent_from(consent.clone());
             let device = doc.lock().device_id.clone();
@@ -2927,9 +2921,7 @@ fn note_session_writes(doc: &mut SyncDoc, scopes: &mut Scopes, writer: &mut Writ
 }
 
 fn merge_back(doc: &mut SyncDoc, mut meta: SyncDoc) {
-    if let Some(closes) = doc.extra.get("tabCloses").cloned() {
-        meta.extra.insert("tabCloses".into(), closes);
-    }
+    tab_lists::keep_live(doc, &mut meta);
     *doc = meta;
 }
 

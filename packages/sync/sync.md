@@ -543,13 +543,30 @@ It covers profiles that share another's data (tabs are each profile's own).
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
   key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
   goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. This Mac
-  doesn't reopen a tab whose key is in its Recently Cleaned list, even when another Mac edits it: the list is the
-  memory, saved with the session in the same change as the sweep. Bringing one back from Recently Cleaned restores it
+  never reopens a tab it cleaned up, even when another Mac edits it, until someone restores it here (see Cleaned tabs
+  below). Bringing one back from Recently Cleaned restores it
   under its old key when no tab or parked pin holds that key, so the other Mac's tab isn't doubled, whatever page
-  either Mac is on. Once the entry leaves Recently Cleaned (it keeps 100 entries, or a whole larger sweep, and drops
-  entries older than a week), a tab still open on another Mac comes back unloaded (tested). A
+  either Mac is on. A
   deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
+- **Cleaned tabs.** Recently Cleaned forgets (it keeps 100 entries, or a whole larger sweep, for a week), so it can't be
+  the memory of what was cleaned: each entry it dropped used to come back at the next sync (#14016). The keys are kept in
+  `tabsCleaned`, per local profile id, in this computer's own sync document, next to `tabCloses`
+  (`crates/ardia-sync/src/tab_lists.rs`). It is never shared, and no shared record or merge rule depends on it.
+  - **Added** by the store watcher at each clean-up, whatever the profile's switch says, since another computer can turn
+    the switch on; and at each sync from Recently Cleaned, with the entries that aged out while the session loaded
+    (`ClosedLists::aged_out`, never saved). A clean-up asks for a sync within 3 seconds, as closing by hand does.
+  - **Dropped** when the tab is open here again (at once on Undo), when its profile is gone, and when the tab was really
+    closed: its deletion is newer than an `otab:on` that says `on`. Switching All Open Tabs off deletes every record too,
+    and those deletions must not count, or other computers' tabs would open here once it is back on. In doubt the key
+    stays. While the switch is off, keys that have no record are dropped once the profile's data has been read.
+  - **Kept** through a running cycle, the move out of `sync.json`, and turning sync off and on. An emptied list stays in
+    the document as an empty list; removing it would let a finishing cycle bring the older copy back.
+  - **Not covered.** The tab stays open on the other computers, and a computer that joins later opens it. A tab can come
+    back once after a crash within seconds of a clean-up that also pushed it out of Recently Cleaned; if the version
+    before this list had already dropped it but not reopened it; if it was cleaned while all of sync was off and has left
+    Recently Cleaned; if the switch was off for more than 45 days; or if two computers switch All Open Tabs off and on
+    at the same moment. Another computer's own tab on the same page has its own key, so it still arrives.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
   sync with a window for the profile checks for live records that have no local tab and weren't closed here, and opens

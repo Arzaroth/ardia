@@ -693,13 +693,11 @@ impl Writer {
     }
 }
 
-pub const LEGACY_MARKERS: [&str; 2] = ["legacyInput", "legacyStopped"];
+const KEPT_BETWEEN_SETUPS: [&str; 3] = ["legacyInput", "legacyStopped", crate::tab_lists::CLEANED];
 
-pub fn carry_legacy_markers(from: &SyncDoc, into: &mut SyncDoc) {
-    for key in LEGACY_MARKERS {
-        if let Some(value) = from.extra.get(key) {
-            into.extra.insert(key.to_owned(), value.clone());
-        }
+pub fn carry_between_setups(from: &SyncDoc, into: &mut SyncDoc) {
+    for key in KEPT_BETWEEN_SETUPS {
+        crate::tab_lists::carry(key, from, into);
     }
 }
 

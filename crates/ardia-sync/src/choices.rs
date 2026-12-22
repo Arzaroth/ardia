@@ -176,7 +176,7 @@ pub fn write_choices_each(
                     types: std::mem::take(&mut doc.types),
                     ..ardia_state::sync::SyncDoc::default()
                 };
-                super::commits::carry_legacy_markers(&doc, &mut off);
+                super::commits::carry_between_setups(&doc, &mut off);
                 sync.stop(base, off, None)
             }
         };
