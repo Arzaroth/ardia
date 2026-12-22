@@ -1,6 +1,7 @@
 package com.ardia.android.browse
 
 import android.app.Application
+import com.ardia.android.ui.failedDownloadDetail
 import com.ardia.browser.DownloadResponse
 import com.ardia.browser.DownloadSource
 import com.ardia.browser.PageDownload
@@ -106,6 +107,8 @@ class DownloadRecordsTest {
         val (running, cancelled) = saved.filter { it.fileName == "a.bin" }
         assertEquals(running.id, cancelled.id)
         assertNotNull(cancelled.finishedMs)
+        assertEquals("Cancelled", failedDownloadDetail(cancelled))
+        assertEquals("files.example", failedDownloadDetail(cancelled.copy(state = DownloadState.FAILED)))
     }
 
     @Test

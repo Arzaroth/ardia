@@ -590,6 +590,9 @@ private fun BookmarkList(browser: Browser, query: String, folder: BookmarkFolder
     }
 }
 
+internal fun failedDownloadDetail(record: DownloadRecord): String =
+    if (record.state == DownloadState.CANCELLED) "Cancelled" else shownHost(record.sourceUrl)
+
 @Composable
 private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirmed: () -> Unit) {
     val context = LocalContext.current
@@ -643,7 +646,7 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
                 ListItemRow(
                     leading = { Symbol(ArdiaSymbols.exclamationmarkTriangleFill, tint = scheme.error) },
                     headline = record.fileName,
-                    supporting = shownHost(record.sourceUrl),
+                    supporting = failedDownloadDetail(record),
                     onClick = { },
                     onLongClick = { scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } } },
                     trailingContent = {
