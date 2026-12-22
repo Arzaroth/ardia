@@ -51,8 +51,10 @@ use super::{
 use crate::fast::click_count::ClickCount;
 use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
 use crate::linux::{
-    capslock_from_xkb, get_xkb_compose_state, keystroke_from_xkb, keystroke_underlying_dead_key,
-    modifiers_from_xkb, new_xkb_context, open_uri_internal,
+    capslock_from_xkb,
+    compose::Compose,
+    keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
+    open_uri_internal,
     platform::SCROLL_LINES,
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
@@ -229,7 +231,7 @@ pub struct X11ClientState {
     pub last_modifiers_changed_event: Modifiers,
     pub last_capslock_changed_event: Capslock,
 
-    pub(crate) compose_state: Option<xkbc::compose::State>,
+    compose: Compose,
     pub(crate) pre_edit_text: Option<String>,
     pub(crate) composing: bool,
     pub(crate) pre_key_char_down: Option<Keystroke>,
@@ -525,7 +527,6 @@ impl X11Connection {
             );
             xkbc::x11::state_new_from_device(&xkb_keymap, &xcb_connection, xkb_device_id)
         };
-        let compose_state = get_xkb_compose_state(&xkb_context);
         let layout_idx = xkb_state.serialize_layout(STATE_LAYOUT_EFFECTIVE);
         let keyboard_layout = LinuxKeyboardLayout::from_keymap(&xkb_state.get_keymap(), layout_idx);
 
@@ -600,7 +601,7 @@ impl X11Connection {
                 ximc,
                 xim_handler,
 
-                compose_state,
+                compose: Compose::load(),
                 pre_edit_text: None,
                 pre_key_char_down: None,
                 composing: false,
@@ -757,10 +758,8 @@ impl X11Client {
                             Event::ButtonPress(press)
                                 if press.response_type == xproto::BUTTON_PRESS_EVENT =>
                             {
-                                if press.detail == u8::from(xproto::ButtonIndex::M3)
-                                    && let Some((window, _)) = self.native_view_owner(press.child)
-                                {
-                                    window.native_views.focus_for_context_press(&press);
+                                if let Some((window, _)) = self.native_view_owner(press.child) {
+                                    window.native_views.focus_for_page_press(&press);
                                 }
                                 xcb_connection
                                     .allow_events(xproto::Allow::REPLAY_POINTER, press.time)
@@ -1143,6 +1142,11 @@ impl X11Client {
         state
             .windows
             .get(&win)
+            .or_else(|| {
+                state.windows.values().find(|window_reference| {
+                    window_reference.window.native_views.is_key_window(win)
+                })
+            })
             .map(|window_reference| window_reference.window.clone())
             .or_else(|| crate::fast::composition::x11::input_window(win))
     }
@@ -1352,12 +1356,16 @@ impl X11Client {
                     handle_visibility_changed(self.0.borrow_mut(), event.window);
                 }
             }
-            Event::FocusIn(event) | Event::FocusOut(event)
-                if crate::fast::x11_focus::is_inferior(event.detail) => {}
+            Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {
+                self.get_window(event.event)?
+                    .native_views
+                    .move_keys_off_window();
+            }
+            Event::FocusOut(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let Some(window) = self.get_window(event.event) else {
                     if let Some((window, id)) = self.native_view_owner(event.event) {
-                        window.native_views.notify_focused(id);
+                        window.native_views.view_focused(id);
                         self.0.borrow_mut().note_active(window.x_window);
                     }
                     return Some(());
@@ -1371,6 +1379,7 @@ impl X11Client {
                 }
                 drop(state);
                 self.enable_ime();
+                window.native_views.move_keys_off_window();
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;
@@ -1378,12 +1387,13 @@ impl X11Client {
                 {
                     return Some(());
                 }
+                window.native_views.window_lost_focus();
                 window.set_active(false);
                 let mut state = self.0.borrow_mut();
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.keyboard_focused_window = None;
-                if let Some(compose_state) = state.compose_state.as_mut() {
+                if let Some(compose_state) = state.compose.loaded() {
                     compose_state.reset();
                 }
                 state.pre_edit_text.take();
@@ -1474,7 +1484,7 @@ impl X11Client {
                         return Some(());
                     }
 
-                    if let Some(mut compose_state) = state.compose_state.take() {
+                    if let Some(mut compose_state) = state.compose.take() {
                         compose_state.feed(keysym);
                         match compose_state.status() {
                             xkbc::Status::Composed => {
@@ -1509,7 +1519,7 @@ impl X11Client {
                             }
                             _ => {}
                         }
-                        state.compose_state = Some(compose_state);
+                        state.compose.put_back(compose_state);
                     }
                     keystroke
                 };
@@ -1574,7 +1584,7 @@ impl X11Client {
                     window.handle_ime_unmark();
                     state = self.0.borrow_mut();
                 } else if let Some(text) = state.pre_edit_text.take() {
-                    if let Some(compose_state) = state.compose_state.as_mut() {
+                    if let Some(compose_state) = state.compose.loaded() {
                         compose_state.reset();
                     }
                     drop(state);
@@ -1909,6 +1919,9 @@ impl X11Client {
     fn xim_handle_event(&self, event: Event) -> Option<()> {
         match event {
             Event::KeyPress(event) | Event::KeyRelease(event) => {
+                let focus_window = self
+                    .get_window(event.event)
+                    .map_or(event.event, |window| window.x_window);
                 let mut state = self.0.borrow_mut();
                 state.pre_key_char_down = Some(keystroke_from_xkb(
                     &state.xkb,
@@ -1917,7 +1930,7 @@ impl X11Client {
                 ));
                 let (mut ximc, mut xim_handler) = state.take_xim()?;
                 drop(state);
-                xim_handler.window = event.event;
+                xim_handler.window = focus_window;
                 ximc.forward_event(
                     xim_handler.im_id,
                     xim_handler.ic_id,
