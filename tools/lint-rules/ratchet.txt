@@ -23,7 +23,7 @@ unix-only-test-module crates/ardia-app/src/plugins/official.rs 1 existing Unix-o
 unix-only-test-module crates/ardia-app/src/plugins/v3/mod.rs 4 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
 unix-only-test-module crates/ardia-app/src/private_folder.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
 unix-only-test-module crates/ardia-app/src/relaunch/mod.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
-unix-only-test-module crates/ardia-app/src/shared_folders.rs 2 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/shared_folders.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
 unix-only-test-module crates/ardia-app/src/shared_folders/bindings.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
 unix-only-test-module crates/ardia-app/src/sync_engine/actions.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
 unix-only-test-module crates/ardia-app/src/webui_import.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476

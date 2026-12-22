@@ -488,5 +488,5 @@ pub fn apply(
 #[cfg(all(test, unix))]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod guard_tests;
