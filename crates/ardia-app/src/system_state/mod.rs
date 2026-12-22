@@ -9,6 +9,7 @@ pub(crate) use windows_values::{windows_memory_pressure, windows_power_state};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Once, OnceLock};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 
@@ -53,6 +54,7 @@ pub struct SystemState {
     pub low_power_mode: bool,
     pub memory_pressure: MemoryPressure,
     pub physical_memory: u64,
+    pub power_unread: bool,
 }
 
 impl SystemState {
@@ -72,6 +74,8 @@ pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
         .and_then(|text| crate::control_peer::test_value(text, LOW_POWER_TEST_KEY))
         .is_some_and(|value| crate::control_peer::truthy(&value))
 }
+
+const UNNOTIFIED_READ_EVERY: Duration = Duration::from_secs(5);
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
 
@@ -107,16 +111,41 @@ impl WatchHub {
     }
 
     fn global() -> &'static Self {
-        let hub = WATCH_HUB.get_or_init(|| WatchHub::new(read()));
-        hub.start_with(platform::start_notifications, read);
+        let hub = WATCH_HUB.get_or_init(|| WatchHub::new(read_now()));
+        hub.start_with(platform::start_notifications, platform::read);
         hub
     }
 
-    fn start_with(&self, register: impl FnOnce() -> bool, reader: impl FnOnce() -> SystemState) {
+    pub(crate) fn start_with(
+        &'static self,
+        register: impl FnOnce() -> bool,
+        reader: impl Fn() -> SystemState + Send + Sync + 'static,
+    ) {
         self.started.call_once(|| {
-            if register() {
-                self.refresh_with(reader);
-                self.active.store(true, Ordering::Release);
+            let notified = register();
+            self.active.store(true, Ordering::Release);
+            self.read_power(Duration::ZERO, !notified, Arc::new(reader));
+        });
+    }
+
+    fn read_power(
+        &'static self,
+        after: Duration,
+        again: bool,
+        reader: Arc<dyn Fn() -> SystemState + Send + Sync>,
+    ) {
+        crate::counted::schedule_under("ardia-power-read", after, move || {
+            let spawned = std::thread::Builder::new()
+                .name("ardia-power-read".into())
+                .spawn(move || {
+                    ardia_platform::scheduling::ThreadRole::Utility.apply();
+                    self.refresh_with(&*reader);
+                    if again {
+                        self.read_power(UNNOTIFIED_READ_EVERY, again, reader);
+                    }
+                });
+            if let Err(problem) = spawned {
+                log::warn!("the battery state isn't read: {problem}");
             }
         });
     }
@@ -138,6 +167,7 @@ impl WatchHub {
                 || previous.low_power_mode != next.low_power_mode
                 || previous.memory_pressure != next.memory_pressure
                 || previous.physical_memory != next.physical_memory
+                || previous.power_unread != next.power_unread
                 || previous.low_battery() != next.low_battery()
         };
         if changed {
@@ -213,10 +243,10 @@ pub fn current_for(force_low_power: bool) -> SystemState {
     current_for_hub(WatchHub::existing(), force_low_power)
 }
 
-fn current_for_hub(hub: Option<&WatchHub>, force_low_power: bool) -> SystemState {
+pub(crate) fn current_for_hub(hub: Option<&WatchHub>, force_low_power: bool) -> SystemState {
     let mut state = match hub {
         Some(hub) if hub.active.load(Ordering::Acquire) => hub.snapshot(),
-        _ => read(),
+        _ => read_now(),
     };
     state.low_power_mode |= force_low_power;
     state
@@ -257,6 +287,7 @@ mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         let hub = WatchHub::new(initial);
         hub.active.store(true, Ordering::Release);
@@ -307,7 +338,6 @@ mod tests {
     #[test]
     fn concurrent_refresh_never_overwrites_newer_state_with_stale_snapshot() {
         use std::sync::Barrier;
-        use std::time::Duration;
 
         let base = SystemState {
             on_battery: false,
@@ -315,6 +345,7 @@ mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         let hub = Arc::new(WatchHub::new(base));
         hub.active.store(true, Ordering::Release);
@@ -365,23 +396,80 @@ mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         let transitioned = SystemState {
             on_battery: true,
             low_power_mode: true,
             ..initial
         };
-        let hub = WatchHub::new(initial);
-        let os_state = Mutex::new(initial);
+        let hub = leaked(initial);
+        let (tell, notices) = std::sync::mpsc::channel();
+        hub.subscribe(Arc::new(move || {
+            let _ = tell.send(hub.snapshot());
+        }));
+        let os_state = Arc::new(Mutex::new(initial));
+        let read_later = Arc::clone(&os_state);
         hub.start_with(
             || {
                 *os_state.lock() = transitioned;
                 true
             },
-            || *os_state.lock(),
+            move || *read_later.lock(),
         );
-        assert!(hub.active.load(Ordering::Acquire));
-        assert_eq!(*hub.state.lock(), transitioned);
+        assert_eq!(notices.recv_timeout(GIVE_UP), Ok(transitioned));
+    }
+
+    const GIVE_UP: Duration = Duration::from_secs(60);
+
+    fn leaked(initial: SystemState) -> &'static WatchHub {
+        Box::leak(Box::new(WatchHub::new(initial)))
+    }
+
+    #[test]
+    fn a_power_read_that_never_answers_never_holds_the_caller() {
+        let first = SystemState {
+            physical_memory: 16 << 30,
+            power_unread: true,
+            ..SystemState::default()
+        };
+        let answered = SystemState {
+            on_battery: true,
+            battery_level: Some(0.6),
+            power_unread: false,
+            ..first
+        };
+        for notified in [true, false] {
+            let hub = leaked(first);
+            let (tell, notices) = std::sync::mpsc::channel();
+            hub.subscribe(Arc::new(move || {
+                let _ = tell.send(hub.snapshot());
+            }));
+            let (asked, waiting) = std::sync::mpsc::channel();
+            let (answer, held) = std::sync::mpsc::channel::<SystemState>();
+            let held = Mutex::new(held);
+            let (started, returned) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                hub.start_with(
+                    || notified,
+                    move || {
+                        let _ = asked.send(());
+                        held.lock().recv().unwrap_or(answered)
+                    },
+                );
+                let _ = started.send(current_for_hub(Some(hub), false));
+            });
+            assert_eq!(
+                returned.recv_timeout(GIVE_UP),
+                Ok(first),
+                "the caller waits for the power read"
+            );
+            assert_eq!(waiting.recv_timeout(GIVE_UP), Ok(()));
+            assert!(notices.try_recv().is_err());
+            answer.send(answered).unwrap();
+            assert_eq!(notices.recv_timeout(GIVE_UP), Ok(answered));
+            assert!(notices.try_recv().is_err());
+        }
     }
 
     #[test]
@@ -449,6 +537,7 @@ mod tests {
             low_power_mode: true,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 24 << 30,
+            power_unread: false,
         };
         let hub = WatchHub::new(initial);
         hub.active.store(true, Ordering::Release);

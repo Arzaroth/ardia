@@ -1636,16 +1636,19 @@ impl AppCoordinator {
                 .map(|tab| tab.id.clone())
                 .collect::<HashSet<TabId>>()
         });
-        let pressure_rose = {
+        let (pressure_rose, power_was_read) = {
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.lifecycle;
-            book.system = Some(system);
+            let previous = book.system.replace(system);
             if let Some(playing) = playing {
                 book.note_audible(playing, now);
             }
             book.forget_missing(&state, now);
             let before = std::mem::replace(&mut book.last_pressure, system.memory_pressure);
-            system.memory_pressure.severity() > before.severity()
+            (
+                system.memory_pressure.severity() > before.severity(),
+                previous.is_none_or(|previous| !previous.power_unread),
+            )
         };
         if pressure_rose {
             log::info!(
@@ -1657,7 +1660,7 @@ impl AppCoordinator {
             }
             self.schedule_memory_trim();
         }
-        self.update_battery_saver(true, false);
+        self.update_battery_saver(power_was_read, false);
         self.push_memory_saver();
         self.sweep_if_due(&state, now, pressure_rose);
         self.sweep_unused_if_due(now);
@@ -3926,6 +3929,7 @@ pub(crate) mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         world.app.lifecycle_tick_at(steady, None, t0);
         let state = world.app.store().snapshot();
@@ -3994,6 +3998,7 @@ pub(crate) mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         world.app.lifecycle_tick_at(steady, None, t0);
         world.pump();
@@ -4035,6 +4040,7 @@ pub(crate) mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         world.app.lifecycle_tick_at(steady, None, t0);
         world.app.bridge.lock().lifecycle.tick_queued = true;
@@ -4068,6 +4074,7 @@ pub(crate) mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         let battery = SystemState {
             on_battery: true,
@@ -4097,6 +4104,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_first_battery_reading_turns_battery_saver_on_without_announcing_it() {
+        let world = World::new(0);
+        world.pump();
+        let toasts = || {
+            world.pump();
+            let state = world.app.store().snapshot();
+            state
+                .windows
+                .values()
+                .map(|window| window.chrome.toasts.len())
+                .sum::<usize>()
+        };
+        let unread = SystemState {
+            physical_memory: 16 << 30,
+            power_unread: true,
+            ..SystemState::default()
+        };
+        let saving = SystemState {
+            on_battery: true,
+            battery_level: Some(0.8),
+            low_power_mode: true,
+            power_unread: false,
+            ..unread
+        };
+        let charged = SystemState {
+            battery_level: Some(1.0),
+            power_unread: false,
+            ..unread
+        };
+        let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
+        world.app.lifecycle_tick_at(unread, None, t0);
+        assert_eq!(world.app.bridge.lock().lifecycle.battery_saver, Some(false));
+        world.app.lifecycle_tick_at(saving, None, t0 + 5_000);
+        assert_eq!(world.app.bridge.lock().lifecycle.battery_saver, Some(true));
+        assert_eq!(toasts(), 0);
+        world.app.lifecycle_tick_at(charged, None, t0 + 10_000);
+        assert_eq!(world.app.bridge.lock().lifecycle.battery_saver, Some(false));
+        assert_eq!(toasts(), 1);
+    }
+
+    #[test]
     fn battery_saver_switch_counts_inactive_reply_after_enable_as_failed() {
         let _started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();
@@ -4118,6 +4166,7 @@ pub(crate) mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         let low_power = SystemState {
             low_power_mode: true,
@@ -4385,6 +4434,7 @@ pub(crate) mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 8 << 30,
+            power_unread: false,
         };
         let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
         {
@@ -4420,6 +4470,7 @@ pub(crate) mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
         world.app.lifecycle_tick_at(steady, None, t0);
@@ -5381,6 +5432,7 @@ pub(crate) mod tests {
             low_power_mode: false,
             memory_pressure: MemoryPressure::Normal,
             physical_memory: 16 << 30,
+            power_unread: false,
         };
         world.app.lifecycle_tick_at(steady, None, t0);
         world.pump();

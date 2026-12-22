@@ -236,7 +236,7 @@ pub fn freeze_context(fields: &mut Map<String, Value>) {
     fields.insert("thermal".into(), json!(platform::thermal_state()));
     fields.insert(
         "on_battery".into(),
-        json!(crate::system_state::read().on_battery),
+        json!(crate::system_state::current_for(false).on_battery),
     );
     fields
         .entry("signature")
