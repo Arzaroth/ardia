@@ -101,6 +101,22 @@ void AWindowHoldsEveryProfileItShowsAndReleasingAProfileLeavesTheRest() {
   assert(home.unloaded && holds.Count() == 0);
 }
 
+void ReleasingOneWindowsHoldOnAProfileLeavesTheRest() {
+  Profile work;
+  Profile home;
+  Holds holds;
+  assert(holds.Take(kWindow, &work, Acquire(&work)));
+  assert(holds.Take(kWindow, &home, Acquire(&home)));
+  assert(holds.Take(kOtherWindow, &work, Acquire(&work)));
+  holds.Release(kWindow, &work);
+  assert(!holds.Holds(kWindow, &work) && holds.Holds(kWindow, &home));
+  assert(holds.Holds(kOtherWindow, &work) && !work.unloaded && holds.Count() == 2);
+  holds.Release(kWindow, &work);
+  assert(holds.Count() == 2);
+  holds.Release(kOtherWindow, &work);
+  assert(work.unloaded && !home.unloaded && holds.Count() == 1);
+}
+
 void WindowsThatAreNotAUsersWindowHoldNothing() {
   Profile profile;
   Holds holds;
@@ -157,6 +173,7 @@ int main() {
   AWindowHoldsAProfileOnceHoweverManyTabsAskForIt();
   EachWindowHoldsItsOwnAndOneClosingLeavesTheOther();
   AWindowHoldsEveryProfileItShowsAndReleasingAProfileLeavesTheRest();
+  ReleasingOneWindowsHoldOnAProfileLeavesTheRest();
   WindowsThatAreNotAUsersWindowHoldNothing();
   AProfileChromiumRefusesToKeepIsNotRecordedAsHeld();
   ReleaseAllDropsEveryHold();

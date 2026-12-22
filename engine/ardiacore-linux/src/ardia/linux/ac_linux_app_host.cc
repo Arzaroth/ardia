@@ -1430,6 +1430,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string owner_key;
     std::string shown;
     FrameRect place;
+    bool took_hold = false;
     bool app_owned_placement = false;
     bool page_compositor_paused = false;
     bool shaped = false;
@@ -1875,16 +1876,24 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return core_.FindOfferedInOffers(adopt);
   }
 
-  void HoldProfileForWindow(uint64_t window, Profile* profile) {
+  bool HoldProfileForWindow(uint64_t window, Profile* profile) {
     if (library_stopped_ || quit_committed_ || !profile ||
         !attached_windows_.Contains(window) || profile->IsOffTheRecord() ||
         profile->ShutdownStarted() || !g_browser_process ||
-        g_browser_process->IsShuttingDown()) {
-      return;
+        g_browser_process->IsShuttingDown() ||
+        profile_holds_.Holds(window, profile)) {
+      return false;
     }
-    profile_holds_.Take(window, profile, [profile] {
+    return profile_holds_.Take(window, profile, [profile] {
       return ScopedProfileKeepAlive::TryAcquire(
           profile, ProfileKeepAliveOrigin::kBrowserWindow);
+    });
+  }
+
+  bool ShowsProfile(uint64_t window, const Profile* profile) const {
+    return std::ranges::any_of(hosted_, [&](const auto& entry) {
+      return entry.second.parent == window &&
+             entry.second.profile.get() == profile;
     });
   }
 
@@ -1898,10 +1907,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!browser) {
       return nullptr;
     }
-    HoldProfileForWindow(parent, profile);
     HostedBrowser hosted;
     hosted.parent = parent;
     hosted.profile = profile;
+    hosted.took_hold = HoldProfileForWindow(parent, profile);
     hosted_[browser] = hosted;
     extension_windows_.Hosted(browser);
     ParkBrowser(browser);
@@ -1988,8 +1997,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return false;
     }
     if (!MoveTab(contents, from, target)) {
-      hosted_.erase(target);
-      target->GetWindow()->Close();
+      CloseNewPage(target);
       return false;
     }
     if (owns_browser) {
@@ -2234,7 +2242,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void CloseNewPage(Browser* browser) {
-    hosted_.erase(browser);
+    if (auto found = hosted_.find(browser); found != hosted_.end()) {
+      const uint64_t parent = found->second.parent;
+      Profile* profile = found->second.profile;
+      const bool took_hold = found->second.took_hold;
+      hosted_.erase(found);
+      if (took_hold && !ShowsProfile(parent, profile)) {
+        profile_holds_.Release(parent, profile);
+      }
+    }
     browser->GetWindow()->Close();
   }
 

@@ -43,16 +43,22 @@ class ProfileHolds {
 
   size_t Count() const { return holds_.size(); }
 
+  void Release(uint64_t window, const Profile* profile) {
+    ReleaseMatching([window, profile](const Hold& hold) {
+      return hold.window == window && hold.profile == profile;
+    });
+  }
+
   void ReleaseWindow(uint64_t window) {
-    Release([window](const Hold& hold) { return hold.window == window; });
+    ReleaseMatching([window](const Hold& hold) { return hold.window == window; });
   }
 
   void ReleaseProfile(const Profile* profile) {
-    Release([profile](const Hold& hold) { return hold.profile == profile; });
+    ReleaseMatching([profile](const Hold& hold) { return hold.profile == profile; });
   }
 
   void ReleaseAll() {
-    Release([](const Hold&) { return true; });
+    ReleaseMatching([](const Hold&) { return true; });
   }
 
  private:
@@ -63,7 +69,7 @@ class ProfileHolds {
   };
 
   template <typename Matches>
-  void Release(Matches matches) {
+  void ReleaseMatching(Matches matches) {
     std::vector<Hold> kept;
     std::vector<Hold> released;
     for (Hold& hold : holds_) {
