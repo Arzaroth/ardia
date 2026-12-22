@@ -1582,9 +1582,11 @@ jobs:
           fi
           exit "$failed"
       - name: Main-thread waits (${{ matrix.display }}, prints only)
-        if: ${{ success() && env.CPU == 'x64' && steps.prep.outputs.has_loader == 'true' && steps.prep.outputs.engine_exact == 'true' && (matrix.display == 'X11' || steps.prep.outputs.has_wayland == 'true') }}
+        if: ${{ success() && env.CPU == 'x64' && steps.prep.outputs.has_loader == 'true' && (matrix.display == 'X11' || steps.prep.outputs.has_wayland == 'true') }}
         continue-on-error: true
         timeout-minutes: 8
+        env:
+          ENGINE_EXACT: ${{ steps.prep.outputs.engine_exact }}
         run: |
           set -euo pipefail
           kind=$(tr '[:upper:]' '[:lower:]' <<<"${{ matrix.display }}")

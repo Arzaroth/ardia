@@ -297,3 +297,21 @@ test("times add up per line, keep the longest and the first, and rank the slowes
   ]);
   assert.match(timesOf([{ ...wait("ardia_app::x", 1, 1, 1), kind: "lock", target: "" }])[0].line, /^\(not checked\) /);
 });
+
+test("two libraries with the same function names stay two lines, in either order", () => {
+  const from = (module) => ({ kind: "file", call: "stat", target: "/a", count: 1, stack: [{ name: "read_config", module, guessed: false }, { name: "main", module: "ardia", guessed: false }] });
+  for (const pair of [["libfirst.so.1", "libsecond.so.1"], ["libsecond.so.1", "libfirst.so.1"]]) {
+    const rows = group(pair.map(from)).map((row) => fromReport(JSON.stringify(row)));
+    assert.deepEqual([...listOf(rows).keys()].sort(), ["disk\tfile\tlibfirst.so", "disk\tfile\tlibsecond.so"]);
+  }
+});
+
+test("the CI step also runs when only the nearest engine is published, and says that it doesn't compare", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/linux.yml", import.meta.url), "utf8");
+  const step = workflow.slice(workflow.indexOf("- name: Main-thread waits ("));
+  const condition = /^ +if: (.*)$/m.exec(step)[1];
+  assert.doesNotMatch(condition, /engine_exact/);
+  assert.match(step, /ENGINE_EXACT: \$\{\{ steps\.prep\.outputs\.engine_exact \}\}/);
+  const script = readFileSync(new URL("../linux/main-thread-waits.sh", import.meta.url), "utf8");
+  assert.match(script, /if \[\[ "\$exact" != true \]\]; then\n  echo "::notice::[^\n]*isn't compared"\n  exit 0/);
+});

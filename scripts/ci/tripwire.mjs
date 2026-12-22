@@ -190,7 +190,7 @@ export function group(waits) {
   const groups = new Map();
   for (const wait of waits) {
     const stack = wait.stack.map(({ name, guessed }) => (guessed ? `~${name}` : name));
-    const key = JSON.stringify([serviceOf(wait), wait.kind, wait.call, whyLeftOut(wait) ?? "", stack]);
+    const key = JSON.stringify([serviceOf(wait), wait.kind, wait.call, whyLeftOut(wait) ?? "", stack, wait.stack.map(({ module }) => module)]);
     const held = groups.get(key) ?? { service: serviceOf(wait), kind: wait.kind, call: wait.call, count: 0, nanos: 0, longest: 0, first: Infinity, targets: [], stack, modules: wait.stack.map(({ module }) => module) };
     held.count += wait.count;
     held.nanos += wait.nanos ?? 0;
