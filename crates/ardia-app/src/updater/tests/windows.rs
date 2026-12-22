@@ -252,6 +252,10 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
         "an older build's note doesn't explain it"
     );
 
+    let restart = |build| {
+        assert!(platform::flush_settings(std::time::Duration::from_secs(60)));
+        attach(build);
+    };
     for (to, running, blocked, what) in [
         (7400, 7400, false, "the update worked"),
         (7400, 7500, false, "a newer build was installed by hand"),
@@ -264,19 +268,25 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
         ),
         (7200, 7200, false, "going back through an update worked"),
     ] {
-        attach(7300);
+        restart(7300);
         note_update_at_quit(to);
         if blocked {
             note(to);
         }
-        attach(running);
+        restart(running);
+        assert_eq!(
+            platform::default_string(platform::INSTALL_FAILED_KEY),
+            Some(format!("7300 to {to}")),
+            "the next start reads the note"
+        );
         platform::after_launch(&app);
         assert_eq!(latest().id, failed.id, "{what}");
         assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
     }
 
-    attach(7300);
+    restart(7300);
     note_update_at_quit(7200);
+    restart(7300);
     platform::after_launch(&app);
     let told = latest();
     assert_ne!(
