@@ -24,7 +24,7 @@
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
-#include "ardia/desktop/ac_desktop_permission_prompts.h"
+#include "ardia/desktop/ac_desktop_prompts.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
@@ -699,7 +699,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         },
         weak_factory_.GetWeakPtr());
     ardia::desktop::InstallDesktopExtensionInstallPrompt(emit);
-    ardia::desktop::InstallDesktopPermissionPrompts(emit);
+    ardia::desktop::InstallDesktopPrompts(emit);
     if (IsRunningOnWayland()) {
       WaylandHooks hooks;
       hooks.after_dispatch = &LinuxAppHost::OnWaylandDispatched;

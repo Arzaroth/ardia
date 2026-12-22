@@ -1,4 +1,4 @@
-#include "ardia/desktop/ac_desktop_permission_prompts.h"
+#include "ardia/desktop/ac_desktop_prompts.h"
 
 #include <string>
 #include <utility>
@@ -20,7 +20,7 @@ std::string KeyOf(content::WebContents* contents) {
 
 }
 
-void InstallDesktopPermissionPrompts(DesktopBridgeEventEmitter emit) {
+void InstallDesktopPrompts(DesktopBridgeEventEmitter emit) {
   PermissionPromptHost host;
   host.shows = base::BindRepeating([](content::WebContents* contents) {
     return !KeyOf(contents).empty();
