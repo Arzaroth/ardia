@@ -1255,7 +1255,15 @@ fn across_profiles(cx: &mut TestAppContext, view: &str) -> AcrossProfiles {
         .cloned()
         .expect("the new profile");
     browser.switch_profile(cx, &work_profile);
+    let first_work_tab = browser.active();
     let work = browser.new_tab(cx, "https://work.example/");
+    browser.act(
+        cx,
+        ardia_state::Action::CloseTabs {
+            tabs: vec![first_work_tab],
+            last_closes_window: false,
+        },
+    );
     browser.switch_profile(cx, &home_profile);
     for tab in [&earlier, &work, &home] {
         clock.focus(&browser, cx, tab);
