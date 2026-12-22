@@ -113,6 +113,7 @@
   },
   "givenShownState": {
     "crates/ardia-app/src/control_ops/menus/macos.rs": ["menu_bar_rows"],
+    "crates/ardia-app/src/download_watch.rs": ["downloads_shown"],
     "crates/ardia-app/src/last_window.rs": ["quits_without_windows"],
     "crates/ardia-app/src/launch_journey.rs": ["launch_keys", "note_launch_keys"],
     "crates/ardia-app/src/menu_bridge/macos/mod.rs": ["menu_bookmarks", "menu_context", "menu_extensions"],
