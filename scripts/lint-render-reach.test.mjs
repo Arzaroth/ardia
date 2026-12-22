@@ -284,6 +284,33 @@ test("blind spot: a shared file helper counts as a blocking call in each functio
   finds(files, ["execute"], { args: ["--from", "on_click"] });
 });
 
+test("guard: a shared helper that blocks on another operating system only isn't reported", () => {
+  const files = (caller) => ({
+    [`crates/${"ardia-fs"}/src/lib.rs`]: `#[cfg_attr(target_os = "macos", path = "macos.rs")]\n#[cfg_attr(target_os = "linux", path = "linux.rs")]\nmod platform;\npub fn tidy() { platform::sync() }\n`,
+    [`crates/${"ardia-fs"}/src/macos.rs`]: `pub fn sync() { ${reads} }\n`,
+    [`crates/${"ardia-fs"}/src/linux.rs`]: "pub fn sync() {}\n",
+    [`${app}/view/${caller}.rs`]: "fn on_click(cx: &mut App) { ardia_fs::tidy(); }\n",
+  });
+  finds(files("linux"), []);
+  finds(files("macos"), ["on_click"]);
+});
+
+test("blind spot: a blocking call written directly in a posted closure is reported, and the worker's own isn't", () => {
+  const { findings } = finds({
+    [`crates/${"ardia-fs"}/src/lib.rs`]: `pub fn replace() { ${reads} }\n`,
+    [`${app}/reader.rs`]: `fn runs_on_a_worker(app: Weak<Reader>) {\n    std::fs::write("a", "b").ok();\n    app.post(|_| { ${reads} ardia_fs::replace(); });\n}\n`,
+  }, ["runs_on_a_worker"]);
+  assert.equal(findings[0].entry, `${app}/reader.rs::runs_on_a_worker from main read_to_string+replace`);
+});
+
+test("blind spot: methods of two types with one name are two callers", () => {
+  const method = (type) => `pub struct ${type};\nimpl ${type} { fn on_click(&self, cx: &mut App) { flush() } }\n`;
+  const accepted = `${app}/two.rs::flush from First::on_click read_to_string a test entry\n`;
+  const flush = `fn flush() { ${reads} }\n`;
+  const { findings, stale } = finds({ [`${app}/two.rs`]: flush + method("First") + method("Second") }, ["flush"], { accepted });
+  assert.deepEqual([findings.map((finding) => finding.caller), stale], [["Second::on_click"], []]);
+});
+
 test("a skipped method call is counted when a method of that name can block", () => {
   const files = {
     [`${app}/stores.rs`]: `pub struct Store;\nimpl Store { pub fn load(&self) { ${reads} } }\npub struct Quiet;\nimpl Quiet { pub fn len(&self) {} }\n`,

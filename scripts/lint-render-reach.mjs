@@ -704,6 +704,11 @@ class Workspace {
     return only;
   }
 
+  label(fn) {
+    fn.label ??= fn.owners[0] && fn.entry.functions.some((other) => other.name === fn.name && other.owners[0] !== fn.owners[0]) ? `${fn.owners[0].split("#")[1]}::${fn.name}` : fn.name;
+    return fn.label;
+  }
+
   callees(fn) {
     return lookup(this.edges, fn.key, () => {
       const lines = new Map();
@@ -758,24 +763,29 @@ function directSites(workspace) {
 
 function blockingHelpers(workspace, sites) {
   const helpers = workspace.entries.filter((entry) => sharedHelpers.test(entry.file)).flatMap((entry) => entry.functions);
-  const blocking = new Set(helpers.filter((fn) => sites.has(fn)));
-  for (let before = -1; before !== blocking.size; ) {
-    before = blocking.size;
-    for (const fn of helpers) if ([...workspace.callees(fn).keys()].some((target) => blocking.has(target))) blocking.add(fn);
+  const blocksOn = new Map(helpers.map((fn) => [fn, sites.has(fn) ? fn.entry.platform : 0]));
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const fn of helpers) {
+      const through = [...workspace.callees(fn).keys()].reduce((sum, target) => sum | (blocksOn.get(target) ?? 0), 0);
+      const platform = blocksOn.get(fn) | (through & fn.entry.platform);
+      changed ||= platform !== blocksOn.get(fn);
+      blocksOn.set(fn, platform);
+    }
   }
-  return blocking;
+  return blocksOn;
 }
 
-function helperSites(workspace, fn, helpers) {
+function helperSites(workspace, fn, helpers, platform) {
   return fn.calls
-    .filter((call) => !call.background && workspace.targets(call).some((target) => helpers.has(target)))
+    .filter((call) => !call.background && workspace.targets(call).some((target) => (helpers.get(target) ?? 0) & platform))
     .map((call) => ({ call, text: fn.entry.text.slice(backOver(wordOrColon, fn.entry.text, call.start), closeOf(fn.entry.text, fn.entry.text.indexOf("(", call.end)) + 1) }));
 }
 
 function callersOf(workspace, reached) {
   const callers = new Map();
   const note = (target, step, line) => {
-    const name = step.fn.file === target.file ? step.fn.name : `${step.fn.file}::${step.fn.name}`;
+    const name = step.fn.file === target.file ? workspace.label(step.fn) : `${step.fn.file}::${workspace.label(step.fn)}`;
     const known = lookup(callers, target.key, () => new Map());
     if (!known.has(name)) known.set(name, { step, line });
   };
@@ -800,18 +810,23 @@ function chainTo(fn, caller) {
 function blockingSites(workspace, reached, insideHelpers) {
   const groups = new Map();
   const direct = directSites(workspace);
-  const helpers = insideHelpers ? new Set() : blockingHelpers(workspace, direct);
+  const helpers = insideHelpers ? new Map() : blockingHelpers(workspace, direct);
   const callers = callersOf(workspace, reached);
+  const report = (fn, sites, name, caller) => {
+    const chain = chainTo(fn, caller);
+    const found = sites.map(({ call, text }) => ({ file: fn.file, line: call.line, call: text.split("\n")[0].trim(), name: call.name, function: fn.name, caller: name, chain }));
+    if (found.length > 0) lookup(groups, `${fn.file}::${workspace.label(fn)} from ${name}`, () => []).push(...found);
+  };
   for (const steps of reached.values()) {
     const fn = steps[0]?.fn;
     if (!fn || (!insideHelpers && sharedHelpers.test(fn.file))) continue;
-    const sites = [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers)];
-    if (sites.length === 0) continue;
-    for (const [name, caller] of callers.get(fn.key)) {
-      const chain = chainTo(fn, caller);
-      const found = sites.map(({ call, text }) => ({ file: fn.file, line: call.line, call: text.split("\n")[0].trim(), name: call.name, function: fn.name, caller: name, chain }));
-      lookup(groups, `${fn.file}::${fn.name} from ${name}`, () => []).push(...found);
-    }
+    const platform = steps.reduce((sum, step) => sum | step.platform, 0);
+    const sites = [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, platform)];
+    for (const [name, caller] of callers.get(fn.key)) report(fn, sites, name, caller);
+  }
+  for (const fn of insideHelpers ? [] : workspace.entries.flatMap((entry) => entry.functions)) {
+    if (reached.get(fn.key)?.length > 0 || !fn.calls.some((call) => call.posted)) continue;
+    report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, fn.entry.platform)].filter(({ call }) => call.posted), "main", null);
   }
   return groups;
 }

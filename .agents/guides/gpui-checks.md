@@ -123,10 +123,11 @@ crates/ardia-app/src/report.rs::files_of from files metadata*2 draft files of th
 ```
 
 `<caller>` is a function in the same file, `<file>::<function>` elsewhere, or `main` when the function is itself
-main-thread code. `<calls>` names every blocking call in the function. The list must match exactly on a full scan. A new
-call or a new caller fails, and so does an entry or a call that is gone, so remove what you fixed. The error prints the
-entry it wants. Prefer moving the work to a worker over adding an entry; an entry needs a reason you checked by reading
-the function, or an issue.
+main-thread code. A method is written `<Type>::<function>` when two types in its file have one of that name. `<calls>`
+names every blocking call in the function. The list must match exactly on a full scan. A new call or a new caller fails,
+and so does an entry or a call that is gone, so remove what you fixed. The error prints the entry it wants. Prefer
+moving the work to a worker over adding an entry; an entry needs a reason you checked by reading the function, or an
+issue.
 
 ```sh
 node scripts/lint-render-reach.mjs                          # the check, about 5 seconds
