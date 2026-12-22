@@ -86,7 +86,7 @@ def shell_tokens(command):
 
 
 def git_calls(command, directory):
-    words, outer = [], []
+    words, outer, previous = [], [], directory
     for token in [*shell_tokens(command), "\n"]:
         if set(token) - set(OPERATORS) or not token:
             words.append(token)
@@ -94,9 +94,10 @@ def git_calls(command, directory):
         while words and (words[0] in PREFIXES or re.match(r"\w+=", words[0])):
             words.pop(0)
         if words[:1] in (["cd"], ["pushd"]):
-            target = os.path.join(directory, os.path.expanduser(next((word for word in words[1:] if word[:1] != "-"), "~")))
+            word = next((word for word in words[1:] if word == "-" or word[:1] != "-"), "~")
+            target = previous if word == "-" else os.path.join(directory, os.path.expanduser(word))
             if os.path.isdir(target) or token.startswith("&&"):
-                directory = target
+                directory, previous = target, directory
         elif words and os.path.basename(words[0]) == "git":
             where, rest = directory, words[1:]
             while rest and rest[0].startswith("-"):
@@ -109,15 +110,14 @@ def git_calls(command, directory):
         words = []
         for operator in token:
             if operator == "(":
-                outer.append(directory)
+                outer.append((directory, previous))
             elif operator == ")" and outer:
-                directory = outer.pop()
+                directory, previous = outer.pop()
 
 
 def wiped_main_checkout(payload):
     home = git("-C", os.path.dirname(os.path.realpath(__file__)), "rev-parse", "--path-format=absolute", "--git-common-dir")
-    opted_in = os.environ.get("ARDIA_AGENT_GUARDS") == "1" or (home and git("-C", home, "config", "--bool", "--get", "ardia.agentGuards") == "true")
-    if not home or not opted_in:
+    if not home or os.environ.get("ARDIA_AGENT_GUARDS") != "1":
         return None
     for subcommand, args, where in git_calls(payload["tool_input"]["command"], payload.get("cwd") or os.getcwd()):
         if wipes(subcommand, args) and git("-C", where, "rev-parse", "--absolute-git-dir") == home:

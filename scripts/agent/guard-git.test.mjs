@@ -212,6 +212,9 @@ test("only the main checkout counts, wherever the command starts and moves to", 
     assert.equal(verdict(command, side), "blocked", command);
   }
   assert.equal(verdict(`(cd ${side} && git status); git stash`), "blocked");
+  assert.equal(verdict(`cd ${side} && cd - && git stash`), "blocked");
+  assert.equal(verdict(`cd ${side} && (cd ${base}) && cd - && git stash`), "blocked");
+  assert.equal(verdict(`cd ${tree} && cd - && git stash`, side), "allowed");
   assert.equal(verdict(`cd ${base}/missing; git stash`), "blocked");
 });
 
@@ -220,9 +223,12 @@ test("the main checkout rule needs the opt-in, and runs through the launcher and
   assert.equal(verdict("git stash", tree, guardsOff), "allowed");
   const command = JSON.stringify({ tool_input: { command: "git stash" }, cwd: tree });
   assert.equal(launch(side, ["guard-git"], { input: command, extra: guardsOff }).status, 0);
+  rustGit(tree, "config", "extensions.worktreeConfig", "true");
+  rustGit(side, "config", "--worktree", "--bool", "ardia.agentGuards", "true");
+  assert.equal(launch(tree, ["guard-git"], { input: command, extra: guardsOff }).status, 0);
+  assert.equal(launch(side, ["guard-git"], { input: command, extra: guardsOff }).status, 2, "an opt-in set only in a worktree counts there");
   rustGit(tree, "config", "--bool", "ardia.agentGuards", "true");
-  assert.equal(verdict("git stash", tree, guardsOff), "blocked");
-  const blocked = launch(side, ["guard-git"], { input: command, extra: guardsOff });
+  const blocked = launch(tree, ["guard-git"], { input: command, extra: guardsOff });
   assert.equal(blocked.status, 2, blocked.stderr);
   for (const input of ["", "{}", "[]", '{"tool_input":{}}']) assert.equal(launch(tree, ["guard-git"], { input }).status, 0, input);
 });

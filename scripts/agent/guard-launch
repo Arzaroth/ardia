@@ -124,6 +124,7 @@ esac
 pre_push=0
 [ "$name" = guard-git ] && [ "${1:-}" = --pre-push ] && pre_push=1
 if guards_enabled; then
+  export ARDIA_AGENT_GUARDS=1
   if [ "$name" = --install ]; then
     install_hooks
     exit 0
