@@ -44,7 +44,7 @@ impl Client {
                 let tx = self.tx.clone();
                 let handed_over = std::thread::Builder::new()
                     .name("ardia-telemetry-clear".into())
-                    .spawn(move || tx.send(clear));
+                    .spawn(move || drop(tx.send(clear)));
                 if handed_over.is_err() {
                     self.tx.send(Msg::ClearLocal(ack)).ok()?;
                 }
