@@ -1516,27 +1516,30 @@ mod linux_host {
         host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
 
         let canvas = scaled([0., 0., 800., 600.], window.scale_factor());
-        let mut scene = Scene::default();
-        scene.insert_primitive(Quad {
-            bounds: canvas,
-            content_mask: ContentMask { bounds: canvas },
-            background: Hsla::from(rgba(0x2060c0ff)).into(),
-            ..Default::default()
-        });
-        scene.finish();
-        let shows_the_scene = || {
+        let shows = |color: u32| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(Quad {
+                bounds: canvas,
+                content_mask: ContentMask { bounds: canvas },
+                background: Hsla::from(rgba(color)).into(),
+                ..Default::default()
+            });
+            scene.finish();
             window.draw(&scene);
             let image = engine
                 .get_image(xproto::ImageFormat::Z_PIXMAP, xid, 40, 40, 1, 1, !0)
                 .unwrap()
                 .reply()
                 .expect("the window's pixels");
-            image.data[..3] == [0xC0, 0x60, 0x20]
+            image.data[..3] == color.to_le_bytes()[1..]
         };
-        host.pump_until(shows_the_scene, "a transparent window's first frame");
+        host.pump_until(|| shows(0x2060C0FF), "a transparent window's first frame");
         assert!(built() <= 2, "the first frame builds only what it draws");
         window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-        host.pump_until(shows_the_scene, "a frame after the window turns opaque");
+        host.pump_until(
+            || shows(0xC06020FF),
+            "a new frame after the window turns opaque",
+        );
         assert!(built() <= 4, "a new opacity rebuilds only what is drawn");
 
         drop(window);
