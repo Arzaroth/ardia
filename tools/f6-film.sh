@@ -5,6 +5,9 @@ mkdir -p "$out"
 tests() {
   cargo test --locked -p ardia-ui --lib native_popovers 2>&1 | grep -E "^error|^test |panicked|test result" | cut -c1-240
 }
+echo "::: virtual display, nightly.5"
+tools/f6-display-both.sh none visible "$out/display"
+echo "display exit=$?"
 echo "::: tests with the fixes"
 cargo test --locked -p ardia-ui --lib native_popovers > "$out/ui.txt" 2>&1; echo "ui exit=$?"
 grep -E "^error|^test |panicked|test result" "$out/ui.txt" | cut -c1-240; grep -A12 "^error" "$out/ui.txt" | head -60
