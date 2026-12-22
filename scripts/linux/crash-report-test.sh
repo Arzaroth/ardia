@@ -16,6 +16,7 @@ keyring, in a network namespace that has only a loopback address, so nothing can
   --repeat N     runs of each case (default 2)        --settle SECS  how long "no report" is watched (default 60)
   --cases A,B    only these cases                     --no-install   skip apt
   --setuid-sandbox  leave out the AppArmor profile an install adds, so Ubuntu 24.04 falls back to the older sandbox
+                    and make its sandbox helper setuid root. Only for a published release, never with --app
                     (known gap: a page crash leaves no dump there, so the page case fails, #14135)
 
 Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page crashes itself), off (sharing off gives
@@ -62,6 +63,7 @@ download() {
 cleanup() {
   local status=$?
   trap - EXIT
+  if [ -n "$driver" ]; then kill -KILL "$driver" 2>/dev/null || true; fi
   if [ -n "$account" ]; then
     pkill -KILL -u "$account" 2>/dev/null || true
     flock /run/lock/ardia-crash-test userdel "$account" 2>/dev/null || true
@@ -79,6 +81,8 @@ allow_user_namespaces() {
   ships="$(dirname "$launcher")/../../share/apparmor.d/ardia"
   [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] && [ -f "$ships" ] || return 0
   if grep -q '^ardia ' /sys/kernel/security/apparmor/profiles; then die "Ardia is installed here, and its AppArmor profile would be replaced: use a machine without it"; fi
+  exec 9>/run/lock/ardia-crash-test-profile
+  flock -n 9 || die "another crash test is running here"
   profile=/etc/apparmor.d/ardia-crash-test
   sed "s|/usr/lib/ardia/ardia|$(dirname "$(readlink -f "$launcher")")/ardia|" "$ships" >"$profile"
   apparmor_parser -r "$profile" || die "AppArmor didn't take Ardia's profile"
@@ -86,7 +90,7 @@ allow_user_namespaces() {
 
 main() {
   local app="" out="$PWD/crash-report-results" install=1 launcher older_sandbox=0
-  version="" work="" account="" profile=""
+  version="" work="" account="" profile="" driver=""
   local pass=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -105,6 +109,7 @@ main() {
     shift 2
   done
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]+)?$ ]] || die "--version needs a release such as 0.2.53-nightly.5"
+  if [ "$older_sandbox" = 1 ] && [ -n "$app" ]; then die "--setuid-sandbox runs a file of the build as root, so it takes only a published release, not --app"; fi
   [ "$(uname -s)" = Linux ] || die "this needs Linux"
   [ "$EUID" = 0 ] || die "run it with sudo: it needs a network namespace and a throwaway user"
   [ "$(df -Pk /var/tmp | awk 'NR==2 {print $4}')" -gt 4000000 ] || die "needs 4 GB free in /var/tmp"
@@ -117,8 +122,7 @@ main() {
   launcher=$(find "$work/app" -type f -name ardia-launch | awk 'NR == 1')
   [ -n "$launcher" ] || die "no ardia-launch in the package"
   chown -R root:root "$work/app"
-  if [ -f "$(dirname "$launcher")/chrome-sandbox" ]; then chmod 4755 "$(dirname "$launcher")/chrome-sandbox"; fi
-  if [ "$older_sandbox" = 0 ]; then allow_user_namespaces; fi
+  if [ "$older_sandbox" = 0 ]; then allow_user_namespaces; else chmod 4755 "$(dirname "$launcher")/chrome-sandbox"; fi
   local candidate="ardiacrash$RANDOM$RANDOM"
   flock /run/lock/ardia-crash-test useradd --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$candidate" || die "couldn't make the throwaway user"
   account=$candidate
@@ -133,7 +137,10 @@ main() {
   unshare --net --mount -- bash -ec 'mount --bind "$1" /etc/resolv.conf; mount --bind "$2" /etc/nsswitch.conf; shift 2; ip link set lo up; exec "$@"' \
     bash "$work/resolv.conf" "$work/nsswitch.conf" \
     python3 "$work/driver.py" --launcher "$launcher" --home "$work/home" --account "$account" --version "$version" \
-    --out "$out" "${pass[@]}" </dev/null || status=$?
+    --out "$out" "${pass[@]}" </dev/null &
+  driver=$!
+  wait "$driver" || status=$?
+  driver=""
   [ -z "${SUDO_UID:-}" ] || chown -R "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$out"
   return "$status"
 }
@@ -480,8 +487,12 @@ class Lab:
         if not reports:
             return None
         report = reports[0]
-        frames = [frame for entry in json.loads(report.get("$exception_list") or "[]") for frame in entry.get("stacktrace", {}).get("frames", [])]
-        images = json.loads(report.get("crash_images") or "[]")
+        try:
+            frames = [dict(frame) for entry in json.loads(report.get("$exception_list") or "[]") for frame in entry.get("stacktrace", {}).get("frames", [])]
+            images = [dict(image) for image in json.loads(report.get("crash_images") or "[]")]
+        except (ValueError, TypeError, AttributeError):
+            self.check(False, "the report's frames or images can't be read")
+            return None
         names = [signal.Signals(number).name for number in numbers]
         self.check(report.get("crash_process") == process, f"process {report.get('crash_process')}, expected {process}")
         self.check(any(name in str(report.get("crash_signal")) for name in names), f"signal {report.get('crash_signal')}, expected {' or '.join(names)}")

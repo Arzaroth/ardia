@@ -106,7 +106,7 @@ for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"
     again = {"uuid": str(uuid.uuid4())} if bug == "repeats-the-same-report" else {}
     for _ in range(2 if bug in ("sends-twice", "repeats-the-same-report") else 1):
         send("$exception", source="native_crash", crash_process=process, crash_signal=name, crashed_version=version, note=where,
-             crash_images=json.dumps([{"name": "libardia app.so", "uuid": "ab" * 20}]), **again, **{"$exception_list": json.dumps([{"stacktrace": {"frames": frames}}])})
+             crash_images=json.dumps([{"name": "libardia app.so", "uuid": "ab" * 20}]), **again, **{"$exception_list": "not json" if bug == "sends-broken-frames" else json.dumps([{"stacktrace": {"frames": frames}}])})
 state["crashCursor"] = int(time.time() * 1000) + 1
 if state["sharing"] and bug != "forgets":
     json.dump(state, open(data + "/telemetry.json", "w"))
@@ -138,7 +138,7 @@ function runFake(t, bug, cases) {
 test("the help and the refusals work anywhere", () => {
   const run = (...args) => spawnSync("bash", [script, ...args], { encoding: "utf8" });
   assert.match(run("--help").stdout, /sudo bash crash-report-test\.sh --version/);
-  for (const [args, problem] of [[[], /--version needs/], [["--version", "1.2.3; id"], /--version needs/], [["--nope"], /unknown option/], [["--version"], /needs a value/]]) {
+  for (const [args, problem] of [[[], /--version needs/], [["--version", "1.2.3; id"], /--version needs/], [["--nope"], /unknown option/], [["--version"], /needs a value/], [["--version", "0.2.53", "--app", "/tmp", "--setuid-sandbox"], /only a published release/]]) {
     const refused = run(...args);
     assert.equal(refused.status, 2);
     assert.match(refused.stderr, problem);
@@ -165,6 +165,7 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["dump-on-quit", "on", /a normal quit left a crash dump/],
     ["breaks-after-a-quit", "on", /a normal quit left a crash dump; the browser process wasn't running/],
     ["wrong-version", "on", /crashed version 0\.0\.1/],
+    ["sends-broken-frames", "on", /the report's frames or images can't be read/],
     ["leaks-path", "on", /the home folder was sent/],
     ["sends-when-off", "off", /sent with sharing off: .*app_launched/],
     ["forgets-the-daily-count", "off", /the anonymous daily count never arrived/],
