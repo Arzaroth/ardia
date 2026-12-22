@@ -573,8 +573,10 @@ It covers profiles that share another's data (tabs are each profile's own).
     dropped once the profile's data has been read.
   - **Kept** through a running cycle, the move out of `sync.json`, and turning sync off and on. An emptied list stays in
     the document as an empty list; removing it would let a finishing cycle bring the older copy back.
-  - **Merged** key by key when two writers changed it (`merge_cleaned`): the later time wins, and a key one side dropped
-    goes unless the other side cleaned it again since. It can't fail, because a merge that fails keeps sync from opening;
+  - **Merged** key by key when two writers changed it (`merge_cleaned`): the later time wins. A key dropped here goes
+    from the saved list too, unless the saved time is later, which means it was cleaned again since. A key only the
+    saved list dropped comes back if this side still has it. That is the safe direction: the next sync drops it again if
+    the tab is open here or was really closed. The merge can't fail, because a merge that fails keeps sync from opening;
     anything unreadable is left out, or kept without a time.
   - **Not covered.** The tab stays open on the other computers, and a computer that joins later opens it. A tab can come
     back once after a crash within seconds of a clean-up that also pushed it out of Recently Cleaned; after a crash while
