@@ -4,10 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { SCENARIOS, UsageError, buildSessionSeed, checkAppPath, filmSeconds } from "./film-flow-lib.mjs";
+import { SCENARIOS, UsageError, buildSessionSeed, checkAppPath } from "./film-flow-lib.mjs";
 import { FILMING, checkPublishedSum, onHostedRunner, recorderSteps, windowOnDesktop, windowsDeps } from "./film-flow-windows.mjs";
 
 const recorder = readFileSync(new URL("../windows/film-gpui.ps1", import.meta.url), "utf8");
+const adapter = readFileSync(new URL("./film-flow-windows.mjs", import.meta.url), "utf8");
 const DECIDED = { sharing: false, installId: null, decidedAt: 1 };
 const sideOf = (name, extra = {}) => ({ sessionSeed: buildSessionSeed({ scenario: SCENARIOS[name], mode: "light" }), telemetrySeed: DECIDED, ...extra });
 
@@ -18,17 +19,17 @@ function scratch(t) {
 }
 
 test("a scenario's settings, page and hidden sidebar reach the recorder before it says it is filming", () => {
-  const steps = recorderSteps(sideOf("sidebar-peek-corners"), [], 12.2);
+  const steps = recorderSteps(sideOf("sidebar-peek-corners"), []);
   const filming = steps.indexOf(`note ${FILMING}`);
   for (const step of ['setting appearance "light"', "setting cliControl true", "setting pageFrame 5", "open https://example.com/", 'control input {"actions":[{"type":"key","key":"ctrl-s"}]}']) {
     assert.ok(steps.indexOf(step) >= 0 && steps.indexOf(step) < filming, step);
   }
-  assert.deepEqual(steps.slice(filming), [`note ${FILMING}`, "wait 13"]);
-  assert.ok(!recorderSteps(sideOf("peek"), [], 5).some((step) => /^(open|control) /.test(step)));
+  assert.deepEqual(steps.slice(filming), [`note ${FILMING}`]);
+  assert.ok(!recorderSteps(sideOf("peek"), []).some((step) => /^(open|control) /.test(step)));
 });
 
 test("the recorder knows every step it is sent and still prints what film-flow reads", () => {
-  for (const step of recorderSteps(sideOf("sidebar-peek-corners"), [], 5)) assert.match(recorder, new RegExp(`^ +"${step.split(" ")[0]}" \\{`, "m"));
+  for (const step of recorderSteps(sideOf("sidebar-peek-corners"), [])) assert.match(recorder, new RegExp(`^ +"${step.split(" ")[0]}" \\{`, "m"));
   assert.match(recorder, /Say "window \$\(\$rect\.Left\),\$\(\$rect\.Top\) to \$\(\$rect\.Right\),\$\(\$rect\.Bottom\) on a \$\(\$screen\.Width\)x\$\(\$screen\.Height\) desktop/);
   assert.match(recorder, /Say "\$method \$json  ->  \$\(if \(\$reply\.error\)/);
   assert.match(recorder, /"ardia-film-\$/);
@@ -36,15 +37,15 @@ test("the recorder knows every step it is sent and still prints what film-flow r
 });
 
 test("a scenario whose starting state the recorder can't set is refused", () => {
-  assert.throws(() => recorderSteps(sideOf("sidebar-outer-edge"), [], 5), /seeds a theme/);
-  assert.throws(() => recorderSteps(sideOf("peek", { telemetrySeed: { sharing: false } }), [], 5), /telemetry/);
-  assert.throws(() => recorderSteps(sideOf("peek", { seesReleaseNotes: true }), [], 5), /release notes/);
+  assert.throws(() => recorderSteps(sideOf("sidebar-outer-edge"), []), /seeds a theme/);
+  assert.throws(() => recorderSteps(sideOf("peek", { telemetrySeed: { sharing: false } }), []), /telemetry/);
+  assert.throws(() => recorderSteps(sideOf("peek", { seesReleaseNotes: true }), []), /release notes/);
 });
 
 test("a scenario that needs a real pointer is refused instead of filmed doing nothing", () => {
   const refused = Object.values(SCENARIOS).filter(({ name, actions }) => {
     try {
-      recorderSteps(sideOf("sidebar"), actions, 5);
+      recorderSteps(sideOf("sidebar"), actions);
       return false;
     } catch (error) {
       assert.match(error.message, /film-windows/, name);
@@ -63,11 +64,26 @@ test("the recording is cropped to the part of Ardia's window that is on the desk
   assert.throws(() => windowOnDesktop(`${ready}[after] input {"a":1}  ->  refused: not here\n`), /refused a step/);
 });
 
-test("the recorder outlasts the scenario it films", () => {
-  for (const scenario of Object.values(SCENARIOS)) {
-    const waits = scenario.actions.reduce((sum, action) => sum + (action.ms ?? 0), 0) / 1000;
-    assert.ok(filmSeconds(scenario.actions) >= waits + 5, scenario.name);
+test("the recorder films until it is told to stop, however slow a step is", () => {
+  for (const { actions, window } of Object.values(SCENARIOS).filter((scenario) => scenario.window !== "settings" && !["media-marquee", "peek", "swipe-history"].includes(scenario.name))) {
+    assert.equal(recorderSteps(sideOf("sidebar"), actions, window).at(-1), `note ${FILMING}`);
   }
+  assert.match(recorder, /\[switch\]\$Live/);
+  assert.match(recorder, /if \(\$null -eq \$line\.Result -or \$line\.Result\.Trim\(\) -eq "stop"\) \{ return \}/);
+  assert.match(adapter, /"-Live"\]/);
+  assert.match(adapter, /stdin\.end\("stop\\n"\)/);
+});
+
+test("a scenario that films the Settings window is refused, since the recorder crops to the main one", () => {
+  const settings = Object.values(SCENARIOS).filter(({ window }) => window !== "main");
+  assert.ok(settings.some(({ name }) => name === "settings-general"));
+  for (const { actions, window } of settings) assert.throws(() => recorderSteps(sideOf("sidebar"), actions, window), /films the settings window/);
+});
+
+test("the film's start is the time ffmpeg wrote down, not the time its file was finished", () => {
+  assert.match(recorder, /"FFREPORT"\] = "file=\$Side-ffmpeg\.log:level=32"/);
+  assert.match(adapter, /recordingStartMs\(readFileSync\(report, "utf8"\)\)/);
+  assert.doesNotMatch(adapter, /mtimeMs/);
 });
 
 test("an installer runs only when it matches its published checksum", (t) => {

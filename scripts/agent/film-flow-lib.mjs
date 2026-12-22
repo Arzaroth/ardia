@@ -2149,10 +2149,6 @@ export function motionIntervals(frames, motions, leadInSec, finishedMs) {
   });
 }
 
-export function filmSeconds(actions) {
-  return actions.reduce((sum, action) => sum + (action.type === "wait" ? action.ms / 1000 : 1), 5);
-}
-
 async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, createdCopies, checkMotion, fixture, deps }) {
   seedDataDir(side, deps);
   const copy = deps.prepareAppCopy(side.sourceApp, side.appCopyDir);
@@ -2166,7 +2162,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
   try {
     if (fixture) served = await deps.startFixture(fixture);
     const launchMs = deps.now();
-    await deps.launchApp({ appCopy: copy, env: side.env, logPath: side.logPath, side, actions, filmSec: filmSeconds(actions) });
+    await deps.launchApp({ appCopy: copy, env: side.env, logPath: side.logPath, side, actions, windowKind });
     const deadline = deps.now() + timeoutSeconds * 1000;
     client = await waitForSocket(side.socketPath, deadline, deps);
     const hello = await client.request(seq++, "hello", { protocol: CONTROL_PROTOCOL });

@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPipes } from "../verify-packaged-features.mjs";
-import { exited, linuxDeps, stop, whenPrinted } from "./film-flow-linux.mjs";
+import { exited, linuxDeps, recordingStartMs, stop, whenPrinted } from "./film-flow-linux.mjs";
 
 const RECORDER = fileURLToPath(new URL("../windows/film-gpui.ps1", import.meta.url));
 const KEEP_IN_FRONT = fileURLToPath(new URL("../windows/keep-in-front.ps1", import.meta.url));
@@ -18,7 +18,8 @@ export const onHostedRunner = (env = process.env) => env.GITHUB_ACTIONS === "tru
 const needsRealInput = ({ params }) =>
   Boolean(params?.modifiers) || [params?.actions ?? []].flat().some((step) => step.native || step.modifiers);
 
-export function recorderSteps({ sessionSeed, telemetrySeed, seesReleaseNotes }, actions, filmSec) {
+export function recorderSteps({ sessionSeed, telemetrySeed, seesReleaseNotes }, actions, windowKind = "main") {
+  if (windowKind !== "main") throw new Error(`this scenario films the ${windowKind} window, and the Windows recorder can only crop to the main one yet`);
   const real = actions.find(needsRealInput);
   if (real) throw new Error(`"${real.label}" does nothing on Windows without a real touchpad or mouse and keyboard; film it with scripts/agent/film-windows`);
   if (sessionSeed.profiles.default.theme || telemetrySeed?.sharing !== false || !telemetrySeed.decidedAt || seesReleaseNotes) {
@@ -31,7 +32,6 @@ export function recorderSteps({ sessionSeed, telemetrySeed, seesReleaseNotes }, 
     ...(sessionSeed.windows[0].sidebarOpen ? [] : ['control input {"actions":[{"type":"key","key":"ctrl-s"}]}']),
     "wait 2",
     `note ${FILMING}`,
-    `wait ${Math.ceil(filmSec)}`,
   ];
 }
 
@@ -92,20 +92,21 @@ export function windowsDeps() {
       return powershell(`Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('${inside}', 'OrdinalIgnoreCase') } | ForEach-Object Id; exit 0`, "listing Ardia's processes")
         .split(/\s+/).filter(Boolean).map(Number);
     },
-    async launchApp({ appCopy, env, side, actions, filmSec }) {
+    async launchApp({ appCopy, env, side, actions, windowKind }) {
       const tapDir = env.ARDIA_FRAME_TAP;
       const temp = join(tapDir, "temp");
       const scenario = join(temp, "scenario.txt");
       const plan = join(temp, "plan.json");
       mkdirSync(temp, { recursive: true });
-      writeFileSync(scenario, `${recorderSteps(side, actions, filmSec).join("\n")}\n`);
+      writeFileSync(scenario, `${recorderSteps(side, actions, windowKind).join("\n")}\n`);
       writeFileSync(plan, JSON.stringify({ [side.side]: { sha: basename(side.sourceApp).padEnd(10) } }));
       powershell(`Set-DisplayResolution -Width ${DESKTOP.width} -Height ${DESKTOP.height} -Force`, "resizing the desktop");
       const appEnv = { ...process.env, ...env, TEMP: temp, TMP: temp };
       delete appEnv.ARDIA_FRAME_TAP;
-      const args = ["-NoProfile", "-File", RECORDER, "-App", appCopy, "-Plan", plan, "-Scenario", scenario, "-Side", side.side, "-Out", tapDir];
-      const recorder = spawn("pwsh", args, { env: appEnv, stdio: ["ignore", "pipe", "inherit"] });
-      const recording = { recorder, temp, raw: join(tapDir, `${side.side}.mp4`) };
+      const args = ["-NoProfile", "-File", RECORDER, "-App", appCopy, "-Plan", plan, "-Scenario", scenario, "-Side", side.side, "-Out", tapDir, "-Live"];
+      const recorder = spawn("pwsh", args, { env: appEnv, stdio: ["pipe", "pipe", "inherit"] });
+      recorder.stdin.on("error", () => {});
+      const recording = { recorder, temp, raw: join(tapDir, `${side.side}.mp4`), report: join(tapDir, `${side.side}-ffmpeg.log`) };
       recordings.set(tapDir, recording);
       spawn("pwsh", ["-NoProfile", "-File", KEEP_IN_FRONT, "-Recorder", String(recorder.pid), "-App", appCopy], { stdio: ["ignore", "ignore", "inherit"] });
       recorder.stdout.on("data", (text) => process.stderr.write(text));
@@ -123,11 +124,12 @@ export function windowsDeps() {
       recording.stoppedMs = Date.now();
     },
     async pickTapVideo(tapDir) {
-      const { recorder, raw, window, stoppedMs } = recordings.get(tapDir);
+      const { recorder, raw, report, window, stoppedMs } = recordings.get(tapDir);
+      recorder.stdin.end("stop\n");
       if (!exited(recorder)) await new Promise((done) => recorder.once("exit", done));
       if (recorder.exitCode !== 0) throw new Error(`the Windows recorder exited ${recorder.exitCode}`);
-      const seconds = Number(run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", raw], "reading the recording"));
-      const startMs = Math.round(statSync(raw).mtimeMs - seconds * 1000);
+      const startMs = recordingStartMs(readFileSync(report, "utf8"));
+      if (!startMs) throw new Error("ffmpeg never said when the recording started");
       const video = join(tapDir, "window-0-0.mp4");
       run("ffmpeg", [
         "-v", "error", "-y", "-i", raw, "-t", String((stoppedMs - startMs) / 1000), "-vf", `crop=${window.width}:${window.height}:${window.x}:${window.y}`,
