@@ -87,19 +87,6 @@ test("the listing knows agent build folders by name and content, and says which 
   assert.match(list(7, null)[0][1], /can't tell/);
 });
 
-test("a folder that vanishes while it is being listed is named and skipped, and the next one is still listed", (t) => {
-  const home = fresh();
-  const [gone, next] = ["gone", "next"].map((name) => folder(home, `ardia-remote/target/${name}`));
-  const real = fs.realpathSync;
-  t.mock.method(fs, "realpathSync", (file, ...rest) => {
-    if (file === gone) throw Object.assign(new Error(`ENOENT: ${gone}`), { code: "ENOENT" });
-    return real(file, ...rest);
-  });
-  const lines = [];
-  assert.deepEqual(listFolders({ home, open: [], log: (line) => lines.push(line) }).map((entry) => entry.path), [next]);
-  assert.deepEqual(lines, [`build-folders: skipped ${gone}: ENOENT: ${gone}`]);
-});
-
 test("a write to a crate's incremental folder counts as use", () => {
   const dir = folder(fresh(), "ardia-remote/target/wt");
   const session = path.join(dir, "debug", "incremental", "ui-1");

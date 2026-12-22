@@ -998,8 +998,8 @@ test("--host honours the caller's ARDIA_WARM_SEED=0 on the other Mac and seeds i
   const seeded = spawnSync(runScript, ["--host", "mini7", "--", "true"], { cwd: repo, env: env({ ARDIA_WARM_ROOT: warmRoot, ARDIA_WARM_SEED: "1" }), encoding: "utf8", timeout: 60_000 });
   assert.equal(seeded.status, 0, seeded.stderr);
   assert.equal(readFileSync(join(slotTarget, "debug", "lib.rlib"), "utf8"), "warm");
-  rmSync(join(slotTarget, ".ardia-last-used"));
+  rmSync(join(slotTarget, ".ardia-disposable"));
   const unseeded = spawnSync(runScript, ["--host", "mini7", "--", "true"], { cwd: repo, env: env({ ARDIA_WARM_ROOT: warmRoot, ARDIA_WARM_SEED: "0" }), encoding: "utf8", timeout: 60_000 });
   assert.equal(unseeded.status, 0, unseeded.stderr);
-  assert.equal(existsSync(join(slotTarget, ".ardia-last-used")), true, "a run without seeding still counts as use");
+  assert.equal(existsSync(join(slotTarget, ".ardia-disposable")), true, "a run without seeding still counts as use");
 });

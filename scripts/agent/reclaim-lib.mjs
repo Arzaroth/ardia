@@ -1,18 +1,17 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BusyTargetError, agentFolderRoots, formatGiB, holdsOrSitsIn, holdsOrSitsInPublished, isCargoTarget, lastUsedMs, listFolders, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
-import { processAlive, writeWithoutFollowing } from "./free-space.mjs";
-import { snapshotRoots } from "./warm-main-lib.mjs";
+import { BusyTargetError, DEFAULT_IDLE_HOURS, agentFolderRoots, formatGiB, lastUsedMs, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
+import { warmPaths } from "./warm-main-lib.mjs";
 
-export const MIN_IDLE_HOURS = 3;
-const DEFAULT_IDLE_HOURS = 6;
+const MIN_IDLE_HOURS = 3;
 const HOUR_MS = 3_600_000;
-const ASIDE = /^\.reclaiming-(\d+)-(.+)$/;
+const ASIDE = /^\.reclaiming-[0-9a-f]{8}-(.+)$/;
 const SLOT = /^agent-run-(cargo-(?:build|check)-\d{1,2})$/;
-const here = path.dirname(fileURLToPath(import.meta.url));
+const LOCKED = path.join(path.dirname(fileURLToPath(import.meta.url)), "locked");
 
 export function idleHoursFrom(env = process.env, override = null) {
   const source = override === null ? "ARDIA_BUILD_FOLDER_IDLE_HOURS" : "--idle-hours";
@@ -23,19 +22,46 @@ export function idleHoursFrom(env = process.env, override = null) {
   return Number(text);
 }
 
-export const recordOf = (aside) => `${aside}.json`;
+export function isDisposable(dir) {
+  try {
+    const { dev, ino } = fs.lstatSync(dir);
+    return fs.readFileSync(path.join(dir, ".ardia-disposable"), "utf8") === `${fs.realpathSync(dir)}\n${dev}:${ino}\n`;
+  } catch {
+    return false;
+  }
+}
 
-export function setAsideWhenIdle({ from, to, usedBeforeMs }, { open = openPaths } = {}) {
+function sitsIn(file, folder) {
+  const { dev, ino } = fs.statSync(folder);
+  for (let at = fs.realpathSync(file); ; at = path.dirname(at)) {
+    const stat = fs.statSync(at);
+    if (stat.dev === dev && stat.ino === ino) return true;
+    if (at === path.dirname(at)) return false;
+  }
+}
+
+function overlapsWarmRoot(dir, env, home) {
+  const { root } = warmPaths(env, home);
+  return fs.existsSync(root) && (sitsIn(dir, root) || sitsIn(root, dir));
+}
+
+const recordOf = (aside) => `${aside}.json`;
+
+export function moveAside(dir, { home = os.homedir(), env = process.env, usedBeforeMs, open = openPaths }) {
+  const name = path.basename(dir);
+  const managed = agentFolderRoots(home).some((root) => dir === path.join(root.dir, name) && root.accepts(name));
+  if (!managed || !fs.lstatSync(dir).isDirectory()) throw new BusyTargetError("it isn't an agent build folder");
   withIdleTarget(
-    from,
+    dir,
     () => {
-      if (!isCargoTarget(from)) throw new BusyTargetError("it isn't a cargo target");
-      if (holdsOrSitsInPublished(from)) throw new BusyTargetError("it holds or sits in a published warm snapshot");
-      if (lastUsedMs(from) >= usedBeforeMs) throw new BusyTargetError("it was used after it was listed");
-      const { dev, ino } = fs.lstatSync(from);
-      writeWithoutFollowing(recordOf(to), JSON.stringify({ from, to, dev, ino }));
+      if (!isDisposable(dir)) throw new BusyTargetError("no marker of our own tools shows that it can go");
+      if (overlapsWarmRoot(dir, env, home)) throw new BusyTargetError("it overlaps the warm snapshots");
+      if (lastUsedMs(dir) >= usedBeforeMs) throw new BusyTargetError("it was used after it was listed");
+      const { dev, ino } = fs.lstatSync(dir);
+      const to = path.join(path.dirname(dir), `.reclaiming-${randomBytes(4).toString("hex")}-${name}`);
+      fs.writeFileSync(recordOf(to), JSON.stringify({ from: dir, to, dev, ino }), { flag: "wx" });
       try {
-        fs.renameSync(from, to);
+        fs.renameSync(dir, to);
       } catch (error) {
         fs.rmSync(recordOf(to), { force: true });
         throw error;
@@ -45,91 +71,70 @@ export function setAsideWhenIdle({ from, to, usedBeforeMs }, { open = openPaths 
   );
 }
 
-function setAside(move, slot, open) {
-  if (!slot) return setAsideWhenIdle(move, { open });
-  const result = spawnSync(path.join(here, "locked"), [slot, "--wait", "0", "--", process.execPath, path.join(here, "build-folders"), "--set-aside", JSON.stringify(move)], { encoding: "utf8" });
-  if (result.status !== 0) throw new BusyTargetError(result.status === 75 ? "its cargo slot is taken or it is in use" : `it couldn't be moved (${(result.stderr || "").trim()})`);
-}
-
-const originalOf = (aside) => path.join(path.dirname(aside), ASIDE.exec(path.basename(aside))[2]);
-
-function recordFor(aside) {
-  try {
-    const record = JSON.parse(fs.readFileSync(recordOf(aside), "utf8"));
-    return record.to === aside && record.from === originalOf(aside) ? record : null;
-  } catch {
-    return null;
-  }
+function moveInSlot(slot, dir, { home, env, usedBeforeMs }) {
+  const script = `import { moveAside } from ${JSON.stringify(import.meta.url)}; try { moveAside(${JSON.stringify(dir)}, { usedBeforeMs: ${usedBeforeMs} }); } catch (error) { console.error(error.message); process.exitCode = 1; }`;
+  const result = spawnSync(LOCKED, [slot, "--wait", "0", "--", process.execPath, "--input-type=module", "-e", script], { env: { ...process.env, ...env, HOME: home }, encoding: "utf8" });
+  if (result.status !== 0) throw new BusyTargetError(result.status === 75 ? "its cargo slot is taken" : (result.stderr || "").trim());
 }
 
 export function movedByReclaim(aside) {
-  const record = recordFor(aside);
-  const stat = fs.lstatSync(aside, { throwIfNoEntry: false });
-  return Boolean(record && stat && record.dev === stat.dev && record.ino === stat.ino);
-}
-
-function leftovers(home, alive, log) {
-  const found = [];
-  for (const { dir } of agentFolderRoots(home)) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (error) {
-      if (error.code !== "ENOENT") log(`build-folders: skipped ${dir}: ${error.message}`);
-    }
-    for (const entry of entries) {
-      const file = path.join(dir, entry.name);
-      const pid = Number(ASIDE.exec(entry.name)?.[1]);
-      if (!pid || alive(pid)) continue;
-      if (entry.isDirectory()) found.push(file);
-      const aside = file.slice(0, -".json".length);
-      try {
-        if (recordOf(aside) === file && !fs.existsSync(aside) && recordFor(aside)) fs.rmSync(file, { force: true });
-      } catch (error) {
-        log(`build-folders: skipped ${file}: ${error.message}`);
-      }
-    }
+  try {
+    const record = JSON.parse(fs.readFileSync(recordOf(aside), "utf8"));
+    const { dev, ino } = fs.lstatSync(aside);
+    return record.to === aside && record.from === originalOf(aside) && record.dev === dev && record.ino === ino;
+  } catch {
+    return false;
   }
-  return found;
 }
 
-export function reclaimFolders({ home = os.homedir(), env = process.env, idleHours = DEFAULT_IDLE_HOURS, now = Date.now, open = openPaths, measure = measureBlocks, alive = processAlive, log = console.log } = {}) {
+const originalOf = (aside) => path.join(path.dirname(aside), ASIDE.exec(path.basename(aside))[1]);
+
+function foldersIn(home, wanted, log) {
+  return agentFolderRoots(home).flatMap((root) => {
+    try {
+      return fs
+        .readdirSync(root.dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && wanted(entry.name, root))
+        .map((entry) => path.join(root.dir, entry.name));
+    } catch (error) {
+      if (error.code !== "ENOENT") log(`build-folders: skipped ${root.dir}: ${error.message}`);
+      return [];
+    }
+  });
+}
+
+export function reclaimFolders({ home = os.homedir(), env = process.env, idleHours = DEFAULT_IDLE_HOURS, now = Date.now, open = openPaths, measure = measureBlocks, log = console.log } = {}) {
   const kept = [];
   const keep = (dir, why) => kept.push({ path: dir, why }) && log(`build-folders: kept ${dir}: ${why}`);
-  const asides = [];
-  const snapshots = snapshotRoots(env, home);
-  for (const dir of leftovers(home, alive, log)) {
+  const options = { home, env, open, usedBeforeMs: now() - idleHours * HOUR_MS };
+  for (const dir of foldersIn(home, (name, root) => root.accepts(name), log)) {
+    if (lastUsedMs(dir) >= options.usedBeforeMs) continue;
+    const slot = SLOT.exec(path.basename(dir))?.[1];
     try {
-      if (snapshots.some((snapshot) => holdsOrSitsIn(dir, snapshot)) || holdsOrSitsInPublished(dir)) keep(dir, "it holds or sits in the warm snapshots");
-      else if (movedByReclaim(dir)) asides.push(dir);
-      else keep(dir, "no record shows that a reclaim moved it here");
+      if (slot) moveInSlot(slot, dir, options);
+      else moveAside(dir, options);
     } catch (error) {
       keep(dir, error.message);
     }
   }
-  for (const folder of listFolders({ home, env, idleHours, now: now(), open: open(), log })) {
-    if (folder.published) keep(folder.path, folder.busy);
-    if (folder.busy) continue;
-    const to = path.join(path.dirname(folder.path), `.reclaiming-${process.pid}-${folder.name}`);
-    try {
-      setAside({ from: folder.path, to, usedBeforeMs: now() - idleHours * HOUR_MS }, SLOT.exec(folder.name)?.[1], open);
-      asides.push(to);
-    } catch (error) {
-      keep(folder.path, error.message);
-    }
-  }
+  const asides = foldersIn(home, (name) => ASIDE.test(name), () => {});
   const sizes = asides.length ? measure(asides) : null;
   const removed = [];
   for (const aside of asides) {
     try {
-      withIdleTarget(aside, () => {
-        if (!movedByReclaim(aside)) throw new BusyTargetError("no record shows that a reclaim moved it here");
-        fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
-      }, { open });
+      withIdleTarget(
+        aside,
+        () => {
+          if (!movedByReclaim(aside)) throw new BusyTargetError("no record shows that a reclaim moved it here");
+          if (overlapsWarmRoot(aside, env, home)) throw new BusyTargetError("it overlaps the warm snapshots");
+          fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+        },
+        { open },
+      );
       fs.rmSync(recordOf(aside), { force: true });
       removed.push(originalOf(aside));
     } catch (error) {
-      keep(aside, `${error.message}; the next reclaim finishes it`);
+      keep(aside, error.message);
     }
   }
   if (removed.length) {

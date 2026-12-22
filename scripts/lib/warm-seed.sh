@@ -1,10 +1,16 @@
-ardia_mark_used() {
-  local target=$1 top=$2 named=$3 marker=$1/.ardia-last-used real
-  [[ -n "$(ls -A "$target" 2>/dev/null)" ]] || return 0
-  real=$(cd "$target" 2>/dev/null && pwd -P) || return 0
-  [[ -n "$named" || "$real" == "$(cd "$top" && pwd -P)"/* ]] || return 0
+ardia_mark_disposable() {
+  local real marker
+  real=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+  case "${real%/*}" in
+    "$(cd "$HOME/ardia/target" 2>/dev/null && pwd -P)") [[ "${real##*/}" == agent-run-* ]] || return 0 ;;
+    "$(cd "$HOME/ardia-remote/target" 2>/dev/null && pwd -P)") [[ "${real##*/}" != .* ]] || return 0 ;;
+    *) return 0 ;;
+  esac
+  [[ -n "$(ls -A "$real")" ]] || return 0
+  [[ ! -e "$real/.warm-main.json" ]] || grep -qs '"seededFrom"' "$real/.warm-main.json" || return 0
+  marker=$real/.ardia-disposable
   rm -f "$marker" 2>/dev/null
-  (set -C && : >"$marker") 2>/dev/null
+  (set -C && printf '%s\n%s\n' "$real" "$(stat -c %d:%i "$real" 2>/dev/null || stat -f %d:%i "$real")" >"$marker") 2>/dev/null
   return 0
 }
 
@@ -33,10 +39,6 @@ ardia_warm_seed() {
 }
 
 ardia_warm_prepare() {
-  local top target
   ardia_warm_seed "$@"
-  top=$(git rev-parse --show-toplevel 2>/dev/null)
-  target=${1:-${CARGO_TARGET_DIR:-${top:+$top/target}}}
-  [[ -n "$target" ]] && ardia_mark_used "$target" "$top" "${1:-${CARGO_TARGET_DIR:-}}"
-  return 0
+  ardia_mark_disposable "${1:-${CARGO_TARGET_DIR:-}}"
 }

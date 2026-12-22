@@ -15,19 +15,19 @@
 //            each rebuild of a crate leaves its whole previous set behind. It takes cargo's own lock files in the folder,
 //            looks for open files while holding them, and only then deletes. Exits 75 and deletes nothing while the
 //            target is in use, and 64 for a folder that isn't a cargo target.
-// --reclaim  deletes listed folders nothing has used for --idle-hours (ARDIA_BUILD_FOLDER_IDLE_HOURS, default 6, at least 3)
-//            and prints the space that freed. Holding the folder's cargo slot and lock files, it checks its age and open
-//            files, writes .reclaiming-<pid>-<name>.json beside it and renames it to .reclaiming-<pid>-<name>. A moved
-//            folder is never put back: it is deleted when that record names it and nothing uses it, else kept, named
-//            and finished by the next reclaim. The warm snapshots are never touched, nor a folder that holds or sits in
-//            one: a sync leaves .warm-main-published.json in its root and in each snapshot, and for older ones the roots
-//            named by ARDIA_WARM_ROOT and by the installed LaunchAgent count too. A clone of a snapshot is no snapshot.
-//            warm-main --sync runs this first; ARDIA_BUILD_FOLDER_IDLE_HOURS=0 turns that off, and --install-launchd
-//            keeps the setting.
+// --reclaim  deletes the folders our own tools marked as disposable once nothing has used them for --idle-hours
+//            (ARDIA_BUILD_FOLDER_IDLE_HOURS, default 6, at least 3) and prints the space that freed. The marker,
+//            .ardia-disposable, names the folder's path, device and inode; scripts/lib/warm-seed.sh writes it when
+//            scripts/agent/run --host or scripts/agent/locked cargo builds there. A folder whose marker is missing, copied
+//            or unreadable is kept and named, and so is anything that overlaps ARDIA_WARM_ROOT. Holding the folder's cargo
+//            slot and lock files it checks all that, its age and open files, writes a record beside the folder and renames
+//            it to .reclaiming-*. A moved folder is never put back: this or a later reclaim deletes it, when that record
+//            names it and nothing uses it. warm-main --sync runs this first; ARDIA_BUILD_FOLDER_IDLE_HOURS=0 turns that
+//            off, and --install-launchd keeps the setting.
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, pruneStaleObjects, withIdleTarget } from "./build-folders-lib.mjs";
-import { idleHoursFrom, reclaimFolders, setAsideWhenIdle } from "./reclaim-lib.mjs";
+import { idleHoursFrom, reclaimFolders } from "./reclaim-lib.mjs";
 
 const self = fileURLToPath(import.meta.url);
 
@@ -71,10 +71,7 @@ function runCli(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "-h" || argv[i] === "--help") command = "help";
     else if (argv[i] === "--reclaim") command = "reclaim";
-    else if (argv[i] === "--set-aside" && argv.length === 2) {
-      setAsideWhenIdle(JSON.parse(argv[1]));
-      return 0;
-    } else if (argv[i] === "--json") json = true;
+    else if (argv[i] === "--json") json = true;
     else if ((argv[i] === "--prune" || argv[i] === "--idle-hours") && argv[i + 1] !== undefined) {
       if (argv[i] === "--idle-hours") idleHours = Number((limit = argv[++i]));
       else {
