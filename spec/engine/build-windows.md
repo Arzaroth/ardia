@@ -426,6 +426,7 @@ a Windows build needs.
 | `chromium-share-picker-finishes-once.patch` | left out (`mac`) | Mac only | Its only file, `content/app_shim_remote_cocoa/sharing_service_picker.mm`, is the macOS share sheet's delegate and isn't compiled on Windows |
 | `chromium-windowless-page-screen-rects.patch` | applies (`mac,win`) | Mac and shared | Its `render_widget_host_impl.cc` half builds and stays inert until a host hides a page's widget; the `_mac.mm` half isn't compiled on Windows |
 | `chromium-mac-soft-navigation-time-origin.patch` | left out (`mac`) | Mac only | Its only change widens `soft_navigation_heuristics.cc`'s `#if BUILDFLAG(IS_FUCHSIA)` to the Mac (#4318), so on Windows it would only move the engine key |
+| `chromium-mac-mouse-move-cursor-check.patch` | left out (`mac`) | Mac only | Its only file, `content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm`, is the macOS page view and isn't compiled on Windows |
 | `chromium-freeze-spares-live-connections.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-memory-saver-pinned-tabs.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
 | `chromium-embedder-discard-veto.patch` | applies (`mac,win`) | OS-neutral | `//ardia/win`'s `kept_pages.cc` sets `g_ardia_keeps_page` (`AskBeforeDiscards`), so Memory Saver's timer, urgent discards and the app's `sleepIfHidden` spare a page the app keeps (#3860); Windows sets no Memory Saver hook, so that timer is Chrome's |
