@@ -195,7 +195,7 @@ function sharedFixture() {
 
 test("commands that wipe uncommitted work are blocked in the main checkout and its folders, and safe forms pass", () => {
   const { tree, verdict } = sharedFixture();
-  const wiping = ["git stash", "git stash pop", "git checkout -- a.rs", "git checkout main", "git switch main", "git restore a.rs", "git restore --staged --worktree a.rs", "git reset --hard HEAD", "git clean -fd", "git -c a=b stash", "GIT_PAGER=cat git stash", "echo hi && git stash", "if true; then git stash; fi", "git status\ngit reset --hard", "git reset \\\n  --hard", "x=$(git stash)", "git log | head -3; git stash", "cat > a.sh <<'EOF'\necho it's\nEOF\ngit stash"];
+  const wiping = ["git stash", "git stash pop", "git checkout -- a.rs", "git checkout main", "git checkout -f -b forced", "git checkout --force -B forced", "git switch main", "git restore a.rs", "git restore --staged --worktree a.rs", "git reset --hard HEAD", "git clean -fd", "git -c a=b stash", "GIT_PAGER=cat git stash", "echo hi && git stash", "if true; then git stash; fi", "git status\ngit reset --hard", "git reset \\\n  --hard", "x=$(git stash)", "git log | head -3; git stash", "cat > a.sh <<'EOF'\necho it's\nEOF\ngit stash"];
   for (const command of wiping) for (const cwd of [tree, join(tree, "apps")]) assert.equal(verdict(command, cwd), "blocked", command);
   for (const command of ["git status", "git checkout -b topic2", "git checkout -q -B topic2 origin/main", "cat > a.sh <<'EOF'\ncd ~/ardia\ngit reset --hard\nEOF", "ssh mini bash <<-EOF\n\tgit stash\n\tEOF\necho done", "git restore --staged a.rs", "git reset HEAD a.rs", "git stash list", "git show HEAD:a.rs", 'echo "git stash"', "git log --grep='git reset --hard'", 'git commit -m "undo; git checkout -- a"', "echo it's git stash"]) {
     assert.equal(verdict(command), "allowed", command);
@@ -215,6 +215,12 @@ test("only the main checkout counts, wherever the command starts and moves to", 
   assert.equal(verdict(`cd ${side} && cd - && git stash`), "blocked");
   assert.equal(verdict(`cd ${side} && (cd ${base}) && cd - && git stash`), "blocked");
   assert.equal(verdict(`cd ${tree} && cd - && git stash`, side), "allowed");
+  for (const command of [`pushd ${side} && popd && git stash`, `pushd ${side} >/dev/null; popd >/dev/null; git clean -fd`, `pushd ${side} && pushd ${clone} && popd && popd && git stash`, `pushd ${side} && (popd && git status) && pushd && git stash`]) {
+    assert.equal(verdict(command), "blocked", command);
+  }
+  for (const command of [`pushd ${side} && git stash`, `pushd ${side} && pushd ${clone} && popd && git stash`, `cd ${side} && pushd ${tree} && popd && git stash`]) {
+    assert.equal(verdict(command), "allowed", command);
+  }
   assert.equal(verdict(`cd ${base}/missing; git stash`), "blocked");
 });
 

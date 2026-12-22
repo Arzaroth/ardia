@@ -5,7 +5,7 @@
 They are for a Mac that runs many agents, and do nothing in a clone that hasn't turned them on. CI judges everything else.
 
 - **`main`**: no push updates a remote's `main` from anything but the local `main` branch. `scripts/agent/guard-git` checks it from `.git/hooks/pre-push`.
-- **Main checkout**: `guard-git` also blocks `git stash`, `checkout`, `switch`, `restore`, `reset --hard` and `clean` in the main checkout, where they wipe other sessions' uncommitted work. It reads the command as text and follows `cd` and `git -C`, but doesn't look inside `bash -c`, quoted `$(…)`, heredocs or scripts.
+- **Main checkout**: `guard-git` also blocks `git stash`, `checkout`, `switch`, `restore`, `reset --hard` and `clean` in the main checkout, where they wipe other sessions' uncommitted work. It reads the command as text and follows `cd`, `pushd`, `popd` and `git -C`, but doesn't look inside `bash -c`, quoted `$(…)`, heredocs or scripts, and doesn't see `--git-dir`, a `cd` that is skipped or runs in a pipeline, or an `$OLDPWD` from an earlier command: it catches mistakes, not intent.
 - **Killing by name**: `scripts/agent/guard-kill` blocks `pkill`, `killall` and kills by pattern.
 - The last two see a command only through a `PreToolUse` `Bash` hook running `"$CLAUDE_PROJECT_DIR"/scripts/agent/guard-launch guard-git` (and `guard-kill`) in `.claude/settings.local.json` or `~/.claude/settings.json`, or the equivalent in your harness.
 - **Turn on** for one clone (all its worktrees): `scripts/agent/guard-launch --enable` (sets `git config ardia.agentGuards true` and installs the hook). For every clone: `git config --global ardia.agentGuards true`, and `worktree-setup` installs the hook.
