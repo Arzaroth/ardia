@@ -191,6 +191,7 @@ pub(crate) struct OmniboxState {
     bangs: RwLock<Option<Arc<Bangs>>>,
     index: RwLock<Option<IncrementalIndex>>,
     build_lock: Mutex<()>,
+    pub(crate) saving: Mutex<()>,
     pending: Mutex<Pending>,
     scheduled: AtomicBool,
     closed: AtomicBool,
@@ -215,6 +216,7 @@ impl OmniboxState {
             bangs: RwLock::new(None),
             index: RwLock::new(None),
             build_lock: Mutex::new(()),
+            saving: Mutex::new(()),
             pending: Mutex::new(Pending::Rebuild),
             scheduled: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -316,8 +318,8 @@ impl OmniboxState {
         if let Some(bangs) = self.bangs.read().as_ref() {
             return Arc::clone(bangs);
         }
-        let custom = self.config.read().custom.clone();
-        let built = Arc::new(Bangs::bundled().with_custom(&custom));
+        let config = self.config.read();
+        let built = Arc::new(Bangs::bundled().with_custom(&config.custom));
         *self.bangs.write() = Some(Arc::clone(&built));
         built
     }
@@ -516,8 +518,9 @@ impl Omnibox {
             .map_err(|_| CoreError::invalid("bangs", InvalidReason::Malformed))?;
         let (etag, bangs) = Bangs::from_document(text)
             .ok_or_else(|| CoreError::invalid("bangs", InvalidReason::Malformed))?;
-        let custom = self.inner.omnibox.config.read().custom.clone();
-        *self.inner.omnibox.bangs.write() = Some(Arc::new(bangs.with_custom(&custom)));
+        let omnibox = &self.inner.omnibox;
+        let config = omnibox.config.read();
+        *omnibox.bangs.write() = Some(Arc::new(bangs.with_custom(&config.custom)));
         Ok(etag)
     }
 

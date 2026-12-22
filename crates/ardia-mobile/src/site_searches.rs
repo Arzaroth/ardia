@@ -174,6 +174,7 @@ impl Omnibox {
         url: String,
         brand_color: String,
     ) -> CoreResult<SiteSearchSave> {
+        let _saving = self.inner.omnibox.saving.lock();
         let sites = self.saved(SavedSearchKind::Site);
         let saved = self.saved(kind);
         let edited = saved.iter().find(|saved| Some(&saved.id) == id.as_ref());
