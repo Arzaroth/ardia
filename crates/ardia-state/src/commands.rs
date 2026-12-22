@@ -6,6 +6,7 @@ string_enum!(Command {
     NewIncognitoWindow = "newIncognitoWindow",
     NewLittleArdia = "newLittleArdia",
     ToggleOpenLinksInLittleArdia = "toggleOpenLinksInLittleArdia",
+    SearchWithLittleArdia = "searchWithLittleArdia",
     ReopenClosedTab = "reopenClosedTab",
     ReopenClosedWindow = "reopenClosedWindow",
     RestoreClosed = "restoreClosed",
@@ -408,6 +409,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         Command::ToggleOpenLinksInLittleArdia,
         "Open Links from Other Apps in Main Window",
     ),
+    spec(Command::SearchWithLittleArdia, "Search with Little Ardia"),
     spec(Command::ReopenClosedTab, "Reopen Closed Tab")
         .symbol("arrow.uturn.backward")
         .keys(&["⇧⌘T"])
@@ -805,6 +807,12 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("forceReload", &["⇧⌘R", "⇧F5"]),
     ("devTools", &["⇧⌘I", "⌥⌘I"]),
     ("emailPageLocation", &[]),
+    ("showHistory", &["⌘H"]),
+    ("viewSource", &["⌘U"]),
+    ("clearBrowsingData", &["⇧⌘⌦"]),
+    ("manageBookmarks", &["⇧⌘O"]),
+    ("findNext", &["⌘G", "F3"]),
+    ("findPrevious", &["⇧⌘G", "⇧F3"]),
     ("jumpToSelection", &[]),
     ("downloads", &["⌘J", "⌥⌘L"]),
     ("javaScriptConsole", &["⇧⌘J", "⌥⌘J"]),
@@ -819,6 +827,8 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("moveSplitPaneRight", &["⌥⇧→"]),
     ("moveSplitPaneUp", &["⌥⇧↑"]),
     ("moveSplitPaneDown", &["⌥⇧↓"]),
+    ("moveTabDown", &["⇧⌘⇟"]),
+    ("moveTabUp", &["⇧⌘⇞"]),
     ("tabSwitcher:forward", &["⌘⇥"]),
     ("tabSwitcher:backward", &["⇧⌘⇥"]),
     ("std:quit:", &["⇧⌘Q"]),
@@ -836,39 +846,28 @@ impl Command {
     }
 
     pub fn acts_on_peek(self) -> bool {
+        use Command::*;
         matches!(
             self,
-            Command::Reload
-                | Command::ForceReload
-                | Command::Stop
-                | Command::Back
-                | Command::Forward
-                | Command::ZoomIn
-                | Command::ZoomOut
-                | Command::ZoomReset
-                | Command::DevTools
-                | Command::ToggleDevTools
-                | Command::JavaScriptConsole
-                | Command::InspectElements
-                | Command::ViewSource
-                | Command::HideElement
-                | Command::ToggleMute
-                | Command::CopyUrl
-                | Command::CopyUrlAsMarkdown
-                | Command::Cast
-                | Command::Share
-                | Command::Print
-                | Command::SavePage
-                | Command::InstallPageAsApp
-                | Command::OpenInApp
-                | Command::PrintWithSystemDialog
-                | Command::ToggleReader
-                | Command::ToggleAdaptiveDarkModeForSite
-                | Command::FindInPage
-                | Command::FindAndReplace
-                | Command::UseSelectionForFind
-                | Command::FindNext
-                | Command::FindPrevious
+            FocusCommandBar | Reload | ForceReload | Stop | Back | Forward
+        ) || matches!(
+            self,
+            ZoomIn | ZoomOut | ZoomReset | DevTools | ToggleDevTools
+        ) || matches!(
+            self,
+            JavaScriptConsole | InspectElements | ViewSource | HideElement
+        ) || matches!(
+            self,
+            ToggleMute | CopyUrl | CopyUrlAsMarkdown | Cast | Share | Print
+        ) || matches!(
+            self,
+            SavePage | InstallPageAsApp | OpenInApp | PrintWithSystemDialog
+        ) || matches!(
+            self,
+            ToggleReader | ToggleAdaptiveDarkModeForSite | FindInPage
+        ) || matches!(
+            self,
+            FindAndReplace | UseSelectionForFind | FindNext | FindPrevious
         )
     }
 

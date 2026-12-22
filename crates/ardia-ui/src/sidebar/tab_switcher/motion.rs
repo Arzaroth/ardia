@@ -1,21 +1,14 @@
+use ardia_theme::motion::duration;
+use ardia_theme::motion::ease::{lerp, smoothstep_between};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use ardia_theme::RgbaColor;
-use gpui::{
-    Div, Hsla, LiquidGlassStyle, ParentElement, Rgba, SharedString, Styled, div, linear_color_stop,
-    linear_gradient, liquid_glass, prelude::*,
-};
-
-use crate::primitives::glass::{self, GlassState};
-use crate::primitives::glass_glow::gradient_rim;
-use crate::scale::px;
 use crate::sidebar::motion_clock;
 
 pub const OPEN_RESPONSE: f32 = 0.18;
 pub const FOCUS_RESPONSE: f32 = 0.155;
 pub const SCROLL_RESPONSE: f32 = 0.18;
-pub const PULSE_DURATION: Duration = Duration::from_millis(220);
+pub const PULSE_DURATION: Duration = duration::MEDIUM;
 pub const MAX_STEP_DT: f32 = 0.004;
 pub const MAX_FRAME_DT: f32 = 0.05;
 pub const SETTLE_POS_EPS: f32 = 0.001;
@@ -44,7 +37,7 @@ impl Spring {
         }
     }
 
-    pub const fn new(value: f64, target: f64) -> Self {
+    pub const fn from_to(value: f64, target: f64) -> Self {
         Self {
             value,
             velocity: 0.0,
@@ -63,12 +56,27 @@ impl Spring {
         self.velocity = 0.0;
     }
 
+    fn step_focus(&mut self, dt: f32) -> bool {
+        let remaining = self.target - self.value;
+        if remaining * self.velocity <= 0.0 {
+            self.velocity = 0.0;
+        }
+        let moving = self.step(dt, FOCUS_RESPONSE, 1.0);
+        if (self.target - self.value) * remaining <= 0.0 {
+            self.snap(self.target);
+            return false;
+        }
+        moving
+    }
+
     pub fn step(&mut self, dt: f32, response: f32, damping: f32) -> bool {
         if !dt.is_finite() || dt <= 0.0 || response <= 0.0 {
             return !self.is_settled();
         }
         let clamped_dt = f64::from(dt.min(MAX_FRAME_DT));
-        let omega = std::f64::consts::TAU / f64::from(response);
+        let omega =
+            std::f64::consts::TAU / ardia_theme::plugin_style::response(f64::from(response));
+        let damping = ardia_theme::plugin_style::damping(f64::from(damping)) as f32;
         if (damping - 1.0).abs() <= 1e-4 {
             let e = (-omega * clamped_dt).exp();
             let x0 = self.value - self.target;
@@ -116,7 +124,7 @@ impl MotionTrack {
         let open = if reduced_motion {
             Spring::settled(1.0)
         } else {
-            Spring::new(0.0, 1.0)
+            Spring::from_to(0.0, 1.0)
         };
         Self {
             open,
@@ -175,7 +183,7 @@ impl MotionTrack {
         self.focus.target = target_focus;
 
         let open_moving = !self.open.is_settled() && self.open.step(dt, OPEN_RESPONSE, 1.0);
-        let focus_moving = !self.focus.is_settled() && self.focus.step(dt, FOCUS_RESPONSE, 1.0);
+        let focus_moving = !self.focus.is_settled() && self.focus.step_focus(dt);
         let scroll_moving =
             track_scroll && !self.scroll.is_settled() && self.scroll.step(dt, SCROLL_RESPONSE, 1.0);
         let pulsing = now.saturating_duration_since(self.pulse_started) < PULSE_DURATION;
@@ -294,21 +302,9 @@ pub fn snap_focus(window: &str, focus: f32) {
     });
 }
 
-pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if (edge1 - edge0).abs() <= f32::EPSILON {
-        return if x >= edge1 { 1.0 } else { 0.0 };
-    }
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
 pub fn focus_proximity(index: usize, focus_pos: f32, radius: f32) -> f32 {
     let dist = (index as f32 - focus_pos).abs();
-    1.0 - smoothstep(0.0, radius.max(0.001), dist)
+    1.0 - smoothstep_between(0.0, radius.max(0.001), dist)
 }
 
 pub fn entrance_scale(open_t: f32, reduced_motion: bool) -> f32 {
@@ -327,104 +323,13 @@ pub fn entrance_offset_y(open_t: f32, reduced_motion: bool) -> f32 {
     }
 }
 
-pub fn liquid_lens(
-    id: impl Into<SharedString>,
-    radius: f32,
-    accent: Hsla,
-    pulse_t: f32,
-    dark: bool,
-    glass_enabled: bool,
-    look: &crate::look::Look,
-) -> Div {
-    let glint = (1.0 - pulse_t).clamp(0.0, 1.0);
-    let top_rim = if glass_enabled {
-        if dark {
-            0.12 + 0.08 * glint
-        } else {
-            0.38 + 0.10 * glint
-        }
-    } else if dark {
-        0.26 + 0.16 * glint
-    } else {
-        0.72 + 0.14 * glint
-    };
-    let bottom_rim = if glass_enabled {
-        if dark { 0.04 } else { 0.14 }
-    } else if dark {
-        0.10 + 0.06 * glint
-    } else {
-        0.30 + 0.10 * glint
-    };
-    let fill = if dark {
-        RgbaColor::new(1.0, 1.0, 1.0, 0.08 + 0.03 * glint)
-    } else {
-        RgbaColor::new(1.0, 1.0, 1.0, 0.42 + 0.10 * glint)
-    };
-    let id_str = id.into();
-    let mut layer = div().absolute().inset_0().rounded(px(radius));
-    if glass_enabled {
-        let tint = glass::control_glass_tint(&look.theme, GlassState::Lit, look.glass_tint);
-        layer = layer
-            .child(
-                liquid_glass()
-                    .id(id_str)
-                    .absolute()
-                    .inset_0()
-                    .corner_radius(px(radius))
-                    .style(LiquidGlassStyle::Clear)
-                    .alpha(0.32)
-                    .tint(Rgba {
-                        r: tint.r,
-                        g: tint.g,
-                        b: tint.b,
-                        a: tint.a.max(0.14),
-                    }),
-            )
-            .child(gradient_rim(
-                px(radius),
-                gpui::px(0.75),
-                linear_gradient(
-                    180.0,
-                    linear_color_stop(gpui::white().opacity(top_rim), 0.0),
-                    linear_color_stop(gpui::white().opacity(bottom_rim), 1.0),
-                ),
-            ));
-    } else {
-        let accent_rim = accent.opacity(if dark { 0.34 } else { 0.28 });
-        layer = layer.child(glass::surface_glass(fill, dark, radius)).child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .border(px(1.0))
-                .border_color(accent_rim),
-        );
-    }
-    layer.when(glint > 0.01, |this| {
-        this.child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(
-                        gpui::white().opacity((if dark { 0.08 } else { 0.24 }) * glint),
-                        0.0,
-                    ),
-                    linear_color_stop(gpui::white().opacity(0.0), 0.56),
-                )),
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn critically_damped_spring_reaches_target_without_overshoot() {
-        let mut spring = Spring::new(0.0, 1.0);
+        let mut spring = Spring::from_to(0.0, 1.0);
         let mut max_seen = 0.0f64;
         for _ in 0..120 {
             spring.step(1.0 / 60.0, FOCUS_RESPONSE, 1.0);
@@ -436,8 +341,28 @@ mod tests {
     }
 
     #[test]
+    fn focus_does_not_pass_its_target_or_continue_away_after_retargeting() {
+        let mut spring = Spring::from_to(0., 2.);
+        spring.step_focus(1. / 60.);
+        assert!(spring.velocity > 0.);
+        spring.target = 0.;
+        let mut previous = spring.value;
+        for _ in 0..120 {
+            spring.step_focus(1. / 60.);
+            assert!((0.0..=previous).contains(&spring.value));
+            previous = spring.value;
+        }
+        assert_eq!(spring.value, 0.);
+        spring.target = 1.;
+        spring.velocity = 500.;
+        assert!(!spring.step_focus(1. / 60.));
+        assert_eq!(spring.value, 1.);
+        assert_eq!(spring.velocity, 0.);
+    }
+
+    #[test]
     fn large_list_scroll_offset_settles_without_precision_stall() {
-        let mut spring = Spring::new(15640.0, 15680.0);
+        let mut spring = Spring::from_to(15640.0, 15680.0);
         let mut animating = true;
         for _ in 0..120 {
             animating = spring.step(1.0 / 60.0, SCROLL_RESPONSE, 1.0);

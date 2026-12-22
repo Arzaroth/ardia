@@ -13,8 +13,11 @@ pub const STANDARD_WIDGETS: &[&str] = &[
     "TextInput",
     "LiquidGlass",
     "VirtualList",
+    "ScrollView",
+    "Icon",
     "Markdown",
     "TabViewport",
+    "TabThumbnail",
     "NativeSlot",
     "DockArea",
     "WebView",
@@ -70,12 +73,15 @@ impl WidgetEmitter {
     }
 
     pub fn emit_seq(&self, event: &str, payload: &JsonValue) -> Option<u64> {
+        self.post(event, payload, Coalesce::Never)
+    }
+
+    pub(crate) fn post(&self, event: &str, payload: &JsonValue, mode: Coalesce) -> Option<u64> {
         let (_, handler) = self
             .events
             .iter()
             .find(|(name, _)| name.as_ref() == event)?;
-        self.sink
-            .post(self.generation, *handler, payload, Coalesce::Never)
+        self.sink.post(self.generation, *handler, payload, mode)
     }
 }
 

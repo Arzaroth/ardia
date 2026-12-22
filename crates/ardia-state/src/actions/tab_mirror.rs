@@ -6,6 +6,7 @@ use super::*;
 use crate::tab_share::{family_key, has_own_or_shared_page, shares_tabs};
 use list_folders::ListTabs;
 
+mod dedupe;
 mod list_folders;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -284,18 +285,20 @@ impl Tx<'_> {
             self.set_groups(groups);
         }
         let _ = self.edit_tab(a, Topics::TABS, false, |e| {
-            e.window_id = tb.window_id.clone();
+            e.move_to_window(&tb.window_id);
             e.pin = tb.pin.clone();
             e.pinned_url = tb.pinned_url.clone();
+            e.pinned_favicon = tb.pinned_favicon.clone();
             e.pin_key = key_field(a.as_str(), &key);
             if moved && e.page.has_page() && e.page.nav.is_some() && !e.url.is_empty() {
                 e.page.nav = Some(e.url.clone());
             }
         });
         let _ = self.edit_tab(b, Topics::TABS, false, |e| {
-            e.window_id = ta.window_id.clone();
+            e.move_to_window(&ta.window_id);
             e.pin = ta.pin.clone();
             e.pinned_url = ta.pinned_url.clone();
+            e.pinned_favicon = ta.pinned_favicon.clone();
             e.pin_key = key_field(b.as_str(), &key);
         });
         let touched: Vec<SplitId> = self
@@ -514,6 +517,7 @@ impl Tx<'_> {
             let found = same
                 .iter()
                 .find(|m| m.page.has_page())
+                .or_else(|| same.iter().find(|m| m.id == src.id))
                 .or_else(|| same.iter().find(|m| m.url == src.url))
                 .or_else(|| same.first())
                 .map(|m| Arc::clone(m));
@@ -730,18 +734,7 @@ impl Tx<'_> {
             return;
         }
         let groups_by_profile = by_profile(self.s);
-        for (profile, ids) in &groups_by_profile {
-            for id in ids {
-                let Some(w) = self.s.windows.get(id).cloned() else {
-                    continue;
-                };
-                let x = list_section(self.s, &w, profile);
-                if has_duplicates(&x) {
-                    let spec = union(std::slice::from_ref(&x), false);
-                    self.conform_list(id, profile, &spec, Leaving::KeepPages, None);
-                }
-            }
-        }
+        let deduplicated = self.dedupe_lists(prev, &groups_by_profile);
         for (profile, ids) in &groups_by_profile {
             if ids.len() < 2 {
                 continue;
@@ -778,12 +771,16 @@ impl Tx<'_> {
                 .copied()
                 .filter(|i| {
                     let id = &sections[*i].0;
-                    let was = signature(&list_section(prev, &prev.windows[id], profile));
-                    was != sigs[*i]
+                    deduplicated.changed(profile, id)
+                        || signature(&list_section(prev, &prev.windows[id], profile)) != sigs[*i]
                 })
                 .collect();
+            let joined = !turned_on
+                && (0..sections.len())
+                    .filter(|i| !before.contains(i))
+                    .any(|i| dedupe::takes_in(prev, profile, &sections[i].0, &sections[i].1));
             let source = match changed[..] {
-                [only] => Some(only),
+                [only] if !joined => Some(only),
                 _ => None,
             };
             let spec = match source {
@@ -801,7 +798,7 @@ impl Tx<'_> {
                         all.sort_by_key(rank);
                         all
                     } else {
-                        before.clone()
+                        deduplicated.receivers_first(prev, profile, &sections, before.clone())
                     };
                     if !turned_on {
                         ordered.extend((0..sections.len()).filter(|i| !before.contains(i)));
@@ -929,7 +926,7 @@ impl Tx<'_> {
         }
         let moving: HashSet<TabId> = ids.iter().cloned().collect();
         for id in &ids {
-            let _ = self.edit_tab(id, Topics::TABS, false, |e| e.window_id = heir.clone());
+            let _ = self.edit_tab(id, Topics::TABS, false, |e| e.move_to_window(&heir));
         }
         let mut groups = (*self.s.groups).clone();
         let mut regrouped = false;

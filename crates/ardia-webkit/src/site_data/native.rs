@@ -72,22 +72,7 @@ return JSON.stringify(items);"#
     )
 }
 
-pub fn write_script(change: &StorageChange) -> String {
-    let set = serde_json::to_string(&change.set).unwrap_or_else(|_| "[]".into());
-    let remove = serde_json::to_string(&change.remove).unwrap_or_else(|_| "[]".into());
-    format!(
-        r#"const set = JSON.parse({});
-const remove = JSON.parse({});
-let count = 0;
-for (const [key, value] of set) {{
-  try {{ localStorage.setItem(key, value); count++; }} catch {{}}
-}}
-for (const key of remove) {{ localStorage.removeItem(key); count++; }}
-return JSON.stringify(count);"#,
-        serde_json::Value::String(set),
-        serde_json::Value::String(remove)
-    )
-}
+pub use super::write_script;
 
 pub fn root_url(origin: &str) -> Option<String> {
     super::web_origin(origin).map(|o| format!("{o}/"))
@@ -525,29 +510,23 @@ pub fn write_tracked(
             return None;
         }
         let cookie_store = unsafe { store.httpCookieStore() };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
+        let now = super::now_ms() / 1000.0;
         let made: Vec<Retained<NSHTTPCookie>> =
             set.iter().filter_map(|c| http_cookie(c, now)).collect();
         let all = all_cookies(&cookie_store, || {}).await.ok()?;
         if !super::write_allowed(&profile, epoch) || still.as_ref().is_some_and(|still| !still()) {
             return None;
         }
-        let doomed: Vec<&Retained<NSHTTPCookie>> = all
+        let keys: std::collections::HashSet<_> = remove.iter().map(super::cookie_key).collect();
+        let doomed: Vec<_> = all
             .iter()
-            .filter(|cookie| {
-                !partitioned(cookie)
-                    && remove.iter().any(|r| {
-                        r.name == cookie.name().to_string()
-                            && r.domain.to_lowercase() == cookie.domain().to_string().to_lowercase()
-                            && (if r.path.is_empty() { "/" } else { &r.path })
-                                == cookie.path().to_string()
-                    })
+            .filter(|c| {
+                !keys.is_empty()
+                    && !partitioned(c)
+                    && keys.contains(&super::cookie_key(&engine_entry(c)))
             })
             .collect();
-        let removed = doomed.len() as u64;
+        let verifying = !made.is_empty() || !doomed.is_empty();
         let (finished, wait) = oneshot::channel::<()>();
         let finished = RefCell::new(Some(finished));
         let tick = after_each(doomed.len() + made.len(), move || {
@@ -555,9 +534,7 @@ pub fn write_tracked(
                 let _ = finished.send(());
             }
         });
-        if (!doomed.is_empty() || !made.is_empty())
-            && let Some(submitted) = &submitted
-        {
+        if verifying && let Some(submitted) = &submitted {
             submitted();
         }
         for cookie in doomed {
@@ -571,10 +548,16 @@ pub fn write_tracked(
             unsafe { cookie_store.setCookie_completionHandler(cookie, Some(&block)) };
         }
         let _ = wait.await;
-        let result = WebKitWritten {
-            cookies: made.len() as u64,
-            removed,
-            ..WebKitWritten::default()
+        let result = if verifying {
+            let all = all_cookies(&cookie_store, || {}).await.ok()?;
+            let cookies: Vec<_> = all
+                .iter()
+                .filter(|c| !partitioned(c))
+                .map(|c| engine_entry(c))
+                .collect();
+            super::verified_cookie_writes(&set, &remove, &cookies, super::now_ms() / 1000.0)
+        } else {
+            WebKitWritten::default()
         };
         let written = super::write_webkit_storage(
             result,
@@ -1073,11 +1056,10 @@ fn fail_running(key: &ReaderKey) {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "macos")]
     #[test]
     fn native_classes_match_their_protocols() {
         use objc2::ClassType as _;
-        crate::native_audit::assert_conforms(
+        crate::platform::native_audit::assert_conforms(
             super::ReaderDelegate::class(),
             &[c"WKNavigationDelegate"],
         );
@@ -1123,10 +1105,12 @@ mod tests {
         let change = StorageChange {
             set: vec![("k".into(), "v\"x".into())],
             remove: vec!["gone".into()],
+            remove_if: vec![("encryption".into(), "cenc".into())],
         };
         let script = write_script(&change);
         assert!(script.contains(r#"JSON.parse("[[\"k\",\"v\\\"x\"]]")"#));
         assert!(script.contains(r#"JSON.parse("[\"gone\"]")"#));
+        assert!(script.contains(r#"JSON.parse("[[\"encryption\",\"cenc\"]]")"#));
         assert!(read_script().contains("const limit = 2000000;"));
         assert_eq!(
             root_url("https://a.com/x?y").as_deref(),

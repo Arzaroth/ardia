@@ -46,6 +46,13 @@ impl BitOr for Topics {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DownloadChange {
+    #[default]
+    Rows,
+    ProgressOnly,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChangeSet {
     pub topics: Topics,
@@ -60,6 +67,7 @@ pub struct ChangeSet {
     pub in_memory: bool,
     pub page_details_only: bool,
     pub progress_only: bool,
+    pub download_change: DownloadChange,
 }
 
 impl Default for ChangeSet {
@@ -77,6 +85,7 @@ impl Default for ChangeSet {
             in_memory: false,
             page_details_only: false,
             progress_only: false,
+            download_change: DownloadChange::Rows,
         }
     }
 }
@@ -155,6 +164,20 @@ impl ChangeSet {
         if topics.intersects(Topics::SESSION) && !cosmetic {
             self.cosmetic_only = false;
         }
+        if topics.intersects(Topics::DOWNLOADS) {
+            self.download_change = DownloadChange::Rows;
+        }
+    }
+
+    pub(super) fn note_download_progress(&mut self) {
+        if !self.topics.intersects(Topics::DOWNLOADS) {
+            self.download_change = DownloadChange::ProgressOnly;
+        }
+        self.topics = self.topics | Topics::DOWNLOADS;
+    }
+
+    pub fn persists_downloads(&self) -> bool {
+        self.topics.intersects(Topics::DOWNLOADS) && self.download_change == DownloadChange::Rows
     }
 
     pub fn is_empty(&self) -> bool {
@@ -207,6 +230,11 @@ impl ChangeSet {
         if !std::sync::Arc::ptr_eq(&before.groups, &after.groups) {
             self.note(Topics::GROUPS, false);
         }
+        if !std::sync::Arc::ptr_eq(&before.persisted, &after.persisted)
+            && before.persisted.parked_pins != after.persisted.parked_pins
+        {
+            self.note(Topics::PINS, false);
+        }
     }
 
     pub fn touches_tab(&self, id: &str) -> bool {
@@ -225,7 +253,13 @@ impl ChangeSet {
         let first = self.is_empty();
         self.page_details_only = other.page_details_only && (first || self.page_details_only);
         self.progress_only = other.progress_only && (first || self.progress_only);
+        let persists_downloads = self.persists_downloads() || other.persists_downloads();
         self.topics = self.topics | other.topics;
+        self.download_change = if self.topics.intersects(Topics::DOWNLOADS) && !persists_downloads {
+            DownloadChange::ProgressOnly
+        } else {
+            DownloadChange::Rows
+        };
         self.cosmetic_only &= other.cosmetic_only;
         self.in_memory |= other.in_memory;
         extend_unique(&mut self.tabs, &other.tabs);
@@ -233,5 +267,66 @@ impl ChangeSet {
         extend_unique(&mut self.profiles, &other.profiles);
         extend_unique(&mut self.groups, &other.groups);
         extend_unique(&mut self.splits, &other.splits);
+    }
+}
+
+pub(super) fn settle_selection(state: &mut BrowserState, window: &WindowId) -> bool {
+    let Some(w) = state.windows.get(window) else {
+        return false;
+    };
+    if w.chrome.selection.is_empty() && w.chrome.selection_anchor.is_none() {
+        return false;
+    }
+    let profile = w.profile_id.clone();
+    let keep = |id: &TabId| {
+        state.tabs.get(id).is_some_and(|tab| {
+            tab.window_id == *window && tab.profile_id == profile && !tab.live.peek
+        })
+    };
+    if w.chrome.selection_anchor.as_ref() == w.chrome.selection.first()
+        && w.chrome.selection.iter().all(keep)
+    {
+        return false;
+    }
+    let Some(w) = Arc::make_mut(&mut state.windows).get_mut(window) else {
+        return false;
+    };
+    let chrome = &mut Arc::make_mut(w).chrome;
+    retain_selection(&mut chrome.selection, &mut chrome.selection_anchor, keep);
+    true
+}
+
+fn retain_selection<T: Clone>(
+    selection: &mut Vec<T>,
+    anchor: &mut Option<T>,
+    keep: impl FnMut(&T) -> bool,
+) {
+    selection.retain(keep);
+    *anchor = selection.first().cloned();
+}
+
+#[cfg(any(test, kani))]
+fn check_selection(mask: u8) {
+    let mut rows = vec![0u8, 1, 2];
+    let mut anchor = Some(0);
+    retain_selection(&mut rows, &mut anchor, |id| mask & (1 << id) != 0);
+    assert_eq!(anchor, rows.first().copied());
+    assert_eq!(rows.len(), mask.count_ones() as usize);
+    for i in 0..3 {
+        assert_eq!(rows.contains(&i), mask & (1 << i) != 0);
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(5)]
+fn surviving_selection() {
+    check_selection(kani::any::<u8>() & 7);
+}
+
+#[test]
+fn anchor_follows_the_first_survivor() {
+    for mask in 0..8 {
+        check_selection(mask);
     }
 }

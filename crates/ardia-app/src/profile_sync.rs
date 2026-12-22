@@ -58,25 +58,7 @@ fn keep_profile_tabs_pref(store: &ardia_state::BrowserStore, profile: &ProfileId
     }
 }
 
-pub fn haptic_alignment() {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::msg_send;
-        use objc2::runtime::{AnyClass, AnyObject};
-        const ALIGNMENT: isize = 1;
-        const NOW: usize = 1;
-        let Some(class) = AnyClass::get(c"NSHapticFeedbackManager") else {
-            return;
-        };
-        let performer: *mut AnyObject = unsafe { msg_send![class, defaultPerformer] };
-        if performer.is_null() {
-            return;
-        }
-        let _: () = unsafe {
-            msg_send![performer, performFeedbackPattern: ALIGNMENT, performanceTime: NOW]
-        };
-    }
-}
+pub use crate::native_ui::platform::haptic_alignment;
 
 #[cfg(test)]
 mod tests {
@@ -111,13 +93,7 @@ mod tests {
     fn an_open_tabs_choice_moves_the_profile_the_cycle_reads_and_answers_from_its_commit() {
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
         let _scope = crate::control_scope::ControlScope::isolated();
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
+        let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("open-tabs-refused"),
         ));
         let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =

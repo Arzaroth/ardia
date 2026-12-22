@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::look::{Look, Palette};
@@ -22,6 +24,9 @@ use gpui::{
     relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+mod limits;
+mod selection_drag;
 
 actions!(
     ardia_input,
@@ -228,6 +233,10 @@ pub fn focus_input(input: &Entity<TextInput>, window: &mut Window, cx: &mut App)
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 pub fn bindings() -> Vec<KeyBinding> {
+    bindings_for(ardia_state::platform::Platform::current())
+}
+
+pub fn bindings_for(platform: ardia_state::platform::Platform) -> Vec<KeyBinding> {
     let context = Some(CONTEXT);
     let mut list = vec![
         KeyBinding::new("backspace", Backspace, context),
@@ -246,7 +255,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-up", SelectUp, context),
         KeyBinding::new("shift-down", SelectDown, context),
     ];
-    if cfg!(target_os = "macos") {
+    if platform.is_mac() {
         list.extend([
             KeyBinding::new("alt-backspace", DeleteWordLeft, context),
             KeyBinding::new("cmd-backspace", DeleteToStart, context),
@@ -424,26 +433,43 @@ impl InputStyle {
 
 impl Default for InputStyle {
     fn default() -> Self {
+        use crate::primitives::theme_bridge::hsla as ink;
+        use ardia_theme::tokens::{CARET_DARK, DIA_DARK, system::INPUT_SELECTION_HSLA};
+        let (h, s, l, a) = INPUT_SELECTION_HSLA;
         InputStyle {
-            text: hsla(0., 0., 1., 1.),
-            placeholder: hsla(0., 0., 1., 0.53),
-            caret: hsla(0., 0., 1., 1.),
-            selection: hsla(0.6, 0.04, 0.5, 0.7),
+            text: ink(DIA_DARK.command_bar_primary_text),
+            placeholder: ink(DIA_DARK.command_bar_placeholder),
+            caret: ink(CARET_DARK),
+            selection: hsla(h, s, l, a),
             font_size: crate::primitives::tokens::type_size::body(),
             weight: FontWeight::NORMAL,
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PublishedFingerprint {
+    window: u64,
+    text_revision: u64,
+    selection_start: usize,
+    selection_end: usize,
+    substitutions: Substitutions,
+    flags: u8,
+}
+
 pub struct TextInput {
     focus: FocusHandle,
     session: Option<FocusSession>,
     text: String,
+    text_revision: u64,
     selection: Range<usize>,
     reversed: bool,
     granularity: Step,
     inline: InlineText,
     history: UndoHistory,
+    undo_open_run: Option<EditKind>,
+    published_fingerprint: Option<PublishedFingerprint>,
+    cached_shown: Option<(u64, bool, SharedString)>,
     placeholder: SharedString,
     spoken_label: SharedString,
     style: InputStyle,
@@ -465,6 +491,7 @@ struct TextInputOptions {
     passes_idle_history: bool,
     tab_to_next: bool,
     max_len: Option<usize>,
+    accepts: Option<fn(&str) -> bool>,
     substitutions: Substitutions,
 }
 
@@ -501,8 +528,7 @@ impl PasteSession {
 
 #[derive(Default)]
 struct Viewport {
-    layout: Option<ShapedLine>,
-    wrapped: Option<WrappedText>,
+    shape: Option<Rc<InputShape>>,
     bounds: Option<Bounds<Pixels>>,
     x: Pixels,
     y: Pixels,
@@ -512,6 +538,18 @@ struct Viewport {
     swipe: SwipeClaim,
     phased_sources: PhasedSources,
     gesture_bounds: GestureBounds,
+}
+
+impl Viewport {
+    fn layout(&self) -> Option<&ShapedLine> {
+        let shape = self.shape.as_ref()?;
+        shape.line.as_ref().filter(|_| !shape.placeholder)
+    }
+
+    fn wrapped(&self) -> Option<&WrappedText> {
+        let shape = self.shape.as_ref()?;
+        shape.wrapped.as_ref().filter(|_| !shape.placeholder)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -548,6 +586,7 @@ enum PointerDrag {
     #[default]
     Idle,
     Selecting {
+        word_anchor: Option<Range<usize>>,
         position: Option<Point<Pixels>>,
     },
     Pressed {
@@ -721,10 +760,10 @@ impl SwipeClaim {
 }
 
 const TEXT_DRAG_SLOP: f32 = 3.0;
-const EDGE_SCROLL_TICK: Duration = Duration::from_millis(16);
+const EDGE_SCROLL_TICK: Duration = Duration::from_micros(8_333);
 const PASTE_HOLDS_RETURN_FOR: Duration = Duration::from_secs(1);
 const MENU_WAITS_FOR_CLIPBOARD_AT_MOST: Duration = Duration::from_millis(300);
-const EDGE_SCROLL_MAX_STEP: f32 = 40.0;
+const EDGE_SCROLL_MAX_STEP: f32 = 20.0;
 
 fn edge_scroll_step(x: Pixels, left: Pixels, right: Pixels) -> Pixels {
     let outside = if x < left {
@@ -735,7 +774,7 @@ fn edge_scroll_step(x: Pixels, left: Pixels, right: Pixels) -> Pixels {
         return gpui::px(0.);
     };
     let points = f32::from(outside) / crate::scale::current();
-    let step = (points.abs() / 4.).ceil().clamp(1., EDGE_SCROLL_MAX_STEP);
+    let step = (points.abs() / 8.).clamp(0.5, EDGE_SCROLL_MAX_STEP);
     px(step.copysign(points))
 }
 
@@ -743,13 +782,13 @@ pub const MULTILINE_INSET_X: f32 = 1.0;
 
 pub fn text_field_style(look: &Look) -> InputStyle {
     InputStyle {
-        placeholder: look.p.text_tertiary,
+        placeholder: crate::primitives::controls::field_inks(&look.p).placeholder,
         ..InputStyle::themed(look, FieldSurface::Field)
     }
 }
 
 pub fn multiline_text_field(input: &Entity<TextInput>, p: &Palette, invalid: bool) -> gpui::Div {
-    multiline_field_box(p, invalid).child(input.clone())
+    multiline_field_box(input, p, invalid).child(input.clone())
 }
 
 pub const SECURE_BULLET: char = '\u{2022}';
@@ -780,52 +819,16 @@ impl Focusable for TextInput {
     }
 }
 
-fn previous_boundary(text: &str, offset: usize) -> usize {
-    text.grapheme_indices(true)
-        .rev()
-        .find_map(|(index, _)| (index < offset).then_some(index))
-        .unwrap_or(0)
-}
-
-fn next_boundary(text: &str, offset: usize) -> usize {
-    text.grapheme_indices(true)
-        .find_map(|(index, _)| (index > offset).then_some(index))
-        .unwrap_or(text.len())
-}
+pub use super::text_input_wrap::{
+    TextRow, WrappedText, clamp_scroll, decomposed_without_last_scalar, reveal_scroll,
+    visual_target,
+};
+use super::text_input_wrap::{
+    clamp_to_boundary, next_boundary, normalize_newlines, previous_boundary,
+};
 
 fn is_word(piece: &str) -> bool {
     piece.chars().any(char::is_alphanumeric)
-}
-
-pub fn visual_target(
-    leftward: bool,
-    [backward, forward]: [usize; 2],
-    points: [Option<(Pixels, Pixels)>; 3],
-) -> usize {
-    let logical = if leftward { backward } else { forward };
-    let [Some(here), Some(back), Some(ahead)] = points else {
-        return logical;
-    };
-    let lies_toward = |there: (Pixels, Pixels)| {
-        there.1 == here.1
-            && if leftward {
-                there.0 < here.0
-            } else {
-                there.0 > here.0
-            }
-    };
-    match (lies_toward(back), lies_toward(ahead)) {
-        (true, false) => backward,
-        (false, true) => forward,
-        _ => logical,
-    }
-}
-
-pub fn decomposed_without_last_scalar(grapheme: &str) -> Option<String> {
-    use unicode_normalization::UnicodeNormalization;
-    let mut decomposed: Vec<char> = grapheme.nfd().collect();
-    decomposed.pop()?;
-    (!decomposed.is_empty()).then(|| decomposed.into_iter().collect())
 }
 
 pub fn previous_word(text: &str, offset: usize) -> usize {
@@ -864,14 +867,6 @@ fn word_at(text: &str, offset: usize) -> Range<usize> {
         .unwrap_or(offset..offset)
 }
 
-fn clamp_to_boundary(text: &str, offset: usize) -> usize {
-    let mut offset = offset.min(text.len());
-    while offset > 0 && !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
-}
-
 pub fn pasteboard_text(item: &ClipboardItem) -> Option<String> {
     let entries = item.entries();
     entries
@@ -903,6 +898,13 @@ pub struct EngineClipboard(
 );
 
 impl gpui::Global for EngineClipboard {}
+
+type PasteboardRead = futures::future::BoxFuture<'static, Option<String>>;
+
+#[derive(Clone)]
+pub struct PasteboardLater(pub std::sync::Arc<dyn Fn() -> Option<PasteboardRead> + Send + Sync>);
+
+impl gpui::Global for PasteboardLater {}
 
 fn engine_answer_or(
     answer: Option<String>,
@@ -974,225 +976,6 @@ pub fn read_clipboard_text(cx: &mut App, then: impl FnOnce(Option<String>, &mut 
     .detach();
 }
 
-fn normalize_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TextRow {
-    pub start: usize,
-    pub end: usize,
-    pub ends_paragraph: bool,
-    paragraph: usize,
-    start_x: Pixels,
-}
-
-struct Paragraph {
-    base: usize,
-    first_row: usize,
-    line: WrappedLine,
-}
-
-pub struct WrappedText {
-    text: SharedString,
-    paragraphs: Vec<Paragraph>,
-    rows: Vec<TextRow>,
-    line_height: Pixels,
-}
-
-impl WrappedText {
-    pub fn new(
-        text: SharedString,
-        lines: impl IntoIterator<Item = WrappedLine>,
-        line_height: Pixels,
-    ) -> Self {
-        let mut paragraphs = Vec::new();
-        let mut rows: Vec<TextRow> = Vec::new();
-        let mut base = 0;
-        for line in lines {
-            let layout = &line.unwrapped_layout;
-            let breaks: Vec<usize> = line
-                .wrap_boundaries()
-                .iter()
-                .filter_map(|boundary| {
-                    layout
-                        .runs
-                        .get(boundary.run_ix)
-                        .and_then(|run| run.glyphs.get(boundary.glyph_ix))
-                        .map(|glyph| glyph.index)
-                })
-                .collect();
-            let paragraph = paragraphs.len();
-            let first_row = rows.len();
-            let len = line.len();
-            let mut start = 0;
-            for end in breaks.into_iter().chain([len]) {
-                let end = end.clamp(start, len);
-                rows.push(TextRow {
-                    start: base + start,
-                    end: base + end,
-                    ends_paragraph: false,
-                    paragraph,
-                    start_x: layout.x_for_index(start),
-                });
-                start = end;
-            }
-            if let Some(last) = rows.last_mut() {
-                last.ends_paragraph = true;
-            }
-            paragraphs.push(Paragraph {
-                base,
-                first_row,
-                line,
-            });
-            base += len + 1;
-        }
-        WrappedText {
-            text,
-            paragraphs,
-            rows,
-            line_height,
-        }
-    }
-
-    pub fn rows(&self) -> &[TextRow] {
-        &self.rows
-    }
-
-    pub fn line_height(&self) -> Pixels {
-        self.line_height
-    }
-
-    pub fn height(&self) -> Pixels {
-        self.line_height * self.rows.len().max(1) as f32
-    }
-
-    pub fn row_for_index(&self, index: usize) -> usize {
-        self.rows
-            .iter()
-            .position(|row| {
-                index >= row.start && (index < row.end || (index == row.end && row.ends_paragraph))
-            })
-            .unwrap_or(self.rows.len().saturating_sub(1))
-    }
-
-    fn x_in_row(&self, row: &TextRow, index: usize) -> Pixels {
-        let Some(paragraph) = self.paragraphs.get(row.paragraph) else {
-            return px(0.);
-        };
-        let local = index
-            .clamp(row.start, row.end)
-            .saturating_sub(paragraph.base);
-        paragraph.line.unwrapped_layout.x_for_index(local) - row.start_x
-    }
-
-    pub fn position_for_index(&self, index: usize) -> Point<Pixels> {
-        let row_ix = self.row_for_index(index);
-        match self.rows.get(row_ix) {
-            Some(row) => point(self.x_in_row(row, index), self.line_height * row_ix as f32),
-            None => point(px(0.), px(0.)),
-        }
-    }
-
-    pub fn row_caret_range(&self, row_ix: usize) -> Range<usize> {
-        let Some(row) = self.rows.get(row_ix) else {
-            return 0..0;
-        };
-        let last = if row.ends_paragraph || row.end == row.start {
-            row.end
-        } else {
-            previous_boundary(&self.text, row.end).max(row.start)
-        };
-        row.start..last
-    }
-
-    pub fn index_in_row(&self, row_ix: usize, x: Pixels) -> usize {
-        let Some(row) = self.rows.get(row_ix) else {
-            return self.text.len();
-        };
-        let Some(paragraph) = self.paragraphs.get(row.paragraph) else {
-            return row.start;
-        };
-        let local = paragraph
-            .line
-            .unwrapped_layout
-            .closest_index_for_x(x.max(px(0.)) + row.start_x);
-        let range = self.row_caret_range(row_ix);
-        (paragraph.base + local).clamp(range.start, range.end)
-    }
-
-    pub fn index_for_position(&self, position: Point<Pixels>) -> usize {
-        if self.rows.is_empty() {
-            return 0;
-        }
-        let row_ix = if position.y <= px(0.) {
-            0
-        } else {
-            ((position.y / self.line_height).floor() as usize).min(self.rows.len() - 1)
-        };
-        self.index_in_row(row_ix, position.x)
-    }
-
-    pub fn vertical_target(&self, from: usize, goal_x: Pixels, rows: isize) -> usize {
-        let target = self.row_for_index(from) as isize + rows;
-        if target < 0 {
-            0
-        } else if target as usize >= self.rows.len() {
-            self.text.len()
-        } else {
-            self.index_in_row(target as usize, goal_x)
-        }
-    }
-
-    pub fn selection_spans(
-        &self,
-        selection: &Range<usize>,
-    ) -> Vec<(usize, Pixels, Option<Pixels>)> {
-        if selection.is_empty() {
-            return Vec::new();
-        }
-        let last_row = self.rows.len().saturating_sub(1);
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, row)| {
-                let extent = if row.ends_paragraph && ix < last_row {
-                    row.end + 1
-                } else {
-                    row.end
-                };
-                if selection.start >= extent || selection.end <= row.start {
-                    return None;
-                }
-                let left = self.x_in_row(row, selection.start.max(row.start));
-                let right = (selection.end <= row.end).then(|| self.x_in_row(row, selection.end));
-                Some((ix, left, right))
-            })
-            .collect()
-    }
-}
-
-pub fn clamp_scroll(scroll: Pixels, viewport: Pixels, content: Pixels) -> Pixels {
-    scroll.min((content - viewport).max(px(0.))).max(px(0.))
-}
-
-pub fn reveal_scroll(
-    scroll: Pixels,
-    caret_top: Pixels,
-    line_height: Pixels,
-    viewport: Pixels,
-    content: Pixels,
-) -> Pixels {
-    let mut scroll = scroll;
-    if caret_top + line_height > scroll + viewport {
-        scroll = caret_top + line_height - viewport;
-    }
-    if caret_top < scroll {
-        scroll = caret_top;
-    }
-    clamp_scroll(scroll, viewport, content)
-}
-
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         let words = TextServices::get(cx);
@@ -1200,11 +983,15 @@ impl TextInput {
             focus: cx.focus_handle().tab_stop(true),
             session: None,
             text: String::new(),
+            text_revision: 0,
             selection: 0..0,
             reversed: false,
             granularity: Step::Character,
             inline: InlineText::None,
             history: UndoHistory::default(),
+            undo_open_run: None,
+            published_fingerprint: None,
+            cached_shown: None,
             placeholder: placeholder.into(),
             spoken_label: SharedString::default(),
             style: InputStyle::default(),
@@ -1455,20 +1242,43 @@ impl TextInput {
         self
     }
 
-    pub fn set_passes_idle_history(&mut self, passes: bool) {
-        self.options.passes_idle_history = passes;
-    }
-
     fn passes_on_history_key(&self) -> bool {
         self.options.passes_idle_history && self.text.is_empty()
     }
 
-    pub fn set_folds_pasted_lines(&mut self, folds: bool) {
-        self.options.folds_pasted_lines = folds;
+    fn bump_text_revision(&mut self) {
+        self.text_revision = self.text_revision.wrapping_add(1);
+    }
+
+    fn record_history(&mut self, before: impl FnOnce(&Self) -> TextState, kind: EditKind) -> bool {
+        let coalesce = kind != EditKind::Discrete
+            && self.undo_open_run == Some(kind)
+            && self.history.can_undo();
+        let before_state = if coalesce {
+            TextState {
+                text: String::new(),
+                selection: 0..0,
+            }
+        } else {
+            before(self)
+        };
+        let coalesced = self.history.record(before_state, kind);
+        self.undo_open_run = (kind != EditKind::Discrete).then_some(kind);
+        coalesced
+    }
+
+    fn break_history_typing(&mut self) {
+        self.history.break_typing();
+        self.undo_open_run = None;
+    }
+
+    fn clear_history_state(&mut self) {
+        self.history.clear();
+        self.undo_open_run = None;
     }
 
     pub fn clear_history(&mut self) {
-        self.history.clear();
+        self.clear_history_state();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1497,6 +1307,7 @@ impl TextInput {
     fn restore(&mut self, state: TextState, cx: &mut Context<Self>) {
         let deleting = state.text.len() < self.text.len();
         self.text = state.text;
+        self.bump_text_revision();
         self.selection = clamp_to_boundary(&self.text, state.selection.start)
             ..clamp_to_boundary(&self.text, state.selection.end);
         self.finish_edit(deleting, cx);
@@ -1513,12 +1324,13 @@ impl TextInput {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.inline.marked().is_some() {
+        if self.inline.marked().is_some() || !self.history.can_undo() {
             return false;
         }
         let current = self.snapshot();
         match self.history.undo(current) {
             Some(mut previous) => {
+                self.undo_open_run = None;
                 let restored_end = previous.selection.end;
                 previous.selection = restored_end..restored_end;
                 self.restore(previous, cx);
@@ -1529,12 +1341,13 @@ impl TextInput {
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.inline.marked().is_some() {
+        if self.inline.marked().is_some() || !self.history.can_redo() {
             return false;
         }
         let current = self.snapshot();
         match self.history.redo(current) {
             Some(next) => {
+                self.undo_open_run = None;
                 self.restore(next, cx);
                 true
             }
@@ -1613,35 +1426,13 @@ impl TextInput {
         self
     }
 
-    pub fn set_max_len(&mut self, max_len: Option<usize>) {
-        self.options.max_len = max_len;
-    }
-
     pub fn refused_long(&self) -> bool {
         self.refused_long
     }
 
     pub fn reset_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.set_text(text, false, cx);
-        self.history.clear();
-    }
-
-    fn over_max_len(
-        &mut self,
-        replaced: usize,
-        inserted: usize,
-        deleting: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let refused = self.options.max_len.is_some_and(|max_len| {
-            inserted > replaced && self.text.len() - replaced + inserted > max_len
-        });
-        self.refused_long = refused;
-        if refused {
-            cx.emit(InputEvent::Changed { deleting });
-            cx.notify();
-        }
-        refused
+        self.clear_history_state();
     }
 
     pub fn multiline(mut self) -> Self {
@@ -1658,11 +1449,13 @@ impl TextInput {
         self.options.multiline && !self.options.secure
     }
 
-    fn normalized(&self, text: &str) -> String {
+    fn normalized<'a>(&self, text: &'a str) -> Cow<'a, str> {
         if self.wraps() {
             normalize_newlines(text)
+        } else if !text.as_bytes().iter().any(|&b| b == b'\n' || b == b'\r') {
+            Cow::Borrowed(text)
         } else {
-            text.replace(['\n', '\r'], " ")
+            Cow::Owned(text.replace(['\n', '\r'], " "))
         }
     }
 
@@ -1756,19 +1549,24 @@ impl TextInput {
     }
 
     pub fn set_text(&mut self, text: impl Into<String>, select_all: bool, cx: &mut Context<Self>) {
-        let text = self.normalized(&text.into());
+        let raw = text.into();
+        let text = match self.normalized(&raw) {
+            Cow::Borrowed(_) => raw,
+            Cow::Owned(owned) => owned,
+        };
         if self.inline.marked().is_some() && text == self.text {
             return;
         }
         self.paste.cancel();
         if self.session.is_some() && text != self.text {
-            self.history.record(self.snapshot(), EditKind::Discrete);
+            self.record_history(Self::snapshot, EditKind::Discrete);
         } else if self.session.is_none() {
-            self.history.clear();
+            self.clear_history_state();
         }
         self.granularity = Step::Character;
         self.viewport.free_scroll = false;
         self.text = text;
+        self.bump_text_revision();
         self.selection = if select_all {
             0..self.text.len()
         } else {
@@ -1800,9 +1598,14 @@ impl TextInput {
         self.inline = if suffix.is_empty() {
             InlineText::None
         } else {
-            self.text.push_str(&suffix.replace(['\n', '\r'], " "));
+            if !suffix.as_bytes().iter().any(|&b| b == b'\n' || b == b'\r') {
+                self.text.push_str(suffix);
+            } else {
+                self.text.push_str(&suffix.replace(['\n', '\r'], " "));
+            }
             InlineText::Completion
         };
+        self.bump_text_revision();
         self.selection = typed_end..self.text.len();
         self.reversed = false;
         cx.notify();
@@ -1819,7 +1622,7 @@ impl TextInput {
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
-        self.history.break_typing();
+        self.break_history_typing();
         self.inline.dismiss_completion();
         self.selection = 0..self.text.len();
         self.reversed = false;
@@ -1880,24 +1683,33 @@ impl TextInput {
         if start == end && insert.is_empty() {
             return false;
         }
-        if self.over_max_len(end - start, insert.len(), deleting, cx) {
+        if self.over_max_len(end - start, insert.len(), deleting, cx)
+            || self.refuses(start..end, &insert)
+        {
             return false;
         }
         if let Some(kind) = kind {
-            let mut before = self.snapshot();
-            if let Some(marked) = self.inline.marked() {
-                before.text.replace_range(marked.clone(), "");
-                before.selection = marked.start..marked.start;
-            }
             let deletes = insert.is_empty() && self.inline.marked().is_none();
-            if self.inline.marked().is_none() && start < end {
-                before.selection = start..end;
-            }
-            if self.history.record(before, kind) && deletes {
+            let coalesced = self.record_history(
+                |this| {
+                    let mut before = this.snapshot();
+                    if let Some(marked) = this.inline.marked() {
+                        before.text.replace_range(marked.clone(), "");
+                        before.selection = marked.start..marked.start;
+                    }
+                    if this.inline.marked().is_none() && start < end {
+                        before.selection = start..end;
+                    }
+                    before
+                },
+                kind,
+            );
+            if coalesced && deletes {
                 self.history.grow_deleted_span(start..end);
             }
         }
         self.text.replace_range(start..end, &insert);
+        self.bump_text_revision();
         let cursor = start + insert.len();
         self.selection = cursor..cursor;
         self.finish_edit(deleting, cx);
@@ -2129,7 +1941,7 @@ impl TextInput {
                     services
                         .update_spelling_panel(self.text.get(range.clone()).unwrap_or_default());
                 }
-                self.history.break_typing();
+                self.break_history_typing();
                 self.selection = range;
                 self.reversed = false;
                 self.inline.dismiss_completion();
@@ -2148,8 +1960,7 @@ impl TextInput {
 
     fn wrapped_text(&self) -> Option<&WrappedText> {
         self.viewport
-            .wrapped
-            .as_ref()
+            .wrapped()
             .filter(|_| self.wraps() && !self.text.is_empty())
     }
 
@@ -2317,7 +2128,7 @@ impl TextInput {
     }
 
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
-        self.history.break_typing();
+        self.break_history_typing();
         self.granularity = Step::Character;
         self.inline.dismiss_completion();
         self.viewport.goal_x = None;
@@ -2366,7 +2177,7 @@ impl TextInput {
             let at = wrapped.position_for_index(index.min(self.text.len()));
             return Some((at.x, at.y));
         }
-        let line = self.viewport.layout.as_ref()?;
+        let line = self.viewport.layout()?;
         Some((line.x_for_index(self.shown_offset(index)), px(0.)))
     }
 
@@ -2498,19 +2309,42 @@ impl TextInput {
 
     fn paste_clipboard(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(engine) = cx.try_global::<EngineClipboard>().cloned() else {
-            if let Some(text) = clipboard_text(cx) {
+            let later = cx
+                .try_global::<PasteboardLater>()
+                .and_then(|later| (later.0)());
+            if let Some(reading) = later {
+                self.paste_when_ready(reading, None, window, cx);
+            } else if let Some(text) = clipboard_text(cx) {
+                self.paste.cancel();
                 self.insert_pasted(&text, cx);
             }
             return;
         };
-        let mut reading = (engine.0)();
+        self.paste_when_ready((engine.0)(), Some(clipboard_text), window, cx);
+    }
+
+    fn paste_when_ready(
+        &mut self,
+        mut reading: futures::future::LocalBoxFuture<'static, Option<String>>,
+        fallback: Option<fn(&mut App) -> Option<String>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paste = move |input: &mut Self, answer, cx: &mut Context<Self>| {
+            let text = engine_answer_or(answer, || fallback.and_then(|read| read(cx)));
+            if let Some(text) = text {
+                input.insert_pasted(&text, cx);
+            }
+        };
         if let Some(answer) = futures::FutureExt::now_or_never(&mut reading) {
-            self.paste_engine_answer(answer, cx);
+            self.paste.cancel();
+            paste(self, answer, cx);
             return;
         }
+        let engine_paste = fallback.is_some();
         let session = self.paste.begin();
-        let text_before = self.text.clone();
-        let selection_before = self.selection.clone();
+        let revision = self.text_revision;
+        let selection = self.selection.clone();
         cx.spawn_in(window, async move |input, cx| {
             let answer = reading.await;
             input
@@ -2519,10 +2353,12 @@ impl TextInput {
                         return;
                     }
                     let focused = input.focus.is_focused(window);
-                    if focused && input.text == text_before && input.selection == selection_before {
-                        input.paste_engine_answer(answer, cx);
+                    let current = input.text_revision == revision && input.selection == selection;
+                    if focused && current {
+                        paste(input, answer, cx);
                     }
-                    input.release_held_returns(focused, cx);
+                    let inserted = current && input.text_revision != revision;
+                    input.release_held_returns(focused && (engine_paste || inserted), cx);
                 })
                 .ok();
         })
@@ -2537,8 +2373,8 @@ impl TextInput {
                         if !held.is_empty() {
                             input.paste.generation += 1;
                         }
-                        let focused = input.focus.is_focused(window);
-                        input.release_held_returns(focused, cx);
+                        let replay = engine_paste && input.focus.is_focused(window);
+                        input.release_held_returns(replay, cx);
                     }
                 })
                 .ok();
@@ -2546,19 +2382,13 @@ impl TextInput {
         .detach();
     }
 
-    fn release_held_returns(&mut self, focused: bool, cx: &mut Context<Self>) {
+    fn release_held_returns(&mut self, replay: bool, cx: &mut Context<Self>) {
         if let Some(held) = self.paste.held_returns.take()
-            && focused
+            && replay
         {
             for kind in held {
                 self.press_return(kind, cx);
             }
-        }
-    }
-
-    fn paste_engine_answer(&mut self, answer: Option<String>, cx: &mut Context<Self>) {
-        if let Some(text) = engine_answer_or(answer, || clipboard_text(cx)) {
-            self.insert_pasted(&text, cx);
         }
     }
 
@@ -2625,8 +2455,7 @@ impl TextInput {
 
     fn index_for_position(&self, position: Point<Pixels>) -> usize {
         if self.wraps() {
-            let (Some(bounds), Some(wrapped)) =
-                (self.viewport.bounds, self.viewport.wrapped.as_ref())
+            let (Some(bounds), Some(wrapped)) = (self.viewport.bounds, self.viewport.wrapped())
             else {
                 return if self.text.is_empty() {
                     0
@@ -2638,8 +2467,7 @@ impl TextInput {
                 .index_for_position(self.wrapped_local(position, bounds))
                 .min(self.text.len());
         }
-        let (Some(bounds), Some(line)) = (self.viewport.bounds, self.viewport.layout.as_ref())
-        else {
+        let (Some(bounds), Some(line)) = (self.viewport.bounds, self.viewport.layout()) else {
             return self.text.len();
         };
         if self.text.is_empty() {
@@ -2661,8 +2489,7 @@ impl TextInput {
         if self.wraps() {
             return caret;
         }
-        let (Some(bounds), Some(line)) = (self.viewport.bounds, self.viewport.layout.as_ref())
-        else {
+        let (Some(bounds), Some(line)) = (self.viewport.bounds, self.viewport.layout()) else {
             return caret;
         };
         let x = position.x - bounds.left() + self.viewport.x;
@@ -2713,7 +2540,11 @@ impl TextInput {
             2 if self.options.secure => self.select_all_text(cx),
             2 => {
                 let word = self.word_around(self.character_at(event.position));
-                self.history.break_typing();
+                self.break_history_typing();
+                self.pointer.drag = PointerDrag::Selecting {
+                    word_anchor: Some(word.clone()),
+                    position: None,
+                };
                 self.selection = word;
                 self.reversed = false;
                 self.inline.dismiss_completion();
@@ -2722,7 +2553,10 @@ impl TextInput {
             }
             3.. => self.select_all_text(cx),
             _ => {
-                self.pointer.drag = PointerDrag::Selecting { position: None };
+                self.pointer.drag = PointerDrag::Selecting {
+                    word_anchor: None,
+                    position: None,
+                };
                 if event.modifiers.shift {
                     self.select_to(index, cx);
                 } else {
@@ -2733,27 +2567,16 @@ impl TextInput {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        match std::mem::take(&mut self.pointer.drag) {
-            PointerDrag::Selecting { .. } if self.drag_index(event.position) != self.cursor() => {
-                self.select_dragged_to(event.position, cx);
-            }
+        match self.pointer.drag {
+            PointerDrag::Selecting { .. } => self.select_dragged_to(event.position, cx),
             PointerDrag::Pressed { click_index, .. } => self.move_to(click_index, cx),
-            PointerDrag::Dragging { moved, .. } => {
+            PointerDrag::Dragging { ref moved, .. } => {
                 let target = self.index_for_position(event.position);
-                self.finish_text_drag(moved, target, event.modifiers.alt, cx);
+                self.finish_text_drag(moved.clone(), target, event.modifiers.alt, cx);
             }
-            PointerDrag::Idle | PointerDrag::Selecting { .. } => {}
+            PointerDrag::Idle => {}
         }
-    }
-
-    pub fn move_text(
-        &mut self,
-        moved: Range<usize>,
-        target: usize,
-        copy: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.finish_text_drag(moved, target, copy, cx);
+        self.pointer.drag = PointerDrag::Idle;
     }
 
     fn finish_text_drag(
@@ -2775,20 +2598,32 @@ impl TextInput {
         if copy && self.over_max_len(0, piece.len(), false, cx) {
             return;
         }
-        self.history.record(self.snapshot(), EditKind::Discrete);
-        let insert_at = if copy {
-            target
+        let insert_at = if !copy && target > moved.end {
+            target - piece.len()
         } else {
-            self.text.replace_range(moved.clone(), "");
-            if target > moved.end {
-                target - piece.len()
-            } else {
-                target
-            }
+            target
         };
-        self.text.insert_str(insert_at, &piece);
+        let apply = |text: &mut String| {
+            if !copy {
+                text.replace_range(moved, "");
+            }
+            text.insert_str(insert_at, &piece);
+        };
+        if let Some(accepts) = self.options.accepts {
+            let mut next = self.text.clone();
+            apply(&mut next);
+            if !accepts(&next) {
+                return;
+            }
+            self.record_history(Self::snapshot, EditKind::Discrete);
+            self.text = next;
+        } else {
+            self.record_history(Self::snapshot, EditKind::Discrete);
+            apply(&mut self.text);
+        }
+        self.bump_text_revision();
         self.selection = insert_at..insert_at + piece.len();
-        self.history.break_typing();
+        self.break_history_typing();
         self.finish_edit(false, cx);
     }
 
@@ -2839,7 +2674,7 @@ impl TextInput {
             } else {
                 self.word_around(self.character_at(event.position))
             };
-            self.history.break_typing();
+            self.break_history_typing();
             self.selection = word;
             self.reversed = false;
             self.inline.dismiss_completion();
@@ -3012,11 +2847,11 @@ impl TextInput {
 
     fn look_up_request(&self, text: &str) -> LookUp {
         let bounds = self.viewport.bounds.unwrap_or_default();
-        let x = match (&self.viewport.layout, self.wraps()) {
+        let x = match (self.viewport.layout(), self.wraps()) {
             (Some(line), false) => {
                 line.x_for_index(self.shown_offset(self.selection.start)) - self.viewport.x
             }
-            _ => self.viewport.wrapped.as_ref().map_or(px(0.), |wrapped| {
+            _ => self.viewport.wrapped().map_or(px(0.), |wrapped| {
                 wrapped.position_for_index(self.selection.start).x
             }),
         };
@@ -3025,7 +2860,7 @@ impl TextInput {
         } else {
             bounds.size.height
         };
-        let row_top = match (&self.viewport.wrapped, self.wraps()) {
+        let row_top = match (self.viewport.wrapped(), self.wraps()) {
             (Some(wrapped), true) => {
                 wrapped.position_for_index(self.selection.start).y - self.viewport.y
             }
@@ -3040,7 +2875,7 @@ impl TextInput {
     }
 
     fn line_scroll_limit(&self) -> Option<Pixels> {
-        let (bounds, line) = (self.viewport.bounds?, self.viewport.layout.as_ref()?);
+        let (bounds, line) = (self.viewport.bounds?, self.viewport.layout()?);
         let limit = line.width - bounds.size.width + px(2.);
         (limit > px(0.)).then_some(limit)
     }
@@ -3050,8 +2885,7 @@ impl TextInput {
             self.scroll_line(event, cx);
             return;
         }
-        let (Some(bounds), Some(wrapped)) = (self.viewport.bounds, self.viewport.wrapped.as_ref())
-        else {
+        let (Some(bounds), Some(wrapped)) = (self.viewport.bounds, self.viewport.wrapped()) else {
             return;
         };
         let viewport = bounds.size.height;
@@ -3120,31 +2954,6 @@ impl TextInput {
         coasting && event.momentum_phase != gpui::ScrollPhase::None && caret_wants_view
     }
 
-    fn drag_index(&self, position: Point<Pixels>) -> usize {
-        let Some(bounds) = self.viewport.bounds else {
-            return self.index_for_position(position);
-        };
-        let y = self.wrapped_drag_y(position).unwrap_or(position.y);
-        self.index_for_position(point(position.x.clamp(bounds.left(), bounds.right()), y))
-    }
-
-    fn wrapped_drag_y(&self, position: Point<Pixels>) -> Option<Pixels> {
-        let bounds = self.viewport.bounds.filter(|_| self.wraps())?;
-        let last_row_y = (bounds.bottom() - px(1.)).max(bounds.top());
-        Some(position.y.clamp(bounds.top(), last_row_y))
-    }
-
-    fn select_dragged_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let revealing = self.viewport.reveal_caret;
-        self.select_to(self.drag_index(position), cx);
-        if self
-            .wrapped_drag_y(position)
-            .is_some_and(|y| y != position.y)
-        {
-            self.viewport.reveal_caret = revealing;
-        }
-    }
-
     fn end_selection_drag(&mut self) {
         if self.pointer.drag.selecting() {
             self.pointer.drag = PointerDrag::Idle;
@@ -3158,13 +2967,15 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.select_dragged_to(position, cx);
-        let Some(bounds) = self.viewport.bounds.filter(|_| !self.wraps()) else {
+        let Some(step) = self.edge_scroll_toward(position) else {
             return;
         };
-        self.pointer.drag = PointerDrag::Selecting {
-            position: Some(position),
-        };
-        let step = edge_scroll_step(position.x, bounds.left(), bounds.right());
+        if let PointerDrag::Selecting {
+            position: pointer, ..
+        } = &mut self.pointer.drag
+        {
+            *pointer = Some(position);
+        }
         if self.pointer.edge_timer_running || !self.can_edge_scroll(step) {
             return;
         }
@@ -3193,42 +3004,82 @@ impl TextInput {
         self.step_edge_scroll(cx)
     }
 
+    fn edge_scroll_toward(&self, pointer: Point<Pixels>) -> Option<Pixels> {
+        let bounds = self.viewport.bounds?;
+        Some(if self.wraps() {
+            edge_scroll_step(pointer.y, bounds.top(), bounds.bottom())
+        } else {
+            edge_scroll_step(pointer.x, bounds.left(), bounds.right())
+        })
+    }
+
+    fn edge_scroll_limit(&self) -> Option<Pixels> {
+        if !self.wraps() {
+            return self.line_scroll_limit();
+        }
+        let (bounds, wrapped) = (self.viewport.bounds?, self.viewport.wrapped()?);
+        let limit = wrapped.height() - bounds.size.height;
+        (limit > px(0.)).then_some(limit)
+    }
+
+    fn edge_scroll_offset(&self) -> Pixels {
+        if self.wraps() {
+            self.viewport.y
+        } else {
+            self.viewport.x
+        }
+    }
+
     fn can_edge_scroll(&self, step: Pixels) -> bool {
-        let Some(limit) = self.line_scroll_limit() else {
+        let Some(limit) = self.edge_scroll_limit() else {
             return false;
         };
-        (step < px(0.) && self.viewport.x > px(0.)) || (step > px(0.) && self.viewport.x < limit)
+        let offset = self.edge_scroll_offset();
+        (step < px(0.) && offset > px(0.)) || (step > px(0.) && offset < limit)
     }
 
     fn step_edge_scroll(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.wraps() {
-            return false;
-        }
         let PointerDrag::Selecting {
             position: Some(pointer),
+            ..
         } = self.pointer.drag
         else {
             return false;
         };
-        let (Some(bounds), Some(limit)) = (self.viewport.bounds, self.line_scroll_limit()) else {
+        let (Some(step), Some(limit)) =
+            (self.edge_scroll_toward(pointer), self.edge_scroll_limit())
+        else {
             return false;
         };
-        let step = edge_scroll_step(pointer.x, bounds.left(), bounds.right());
-        let next = (self.viewport.x + step).clamp(px(0.), limit);
-        if step == px(0.) || next == self.viewport.x {
+        let offset = self.edge_scroll_offset();
+        let next = (offset + step).clamp(px(0.), limit);
+        if step == px(0.) || next == offset {
             return false;
         }
-        self.viewport.x = next;
-        let edge = if step < px(0.) {
-            bounds.left()
+        if self.wraps() {
+            self.viewport.y = next;
         } else {
-            bounds.right()
-        };
-        self.select_to(self.index_for_position(point(edge, pointer.y)), cx);
+            self.viewport.x = next;
+        }
+        self.select_dragged_to(pointer, cx);
+        cx.notify();
         true
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pointer.drag.selecting() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.drag_select_to(event.position, window, cx);
+            } else {
+                self.end_selection_drag();
+            }
+            return;
+        }
         if event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -3264,6 +3115,9 @@ impl TextInput {
     }
 
     fn utf16_to_offset(&self, utf16: usize) -> usize {
+        if self.text.is_ascii() {
+            return utf16.min(self.text.len());
+        }
         let mut utf8 = 0;
         let mut count = 0;
         for c in self.text.chars() {
@@ -3277,6 +3131,9 @@ impl TextInput {
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
+        if self.text.is_ascii() {
+            return offset.min(self.text.len());
+        }
         let mut utf16 = 0;
         let mut count = 0;
         for c in self.text.chars() {
@@ -3335,12 +3192,16 @@ impl EntityInputHandler for TextInput {
         self.selection = self.range_from_utf16(&range_utf16);
         self.reversed = false;
         self.inline.dismiss_completion();
-        self.history.break_typing();
+        self.break_history_typing();
         cx.notify();
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.text.encode_utf16().count())
+        if self.text.is_ascii() {
+            Some(self.text.len())
+        } else {
+            Some(self.text.encode_utf16().count())
+        }
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -3408,10 +3269,11 @@ impl EntityInputHandler for TextInput {
             return;
         }
         if self.inline.marked().is_none() {
-            self.history.record(self.snapshot(), EditKind::Typing);
+            self.record_history(Self::snapshot, EditKind::Typing);
         }
         let previous_len = self.text.len();
         self.text.replace_range(start..end, new_text);
+        self.bump_text_revision();
         self.inline = if new_text.is_empty() {
             InlineText::None
         } else {
@@ -3460,7 +3322,7 @@ impl EntityInputHandler for TextInput {
                 origin + point(right, start.y + wrapped.line_height()),
             ));
         }
-        let line = self.viewport.layout.as_ref()?;
+        let line = self.viewport.layout()?;
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
@@ -3482,7 +3344,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<usize> {
         let local = self.viewport.bounds?.localize(&point)?;
         if self.wraps() {
-            let wrapped = self.viewport.wrapped.as_ref()?;
+            let wrapped = self.viewport.wrapped()?;
             let index = wrapped
                 .index_for_position(gpui::point(
                     local.x - px(MULTILINE_INSET_X),
@@ -3491,7 +3353,7 @@ impl EntityInputHandler for TextInput {
                 .min(self.text.len());
             return Some(self.offset_to_utf16(index));
         }
-        let line = self.viewport.layout.as_ref()?;
+        let line = self.viewport.layout()?;
         let shown = line.closest_index_for_x(local.x + self.viewport.x);
         Some(self.offset_to_utf16(self.text_offset(shown)))
     }
@@ -3508,15 +3370,38 @@ impl TextInput {
         }
     }
 
-    fn a11y_shown_text(&self) -> String {
-        if self.options.secure {
-            secure_display(&self.text)
-        } else {
-            self.text.clone()
+    fn a11y_shown_text(&mut self) -> SharedString {
+        let secure = self.options.secure;
+        if let Some((rev, was_secure, ref cached)) = self.cached_shown
+            && rev == self.text_revision
+            && was_secure == secure
+        {
+            return cached.clone();
         }
+        let shown = if secure {
+            SharedString::from(secure_display(&self.text))
+        } else if let Some(shape) = &self.viewport.shape
+            && shape.text.as_ref() == self.text
+        {
+            shape.text.clone()
+        } else {
+            SharedString::new(&self.text)
+        };
+        self.cached_shown = Some((self.text_revision, secure, shown.clone()));
+        shown
     }
 
     fn a11y_selection(&self) -> (usize, usize) {
+        let anchor = if self.reversed {
+            self.selection.end
+        } else {
+            self.selection.start
+        };
+        let cursor = self.cursor();
+        if !self.options.secure && self.text.is_ascii() {
+            let len = self.text.len();
+            return (anchor.min(len), cursor.min(len));
+        }
         let chars = |offset: usize| {
             if self.options.secure {
                 self.text
@@ -3528,12 +3413,7 @@ impl TextInput {
                     .map_or(0, |head| head.chars().count())
             }
         };
-        let anchor = if self.reversed {
-            self.selection.end
-        } else {
-            self.selection.start
-        };
-        (chars(anchor), chars(self.cursor()))
+        (chars(anchor), chars(cursor))
     }
 
     fn publish_session(&mut self, focused: bool, window: &Window, cx: &mut Context<Self>) {
@@ -3549,7 +3429,7 @@ impl TextInput {
             }
         } else if self.session.take().is_some() {
             self.paste.cancel();
-            self.history.clear();
+            self.clear_history_state();
             self.pointer.drag = PointerDrag::Idle;
             self.granularity = Step::Character;
             KillBuffer::end_run(cx);
@@ -3557,10 +3437,27 @@ impl TextInput {
         let owner = self.focus_owner();
         let published = editing::focused_field_owner();
         if focused && (active || published.is_none() || published == Some(owner)) {
-            let mut state = self.edit_state();
-            state.window = window.window_handle().window_id().as_u64();
-            editing::publish_focused_field(Some(state));
+            let window_id = window.window_handle().window_id().as_u64();
+            let flags = u8::from(self.history.can_undo())
+                | (u8::from(self.history.can_redo()) << 1)
+                | (u8::from(self.options.secure) << 2)
+                | (u8::from(self.spelling.enabled) << 3);
+            let fp = PublishedFingerprint {
+                window: window_id,
+                text_revision: self.text_revision,
+                selection_start: self.selection.start,
+                selection_end: self.selection.end,
+                substitutions: self.options.substitutions,
+                flags,
+            };
+            if published != Some(owner) || self.published_fingerprint != Some(fp) {
+                let mut state = self.edit_state();
+                state.window = window_id;
+                editing::publish_focused_field(Some(state));
+                self.published_fingerprint = Some(fp);
+            }
         } else if !focused {
+            self.published_fingerprint = None;
             editing::withdraw_focused_field(owner);
         }
         self.refresh_spelling(cx);
@@ -3622,13 +3519,18 @@ impl Render for TextInput {
         } else {
             (self.style.font_size * 1.3).round()
         };
+        let displayed = if self.text.is_empty() {
+            placeholder.clone()
+        } else {
+            shown.clone()
+        };
         let field = div()
             .id("text-input")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .role(role)
             .when(!spoken.is_empty(), |this| this.aria_label(spoken))
-            .aria_value(SharedString::from(shown.clone()))
+            .aria_value(shown.clone())
             .when(!placeholder.is_empty(), |this| {
                 this.aria_placeholder(placeholder)
             })
@@ -3662,9 +3564,14 @@ impl Render for TextInput {
         .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
         .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
         .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-        .on_mouse_move(cx.listener(Self::on_mouse_move))
+        .on_mouse_move(cx.listener(|input, event, window, cx| {
+            if !input.pointer.drag.selecting() {
+                input.on_mouse_move(event, window, cx);
+            }
+        }))
         .on_scroll(cx.listener(Self::on_scroll_wheel))
         .child(InputLine {
+            displayed,
             input: cx.entity(),
             line_height: px(line_height),
             fills_height: wraps,
@@ -3684,8 +3591,18 @@ pub fn styled_runs(
     len: usize,
     marked: Option<Range<usize>>,
     misspelled: &[Range<usize>],
-) -> Vec<TextRun> {
-    let mut cuts = vec![0, len];
+) -> smallvec::SmallVec<[TextRun; 1]> {
+    if len == 0 {
+        return smallvec::SmallVec::new();
+    }
+    if marked.is_none() && misspelled.is_empty() {
+        return smallvec::smallvec![TextRun {
+            len,
+            underline: None,
+            ..base.clone()
+        }];
+    }
+    let mut cuts: smallvec::SmallVec<[usize; 8]> = smallvec::smallvec![0, len];
     for range in marked.iter().chain(misspelled.iter()) {
         cuts.push(range.start.min(len));
         cuts.push(range.end.min(len));
@@ -3721,27 +3638,208 @@ pub fn styled_runs(
         .collect()
 }
 
+struct InputShape {
+    text: SharedString,
+    placeholder: bool,
+    font: gpui::Font,
+    font_size: Pixels,
+    color: Hsla,
+    scale: f32,
+    line_height: Pixels,
+    wrap_width: Option<Pixels>,
+    marked: Option<Range<usize>>,
+    misspelled: Vec<Range<usize>>,
+    line: Option<ShapedLine>,
+    wrapped: Option<WrappedText>,
+}
+
 struct InputLine {
+    displayed: SharedString,
     input: Entity<TextInput>,
     line_height: Pixels,
     fills_height: bool,
 }
 
 struct InputPaint {
-    line: Option<ShapedLine>,
-    wrapped: Option<WrappedText>,
-    selection: Vec<PaintQuad>,
+    shape: Rc<InputShape>,
+    selection: smallvec::SmallVec<[PaintQuad; 1]>,
     caret: Option<PaintQuad>,
     scroll: Pixels,
     scroll_y: Pixels,
 }
 
 impl InputLine {
+    fn shape(&self, input: &TextInput, bounds: Bounds<Pixels>, window: &Window) -> Rc<InputShape> {
+        let placeholder = input.text.is_empty();
+        let style = input.style;
+        let color = if placeholder {
+            style.placeholder
+        } else {
+            style.text
+        };
+        let mut font = window.text_style().font();
+        font.weight = style.weight;
+        let font_size = px(style.font_size);
+        let scale = window.scale_factor();
+        let wrap_width = input
+            .wraps()
+            .then(|| (bounds.size.width - px(MULTILINE_INSET_X) * 2.).max(px(1.)));
+        let styled = !placeholder && !input.options.secure;
+        let marked = input
+            .inline
+            .marked()
+            .cloned()
+            .filter(|range| styled && range.end <= self.displayed.len());
+        let misspelled: &[Range<usize>] = if styled { &input.spelling.ranges } else { &[] };
+        if let Some(shape) = &input.viewport.shape
+            && shape.placeholder == placeholder
+            && shape.text == self.displayed
+            && shape.font == font
+            && shape.font_size == font_size
+            && shape.color == color
+            && shape.scale == scale
+            && shape.line_height == self.line_height
+            && shape.wrap_width == wrap_width
+            && shape.marked == marked
+            && shape.misspelled == misspelled
+            && shape
+                .wrapped
+                .as_ref()
+                .is_none_or(|wrapped| shape.text.is_empty() || !wrapped.paragraphs.is_empty())
+        {
+            return shape.clone();
+        }
+        let text = self.displayed.clone();
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = styled_runs(&run, text.len(), marked.clone(), misspelled);
+        let (line, wrapped) = if let Some(width) = wrap_width {
+            let reused_lines = if !text.is_empty()
+                && marked.is_none()
+                && misspelled.is_empty()
+                && let Some(prev) = &input.viewport.shape
+                && prev.placeholder == placeholder
+                && prev.font == font
+                && prev.font_size == font_size
+                && prev.color == color
+                && prev.scale == scale
+                && prev.line_height == self.line_height
+                && prev.wrap_width == wrap_width
+                && prev.marked.is_none()
+                && prev.misspelled.is_empty()
+                && let Some(prev_wrapped) = &prev.wrapped
+                && !prev_wrapped.paragraphs.is_empty()
+            {
+                let prev_paras = &prev_wrapped.paragraphs;
+                let new_slices: smallvec::SmallVec<[&str; 16]> = text.split('\n').collect();
+                let mut prefix = 0;
+                while prefix < new_slices.len()
+                    && prefix < prev_paras.len()
+                    && prev_paras[prefix].line.text.as_ref() == new_slices[prefix]
+                {
+                    prefix += 1;
+                }
+                let mut suffix = 0;
+                while suffix < new_slices.len() - prefix
+                    && suffix < prev_paras.len() - prefix
+                    && prev_paras[prev_paras.len() - 1 - suffix].line.text.as_ref()
+                        == new_slices[new_slices.len() - 1 - suffix]
+                {
+                    suffix += 1;
+                }
+                if prefix + suffix > 0 {
+                    let mut out: Vec<Rc<WrappedLine>> = Vec::with_capacity(new_slices.len());
+                    for para in &prev_paras[..prefix] {
+                        out.push(para.line.clone());
+                    }
+                    let mut ok = true;
+                    for &slice in &new_slices[prefix..new_slices.len() - suffix] {
+                        let piece_run = TextRun {
+                            len: slice.len(),
+                            ..run.clone()
+                        };
+                        match window.text_system().shape_text(
+                            SharedString::new(slice),
+                            font_size,
+                            std::slice::from_ref(&piece_run),
+                            Some(width),
+                            None,
+                        ) {
+                            Ok(mut shaped) if shaped.len() == 1 => {
+                                out.push(Rc::new(shaped.remove(0)));
+                            }
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        for para in &prev_paras[prev_paras.len() - suffix..] {
+                            out.push(para.line.clone());
+                        }
+                        Some(out)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let wrapped = if let Some(rc_lines) = reused_lines {
+                WrappedText::from_rc_lines(text.clone(), rc_lines, self.line_height)
+            } else {
+                let lines = if text.is_empty() {
+                    Default::default()
+                } else {
+                    window
+                        .text_system()
+                        .shape_text(text.clone(), font_size, &runs, Some(width), None)
+                        .unwrap_or_else(|error| {
+                            log::debug!("text input failed to wrap: {error}");
+                            Default::default()
+                        })
+                };
+                WrappedText::new(text.clone(), lines, self.line_height)
+            };
+            (None, Some(wrapped))
+        } else {
+            let line = (!text.is_empty()).then(|| {
+                window
+                    .text_system()
+                    .shape_line(text.clone(), font_size, &runs, None)
+            });
+            (line, None)
+        };
+        Rc::new(InputShape {
+            text,
+            placeholder,
+            font,
+            font_size,
+            color,
+            scale,
+            line_height: self.line_height,
+            wrap_width,
+            marked,
+            misspelled: misspelled.to_vec(),
+            line,
+            wrapped,
+        })
+    }
+
     fn prepaint_wrapped(
         &self,
         bounds: Bounds<Pixels>,
-        shown: SharedString,
-        runs: &[TextRun],
+        shape: Rc<InputShape>,
+        wrapped: &WrappedText,
         window: &mut Window,
         cx: &mut App,
     ) -> InputPaint {
@@ -3749,25 +3847,6 @@ impl InputLine {
         let style = input.style;
         let focused = input.focus.is_focused(window);
         let inset = px(MULTILINE_INSET_X);
-        let wrap_width = (bounds.size.width - inset * 2.).max(px(1.));
-        let lines = if shown.is_empty() {
-            Default::default()
-        } else {
-            window
-                .text_system()
-                .shape_text(
-                    shown.clone(),
-                    px(style.font_size),
-                    runs,
-                    Some(wrap_width),
-                    None,
-                )
-                .unwrap_or_else(|error| {
-                    log::debug!("text input failed to wrap: {error}");
-                    Default::default()
-                })
-        };
-        let wrapped = WrappedText::new(shown, lines, self.line_height);
         let has_text = !input.text.is_empty();
         let caret_at = if has_text {
             wrapped.position_for_index(input.cursor())
@@ -3812,7 +3891,7 @@ impl InputLine {
                 })
                 .collect()
         } else {
-            Vec::new()
+            smallvec::SmallVec::new()
         };
         let caret_at = match input.pointer.drag.drop_caret().filter(|_| has_text) {
             Some(index) => Some(wrapped.position_for_index(index)),
@@ -3828,8 +3907,7 @@ impl InputLine {
             )
         });
         InputPaint {
-            line: None,
-            wrapped: Some(wrapped),
+            shape,
             selection,
             caret,
             scroll: px(0.),
@@ -3871,50 +3949,13 @@ impl Element for InputLine {
         let input = self.input.read(cx);
         let style = input.style;
         let focused = input.focus.is_focused(window);
-        let (shown, color) = if input.text.is_empty() {
-            let placeholder = if input.options.verbatim_placeholder {
-                input.placeholder.clone()
-            } else {
-                crate::i18n::shared(input.placeholder.clone())
-            };
-            (placeholder, style.placeholder)
-        } else if input.options.secure {
-            (SharedString::from(secure_display(&input.text)), style.text)
-        } else {
-            (SharedString::from(input.text.clone()), style.text)
-        };
-        let mut font = window.text_style().font();
-        font.weight = style.weight;
-        let run = TextRun {
-            len: shown.len(),
-            font,
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let styled = !input.text.is_empty() && !input.options.secure;
-        let marked = input
-            .inline
-            .marked()
-            .cloned()
-            .filter(|marked| styled && marked.end <= shown.len());
-        let misspelled: &[Range<usize>] = if styled { &input.spelling.ranges } else { &[] };
-        let runs = styled_runs(&run, shown.len(), marked, misspelled);
-        if input.wraps() {
-            return self.prepaint_wrapped(bounds, shown, &runs, window, cx);
+        let shape = self.shape(input, bounds, window);
+        if let Some(wrapped) = &shape.wrapped {
+            return self.prepaint_wrapped(bounds, shape.clone(), wrapped, window, cx);
         }
-        let line = if shown.is_empty() {
-            None
-        } else {
-            Some(
-                window
-                    .text_system()
-                    .shape_line(shown, px(style.font_size), &runs, None),
-            )
-        };
+        let line = &shape.line;
         let cursor = input.cursor();
-        let caret_x = match (&line, input.text.is_empty()) {
+        let caret_x = match (line, input.text.is_empty()) {
             (Some(line), false) => line.x_for_index(input.shown_offset(cursor)),
             _ => px(0.),
         };
@@ -3985,8 +4026,7 @@ impl Element for InputLine {
             }),
         };
         InputPaint {
-            line,
-            wrapped: None,
+            shape,
             selection: selection.into_iter().collect(),
             caret,
             scroll,
@@ -4004,7 +4044,8 @@ impl Element for InputLine {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus = self.input.read(cx).focus.clone();
+        let field = self.input.read(cx);
+        let focused = field.focus.is_focused(window);
         let input = self.input.clone();
         window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
             if phase.capture() && input.read(cx).pointer.drag.selecting() {
@@ -4012,31 +4053,37 @@ impl Element for InputLine {
             }
         });
         let input = self.input.clone();
-        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
-            if phase.capture() && SwipeClaim::bounds_a_gesture(event) {
-                input.update(cx, |input, _| {
-                    input.viewport.gesture_bounds.note_in_window()
-                });
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase.capture() && input.read(cx).pointer.drag.selecting() {
+                input.update(cx, |input, cx| input.on_mouse_move(event, window, cx));
             }
         });
-        let input = self.input.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if !phase.capture() || !input.read(cx).pointer.drag.selecting() {
-                return;
-            }
-            input.update(cx, |input, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    input.drag_select_to(event.position, window, cx);
-                } else {
-                    input.end_selection_drag();
+        if !field.wraps()
+            && (focused
+                || field.viewport.swipe != SwipeClaim::Unseen
+                || (!prepaint.shape.placeholder
+                    && prepaint
+                        .shape
+                        .line
+                        .as_ref()
+                        .is_some_and(|line| line.width + px(2.) > bounds.size.width)))
+        {
+            let input = self.input.clone();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                if phase.capture() && SwipeClaim::bounds_a_gesture(event) {
+                    input.update(cx, |input, _| {
+                        input.viewport.gesture_bounds.note_in_window()
+                    });
                 }
             });
-        });
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        }
+        if focused {
+            window.handle_input(
+                &field.focus,
+                ElementInputHandler::new(bounds, self.input.clone()),
+                cx,
+            );
+        }
         let scroll = prepaint.scroll;
         let scroll_y = prepaint.scroll_y;
         let line_height = self.line_height;
@@ -4044,7 +4091,7 @@ impl Element for InputLine {
             for selection in prepaint.selection.drain(..) {
                 window.paint_quad(selection);
             }
-            if let Some(line) = prepaint.line.as_ref() {
+            if let Some(line) = prepaint.shape.line.as_ref() {
                 let painted = line.paint(
                     point(bounds.left() - scroll, bounds.top()),
                     line_height,
@@ -4057,7 +4104,7 @@ impl Element for InputLine {
                     log::debug!("text input failed to paint: {error}");
                 }
             }
-            if let Some(wrapped) = prepaint.wrapped.as_ref() {
+            if let Some(wrapped) = prepaint.shape.wrapped.as_ref() {
                 let left = bounds.left() + px(MULTILINE_INSET_X);
                 let top = bounds.top() - scroll_y;
                 for paragraph in &wrapped.paragraphs {
@@ -4083,11 +4130,20 @@ impl Element for InputLine {
                 window.paint_quad(caret);
             }
         });
-        let line = prepaint.line.take();
-        let wrapped = prepaint.wrapped.take();
+        let viewport = &self.input.read(cx).viewport;
+        if !viewport.reveal_caret
+            && viewport.bounds == Some(bounds)
+            && viewport.x == scroll
+            && viewport.y == scroll_y
+            && viewport
+                .shape
+                .as_ref()
+                .is_some_and(|shape| Rc::ptr_eq(shape, &prepaint.shape))
+        {
+            return;
+        }
         self.input.update(cx, |input, _| {
-            input.viewport.layout = line.filter(|_| !input.text.is_empty());
-            input.viewport.wrapped = wrapped.filter(|_| !input.text.is_empty());
+            input.viewport.shape = Some(prepaint.shape.clone());
             input.viewport.bounds = Some(bounds);
             input.viewport.x = scroll;
             input.viewport.y = scroll_y;
@@ -4128,12 +4184,44 @@ mod tests {
         sized_field(cx, multiline, FIELD_HEIGHT)
     }
 
+    fn field_on(
+        cx: &mut TestAppContext,
+        multiline: bool,
+        platform: ardia_state::platform::Platform,
+    ) -> (Entity<TextInput>, &mut VisualTestContext) {
+        sized_field_on(cx, multiline, FIELD_HEIGHT, platform)
+    }
+
+    fn mac_field(
+        cx: &mut TestAppContext,
+        multiline: bool,
+    ) -> (Entity<TextInput>, &mut VisualTestContext) {
+        field_on(cx, multiline, ardia_state::platform::Platform::Mac)
+    }
+
     fn sized_field(
         cx: &mut TestAppContext,
         multiline: bool,
         height: f32,
     ) -> (Entity<TextInput>, &mut VisualTestContext) {
-        cx.update(|cx| cx.bind_keys(bindings()));
+        sized_field_on(
+            cx,
+            multiline,
+            height,
+            ardia_state::platform::Platform::current(),
+        )
+    }
+
+    fn sized_field_on(
+        cx: &mut TestAppContext,
+        multiline: bool,
+        height: f32,
+        platform: ardia_state::platform::Platform,
+    ) -> (Entity<TextInput>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            cx.clear_key_bindings();
+            cx.bind_keys(bindings_for(platform));
+        });
         let (view, cx) = cx.add_window_view(|_, cx| {
             let input = cx.new(|cx| {
                 let input = TextInput::new("", cx);
@@ -4145,6 +4233,48 @@ mod tests {
         cx.update(|window, cx| focus_input(&input, window, cx));
         cx.run_until_parked();
         (input, cx)
+    }
+
+    #[gpui::test]
+    fn caret_changes_reuse_shaping_but_text_and_style_changes_do_not(cx: &mut TestAppContext) {
+        for multiline in [false, true] {
+            let (input, cx) = field(cx, multiline);
+            type_text(&input, cx, "these words wrap onto more rows");
+            let shape = |cx: &mut VisualTestContext| {
+                input.read_with(cx, |input, _| input.viewport.shape.clone().unwrap())
+            };
+            let initial = shape(cx);
+            assert_eq!(initial.wrapped.is_some(), multiline);
+            input.update(cx, |input, cx| input.move_to(1, cx));
+            cx.run_until_parked();
+            assert!(Rc::ptr_eq(&initial, &shape(cx)));
+            type_text(&input, cx, "these words wrap onto more rows!");
+            let edited = shape(cx);
+            assert!(!Rc::ptr_eq(&initial, &edited));
+            input.update(cx, |input, cx| {
+                let mut style = input.style;
+                style.font_size += 1.;
+                input.set_style(style, cx);
+            });
+            cx.run_until_parked();
+            assert!(!Rc::ptr_eq(&edited, &shape(cx)));
+        }
+    }
+
+    type Answers =
+        std::rc::Rc<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Option<String>>>>>;
+
+    fn engine_clipboard(cx: &mut TestAppContext) -> Answers {
+        let answers: Answers = Default::default();
+        let pending = answers.clone();
+        cx.update(|cx| {
+            cx.set_global(EngineClipboard(std::rc::Rc::new(move || {
+                let (send, receive) = futures::channel::oneshot::channel();
+                pending.borrow_mut().push(send);
+                futures::FutureExt::boxed_local(async move { receive.await.ok().flatten() })
+            })))
+        });
+        answers
     }
 
     fn type_text(input: &Entity<TextInput>, cx: &mut VisualTestContext, text: &str) {
@@ -4316,9 +4446,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn arrows_move_by_visual_line_and_keep_the_goal_x(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, true);
+        let (input, cx) = mac_field(cx, true);
         type_text(&input, cx, "abcdefgh\nab\nabcdefgh");
         input.update(cx, |i, cx| i.move_to(6, cx));
         cx.run_until_parked();
@@ -4341,9 +4470,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn caret_moves_scroll_the_field_and_clicks_land_on_rows(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, true);
+        let (input, cx) = mac_field(cx, true);
         type_text(&input, cx, "1\n2\n3\n4\n5\n6");
         input.update(cx, |i, cx| i.move_to(0, cx));
         cx.run_until_parked();
@@ -4471,7 +4599,7 @@ mod tests {
     fn a_capped_field_refuses_a_drag_copy_past_it_but_still_moves_text(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, true);
         input.update(cx, |i, cx| {
-            i.set_max_len(Some(5));
+            i.options.max_len = Some(5);
             i.set_text("abcd", false, cx);
             i.finish_text_drag(0..2, 4, true, cx);
         });
@@ -4482,10 +4610,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn hex_drags_validate_the_result_and_backspace_can_repair_an_invalid_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = field(cx, true);
+        input.update(cx, |i, cx| {
+            i.options.accepts = Some(crate::theme_editor::hex::hex_draft);
+            i.reset_text("abcdef", cx);
+            i.selection = 0..2;
+            i.finish_text_drag(0..2, 6, true, cx);
+            assert_eq!(i.text(), "abcdef");
+            assert_eq!(i.selection, 0..2);
+            assert!(!i.can_undo());
+            i.reset_text("#abcdef", cx);
+            i.finish_text_drag(0..1, 7, false, cx);
+            assert_eq!(i.text(), "#abcdef");
+            assert!(!i.can_undo());
+            i.finish_text_drag(1..3, 7, false, cx);
+            assert_eq!(i.text(), "#cdefab");
+            i.set_text("abcdefab", false, cx);
+        });
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text_of(&input, cx), "abcdefa");
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text_of(&input, cx), "abcdef");
+    }
+
+    #[gpui::test]
     fn a_refused_case_change_keeps_a_selection_inside_the_text(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, true);
         input.update(cx, |i, cx| {
-            i.set_max_len(Some(3));
+            i.options.max_len = Some(3);
             i.set_text("a\u{130}", false, cx);
             i.selection = 1..3;
             i.change_case(CaseChange::Lower, cx);
@@ -4501,7 +4656,7 @@ mod tests {
     fn a_capped_field_refuses_composed_text_that_would_grow_past_it(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, true);
         input.update(cx, |i, cx| {
-            i.set_max_len(Some(7));
+            i.options.max_len = Some(7);
             i.set_text("ab", false, cx);
         });
         cx.update(|window, cx| {
@@ -4527,7 +4682,7 @@ mod tests {
     #[gpui::test]
     fn a_capped_field_refuses_growing_edits_but_still_deletes(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, true);
-        input.update(cx, |i, _| i.set_max_len(Some(5)));
+        input.update(cx, |i, _| i.options.max_len = Some(5));
         cx.simulate_input("abcdefg");
         assert_eq!(text_of(&input, cx), "abcde");
         assert!(input.read_with(cx, |i, _| i.refused_long()));
@@ -4537,9 +4692,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn typing_undoes_as_one_step_and_redo_brings_it_back(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("hello");
         cx.simulate_keystrokes("left");
         cx.simulate_input("X");
@@ -4560,35 +4714,37 @@ mod tests {
 
     #[gpui::test]
     fn an_empty_field_passes_on_only_the_history_keys_it_cannot_use(cx: &mut TestAppContext) {
-        let (undo, redo) = if cfg!(target_os = "macos") {
-            ("cmd-z", "cmd-shift-z")
-        } else {
-            ("ctrl-z", "ctrl-shift-z")
-        };
-        let (input, cx) = field(cx, false);
-        let passed = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
-        cx.update(|_, cx| {
-            let undos = passed.clone();
-            cx.on_action(move |_: &Undo, _| undos.set((undos.get().0 + 1, undos.get().1)));
-            let redos = passed.clone();
-            cx.on_action(move |_: &Redo, _| redos.set((redos.get().0, redos.get().1 + 1)));
-        });
-        cx.simulate_keystrokes(&format!("{undo} {redo}"));
-        assert_eq!(
-            passed.get(),
-            (0, 0),
-            "an ordinary empty field keeps both keys off tab history"
-        );
-        input.update(cx, |input, _| input.set_passes_idle_history(true));
-        cx.simulate_keystrokes(&format!("{undo} {redo}"));
-        assert_eq!(passed.get(), (1, 1));
-        cx.simulate_input("a");
-        cx.simulate_keystrokes(undo);
-        assert_eq!(text_of(&input, cx), "");
-        cx.simulate_keystrokes(redo);
-        assert_eq!(text_of(&input, cx), "a");
-        cx.simulate_keystrokes(redo);
-        assert_eq!(passed.get(), (1, 1));
+        for platform in ardia_state::platform::Platform::ALL {
+            let (undo, redo) = if platform.is_mac() {
+                ("cmd-z", "cmd-shift-z")
+            } else {
+                ("ctrl-z", "ctrl-shift-z")
+            };
+            let (input, cx) = field_on(cx, false, platform);
+            let passed = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+            cx.update(|_, cx| {
+                let undos = passed.clone();
+                cx.on_action(move |_: &Undo, _| undos.set((undos.get().0 + 1, undos.get().1)));
+                let redos = passed.clone();
+                cx.on_action(move |_: &Redo, _| redos.set((redos.get().0, redos.get().1 + 1)));
+            });
+            cx.simulate_keystrokes(&format!("{undo} {redo}"));
+            assert_eq!(
+                passed.get(),
+                (0, 0),
+                "{platform:?}: an ordinary empty field keeps both keys off tab history"
+            );
+            input.update(cx, |input, _| input.options.passes_idle_history = true);
+            cx.simulate_keystrokes(&format!("{undo} {redo}"));
+            assert_eq!(passed.get(), (1, 1), "{platform:?}");
+            cx.simulate_input("a");
+            cx.simulate_keystrokes(undo);
+            assert_eq!(text_of(&input, cx), "", "{platform:?}");
+            cx.simulate_keystrokes(redo);
+            assert_eq!(text_of(&input, cx), "a", "{platform:?}");
+            cx.simulate_keystrokes(redo);
+            assert_eq!(passed.get(), (1, 1), "{platform:?}");
+        }
     }
 
     #[gpui::test]
@@ -4608,9 +4764,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn text_set_while_editing_can_be_undone(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("query");
         input.update(cx, |i, cx| i.set_text("", false, cx));
         cx.simulate_keystrokes("cmd-z");
@@ -4618,9 +4773,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn emacs_keys_kill_yank_and_transpose(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("hello world");
         cx.simulate_keystrokes("ctrl-a ctrl-f ctrl-f ctrl-f ctrl-f ctrl-f ctrl-k");
         assert_eq!(text_of(&input, cx), "hello");
@@ -4639,9 +4793,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn consecutive_kills_join_in_the_kill_buffer(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, true);
+        let (input, cx) = mac_field(cx, true);
         type_text(&input, cx, "one\ntwo");
         input.update(cx, |i, cx| i.move_to(0, cx));
         cx.simulate_keystrokes("ctrl-k ctrl-k ctrl-k");
@@ -4651,10 +4804,9 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn the_command_bar_folds_pasted_lines(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
-        input.update(cx, |i, _| i.set_folds_pasted_lines(true));
+        let (input, cx) = mac_field(cx, false);
+        input.update(cx, |i, _| i.options.folds_pasted_lines = true);
         cx.write_to_clipboard(ClipboardItem::new_string(
             "  https://exa\nmple.com/a\n".to_owned(),
         ));
@@ -4681,7 +4833,7 @@ mod tests {
             })))
         });
         let (input, cx) = field(cx, false);
-        input.update(cx, |i, _| i.set_folds_pasted_lines(true));
+        input.update(cx, |i, _| i.options.folds_pasted_lines = true);
         cx.write_to_clipboard(ClipboardItem::new_string("from gpui".to_owned()));
         *engine_text.borrow_mut() = Some("  https://exa\nmple.com/a\n".to_owned());
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
@@ -4700,17 +4852,7 @@ mod tests {
 
     #[gpui::test]
     fn url_bar_menus_and_plugins_read_the_engine_clipboard_not_gpuis_own(cx: &mut TestAppContext) {
-        type Answers =
-            std::rc::Rc<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Option<String>>>>>;
-        let answers: Answers = Default::default();
-        let pending = answers.clone();
-        cx.update(|cx| {
-            cx.set_global(EngineClipboard(std::rc::Rc::new(move || {
-                let (send, receive) = futures::channel::oneshot::channel();
-                pending.borrow_mut().push(send);
-                futures::FutureExt::boxed_local(async move { receive.await.ok().flatten() })
-            })))
-        });
+        let answers = engine_clipboard(cx);
         let answer = |answers: &Answers, text: Option<&str>| {
             let send = answers.borrow_mut().remove(0);
             send.send(text.map(str::to_owned)).ok();
@@ -4791,17 +4933,7 @@ mod tests {
 
     #[gpui::test]
     fn a_late_engine_paste_lands_only_in_the_editing_session_that_asked(cx: &mut TestAppContext) {
-        type Answers =
-            std::rc::Rc<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Option<String>>>>>;
-        let answers: Answers = Default::default();
-        let pending = answers.clone();
-        cx.update(|cx| {
-            cx.set_global(EngineClipboard(std::rc::Rc::new(move || {
-                let (send, receive) = futures::channel::oneshot::channel();
-                pending.borrow_mut().push(send);
-                futures::FutureExt::boxed_local(async move { receive.await.ok().flatten() })
-            })))
-        });
+        let answers = engine_clipboard(cx);
         let answer = |answers: &Answers, text: &str| {
             let send = answers.borrow_mut().remove(0);
             send.send(Some(text.to_owned())).ok();
@@ -4845,18 +4977,116 @@ mod tests {
     }
 
     #[gpui::test]
-    fn enter_during_a_pending_paste_submits_the_pasted_text(cx: &mut TestAppContext) {
-        let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::<
-            futures::channel::oneshot::Sender<Option<String>>,
-        >::new()));
-        let pending = answers.clone();
+    fn a_pasteboard_read_off_the_main_thread_lands_only_in_the_field_that_asked(
+        cx: &mut TestAppContext,
+    ) {
+        type Reads = std::sync::Arc<
+            std::sync::Mutex<Vec<futures::channel::oneshot::Sender<Option<String>>>>,
+        >;
+        let reads: Reads = Default::default();
+        let pending = reads.clone();
         cx.update(|cx| {
-            cx.set_global(EngineClipboard(std::rc::Rc::new(move || {
+            cx.set_global(PasteboardLater(std::sync::Arc::new(move || {
                 let (send, receive) = futures::channel::oneshot::channel();
-                pending.borrow_mut().push(send);
-                futures::FutureExt::boxed_local(async move { receive.await.ok().flatten() })
+                pending.lock().ok()?.push(send);
+                Some(futures::FutureExt::boxed(async move {
+                    receive.await.ok().flatten()
+                }))
             })))
         });
+        let answer = |text: &str| {
+            let send = reads.lock().unwrap().remove(0);
+            send.send(Some(text.to_owned())).ok();
+        };
+        let (input, cx) = field(cx, false);
+
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.simulate_input("x");
+        assert!(input.update(cx, |i, cx| i.undo(cx)));
+        answer("stale after undo");
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "");
+
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            text_of(&input, cx),
+            "",
+            "the field does not wait on the read"
+        );
+        answer("from the phone");
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "from the phone");
+
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.simulate_input(" typed");
+        answer("late");
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "from the phone typed");
+
+        let submissions = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = submissions.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&input, move |_, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Submit(_)) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach()
+        });
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+        answer("");
+        cx.run_until_parked();
+        assert_eq!(submissions.get(), 0);
+
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+        cx.executor().advance_clock(PASTE_HOLDS_RETURN_FOR);
+        cx.run_until_parked();
+        answer("too late");
+        cx.run_until_parked();
+        assert_eq!(submissions.get(), 0);
+        assert_eq!(text_of(&input, cx), "from the phone typed");
+
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+        answer(" and pasted");
+        cx.run_until_parked();
+        assert_eq!(submissions.get(), 1);
+        assert_eq!(text_of(&input, cx), "from the phone typed and pasted");
+    }
+
+    #[gpui::test]
+    fn a_synchronous_paste_releases_return_from_an_older_remote_read(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, true);
+        cx.write_to_clipboard(ClipboardItem::new_string("local".to_owned()));
+        for text in ["local", "ready"] {
+            input.update(cx, |i, cx| i.reset_text("", cx));
+            let (send, read) = futures::channel::oneshot::channel();
+            let pending = Box::pin(async move { read.await.ok() });
+            input.update_in(cx, |i, window, cx| {
+                i.paste_when_ready(pending, None, window, cx)
+            });
+            if text == "ready" {
+                cx.update(|_, cx| {
+                    cx.set_global(PasteboardLater(std::sync::Arc::new(|| {
+                        Some(Box::pin(async { Some("ready".to_owned()) }))
+                    })))
+                });
+            }
+            input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+            input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+            assert_eq!(text_of(&input, cx), format!("{text}\n"));
+            send.send("stale".to_owned()).unwrap();
+            cx.run_until_parked();
+            assert_eq!(text_of(&input, cx), format!("{text}\n"));
+        }
+    }
+
+    #[gpui::test]
+    fn enter_during_a_pending_paste_submits_the_pasted_text(cx: &mut TestAppContext) {
+        let answers = engine_clipboard(cx);
         let (input, cx) = field(cx, false);
         let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let seen = submitted.clone();
@@ -4901,6 +5131,22 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(submitted.borrow().last().unwrap(), "from gpui");
 
+        input.update(cx, |i, cx| i.reset_text("", cx));
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.simulate_input("x");
+        let before = submitted.borrow().len();
+        input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+        assert_eq!(submitted.borrow().len(), before);
+        answers
+            .borrow_mut()
+            .remove(0)
+            .send(Some("stale".to_owned()))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(submitted.borrow().len(), before + 1);
+        assert_eq!(submitted.borrow().last().unwrap(), "x");
+        assert_eq!(text_of(&input, cx), "x");
+
         let before = submitted.borrow().len();
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
         input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
@@ -4919,17 +5165,7 @@ mod tests {
     fn return_during_a_pending_paste_in_a_multiline_field_lands_after_the_paste(
         cx: &mut TestAppContext,
     ) {
-        let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::<
-            futures::channel::oneshot::Sender<Option<String>>,
-        >::new()));
-        let pending = answers.clone();
-        cx.update(|cx| {
-            cx.set_global(EngineClipboard(std::rc::Rc::new(move || {
-                let (send, receive) = futures::channel::oneshot::channel();
-                pending.borrow_mut().push(send);
-                futures::FutureExt::boxed_local(async move { receive.await.ok().flatten() })
-            })))
-        });
+        let answers = engine_clipboard(cx);
         let (input, cx) = field(cx, true);
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
         input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
@@ -4953,17 +5189,7 @@ mod tests {
 
     #[gpui::test]
     fn held_returns_replay_in_order_and_never_wait_past_the_limit(cx: &mut TestAppContext) {
-        let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::<
-            futures::channel::oneshot::Sender<Option<String>>,
-        >::new()));
-        let pending = answers.clone();
-        cx.update(|cx| {
-            cx.set_global(EngineClipboard(std::rc::Rc::new(move || {
-                let (send, receive) = futures::channel::oneshot::channel();
-                pending.borrow_mut().push(send);
-                futures::FutureExt::boxed_local(async move { receive.await.ok().flatten() })
-            })))
-        });
+        let answers = engine_clipboard(cx);
         let (input, cx) = field(cx, true);
         input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
         input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
@@ -5075,11 +5301,10 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn right_click_selects_the_word_and_a_guess_replaces_it(cx: &mut TestAppContext) {
         let services = FakeServices::new(Some("spelling.guess:0"));
         cx.update(|cx| TextServices::install(services.clone(), cx));
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         type_text(&input, cx, "a wrold");
         let origin = input.read_with(cx, |i, _| {
             i.viewport.bounds.map(|b| b.origin).unwrap_or_default()
@@ -5116,7 +5341,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn dragging_selected_text_only_shows_a_drop_caret_after_motion(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         type_text(&input, cx, "abcd");
@@ -5178,23 +5402,21 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn dragging_selected_text_moves_it(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         type_text(&input, cx, "ab cd");
-        input.update(cx, |i, cx| i.move_text(0..2, 5, false, cx));
+        input.update(cx, |i, cx| i.finish_text_drag(0..2, 5, false, cx));
         assert_eq!(text_of(&input, cx), " cdab");
         assert_eq!(input.read_with(cx, |i, _| i.selection()), 3..5);
-        input.update(cx, |i, cx| i.move_text(3..5, 0, true, cx));
+        input.update(cx, |i, cx| i.finish_text_drag(3..5, 0, true, cx));
         assert_eq!(text_of(&input, cx), "ab cdab");
         cx.simulate_keystrokes("cmd-z cmd-z");
         assert_eq!(text_of(&input, cx), "ab cd");
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn composition_reports_changes_and_survives_an_echo(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         let changes = std::rc::Rc::new(std::cell::Cell::new(0));
         let seen = changes.clone();
         cx.update(|_, cx| {
@@ -5224,9 +5446,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn home_and_end_scroll_without_moving_the_caret(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("a long line that is wider than the narrow test field");
         cx.run_until_parked();
         let end = input.read_with(cx, |i, _| i.text().len());
@@ -5247,7 +5468,6 @@ mod tests {
         assert_eq!(input.read_with(cx, |i, _| i.viewport.x), px(0.));
     }
 
-    #[cfg(target_os = "macos")]
     const LONG_LINE: &str = "a long line that is wider than the narrow test field";
 
     fn field_bounds(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
@@ -5256,12 +5476,10 @@ mod tests {
             .expect("the field painted")
     }
 
-    #[cfg(target_os = "macos")]
     fn swipe(cx: &mut VisualTestContext, at: Point<Pixels>, x: f32, y: f32) {
         swipe_gesture(cx, at, &[(x, y)]);
     }
 
-    #[cfg(target_os = "macos")]
     fn swipe_gesture(cx: &mut VisualTestContext, at: Point<Pixels>, steps: &[(f32, f32)]) {
         let moves = steps.iter().enumerate().map(|(step, &(x, y))| {
             let phase = if step == 0 {
@@ -5282,13 +5500,11 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[cfg(target_os = "macos")]
     struct SwipeHost {
         input: Entity<TextInput>,
         behind: std::rc::Rc<std::cell::Cell<usize>>,
     }
 
-    #[cfg(target_os = "macos")]
     impl Render for SwipeHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let behind = self.behind.clone();
@@ -5301,13 +5517,11 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     struct RoomyHost {
         input: Entity<TextInput>,
         behind: std::rc::Rc<std::cell::Cell<usize>>,
     }
 
-    #[cfg(target_os = "macos")]
     impl Render for RoomyHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let behind = self.behind.clone();
@@ -5321,7 +5535,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn swipe_host(
         cx: &mut TestAppContext,
     ) -> (
@@ -5343,7 +5556,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_swipe_stays_with_the_axis_it_started_on(cx: &mut TestAppContext) {
         let (input, behind, cx) = swipe_host(cx);
         let at_end = input.read_with(cx, |i, _| i.viewport.x);
@@ -5364,7 +5576,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_swipe_the_text_cannot_follow_latches_onto_the_view_behind(cx: &mut TestAppContext) {
         let (input, behind, cx) = swipe_host(cx);
         let at_end = input.read_with(cx, |i, _| i.viewport.x);
@@ -5394,7 +5605,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn typing_during_a_fling_lets_the_caret_win_over_the_momentum(cx: &mut TestAppContext) {
         let (input, behind, cx) = swipe_host(cx);
         let at_end = input.read_with(cx, |i, _| i.viewport.x);
@@ -5422,7 +5632,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_keystroke_in_the_same_frame_as_momentum_keeps_its_caret_reveal(cx: &mut TestAppContext) {
         let (input, _, cx) = swipe_host(cx);
         let center = field_bounds(&input, cx).center();
@@ -5447,7 +5656,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_taken_swipe_stays_taken_after_the_text_stops_overflowing(cx: &mut TestAppContext) {
         let (input, behind, cx) = swipe_host(cx);
         let center = field_bounds(&input, cx).center();
@@ -5468,7 +5676,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_sideways_swipe_over_text_that_fits_reaches_the_view_behind(cx: &mut TestAppContext) {
         let (input, behind, cx) = swipe_host(cx);
         input.update(cx, |i, cx| i.set_text("short", false, cx));
@@ -5481,7 +5688,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_lost_mouse_up_ends_the_window_wide_drag(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input(LONG_LINE);
@@ -5505,7 +5711,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_new_press_elsewhere_ends_a_drag_whose_release_was_lost(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input(LONG_LINE);
@@ -5529,7 +5734,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn releasing_a_drag_selects_up_to_where_the_button_came_up(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("abcdef");
@@ -5547,7 +5751,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn dragging_past_an_edge_the_text_cannot_scroll_toward_starts_no_timer(
         cx: &mut TestAppContext,
     ) {
@@ -5569,7 +5772,6 @@ mod tests {
         input.read_with(cx, |i, _| assert_eq!(i.pointer.drag, PointerDrag::Idle));
     }
 
-    #[cfg(target_os = "macos")]
     fn hold_for_ticks(cx: &mut VisualTestContext, ticks: usize) {
         for _ in 0..ticks {
             cx.executor().advance_clock(EDGE_SCROLL_TICK);
@@ -5578,7 +5780,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_sideways_swipe_scrolls_a_long_line_without_moving_the_caret(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input(LONG_LINE);
@@ -5602,7 +5803,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn holding_a_selection_drag_past_an_edge_keeps_scrolling(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.update(|window, _| window.activate_window());
@@ -5643,7 +5843,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn letting_go_outside_the_field_stops_the_edge_scroll(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.update(|window, _| window.activate_window());
@@ -5677,7 +5876,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn switching_apps_mid_drag_stops_the_edge_scroll(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.update(|window, _| window.activate_window());
@@ -5711,7 +5909,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_swipe_that_lifts_outside_the_field_leaves_no_claim_for_the_next_one(
         cx: &mut TestAppContext,
     ) {
@@ -5757,7 +5954,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_touch_pan_leaves_later_trackpad_scrolls_moving_the_text(cx: &mut TestAppContext) {
         let (input, behind, cx) = swipe_host(cx);
         let at_end = input.read_with(cx, |i, _| i.viewport.x);
@@ -5807,7 +6003,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn dragging_below_a_wrapping_field_stops_at_its_last_visible_row(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, true);
         type_text(&input, cx, "1\n2\n3\n4\n5\n6");
@@ -5833,7 +6028,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn dragging_below_a_wrapping_field_keeps_a_clipped_last_row_in_place(cx: &mut TestAppContext) {
         let (input, cx) = sized_field(cx, true, 50.);
         type_text(&input, cx, "1\n2\n3\n4\n5\n6");
@@ -5863,8 +6057,106 @@ mod tests {
         assert_eq!(input.read_with(cx, |i, _| i.viewport.y), px(4.));
     }
 
+    const TWELVE_ROWS: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12";
+
+    fn twelve_row_field(cx: &mut TestAppContext) -> (Entity<TextInput>, &mut VisualTestContext) {
+        let (input, cx) = field(cx, true);
+        cx.update(|window, _| window.activate_window());
+        type_text(&input, cx, TWELVE_ROWS);
+        input.update(cx, |i, cx| i.move_to(0, cx));
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |i, _| i.viewport.y), px(0.));
+        (input, cx)
+    }
+
     #[gpui::test]
-    #[cfg(target_os = "macos")]
+    fn holding_a_selection_drag_past_a_wrapping_fields_edges_scrolls_its_rows(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = twelve_row_field(cx);
+        let bounds = field_bounds(&input, cx);
+        let none = gpui::Modifiers::none();
+        let below = point(bounds.left() + px(1.), bounds.bottom() + px(40.));
+        let last_row_start = TWELVE_ROWS.len() - 2;
+        let bottom_scroll = px(18. * 12.) - bounds.size.height;
+
+        cx.simulate_mouse_down(
+            bounds.origin + point(px(1.), px(1.)),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_move(below, MouseButton::Left, none);
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..4);
+
+        hold_for_ticks(cx, 3);
+        assert_eq!(input.read_with(cx, |i, _| i.viewport.y), px(15.));
+        let reached = input.read_with(cx, |i, _| i.selection());
+        assert!(reached.start == 0 && reached.end > 4, "{reached:?}");
+
+        hold_for_ticks(cx, 60);
+        assert_eq!(input.read_with(cx, |i, _| i.viewport.y), bottom_scroll);
+        assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..last_row_start);
+        assert!(!input.read_with(cx, |i, _| i.pointer.edge_timer_running));
+        cx.simulate_mouse_up(below, MouseButton::Left, none);
+        input.update(cx, |i, cx| i.move_to(TWELVE_ROWS.len(), cx));
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |i, _| i.viewport.y), bottom_scroll);
+
+        cx.simulate_mouse_down(
+            point(bounds.left() + px(1.), bounds.bottom() - px(2.)),
+            MouseButton::Left,
+            none,
+        );
+        let above = point(bounds.left() + px(1.), bounds.top() - px(40.));
+        cx.simulate_mouse_move(above, MouseButton::Left, none);
+        hold_for_ticks(cx, 60);
+        assert_eq!(input.read_with(cx, |i, _| i.viewport.y), px(0.));
+        assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..last_row_start);
+        cx.simulate_mouse_up(above, MouseButton::Left, none);
+    }
+
+    #[gpui::test]
+    fn a_wrapping_fields_edge_scroll_speeds_up_with_distance_and_stops_on_release(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = twelve_row_field(cx);
+        let bounds = field_bounds(&input, cx);
+        let none = gpui::Modifiers::none();
+        let near = point(bounds.left() + px(1.), bounds.bottom() + px(8.));
+        let far = point(bounds.left() + px(1.), bounds.bottom() + px(40.));
+
+        cx.simulate_mouse_down(
+            bounds.origin + point(px(1.), px(1.)),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_move(near, MouseButton::Left, none);
+        hold_for_ticks(cx, 2);
+        assert_eq!(input.read_with(cx, |i, _| i.viewport.y), px(2.));
+
+        cx.simulate_mouse_move(far, MouseButton::Left, none);
+        hold_for_ticks(cx, 2);
+        assert_eq!(input.read_with(cx, |i, _| i.viewport.y), px(12.));
+
+        cx.simulate_mouse_up(far, MouseButton::Left, none);
+        cx.run_until_parked();
+        let held = (
+            input.read_with(cx, |i, _| i.viewport.y),
+            input.read_with(cx, |i, _| i.selection()),
+        );
+        hold_for_ticks(cx, 30);
+        assert_eq!(
+            (
+                input.read_with(cx, |i, _| i.viewport.y),
+                input.read_with(cx, |i, _| i.selection()),
+            ),
+            held
+        );
+        assert!(!input.read_with(cx, |i, _| i.pointer.edge_timer_running));
+    }
+
+    #[gpui::test]
     fn a_selection_drag_extends_before_the_next_repaint(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         type_text(&input, cx, "hello world");
@@ -6067,9 +6359,9 @@ mod tests {
         let (left, right) = (gpui::px(100.), gpui::px(300.));
         assert_eq!(edge_scroll_step(gpui::px(200.), left, right), gpui::px(0.));
         assert_eq!(edge_scroll_step(left, left, right), gpui::px(0.));
-        assert_eq!(edge_scroll_step(gpui::px(301.), left, right), gpui::px(1.));
-        assert_eq!(edge_scroll_step(gpui::px(340.), left, right), gpui::px(10.));
-        assert_eq!(edge_scroll_step(gpui::px(60.), left, right), gpui::px(-10.));
+        assert_eq!(edge_scroll_step(gpui::px(301.), left, right), gpui::px(0.5));
+        assert_eq!(edge_scroll_step(gpui::px(340.), left, right), gpui::px(5.));
+        assert_eq!(edge_scroll_step(gpui::px(60.), left, right), gpui::px(-5.));
         assert_eq!(
             edge_scroll_step(gpui::px(2_000.), left, right),
             gpui::px(EDGE_SCROLL_MAX_STEP)
@@ -6077,11 +6369,10 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn substitutions_apply_while_typing_when_turned_on(cx: &mut TestAppContext) {
         let services = FakeServices::new(None);
         cx.update(|cx| TextServices::install(services.clone(), cx));
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("say \"hi\" -- it's");
         assert_eq!(text_of(&input, cx), "say \"hi\" -- it's");
         input.update(cx, |i, cx| {
@@ -6170,6 +6461,11 @@ mod tests {
             underline: None,
             strikethrough: None,
         };
+        let plain = styled_runs(&base, 14, None, &[]);
+        assert!(!plain.spilled());
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].len, 14);
+        assert!(styled_runs(&base, 0, None, &[]).is_empty());
         let runs = styled_runs(&base, 14, Some(0..2), &[6..11, 12..14]);
         let shape: Vec<(usize, Option<bool>)> = runs
             .iter()
@@ -6202,9 +6498,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn typing_over_select_all_undoes_back_to_the_replaced_text(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("abc");
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("x");
@@ -6214,9 +6509,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn composing_in_a_secure_field_replaces_the_provisional_text(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         input.update(cx, |i, cx| i.set_secure(true, cx));
         cx.update(|window, cx| {
             input.update(cx, |i, cx| {
@@ -6231,9 +6525,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn pasting_finder_files_inserts_the_first_file_url(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.write_to_clipboard(ClipboardItem {
             entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
                 vec![
@@ -6247,10 +6540,8 @@ mod tests {
         assert_eq!(text_of(&input, cx), "file:///tmp/a%20b.txt");
     }
 
-    #[cfg(target_os = "macos")]
     struct WordServices;
 
-    #[cfg(target_os = "macos")]
     impl editing::TextFieldServices for WordServices {
         fn show_menu(
             &self,
@@ -6298,10 +6589,9 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn platform_word_stops_drive_word_moves_and_deletes(cx: &mut TestAppContext) {
         cx.update(|cx| TextServices::install(std::sync::Arc::new(WordServices), cx));
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("\u{6211}\u{559C}\u{6D4F}\u{89C8}\u{5668}");
         assert_eq!(input.read_with(cx, |i, _| i.word_around(7)), 6..9);
         cx.simulate_keystrokes("alt-left");
@@ -6318,9 +6608,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn forward_deletes_undo_one_press_at_a_time(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("aa bb cc");
         input.update(cx, |i, cx| i.move_to(0, cx));
         cx.simulate_keystrokes("alt-delete alt-delete");
@@ -6341,9 +6630,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn a_secure_field_moves_by_whole_field_not_words(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         input.update(cx, |i, cx| i.set_secure(true, cx));
         cx.simulate_input("pass word.here");
         cx.simulate_keystrokes("alt-left");
@@ -6402,9 +6690,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn option_backspace_and_option_arrows_walk_url_words(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("https://example.com/path");
         cx.simulate_keystrokes("alt-backspace");
         assert_eq!(text_of(&input, cx), "https://example.com/");
@@ -6420,9 +6707,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn undo_puts_the_caret_after_the_text_it_restores(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("aaaa");
         input.update(cx, |i, cx| i.move_to(1, cx));
         cx.simulate_keystrokes("backspace");
@@ -6437,9 +6723,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn control_backspace_takes_off_one_accent(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("cafe\u{0301}");
         cx.simulate_keystrokes("ctrl-backspace");
         assert_eq!(text_of(&input, cx), "cafe");
@@ -6498,9 +6783,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn line_deletes_with_a_selection_delete_only_the_selection(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("hello brave world");
         input.update(cx, |i, cx| i.select_range(6..11, cx));
         cx.simulate_keystrokes("cmd-backspace");
@@ -6519,9 +6803,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn undoing_a_decomposing_delete_puts_the_caret_after_the_character(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("caf\u{e9}");
         cx.simulate_keystrokes("ctrl-backspace");
         assert_eq!(text_of(&input, cx), "cafe");
@@ -6538,9 +6821,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn smart_cut_undo_puts_the_caret_after_what_it_removed(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("one two three");
         input.update(cx, |i, cx| {
             i.select_range(4..7, cx);
@@ -6583,6 +6865,89 @@ mod tests {
         assert_eq!(selection_of(&input, cx), 7..7);
     }
 
+    fn press_again(cx: &mut VisualTestContext, position: Point<Pixels>, click_count: usize) {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+    }
+
+    #[gpui::test]
+    fn double_click_drag_keeps_the_url_word_when_reversing(cx: &mut TestAppContext) {
+        let _clock = crate::tests::support::SteppedClock::start();
+        let (input, cx) = field(cx, false);
+        input.update(cx, |i, cx| i.set_text("a.b/cd/ef", true, cx));
+        cx.run_until_parked();
+        let bounds = field_bounds(&input, cx);
+        let at = |col: f32| point(bounds.left() + px(CHAR * col), bounds.center().y);
+        let none = gpui::Modifiers::none();
+        let left = MouseButton::Left;
+        cx.simulate_click(at(4.2), none);
+        press_again(cx, at(4.2), 2);
+        assert_eq!(selection_of(&input, cx), 4..6);
+        for (col, expected, cursor) in [
+            (7.2, 4..9, 9),
+            (6.2, 4..7, 7),
+            (5.8, 4..6, 6),
+            (2.2, 0..6, 0),
+        ] {
+            cx.simulate_mouse_move(at(col), left, none);
+            assert_eq!(selection_of(&input, cx), expected);
+            assert_eq!(input.read_with(cx, |i, _| i.cursor()), cursor);
+        }
+        cx.simulate_mouse_up(at(2.2), left, none);
+        cx.simulate_mouse_move(at(8.2), left, none);
+        assert_eq!(selection_of(&input, cx), 0..6);
+    }
+
+    #[gpui::test]
+    fn double_click_drag_uses_the_release_word_without_a_move(cx: &mut TestAppContext) {
+        let _clock = crate::tests::support::SteppedClock::start();
+        let (input, cx) = field(cx, false);
+        type_text(&input, cx, "אב/café");
+        let bounds = field_bounds(&input, cx);
+        let anchor = bounds.center();
+        let none = gpui::Modifiers::none();
+        cx.simulate_click(anchor, none);
+        press_again(cx, anchor, 2);
+        assert_eq!(selection_of(&input, cx), 5..10);
+        cx.simulate_mouse_up(
+            bounds.origin + point(px(2.), px(4.)),
+            MouseButton::Left,
+            none,
+        );
+        assert_eq!(selection_of(&input, cx), 0..10);
+    }
+
+    #[gpui::test]
+    fn single_click_drag_selects_characters_and_triple_click_drag_keeps_all(
+        cx: &mut TestAppContext,
+    ) {
+        let _clock = crate::tests::support::SteppedClock::start();
+        let (input, cx) = field(cx, false);
+        type_text(&input, cx, "one two");
+        let bounds = field_bounds(&input, cx);
+        let at = |col: f32| point(bounds.left() + px(CHAR * col), bounds.center().y);
+        let none = gpui::Modifiers::none();
+        let left = MouseButton::Left;
+        cx.simulate_mouse_down(at(1.), left, none);
+        cx.simulate_mouse_move(at(5.), left, none);
+        cx.simulate_mouse_up(at(5.), left, none);
+        assert_eq!(selection_of(&input, cx), 1..5);
+        cx.simulate_click(at(5.), none);
+        press_again(cx, at(5.), 2);
+        cx.simulate_mouse_up(at(5.), left, none);
+        assert_eq!(selection_of(&input, cx), 4..7);
+        press_again(cx, at(5.), 3);
+        cx.simulate_mouse_move(at(2.), left, none);
+        assert_eq!(selection_of(&input, cx), 0..7);
+        cx.simulate_mouse_up(at(2.), left, none);
+        assert_eq!(selection_of(&input, cx), 0..7);
+    }
+
     #[gpui::test]
     fn clicks_pick_the_word_of_the_character_under_the_pointer(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
@@ -6599,13 +6964,7 @@ mod tests {
         let at_char = |ix: usize| origin + point(lefts[ix] + px(2.), px(4.));
         for (ix, word) in [(8, 0..11), (7, 0..11), (6, 0..11)] {
             cx.simulate_click(at_char(ix), gpui::Modifiers::none());
-            cx.simulate_event(MouseDownEvent {
-                position: at_char(ix),
-                button: MouseButton::Left,
-                modifiers: gpui::Modifiers::none(),
-                click_count: 2,
-                first_mouse: false,
-            });
+            press_again(cx, at_char(ix), 2);
             cx.simulate_event(MouseUpEvent {
                 position: at_char(ix),
                 button: MouseButton::Left,
@@ -6671,9 +7030,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn undoing_a_word_delete_puts_the_caret_after_the_word(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("hello brave world");
         cx.simulate_keystrokes("alt-backspace");
         assert_eq!(text_of(&input, cx), "hello brave ");
@@ -6686,9 +7044,8 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn single_line_fields_move_to_their_ends_on_vertical_keys(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         cx.simulate_input("hello brave world");
         cx.simulate_keystrokes("cmd-up");
         assert_eq!(selection_of(&input, cx), 0..0);

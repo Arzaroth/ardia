@@ -1,9 +1,15 @@
+use std::sync::Arc;
+
+use ardia_app::control_scope::ControlScope;
+use ardia_app::sync_engine::ui_bridge;
+use ardia_app::{AppCoordinator, CoordinatorConfig};
+use ardia_engine::MockBrowserEngine;
 use ardia_state::actions::Action;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{GroupId, ProfileId, TabId};
 use serde_json::{Value, json};
 
-use crate::common::Harness;
+use crate::common::{Harness, fresh_store, pump_until};
 
 fn harness(dir: &std::path::Path) -> Harness {
     let h = Harness::scratch("closes", dir);
@@ -21,11 +27,14 @@ fn work(h: &Harness) -> ProfileId {
     .expect("profile")
 }
 
-fn apply(h: &Harness, ops: Value) -> Value {
-    let answer = h
-        .app
+fn apply_before_pump(h: &Harness, ops: Value) -> Value {
+    h.app
         .answer_control("apply", &json!({ "ops": ops }))
-        .expect("apply answers");
+        .expect("apply answers")
+}
+
+fn apply(h: &Harness, ops: Value) -> Value {
+    let answer = apply_before_pump(h, ops);
     h.pump();
     answer
 }
@@ -256,9 +265,22 @@ fn tab_close_fails_for_a_loaded_pinned_tab_its_dropped_close_never_unloads() {
     );
 }
 
-fn pinned_group_stays_when_a_tab_close_of_its_members_is_asking(op: &str) {
+fn pinned_group_stays_while_closing_tabs(op: &str, folders_ready: bool) {
+    let _scope = ControlScope::isolated();
     let dir = tempfile::tempdir().expect("data dir");
-    let h = harness(dir.path());
+    let engine = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(
+        Arc::new(fresh_store("closes")),
+        engine.clone(),
+        CoordinatorConfig {
+            scratch: true,
+            data_dir: Some(dir.path().to_path_buf()),
+            ..CoordinatorConfig::default()
+        },
+    );
+    let h = Harness { app, engine };
+    h.act(Action::OpenLastWindowOrNew);
+    h.settings(SettingsPatch::new().set("cliControl", true));
     let work = work(&h);
     let tab = opened(&h, &work, json!({}));
     let plain = opened(&h, &work, json!({}));
@@ -270,13 +292,18 @@ fn pinned_group_stays_when_a_tab_close_of_its_members_is_asking(op: &str) {
         })
         .group
         .expect("a pinned group");
+    h.app.start();
+    if folders_ready {
+        pump_until(&h.app, |app| ui_bridge::shared_folders(app).is_some());
+    }
     asks_before_leaving(&h, &tab);
-    let closing = apply(
+    let closing = apply_before_pump(
         &h,
         json!([{"op": "tab.close", "tabs": [tab.as_str(), plain.as_str()]}]),
     );
     assert_eq!(ok(&closing)[tab.as_str()], "asking", "{closing}");
-    let answer = apply(&h, json!([{"op": op, "group": group.as_str()}]));
+    assert_eq!(ui_bridge::shared_folders(&h.app).is_some(), folders_ready);
+    let answer = apply_before_pump(&h, json!([{"op": op, "group": group.as_str()}]));
     assert_eq!(answer["ok"], false, "{answer}");
     assert!(
         answer["error"]["message"]
@@ -285,22 +312,28 @@ fn pinned_group_stays_when_a_tab_close_of_its_members_is_asking(op: &str) {
         "{answer}"
     );
     leaves(&h, &tab, true);
+    pump_until(&h.app, |app| ui_bridge::shared_folders(app).is_some());
     let state = h.state();
     assert!(state.group(group.as_str()).is_some(), "{group} stays");
     for t in [&tab, &plain] {
         let kept = state.tab(t.as_str()).expect("a pinned member stays");
         assert!(!kept.page.has_page(), "{t} only unloaded");
     }
+    let retry = apply(&h, json!([{"op": op, "group": group.as_str()}]));
+    ok(&retry);
+    assert!(h.state().group(group.as_str()).is_none());
 }
 
 #[test]
 fn group_close_fails_when_a_tab_close_of_its_pinned_members_is_asking() {
-    pinned_group_stays_when_a_tab_close_of_its_members_is_asking("group.close");
+    pinned_group_stays_while_closing_tabs("group.close", false);
+    pinned_group_stays_while_closing_tabs("group.close", true);
 }
 
 #[test]
 fn group_delete_fails_when_a_tab_close_of_its_pinned_members_is_asking() {
-    pinned_group_stays_when_a_tab_close_of_its_members_is_asking("group.delete");
+    pinned_group_stays_while_closing_tabs("group.delete", false);
+    pinned_group_stays_while_closing_tabs("group.delete", true);
 }
 
 #[test]
@@ -336,4 +369,69 @@ fn tab_sleep_of_a_pinned_tab_reports_asking_while_its_page_asks_before_leaving()
     let state = h.state();
     let kept = state.tab(pinned.as_str()).expect("a pinned tab stays");
     assert!(!kept.page.has_page(), "{pinned} unloaded");
+}
+
+#[test]
+fn control_profile_name_opens_and_lists_the_same_tabs_as_the_id() {
+    let dir = tempfile::tempdir().expect("data dir");
+    let h = harness(dir.path());
+    let profile = work(&h);
+    let answer = apply(
+        &h,
+        json!([{"op": "open", "urls": ["https://example.org/"], "profile": "work", "activate": false}]),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let tab = TabId::new(answer["results"][0]["tabs"][0].as_str().expect("a tab"));
+    assert_eq!(h.tab_profile(&tab), profile);
+    let list = |given: &str| {
+        h.app
+            .answer_control("tabs.list", &json!({"profile": given}))
+            .expect("tabs.list answers")
+    };
+    let rows = list("Work");
+    assert_eq!(rows, list(profile.as_str()));
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == tab.as_str())
+    );
+    let group = apply(
+        &h,
+        json!([{"op":"group.create","name":"Reading","profile":"Work","tabs":[tab.as_str()]}]),
+    );
+    assert_eq!(group["ok"], true, "{group}");
+    let workspace = |given: &str| {
+        h.app
+            .answer_control("workspace", &json!({"profile": given}))
+            .expect("workspace answers")
+    };
+    let tree = workspace("work");
+    assert_eq!(tree, workspace(profile.as_str()));
+    assert_eq!(tree["windows"][0]["spaces"][0]["profile"], profile.as_str());
+}
+
+#[test]
+fn control_profile_name_rejects_private_ids_before_group_lookup() {
+    let dir = tempfile::tempdir().expect("data dir");
+    let h = harness(dir.path());
+    h.app.run_command("newIncognitoWindow", None).unwrap();
+    h.pump();
+    let window = &h.windows(ardia_state::windows::WindowKind::Incognito)[0];
+    let private = h.tab_profile(&h.active(window));
+    assert!(private.is_incognito());
+    let answer = apply(
+        &h,
+        json!([{"op":"open","urls":["https://example.org/"],"profile":private.as_str(),"group":"Reading"}]),
+    );
+    assert_eq!(answer["error"]["code"], "no_window", "{answer}");
+    assert_eq!(
+        answer["error"]["message"],
+        format!("Operation 0 (open): There's no profile {private}.")
+    );
+    let error = h
+        .app
+        .answer_control("workspace", &json!({"profile":private.as_str()}))
+        .unwrap_err();
+    assert_eq!(error.code, "no_window");
 }

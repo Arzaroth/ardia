@@ -5,7 +5,7 @@ use gpui::{SharedString, TestAppContext, WindowHandle};
 use serde_json::json;
 
 use super::support::{
-    click_selector as click, default_profile as profile, open_settings as settings,
+    OpenWindow, click_selector as click, default_profile as profile, open_settings as settings,
     send_settings_command as send, shown,
 };
 use crate::UiHost;
@@ -17,9 +17,229 @@ use crate::settings::rows::Pane;
 use crate::settings::subpages::{Detail, Sheet};
 
 fn detail(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>) -> Option<Detail> {
-    handle
-        .read_with(cx, |view, _| view.detail().cloned())
-        .expect("open")
+    handle.read_view(cx, |view, _| view.detail().cloned())
+}
+
+#[gpui::test]
+fn settings_advanced_keeps_program_grants_accessible_without_the_cli(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    host.set_settings_value(
+        SettingsQuery::ControlApprovals,
+        json!({
+            "approvals": [{"key":"k1", "name":"Example", "signedBy":"Not signed"}],
+            "doorbell":true
+        }),
+    );
+    click(cx, handle.into(), "settings-pane:Advanced");
+    assert!(shown(cx, handle.into(), "approval:k1"));
+    send(cx, handle, "settings:sub:approval:revoke:k1");
+    assert!(
+        host.settings_calls()
+            .contains(&SettingsCall::RevokeApproval("k1".into()))
+    );
+    host.set_settings_value(
+        SettingsQuery::ControlApprovals,
+        json!({"problem":"Unreadable", "doorbell":true}),
+    );
+    handle.update(cx, |_, _, cx| cx.notify()).unwrap();
+    cx.run_until_parked();
+    assert!(shown(cx, handle.into(), "allowed-programs"));
+}
+
+#[gpui::test]
+fn settings_content_scrolls_under_a_fixed_toolbar(cx: &mut TestAppContext) {
+    let (_host, handle) = settings(cx);
+    let scroll = handle.read_with(cx, |view, _| view.scroll.clone()).unwrap();
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let toolbar = visual.debug_bounds("settings-toolbar").unwrap();
+    let content = visual.debug_bounds("settings-content").unwrap();
+    assert_eq!(toolbar.top(), content.top());
+    scroll.set_offset(gpui::point(gpui::px(0.), -toolbar.size.height));
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(scroll.offset().y < gpui::px(0.));
+    assert_eq!(visual.debug_bounds("settings-toolbar"), Some(toolbar));
+}
+
+#[gpui::test]
+fn linked_rows_paint_their_own_inner_corners_on_hover(cx: &mut TestAppContext) {
+    use crate::primitives::tokens::{THICK_HAIRLINE, radius, space, spacing};
+    use crate::scale::px;
+
+    let _clock = super::support::SteppedClock::start();
+    let (_host, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Tabs");
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    for selector in ["settings-open:media", "settings-open:links"] {
+        let row = visual.debug_bounds(selector).expect("linked row");
+        visual.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        visual.run_until_parked();
+        crate::sidebar::motion_clock::advance(super::support::CLICK_REACH);
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let inset = spacing(space::XS);
+            let expected = row.inset(px(inset)).scale(scale);
+            let scene = window.rendered_scene().flatten_groups();
+            let inner = px(radius::card() - THICK_HAIRLINE - inset).scale(scale);
+            let corners = expected.inset(gpui::ScaledPixels(1.));
+            let mut seen = [false; 4];
+            for fill in scene.quads.iter().filter(|q| q.bounds == expected) {
+                let radii = fill.corner_radii;
+                let samples = [
+                    (corners.origin, radii.top_left),
+                    (corners.top_right(), radii.top_right),
+                    (corners.bottom_left(), radii.bottom_left),
+                    (corners.bottom_right(), radii.bottom_right),
+                ];
+                for (index, (point, radius)) in samples.into_iter().enumerate() {
+                    if fill.content_mask.bounds.contains(&point) {
+                        assert_eq!(radius, inner, "{selector} at {point:?}");
+                        seen[index] = true;
+                    }
+                }
+            }
+            assert_eq!(seen, [true; 4], "{selector}");
+        });
+    }
+}
+
+fn click_collection_add(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>) {
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let card = visual
+        .debug_bounds("collection-card")
+        .expect("settings card");
+    let button = visual.debug_bounds("collection-add").expect("add action");
+    assert!(card.contains(&button.origin) && card.contains(&button.bottom_right()));
+    visual.simulate_click(button.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn settings_nested_preferences_share_history_and_search_destinations(cx: &mut TestAppContext) {
+    use crate::settings::subpages::Preferences;
+    let (_host, handle) = settings(cx);
+    for (pane, link, page, row) in [
+        (
+            "settings-pane:Tabs",
+            "settings-open:media",
+            Preferences::Media,
+            "tabs.autoPictureInPicture",
+        ),
+        (
+            "settings-pane:Tabs",
+            "settings-open:links",
+            Preferences::Links,
+            "tabs.openLinksInLittleArdia",
+        ),
+        (
+            "settings-pane:Appearance",
+            "settings-open:toolbar",
+            Preferences::Toolbar,
+            "appearance.addressBar",
+        ),
+        (
+            "settings-pane:Shortcuts",
+            "settings-open:clicks",
+            Preferences::Clicks,
+            "shortcuts.peekModifier",
+        ),
+        (
+            "settings-pane:Tabs",
+            "settings-open:switchingTabs",
+            Preferences::SwitchingTabs,
+            "appearance.ctrlTab",
+        ),
+    ] {
+        click(cx, handle.into(), pane);
+        click(cx, handle.into(), link);
+        let expected = Some(Detail::Preferences(page));
+        assert_eq!(detail(cx, handle), expected);
+        click(cx, handle.into(), "settings-back");
+        assert_eq!(detail(cx, handle), None);
+        click(cx, handle.into(), "settings-forward");
+        assert_eq!(detail(cx, handle), expected);
+        click(cx, handle.into(), "settings-back");
+        handle
+            .update(cx, |view, _, cx| view.reveal(row, cx))
+            .expect("open");
+        cx.run_until_parked();
+        assert_eq!(detail(cx, handle), expected);
+    }
+}
+
+#[gpui::test]
+fn settings_native_menu_toggles_checked_and_unchecked_confirmations(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let original = host.store().snapshot().settings.warn_before_quitting;
+    host.set_menu_pick(Some(Some("0".into())));
+    for checked in [original, !original] {
+        click(cx, handle.into(), "checklist:general.askBefore");
+        let items = host
+            .take_calls()
+            .into_iter()
+            .find_map(|call| match call {
+                crate::HostCall::ShowMenu(items) => Some(items),
+                _ => None,
+            })
+            .expect("native confirmation menu");
+        assert_eq!(items.len(), crate::settings::rows::ASK_BEFORE.len());
+        assert_eq!(items[0].checked, checked);
+        assert_eq!(
+            host.store().snapshot().settings.warn_before_quitting,
+            !checked
+        );
+        assert!(!shown(cx, handle.into(), "select-panel"));
+    }
+}
+
+#[gpui::test]
+fn settings_confirmations_toggle_independently_without_closing_the_menu(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let original = host.store().snapshot().settings.clone();
+    click(cx, handle.into(), "checklist:general.askBefore");
+    {
+        use crate::primitives::tokens::{THICK_HAIRLINE, line_height, space, spacing};
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        let panel = visual.debug_bounds("select-panel").expect("open checklist");
+        let check = visual
+            .debug_bounds("select-choice-2:check")
+            .expect("leading check");
+        let text = visual
+            .debug_bounds("select-choice-2:title")
+            .expect("checked title");
+        let unchecked = visual
+            .debug_bounds("select-choice-0:title")
+            .expect("unchecked title");
+        assert!(check.right() <= text.left());
+        assert_eq!(text.left(), unchecked.left());
+        let row = line_height::body() + spacing(space::M);
+        let padding = spacing(space::XS) + THICK_HAIRLINE;
+        assert!(
+            panel.size.height <= crate::scale::px(row * 5. + padding * 2.),
+            "{panel:?}"
+        );
+    }
+    cx.simulate_keystrokes(handle.into(), "home enter");
+    cx.run_until_parked();
+    let changed = host.store().snapshot().settings.clone();
+    assert_ne!(changed.warn_before_quitting, original.warn_before_quitting);
+    assert_eq!(
+        changed.warn_before_closing_window,
+        original.warn_before_closing_window
+    );
+    assert!(shown(cx, handle.into(), "select-panel"));
+    cx.simulate_keystrokes(handle.into(), "home enter escape");
+    cx.run_until_parked();
+    assert_eq!(
+        host.store().snapshot().settings.warn_before_quitting,
+        original.warn_before_quitting
+    );
+    assert!(!shown(cx, handle.into(), "select-panel"));
 }
 
 #[gpui::test]
@@ -69,9 +289,7 @@ fn unlocking_lists_passwords_and_a_click_opens_the_sheet(cx: &mut TestAppContext
     send(cx, handle, "settings:sub:open:sites");
     send(cx, handle, "settings:sub:open:passwords");
     click(cx, handle.into(), "password:0");
-    let sheet = handle
-        .read_with(cx, |view, _| view.sub.sheet.clone())
-        .expect("open");
+    let sheet = handle.read_view(cx, |view, _| view.sub.sheet.clone());
     match sheet {
         Some(Sheet::Password {
             saved, revealed, ..
@@ -121,17 +339,15 @@ fn the_passwords_search_clears_when_settings_is_left_and_reopened(cx: &mut TestA
     cx.simulate_input(handle.into(), "git");
     cx.run_until_parked();
     let query = |cx: &mut TestAppContext| {
-        handle
-            .read_with(cx, |view, cx| {
-                (
-                    view.sub.query.clone(),
-                    view.sub
-                        .search
-                        .as_ref()
-                        .map(|search| search.read(cx).text().to_owned()),
-                )
-            })
-            .expect("open")
+        handle.read_view(cx, |view, cx| {
+            (
+                view.sub.query.clone(),
+                view.sub
+                    .search
+                    .as_ref()
+                    .map(|search| search.read(cx).text().to_owned()),
+            )
+        })
     };
     assert_eq!(query(cx), ("git".to_owned(), Some("git".to_owned())));
     activate(cx, browser);
@@ -177,19 +393,15 @@ fn a_password_that_arrives_after_relocking_is_dropped(cx: &mut TestAppContext) {
     let (host, handle, profile) = open_unlocked_password_sheet(cx);
     host.reply_to_settings("RevealPassword", json!({"password": "hunter2"}));
     let command = SharedString::from("settings:sub:password:0");
-    handle
-        .update(cx, |view, window, cx| {
-            view.handle(Msg::Command(command), window, cx)
-        })
-        .expect("open");
+    handle.with_view(cx, |view, window, cx| {
+        view.handle(Msg::Command(command), window, cx)
+    });
     host.set_settings_value(SettingsQuery::PasswordsUnlocked(profile), json!(false));
     cx.run_until_parked();
-    let revealed = handle
-        .read_with(cx, |view, _| match &view.sub.sheet {
-            Some(Sheet::Password { revealed, .. }) => revealed.clone(),
-            _ => None,
-        })
-        .expect("open");
+    let revealed = handle.read_view(cx, |view, _| match &view.sub.sheet {
+        Some(Sheet::Password { revealed, .. }) => revealed.clone(),
+        _ => None,
+    });
     assert_eq!(revealed, None);
 }
 
@@ -219,32 +431,28 @@ fn a_reveal_for_one_profile_never_fills_another_profiles_sheet(cx: &mut TestAppC
         json!({"password": "first-profile-secret"}),
     );
     let command = SharedString::from("settings:sub:password:0");
-    handle
-        .update(cx, |view, window, cx| {
-            view.handle(Msg::Command(command), window, cx);
-            let saved = match &view.sub.sheet {
-                Some(Sheet::Password { saved, .. }) => saved.clone(),
-                other => panic!("a password sheet, got {other:?}"),
-            };
-            view.profile = Some(other.clone());
-            view.sub.sheet = Some(Sheet::Password {
-                profile: other.clone(),
-                saved,
-                revealed: None,
-                shown: false,
-                editing: false,
-                busy: false,
-                error: None,
-            });
-        })
-        .expect("open");
+    handle.with_view(cx, |view, window, cx| {
+        view.handle(Msg::Command(command), window, cx);
+        let saved = match &view.sub.sheet {
+            Some(Sheet::Password { saved, .. }) => saved.clone(),
+            other => panic!("a password sheet, got {other:?}"),
+        };
+        view.profile = Some(other.clone());
+        view.sub.sheet = Some(Sheet::Password {
+            profile: other.clone(),
+            saved,
+            revealed: None,
+            shown: false,
+            editing: false,
+            busy: false,
+            error: None,
+        });
+    });
     cx.run_until_parked();
-    let revealed = handle
-        .read_with(cx, |view, _| match &view.sub.sheet {
-            Some(Sheet::Password { revealed, .. }) => revealed.clone(),
-            _ => None,
-        })
-        .expect("open");
+    let revealed = handle.read_view(cx, |view, _| match &view.sub.sheet {
+        Some(Sheet::Password { revealed, .. }) => revealed.clone(),
+        _ => None,
+    });
     assert_eq!(revealed, None);
 }
 
@@ -253,21 +461,17 @@ fn a_reveal_for_a_closed_sheet_never_fills_the_reopened_one(cx: &mut TestAppCont
     let (host, handle, _) = open_unlocked_password_sheet(cx);
     host.reply_to_settings("RevealPassword", json!({"password": "stale"}));
     let command = SharedString::from("settings:sub:password:0");
-    handle
-        .update(cx, |view, window, cx| {
-            view.handle(Msg::Command(command), window, cx);
-            let reopened = view.sub.sheet.clone();
-            view.handle(Msg::Command("settings:sub:sheetClose".into()), window, cx);
-            view.sub.sheet = reopened;
-        })
-        .expect("open");
+    handle.with_view(cx, |view, window, cx| {
+        view.handle(Msg::Command(command), window, cx);
+        let reopened = view.sub.sheet.clone();
+        view.handle(Msg::Command("settings:sub:sheetClose".into()), window, cx);
+        view.sub.sheet = reopened;
+    });
     cx.run_until_parked();
-    let revealed = handle
-        .read_with(cx, |view, _| match &view.sub.sheet {
-            Some(Sheet::Password { revealed, .. }) => revealed.clone(),
-            _ => None,
-        })
-        .expect("open");
+    let revealed = handle.read_view(cx, |view, _| match &view.sub.sheet {
+        Some(Sheet::Password { revealed, .. }) => revealed.clone(),
+        _ => None,
+    });
     assert_eq!(revealed, None);
 }
 
@@ -301,9 +505,7 @@ fn site_pages_set_permissions_and_clear_data(cx: &mut TestAppContext) {
         kind: "location".into(),
         value: "allow".into(),
     }));
-    let status = handle
-        .read_with(cx, |view, _| view.sub.site_status.clone())
-        .expect("open");
+    let status = handle.read_view(cx, |view, _| view.sub.site_status.clone());
     assert_eq!(
         status,
         Some((
@@ -316,21 +518,17 @@ fn site_pages_set_permissions_and_clear_data(cx: &mut TestAppContext) {
 #[gpui::test]
 fn custom_search_engines_add_validate_and_delete(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
-    click(cx, handle.into(), "settings-pane:Profiles");
+    click(cx, handle.into(), "settings-open:search");
     send(cx, handle, crate::settings::subpages::OPEN_OTHER_ENGINES);
     assert_eq!(detail(cx, handle), Some(Detail::OtherEngines));
-    send(cx, handle, "settings:sub:engine:new");
+    click_collection_add(cx, handle);
     send(cx, handle, "settings:sub:sheetSave");
-    let error = handle
-        .read_with(cx, |view, _| match &view.sub.sheet {
-            Some(Sheet::Engine { error, .. }) => error.clone(),
-            _ => None,
-        })
-        .expect("open");
+    let error = handle.read_view(cx, |view, _| match &view.sub.sheet {
+        Some(Sheet::Engine { error, .. }) => error.clone(),
+        _ => None,
+    });
     assert_eq!(error.as_deref(), Some("Enter a name."));
-    let fields = handle
-        .read_with(cx, |view, _| view.sub.fields.clone())
-        .expect("open");
+    let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
     let texts = ["Docs", "d", "https://docs.rs/releases/search?query=%s"];
     for (field, text) in fields.iter().zip(texts) {
         cx.update(|cx| field.update(cx, |input, cx| input.set_text(text, false, cx)));
@@ -359,36 +557,30 @@ fn custom_search_engines_add_validate_and_delete(cx: &mut TestAppContext) {
 #[gpui::test]
 fn custom_site_searches_add_edit_delete_without_changing_default_engines(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
-    click(cx, handle.into(), "settings-pane:Profiles");
+    click(cx, handle.into(), "settings-open:search");
     send(cx, handle, crate::settings::subpages::OPEN_SITE_SEARCH);
     assert_eq!(detail(cx, handle), Some(Detail::SiteSearch));
-    send(cx, handle, "settings:sub:siteSearch:new");
+    click_collection_add(cx, handle);
     send(cx, handle, "settings:sub:sheetSave");
-    let error = handle
-        .read_with(cx, |view, _| match &view.sub.sheet {
-            Some(Sheet::SiteSearch { error, .. }) => error.clone(),
-            _ => None,
-        })
-        .expect("open");
+    let error = handle.read_view(cx, |view, _| match &view.sub.sheet {
+        Some(Sheet::SiteSearch { error, .. }) => error.clone(),
+        _ => None,
+    });
     assert_eq!(error.as_deref(), Some("Enter a name."));
-    let fields = handle
-        .read_with(cx, |view, _| view.sub.fields.clone())
-        .expect("open");
+    let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
     assert_eq!(fields.len(), 4);
     let invalid = ["Prshv", "prshv", "https://prshv.com/search?q=%s", "nope"];
     for (field, text) in fields.iter().zip(invalid) {
         cx.update(|cx| field.update(cx, |input, cx| input.set_text(text, false, cx)));
     }
     send(cx, handle, "settings:sub:sheetSave");
-    let color_err = handle
-        .read_with(cx, |view, _| match &view.sub.sheet {
-            Some(Sheet::SiteSearch { error, .. }) => error.clone(),
-            _ => None,
-        })
-        .expect("open");
+    let color_err = handle.read_view(cx, |view, _| match &view.sub.sheet {
+        Some(Sheet::SiteSearch { error, .. }) => error.clone(),
+        _ => None,
+    });
     assert_eq!(
         color_err.as_deref(),
-        Some("Enter a hex colour like #D97757.")
+        Some("Enter a hex color like #D97757.")
     );
 
     cx.update(|cx| fields[3].update(cx, |input, cx| input.set_text("#6366f1", false, cx)));
@@ -405,9 +597,7 @@ fn custom_site_searches_add_edit_delete_without_changing_default_engines(cx: &mu
 
     let id = snap.settings.custom_site_searches[0].id.clone();
     send(cx, handle, &format!("settings:sub:siteSearch:edit:{id}"));
-    let edit_fields = handle
-        .read_with(cx, |view, _| view.sub.fields.clone())
-        .expect("open");
+    let edit_fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
     cx.update(|cx| edit_fields[1].update(cx, |input, cx| input.set_text("p", false, cx)));
     send(cx, handle, "settings:sub:sheetSave");
     assert_eq!(
@@ -433,7 +623,7 @@ fn addresses_save_through_the_sheet(cx: &mut TestAppContext) {
     host.set_settings_value(SettingsQuery::Addresses(profile), json!({"addresses": []}));
     click(cx, handle.into(), "settings-pane:Profiles");
     send(cx, handle, crate::settings::subpages::OPEN_ADDRESSES);
-    send(cx, handle, "settings:sub:address:new");
+    click_collection_add(cx, handle);
     let fields = handle
         .read_with(cx, |view, _| view.sub.fields.clone())
         .expect("open");
@@ -463,9 +653,7 @@ fn extensions_list_in_profiles_and_open_their_page(cx: &mut TestAppContext) {
             "fromWebStore": true, "mayModify": true, "permissions": ["storage"]}]}),
     );
     click(cx, handle.into(), "settings-pane:Profiles");
-    handle
-        .update(cx, |view, _, cx| view.reveal("profiles.extensions", cx))
-        .expect("open");
+    handle.with_view(cx, |view, _, cx| view.reveal("profiles.extensions", cx));
     cx.run_until_parked();
     assert!(shown(cx, handle.into(), "extension:abc"));
     send(cx, handle, "settings:sub:open:extension:abc");
@@ -491,9 +679,7 @@ fn export_bookmarks_reports_where_it_saved(cx: &mut TestAppContext) {
     click(cx, handle.into(), "settings-pane:Profiles");
     assert!(shown(cx, handle.into(), "button:profiles.exportBookmarks"));
     send(cx, handle, crate::settings::subpages::EXPORT_BOOKMARKS);
-    let status = handle
-        .read_with(cx, |view, _| view.sub.bookmarks_status.clone())
-        .expect("open");
+    let status = handle.read_view(cx, |view, _| view.sub.bookmarks_status.clone());
     assert_eq!(
         status.as_deref(),
         Some("Saved “Ardia Bookmarks.html” to “Documents”.")
@@ -570,6 +756,176 @@ fn content_blocking_toggles_and_filter_lists_drive_the_blocker(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn filter_lists_and_try_again_update_when_blocker_answers_on_site_topic(cx: &mut TestAppContext) {
+    use crate::host_data::HostTopics;
+    use crate::site::model::{
+        BlockerList, BlockerStats, ContentBlockerCommand, ContentBlockerView,
+    };
+
+    let (host, handle) = settings(cx);
+    host.refuse_settings("ReadUserFilters", "uBlock Origin isn't answering");
+    host.set_content_blocker(Some(ContentBlockerView {
+        stats: BlockerStats {
+            error: Some("the call timed out".into()),
+            ..BlockerStats::default()
+        },
+        ..ContentBlockerView::default()
+    }));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    assert_eq!(detail(cx, handle), Some(Detail::FilterLists));
+    assert!(shown(cx, handle.into(), "blocker-retry-button"));
+    assert!(!shown(cx, handle.into(), "check:list:easylist"));
+
+    let refreshes_before = blocker_calls(&host)
+        .iter()
+        .filter(|call| matches!(call, ContentBlockerCommand::Refresh))
+        .count();
+    host.reply_to_settings("ReadUserFilters", json!("example.com##.ad"));
+    click(cx, handle.into(), "blocker-retry-button");
+    let refreshes_after = blocker_calls(&host)
+        .iter()
+        .filter(|call| matches!(call, ContentBlockerCommand::Refresh))
+        .count();
+    assert!(refreshes_after > refreshes_before);
+
+    host.set_content_blocker(Some(ContentBlockerView {
+        enabled: true,
+        version: "1.77.4".into(),
+        lists: vec![BlockerList {
+            id: "easylist".into(),
+            title: "EasyList".into(),
+            category: "ads".into(),
+            enabled: true,
+            default_on: true,
+            filters: 70,
+            failed: false,
+        }],
+        allowed_hosts: Vec::new(),
+        stats: BlockerStats {
+            ready: true,
+            enabled: true,
+            network_filters: 70,
+            cosmetic_filters: 5,
+            error: None,
+        },
+    }));
+    host.signal().emit(HostTopics::SITE);
+
+    assert!(!shown(cx, handle.into(), "blocker-retry-button"));
+    assert!(shown(cx, handle.into(), "check:list:easylist"));
+    let loaded = handle.read_view(cx, |view, _| {
+        view.sub
+            .filters_loaded
+            .as_ref()
+            .map(|(_, text)| text.clone())
+    });
+    assert_eq!(loaded.as_deref(), Some("example.com##.ad"));
+}
+
+#[gpui::test]
+fn settings_opened_on_an_unanswering_blocker_asks_it_again_once(cx: &mut TestAppContext) {
+    use crate::site::model::{BlockerStats, ContentBlockerCommand, ContentBlockerView};
+
+    cx.update(crate::bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    host.open_window(WindowKind::Main, Some("https://example.com"))
+        .expect("a main window");
+    host.set_content_blocker(Some(ContentBlockerView {
+        stats: BlockerStats {
+            error: Some("the launch read timed out".into()),
+            ..BlockerStats::default()
+        },
+        ..ContentBlockerView::default()
+    }));
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = super::support::settings_window(cx, shared);
+    cx.run_until_parked();
+    let refreshes = |host: &MockUiHost| {
+        blocker_calls(host)
+            .iter()
+            .filter(|call| matches!(call, ContentBlockerCommand::Refresh))
+            .count()
+    };
+    assert_eq!(
+        refreshes(&host),
+        1,
+        "a reopened Settings asks uBlock Origin again"
+    );
+    handle.update(cx, |_, _, cx| cx.notify()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(refreshes(&host), 1, "redraws never ask again on their own");
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    assert!(shown(cx, handle.into(), "blocker-retry-button"));
+    let after_opening_lists = refreshes(&host);
+    handle.update(cx, |_, _, cx| cx.notify()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        refreshes(&host),
+        after_opening_lists,
+        "redraws of Filter lists never ask again on their own"
+    );
+}
+
+#[gpui::test]
+fn general_content_blocking_updates_when_initial_blocker_load_answers(cx: &mut TestAppContext) {
+    use crate::host_data::HostTopics;
+    use crate::site::model::{
+        BlockerList, BlockerStats, ContentBlockerCommand, ContentBlockerView,
+    };
+
+    let (host, handle) = settings(cx);
+    assert!(shown(cx, handle.into(), "toggle:general.blockAds"));
+    assert!(
+        blocker_calls(&host).contains(&ContentBlockerCommand::Refresh),
+        "opening General asks for blocker state"
+    );
+    let calls_before = blocker_calls(&host).len();
+    click(cx, handle.into(), "toggle:general.blockAds");
+    assert_eq!(
+        blocker_calls(&host).len(),
+        calls_before,
+        "disabled toggle does not dispatch before uBlock Origin answers"
+    );
+
+    host.set_content_blocker(Some(ContentBlockerView {
+        enabled: true,
+        version: "1.77.4".into(),
+        lists: vec![BlockerList {
+            id: "easylist".into(),
+            title: "EasyList".into(),
+            category: "ads".into(),
+            enabled: false,
+            default_on: true,
+            filters: 70,
+            failed: false,
+        }],
+        allowed_hosts: Vec::new(),
+        stats: BlockerStats {
+            ready: true,
+            enabled: true,
+            ..BlockerStats::default()
+        },
+    }));
+    host.signal().emit(HostTopics::SITE);
+    assert!(shown(cx, handle.into(), "toggle:general.blockAds"));
+    click(cx, handle.into(), "toggle:general.blockAds");
+    assert!(
+        blocker_calls(&host).contains(&ContentBlockerCommand::SetListEnabled {
+            id: "easylist".into(),
+            enabled: true,
+        })
+    );
+}
+
+#[gpui::test]
 fn crash_details_show_the_identity_and_reset_it(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     host.set_settings_value(
@@ -585,9 +941,7 @@ fn crash_details_show_the_identity_and_reset_it(cx: &mut TestAppContext) {
     assert_eq!(detail(cx, handle), Some(Detail::CrashDetails));
     click(cx, handle.into(), "identity-reset");
     click(cx, handle.into(), "reset-confirm");
-    let sheet = handle
-        .read_with(cx, |view, _| view.sub.sheet.clone())
-        .expect("open");
+    let sheet = handle.read_view(cx, |view, _| view.sub.sheet.clone());
     let name = crate::report::identity::anonymous_identity("fresh-id").name;
     assert_eq!(sheet, Some(Sheet::ResetId { done: Some(name) }));
     assert!(
@@ -626,28 +980,24 @@ fn crash_details_show_a_running_watch_and_stop_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_extension_search_engine_shows_the_controlling_row(cx: &mut TestAppContext) {
+fn search_controls_target_the_profile_that_owns_the_extension(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
+    let (owner, _) = open_second_profile_window(&host, cx);
     host.dispatch(ardia_state::Action::UpdateSettings {
         patch: ardia_state::settings::SettingsPatch::new().set(
             "extensionSearchEngines",
-            json!([{"profile": "p", "extensionId": "ext1", "extensionName": "Bing Plus",
+            json!([{"profile": owner.as_str(), "extensionId": "ext1", "extensionName": "Bing Plus",
                 "name": "Bing", "keyword": "b", "url": "https://bing.com/?q=%s", "isDefault": true}]),
         ),
         from_sync: false,
     });
     click(cx, handle.into(), "settings-pane:Profiles");
-    handle
-        .update(cx, |view, _, cx| view.reveal("profiles.searchEngine", cx))
-        .expect("open");
+    handle.with_view(cx, |view, _, cx| view.reveal("profiles.searchEngine", cx));
     cx.run_until_parked();
-    assert!(shown(
-        cx,
-        handle.into(),
-        "setting:profiles.searchControlled"
-    ));
-    send(cx, handle, "settings:sub:ext:enable:false:ext1");
-    let profile = profile(&host);
+    assert!(shown(cx, handle.into(), "setting:general.searchControlled"));
+    assert_ne!(profile(&host), owner);
+    send(cx, handle, "settings:sub:searchController:disable");
+    let profile = owner;
     assert!(
         host.settings_calls()
             .contains(&SettingsCall::SetExtensionEnabled {
@@ -700,9 +1050,7 @@ fn shown_profile(
     cx: &mut TestAppContext,
     handle: WindowHandle<SettingsWindowView>,
 ) -> Option<ardia_state::ProfileId> {
-    handle
-        .read_with(cx, |view, _| crate::settings::panes::selected_profile(view))
-        .expect("open")
+    handle.read_view(cx, |view, _| crate::settings::panes::selected_profile(view))
 }
 
 #[gpui::test]
@@ -800,12 +1148,10 @@ fn revealed_sheet_then_focus_work(
     click(cx, handle.into(), "password:0");
     focus(&host, cx, &work_window);
     assert_eq!(shown_profile(cx, handle), Some(work));
-    let revealed = handle
-        .read_with(cx, |view, _| match &view.sub.sheet {
-            Some(Sheet::Password { revealed, .. }) => revealed.clone(),
-            _ => None,
-        })
-        .expect("open");
+    let revealed = handle.read_view(cx, |view, _| match &view.sub.sheet {
+        Some(Sheet::Password { revealed, .. }) => revealed.clone(),
+        _ => None,
+    });
     assert_eq!(revealed.as_deref(), Some("hunter2"));
     (host, handle, opener)
 }
@@ -853,6 +1199,41 @@ fn saving_an_edit_updates_the_opening_profiles_password(cx: &mut TestAppContext)
         })
         .collect();
     assert_eq!(updated, vec![opener]);
+}
+
+#[gpui::test]
+fn bundled_content_blocker_detail_options_open_filter_lists(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let first = profile(&host);
+    let blocker = crate::settings::destination::BUNDLED_CONTENT_BLOCKER_ID;
+    host.set_settings_value(
+        SettingsQuery::Extensions(first.clone()),
+        json!({"extensions": [{
+            "id": blocker,
+            "name": "uBlock Origin",
+            "version": "1.77.4.43",
+            "enabled": true,
+            "location": "HELIUM_COMPONENT",
+            "optionsUrl": format!("chrome-extension://{blocker}/dashboard.html"),
+            "mayModify": true
+        }]}),
+    );
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, &format!("settings:profile:{first}"));
+    send(
+        cx,
+        handle,
+        &format!("settings:sub:open:extension:{blocker}"),
+    );
+    let tabs_before = host.store().snapshot().tabs.len();
+    click(cx, handle.into(), "ext-options-open");
+    cx.run_until_parked();
+    assert_eq!(host.store().snapshot().tabs.len(), tabs_before);
+    assert_eq!(
+        handle.read_with(cx, |v, _| v.pane()).expect("open"),
+        Pane::General
+    );
+    assert_eq!(detail(cx, handle), Some(Detail::FilterLists));
 }
 
 #[gpui::test]
@@ -952,9 +1333,7 @@ fn extension_links_open_in_settings_profile_and_create_window_when_missing(
     focus(&host, cx, &work_window);
     send(cx, handle, "settings:back");
     send(cx, handle, &format!("settings:profile:{first}"));
-    handle
-        .update(cx, |view, _, cx| view.reveal("profiles.webStore", cx))
-        .expect("open");
+    handle.with_view(cx, |view, _, cx| view.reveal("profiles.webStore", cx));
     cx.run_until_parked();
     click(cx, handle.into(), "button:profiles.webStore");
 
@@ -998,4 +1377,46 @@ fn a_site_zoom_reset_asks_for_the_default_instead_of_sending_a_level(cx: &mut Te
         profile,
         host: "maps.example".into(),
     }));
+}
+
+#[gpui::test]
+fn a_checkbox_row_caption_lines_up_with_the_checkbox_label(cx: &mut TestAppContext) {
+    use crate::site::model::{BlockerList, BlockerStats, ContentBlockerView};
+    let (host, handle) = settings(cx);
+    host.set_content_blocker(Some(ContentBlockerView {
+        enabled: true,
+        version: "1.60".into(),
+        lists: vec![BlockerList {
+            id: "easylist".into(),
+            title: "EasyList".into(),
+            category: "ads".into(),
+            enabled: true,
+            default_on: true,
+            filters: 70,
+            failed: false,
+        }],
+        stats: BlockerStats {
+            ready: true,
+            enabled: true,
+            ..BlockerStats::default()
+        },
+        ..ContentBlockerView::default()
+    }));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let check = visual
+        .debug_bounds("check:list:easylist")
+        .expect("the list's checkbox");
+    let caption = visual
+        .debug_bounds("list:easylist:detail")
+        .expect("the list's caption");
+    assert_eq!(
+        f32::from(caption.left() - check.left()),
+        crate::primitives::controls::check_label_inset()
+    );
 }

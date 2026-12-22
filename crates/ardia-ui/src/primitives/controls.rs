@@ -1,7 +1,28 @@
 mod buttons;
+mod choice_card;
+pub use choice_card::{CHOICE_CARD_GAP, CHOICE_CARD_MARK_GAP, ChoiceCard, ChoiceInk};
+mod compact;
+pub use compact::CommandOptionLook;
+pub(crate) use compact::{action_chip, compact_action, inline_action, media_action};
+pub(crate) mod flow_buttons;
 mod forms;
 mod menu;
+mod native_tooltip;
+mod navigation;
+mod notice;
+#[cfg(test)]
+mod notice_tests;
+mod page_variants;
+mod pinned;
+pub(crate) use pinned::{PinnedApp, PinnedLayers, PinnedTile};
+pub use pinned::{SplitSeat, TileInk};
+mod pointed;
+mod popup_width;
+pub use pointed::*;
 mod surfaces;
+mod switcher;
+mod tabs;
+pub(crate) use tabs::TabControl;
 
 use std::rc::Rc;
 
@@ -10,6 +31,10 @@ use gpui::{App, ClickEvent, Window};
 pub use buttons::*;
 pub use forms::*;
 pub use menu::*;
+pub use native_tooltip::*;
+pub(crate) use navigation::NavigationCapsule;
+pub use notice::*;
+pub use page_variants::{LinkTone, SWATCH_PRESS_OPACITY, choice_fill};
 pub use surfaces::*;
 
 pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;

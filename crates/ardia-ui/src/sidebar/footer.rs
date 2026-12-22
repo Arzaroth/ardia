@@ -13,24 +13,30 @@ use gpui::{
 
 use crate::chrome_slots::SlotId;
 use crate::msg::{MenuTarget, Msg};
+use crate::popovers::downloads::ButtonSpot;
 use crate::primitives::controls::EmptyDrag;
 use crate::sidebar::header::{
     DOWNLOADS_SIZE, downloads_button, downloads_in_footer, footer_downloads_inset, has_downloads,
-    window_drag,
+    reserve_downloads_space, window_drag,
 };
 use crate::sidebar::pager::with_pager;
+use crate::sidebar::update_button;
 use crate::window::chrome::Chrome;
 
+mod row_fit;
+
+pub use row_fit::{fitted_cells, switcher_icons};
+
 pub const SWITCHER_ICON_CELL: f32 = 26.0;
+pub const SWITCHER_ICON_CELL_MIN: f32 = 22.0;
 pub const SWITCHER_ICON: f32 = 11.0;
 pub const FOOTER_BOTTOM_GAP: f32 = 3.0;
 pub const DOT_TOOLTIP_LIFT: f32 = 18.25;
-pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
-pub const TOOLTIP_FADE: Duration = Duration::from_millis(100);
+pub const TOOLTIP_DEBOUNCE: Duration = Duration::from_millis(500);
 pub const DOT_DRAG_START: f32 = 4.0;
-pub const DOT_SETTLE: Duration = Duration::from_millis(150);
-pub const SQUEEZED_DOT_GAP: f32 = 2.0;
-pub const SQUEEZED_CELL_MIN: f32 = 4.0;
+pub const DOT_SETTLE: Duration = ardia_theme::motion::duration::BASE;
+pub const SQUEEZED_DOT_GAP: f32 = ardia_theme::tokens::space::XXS;
+const SQUEEZED_CELL_MIN: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwitcherLevels {
@@ -78,36 +84,8 @@ pub fn switcher_band_top() -> f32 {
     (sidebar::FOOTER_HEIGHT - FOOTER_BOTTOM_GAP - sidebar::SWITCHER_BAND_HEIGHT) / 2.0
 }
 
-pub fn on_pixel_grid(width: f32, pixel: f32) -> f32 {
+fn on_pixel_grid(width: f32, pixel: f32) -> f32 {
     (width / pixel).ceil() * pixel
-}
-
-pub fn switcher_icons(
-    icons: Vec<Option<String>>,
-    active: Option<usize>,
-    room: f32,
-    pixel: f32,
-) -> Vec<Option<String>> {
-    let fits = |marks: &[Option<String>]| -> bool {
-        marks
-            .iter()
-            .map(|i| on_pixel_grid(switcher_cell(i.is_some()), pixel))
-            .sum::<f32>()
-            <= room
-    };
-    if fits(&icons) {
-        return icons;
-    }
-    let only_active: Vec<Option<String>> = icons
-        .into_iter()
-        .enumerate()
-        .map(|(index, icon)| if Some(index) == active { icon } else { None })
-        .collect();
-    if fits(&only_active) {
-        only_active
-    } else {
-        only_active.iter().map(|_| None).collect()
-    }
 }
 
 pub fn dots_row_room(width: f32, side_room: f32) -> f32 {
@@ -116,19 +94,6 @@ pub fn dots_row_room(width: f32, side_room: f32) -> f32 {
     } else {
         width - 2.0 * sidebar::INSET
     }
-}
-
-pub fn fitted_cells(icons: &[Option<String>], room: f32, pixel: f32) -> Option<Vec<f32>> {
-    let natural: Vec<f32> = icons
-        .iter()
-        .map(|i| on_pixel_grid(switcher_cell(i.is_some()), pixel))
-        .collect();
-    if natural.iter().sum::<f32>() <= room || icons.iter().any(Option::is_some) {
-        return Some(natural);
-    }
-    let share = room.max(0.0) / icons.len() as f32;
-    let cell = (share / pixel).floor() * pixel;
-    (cell >= SQUEEZED_CELL_MIN).then(|| vec![cell; icons.len()])
 }
 
 pub fn within_row(widths: &[f32], index: usize, offset: f32) -> f32 {
@@ -289,8 +254,6 @@ fn shifted(state: &mut FooterState, id: &ProfileId, target: f32, now: Instant) -
 
 fn tooltip_above(c: &Chrome, name: SharedString, cell: f32, key: String) -> AnyElement {
     let p = *c.surface().p;
-    let delay = TOOLTIP_DELAY.as_secs_f32();
-    let total = delay + TOOLTIP_FADE.as_secs_f32();
     deferred(
         div()
             .absolute()
@@ -315,11 +278,8 @@ fn tooltip_above(c: &Chrome, name: SharedString, cell: f32, key: String) -> AnyE
             )
             .with_animation(
                 ElementId::Name(SharedString::from(key)),
-                Animation::new(Duration::from_secs_f32(total)),
-                move |this, delta| {
-                    let at = delta * total;
-                    this.opacity(((at - delay) / (total - delay)).clamp(0.0, 1.0))
-                },
+                Animation::new(TOOLTIP_DEBOUNCE),
+                |this, delta| this.opacity(if delta < 1.0 { 0.0 } else { 1.0 }),
             ),
     )
     .into_any_element()
@@ -339,7 +299,7 @@ fn mark(
                 host,
                 name,
                 SWITCHER_ICON,
-                SWITCHER_ICON_CELL,
+                SWITCHER_ICON_CELL_MIN,
                 crate::icon_picker::symbols::SymbolWeight::Semibold,
                 color,
             ))
@@ -347,7 +307,7 @@ fn mark(
     }
     match icon {
         Some(text) => div()
-            .w(px(SWITCHER_ICON_CELL))
+            .w(px(cell.min(SWITCHER_ICON_CELL)))
             .flex()
             .justify_center()
             .text_size(px(SWITCHER_ICON))
@@ -372,8 +332,8 @@ pub fn dots_shown(c: &Chrome) -> bool {
         && c.window.kind != WindowKind::Incognito
 }
 
-pub fn footer_update_fit(c: &Chrome) -> crate::sidebar::update_button::Fit {
-    use crate::sidebar::update_button::Fit;
+pub fn footer_update_fit(c: &Chrome) -> update_button::Fit {
+    use update_button::Fit;
     let dots = if dots_shown(c) {
         c.state.profile_order.len() as f32 * switcher_cell(false)
     } else {
@@ -387,10 +347,10 @@ pub fn footer_side_room(c: &Chrome) -> f32 {
     footer_side_room_for(c, footer_update_fit(c))
 }
 
-fn footer_side_room_for(c: &Chrome, fit: crate::sidebar::update_button::Fit) -> f32 {
-    let downloads = has_downloads(c) && downloads_in_footer(c);
+fn footer_side_room_for(c: &Chrome, fit: update_button::Fit) -> f32 {
+    let downloads = downloads_in_footer(c) && reserve_downloads_space(c);
     let update = if in_footer_update(c) {
-        crate::sidebar::update_button::slot(c, fit)
+        update_button::slot(c, fit)
     } else {
         0.0
     };
@@ -403,7 +363,7 @@ fn footer_side_room_for(c: &Chrome, fit: crate::sidebar::update_button::Fit) -> 
 }
 
 fn in_footer_update(c: &Chrome) -> bool {
-    downloads_in_footer(c) && crate::sidebar::update_button::pending(c).is_some()
+    downloads_in_footer(c) && update_button::pending(c).is_some()
 }
 
 fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
@@ -422,8 +382,9 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         .collect();
     let pixel = 1.0 / crate::scale::current();
     let active = ids.iter().position(|id| *id == c.window.profile_id);
-    let icons = switcher_icons(saved, active, width - 2.0 * side_room, pixel);
-    let Some(widths) = fitted_cells(&icons, dots_row_room(width, side_room), pixel) else {
+    let room = dots_row_room(width, side_room);
+    let icons = switcher_icons(saved, active, room, pixel);
+    let Some(widths) = fitted_cells(&icons, room, pixel) else {
         with_footer(&key, |s| s.reorder = None);
         crate::sidebar::drag::with_drag(&key, |s| {
             s.profiles.dot = None;
@@ -541,7 +502,6 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
             shown: c.window.profile_id.clone(),
             index,
             emit: c.emit.clone(),
-            host: std::sync::Arc::clone(c.host),
         };
         let dot_drop = dot_target.clone();
         let show_tip = is_hovered && !reordering && !tab_dragging && pressed.as_ref() != Some(id);
@@ -559,103 +519,106 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         let window_for_click = window_id.clone();
         let has_icon = icon.is_some();
         Some(
-            div()
-                .id(SharedString::from(format!("profile-dot:{id}")))
-                .a11y_button(name.clone())
-                .relative()
-                .flex_none()
-                .left(px(offsets.get(index).copied().unwrap_or(0.0)))
-                .when(lifted, |this| this.occlude())
-                .w(px(cell))
-                .h(px(sidebar::SWITCHER_BAND_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("profile-dot:{id}")
-                })
-                .on_hover(move |hovered, window, _| {
-                    with_footer(&hover_key, |s| {
-                        if *hovered {
-                            s.hovered =
-                                Some((hover_id.clone(), crate::sidebar::motion_clock::now()));
-                        } else if s.hovered.as_ref().is_some_and(|(h, _)| *h == hover_id) {
-                            s.hovered = None;
-                            s.pressed = None;
-                        }
+            crate::primitives::controls::TabControl::action(
+                SharedString::from(format!("profile-dot:{id}")),
+                name.clone(),
+                sidebar::SWITCHER_BAND_HEIGHT,
+                0.,
+            )
+            .a11y_toggled(c.window.profile_id == *id)
+            .when(c.window.profile_id != *id, |this| {
+                this.observe_control_click(crate::press_telemetry::dead_click::PROFILE_SWITCH)
+            })
+            .relative()
+            .flex_none()
+            .left(px(offsets.get(index).copied().unwrap_or(0.0)))
+            .when(lifted, |this| this.occlude())
+            .w(px(cell))
+            .justify_center()
+            .debug_selector({
+                let id = id.clone();
+                move || format!("profile-dot:{id}")
+            })
+            .on_hover(move |hovered, window, _| {
+                with_footer(&hover_key, |s| {
+                    if *hovered {
+                        s.hovered = Some((hover_id.clone(), crate::sidebar::motion_clock::now()));
+                    } else if s.hovered.as_ref().is_some_and(|(h, _)| *h == hover_id) {
+                        s.hovered = None;
+                        s.pressed = None;
+                    }
+                });
+                window.refresh();
+            })
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                cx.stop_propagation();
+                let x = crate::scale::points(event.position.x);
+                with_footer(&down_key, |s| {
+                    s.down_x = x;
+                    s.reorder = Some(Reorder {
+                        id: down_id.clone(),
+                        started: false,
+                        shift: 0.0,
+                        to: 0,
                     });
-                    window.refresh();
-                })
-                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                });
+                window.refresh();
+            })
+            .on_drag(DotPayload, |_, _, _, cx| cx.new(|_| EmptyDrag))
+            .on_drag_move::<crate::window::chrome::TabDrag>(move |event, window, cx| {
+                dot_target.moved(event.bounds, event.event.position, window, cx)
+            })
+            .on_drop(move |drag: &crate::window::chrome::TabDrag, window, cx| {
+                dot_drop.dropped(drag, window, cx)
+            })
+            .on_mouse_down(MouseButton::Right, {
+                let emit = c.emit.clone();
+                let id = id.clone();
+                move |event, window, cx| {
                     cx.stop_propagation();
-                    let x = crate::scale::points(event.position.x);
-                    with_footer(&down_key, |s| {
-                        s.down_x = x;
-                        s.reorder = Some(Reorder {
-                            id: down_id.clone(),
-                            started: false,
-                            shift: 0.0,
-                            to: 0,
-                        });
-                    });
-                    window.refresh();
-                })
-                .on_drag(DotPayload, |_, _, _, cx| cx.new(|_| EmptyDrag))
-                .on_drag_move::<crate::window::chrome::TabDrag>(move |event, window, cx| {
-                    dot_target.moved(event.bounds, event.event.position, window, cx)
-                })
-                .on_drop(move |drag: &crate::window::chrome::TabDrag, window, cx| {
-                    dot_drop.dropped(drag, window, cx)
-                })
-                .on_mouse_down(MouseButton::Right, {
-                    let emit = c.emit.clone();
-                    let id = id.clone();
-                    move |event, window, cx| {
-                        cx.stop_propagation();
-                        emit.send(
-                            Msg::Menu(Some((MenuTarget::ProfileItem(id.clone()), event.position))),
-                            window,
-                            cx,
-                        );
-                    }
-                })
-                .on_click(move |_, window, cx| {
-                    let started = with_footer(&click_key, |s| {
-                        s.pressed = Some(click_id.clone());
-                        s.reorder.take().is_some_and(|r| r.started)
-                    });
-                    if started {
-                        return;
-                    }
-                    crate::press_telemetry::note_switcher_press(
-                        window_for_click.as_str(),
-                        click_id.as_str(),
-                        has_icon,
+                    emit.send(
+                        Msg::Menu(Some((MenuTarget::ProfileItem(id.clone()), event.position))),
+                        window,
+                        cx,
                     );
-                    page_to_profile(&window_for_click, &click_id, index, &emit, window, cx);
-                })
-                .when(show_tip, |this| {
-                    this.child(tooltip_above(c, name.clone(), cell, tip_key))
-                })
-                .when(lifted || held, |this| {
-                    this.child(crate::profiles::hold_plate(icon.is_some(), cell, p.dark))
-                })
-                .child(
-                    div()
-                        .debug_selector(|| "profile-dot-mark".into())
-                        .when(pressed_here, |this| {
-                            this.scale(crate::primitives::tokens::press_scale::ICON)
-                        })
-                        .child(mark(
-                            c.host.as_ref(),
-                            icon.as_deref(),
-                            cell,
-                            p.mark,
-                            opacity,
-                        )),
-                )
-                .into_any_element(),
+                }
+            })
+            .on_click(move |_, window, cx| {
+                let started = with_footer(&click_key, |s| {
+                    s.pressed = Some(click_id.clone());
+                    s.reorder.take().is_some_and(|r| r.started)
+                });
+                if started {
+                    return;
+                }
+                crate::press_telemetry::note_switcher_press(
+                    window_for_click.as_str(),
+                    click_id.as_str(),
+                    has_icon,
+                );
+                page_to_profile(&window_for_click, &click_id, index, &emit, window, cx);
+            })
+            .when(show_tip, |this| {
+                this.child(tooltip_above(c, name.clone(), cell, tip_key))
+            })
+            .when(lifted || held, |this| {
+                this.child(crate::profiles::hold_plate(icon.is_some(), cell, &p))
+            })
+            .child(
+                div()
+                    .debug_selector(|| "profile-dot-mark".into())
+                    .when(pressed_here, |this| {
+                        this.scale(crate::primitives::tokens::press_scale::ICON)
+                    })
+                    .child(mark(
+                        c.host.as_ref(),
+                        icon.as_deref(),
+                        cell,
+                        p.mark,
+                        opacity,
+                    )),
+            )
+            .into_any_element(),
         )
     });
     div()
@@ -831,13 +794,12 @@ fn stock_footer(c: &Chrome, position: f32) -> Option<AnyElement> {
                         .h(px(DOWNLOADS_SIZE))
                         .flex()
                         .items_center()
-                        .gap(px(crate::sidebar::update_button::GAP))
-                        .when(footer_downloads, |this| this.child(downloads_button(c)))
+                        .gap(px(update_button::GAP))
+                        .when(footer_downloads, |this| {
+                            this.child(downloads_button(c, ButtonSpot::Footer))
+                        })
                         .when(footer_update, |this| {
-                            this.children(crate::sidebar::update_button::update_button(
-                                c,
-                                footer_update_fit(c),
-                            ))
+                            this.children(update_button::update_button(c, footer_update_fit(c)))
                         }),
                 )
             })
@@ -892,7 +854,7 @@ mod tests {
             vec![None, None]
         );
         assert_eq!(
-            switcher_icons(icons, None, 38.0, 1.0 / 0.85),
+            switcher_icons(icons, None, 35.0, 1.0 / 0.85),
             vec![None, None]
         );
     }
@@ -906,6 +868,14 @@ mod tests {
         let many = vec![None; 25];
         assert_eq!(fitted_cells(&many, 300.0, 1.25), Some(vec![11.25; 25]));
         assert_eq!(fitted_cells(&dots, 50.0, 1.0), None);
+        assert_eq!(fitted_cells(&emoji(6), 149.0, 1.0), Some(vec![24.0; 6]));
+        let pixel = 1.0 / 0.67;
+        let icon_min = on_pixel_grid(SWITCHER_ICON_CELL_MIN, pixel);
+        let dots: f32 = (0..4)
+            .map(|_| on_pixel_grid(switcher_cell(false), pixel))
+            .sum();
+        let squeezed = fitted_cells(&only_icon_at(5, 0), icon_min + dots, pixel).unwrap();
+        assert_eq!(squeezed[0], icon_min);
         assert_eq!(within_row(&[6.0; 13], 12, -200.0), -72.0);
         assert_eq!(within_row(&[6.0; 13], 0, 200.0), 72.0);
         assert_eq!(dot_size(12.0), 6.0);
@@ -927,8 +897,8 @@ mod tests {
     fn the_active_profile_keeps_its_icon_when_the_others_fall_back_to_dots() {
         let default_room = ardia_theme::layout::DEFAULT_SIDEBAR_WIDTH - 2.0 * sidebar::INSET;
         assert_eq!(default_room, 172.0);
-        for count in [7, 11] {
-            let wide = SWITCHER_ICON_CELL * count as f32;
+        for count in [8, 11] {
+            let wide = SWITCHER_ICON_CELL_MIN * count as f32;
             assert!(
                 wide > default_room,
                 "{count} icons overflow the default footer"
@@ -941,17 +911,28 @@ mod tests {
                 );
             }
         }
-        let beside_downloads = 104.0;
+        let beside_downloads = dots_row_room(
+            ardia_theme::layout::DEFAULT_SIDEBAR_WIDTH,
+            side_room_beside_downloads(),
+        );
         assert_eq!(
             switcher_icons(emoji(5), Some(2), beside_downloads, 1.0),
-            only_icon_at(5, 2)
+            emoji(5)
+        );
+        assert_eq!(
+            switcher_icons(emoji(6), Some(2), beside_downloads, 1.0),
+            emoji(6)
+        );
+        assert_eq!(
+            switcher_icons(emoji(7), Some(2), beside_downloads, 1.0),
+            only_icon_at(7, 2)
         );
     }
 
     #[test]
     fn the_row_is_as_wide_as_dots_plus_one_icon_and_no_wider() {
         let n = 11;
-        let needed = switcher_cell(false) * (n - 1) as f32 + switcher_cell(true);
+        let needed = switcher_cell(false) * (n - 1) as f32 + SWITCHER_ICON_CELL_MIN;
         assert_eq!(
             switcher_icons(emoji(n), Some(4), needed, 1.0),
             only_icon_at(n, 4)
@@ -980,7 +961,7 @@ mod tests {
 
     #[test]
     fn the_row_beside_downloads_moves_right_only_when_it_must() {
-        assert_eq!(side_room_beside_downloads(), 43.0);
+        assert_eq!(side_room_beside_downloads(), 41.0);
         assert_eq!(dots_row_left_inset(240.0, 48.0, 43.0), 0.0);
         assert_eq!(dots_row_left_inset(160.0, 104.0, 43.0), 30.0);
         assert_eq!(dots_row_left_inset(100.0, 104.0, 43.0), 43.0);
@@ -1004,5 +985,64 @@ mod tests {
         let ids: Vec<ProfileId> = ["a", "b", "c"].into_iter().map(ProfileId::new).collect();
         let moved = moved_order(&ids, 0, 2);
         assert_eq!(moved, vec![ids[1].clone(), ids[2].clone(), ids[0].clone()]);
+    }
+
+    #[gpui::test]
+    fn the_profile_tooltip_appears_whole_once_its_delay_passes(cx: &mut gpui::TestAppContext) {
+        use crate::sidebar::paint_log::{self, Mark};
+        use crate::tests::support::{Browser, InWindow, hover, leak};
+        let browser = Browser::open(cx);
+        browser.act(
+            cx,
+            ardia_state::Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            },
+        );
+        browser.redraw(cx);
+        let other = browser
+            .state()
+            .profile_order
+            .last()
+            .cloned()
+            .expect("two profiles");
+        let dot = browser.drawn(cx, leak(format!("profile-dot:{other}")));
+        paint_log::record(true);
+        hover(&mut browser.visual(cx), dot.center());
+        let ink = |cx: &mut gpui::TestAppContext| {
+            browser.redraw(cx);
+            let tip = paint_log::take()
+                .into_iter()
+                .rfind(|painted| painted.mark == Mark::ProfileTooltip)
+                .expect("the tooltip is drawn")
+                .bounds;
+            cx.in_window(browser.handle.into(), |_, window, _| {
+                let scale = window.scale_factor();
+                let scaled = |x: gpui::Pixels| gpui::ScaledPixels(f32::from(x) * scale);
+                let near = gpui::Bounds::from_corners(
+                    gpui::point(scaled(tip.left()), scaled(tip.top())),
+                    gpui::point(scaled(tip.right()), scaled(tip.bottom())),
+                );
+                window
+                    .rendered_scene()
+                    .quads
+                    .iter()
+                    .filter(|quad| quad.bounds.intersects(&near))
+                    .map(|quad| quad.border_color.a)
+                    .sum::<f32>()
+            })
+        };
+        cx.executor()
+            .advance_clock(TOOLTIP_DEBOUNCE + Duration::from_millis(8));
+        let first = ink(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        let settled = ink(cx);
+        paint_log::record(false);
+        assert!(settled > 0.0, "the tooltip has a ring");
+        assert!(
+            (first - settled).abs() < 1e-3,
+            "the tooltip fades in: {first} of {settled}"
+        );
     }
 }

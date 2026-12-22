@@ -5,6 +5,7 @@ pub mod parts;
 pub mod prompts;
 pub mod render;
 pub mod selection;
+pub mod spec;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,14 +22,6 @@ use crate::window::browser_window::BrowserWindowView;
 
 pub use model::{SiteAnswer, SitePage, SitePanel};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Expanded {
-    #[default]
-    None,
-    Connection,
-    More,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum SiteMsg {
     Answer(TabId, SiteAnswer),
@@ -37,7 +30,6 @@ pub enum SiteMsg {
     ExternalAlways { id: String, on: bool },
     SelectDevice { chooser: i32, index: usize },
     OfferRemember(bool),
-    Expand(Expanded),
     ZoomHover(bool),
     ZoomChanged(TabId),
     SelectionChanged,
@@ -76,7 +68,7 @@ pub fn page_surface_left(anchor: PageAnchor, surface: PageSurface, pane: f32, wi
 
 #[derive(Default)]
 pub struct SiteUi {
-    expanded: RefCell<Option<(TabId, Expanded)>>,
+    controls_scroll: gpui::ScrollHandle,
     pub chosen_username: Option<(String, String)>,
     pub external_always: Option<(String, bool)>,
     pub device_selected: Option<(i32, usize)>,
@@ -130,7 +122,6 @@ impl SiteUi {
     pub fn note_panel_closed(&self) {
         self.refreshed.borrow_mut().take();
         self.featured.borrow_mut().take();
-        self.expanded.borrow_mut().take();
     }
 
     pub fn featured(
@@ -150,16 +141,6 @@ impl SiteUi {
                 list
             }
             None => Vec::new(),
-        }
-    }
-
-    pub fn expanded_for(&self, tab: &TabId) -> Expanded {
-        if let Some((known, section)) = self.expanded.borrow().as_ref()
-            && known == tab
-        {
-            *section
-        } else {
-            Expanded::None
         }
     }
 
@@ -198,7 +179,7 @@ impl SiteUi {
         let Some(visible) = visible else {
             return false;
         };
-        let appear = crate::primitives::tokens::duration::BASE.as_millis() as u64;
+        let appear = crate::primitives::tokens::duration::base().as_millis() as u64;
         model::prompt_input_allowed(
             self.millis(visible) + OFFSET + appear,
             0,
@@ -261,7 +242,6 @@ impl SiteUi {
                 host.page_engine_command(crate::host::PageEngineCommand::Toggle(tab));
             }
             SiteMsg::ToggleAdaptiveDarkMode(_)
-            | SiteMsg::Expand(_)
             | SiteMsg::ZoomHover(_)
             | SiteMsg::ZoomChanged(_)
             | SiteMsg::SelectionChanged => return SiteStep::Window(msg),
@@ -297,18 +277,6 @@ impl BrowserWindowView {
                         self.handle(msg, window, cx);
                     }
                 }
-            }
-            SiteMsg::Expand(section) => {
-                let tab = self.active_tab().map(|t| t.id.clone());
-                let current = tab
-                    .as_ref()
-                    .map_or(Expanded::None, |tab| self.site.expanded_for(tab));
-                let next = if current == section {
-                    Expanded::None
-                } else {
-                    section
-                };
-                *self.site.expanded.borrow_mut() = tab.map(|tab| (tab, next));
             }
             SiteMsg::ZoomHover(over) => {
                 self.site.zoom_hovered = over;
@@ -414,9 +382,10 @@ impl BrowserWindowView {
             self.site.zoom_timer = None;
             return;
         }
+        let close_at = crate::sidebar::motion_clock::now()
+            + Duration::from_millis(model::ZOOM_BUBBLE_TIMEOUT_MS);
         self.site.zoom_timer = Some(cx.spawn_in(_window, async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(model::ZOOM_BUBBLE_CLOSE_MS))
+            crate::sidebar::motion_clock::sleep_until(cx.background_executor().clone(), close_at)
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.site.zoom_timer = None;
@@ -467,7 +436,7 @@ impl BrowserWindowView {
         }
         self.site.selection_timer = Some(cx.spawn(async move |view, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(model::SELECTION_SHOW_DELAY_MS))
+                .timer(Duration::from_millis(model::SELECTION_SETTLE_MS))
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.site.selection_timer = None;

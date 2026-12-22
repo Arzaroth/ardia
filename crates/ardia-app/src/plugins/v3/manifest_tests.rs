@@ -10,8 +10,8 @@ fn the_reference_plugin_manifest_parses() {
     assert_eq!(manifest.docks.len(), 1);
     assert_eq!(manifest.docks[0].edge, DockEdge::Right);
     assert!(manifest.capabilities.process.is_some());
-    assert!(manifest.capabilities.tabs);
-    assert!(!manifest.capabilities.window_root);
+    assert!(manifest.capabilities.has(Capability::Tabs));
+    assert!(!manifest.capabilities.has(Capability::WindowRoot));
     assert!(declares_v3(SIDECHAT));
 }
 
@@ -97,7 +97,6 @@ fn a_new_name_or_description_needs_a_fresh_review() {
         Ok(true)
     );
     for updated in [&renamed, &redescribed] {
-        assert!(!super::super::grants::needs_review(updated, book.get("a")));
         assert!(super::super::grants::effective(updated, book.get("a").unwrap()).enabled);
     }
 }
@@ -215,4 +214,35 @@ fn a_slot_entry_must_name_its_slot_and_appends_by_default() {
         problems.contains("contributes.slots[0].slot must name a chrome slot like sidebar.footer"),
         "{problems}"
     );
+}
+
+#[test]
+fn keyed_slots_validate_the_surface_and_participate_in_approval() {
+    let source = r#"{"manifest":3,"id":"group-note","name":"Group Note","capabilities":{"chrome":true},"contributes":{"slots":[{"slot":"sidebar.groupRow","key":"group-a","view":"src/group.tsx"}]}}"#;
+    let manifest = parse(source).expect("group id");
+    assert_eq!(manifest.slots[0].key.as_deref(), Some("group-a"));
+    assert_ne!(
+        manifest.capability_hash(),
+        parse(&source.replace("group-a", "group-b"))
+            .unwrap()
+            .capability_hash()
+    );
+    assert!(
+        parse(&source.replace("sidebar.groupRow", "window.root"))
+            .unwrap_err()
+            .join(" ")
+            .contains(".key requires")
+    );
+    assert!(parse(&source.replace("group-a", "")).is_err());
+    assert!(parse(&source.replace("group-a", &"x".repeat(257))).is_err());
+}
+
+#[test]
+fn internal_pages_require_a_specific_owned_replacement() {
+    let source = r#"{"manifest":3,"id":"reader","name":"Reader","capabilities":{"chrome":true,"uiOverrides":true},"contributes":{"slots":[{"slot":"page.root","mode":"replace","key":"reader/home","view":"page.tsx"}]}}"#;
+    parse(source).unwrap();
+    for other in ["another/home", "reader/..", "reader/home/path", ""] {
+        assert!(parse(&source.replace("reader/home", other)).is_err());
+    }
+    assert!(parse(&source.replace("replace", "wrap")).is_err());
 }

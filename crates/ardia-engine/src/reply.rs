@@ -192,6 +192,7 @@ struct Entry {
     waiter: Waiter,
     fallback: Option<Waiter>,
     abandoned: bool,
+    track_latency: bool,
     started: std::time::Instant,
 }
 
@@ -236,7 +237,22 @@ impl PendingRequests {
     }
 
     pub fn register_owned(&self, owner: u64, waiter: Waiter, fallback: Option<Waiter>) -> u64 {
+        self.insert(owner, waiter, fallback, true)
+    }
+
+    fn insert(
+        &self,
+        owner: u64,
+        waiter: Waiter,
+        fallback: Option<Waiter>,
+        track_latency: bool,
+    ) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        ardia_profile::trace::flight::note(
+            ardia_profile::trace::flight::EventKind::EngineIpcSend,
+            id as u16,
+            0,
+        );
         self.waiting.lock().insert(
             id,
             Entry {
@@ -244,6 +260,7 @@ impl PendingRequests {
                 waiter,
                 fallback,
                 abandoned: false,
+                track_latency,
                 started: std::time::Instant::now(),
             },
         );
@@ -262,11 +279,21 @@ impl PendingRequests {
         owner: u64,
         decode: impl FnOnce(Completion) -> EngineResult<T> + Send + 'static,
     ) -> (u64, Reply<T>) {
+        self.register_reply_with_latency(owner, decode, true)
+    }
+
+    pub(crate) fn register_reply_with_latency<T: Send + 'static>(
+        &'static self,
+        owner: u64,
+        decode: impl FnOnce(Completion) -> EngineResult<T> + Send + 'static,
+        track_latency: bool,
+    ) -> (u64, Reply<T>) {
         let (responder, mut reply) = Reply::channel();
-        let id = self.register_owned(
+        let id = self.insert(
             owner,
             Box::new(move |completion| responder.send(decode(completion))),
             None,
+            track_latency,
         );
         reply.registration = Some((self, id));
         (id, reply)
@@ -280,8 +307,16 @@ impl PendingRequests {
         let entry = self.waiting.lock().remove(&id);
         match entry {
             Some(entry) => {
-                ardia_profile::record_since(ardia_profile::Span::EngineReply, entry.started);
-                (entry.waiter)(completion());
+                let completion = completion();
+                ardia_profile::trace::flight::note(
+                    ardia_profile::trace::flight::EventKind::EngineIpcRecv,
+                    id as u16,
+                    completion.status as u16,
+                );
+                if entry.track_latency && completion.status != CompletionStatus::Cancelled {
+                    ardia_profile::record_since(ardia_profile::Span::EngineReply, entry.started);
+                }
+                (entry.waiter)(completion);
                 true
             }
             None => false,
@@ -319,6 +354,7 @@ impl PendingRequests {
                                 waiter: fallback,
                                 fallback: None,
                                 abandoned: true,
+                                track_latency: false,
                                 started: entry.started,
                             },
                         );

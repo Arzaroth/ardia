@@ -5,73 +5,44 @@ use std::time::{Duration, Instant};
 
 use ardia_state::TabId;
 use ardia_state::tabs::Tab;
-use ardia_theme::tokens::radius;
+use ardia_theme::motion::duration;
+use ardia_theme::tokens::{TypeSize, icon_button, radius};
 use gpui::{
     AnyElement, App, Bounds, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, StatefulInteractiveElement,
-    Styled, StyledImage, Window, canvas, div, img, prelude::*, relative, rgba,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled,
+    Window, canvas, div, prelude::*, relative,
 };
 
 use crate::host::{HostCommand, UiHost};
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
+use crate::look::Palette;
 use crate::media::marquee::marquee;
 use crate::media::session::{MediaAction, Session, format_time, transport_icons};
 use crate::media::volume::{PillLook, VolumePill, pill_openness, prune_pills};
-use crate::primitives::a11y::Accessible;
-use crate::primitives::controls::tooltip;
+use crate::primitives::controls::{ArtworkButton, ArtworkTile, IconButton, Slider, progress_bar};
 use crate::primitives::favicon::render_favicon;
-use crate::primitives::theme_bridge::hsla;
+use crate::primitives::icons::Icon;
+
+use crate::primitives::tokens::space;
 use crate::scale::px;
 use crate::sidebar::motion_clock;
 use crate::window::chrome::Chrome;
 
 pub const WIDTH: f32 = 320.0;
 pub const HEIGHT: f32 = 76.0;
-const INSET: f32 = 10.0;
+const INSET: f32 = ardia_theme::tokens::space::ML;
 const ART: f32 = 56.0;
-const TEXT_X: f32 = INSET + ART + 12.0;
+const TEXT_X: f32 = INSET + ART + space::L;
 const CONTROLS_WIDTH: f32 = 88.0;
 const HOVER_SEGMENTS: f32 = 40.0;
-const ART_FADE_MS: f32 = 150.0;
+const ART_FADE_MS: f32 = duration::ms(duration::BASE);
 const MIN_SECOND_TICK_MS: u64 = 100;
 const MAX_SECOND_TICK_MS: u64 = 1000;
-const SECOND_BOUNDARY_MARGIN_MS: u64 = 15;
-pub const ART_HOVER_SCRIM: u32 = 0x0000_0080;
+const SECOND_BOUNDARY_GUARD_MS: u64 = 15;
 const SEEK_TOP: f32 = 49.0;
-const SEEK_GAP: f32 = 4.0;
-const SMALL_BUTTON: f32 = 20.0;
-const SMALL_GLYPH: f32 = 11.0;
-
-#[derive(Clone, Copy, Debug)]
-pub struct MediaTokens {
-    pub label: Hsla,
-    pub secondary: Hsla,
-    pub track: Hsla,
-    pub fill: Hsla,
-    pub hover_fill: Hsla,
-    pub art_placeholder: Hsla,
-    pub background: Hsla,
-}
-
-pub fn media_tokens(c: &Chrome) -> MediaTokens {
-    let shade = |a: f32| {
-        if c.p.dark {
-            Hsla::white().opacity(a)
-        } else {
-            Hsla::black().opacity(a)
-        }
-    };
-    let dark = c.p.dark;
-    MediaTokens {
-        label: shade(0.85),
-        secondary: shade(if dark { 0.55 } else { 0.5 }),
-        track: shade(if dark { 0.2 } else { 0.1 }),
-        fill: shade(if dark { 0.5 } else { 0.35 }),
-        hover_fill: shade(if dark { 0.8 } else { 0.6 }),
-        art_placeholder: shade(if dark { 0.08 } else { 0.06 }),
-        background: hsla(c.look.theme.roles.panel),
-    }
-}
+const SEEK_GAP: f32 = ardia_theme::tokens::space::XS;
+const SMALL_BUTTON: f32 = icon_button::XS.box_size;
+const SMALL_GLYPH: f32 = icon_button::M.glyph;
 
 pub fn now_ms() -> f64 {
     motion_clock::now_ms() as f64
@@ -110,7 +81,7 @@ fn tick_after(media_seconds: f64, rate: f64) -> u64 {
         .ceil()
         .clamp(0.0, MAX_SECOND_TICK_MS as f64) as u64;
     wall_ms
-        .saturating_add(SECOND_BOUNDARY_MARGIN_MS)
+        .saturating_add(SECOND_BOUNDARY_GUARD_MS)
         .max(MIN_SECOND_TICK_MS)
 }
 
@@ -151,10 +122,13 @@ fn register_tick(
     redraw: crate::window::panes::Redraw,
     every: u64,
     now: Instant,
+    visible: bool,
 ) -> Option<u64> {
+    if !visible {
+        return None;
+    }
     let deadline = now + Duration::from_millis(every);
-    TICKS.with(|t| {
-        let mut ticks = t.borrow_mut();
+    TICKS.with_borrow_mut(|ticks| {
         if let Some(existing) = ticks.get_mut(key) {
             existing.redraw = redraw;
             if existing.deadline <= deadline {
@@ -179,40 +153,41 @@ fn register_tick(
 }
 
 fn finish_tick(key: &str, generation: u64) -> Option<crate::window::panes::Redraw> {
-    TICKS.with(|t| {
-        let mut ticks = t.borrow_mut();
-        if ticks
-            .get(key)
-            .is_some_and(|pending| pending.generation == generation)
-        {
-            ticks.remove(key).map(|pending| pending.redraw)
-        } else {
-            None
-        }
+    TICKS.with_borrow_mut(|ticks| {
+        ticks.get(key).filter(|p| p.generation == generation)?;
+        ticks.remove(key).map(|pending| pending.redraw)
     })
+}
+
+pub(super) fn schedule_tick(
+    key: &str,
+    redraw: crate::window::panes::Redraw,
+    every: u64,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let now = motion_clock::now();
+    let Some(generation) = register_tick(key, redraw, every, now, window.is_visible()) else {
+        return;
+    };
+    let key = key.to_owned();
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(every))
+                .await;
+            if let Some(target) = finish_tick(&key, generation) {
+                let _ = cx.update(|window, cx| window.is_visible().then(|| target.run(window, cx)));
+            }
+        })
+        .detach();
 }
 
 pub fn ticker(key: String, every: u64) -> AnyElement {
     let redraw = crate::window::panes::redraw_here();
     canvas(
         |_, _, _| {},
-        move |_, _, window, cx| {
-            let Some(generation) = register_tick(&key, redraw, every, motion_clock::now()) else {
-                return;
-            };
-            let key = key.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(every))
-                        .await;
-                    let Some(target) = finish_tick(&key, generation) else {
-                        return;
-                    };
-                    let _ = cx.update(|window, cx| target.run(window, cx));
-                })
-                .detach();
-        },
+        move |_, _, window, cx| schedule_tick(&key, redraw, every, window, cx),
     )
     .absolute()
     .size_0()
@@ -303,17 +278,16 @@ fn seek_bar(
     host: &Arc<dyn UiHost>,
     key: String,
     tab: &TabId,
-    session: &Session,
-    tokens: MediaTokens,
-    now: f64,
+    duration: f64,
+    palette: &Palette,
+    position: f64,
 ) -> AnyElement {
     let state = seek_for_tab(&key, tab);
-    let duration = session.now.duration.unwrap_or(0.0);
-    let progress = state.drag.unwrap_or(if duration > 0.0 {
-        (session.now.position_at(now) / duration) as f32
+    let progress = if duration > 0.0 {
+        (position / duration) as f32
     } else {
         0.0
-    });
+    };
     let (height, bar) = (18.0, 6.0);
     let record = key.clone();
     let hover_key = key.clone();
@@ -323,9 +297,12 @@ fn seek_bar(
     let drag_key = key.clone();
     let commit_host = Arc::clone(host);
     let commit_tab = tab.clone();
-    div()
-        .id(gpui::SharedString::from(format!("seek:{key}")))
-        .relative()
+    let slider = Slider::custom_track(
+        gpui::SharedString::from(format!("seek:{key}")),
+        "Playback position",
+        format_time(position),
+    );
+    slider
         .flex_1()
         .h(px(height))
         .child(
@@ -384,18 +361,9 @@ fn seek_bar(
                 .right_0()
                 .top(px((height - bar) / 2.0))
                 .h(px(bar))
-                .rounded(px(bar / 2.0))
-                .bg(tokens.track)
-                .overflow_hidden()
                 .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(relative(progress.clamp(0.0, 1.0)))
-                        .rounded(px(bar / 2.0))
-                        .bg(tokens.fill),
+                    progress_bar(progress, palette.control_border, palette.text_secondary)
+                        .height(bar),
                 )
                 .when_some(
                     state.hover.filter(|_| state.drag.is_none()),
@@ -408,7 +376,7 @@ fn seek_bar(
                                 .bottom_0()
                                 .w(relative(hover))
                                 .rounded(px(bar / 2.0))
-                                .bg(tokens.hover_fill),
+                                .bg(palette.text),
                         )
                     },
                 ),
@@ -443,11 +411,11 @@ fn seek_bar(
         .into_any_element()
 }
 
-pub fn tabular_label(text: String, size: f32, line_height: f32, color: Hsla) -> AnyElement {
+pub fn tabular_label(text: String, size: TypeSize, color: Hsla) -> AnyElement {
     div()
         .flex_none()
-        .text_size(px(size))
-        .line_height(px(line_height))
+        .text_size(px(size.points()))
+        .line_height(px(size.line_height()))
         .text_color(color)
         .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
         .whitespace_nowrap()
@@ -460,7 +428,7 @@ pub fn time_bar(
     key: String,
     tab: &TabId,
     session: &Session,
-    tokens: MediaTokens,
+    palette: &Palette,
     total: bool,
 ) -> AnyElement {
     let now = now_ms();
@@ -470,18 +438,18 @@ pub fn time_bar(
         (Some(p), Some(d)) => f64::from(p) * d,
         _ => session.now.position_at(now),
     };
-    let tiny = |text: String| tabular_label(text, 10.0, 13.0, tokens.secondary);
+    let tiny = |text: String| tabular_label(text, TypeSize::Tiny, palette.text_secondary);
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(space::S))
         .child(tiny(format_time(shown)))
         .map(|this| match duration {
             Some(d) => this
-                .child(seek_bar(host, key, tab, session, tokens, now))
+                .child(seek_bar(host, key, tab, d, palette, shown))
                 .child(tiny(if total {
                     format_time(d)
                 } else {
@@ -533,44 +501,28 @@ fn transport(
     name: &'static str,
     size: f32,
     tip: &'static str,
-    tokens: MediaTokens,
+
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let side = width.max(size + 4.0);
-    let selector = id.clone();
-    let optical_x = if name == "play.fill" { 1.0 } else { 0.0 };
+    let host = Arc::clone(c.host);
     div()
-        .id(gpui::SharedString::from(id))
-        .a11y_button(tip)
-        .debug_selector(move || selector)
         .absolute()
         .left(px(left - (side - width) / 2.0))
         .top(px(9.0))
-        .w(px(side))
         .h(px(38.0))
         .flex()
         .items_center()
-        .justify_center()
-        .opacity(0.6)
-        .hover(|s| s.opacity(1.0))
-        .active(|s| {
-            s.opacity(0.82)
-                .scale(crate::primitives::tokens::press_scale::ICON)
-        })
-        .tooltip(tooltip(tip.into(), c.p))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            run(window, cx);
-        })
-        .child(div().relative().left(px(optical_x)).child(symbol(
-            c.host.as_ref(),
-            name,
-            size,
-            side,
-            SymbolWeight::Regular,
-            tokens.label,
-        )))
+        .child(
+            IconButton::new(gpui::SharedString::from(id.clone()), Icon::Play, c.p)
+                .symbol(host, name)
+                .square(side, radius::control())
+                .glyph(size)
+                .shrinks_on_press()
+                .selector(id)
+                .tooltip(tip, c.p)
+                .on_click(move |_, window, cx| run(window, cx)),
+        )
         .into_any_element()
 }
 
@@ -586,52 +538,32 @@ fn pip_button(c: &Chrome, key: &str, tab: &TabId) -> AnyElement {
     let (icon, tip) = pip_control(c.host.media_pip_open(tab));
     let glyph_selector = format!("{key}:{icon}");
     let id = format!("{key}:pip");
-    let selector = id.clone();
-    let (hover, pressed) = (c.p.toolbar_hover, c.p.toolbar_pressed);
     let host = Arc::clone(c.host);
     let pip_tab = tab.clone();
     div()
-        .id(gpui::SharedString::from(id))
-        .a11y_button(tip)
-        .debug_selector(move || selector)
-        .group(gpui::SharedString::from(format!("{key}:pip-hover")))
         .flex_none()
-        .size(px(SMALL_BUTTON))
-        .rounded(px(radius::control()))
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| {
-            s.bg(pressed)
-                .scale(crate::primitives::tokens::press_scale::ICON)
-        })
-        .tooltip(tooltip(tip.into(), c.p))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            host.send(HostCommand::ToggleMediaPip(pip_tab.clone()));
-            window.refresh();
-        })
+        .debug_selector(move || glyph_selector)
         .child(
-            div()
-                .debug_selector(move || glyph_selector)
-                .opacity(0.6)
-                .group_hover(format!("{key}:pip-hover"), |s| s.opacity(1.0))
-                .child(symbol(
-                    c.host.as_ref(),
-                    icon,
-                    SMALL_GLYPH,
-                    SMALL_BUTTON,
-                    SymbolWeight::Regular,
-                    media_tokens(c).label,
-                )),
+            IconButton::new(
+                gpui::SharedString::from(id.clone()),
+                Icon::PictureInPicture,
+                c.p,
+            )
+            .symbol(Arc::clone(c.host), icon)
+            .size(icon_button::XS)
+            .glyph(SMALL_GLYPH)
+            .shrinks_on_press()
+            .selector(id)
+            .tooltip(tip, c.p)
+            .on_click(move |_, window, _| {
+                host.send(HostCommand::ToggleMediaPip(pip_tab.clone()));
+                window.refresh();
+            }),
         )
         .into_any_element()
 }
 
 fn volume_pill(c: &Chrome, key: &str, tab: &Tab, session: &Session) -> AnyElement {
-    let tokens = media_tokens(c);
     let window_key = c.window.id.as_str().to_owned();
     let focus_key = key.to_owned();
     let hold_window = c.window.id.as_str().to_owned();
@@ -646,11 +578,10 @@ fn volume_pill(c: &Chrome, key: &str, tab: &Tab, session: &Session) -> AnyElemen
         page_volume: session.now.volume,
         silenced: muted(c, tab),
         enabled: true,
-        tokens,
         look: PillLook {
             side: SMALL_BUTTON,
             glyph: SMALL_GLYPH,
-            icon: tokens.label,
+            icon: c.p.text,
             rest_alpha: 0.6,
             surface: c.p.toolbar_hover,
             pressed: c.p.toolbar_pressed,
@@ -691,7 +622,6 @@ pub fn mini_player(
         prune_pills(&key, |_| false);
         return None;
     };
-    let tokens = media_tokens(c);
     let playing = session.now.is_playing();
     let text_width = WIDTH - TEXT_X - CONTROLS_WIDTH - 8.0 - INSET;
     let controls_x = WIDTH - INSET - CONTROLS_WIDTH;
@@ -756,7 +686,7 @@ pub fn mini_player(
             .when_some(tick_ms, |this, every| {
                 this.child(ticker(key.clone(), every))
             })
-            .child(album_art(c, tab, &session, tokens, on_back))
+            .child(album_art(c, tab, &session, on_back))
             .child(
                 div()
                     .absolute()
@@ -768,7 +698,7 @@ pub fn mini_player(
                         marquee(&key, &reset, -1, "title", title)
                             .size(13.0, 18.0)
                             .weight(FontWeight::SEMIBOLD)
-                            .color(tokens.label),
+                            .color(c.p.text),
                     ),
             )
             .child(
@@ -781,7 +711,7 @@ pub fn mini_player(
                     .child(
                         marquee(&key, &reset, -1, "artist", artist)
                             .size(11.0, 14.0)
-                            .color(tokens.secondary),
+                            .color(c.p.text_secondary),
                     ),
             )
             .map(|this| {
@@ -800,7 +730,6 @@ pub fn mini_player(
                         },
                         17.0,
                         mute_title(c, tab),
-                        tokens,
                         move |_, _| {
                             ardia_telemetry::counts::count("media_card_call_mutes");
                             toggle_mute(&host, &call_tab)
@@ -815,7 +744,6 @@ pub fn mini_player(
                         icons.back,
                         side_size,
                         icons.back_tip,
-                        tokens,
                         act(MediaAction::Back),
                     ))
                     .child(transport(
@@ -826,7 +754,6 @@ pub fn mini_player(
                         if playing { "pause.fill" } else { "play.fill" },
                         24.0,
                         if playing { "Pause" } else { "Play" },
-                        tokens,
                         act(MediaAction::Toggle),
                     ))
                     .child(transport(
@@ -837,7 +764,6 @@ pub fn mini_player(
                         icons.ahead,
                         side_size,
                         icons.ahead_tip,
-                        tokens,
                         act(MediaAction::Ahead),
                     ))
                 }
@@ -868,7 +794,7 @@ pub fn mini_player(
                                 format!("{key}:seek"),
                                 &tab.id,
                                 &session,
-                                tokens,
+                                c.p,
                                 false,
                             )),
                     )
@@ -890,8 +816,6 @@ pub fn mini_player(
 }
 
 pub fn hover_player(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
-    let theme = &c.look.theme;
-    let shadow_alpha = theme.roles.panel_shadow_opacity * 0.8;
     let emit = c.emit.clone();
     let window_key = c.window.id.as_str().to_owned();
     let id = tab.id.clone();
@@ -900,31 +824,11 @@ pub fn hover_player(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
         emit.send(crate::msg::Msg::SwitchToTab(id.clone()), window, cx);
     })?;
     Some(
-        if c.p.glass {
-            crate::primitives::glass::liquid_glass_shell(radius::panel(), c.p.glass_panel_tint)
-        } else {
-            div()
-                .rounded(px(radius::panel()))
-                .bg(hsla(theme.roles.panel))
-                .shadow(vec![crate::primitives::controls::shadow(
-                    Hsla::black().opacity(shadow_alpha),
-                    6.,
-                    32.,
-                )])
-                .relative()
-        }
-        .w(px(WIDTH))
-        .h(px(HEIGHT))
-        .child(body)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius::panel()))
-                .border(px(0.5))
-                .border_color(hsla(theme.roles.panel_border)),
-        )
-        .into_any_element(),
+        c.p.hover_panel("mini-player-panel", radius::card())
+            .w(px(WIDTH))
+            .h(px(HEIGHT))
+            .child(body)
+            .into_any_element(),
     )
 }
 
@@ -932,7 +836,6 @@ fn album_art(
     c: &Chrome,
     tab: &Tab,
     session: &Session,
-    tokens: MediaTokens,
     on_back: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let art = artwork(c, tab, session);
@@ -942,105 +845,70 @@ fn album_art(
         .as_deref()
         .filter(|_| art.is_some())
         .map(art_fade);
-    let group = gpui::SharedString::from(format!("mini-art:{}", tab.id));
     let is_muted = muted(c, tab);
     let unmute_host = Arc::clone(c.host);
     let unmute_tab = tab.clone();
+    let face = ArtworkTile::new(
+        gpui::SharedString::from(format!("mini-art-face:{}", tab.id)),
+        ART,
+        radius::control(),
+        c.p,
+    );
+    let face = match art {
+        Some(image) => face
+            .image(image)
+            .image_opacity(fade.unwrap_or(1.0))
+            .overlay(animating(fade.is_some_and(|f| f < 1.0))),
+        None => face
+            .fallback(render_favicon(&c.favicon(tab), 24.0, c.p))
+            .dim_fallback(),
+    };
     div()
         .absolute()
         .left(px(INSET))
         .top(px(INSET))
         .size(px(ART))
         .child(
-            div()
-                .id(gpui::SharedString::from(format!(
-                    "mini-art-button:{}",
-                    tab.id
-                )))
-                .group(group.clone())
-                .size(px(ART))
-                .rounded(px(radius::tile()))
-                .overflow_hidden()
-                .bg(tokens.art_placeholder)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .active(|s| s.scale(crate::primitives::tokens::press_scale::CONTROL))
-                .tooltip(tooltip("Back to Tab".into(), c.p))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    on_back(window, cx);
-                })
-                .map(|this| match art {
-                    Some(image) => this.child(animating(fade.is_some_and(|f| f < 1.0))).child(
-                        img(image)
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .size(px(ART))
-                            .rounded(px(radius::tile()))
-                            .object_fit(ObjectFit::Cover)
-                            .opacity(fade.unwrap_or(1.0)),
-                    ),
-                    None => this.child(div().opacity(0.5).child(render_favicon(
-                        &c.favicon(tab),
-                        24.0,
-                        c.p,
-                    ))),
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .size(px(ART))
-                        .rounded(px(radius::tile()))
-                        .bg(rgba(ART_HOVER_SCRIM))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(0.0)
-                        .group_hover(group, |s| s.opacity(1.0))
-                        .child(symbol(
-                            c.host.as_ref(),
-                            "arrow.up.left",
-                            16.0,
-                            22.0,
-                            SymbolWeight::Semibold,
-                            gpui::white(),
-                        )),
-                ),
+            ArtworkButton::tile(
+                gpui::SharedString::from(format!("mini-art-button:{}", tab.id)),
+                "Back to Tab",
+                ART,
+                radius::control(),
+                c.p,
+            )
+            .selector("mini-player-art")
+            .tooltip("Back to Tab")
+            .child(face)
+            .reveal(symbol(
+                c.host.as_ref(),
+                "arrow.up.left",
+                16.0,
+                22.0,
+                SymbolWeight::Semibold,
+                crate::primitives::theme_bridge::hsla(ardia_theme::tokens::media::FOREGROUND),
+            ))
+            .on_click(move |_, window, cx| on_back(window, cx)),
         )
         .when(is_muted, |this| {
             this.child(
-                div()
-                    .id(gpui::SharedString::from(format!("mini-unmute:{}", tab.id)))
+                crate::primitives::shapes::dot(SMALL_BUTTON, c.p.panel)
                     .absolute()
                     .right(px(-5.0))
                     .bottom(px(-5.0))
-                    .size(px(20.0))
-                    .rounded_full()
-                    .bg(tokens.background)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
-                    .tooltip(tooltip("Unmute Site".into(), c.p))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        toggle_mute(&unmute_host, &unmute_tab);
-                    })
-                    .child(symbol(
-                        c.host.as_ref(),
-                        "speaker.slash.fill",
-                        10.0,
-                        16.0,
-                        SymbolWeight::Regular,
-                        tokens.label,
-                    )),
+                    .child(
+                        IconButton::new(
+                            gpui::SharedString::from(format!("mini-unmute:{}", tab.id)),
+                            crate::primitives::icons::Icon::SpeakerSlash,
+                            c.p,
+                        )
+                        .symbol(Arc::clone(c.host), "speaker.slash.fill")
+                        .size(icon_button::XS)
+                        .glyph(icon_button::S.glyph)
+                        .capsule()
+                        .color(c.p.text)
+                        .tooltip("Unmute Site", c.p)
+                        .on_click(move |_, _, _| toggle_mute(&unmute_host, &unmute_tab)),
+                    ),
             )
         })
         .into_any_element()
@@ -1090,6 +958,19 @@ mod tests {
         for open in [false, true] {
             let (name, _) = pip_control(open);
             crate::icon_picker::symbols::assert_draws_own_bundled_glyph(name);
+        }
+    }
+
+    #[test]
+    fn media_player_glyphs_draw_without_sf_symbols() {
+        crate::icon_picker::symbols::assert_draws_own_bundled_glyph("arrow.up.left");
+        for name in [
+            "play.fill",
+            "pause.fill",
+            "speaker.wave.2.fill",
+            "speaker.slash.fill",
+        ] {
+            crate::icon_picker::symbols::assert_draws_bundled_glyph(name);
         }
     }
 
@@ -1148,9 +1029,11 @@ mod tests {
         let floating = crate::window::panes::redraw_here();
         assert_ne!(docked, floating);
         let t0 = motion_clock::now();
-        let g1 = register_tick(key, docked, 815, t0).expect("first tick arms");
-        assert_eq!(register_tick(key, floating, 900, t0), None);
-        let g2 = register_tick(key, floating, 295, t0).expect("earlier deadline replaces pending");
+        assert_eq!(register_tick(key, docked, 815, t0, false), None);
+        let g1 = register_tick(key, docked, 815, t0, true).expect("first tick arms");
+        assert_eq!(register_tick(key, floating, 900, t0, true), None);
+        let g2 =
+            register_tick(key, floating, 295, t0, true).expect("earlier deadline replaces pending");
         assert_ne!(g1, g2);
         assert_eq!(finish_tick(key, g1), None);
         assert_eq!(finish_tick(key, g2), Some(floating));

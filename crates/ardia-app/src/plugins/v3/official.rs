@@ -51,6 +51,8 @@ pub fn receipts_path(data_dir: &Path) -> PathBuf {
 }
 
 fn load_receipts(data_dir: &Path) -> Result<BTreeMap<String, Receipt>, String> {
+    #[cfg(test)]
+    held_reads::pass(data_dir);
     let text = match crate::plugins::folders::read_regular_capped(
         &receipts_path(data_dir),
         MAX_RECEIPTS_BYTES,
@@ -81,16 +83,7 @@ fn write_receipts(data_dir: &Path, plugins: BTreeMap<String, Receipt>) -> Result
     serde_json::to_vec_pretty(&stored)
         .map_err(std::io::Error::other)
         .and_then(|bytes| {
-            path.parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| {
-                    let staged = path.with_extension(format!("json.{}.tmp", std::process::id()));
-                    std::fs::write(&staged, bytes)
-                        .and_then(|()| std::fs::rename(&staged, &path))
-                        .inspect_err(|_| {
-                            let _ = std::fs::remove_file(&staged);
-                        })
-                })
+            ardia_fs::durable::replace(&path, &bytes, ardia_fs::durable::Options::PLAIN)
         })
         .map_err(|error| format!("Ardia couldn't record its official plugin copy ({error})"))
 }
@@ -114,7 +107,8 @@ pub fn trusted_copy(
     dir: &Path,
 ) -> Option<Arc<Pinned>> {
     let receipt = receipts.get(id)?;
-    if dir.file_name()? != id || !entry(catalog, id)?.trusts(&receipt.sha256) {
+    entry(catalog, id)?;
+    if dir.file_name()? != id {
         return None;
     }
     let pinned = tree_pinned(dir)?;
@@ -279,9 +273,7 @@ fn install_with_scratch(
         .map(|receipt| receipt.version.clone());
     let target = package.root.join(&entry.name);
     let present = std::fs::symlink_metadata(&target).is_ok();
-    if present && previous.is_none() {
-        return Err(FOLDER_TAKEN.into());
-    }
+    let recovering = present && previous.is_none();
     std::fs::create_dir_all(package.root)
         .map_err(|error| format!("the plugins folder couldn't be made ({error})"))?;
     let stage = package
@@ -306,7 +298,14 @@ fn install_with_scratch(
             Ok((parsed, found.pinned))
         });
     let placed = staged.and_then(|(parsed, pinned)| {
-        let parked = if present {
+        let parked = if recovering {
+            if tree_pinned(&target).as_ref() != Some(&pinned) {
+                return Err(FOLDER_TAKEN.into());
+            }
+            package.go_on()?;
+            discard(&stage);
+            None
+        } else if present {
             swap_in(&stage, &target)?
         } else {
             place_first(&stage, &target)?;
@@ -324,7 +323,9 @@ fn install_with_scratch(
         },
     );
     if let Err(problem) = write_receipts(package.data_dir, receipts) {
-        swap_back(&target, parked);
+        if !recovering {
+            swap_back(&target, parked);
+        }
         return Err(problem);
     }
     if let Some(parked) = parked {
@@ -371,6 +372,39 @@ pub fn download(package: &Package<'_>, transport: &dyn Download) -> Result<Downl
     package.go_on()?;
     fetched.map_err(|failure| failure.detail)?;
     Ok(downloaded)
+}
+
+#[cfg(test)]
+pub(super) mod held_reads {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use parking_lot::Mutex;
+
+    type Gate = Arc<dyn Fn() + Send + Sync>;
+
+    static GATES: Mutex<BTreeMap<PathBuf, Gate>> = Mutex::new(BTreeMap::new());
+
+    pub struct Held(PathBuf);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            GATES.lock().remove(&self.0);
+        }
+    }
+
+    pub fn hold(data_dir: &Path, gate: impl Fn() + Send + Sync + 'static) -> Held {
+        GATES.lock().insert(data_dir.to_owned(), Arc::new(gate));
+        Held(data_dir.to_owned())
+    }
+
+    pub fn pass(data_dir: &Path) {
+        let gate = GATES.lock().get(data_dir).cloned();
+        if let Some(gate) = gate {
+            gate();
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

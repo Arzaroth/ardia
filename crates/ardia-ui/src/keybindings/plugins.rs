@@ -73,7 +73,7 @@ impl Stroke {
                 "cmd" | "command" | "super" | "meta" | "win" | "platform" => mods.command = true,
                 "fn" | "function" => mods.function = true,
                 "mod" | "secondary" => {
-                    if cfg!(target_os = "macos") {
+                    if ardia_state::platform::Platform::current().is_mac() {
                         mods.command = true
                     } else {
                         mods.control = true
@@ -234,7 +234,7 @@ pub fn forget_recovery_watch(window: gpui::WindowId) {
 
 pub const LIVE_CONTEXTS: &[&str] = &["browser"];
 
-pub type CommandSink = std::rc::Rc<dyn Fn(&str, &str, &mut App)>;
+pub type CommandSink = std::rc::Rc<dyn Fn(&str, &str, &mut App) -> bool>;
 
 #[derive(Default)]
 pub struct PluginCommandSink(pub Option<CommandSink>);
@@ -1522,7 +1522,8 @@ mod tests {
             cx.set_global(registry);
             set_command_sink(
                 Some(std::rc::Rc::new(move |_: &str, _: &str, _: &mut App| {
-                    seen.set(seen.get() + 1)
+                    seen.set(seen.get() + 1);
+                    true
                 })),
                 cx,
             );

@@ -86,8 +86,27 @@ impl Writes {
         best
     }
 
-    pub(super) fn line(&self) -> String {
-        format!(
+    fn publish(&self) {
+        use std::io::Write;
+        let mut buffer = [0; crash_note::NOTE_CAPACITY];
+        let mut remaining = &mut buffer[..];
+        if write!(&mut remaining, "{self}").is_ok() {
+            let length = crash_note::NOTE_CAPACITY - remaining.len();
+            if let Ok(line) = std::str::from_utf8(&buffer[..length]) {
+                crash_note::publish(line);
+            }
+        }
+    }
+
+    pub(super) fn line_with_exception(&self, exception: &str, dirty: &str) -> String {
+        format!("{self} exc={exception} dirty={dirty}")
+    }
+}
+
+impl std::fmt::Display for Writes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
             "ardia-layout-writes traffic={} glass={} effect={} page={} appearance={} appearance_changes={} callbacks={} reentrant={}",
             self.traffic,
             self.glass,
@@ -98,10 +117,6 @@ impl Writes {
             self.callbacks,
             self.reentrant,
         )
-    }
-
-    pub(super) fn line_with_exception(&self, exception: &str, dirty: &str) -> String {
-        format!("{} exc={} dirty={}", self.line(), exception, dirty)
     }
 }
 
@@ -116,25 +131,37 @@ pub(super) struct Outcome {
 struct Tally {
     writes: Writes,
     reported: bool,
+    last_writer: Option<Writer>,
 }
 
 #[derive(Default)]
 pub(super) struct Ledger {
     turn: u64,
     windows: HashMap<usize, Tally>,
+    previous_writers: HashMap<usize, Writer>,
+    previous_published_window: Option<usize>,
     published_window: Option<usize>,
     published_total: u32,
-    last_writes: Writes,
 }
 
 impl Ledger {
     fn reset_if_new_turn(&mut self, turn: u64) {
         if self.turn != turn {
+            if turn == self.turn.saturating_add(1) {
+                self.previous_writers = self
+                    .windows
+                    .iter()
+                    .filter_map(|(&id, tally)| tally.last_writer.map(|writer| (id, writer)))
+                    .collect();
+                self.previous_published_window = self.published_window;
+            } else {
+                self.previous_writers.clear();
+                self.previous_published_window = None;
+            }
             self.turn = turn;
             self.windows.clear();
             self.published_window = None;
             self.published_total = 0;
-            self.last_writes = Writes::default();
         }
     }
 
@@ -147,22 +174,50 @@ impl Ledger {
         on_first_burst: Option<fn(Writer)>,
     ) {
         let outcome = self.record(turn, window, writer, reentrant);
-        if outcome.publish {
-            crash_note::publish(&outcome.writes.line());
+        if outcome.publish
+            && (outcome.writes.total() <= BURST_AFTER + 2
+                || outcome.writes.total().is_multiple_of(8)
+                || reentrant
+                || outcome.writes.count(writer) == 1)
+        {
+            outcome.writes.publish();
         }
         if let (Some(on_first_burst), Some(busiest)) = (on_first_burst, outcome.burst) {
             on_first_burst(busiest);
         }
     }
 
-    pub(super) fn note_exception(&mut self, turn: u64, exception: &str, dirty: &str) {
+    pub(super) fn exception_line(
+        &mut self,
+        turn: u64,
+        target: Option<usize>,
+        exception: &str,
+        dirty: &str,
+    ) -> String {
         self.reset_if_new_turn(turn);
-        crash_note::publish(&self.last_writes.line_with_exception(exception, dirty));
+        let tally = target
+            .or(self.published_window)
+            .and_then(|id| self.windows.get(&id));
+        let writes = tally.map_or_default(|tally| tally.writes);
+        let mut line = writes.line_with_exception(exception, dirty);
+        let last_writer = tally.and_then(|tally| tally.last_writer).or_else(|| {
+            target
+                .or(self.previous_published_window)
+                .and_then(|id| self.previous_writers.get(&id).copied())
+        });
+        if let Some(writer) = last_writer {
+            line.push_str(" writer=");
+            line.push_str(writer.name());
+        }
+        line
     }
 
     fn record(&mut self, turn: u64, window: usize, writer: Writer, reentrant: bool) -> Outcome {
         self.reset_if_new_turn(turn);
         let tally = self.windows.entry(window).or_default();
+        if !matches!(writer, Writer::Callback | Writer::AppearanceNotice) {
+            tally.last_writer = Some(writer);
+        }
         let count = tally.writes.count_mut(writer);
         *count = count.saturating_add(1);
         if reentrant {
@@ -173,7 +228,6 @@ impl Ledger {
         if publish {
             self.published_window = Some(window);
             self.published_total = total;
-            self.last_writes = tally.writes;
         }
         let burst = if total > BURST_AFTER && !tally.reported {
             tally.reported = true;
@@ -313,11 +367,13 @@ mod tests {
 
         ledger.note(1, 7, Writer::Callback, true, None);
         ledger.note(1, 7, Writer::TrafficLights, true, None);
-        ledger.note_exception(1, "layout_loop", "titlebar");
+        ledger.note(1, 7, Writer::Callback, true, None);
+        note_many(&mut ledger, 1, 8, Writer::LiquidGlass, 5);
+        crash_note::publish(&ledger.exception_line(1, Some(7), "layout_loop", "titlebar"));
         assert_eq!(
             crash_note::published(),
             Some(
-                "ardia-layout-writes traffic=1 glass=0 effect=0 page=0 appearance=0 appearance_changes=0 callbacks=1 reentrant=2 exc=layout_loop dirty=titlebar"
+                "ardia-layout-writes traffic=1 glass=0 effect=0 page=0 appearance=0 appearance_changes=0 callbacks=2 reentrant=3 exc=layout_loop dirty=titlebar writer=traffic"
                     .to_owned()
             )
         );
@@ -352,6 +408,20 @@ mod tests {
     }
 
     #[test]
+    fn exception_on_the_following_turn_keeps_the_preceding_turns_last_writer() {
+        let mut ledger = Ledger::default();
+        ledger.record(10, 7, Writer::LiquidGlass, false);
+        assert_eq!(
+            ledger.exception_line(11, Some(7), "layout_loop", "glass_hosting"),
+            "ardia-layout-writes traffic=0 glass=0 effect=0 page=0 appearance=0 appearance_changes=0 callbacks=0 reentrant=0 exc=layout_loop dirty=glass_hosting writer=glass"
+        );
+        assert_eq!(
+            ledger.exception_line(13, Some(7), "layout_loop", "glass_hosting"),
+            "ardia-layout-writes traffic=0 glass=0 effect=0 page=0 appearance=0 appearance_changes=0 callbacks=0 reentrant=0 exc=layout_loop dirty=glass_hosting"
+        );
+    }
+
+    #[test]
     fn every_writer_has_its_own_crash_note_key_and_longest_line_fits() {
         let keys: Vec<&str> = Writer::ALL.iter().map(|writer| writer.name()).collect();
         assert_eq!(
@@ -371,7 +441,9 @@ mod tests {
             *all.count_mut(writer) = u32::MAX;
         }
         all.reentrant = u32::MAX;
-        let line = all.line_with_exception("constraints_loop", "bridged_content");
-        assert!(line.len() < crash_note::NOTE_CAPACITY, "{}", line.len());
+        for dirty in ["theme_widget_hosting", "glass_content_holder"] {
+            let line = all.line_with_exception("constraints_loop", dirty) + " writer=appearance";
+            assert!(line.len() < crash_note::NOTE_CAPACITY, "{}", line.len());
+        }
     }
 }

@@ -277,6 +277,19 @@ pageTest("show original puts every block back, and text added while translating 
   assert.equal((await page.call("next", TOKEN, 24, 600)).gone, true);
 });
 
+pageTest("a late show original for an earlier run leaves a newer run translated", async (page) => {
+  const original = await page.eval("document.body.innerHTML");
+  assert.equal(await page.call("start", "t-0"), true);
+  assert.equal(await page.call("revert", ""), true);
+  assert.equal(await page.call("start", TOKEN), true);
+  await page.drain();
+  assert.equal(await page.call("revert", "t-0"), false);
+  assert.equal(await page.call("holds", TOKEN), true);
+  assert.deepEqual(await page.untranslated(), []);
+  assert.equal(await page.call("revert", TOKEN), true);
+  assert.equal(await page.eval("document.body.innerHTML"), original);
+});
+
 pageTest("text that keeps changing off screen or hidden waits until it comes into view", async (page) => {
   await page.call("start", TOKEN);
   await page.drain();
@@ -414,4 +427,38 @@ pageTest(
     assert.ok(startingWith(await page.drain(false, 100000), "1999 ") >= 0, "it is translated once the reader scrolls to it");
   },
   CROWDED_PAGE,
+);
+
+pageTest(
+  "hidden inline alternatives wait behind every rendered passage and still translate",
+  async (page) => {
+    const original = await page.eval("document.body.innerHTML");
+    await page.call("start", TOKEN);
+    const first = await page.drain(true);
+    assert.deepEqual(first, [["Noticias", " de hoy"], ["Una frase ", "con enlace", " al final."], ["Ver respuestas"]]);
+    assert.equal(await page.eval("document.querySelector('small').textContent"), "Archivo completo");
+    await page.eval("document.querySelector('small').hidden = false; document.querySelector('details').open = true; true");
+    await page.frames();
+    assert.deepEqual((await page.drain()).flat(), ["Archivo completo", "Respuesta larga"]);
+    assert.deepEqual(await page.untranslated(), []);
+    await page.call("revert");
+    await page.eval("document.querySelector('small').hidden = true; document.querySelector('details').open = false; true");
+    assert.equal(await page.eval("document.body.innerHTML"), original);
+  },
+  '<nav>Noticias<small hidden>Archivo completo</small><span style="display:contents"> de hoy</span></nav><p>Una frase <a href="#">con enlace</a> al final.</p><details><summary>Ver respuestas</summary>Respuesta larga</details>',
+);
+
+pageTest(
+  "navigation links pack as individual labels without fragmenting any link or prose",
+  async (page) => {
+    const original = await page.eval("document.body.innerHTML");
+    await page.call("start", TOKEN);
+    const first = await page.batch(2, 600, true);
+    assert.deepEqual(first.passages.map(([, pieces]) => pieces.map(([, text]) => text)), [["Noticias"], ["Última ", "hora"]]);
+    assert.deepEqual(await page.drain(true), [["Mi cuenta"], ["Vuelve a ", "la página de inicio", " para continuar."]]);
+    assert.deepEqual(await page.untranslated(), []);
+    await page.call("revert");
+    assert.equal(await page.eval("document.body.innerHTML"), original);
+  },
+  '<nav><a href="#">Noticias</a><a href="#">Última <b>hora</b></a> <a href="#">Mi cuenta</a></nav><nav>Vuelve a <a href="#">la página de inicio</a> para continuar.</nav>',
 );

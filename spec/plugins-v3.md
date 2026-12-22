@@ -61,6 +61,21 @@ Window Overrides, Extensions & Page Scripts, WebView Origins, Secrets & Clipboar
 Windows and, for Command Line, Ardia control), and is never empty: a plugin that declares nothing
 says it has no special access. Installing an official plugin turns it on.
 
+Official plugins follow Ardia's pinned catalog (`apps/browser/official-plugins.json`). When Ardia
+launches with a newer pin for an official plugin you installed, it updates it in the background:
+the download must match the pinned SHA-256 before the copy is swapped in, an enabled plugin stops,
+restarts on the new version and relinks its programs, and a turned-off one updates in place and
+stays off. Its row reads **Updating…** meanwhile. Ardia never installs one you haven't, and never
+replaces a copy that changed after it installed it (that one offers Install again). A failed
+download keeps the working copy and **Update…**, and the next launch tries again. The same
+background pass runs on every platform after any kind of browser update (Sparkle, a package manager,
+an installer or a replaced binary), because the pin ships inside the build. It also moves an official
+plugin still on its manifest 2 copy, on or off, and records the version whose plugins are current in
+`PluginsV3/browser-upgrade.json`. No step of it turns a plugin off: only your switch or an uninstall
+does (`scripts/gpui-invariants.test.mjs` checks the update paths). The first launch of a build with
+this pass turns an installed Command Line on, with control, exactly once; turning it off afterwards
+stays off, and Ardia never installs it for you.
+
 - Nothing runs until the user turns the plugin on. Once enabled, a plugin runs trusted with full
   direct access to every host module (`ardia/fs`, `ardia/net`, `ardia/process`, `ardia/browser`,
   `ardia/engine`, `ardia/state`, `ardia/cdp`, `ardia/chrome`, `ardia/shortcuts`, `ardia/secrets`,
@@ -90,20 +105,41 @@ says it has no special access. Installing an official plugin turns it on.
 | Module | What it does |
 | --- | --- |
 | `ardia/process` | `spawn(command, args, { cwd, env, pty, cols, rows })`, `write`, `closeStdin`, `kill`, `resize`, `list`; events `output`, `exit`. Login `PATH`. Process groups + watchdog (macOS, Linux; plus `PR_SET_PDEATHSIG` on Linux), `KILL_ON_JOB_CLOSE` job objects (Windows). PTY on macOS and Linux. |
-| `ardia/fs` | `paths`, `readText`, `readBase64`, `writeText`, `writeBase64`, `stat`, `exists`, `readDir`, `mkdir`, `remove`, `rename`, `watch`/`unwatch` (event `changed`). Relative paths resolve inside the plugin's storage folder; absolute and `~` paths run with the user's account access directly. |
-| `ardia/net` | Streaming `fetch` (events `chunk`, `end`), `websocket` (events `message`, `closed`), `connect` to TCP or Unix sockets (events `data`, `closed`), `send`, `close`. |
+| `ardia/fs` | `pickFile`, `saveFile`, `printFile`, `paths`, `readText`, `readBase64`, `writeText`, `writeBase64`, `stat`, `exists`, `readDir`, `mkdir`, `remove`, `rename`, `watch`/`unwatch` (event `changed`). Relative paths resolve inside the plugin's storage folder; absolute and `~` paths run with the user's account access directly. |
+| `ardia/net` | `fetchToFile`, streaming `fetch` (events `chunk`, `end`), `websocket` (events `message`, `closed`), `connect` to TCP or Unix sockets (events `data`, `closed`), `send`, `close`. |
 | `ardia/storage` | Per-profile (validated against existing browser profiles) or global KV (`get`, `set`, `remove`, `keys`, `clear`, up to 64 MB per store) plus private file and append-log APIs (`readFile`, `writeFile`, `append`, `listFiles`, `removeFile`, `path`, up to 256 MB per scope, 512 MB total per plugin) under `<data>/PluginStorage/<id>/` with private permissions. When a profile is deleted, Ardia automatically wipes `<data>/PluginStorage/<id>/profiles/<profile>/` for every plugin. Local-only and excluded from Ardia Sync by default. |
 | `ardia/secrets` | `get`, `set`, `remove`, `keys` in the system keychain under `v3.<id>`, a name no manifest 2 plugin can take; in memory for hidden and scratch instances. |
 | `ardia/clipboard` | `readText`, `writeText`; a private clipboard for hidden and scratch instances. |
 | `ardia/worker` | `start(module)`, `post`, `terminate`; event `message`. Workers run with a 512 MB heap, 10 s turn budget, and 16 MB messages, and can import `ardia/worker/self`, `ardia/storage`, `ardia/process`, `ardia/fs`, `ardia/net`, `ardia/secrets`, `ardia/clipboard`, `ardia/tabs`, `ardia/browser`, `ardia/state`, and `ardia/engine` (each gated by the plugin's declared capabilities; `ardia/cdp`, `ardia/theme`, `ardia/shortcuts`, and `ardia/chrome` run on the main plugin VM). |
 | `ardia/state` | `snapshot({ include })`, `windowLayout(windowId?)`, `eventsSince(cursor?, { limit, types })`, `latestCursor()`, `apiVersion()`; events `changed`, `historyDeleted`, `profileDeleted`. Exposes full browser state (windows, tabs, groups, folders, splits, profiles, settings, bookmarks, history, downloads, closed tabs) filtered by the Private Windows grant, plus a durable host-maintained event journal (`<data>/PluginsV3/event-journal.jsonl`, non-private windows only) for catch-up across plugin restarts, crashes, hot reloads, and Safe Mode. Clearing a profile's history or deleting a profile purges prior `navigation` entries for that profile from the journal. |
 | `ardia/engine` | `call(service, args, { profile })`, `profiles()`. Calls allow-listed Chromium and WebKit engine services when the Engine Services grant is on (`ac_extension*` services also require `extensions`, private profiles require `privateWindows`, and `ac_cli_*` page/DevTools services, download-folder overrides, password, autofill, cookie, local-storage, site-permission, and file services are refused — use `ardia/cdp` and `ardia/browser` for page access). |
-| `ardia/tabs` | `active`, `list`, `layout`, `open`, `activate`, `close`, `navigate`, `restoreLayout` (see › Saving and restoring a tab layout); events `activeChanged`, `opened`, `updated`, `closed`, with full tab metadata (pin kind, home URL, group, split, order, favicon, audio, mute, discard, back/forward, unread count). |
+| `ardia/tabs` | `contentType`, `saveDocument`, `active`, `list`, `layout`, `open`, `activate`, `close`, `navigate`, `restoreLayout` (see › Saving and restoring a tab layout); events `activeChanged`, `opened`, `updated`, `closed`, with full tab metadata (pin kind, home URL, group, split, order, favicon, audio, mute, discard, back/forward, unread count). |
 | `ardia/browser` | `call(method, params)` across Ardia's control catalog, `methods()`, `windows()`. Page-reading/driving methods (`tabs.snapshot`, `tabs.pageDelta`, `tabs.networkDelta`, `tabs.act`, `tabs.waitSettled`, `tabs.hitTest`, `tabs.click`, `tabs.screenshot`, `tabs.diagnostics`, `tabs.input`, `tabs.setInterceptors`, `tabs.getInterceptors`, `tabs.answerDialog`, `offscreen`) require `cdp`, `extensions.*` requires `extensions`, `downloads.open`/`downloads.reveal` require `process`, and `files.*`, `passwords.*`, `autofill.*`, `permissions.*`, `sites.set`/`sites.reset`, `downloads.setSettings`/`downloads.keep`, `devtools.*` (use `ardia/cdp`), and `test.*` are excluded. |
 | `ardia/cdp` | `attach(tabId)`, `send`, `detach`; events `event`, `detached`. |
 | `ardia/theme` | `current`, `isDark`; event `changed`. |
 | `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. |
-| `ardia/chrome` | `registerSlot`, `registerDock`, `unregister`, `commands`, `notify`; event `command`. |
+| `ardia/chrome` | `slots`, `registerSlot`, `registerDock`, `unregister`, `commands`, `notify`; event `command`. |
+
+## Document files
+
+- `net.fetch(url, { encoding: "base64" })` returns the response body as base64 (32 MiB of input
+  for buffered responses). With `stream: true`, decode each chunk separately.
+- `net.fetchToFile(url, path, { method?, headers?, timeoutMs?, maxBytes? }?)` streams HTTP(S)
+  bytes to a temporary sibling and renames it on success. The result is
+  `{ status, contentType, bytes, path, finalUrl }`. Non-2xx responses report zero bytes and
+  preserve the destination. The default and maximum size is 256 MiB. Paths follow `ardia/fs`.
+- `fs.pickFile({ title?, extensions?, multiple? }?)` returns an array of paths.
+  `fs.saveFile({ title?, defaultName?, extensions? }?)` returns a destination without writing it.
+  Use bare extensions such as `["pdf"]`. Cancellation and isolated instances return `[]` and
+  `null` respectively for open and save. `fs.printFile(path)` submits a readable regular file to
+  the system printer and returns `{ ok }`. Isolated instances never print and return `{ ok: false }`.
+- `tabs.contentType(tabId)` returns `{ url, mimeType }` using filename and query hints, then
+  an HTTP(S) HEAD probe with a two-second timeout. Unknown types are `null`.
+  `tabs.saveDocument(tabId, destPath)` returns `{ path, source, mimeType, bytes }`. Local files
+  (`source: "file"`) reuse the original for an empty or matching destination, otherwise they
+  are copied atomically. HTTP(S) tabs (`source: "network"`) require a destination and use
+  a fresh request without Chromium cookies. Copies and downloads are capped at 256 MiB.
+  Both methods require the private windows grant to access private tabs.
 
 ## Saving and restoring a tab layout
 
@@ -169,22 +205,115 @@ puts a window back as it was, as long as the plugin may open every tab's URL (se
 `windowLayout()` in `ardia/state` is the raw state view and needs the Ardia Data grant. `layout()`
 is the shape `restoreLayout` takes, and it needs only `tabs`.
 
-## Chrome slots that render
+## Customizing browser chrome
 
-A slot entry must name its `slot`; `mode` defaults to `append`. These slots are composed into a
-window today:
+A desktop plugin can compose any of the 53 slots below. Call `slots()` from `ardia/chrome` to
+discover the slot names, whether each accepts a `key`, and how siblings are laid out (`row`,
+`column`, or `layers`). Check for the function before using it on older builds. Older hosts
+accepted some slot names without drawing them.
 
-- `window.root`, `content.overlay`, and `dock.left`, `dock.right`, `dock.top`, `dock.bottom`.
-- `sidebar.tabRow`, once per tab row in the vertical sidebar.
-- `sidebar.footer`, at the bottom of the vertical sidebar, docked or floating, with or without the
-  Arc address field. While a contribution is shown, the footer grows by one 41 pt band and the tab
-  list shrinks to match. `prepend` and `append` views sit above or below the profile switcher,
-  `wrap` and `replace` get the stock footer as their inner element, and anything taller than the
-  footer is clipped: a view cannot paint outside the footer, while the profile switcher's name
-  tooltips still draw whole above it. With no contribution the footer is unchanged.
-- `sidebar.root` and `tabStrip.root`, as `NativeSlot` portals inside a replaced `window.root`.
+Use `contributes.slots` for fixed views or `registerSlot` for a view that follows an item. Both
+accept `slot`, `mode`, `priority`, `view`, `export` and an optional `key`. A key is an exact
+identifier of 1 to 256 bytes. Omit it to target every instance. There is no matching by title or
+URL. The key filters placement, so pass the data your component needs through `props` when
+registering dynamically. A single unkeyed registration shares its view across matching items.
+The window root has its own per-window lifecycle described below.
 
-The other declared slots are accepted but not rendered yet (#8079).
+```ts
+import { registerSlot, unregister } from "ardia/chrome";
+
+export async function customizeGroup(groupId: string) {
+  const handle = await registerSlot({
+    slot: "sidebar.groupRow",
+    key: groupId,
+    mode: "wrap",
+    view: "src/group.tsx",
+    props: { groupId },
+  });
+  return () => unregister(handle);
+}
+```
+
+Render `<NativeSlot />` from `ardia/widgets` once inside a wrapper to keep the native element.
+Use `replace` for a fully custom view. An omitted mode appends. Higher priority wins among
+matching replacements, with registration order breaking ties. A keyed and a general replacement
+can coexist. Use a higher priority on the specific one to give it precedence. Removing the
+contribution, muting the slot or entering Safe Mode restores the underlying view. Declare
+`chrome` for slots, `uiOverrides` for wrap and replace, and `windowRoot` for the window root.
+
+| Slots | Key | Placement |
+| --- | --- | --- |
+| `window.root` | — | Whole window. A replacement can still embed `sidebar.root` and `tabStrip.root` by name. |
+| `sidebar.root`, `sidebar.header`, `sidebar.footer` | — | Vertical sidebar, top section or footer. Footer contributions share a clipped 41 pt band. |
+| `sidebar.pinned`, `sidebar.tabs` | Profile ID | Pinned tile grid or scrollable rows. |
+| `sidebar.tabRow`, `sidebar.groupRow` | Tab ID or group ID | Tab row or group header. Replacing a header preserves its member tabs. |
+| `tabStrip.root`, `tabStrip.leading`, `tabStrip.trailing` | — | Horizontal strip or one button-sized area at either end. System caption controls remain separate. |
+| `tabStrip.tab` | Tab ID | Tab face, including pinned tabs and split members. |
+| `toolbar.root`, `toolbar.leading`, `toolbar.omnibox`, `toolbar.trailing`, `toolbar.extensions` | Tab ID when present | Toolbar, navigation, displayed address, trailing actions or extensions. Trailing controls use the nonsplit toolbar and scroll horizontally when space is limited. |
+| `omnibox.popup`, `omnibox.input` | — | Command panel and editable field. Native focus and keyboard handling stay with Ardia. |
+| `omnibox.resultRow` | Zero-based decimal position | One suggestion row. The key carries no search text. |
+| `content.root`, `content.overlay` | Tab ID | Individual pane or whole page overlay for the active tab. |
+| `content.topBar`, `content.bottomBar`, `content.statusBar` | Tab ID | Top and bottom overlays preserve the viewport size. Status appears with the link hover indicator. |
+| `content.splitDivider` | Split ID followed by `:0`, `:1`, … or `:stack` | Divider mark. The native drag target remains usable. |
+| `newTab.root` | Tab ID | Built-in new tab page. |
+| `menus.tab`, `menus.group` | Tab ID or group ID | Matching context menus use the composable in-window menu. Other items keep native menus. |
+| `menus.toolbar` | — | Reload, address, pane, downloads button, extension overflow and split menus. |
+| `menus.page` | Tab ID | The browser engine's page menu offers **Plugin actions…** to open the contributed panel for the active tab. Engine menu items stay intact. Little Ardia omits this action. |
+| `dock.left`, `dock.right`, `dock.top`, `dock.bottom` | — | Dock rails on each window edge. |
+| `sidebar.layout` | — | Native sidebar contents inside the existing drag and scroll container. |
+| `component.button` | Kind and element ID | Shared buttons inside the sidebar, tab strip, toolbar, bookmarks bar and Find. |
+| `page.root` | Required owner and page name | A plugin-owned internal address. |
+| `history.root`, `bookmarks.root`, `downloads.root` | Tab ID | Manager pages. |
+| `settings.root`, `settings.section` | Pane name | Eligible pane body or an extra section. |
+| `onboarding.root` | — | Question area on customization steps. |
+| `tabSwitcher.root`, `downloads.popover`, `toast.root` | — | Switcher, downloads panel and notifications when visible. |
+| `tab.hoverCard`, `find.bar`, `peek.root` | Tab ID | Hover preview, find controls and Peek. |
+| `menus.app`, `profile.switcher`, `bookmarks.bar` | — | In-window app menu, profile menus and bookmarks bar. |
+
+While a visible download awaits approval, Ardia renders the native Downloads page and popover so Keep and Discard remain accessible.
+
+See [plugin pages](plugin-pages.md) for route ownership and eligible settings and onboarding
+panes. See [theme tokens](plugin-tokens.md) for type, spacing, layout, icons and motion.
+
+### Layout and inspection
+
+A replacement for `sidebar.layout` can place each native region once, in any order, using
+`<NativeSlot name="sidebar.pages" />`, `sidebar.header`, `sidebar.field` and `sidebar.footer`.
+The field exists only in layouts with a sidebar address field. The pages region retains native
+pinning, groups and scrolling. Give it room to flex.
+
+Open Plugin Inspector, choose **Pick UI**, then click a rendered slot in a regular window.
+The inspector shows the slot and its exact key when present. Use **Dim** to preview the
+selection and **Done** to clear it. Muting a slot affects all instances. For shared buttons,
+use the reported key including its kind (`icon/`, `text/`, `pill/`, `stepper/`, `close/`
+or `push/`). Repeated IDs share a key. Wrap with `<NativeSlot />` to keep the stock action.
+
+Use `<TabThumbnail tabId={id} />` with an explicit size to show a cached image without
+moving a live viewport. It uses the TabViewport grant and stays empty for unavailable images,
+other windows, other profiles and private windows.
+
+### Action hooks
+
+Call `actions()` from `ardia/chrome` to discover command IDs, page history gestures
+(`swipe.back`, `swipe.forward`, `swipe.history`) and sidebar drops (`drop.tab`,
+`drop.group`, `drop.split`, `drop.pin`, `drop.folder`). Declare `chrome` and the
+target plugin command. A replacement also requires UI Overrides.
+
+```ts
+import { bindAction } from "ardia/chrome"
+
+export async function watchGroups() {
+  await bindAction("drop.group", "reading.refresh", "observe")
+  return () => bindAction("drop.group", null)
+}
+```
+
+Observers receive a command invocation with no drag data or page content. The newest
+available replacement wins. The native action runs if every replacement rejects delivery. Plugin code
+runs asynchronously. Removing the binding, disabling the plugin or entering Safe Mode
+restores native handling. Settings and its destinations, plugin management, Plugin Inspector and Quit are reserved.
+Hooks apply to commands routed through the browser window, committed page gestures and
+sidebar drops. OS menus and system gestures remain under platform control.
 
 ## Runtime, timers, media and widgets
 
@@ -198,8 +327,9 @@ The other declared slots are accepted but not rendered yet (#8079).
   by `capabilities.net` and any declared host allow-list, bounded to 16 MiB with same-host
   redirects only and a 30 s deadline), and `file://` / local paths (gated by `capabilities.fs` or
   `ardiaData` and the protected-path guard, opened once and read with a 16 MiB cap). All plugin
-  images are checked to at most 8192×8192 / 16 MP decoded and share a 128 MiB per-plugin decoded
-  raster budget.
+  images are checked to at most 8192×8192 / 16 MP decoded and share a 256 MiB per-plugin decoded
+  raster budget. The cache retains up to 512 entries and evicts least recently used images
+  under byte pressure.
 - Standard native widgets in `ardia/widgets`: `TextInput`, `LiquidGlass`, `VirtualList`, `Markdown`,
   `TabViewport`, `NativeSlot`, `DockArea`, `WebView`, `Canvas`, `Favicon`, `Modal`, `Animated`,
   `PinnedTile`, `TabRow`, `StripTab`, `PinnedFolder`, `TabGroup`, and `TabHoverCard`.
@@ -322,7 +452,7 @@ Safe Mode restores stock chrome and pauses every manifest 3 plugin. It turns on 
   while plugin chrome is showing;
 - the Plugin Inspector.
 
-Safe Mode is a sticky latch: all 35 slots and every dock are muted, plugin shortcuts pass through,
+Safe Mode is a sticky latch: all 53 slots and every dock are muted, plugin shortcuts pass through,
 running plugins are stopped, and enable and reload refuse, so no timer, callback or event can bring
 plugin chrome or `window.root` back. Extensions the plugins installed are turned off in every loaded
 profile (and in a profile that loads later) but never uninstalled, so their storage survives; Ardia

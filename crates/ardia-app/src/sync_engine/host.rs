@@ -31,7 +31,10 @@ impl MainThread for AppCoordinator {
     }
 
     fn history_ready(&self, profile: &ProfileId) -> bool {
-        self.bridge.lock().history_loaded.contains(profile)
+        matches!(
+            self.bridge.lock().history_loaded.get(profile),
+            Some(crate::history_sync::HistoryLoadState::Ready)
+        )
     }
 
     fn bookmarks_read(&self, engine: &str) -> bool {
@@ -80,17 +83,12 @@ impl MainThread for AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ardia_state::BrowserState;
-    use ardia_state::persistence::session::{LoadOptions, SessionData};
+
     use std::sync::{Arc, atomic::AtomicBool};
     use std::time::Duration;
 
     fn coordinator() -> Arc<AppCoordinator> {
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("sync-host"),
         ));
         let engine: Arc<dyn ardia_engine::BrowserEngine> =

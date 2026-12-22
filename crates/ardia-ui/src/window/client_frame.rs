@@ -17,6 +17,24 @@ pub fn wanted_decorations(style: WindowButtons) -> WindowDecorations {
     }
 }
 
+thread_local! {
+    static SERVER_TITLEBAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn expects_server_titlebar(style: WindowButtons, backend: &str) -> bool {
+    backend == "X11" || wanted_decorations(style) == WindowDecorations::Server
+}
+
+pub(crate) fn sync_style(style: WindowButtons, cx: &gpui::App) -> bool {
+    let titled = expects_server_titlebar(style, cx.compositor_name());
+    let changed = SERVER_TITLEBAR.with(|cell| cell.replace(titled) != titled);
+    super::caption_buttons::set_style(style) || changed
+}
+
+pub(super) fn server_supplies_titlebar() -> bool {
+    SERVER_TITLEBAR.with(std::cell::Cell::get)
+}
+
 pub fn follow_decorations(style: WindowButtons, asked: &mut WindowDecorations, window: &Window) {
     let wanted = wanted_decorations(style);
     if wanted != *asked {
@@ -39,8 +57,11 @@ fn open_edges(window: &Window) -> Option<Tiling> {
     }
 }
 
-pub fn resize_edges(window: &Window) -> Option<AnyElement> {
-    let tiling = open_edges(window)?;
+pub fn decorate<T: ParentElement>(root: T, window: &mut Window) -> T {
+    let Some(tiling) = open_edges(window) else {
+        window.set_client_corner_radii(Default::default());
+        return root;
+    };
     let side = |edge: ResizeEdge| match edge {
         ResizeEdge::Top => tiling.top,
         ResizeEdge::Bottom => tiling.bottom,
@@ -64,13 +85,59 @@ pub fn resize_edges(window: &Window) -> Option<AnyElement> {
     .into_iter()
     .filter(|edge| !side(*edge))
     .map(|edge| edge_grip(edge, tiling));
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .children(edges)
-            .into_any_element(),
-    )
+    let radius = |edge| {
+        px(if side(edge) {
+            0.
+        } else {
+            super::layout::WINDOW_CORNER_RADIUS
+        })
+    };
+    window.set_client_corner_radii(gpui::Corners {
+        top_left: radius(ResizeEdge::TopLeft),
+        top_right: radius(ResizeEdge::TopRight),
+        bottom_left: radius(ResizeEdge::BottomLeft),
+        bottom_right: radius(ResizeEdge::BottomRight),
+    });
+    root.child(div().absolute().inset_0().children(edges))
+}
+
+pub(super) fn slide_page(
+    window: &Window,
+    layout: &super::layout::ChromeLayout,
+    viewport: super::layout::Rect,
+    page: AnyElement,
+) -> AnyElement {
+    let Some(sidebar) = layout.sidebar else {
+        return page;
+    };
+    let Some(area) = window.native_view_area() else {
+        return page;
+    };
+    let (edge, clearance) = if layout.trailing {
+        (
+            layout.width - viewport.right(),
+            window.viewport_size().width - area.right(),
+        )
+    } else {
+        (viewport.x, area.left())
+    };
+    let shown = layout.sidebar_clip.map_or(sidebar.w, |clip| clip.w);
+    let hidden = if sidebar.w > 0.0 {
+        (1.0 - shown / sidebar.w).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let inset = (clearance - crate::scale::px(layout.frame.inset)) * hidden;
+    let half_pixel = crate::scale::points(px(0.5 / window.scale_factor()));
+    if inset <= px(0.) || edge > layout.frame.card_left_at(1.0 - hidden, sidebar.w) + half_pixel {
+        return page;
+    }
+    div()
+        .size_full()
+        .when(layout.trailing, |this| this.pr(inset))
+        .when(!layout.trailing, |this| this.pl(inset))
+        .child(page)
+        .into_any_element()
 }
 
 fn edge_grip(edge: ResizeEdge, tiling: Tiling) -> AnyElement {
@@ -125,4 +192,20 @@ fn edge_grip(edge: ResizeEdge, tiling: Tiling) -> AnyElement {
             cx.stop_propagation();
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x11_server_fallback_keeps_its_titlebar_while_wayland_honors_in_app_buttons() {
+        for style in [WindowButtons::Native, WindowButtons::TrafficLights] {
+            assert!(expects_server_titlebar(style, "X11"));
+            assert!(!expects_server_titlebar(style, "Wayland"));
+        }
+        for backend in ["X11", "Wayland"] {
+            assert!(expects_server_titlebar(WindowButtons::Hidden, backend));
+        }
+    }
 }

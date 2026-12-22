@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 
 use crate::common::{fresh_state, pump};
 
+mod cli_containers_private;
+mod tab_clone;
+
 struct Running {
     engine: Arc<MockBrowserEngine>,
     app: Arc<AppCoordinator>,
@@ -424,6 +427,49 @@ fn a_window_closes_through_the_socket_and_little_ardia_opens_and_moves() {
     assert_eq!(state.window(landed).map(|w| w.kind), Some(WindowKind::Main));
     assert_eq!(error(&replies[4]).0, "no_window");
     let _ = first;
+}
+
+#[test]
+fn missing_tab_services_signal_the_cli_fallback() {
+    let r = running();
+    let tab = r.open(&r.main_window(), "https://page.example").to_string();
+    let replies = r.talk(move |c| {
+        [
+            c.call(
+                "tabs.input",
+                json!({ "tab": tab, "action": "click", "x": 3, "y": 4 }),
+            ),
+            c.call("tabs.diagnostics", json!({ "tab": tab })),
+        ]
+    });
+    let missing = (
+        "failed".to_owned(),
+        "This Ardia's engine can't do that yet; update Ardia.".to_owned(),
+    );
+    assert_eq!(replies.each_ref().map(error), [missing.clone(), missing]);
+}
+
+#[test]
+fn a_failed_click_after_priming_does_not_signal_a_retry() {
+    let r = running();
+    r.engine.set_service_handler("ac_tab_input", |_, args| {
+        if args["prime"] == true {
+            Ok(json!({ "painted": true, "token": 9 }))
+        } else {
+            Err(EngineError::Cancelled)
+        }
+    });
+    let tab = r.open(&r.main_window(), "https://page.example").to_string();
+    let reply = r.talk(move |c| {
+        c.call(
+            "tabs.input",
+            json!({ "tab": tab, "action": "click", "x": 3, "y": 4 }),
+        )
+    });
+    assert_eq!(
+        error(&reply),
+        ("failed".into(), EngineError::Cancelled.to_string())
+    );
 }
 
 #[test]
@@ -4291,6 +4337,9 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
                 "networkDelta": { "entries": [{ "seq": 2, "url": "https://u:p@api.example/fail?secret=1" }] },
                 "pageDelta": { "snapshotGen": 4, "frameId": "MAIN-1", "mainNavSeq": 2, "unchanged": false, "fullRequired": false },
                 "seenRef": args.get("ref").cloned().unwrap_or(Value::Null),
+                "seenPoints": args.get("points").cloned().unwrap_or(Value::Null),
+                "seenMode": args.get("mode").cloned().unwrap_or(Value::Null),
+                "seenDelayMs": args.get("delayMs").cloned().unwrap_or(Value::Null),
             }))
         });
 
@@ -4334,6 +4383,16 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
                 "tabs.act",
                 json!({ "tab": tab_id, "action": "navigate", "url": "" }),
             ),
+            c.call(
+                "tabs.act",
+                json!({
+                    "tab": tab_id,
+                    "action": "clickBatch",
+                    "points": [[10, 20], { "x": 30, "y": 40 }],
+                    "mode": "stroke",
+                    "delayMs": 15.0
+                }),
+            ),
         ]
     });
 
@@ -4373,6 +4432,17 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
         "https://api.example/fail"
     );
     assert_eq!(error(&replies[6]).0, "bad_request", "{}", replies[6]);
+    assert_eq!(
+        replies[7]["result"]["action"], "clickBatch",
+        "{}",
+        replies[7]
+    );
+    assert_eq!(
+        replies[7]["result"]["seenPoints"],
+        json!([[10, 20], { "x": 30, "y": 40 }])
+    );
+    assert_eq!(replies[7]["result"]["seenMode"], "stroke");
+    assert_eq!(replies[7]["result"]["seenDelayMs"], 15);
 
     let file_tab = r.open(&window, "file:///tmp/secret.html");
     for method in ["tabs.pageDelta", "tabs.networkDelta", "tabs.act"] {

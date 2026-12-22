@@ -22,7 +22,6 @@ const MAX_TOKEN_FILE: u64 = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Run,
-    EndsApp,
     ChangesEngine,
     LeftOutSetting,
     Control,
@@ -34,7 +33,6 @@ impl Decision {
     fn refusal(self) -> &'static str {
         match self {
             Decision::Run => "",
-            Decision::EndsApp => "ends the app",
             Decision::ChangesEngine => "changes which engine shows a page",
             Decision::LeftOutSetting => "changes a setting config files can't set",
             Decision::Control => "touches control itself",
@@ -50,6 +48,7 @@ const AUTOMATION: &[(&str, Decision)] = &[
     ("newIncognitoWindow", Decision::Run),
     ("newLittleArdia", Decision::Run),
     ("toggleOpenLinksInLittleArdia", Decision::Run),
+    ("searchWithLittleArdia", Decision::NeedsPerson),
     ("reopenClosedTab", Decision::Run),
     ("reopenClosedWindow", Decision::Run),
     ("restoreClosed", Decision::NeedsArgument),
@@ -184,10 +183,7 @@ const TAB_COMMANDS: &[&str] = &[
 ];
 
 pub fn catalog_command(id: &str) -> Option<Command> {
-    if id.starts_with("std:") {
-        return None;
-    }
-    Command::from_key(id)
+    Command::from_key(id).filter(|_| !id.starts_with("std:"))
 }
 
 pub fn decision(command: Command) -> Decision {

@@ -45,6 +45,8 @@ interface Page : AutoCloseable {
 
     fun goForward(): Boolean
 
+    fun visitDespiteCertificate(token: String): Boolean = false
+
     fun find(text: String)
 
     fun findNext()
@@ -60,6 +62,8 @@ interface Page : AutoCloseable {
     fun zoomOut()
 
     fun setDesktopSite(enabled: Boolean)
+
+    fun setFooterClearance(dp: Float) = Unit
 
     fun download(url: String, fileName: String? = null)
 

@@ -30,6 +30,8 @@ data class PageState(
     val favicon: Bitmap? = null,
     val themeColor: Int? = null,
     val backgroundColor: Int? = null,
+    val hasBottomBar: Boolean = false,
+    val bottomBarColor: Int? = null,
     val security: PageSecurity = PageSecurity.None,
     val failure: PageLoadFailure? = null,
     val pageZoom: Double = 1.0,
@@ -39,6 +41,7 @@ data class PageState(
     val blockedRequests: Int = 0,
     val isLive: Boolean = false,
     val loadCompletions: Long = 0,
+    val visibleCommits: Long = 0,
     val navigationGeneration: Long = 0,
 ) {
     val host: String? get() = url?.let(BrowserUrl::host)

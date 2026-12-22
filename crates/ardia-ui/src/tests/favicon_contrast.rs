@@ -1,26 +1,19 @@
 use std::sync::Arc;
 
 use ardia_state::settings::SettingsPatch;
-use ardia_state::{Action, PageUpdate, TabId};
-use gpui::{TestAppContext, VisualTestContext};
+use ardia_state::{PageUpdate, TabId};
+use gpui::TestAppContext;
 
 use super::support::Browser;
 
-fn favicon_png(paint: impl Fn(f32, f32) -> [u8; 4]) -> Arc<gpui::Image> {
+fn favicon_png(paint: impl Fn(f32, f32) -> [u8; 4]) -> Arc<gpui::RenderImage> {
     let pixels = image::RgbaImage::from_fn(32, 32, |x, y| {
         image::Rgba(paint(x as f32 - 15.5, y as f32 - 15.5))
     });
-    let mut png = std::io::Cursor::new(Vec::new());
-    pixels
-        .write_to(&mut png, image::ImageFormat::Png)
-        .expect("a png");
-    Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Png,
-        png.into_inner(),
-    ))
+    crate::primitives::favicon::favicon_from_rgba(pixels)
 }
 
-fn dark_glyph() -> Arc<gpui::Image> {
+fn dark_glyph() -> Arc<gpui::RenderImage> {
     favicon_png(|dx, dy| {
         let radius = (dx * dx + dy * dy).sqrt();
         if radius < 14.0 && (radius > 9.0 || dx.abs() < 3.0) {
@@ -31,7 +24,7 @@ fn dark_glyph() -> Arc<gpui::Image> {
     })
 }
 
-fn colourful() -> Arc<gpui::Image> {
+fn colourful() -> Arc<gpui::RenderImage> {
     favicon_png(|dx, dy| {
         if dx.abs() > 14.0 || dy.abs() > 11.0 {
             [0, 0, 0, 0]
@@ -46,43 +39,33 @@ fn colourful() -> Arc<gpui::Image> {
 fn sidebar_with(
     cx: &mut TestAppContext,
     appearance: &str,
-    image: Arc<gpui::Image>,
+    image: Arc<gpui::RenderImage>,
     loaded: bool,
 ) -> (Browser, TabId) {
     let browser = Browser::open(cx);
-    browser.act(
+    browser.patch(
         cx,
-        Action::UpdateSettings {
-            patch: SettingsPatch::new()
-                .set("appearance", appearance)
-                .set("fadeUnloadedTabs", true),
-            from_sync: false,
-        },
+        SettingsPatch::new()
+            .set("appearance", appearance)
+            .set("fadeUnloadedTabs", true),
     );
     let icon = "https://icons.example/contrast.png";
     browser.host.set_favicon_image(icon, image);
     let tab = browser.new_tab(cx, "https://contrast.example/");
-    browser.act(
+    browser.update_page(
         cx,
-        Action::UpdatePage {
-            tab: tab.clone(),
-            update: PageUpdate {
-                title: Some("Contrast".into()),
-                favicon: Some(Some(icon.to_owned())),
-                engine_tab_id: loaded.then(|| Some("engine-contrast".to_owned())),
-                ..Default::default()
-            },
+        &tab,
+        PageUpdate {
+            title: Some("Contrast".into()),
+            favicon: Some(Some(icon.to_owned())),
+            engine_tab_id: loaded.then(|| Some("engine-contrast".to_owned())),
+            ..Default::default()
         },
     );
     let other = browser.new_tab(cx, "https://other.example/");
-    browser.act(cx, Action::ActivateTab { tab: other });
+    browser.activate_tab(cx, &other);
     if !loaded {
-        browser.act(
-            cx,
-            Action::SleepTabs {
-                tabs: vec![tab.clone()],
-            },
-        );
+        browser.sleep_tabs(cx, vec![tab.clone()]);
         let state = browser.state();
         let marks = crate::sidebar::row_look::row_marks(
             &state,
@@ -100,7 +83,7 @@ fn drawn(
     cx: &mut TestAppContext,
     selector: &str,
 ) -> Option<gpui::Bounds<gpui::Pixels>> {
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.run_until_parked();
     visual.update(|window, _| window.debug_bounds(selector))
 }

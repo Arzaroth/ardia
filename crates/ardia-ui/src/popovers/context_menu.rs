@@ -2,13 +2,14 @@ use crate::scale::px;
 use ardia_theme::layout::panel;
 use gpui::{
     AnyElement, App, Bounds, ElementId, Hsla, IntoElement, ParentElement, Pixels, Point,
-    RenderOnce, SharedString, Styled, Window, anchored, deferred, div, prelude::*,
+    RenderOnce, SharedString, Styled, Window, div, prelude::*,
 };
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::content::toolbar_menus;
 use crate::host::{NativeMenuItem, UiHost};
 use crate::look::Palette;
 use crate::msg::{Emit, MenuTarget, Msg};
@@ -22,10 +23,12 @@ pub const MENU_WIDTH: f32 = 240.0;
 const SUBMENU_OVERLAP: f32 = 4.0;
 const HEADER_HEIGHT: f32 = 24.0;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuItem {
     pub key: SharedString,
     pub title: SharedString,
+    pub image: Option<Arc<gpui::Image>>,
+    pub trailing_icon: Option<Icon>,
     pub icon: Option<Icon>,
     pub symbol: Option<SharedString>,
     pub shortcut: Option<String>,
@@ -43,16 +46,8 @@ impl MenuItem {
         MenuItem {
             key: key.into(),
             title: title.into(),
-            icon: None,
-            symbol: None,
-            shortcut: None,
             enabled: true,
-            checked: false,
-            destructive: false,
-            swatch: None,
-            verbatim: false,
-            msgs: Vec::new(),
-            alternate: None,
+            ..Self::default()
         }
     }
 
@@ -408,6 +403,7 @@ pub fn tile_folder_actions(c: &Chrome, folder: &str) -> Vec<MenuEntry> {
 pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
     let (state, window) = (c.state, c.window);
     Some(match target {
+        MenuTarget::Page(_) => Vec::new(),
         MenuTarget::Tab(tab) => {
             let targets = state
                 .tab(tab.as_str())
@@ -465,7 +461,10 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
             menu_items::sidebar_menu_with(
                 state,
                 window,
-                cfg!(target_os = "macos") && !window.profile_id.is_incognito(),
+                ardia_state::platform::PlatformProfile::current()
+                    .capabilities
+                    .shared_folder_menus()
+                    && !window.profile_id.is_incognito(),
             ),
             menu_items::SIDEBAR_SYMBOLS,
         ),
@@ -486,17 +485,12 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
                 entries
             }
         }
-        MenuTarget::Reload(tab) => crate::content::toolbar_menus::reload_menu(
-            state,
-            tab,
-            crate::site::menus::reload_blocker(c, tab),
-        ),
-        MenuTarget::SplitPane(tab) => {
-            crate::content::toolbar_menus::split_menu(state, &window.id, tab)
+        MenuTarget::Reload(tab) => {
+            toolbar_menus::reload_menu(state, tab, crate::site::menus::reload_blocker(c, tab))
         }
-        MenuTarget::UrlBar(tab, paste) => {
-            crate::content::toolbar_menus::url_bar_menu(state, tab, paste.as_ref())
-        }
+        MenuTarget::SplitPane(tab) => toolbar_menus::split_menu(state, &window.id, tab),
+        MenuTarget::PaneToolbar(menu) => toolbar_menus::pane_toolbar_menu(c, menu),
+        MenuTarget::UrlBar(tab, paste) => toolbar_menus::url_bar_menu(state, tab, paste.as_ref()),
         MenuTarget::DownloadsButton => {
             crate::popovers::downloads::downloads_button_menu(state, &window.id)
         }
@@ -597,6 +591,8 @@ impl NativeBuilder {
         let mut native = NativeMenuItem::new(&id, title, symbol.as_deref().unwrap_or(""))
             .enabled(enabled)
             .checked(item.checked);
+        native.image = item.image.clone();
+        native.state_symbol = item.trailing_icon.map(Icon::symbol_name);
         if symbol.is_none()
             && let Some(color) = item.swatch
         {
@@ -690,6 +686,7 @@ pub fn native_menu(entries: &[MenuEntry]) -> NativeMenu {
 pub fn show_native(
     host: &Arc<dyn UiHost>,
     emit: &Emit,
+    target: Option<&MenuTarget>,
     entries: &[MenuEntry],
     window: &mut Window,
     cx: &mut App,
@@ -697,6 +694,10 @@ pub fn show_native(
     let NativeMenu { items, picks } = native_menu(entries);
     let Some(reply) = host.show_menu(items) else {
         return false;
+    };
+    let pane = match target {
+        Some(MenuTarget::PaneToolbar(menu)) => Some((menu.clone(), host.clone())),
+        _ => None,
     };
     let hold = crate::window::hover_hold::native_menu_hold(window.window_handle().window_id());
     let emit = emit.clone();
@@ -706,7 +707,7 @@ pub fn show_native(
             let answer = reply.await;
             drop(hold);
             let msgs = match answer {
-                Ok(Some(chosen)) => {
+                Ok(Some(chosen)) if pane.is_none_or(|(menu, host)| menu.current(host.as_ref())) => {
                     let msgs = picks.get(&chosen).cloned();
                     if msgs.is_some() {
                         crate::press_telemetry::note_menu_pick(&chosen);
@@ -746,7 +747,7 @@ pub fn target_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>>
 
 pub fn present_native(c: &Chrome, target: &MenuTarget, window: &mut Window, cx: &mut App) -> bool {
     match target_entries(c, target) {
-        Some(entries) => show_native(c.host, c.emit, &entries, window, cx),
+        Some(entries) => show_native(c.host, c.emit, Some(target), &entries, window, cx),
         None => false,
     }
 }
@@ -767,25 +768,15 @@ pub fn entries_menu_with(
     at: Point<Pixels>,
     takes_focus: bool,
 ) -> AnyElement {
-    deferred(
-        anchored()
-            .position(at)
-            .snap_to_window_with_margin(px(MENU_MARGIN))
-            .child(MenuList {
-                at,
-                id: id.into(),
-                entries: entries.into(),
-                p: *c.p,
-                emit: c.emit.clone(),
-                takes_focus,
-            }),
-    )
-    .with_priority(3)
-    .into_any_element()
+    placed_menu(c, id.into(), entries.into(), at, takes_focus, None)
 }
 
+mod slots;
+pub(crate) use slots::customized;
+use slots::placed_menu;
+
 pub fn takes_keyboard_focus(target: &MenuTarget) -> bool {
-    *target == MenuTarget::App
+    matches!(target, MenuTarget::App | MenuTarget::PaneToolbar(_))
 }
 
 struct CachedMenu {
@@ -866,6 +857,7 @@ fn reads_outside_state(target: &MenuTarget) -> bool {
     matches!(
         target,
         MenuTarget::Site(_)
+            | MenuTarget::PaneToolbar(_)
             | MenuTarget::CastSource(_)
             | MenuTarget::CastRoutes
             | MenuTarget::Extensions
@@ -928,12 +920,13 @@ pub fn context_menu_cached(
         });
         entries
     });
-    entries_menu_with(
+    placed_menu(
         c,
-        format!("menu:{:?}:{:?}", target, at),
+        format!("menu:{target:?}:{at:?}").into(),
         entries,
         at,
         takes_keyboard_focus(target),
+        Some(target),
     )
 }
 
@@ -943,12 +936,13 @@ pub fn forget_cached_menu(window: &ardia_state::WindowId) {
 
 pub fn context_menu(c: &Chrome, target: &MenuTarget, at: Point<Pixels>) -> AnyElement {
     let entries = target_entries(c, target).unwrap_or_default();
-    entries_menu_with(
+    placed_menu(
         c,
-        format!("menu:{:?}:{:?}", target, at),
-        entries,
+        format!("menu:{target:?}:{at:?}").into(),
+        std::rc::Rc::new(entries),
         at,
         takes_keyboard_focus(target),
+        Some(target),
     )
 }
 
@@ -1065,7 +1059,7 @@ fn open_keys(entries: &[MenuEntry], path: &[usize]) -> Vec<SharedString> {
     keys
 }
 
-const SUBMENU_AIM_HOLD: Duration = Duration::from_millis(250);
+const SUBMENU_AIM_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug)]
 struct AimHold {
@@ -1084,7 +1078,7 @@ fn submenu_aim_holds(
     let Some(hold) = aim else {
         return false;
     };
-    if hold.depth != depth || now.saturating_duration_since(hold.at) >= SUBMENU_AIM_HOLD {
+    if hold.depth != depth || now.saturating_duration_since(hold.at) >= SUBMENU_AIM_TIMEOUT {
         return false;
     }
     matches!(
@@ -1105,6 +1099,7 @@ struct PendingHover {
 
 struct MenuKeys {
     focus: gpui::FocusHandle,
+    stock: gpui::FocusHandle,
     path: Vec<usize>,
     focused: bool,
     blur: Option<gpui::Subscription>,
@@ -1349,9 +1344,7 @@ pub fn take_focus_back(window: gpui::WindowId) -> Option<FocusBack> {
 }
 
 pub fn forget_focus_back(window: gpui::WindowId) {
-    FOCUS_BACK.with_borrow_mut(|back| {
-        back.remove(&window);
-    });
+    drop(take_focus_back(window));
 }
 
 #[cfg(test)]
@@ -1421,7 +1414,7 @@ fn note_hover(
     }
 }
 
-const MENU_MARGIN: f32 = 8.0;
+const MENU_MARGIN: f32 = ardia_theme::tokens::space::M;
 
 fn submenu_lefts(anchor_x: f32, viewport: f32, scale: f32, depths: usize) -> Vec<f32> {
     let width = MENU_WIDTH * scale;
@@ -1496,6 +1489,8 @@ struct MenuList {
     p: Palette,
     emit: Emit,
     takes_focus: bool,
+    browser_owned: bool,
+    placement: Option<(ardia_state::WindowId, MenuTarget)>,
 }
 
 #[derive(Default)]
@@ -1513,6 +1508,7 @@ impl RenderOnce for MenuList {
             cx,
             |_, cx| MenuKeys {
                 focus: cx.focus_handle(),
+                stock: cx.focus_handle(),
                 path: Vec::new(),
                 focused: false,
                 blur: None,
@@ -1528,26 +1524,10 @@ impl RenderOnce for MenuList {
         if !scrolls_match(&keys.read(cx).scrolls, &path) {
             keys.update(cx, |keys, _| sync_scrolls(&mut keys.scrolls, &path));
         }
-        if self.takes_focus && !keys.read(cx).focused {
-            let restore = window.focused(cx);
-            let focus = keys.read(cx).focus.clone();
-            let watched = focus.clone();
-            let emit = self.emit.clone();
-            let blur = window.on_focus_out(&focus, cx, move |_, window, cx| {
-                if watched.is_rendered(window) && !watched.contains_focused(window, cx) {
-                    emit.send(Msg::Menu(None), window, cx);
-                }
-            });
-            keys.update(cx, |keys, _| {
-                keys.focused = true;
-                keys.blur = Some(blur);
-            });
-            let window_id = window.window_handle().window_id();
-            FOCUS_BACK.with_borrow_mut(|back| {
-                back.insert(window_id, (focus.clone(), restore));
-            });
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        if self.takes_focus {
+            slots::focus_menu(&keys, &self.emit, self.browser_owned, window, cx);
         }
+        let composed = self.placement.is_some();
         let (focus, highlight) = {
             let keys = keys.read(cx);
             (
@@ -1567,6 +1547,13 @@ impl RenderOnce for MenuList {
                 {
                     cx.stop_propagation();
                     emit.send(Msg::Menu(None), window, cx);
+                    return;
+                }
+                if composed && !slots::stock_owns_keys(keys.read(cx), window, cx) {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        emit.send(Msg::Menu(None), window, cx);
+                    }
                     return;
                 }
                 let path = synced_path(&entries, &keys.read(cx).path, &open.read(cx).0);
@@ -1678,24 +1665,6 @@ impl RenderOnce for MenuList {
                     });
                 }
             })
-            .track_focus(&focus)
-            .on_key_down(on_key)
-            .on_action({
-                let entries = std::rc::Rc::clone(&self.entries);
-                let open = ctx.open.clone();
-                let keys = keys.clone();
-                move |_: &crate::keybindings::Dismiss, window, cx| {
-                    let path = synced_path(&entries, &keys.read(cx).path, &open.read(cx).0);
-                    let open_rows = open_indices(&entries, &open.read(cx).0);
-                    match menu_key_open(&entries, &path, &open_rows, "escape") {
-                        MenuKeyOutcome::Moved(next) => {
-                            move_keyboard(&entries, &open, &keys, next, window, cx)
-                        }
-                        _ => cx.propagate(),
-                    }
-                }
-            })
-            .on_modifiers_changed(|_, window, _| window.refresh())
             .child(level(&ctx, &self.entries, 0, "context-menu", false));
         for (depth, (_, sub)) in subs.iter().enumerate() {
             let (Some(&left), Some(&top)) = (lefts.get(depth), tops.get(depth)) else {
@@ -1710,7 +1679,31 @@ impl RenderOnce for MenuList {
                 back,
             )));
         }
-        root
+        if let Some((owner, target)) = &self.placement {
+            root = slots::compose_menu(Some(target), owner.as_str(), root, &keys.read(cx).stock);
+        }
+        root.track_focus(&focus)
+            .on_key_down(on_key)
+            .on_action({
+                let entries = std::rc::Rc::clone(&self.entries);
+                let open = ctx.open;
+                let keys = keys.clone();
+                move |_: &crate::keybindings::Dismiss, window, cx| {
+                    if composed && !slots::stock_owns_keys(keys.read(cx), window, cx) {
+                        cx.propagate();
+                        return;
+                    }
+                    let path = synced_path(&entries, &keys.read(cx).path, &open.read(cx).0);
+                    let open_rows = open_indices(&entries, &open.read(cx).0);
+                    match menu_key_open(&entries, &path, &open_rows, "escape") {
+                        MenuKeyOutcome::Moved(next) => {
+                            move_keyboard(&entries, &open, &keys, next, window, cx)
+                        }
+                        _ => cx.propagate(),
+                    }
+                }
+            })
+            .on_modifiers_changed(|_, window, _| window.refresh())
     }
 }
 
@@ -1884,7 +1877,7 @@ impl MenuColumns {
                     for form in std::iter::once(item).chain(item.alternate.as_deref()) {
                         checked |= form.checked;
                         swatch |= form.swatch.is_some();
-                        icon |= form.icon.is_some();
+                        icon |= form.icon.is_some() || form.image.is_some();
                     }
                 }
                 MenuEntry::Submenu(sub) => icon |= sub.icon.is_some(),
@@ -1999,7 +1992,7 @@ fn hover_closes(
                 && submenu_aim_holds(aim, depth, window.mouse_position(), now)
             {
                 let remaining =
-                    SUBMENU_AIM_HOLD.saturating_sub(now.saturating_duration_since(hold.at));
+                    SUBMENU_AIM_TIMEOUT.saturating_sub(now.saturating_duration_since(hold.at));
                 schedule_pending_hover(
                     &open,
                     &keys,
@@ -2054,10 +2047,13 @@ fn item_row(
     .icon_column(columns.icon)
     .check_column(columns.check)
     .swatch(item.swatch)
+    .trailing_icon(item.trailing_icon)
     .checked(item.checked)
     .destructive(item.destructive)
     .disabled(!pickable);
-    if let Some(glyph) = item.icon {
+    if let Some(image) = &item.image {
+        row = row.image(image.clone());
+    } else if let Some(glyph) = item.icon {
         row = row.icon(glyph);
     }
     if let Some(shortcut) = &item.shortcut {
@@ -2211,7 +2207,7 @@ fn submenu_row(
                     && submenu_aim_holds(aim, depth, window.mouse_position(), now)
                 {
                     let remaining =
-                        SUBMENU_AIM_HOLD.saturating_sub(now.saturating_duration_since(hold.at));
+                        SUBMENU_AIM_TIMEOUT.saturating_sub(now.saturating_duration_since(hold.at));
                     schedule_pending_hover(
                         &open,
                         &keys,
@@ -2256,7 +2252,8 @@ fn submenu_row(
                 if enabled {
                     p.text_tertiary
                 } else {
-                    p.text_tertiary.opacity(0.4)
+                    p.text_tertiary
+                        .opacity(crate::primitives::tokens::opacity::DIMMED)
                 },
             )),
     )
@@ -2270,7 +2267,9 @@ fn shared_folder_menu(
     let Some(g) = state.group(group.as_str()) else {
         return menu_items::SharedFolderMenu::Unavailable;
     };
-    if !cfg!(target_os = "macos")
+    if !ardia_state::platform::PlatformProfile::current()
+        .capabilities
+        .shared_folder_menus()
         || !g.pinned
         || g.parent_id.is_some()
         || g.profile_id.is_incognito()
@@ -2740,11 +2739,10 @@ mod menu_window_tests {
         let browser = Browser::open(cx);
         browser.act(
             cx,
-            ardia_state::Action::UpdateSettings {
-                patch: ardia_state::settings::SettingsPatch::new()
+            crate::settings::panes::update_settings(
+                ardia_state::settings::SettingsPatch::new()
                     .set("sidebarSide", ardia_state::model::SidebarSide::Right),
-                from_sync: false,
-            },
+            ),
         );
         browser.redraw(cx);
         let viewport = browser
@@ -2783,6 +2781,100 @@ mod menu_window_tests {
         assert!(!root_focused(&browser, cx));
         focus_root(&browser, cx);
         assert!(menu_open(&browser, cx).is_none());
+    }
+
+    #[gpui::test]
+    fn composing_app_menu_keeps_navigation_in_the_focused_subtree(cx: &mut TestAppContext) {
+        use crate::chrome_slots::{self, Composition, Contribution, SlotId};
+        let browser = Browser::open(cx);
+        for mode in [Composition::Append, Composition::Prepend] {
+            focus_root(&browser, cx);
+            let plugin = cx.update(|cx| cx.focus_handle());
+            let field = plugin.clone();
+            let handle = cx.update(|cx| {
+                chrome_slots::register(
+                    Contribution::new("menu", SlotId::MenusApp, mode, move |_, _| {
+                        div()
+                            .id("plugin-field")
+                            .track_focus(&field)
+                            .debug_selector(|| "plugin-field".to_string())
+                            .w(px(160.))
+                            .h(px(24.))
+                            .child("Plugin field")
+                            .into_any_element()
+                    }),
+                    cx,
+                )
+            });
+            open_app_menu(&browser, cx);
+            browser.click(cx, "plugin-field");
+            assert_eq!(
+                menu_open(&browser, cx),
+                Some(MenuTarget::App),
+                "{mode:?} click fell through the menu"
+            );
+            assert!(
+                browser
+                    .handle
+                    .update(cx, |_, window, _| plugin.is_focused(window))
+                    .unwrap(),
+                "{mode:?} did not focus the plugin"
+            );
+            for key in ["down", "enter"] {
+                browser.keys(cx, key);
+                assert!(
+                    browser
+                        .handle
+                        .update(cx, |_, window, _| plugin.is_focused(window))
+                        .unwrap(),
+                    "{mode:?} lost focus on {key}"
+                );
+                assert_eq!(menu_open(&browser, cx), Some(MenuTarget::App));
+            }
+            browser.keys(cx, "escape");
+            browser.redraw(cx);
+            cx.run_until_parked();
+            assert!(menu_open(&browser, cx).is_none());
+            assert!(root_focused(&browser, cx));
+            open_app_menu(&browser, cx);
+            browser.host.take_calls();
+            browser.keys(cx, "up");
+            browser.keys(cx, "enter");
+            assert!(quit_and_settings(&browser).0 > 0);
+            cx.update(|cx| assert!(handle.dispose(cx)));
+        }
+    }
+
+    #[gpui::test]
+    fn replacement_app_menu_takes_focus_without_running_invisible_items(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        focus_root(&browser, cx);
+        let _handle = cx.update(|cx| {
+            crate::chrome_slots::register(
+                crate::chrome_slots::Contribution::new(
+                    "menu",
+                    crate::chrome_slots::SlotId::MenusApp,
+                    crate::chrome_slots::Composition::Replace,
+                    |_, _| div().child("Replacement").into_any_element(),
+                ),
+                cx,
+            )
+        });
+        for key in ["tab", "escape"] {
+            open_app_menu(&browser, cx);
+            assert!(!root_focused(&browser, cx));
+            assert!(browser.bounds(cx, "context-menu").is_none());
+            browser.host.take_calls();
+            browser.keys(cx, "up");
+            browser.keys(cx, "enter");
+            assert_eq!(quit_and_settings(&browser), (0, 0));
+            assert_eq!(menu_open(&browser, cx), Some(MenuTarget::App));
+            browser.keys(cx, key);
+            browser.redraw(cx);
+            cx.run_until_parked();
+            assert!(menu_open(&browser, cx).is_none());
+            assert!(root_focused(&browser, cx));
+        }
     }
 
     #[gpui::test]
@@ -2963,7 +3055,7 @@ mod menu_window_tests {
             );
 
             cx.background_executor
-                .advance_clock(SUBMENU_AIM_HOLD + Duration::from_millis(40));
+                .advance_clock(SUBMENU_AIM_TIMEOUT + Duration::from_millis(40));
             cx.run_until_parked();
             browser.redraw(cx);
             assert!(

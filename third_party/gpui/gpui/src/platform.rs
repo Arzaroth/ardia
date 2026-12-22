@@ -69,6 +69,7 @@ use std::io::Cursor;
 use std::ops;
 use std::time::Duration;
 use std::{
+    cell::Cell,
     ffi::OsString,
     fmt::{self, Debug},
     ops::Range,
@@ -119,6 +120,39 @@ impl WindowVisibility {
     pub fn is_visible(self) -> bool {
         self == Self::Visible
     }
+}
+
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PresentationHealth {
+    pub key: bool,
+    pub main: bool,
+    pub on_screen: bool,
+    pub display_link_attached: bool,
+    pub drawables_parked: bool,
+    pub pending_presents: u32,
+    pub renderer: Option<RendererHealth>,
+}
+
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RendererHealth {
+    pub presentation: &'static str,
+    pub gesture_mode: bool,
+    pub pending_material_motion: bool,
+    pub presents_with_transaction: bool,
+    pub uses_chrome_surfaces: bool,
+    pub chrome_surfaces_bound: bool,
+    pub observing_commit: bool,
+    pub unpresented_frames: u32,
+    pub unavailable_drawables: u64,
+    pub deferred_presents_pending: u32,
+    pub deferred_presents_presented: u64,
+    pub deferred_presents_superseded: u64,
+    pub link_frames_deferred: u64,
+    pub composited_frames: u64,
+    pub composited_live: u32,
+    pub composited_placed: u32,
 }
 
 /// A change to the connected displays, reported through
@@ -520,6 +554,9 @@ pub trait Platform: 'static {
     /// Desktop platforms never invoke this.
     fn on_memory_warning(&self, _callback: Box<dyn FnMut()>) {}
 
+    #[allow(missing_docs)]
+    fn trim_memory(&self) {}
+
     /// The platform's gesture recognition services, if it provides any
     /// beyond gpui's portable recognizers. See
     /// [`PlatformGestures`](crate::PlatformGestures).
@@ -844,6 +881,13 @@ impl Debug for DisplayId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "DisplayId({})", self.0)
     }
+}
+
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMoveRequest {
+    OnPress,
+    Held,
 }
 
 /// Which part of the window to resize
@@ -1345,6 +1389,9 @@ pub enum TextInputStateChange {
     ContentChanged,
 }
 
+#[allow(missing_docs)]
+pub type PointerTarget = (AnyWindowHandle, Point<Pixels>);
+
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
@@ -1414,6 +1461,21 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn debug_state(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
+    #[allow(missing_docs)]
+    fn presentation_health(&self) -> PresentationHealth {
+        let active = self.is_active();
+        PresentationHealth {
+            key: active,
+            main: active,
+            on_screen: self.visibility().is_visible(),
+            ..PresentationHealth::default()
+        }
+    }
+    #[allow(missing_docs)]
+    fn begin_material_motion(&self) {}
+    #[allow(missing_docs)]
+    fn continue_gesture_motion(&self) {}
+
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
         None
     }
@@ -1434,6 +1496,15 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
     fn on_close(&self, callback: Box<dyn FnOnce()>);
+
+    #[allow(missing_docs)]
+    fn try_adopt_staged_native_view(
+        &self,
+        _id: crate::NativeViewId,
+        _view: std::ptr::NonNull<std::ffi::c_void>,
+    ) -> Result<Option<Box<dyn std::any::Any>>> {
+        Ok(None)
+    }
 
     /// Adds a platform view beneath the window's rendered content, hidden
     /// until a drawn scene contains a [`PaintNativeView`](crate::PaintNativeView)
@@ -1498,11 +1569,26 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_backdrop_layer(&self, _spec: Option<BackdropLayerSpec>) {}
     /// Sets the gradients the backdrop layer draws, see [`BackdropGradients`].
     fn set_backdrop_gradients(&self, _gradients: BackdropGradients) {}
+    #[allow(missing_docs)]
+    fn set_backdrop_layer_and_gradients(
+        &self,
+        spec: Option<BackdropLayerSpec>,
+        gradients: BackdropGradients,
+    ) {
+        self.set_backdrop_layer(spec);
+        self.set_backdrop_gradients(gradients);
+    }
     /// Keeps the window's key appearance (active traffic lights and vibrancy)
     /// while the application is inactive, if it was the key or main window.
     fn set_keeps_key_appearance(&self, _keeps: bool) {}
     fn set_traffic_light_origin(&self, _origin: Point<Pixels>) {}
+    #[allow(missing_docs)]
+    fn set_traffic_light_alpha(&self, _alpha: f32) {}
     fn set_native_view_corner_radius(&self, _id: crate::NativeViewId, _radii: Corners<Pixels>) {}
+    #[allow(missing_docs)]
+    fn native_view_frame_shown(&self, _id: crate::NativeViewId) -> Option<bool> {
+        None
+    }
     #[allow(missing_docs)]
     fn native_view_placements_shown(&self) -> bool {
         true
@@ -1510,6 +1596,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[allow(missing_docs)]
     fn shades_foreign_windows(&self) -> bool {
         false
+    }
+    #[allow(missing_docs)]
+    fn supports_native_view_warp(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_native_view_warp(&self, _id: crate::NativeViewId, _warp: Option<crate::NativeViewWarp>) {
     }
     #[allow(missing_docs)]
     fn set_foreign_window_shades(&self, _shades: &[crate::ForeignWindowShade]) {}
@@ -1521,6 +1614,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     ) -> bool {
         false
     }
+    #[allow(missing_docs)]
+    fn reveal_native_view(&self, _id: crate::NativeViewId) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn on_idle_park(&self, _callback: Box<dyn FnMut()>) {}
     /// Draws `scene`, returning whether a frame was submitted. A platform that
     /// skips the frame, like one with no drawable to draw into, returns false.
     fn draw(&self, scene: &Scene) -> bool;
@@ -1580,6 +1679,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn set_edited(&mut self, _edited: bool) {}
+    fn set_keep_on_top(&self, _on: bool) -> bool {
+        false
+    }
+    fn is_kept_on_top(&self) -> bool {
+        false
+    }
     fn set_document_path(&self, _path: Option<&std::path::Path>) {}
     fn toggle_simple_fullscreen(&self) {}
     fn is_simple_fullscreen(&self) -> bool {
@@ -1616,11 +1721,21 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn request_decorations(&self, _decorations: WindowDecorations) {}
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn start_window_move(&self) {}
+    fn start_held_window_move(&self) {
+        self.start_window_move()
+    }
+    fn start_tab_drag(&self) -> Option<oneshot::Receiver<Option<PointerTarget>>> {
+        None
+    }
     fn can_start_external_drag(&self) -> bool {
         false
     }
     fn start_external_drag(&self, _payload: &ExternalDragPayload) -> bool {
         false
+    }
+    #[allow(missing_docs)]
+    fn primary_mouse_button_held(&self) -> bool {
+        true
     }
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn set_exclusive_zone(&self, _zone: Pixels) {}
@@ -1652,6 +1767,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn set_client_inset(&self, _inset: Pixels) {}
     fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
+    fn shapes_native_window(&self) -> bool {
+        false
+    }
     fn gpu_specs(&self) -> Option<GpuSpecs>;
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
@@ -1662,6 +1780,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// system. Zero on platforms without such regions.
     fn insets(&self) -> WindowInsets {
         WindowInsets::default()
+    }
+
+    #[allow(missing_docs)]
+    fn on_display_time(
+        &self,
+        _callback: Arc<dyn Fn(usize, Duration) + Send + Sync>,
+    ) -> Option<Rc<Cell<Option<usize>>>> {
+        None
     }
 
     /// Sets the callback that receives this window's input latency samples on
@@ -2097,6 +2223,11 @@ pub trait PlatformAtlas {
         0
     }
 
+    #[allow(missing_docs)]
+    fn full_clear_generation(&self) -> u64 {
+        self.eviction_generation()
+    }
+
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false
@@ -2128,6 +2259,7 @@ pub trait AtlasBackend {
 pub struct AtlasState<Backend> {
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
     evictions: u64,
+    full_clears: u64,
     pub backend: Backend,
 }
 
@@ -2136,6 +2268,7 @@ impl<Backend> AtlasState<Backend> {
         Self {
             tiles_by_key: FxHashMap::default(),
             evictions: 0,
+            full_clears: 0,
             backend,
         }
     }
@@ -2148,7 +2281,12 @@ impl<Backend> AtlasState<Backend> {
         self.evictions
     }
 
+    pub fn full_clear_generation(&self) -> u64 {
+        self.full_clears
+    }
+
     pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
+        self.full_clears = self.full_clears.wrapping_add(1);
         if !self.tiles_by_key.is_empty() {
             self.evictions = self.evictions.wrapping_add(1);
         }
@@ -2246,6 +2384,10 @@ impl PlatformAtlas for HeadlessAtlas {
 
     fn eviction_generation(&self) -> u64 {
         self.0.lock().eviction_generation()
+    }
+
+    fn full_clear_generation(&self) -> u64 {
+        self.0.lock().full_clear_generation()
     }
 
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
@@ -3905,15 +4047,9 @@ pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
     }
 }
 
-static IMAGE_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-pub(crate) fn image_drop_count() -> u64 {
-    IMAGE_DROPS.load(std::sync::atomic::Ordering::Acquire)
-}
-
 impl Drop for Image {
     fn drop(&mut self) {
-        IMAGE_DROPS.fetch_add(1, std::sync::atomic::Ordering::Release);
+        crate::assets::IMAGE_DROPS.push(hash(self));
     }
 }
 
@@ -4298,12 +4434,16 @@ mod atlas_tests {
 
         state.remove(&key);
         state.remove(&key);
+        assert_eq!(state.eviction_generation(), 1);
+        assert_eq!(state.full_clear_generation(), 0);
         assert!(!state.contains(&key));
         assert!(state.contains(&other_key));
         assert_eq!(state.backend.removed_tiles, vec![tile]);
 
         let mut reset_calls = 0;
         state.clear(|_| reset_calls += 1);
+        assert_eq!(state.eviction_generation(), 2);
+        assert_eq!(state.full_clear_generation(), 1);
         assert_eq!(reset_calls, 1);
         assert!(!state.contains(&other_key));
         assert_eq!(state.backend.removed_tiles, vec![tile]);

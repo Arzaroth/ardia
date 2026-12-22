@@ -18,6 +18,7 @@ _gn_args=(
   clang_use_chrome_plugins=false
   enable_precompiled_headers=false
   safe_browsing_mode=0
+  safe_browsing_use_unrar=false
   enable_reporting=false
   disable_fieldtrial_testing_config=true
   enable_hangout_services_extension=false
@@ -35,6 +36,8 @@ _gn_args=(
   enable_downgrade_processing=false
   enable_resource_allowlist_generation=false
   optimize_webui=true
+  enable_webui_generate_code_cache=false
+  enable_pdf_save_to_drive=false
   'branding_file_path="//chrome/app/theme/ardia/BRANDING"'
 )
 if [[ "$AC_TARGET_OS" == linux ]]; then
@@ -45,6 +48,9 @@ fi
 case "${AC_PGO_PHASE:-}" in
   "")
     [[ -z "${AC_PGO_DATA:-}" ]] || { echo "gn_defines.sh: AC_PGO_DATA goes with AC_PGO_PHASE=2" >&2; return 64; }
+    _gn_pin=$(python3 -I "$AC_REPO/engine/patches/build/pgo.py" resolve "$AC_TARGET_OS-$AC_TARGET_CPU" "$CB/chromium_git/chromium/src" "$CHROMIUM_VERSION") || return 1
+    if [[ -n "$_gn_pin" ]]; then _gn_args+=("pgo_data_path=\"$_gn_pin\""); fi
+    unset _gn_pin
     ;;
   1 | 2)
     case "$(printf '%s' "${GN_OUT_CONFIGS:-}" | tr '[:upper:]' '[:lower:]')" in

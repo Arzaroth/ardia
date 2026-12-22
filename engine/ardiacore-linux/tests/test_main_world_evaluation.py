@@ -5,10 +5,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from support import ROOT, SOURCE, LINUX, between
 
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src'
-LINUX = SOURCE / 'ardia/linux'
 HOST = LINUX / 'ac_linux_app_host.cc'
 EVALUATOR = LINUX / 'ac_linux_main_world_evaluation.cc'
 
@@ -18,10 +16,6 @@ Promise.resolve((0, eval)(expression)).then(
   (value) => process.stdout.write(JSON.stringify({value})),
   (error) => process.stdout.write(JSON.stringify({threw: String(error && error.name)})));
 '''
-
-
-def between(text, start, end):
-    return text[text.index(start):text.index(end, text.index(start))]
 
 
 class MainWorldEvaluationTests(unittest.TestCase):
@@ -82,10 +76,13 @@ class MainWorldEvaluationTests(unittest.TestCase):
 
     def test_the_host_evaluates_in_the_main_world_and_awaits_the_post(self):
         host = HOST.read_text()
-        evaluate = between(host, 'void EvaluateTabScript(', 'void DispatchTabOp(')
-        self.assertIn('EvaluateInMainWorld(', evaluate)
+        hooks = between(host, 'ardia::desktop::DesktopTabCallHooks TabCallHooks() {', 'void DispatchTabCall(')
+        self.assertIn('EvaluateInMainWorld(', hooks)
+        self.assertNotIn('evaluate_requires_live_frame = false', hooks)
+        tab_calls = (ROOT.parent / 'ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc').read_text()
+        evaluate = between(tab_calls, 'void EvaluateDesktopTabScript(', 'bool DispatchDesktopTabCall(')
         self.assertNotIn('ExecuteJavaScriptInIsolatedWorld', evaluate)
-        self.assertIn('if (!frame || !frame->IsRenderFrameLive()) {', evaluate)
+        self.assertIn('if (require_live_frame && (!frame || !frame->IsRenderFrameLive())) {', evaluate)
         evaluator = EVALUATOR.read_text()
         for check in ('message.Set("method", "Runtime.evaluate");',
                       'params.Set("expression", script::Expression(code));',

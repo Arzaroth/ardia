@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,6 +69,30 @@ function fakeTree(t, { published = false, git = true } = {}) {
   };
   return { work, bin, cache, run, curlCalls };
 }
+
+test("CI verifies the engine before parallel extraction and rejects a decoder failure even after a complete tar stream", (t) => {
+  const { work, bin, cache, run } = fakeTree(t, { published: true });
+  const archive = join(work, "fixture.tar");
+  const source = cacheEngine(work, "source", { key: requested });
+  assert.equal(spawnSync("tar", ["-cf", archive, "-C", dirname(source), framework]).status, 0);
+  writeTool(join(bin, "curl"), 'while [[ "$1" != -o ]]; do shift; done\ncp "$ARCHIVE" "$2"');
+  writeTool(join(bin, "xz"), `[[ "$1 $2" == "-T0 -dc" ]] || exit 1
+touch "$ARCHIVE.decoded"
+cat "$3"
+exit "$DECODER_STATUS"`);
+  const env = { CI: "true", ARCHIVE: archive, DECODER_STATUS: "42" };
+  assert.match(run(["--release"], env).stderr, /doesn't match its SHA-256/);
+  assert.throws(() => readFileSync(archive + ".decoded"), { code: "ENOENT" });
+  const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
+  writeFileSync(join(work, "repo/packages/ardiacore/prebuilt-engines.tsv"), `${requested}\tengine-fixture\t${sha}\n`);
+  const failed = run(["--release"], env);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /holds no Chromium Framework/);
+  assert.throws(() => readFileSync(join(cache, requested.slice(0, 12), ".complete")), { code: "ENOENT" });
+  const ok = run(["--release"], { ...env, DECODER_STATUS: "0" });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(readFileSync(join(ok.stdout.trim(), "Chromium Framework"), "utf8"), readFileSync(join(source, "Chromium Framework"), "utf8"));
+});
 
 function seedCache(cache) {
   cacheEngine(cache, "111111111111", { age: 1 });
@@ -258,6 +283,73 @@ for (const [script, vendorVar, lockVar] of [
     }
   });
 }
+
+function hstsMirrorTree(t, mirrorBody) {
+  const work = mkdtempSync(join(tmpdir(), "hsts-mirror-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const script = join(root, "crates/ardia-app/resources/hsts-preload.sh");
+  const source = readFileSync(script, "utf8");
+  const pin = source.match(/^HSTS_SHA256="([0-9a-f]{64})"$/m)[1];
+  const tag = source.match(/^CHROMIUM_TAG="([^"]+)"$/m)[1];
+  const calls = join(work, "calls");
+  const body = join(work, "mirror.json");
+  writeFileSync(body, mirrorBody);
+  writeTool(
+    join(work, "bin/curl"),
+    `printf '%s\\n' "$*" >> ${JSON.stringify(calls)}
+out=; url=
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2 ;; *) url=$1; shift ;; esac; done
+case "$url" in
+  *chromium.googlesource.com*) echo "curl: (56) The requested URL returned error: 503" >&2; exit 56 ;;
+  *raw.githubusercontent.com*) cp ${JSON.stringify(body)} "$out" ;;
+  *) exit 6 ;;
+esac`,
+  );
+  writeTool(
+    join(work, "bin/shasum"),
+    `if [ "$3" = -c ]; then
+  read -r hash path
+  if [ "$hash" = ${pin} ] && grep -q ardia-test-pinned-bytes "$path"; then echo "$path: OK"; exit 0; fi
+  echo "$path: FAILED"; exit 1
+fi
+echo "0000000000000000000000000000000000000000000000000000000000000000  $3"`,
+  );
+  const vendor = join(work, "vendor");
+  mkdirSync(vendor, { recursive: true });
+  const run = () =>
+    spawnSync("bash", [script], {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, HSTS_VENDOR_DIR: vendor, HSTS_LOCKED: "1" },
+    });
+  return { run, vendor, tag, calls: () => readFileSync(calls, "utf8").trim().split("\n") };
+}
+
+test("hsts-preload.sh takes the pinned list from GitHub's Chromium mirror at the same tag when googlesource fails", (t) => {
+  const pinned = JSON.stringify({ entries: [{ name: "ardia-test-pinned-bytes.example", mode: "force-https", include_subdomains: true }] });
+  const { run, vendor, tag, calls } = hstsMirrorTree(t, pinned);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const urls = calls().map((line) => line.split(" ").at(-1));
+  assert.equal(urls.length, 2, urls.join("\n"));
+  assert.ok(urls[0].startsWith(`https://chromium.googlesource.com/chromium/src/+/refs/tags/${tag}/`), urls[0]);
+  assert.equal(urls[1], `https://raw.githubusercontent.com/chromium/chromium/${tag}/net/http/transport_security_state_static.json`);
+  assert.ok(readFileSync(join(vendor, "hosts/subdomains.hosts")).length > 0);
+  assert.equal(readFileSync(join(vendor, `transport_security_state_static.${tag}.json`), "utf8"), pinned);
+});
+
+test("hsts-preload.sh refuses a mirror's bytes that miss the pin, so a fallback never weakens verification", (t) => {
+  const { run, vendor, tag } = hstsMirrorTree(t, JSON.stringify({ entries: [{ name: "tampered.example", mode: "force-https" }] }));
+  const result = run();
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stderr, /curl: \(56\) The requested URL returned error: 503/);
+  assert.match(result.stderr, /raw\.githubusercontent\.com\S+ doesn't match the pinned SHA-256/);
+  assert.match(result.stderr, new RegExp(`no source served Chromium's HSTS preload list at ${tag.replaceAll(".", "\\.")} matching its pinned SHA-256`));
+  assert.throws(() => readFileSync(join(vendor, "hosts/subdomains.hosts")));
+  assert.throws(() => readFileSync(join(vendor, `transport_security_state_static.${tag}.json`)));
+  assert.throws(() => readFileSync(join(vendor, `transport_security_state_static.${tag}.json.part`)));
+  assert.throws(() => readFileSync(join(vendor, `transport_security_state_static.${tag}.json.download`)));
+});
 
 test("every release path that lets the bundler pick the engine runs it strict, so a release never bundles a cached engine", () => {
   const callers = [

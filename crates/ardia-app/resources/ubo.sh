@@ -3,10 +3,11 @@ set -euo pipefail
 
 vendor="${UBO_VENDOR_DIR:?set UBO_VENDOR_DIR}"
 
-UBO_VERSION="1.77.2"
-UBO_SHA256="636cfa6c640b29ab7251b765225d6c0f580bd9fe830d1319005ea7093cf4303c"
-UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv1MPdIgJjIsN4Y0N/20GDNPfN4J//aknk5dsH8Y1LBxSnz3Jp/BT187Gub5cv6lee5CUVDmVBa3Yiqow8GMna5KwX+ZP+yc1pt/ewzyNxm2BzoQPgWz+1DgZaahz56/szi1EEtWVYxd3wNxFN4wPDqwV6aqlnV4R3RnxlF1ocw1kDgJ+8BxR1EY+MB+H8bymdef+xB3TNifBZIVmZt81cC3UMOG6KWRTU1wtIXsW+ZqSv5zaeFHLkjG4MPB7EfcMGrvO80ElJBZZLdrTmYOL4uUPsz2Wy6GiPWzpDmzzI9RfsZm11sLiJo63blcPF0Cz3sM0wQfxJPPcQuqkZDReswIDAQAB"
-UBO_PATCH="40"
+UBO_REPO="imputnet/uBlock"
+UBO_VERSION="1.77.4-5"
+UBO_SHA256="68c7014112b227071e2c754e3fe840d6f6c224b487584227abd6e2a4aba749da"
+UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqQYDhKkM6NlQjOgb11DpHQHsqvK4IMPDIDhvmR47JDGOrf/UyI6+wmx9MfMuqzUBFigip+57UUr+mWoWtI4eNga1zKb8wEphTDmm0Oo0NHInSlN5t8FmUEPjJ0WVf+CiwA3ucf32OAe+1akOLtMAgHqe4jax7k/b69miKDz3gvi7lEPmP+H4XDoQ3dOSgEHyjyP4Nf7QgPPrvK2zkB+8q17T0w2bTApETDDkr45K563pxBqb7i9JmYPP+sXQEB8qDevA5BlPAYBAINFZPOO+SOPpMUguOSA/eb1mjNcfLMGwJs1Zn5ejxqT3RgceqjrN86AgpQvCVeqFtcal/LZFwIDAQAB"
+UBO_PATCH="48"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
 installed() { [ -f "$ubo/.version" ] && [ "$(cat "$ubo/.version")" = "$stamp" ]; }
@@ -18,7 +19,7 @@ if ! installed; then
   mkdir -p "$ubo"
   zip="$ubo/uBlock0_$UBO_VERSION.chromium.zip"
   if [ ! -f "$zip" ]; then
-    url="https://github.com/gorhill/uBlock/releases/download/$UBO_VERSION/uBlock0_$UBO_VERSION.chromium.zip"
+    url="https://github.com/$UBO_REPO/releases/download/$UBO_VERSION/uBlock0_$UBO_VERSION.chromium.zip"
     echo "Downloading $url"
     curl -fL --connect-timeout 15 --max-time 300 --speed-limit 1024 --speed-time 30 --retry 3 -o "$zip.part" "$url"
     mv "$zip.part" "$zip"
@@ -29,10 +30,14 @@ if ! installed; then
     echo "$UBO_SHA256  $zip" | shasum -a 256 -c -
   fi
   rm -rf "$ubo/unzip" "$ubo/ext.new" "$ubo/ext.old"
-  unzip -q "$zip" -d "$ubo/unzip"
+  py="$(command -v python3 || command -v python)"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$zip" -d "$ubo/unzip"
+  else
+    "$py" -I -m zipfile -e "$zip" "$ubo/unzip"
+  fi
   mv "$ubo/unzip/uBlock0.chromium" "$ubo/ext.new"
   rm -rf "$ubo/unzip"
-  py="$(command -v python3 || command -v python)"
   "$py" -I - "$ubo/ext.new" "$UBO_KEY" "$UBO_PATCH" <<'PY'
 import json, os, sys
 ext, key, level = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -60,6 +65,57 @@ if not storage:
     del manifest["storage"]
 with open(path, "w", encoding="utf-8", newline="\n") as handle:
     json.dump(manifest, handle, indent=2)
+assets_path = os.path.join(ext, "assets/assets.json")
+with open(assets_path, encoding="utf-8") as handle:
+    assets_registry = json.load(handle)
+for key, entry in assets_registry.items():
+    if not isinstance(entry, dict):
+        continue
+    if "^cdnURLs" in entry:
+        cdn_urls = entry.pop("^cdnURLs")
+        entry["cdnURLs"] = cdn_urls
+        urls = entry.get("contentURL", [])
+        if isinstance(urls, str):
+            urls = [urls]
+        if cdn_urls and not any(isinstance(u, str) and u.startswith(("http://", "https://")) for u in urls):
+            entry["contentURL"] = [cdn_urls[0], *urls]
+    if "^patchURLs" in entry:
+        entry["patchURLs"] = entry.pop("^patchURLs")
+    if entry.get("parent") == "Helium filters":
+        entry["parent"] = "Built-in filters"
+    if isinstance(entry.get("title"), str) and entry["title"].startswith("Helium filters"):
+        entry["title"] = entry["title"].replace("Helium filters", "Built-in filters", 1)
+for key, remote in (
+    ("adguard-generic", ["https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt"]),
+    ("adguard-cookies", ["https://filters.adtidy.org/extension/ublock/filters/18.txt"]),
+):
+    if key in assets_registry and not assets_registry[key].get("contentURL"):
+        assets_registry[key]["contentURL"] = remote
+for key, remote in (
+    ("plowe-0", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext"),
+    ("public_suffix_list.dat", "https://publicsuffix.org/list/public_suffix_list.dat"),
+):
+    if key in assets_registry:
+        urls = assets_registry[key].get("contentURL", [])
+        if isinstance(urls, str):
+            urls = [urls]
+        if remote not in urls:
+            assets_registry[key]["contentURL"] = [remote, *urls]
+for key in (
+    "adguard-generic",
+    "adguard-cookies",
+    "adguard-spyware-url",
+    "easylist-newsletters",
+    "easylist-notifications",
+    "fanboy-cookiemonster",
+    "ublock-annoyances",
+    "ublock-cookies-easylist",
+):
+    if key in assets_registry:
+        assets_registry[key]["off"] = True
+with open(assets_path, "w", encoding="utf-8", newline="\n") as handle:
+    json.dump(assets_registry, handle, indent=2, ensure_ascii=False)
+    handle.write("\n")
 def patch(rel, old, new):
     path = os.path.join(ext, rel)
     with open(path, encoding="utf-8") as handle:
@@ -68,6 +124,67 @@ def patch(rel, old, new):
         sys.exit(f"ubo.sh: {rel} no longer has exactly one {old.strip().splitlines()[0]!r}")
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(source.replace(old, new))
+patch("js/cachestorage.js",
+      "        select(api) {",
+      """        async seedFilteringEngines(storage) {
+            const engines = {};
+            const keys = [ 'Main', 'ExtFilteringEngine', 'NetFilteringEngine' ]
+                .map(name => 'cache/selfie/staticArdia2' + name);
+            const [ saved, ...decoded ] = await Promise.allSettled([
+                extensionStorage.set(storage),
+                ...keys.map(key => {
+                    engines[key] = storage[key];
+                    return decompress(engines, key);
+                }),
+            ]);
+            if ( saved.status === 'rejected' ) { throw saved.reason; }
+            if ( decoded.some(result => result.status === 'rejected') ) { return; }
+            if ( keys.every(key => engines[key] instanceof Object) ) {
+                await idbStorage.set(engines);
+            }
+        },
+
+        select(api) {""")
+patch("js/cachestorage.js",
+      """            const results = await Promise.all([
+                cacheAPIs[fastCache].keys(regex),
+                extensionStorage.get(null).catch(( ) => {}),
+            ]);
+            const keys = new Set(results[0]);
+            const bin = results[1] || {};
+            for ( const key of Object.keys(bin) ) {""",
+      """            const localKeys = () => extensionStorage.get(null).then(Object.keys);
+            const local = globalThis.chrome?.storage?.local;
+            const results = await Promise.all([
+                cacheAPIs[fastCache].keys(regex),
+                (typeof local?.getKeys === 'function'
+                    ? local.getKeys().catch(localKeys)
+                    : localKeys()).catch(() => []),
+            ]);
+            const keys = new Set(results[0]);
+            for ( const key of results[1] ) {""")
+patch("js/cachestorage.js",
+      """            const req = table.openCursor();
+            req.onsuccess = ev => {
+                const cursor = ev.target && ev.target.result;
+                if ( !cursor ) { return; }
+                if ( regex && regex.test(cursor.key) === false ) { return; }
+                keys.push(cursor.key);
+                cursor.continue();""",
+      """            const req = table.openKeyCursor();
+            req.onsuccess = ev => {
+                const cursor = ev.target && ev.target.result;
+                if ( !cursor ) { return; }
+                if ( !regex || regex.test(cursor.key) ) { keys.push(cursor.key); }
+                cursor.continue();""")
+patch("js/static-net-filtering.js",
+      """    const newLen = roundToFilterDataPageSize(len);""",
+      """    const extra = Math.min(filterData.length >>> 1, FILTER_DATA_PAGE_SIZE * 16);
+    const capacity = len + extra < 0x7fff0000 ? Math.max(len, filterData.length + extra) : len;
+    const newLen = roundToFilterDataPageSize(capacity);""")
+patch("js/about.js",
+      "    dom.text('#aboutNameVer', `${appData.name} ${appData.version} (Helium)`);\n",
+      "    dom.text('#aboutNameVer', appData.name + ' ' + appData.version);\n")
 patch("js/background.js", "prefetchingDisabled: true,", "prefetchingDisabled: false,")
 patch("js/background.js", "    noDashboard: false,", "    noDashboard: true,")
 patch("js/background.js", "    autoUpdateDelayAfterLaunch: 37,", "    autoUpdateDelayAfterLaunch: 600,")
@@ -122,6 +239,65 @@ patch("js/start.js",
 patch("js/vapi-background.js",
       "    if ( webext.storage.managed instanceof Object === false ) {\n        return {",
       "    if ( true ) {\n        return {")
+patch("js/start.js",
+      "        if ( lastVersionInt === 0 && vAPI.webextFlavor.soup.has('chromium') ) {\n"
+      "            vAPI.app.restart();\n"
+      "            return;\n"
+      "        }\n",
+      "")
+patch("js/start.js",
+      "        let needEmergencyUpdate = false;\n"
+      "        const entries = await io.getUpdateAges({\n"
+      "            filters: µb.selectedFilterLists,\n"
+      "            internal: [ '*' ],\n"
+      "        });\n"
+      "        for ( const entry of entries ) {\n"
+      "            if ( entry.ageNormalized < 2 ) { continue; }\n"
+      "            needEmergencyUpdate = true;\n"
+      "            break;\n"
+      "        }\n"
+      "        const updateDelay = needEmergencyUpdate\n"
+      "            ? 2000\n"
+      "            : µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000;\n"
+      "        µb.scheduleAssetUpdater({\n"
+      "            auto: true,\n"
+      "            updateDelay,\n"
+      "            fetchDelay: needEmergencyUpdate ? 1000 : undefined\n"
+      "        });\n",
+      "        µb.scheduleAssetUpdater({\n"
+      "            auto: true,\n"
+      "            updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000,\n"
+      "        });\n")
+patch("js/start.js",
+      "            µb.scheduleAssetUpdater({ auto: true, updateDelay: 2000, fetchDelay : 1000 });\n",
+      "            µb.scheduleAssetUpdater({ auto: true, updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000 });\n")
+patch("js/storage.js",
+      "        this.badLists.size === 0 ? io.get('ublock-badlists') : false,\n",
+      "        this.badLists.size === 0 ? io.get('ublock-badlists', { favorLocal: true }) : false,\n")
+patch("js/storage.js",
+      "    let loadingPromise;\n"
+      "    let t0 = 0;\n",
+      "    let loadingPromise;\n"
+      "    let t0 = 0;\n"
+      "    let suspended = false;\n")
+patch("js/storage.js",
+      "        redirectEngine.freeze();\n"
+      "        vAPI.net.unsuspend();\n"
+      "        filteringBehaviorChanged();\n",
+      "        redirectEngine.freeze();\n"
+      "        if ( suspended ) {\n"
+      "            suspended = false;\n"
+      "            vAPI.net.unsuspend();\n"
+      "        }\n"
+      "        filteringBehaviorChanged();\n")
+patch("js/storage.js",
+      "        if ( vAPI.Net.canSuspend() ) {\n"
+      "            vAPI.net.suspend();\n"
+      "        }\n",
+      "        if ( vAPI.Net.canSuspend() && µb.readyToFilter ) {\n"
+      "            vAPI.net.suspend();\n"
+      "            suspended = true;\n"
+      "        }\n")
 patch("js/diff-updater.js",
       "const resolveURL = (path, url) => {\n",
       "const ardiaPatchAllowed = (patchPath, base, patchURL) => {\n"
@@ -558,548 +734,6 @@ patch("js/resources/proxy-apply.js",
       "        }\n"
       "    };\n")
 patch("js/contentscript.js",
-      "    let domLayoutObserver;\n"
-      "    let listenerIterator = [];\n"
-      "    let listenerIteratorDirty = false;\n"
-      "    let removedNodes = false;\n"
-      "    let safeObserverHandlerTimer;\n"
-      "\n"
-      "    const safeObserverHandler = function() {\n"
-      "        let i = addedNodeLists.length;\n"
-      "        while ( i-- ) {\n"
-      "            const nodeList = addedNodeLists[i];\n"
-      "            let iNode = nodeList.length;\n"
-      "            while ( iNode-- ) {\n"
-      "                const node = nodeList[iNode];\n"
-      "                if ( node.nodeType !== 1 ) { continue; }\n"
-      "                if ( ignoreTags.has(node.localName) ) { continue; }\n"
-      "                if ( node.parentElement === null ) { continue; }\n"
-      "                addedNodes.push(node);\n"
-      "            }\n"
-      "        }\n"
-      "        addedNodeLists.length = 0;\n"
-      "        i = removedNodeLists.length;\n"
-      "        while ( i-- && removedNodes === false ) {\n"
-      "            const nodeList = removedNodeLists[i];\n"
-      "            let iNode = nodeList.length;\n"
-      "            while ( iNode-- ) {\n"
-      "                if ( nodeList[iNode].nodeType !== 1 ) { continue; }\n"
-      "                removedNodes = true;\n"
-      "                break;\n"
-      "            }\n"
-      "        }\n"
-      "        removedNodeLists.length = 0;\n"
-      "        if ( addedNodes.length === 0 && removedNodes === false ) { return; }\n"
-      "        for ( const listener of getListenerIterator() ) {\n"
-      "            try { listener.onDOMChanged(addedNodes, removedNodes); }\n"
-      "            catch { }\n"
-      "        }\n"
-      "        addedNodes.length = 0;\n"
-      "        removedNodes = false;\n"
-      "        vAPI.domMutationTime = Date.now();\n"
-      "    };\n"
-      "\n"
-      "    // https://github.com/chrisaljoudi/uBlock/issues/205\n"
-      "    //   Do not handle added node directly from within mutation observer.\n"
-      "    const observerHandler = function(mutations) {\n"
-      "        let i = mutations.length;\n"
-      "        while ( i-- ) {\n"
-      "            const mutation = mutations[i];\n"
-      "            if ( mutation.addedNodes.length !== 0 ) {\n"
-      "                addedNodeLists.push(mutation.addedNodes);\n"
-      "            } \n"
-      "            if ( mutation.removedNodes.length !== 0 ) {\n"
-      "                removedNodeLists.push(mutation.removedNodes);\n"
-      "            }\n"
-      "        }\n"
-      "        if ( addedNodeLists.length !== 0 || removedNodeLists.length !== 0 ) {\n"
-      "            safeObserverHandlerTimer.start(\n"
-      "                addedNodeLists.length < 100 ? 1 : undefined\n"
-      "            );\n"
-      "        }\n"
-      "    };\n"
-      "\n"
-      "    const startMutationObserver = function() {\n"
-      "        if ( domLayoutObserver !== undefined ) { return; }\n"
-      "        domLayoutObserver = new MutationObserver(observerHandler);\n"
-      "        domLayoutObserver.observe(document, {\n"
-      "            childList: true,\n"
-      "            subtree: true\n"
-      "        });\n"
-      "        safeObserverHandlerTimer = new vAPI.SafeAnimationFrame(safeObserverHandler);\n"
-      "        vAPI.shutdown.add(cleanup);\n"
-      "    };\n",
-      "    let domLayoutObserver;\n"
-      "    let listenerIterator = [];\n"
-      "    let listenerIteratorDirty = false;\n"
-      "    let removedNodes = false;\n"
-      "    let safeObserverHandlerTimer;\n"
-      "    let started = false;\n"
-      "    let rescanTimer;\n"
-      "    let initTimer;\n"
-      "    let initIdle;\n"
-      "    let shutdownRegistered = false;\n"
-      "    let needsFullRescan = false;\n"
-      "\n"
-      "    const scheduleFlush = function(delay) {\n"
-      "        if ( safeObserverHandlerTimer !== undefined ) { return; }\n"
-      "        safeObserverHandlerTimer = vAPI.setTimeout(( ) => {\n"
-      "            safeObserverHandlerTimer = undefined;\n"
-      "            if ( self.requestIdleCallback instanceof Function ) {\n"
-      "                self.requestIdleCallback(safeObserverHandler, { timeout: 100 });\n"
-      "            } else {\n"
-      "                safeObserverHandler();\n"
-      "            }\n"
-      "        }, delay);\n"
-      "    };\n"
-      "\n"
-      "    const safeObserverHandler = function() {\n"
-      "        if ( started === false ) { return; }\n"
-      "        if ( needsFullRescan ) {\n"
-      "            needsFullRescan = false;\n"
-      "            addedNodeLists.length = 0;\n"
-      "            removedNodeLists.length = 0;\n"
-      "            if ( document.documentElement !== null ) {\n"
-      "                addedNodes.push(document.documentElement);\n"
-      "            }\n"
-      "            removedNodes = true;\n"
-      "        } else {\n"
-      "            let i = addedNodeLists.length;\n"
-      "            while ( i-- ) {\n"
-      "                const nodeList = addedNodeLists[i];\n"
-      "                let iNode = nodeList.length;\n"
-      "                while ( iNode-- ) {\n"
-      "                    const node = nodeList[iNode];\n"
-      "                    if ( node.nodeType !== 1 ) { continue; }\n"
-      "                    if ( ignoreTags.has(node.localName) ) { continue; }\n"
-      "                    if ( node.isConnected === false ) { continue; }\n"
-      "                    addedNodes.push(node);\n"
-      "                }\n"
-      "            }\n"
-      "            addedNodeLists.length = 0;\n"
-      "            i = removedNodeLists.length;\n"
-      "            while ( i-- && removedNodes === false ) {\n"
-      "                const nodeList = removedNodeLists[i];\n"
-      "                let iNode = nodeList.length;\n"
-      "                while ( iNode-- ) {\n"
-      "                    if ( nodeList[iNode].nodeType !== 1 ) { continue; }\n"
-      "                    removedNodes = true;\n"
-      "                    break;\n"
-      "                }\n"
-      "            }\n"
-      "            removedNodeLists.length = 0;\n"
-      "        }\n"
-      "        if ( addedNodes.length === 0 && removedNodes === false ) { return; }\n"
-      "        for ( const listener of getListenerIterator() ) {\n"
-      "            try { listener.onDOMChanged(addedNodes, removedNodes); }\n"
-      "            catch { }\n"
-      "        }\n"
-      "        addedNodes.length = 0;\n"
-      "        removedNodes = false;\n"
-      "        vAPI.domMutationTime = Date.now();\n"
-      "    };\n"
-      "\n"
-      "    const resumeAfterBurst = function() {\n"
-      "        rescanTimer = undefined;\n"
-      "        if ( started === false || listeners.length === 0 ) { return; }\n"
-      "        if ( domLayoutObserver !== undefined ) {\n"
-      "            domLayoutObserver.observe(document, {\n"
-      "                childList: true,\n"
-      "                subtree: true\n"
-      "            });\n"
-      "        }\n"
-      "        needsFullRescan = true;\n"
-      "        scheduleFlush(0);\n"
-      "    };\n"
-      "\n"
-      "    const changesElements = function(mutation) {\n"
-      "        for ( const node of mutation.addedNodes ) {\n"
-      "            if ( node.nodeType === 1 ) { return true; }\n"
-      "        }\n"
-      "        for ( const node of mutation.removedNodes ) {\n"
-      "            if ( node.nodeType === 1 ) { return true; }\n"
-      "        }\n"
-      "        return false;\n"
-      "    };\n"
-      "\n"
-      "    const observerHandler = function(mutations) {\n"
-      "        const elementMutations = [];\n"
-      "        for ( const mutation of mutations ) {\n"
-      "            if ( changesElements(mutation) ) { elementMutations.push(mutation); }\n"
-      "        }\n"
-      "        if ( elementMutations.length === 0 ) { return; }\n"
-      "        if ( mutations.length >= 4 || addedNodeLists.length >= 8 ) {\n"
-      "            if ( domLayoutObserver !== undefined ) {\n"
-      "                domLayoutObserver.disconnect();\n"
-      "            }\n"
-      "            addedNodeLists.length = 0;\n"
-      "            removedNodeLists.length = 0;\n"
-      "            if ( rescanTimer !== undefined ) {\n"
-      "                clearTimeout(rescanTimer);\n"
-      "            }\n"
-      "            rescanTimer = vAPI.setTimeout(resumeAfterBurst, 200);\n"
-      "            return;\n"
-      "        }\n"
-      "        for ( const mutation of elementMutations ) {\n"
-      "            if ( mutation.addedNodes.length !== 0 ) {\n"
-      "                addedNodeLists.push(mutation.addedNodes);\n"
-      "            }\n"
-      "            if ( mutation.removedNodes.length !== 0 ) {\n"
-      "                removedNodeLists.push(mutation.removedNodes);\n"
-      "            }\n"
-      "        }\n"
-      "        if ( addedNodeLists.length !== 0 || removedNodeLists.length !== 0 ) {\n"
-      "            scheduleFlush(16);\n"
-      "        }\n"
-      "    };\n"
-      "\n"
-      "    const attachObserver = function() {\n"
-      "        initIdle = undefined;\n"
-      "        if ( started === false || listeners.length === 0 ) { return; }\n"
-      "        if ( domLayoutObserver !== undefined ) { return; }\n"
-      "        domLayoutObserver = new MutationObserver(observerHandler);\n"
-      "        domLayoutObserver.observe(document, {\n"
-      "            childList: true,\n"
-      "            subtree: true\n"
-      "        });\n"
-      "        needsFullRescan = true;\n"
-      "        scheduleFlush(0);\n"
-      "    };\n"
-      "\n"
-      "    const startMutationObserver = function() {\n"
-      "        if ( started === false || listeners.length === 0 ) { return; }\n"
-      "        if ( domLayoutObserver !== undefined ) { return; }\n"
-      "        if ( initTimer !== undefined || initIdle !== undefined ) { return; }\n"
-      "        if ( shutdownRegistered === false ) {\n"
-      "            shutdownRegistered = true;\n"
-      "            vAPI.shutdown.add(shutdown);\n"
-      "        }\n"
-      "        const delay = window === window.top ? 50 : 200;\n"
-      "        initTimer = vAPI.setTimeout(( ) => {\n"
-      "            initTimer = undefined;\n"
-      "            if ( started === false ) { return; }\n"
-      "            if ( self.requestIdleCallback instanceof Function ) {\n"
-      "                initIdle = self.requestIdleCallback(attachObserver, { timeout: 100 });\n"
-      "            } else {\n"
-      "                attachObserver();\n"
-      "            }\n"
-      "        }, delay);\n"
-      "    };\n")
-patch("js/contentscript.js",
-      "    const stopMutationObserver = function() {\n"
-      "        if ( domLayoutObserver === undefined ) { return; }\n"
-      "        cleanup();\n"
-      "        vAPI.shutdown.remove(cleanup);\n"
-      "    };\n",
-      "    const stopMutationObserver = function() {\n"
-      "        cleanup();\n"
-      "        if ( shutdownRegistered ) {\n"
-      "            shutdownRegistered = false;\n"
-      "            vAPI.shutdown.remove(shutdown);\n"
-      "        }\n"
-      "    };\n")
-patch("js/contentscript.js",
-      "    const addListener = function(listener) {\n"
-      "        if ( listeners.indexOf(listener) !== -1 ) { return; }\n"
-      "        listeners.push(listener);\n"
-      "        listenerIteratorDirty = true;\n"
-      "        if ( domLayoutObserver === undefined ) { return; }\n"
-      "        try { listener.onDOMCreated(); }\n"
-      "        catch { }\n"
-      "        startMutationObserver();\n"
-      "    };\n",
-      "    const addListener = function(listener) {\n"
-      "        if ( listeners.indexOf(listener) !== -1 ) { return; }\n"
-      "        listeners.push(listener);\n"
-      "        listenerIteratorDirty = true;\n"
-      "        if ( started === false ) { return; }\n"
-      "        try { listener.onDOMCreated(); }\n"
-      "        catch { }\n"
-      "        startMutationObserver();\n"
-      "    };\n")
-patch("js/contentscript.js",
-      "    const cleanup = function() {\n"
-      "        if ( domLayoutObserver !== undefined ) {\n"
-      "            domLayoutObserver.disconnect();\n"
-      "            domLayoutObserver = undefined;\n"
-      "        }\n"
-      "        if ( safeObserverHandlerTimer !== undefined ) {\n"
-      "            safeObserverHandlerTimer.clear();\n"
-      "            safeObserverHandlerTimer = undefined;\n"
-      "        }\n"
-      "    };\n"
-      "\n"
-      "    const start = function() {\n"
-      "        for ( const listener of getListenerIterator() ) {\n"
-      "            try { listener.onDOMCreated(); }\n"
-      "            catch { }\n"
-      "        }\n"
-      "        startMutationObserver();\n"
-      "    };\n",
-      "    const cleanup = function() {\n"
-      "        if ( domLayoutObserver !== undefined ) {\n"
-      "            domLayoutObserver.disconnect();\n"
-      "            domLayoutObserver = undefined;\n"
-      "        }\n"
-      "        if ( safeObserverHandlerTimer !== undefined ) {\n"
-      "            clearTimeout(safeObserverHandlerTimer);\n"
-      "            safeObserverHandlerTimer = undefined;\n"
-      "        }\n"
-      "        if ( rescanTimer !== undefined ) {\n"
-      "            clearTimeout(rescanTimer);\n"
-      "            rescanTimer = undefined;\n"
-      "        }\n"
-      "        if ( initTimer !== undefined ) {\n"
-      "            clearTimeout(initTimer);\n"
-      "            initTimer = undefined;\n"
-      "        }\n"
-      "        if ( initIdle !== undefined ) {\n"
-      "            self.cancelIdleCallback(initIdle);\n"
-      "            initIdle = undefined;\n"
-      "        }\n"
-      "    };\n"
-      "\n"
-      "    const shutdown = function() {\n"
-      "        started = false;\n"
-      "        shutdownRegistered = false;\n"
-      "        cleanup();\n"
-      "    };\n"
-      "\n"
-      "    const start = function() {\n"
-      "        started = true;\n"
-      "        for ( const listener of getListenerIterator() ) {\n"
-      "            try { listener.onDOMCreated(); }\n"
-      "            catch { }\n"
-      "        }\n"
-      "        startMutationObserver();\n"
-      "    };\n")
-patch("js/contentscript.js",
-      "        onDOMChanged: function(addedNodes) {\n"
-      "            if ( addedNodes.length === 0 ) { return; }\n"
-      "            for ( const node of addedNodes ) {\n",
-      "        onDOMChanged: function(addedNodes) {\n"
-      "            if ( addedNodes.length === 0 ) { return; }\n"
-      "            if ( document.getElementsByTagName('iframe').length === 0 ) { return; }\n"
-      "            for ( const node of addedNodes ) {\n")
-patch("js/contentscript.js",
-      "    const processedSet = new Set();\n",
-      "    const processedSet = new Set();\n"
-      "    const surveyedNodes = new WeakMap();\n")
-patch("js/contentscript.js",
-      "                if ( domChanged ) {\n"
-      "                    if ( processedSet.has(node) ) { continue; }\n"
-      "                    processedSet.add(node);\n"
-      "                }\n"
-      "                idFromNode(node);\n"
-      "                classesFromNode(node);\n"
-      "                scanned += 1;\n",
-      "                if ( domChanged ) {\n"
-      "                    if ( processedSet.has(node) ) { continue; }\n"
-      "                    processedSet.add(node);\n"
-      "                }\n"
-      "                const id = node.id;\n"
-      "                const cls = node.getAttribute('class');\n"
-      "                const surveyedAs = surveyedNodes.get(node);\n"
-      "                if ( surveyedAs !== undefined && surveyedAs.id === id && surveyedAs.cls === cls ) { continue; }\n"
-      "                surveyedNodes.set(node, { id, cls });\n"
-      "                idFromNode(node);\n"
-      "                classesFromNode(node);\n"
-      "                if ( surveyedAs === undefined ) { scanned += 1; }\n")
-patch("js/contentscript.js",
-      "    const surveyTimer = new vAPI.SafeAnimationFrame(doSurvey);\n",
-      "    let surveyTid;\n"
-      "    let surveyBurstTimer;\n"
-      "    let surveyInitTimer;\n"
-      "    const surveyTimer = {\n"
-      "        start(delay) {\n"
-      "            if ( surveyTid !== undefined ) { return; }\n"
-      "            surveyTid = vAPI.setTimeout(( ) => {\n"
-      "                surveyTid = undefined;\n"
-      "                if ( stopped ) { return; }\n"
-      "                if ( self.requestIdleCallback instanceof Function ) {\n"
-      "                    self.requestIdleCallback(doSurvey, { timeout: 100 });\n"
-      "                } else {\n"
-      "                    doSurvey();\n"
-      "                }\n"
-      "            }, delay || 16);\n"
-      "        },\n"
-      "        clear() {\n"
-      "            if ( surveyTid !== undefined ) {\n"
-      "                clearTimeout(surveyTid);\n"
-      "                surveyTid = undefined;\n"
-      "            }\n"
-      "            if ( surveyBurstTimer !== undefined ) {\n"
-      "                clearTimeout(surveyBurstTimer);\n"
-      "                surveyBurstTimer = undefined;\n"
-      "            }\n"
-      "            if ( surveyInitTimer !== undefined ) {\n"
-      "                clearTimeout(surveyInitTimer);\n"
-      "                surveyInitTimer = undefined;\n"
-      "            }\n"
-      "        }\n"
-      "    };\n")
-patch("js/contentscript.js",
-      "    const onDomChanged = mutations => {\n"
-      "        domChanged = true;\n"
-      "        for ( const mutation of mutations ) {\n"
-      "            if ( mutation.type === 'childList' ) {\n"
-      "                const { addedNodes } = mutation;\n"
-      "                if ( addedNodes.length === 0 ) { continue; }\n"
-      "                for ( const node of addedNodes ) {\n"
-      "                    if ( node.nodeType !== 1 ) { continue; }\n"
-      "                    if ( ignoreTags[node.localName] ) { continue; }\n"
-      "                    if ( node.parentElement === null ) { continue; }\n"
-      "                    addPendingList([ node ]);\n"
-      "                    if ( node.firstElementChild === null ) { continue; }\n"
-      "                    addPendingList(qsa(node, '[id],[class]'));\n"
-      "                }\n"
-      "            } else if ( mutation.attributeName === 'class' ) {\n"
-      "                classesFromNode(mutation.target);\n"
-      "            } else {\n"
-      "                idFromNode(mutation.target);\n"
-      "            }\n"
-      "        }\n"
-      "        if ( hasPendingNodes() ) {\n"
-      "            surveyTimer.start();\n"
-      "        }\n"
-      "    };\n"
-      "\n"
-      "    const start = details => {\n"
-      "        if ( Boolean(self.vAPI?.domFilterer) === false ) { return stop(); }\n"
-      "        hostname = details.hostname;\n"
-      "        domFilterer = vAPI.domFilterer;\n"
-      "        // https://github.com/uBlockOrigin/uBlock-issues/issues/1692\n"
-      "        //   Look-up safe-only selectors to mitigate probability of\n"
-      "        //   html/body elements of erroneously being targeted.\n"
-      "        if ( document.documentElement !== null ) {\n"
-      "            idFromNode(document.documentElement);\n"
-      "            classesFromNode(document.documentElement);\n"
-      "        }\n"
-      "        if ( document.body !== null ) {\n"
-      "            idFromNode(document.body);\n"
-      "            classesFromNode(document.body);\n"
-      "        }\n"
-      "        if ( newHashes.size !== 0 ) {\n"
-      "            getSurveyResults(true);\n"
-      "        }\n"
-      "        addPendingList(qsa(document, '[id],[class]'));\n"
-      "        if ( hasPendingNodes() ) {\n"
-      "            surveyTimer.start();\n"
-      "        }\n"
-      "        domObserver = new MutationObserver(onDomChanged);\n"
-      "        domObserver.observe(document, {\n"
-      "            attributeFilter: [ 'class', 'id' ],\n"
-      "            attributes: true,\n"
-      "            childList: true,\n"
-      "            subtree: true\n"
-      "        });\n"
-      "    };\n",
-      "    const observeDom = ( ) => {\n"
-      "        if ( stopped ) { return; }\n"
-      "        if ( domObserver === undefined ) {\n"
-      "            domObserver = new MutationObserver(onDomChanged);\n"
-      "        }\n"
-      "        domObserver.observe(document, {\n"
-      "            attributeFilter: [ 'class', 'id' ],\n"
-      "            attributes: true,\n"
-      "            childList: true,\n"
-      "            subtree: true\n"
-      "        });\n"
-      "    };\n"
-      "\n"
-      "    const resumeSurveyAfterBurst = ( ) => {\n"
-      "        surveyBurstTimer = undefined;\n"
-      "        if ( stopped ) { return; }\n"
-      "        addPendingList(qsa(document, '[id],[class]'));\n"
-      "        if ( hasPendingNodes() ) {\n"
-      "            surveyTimer.start(0);\n"
-      "        }\n"
-      "        observeDom();\n"
-      "    };\n"
-      "\n"
-      "    const surveysMutation = mutation => {\n"
-      "        if ( mutation.type === 'attributes' ) { return true; }\n"
-      "        for ( const node of mutation.addedNodes ) {\n"
-      "            if ( node.nodeType === 1 ) { return true; }\n"
-      "        }\n"
-      "        return false;\n"
-      "    };\n"
-      "\n"
-      "    const onDomChanged = mutations => {\n"
-      "        domChanged = true;\n"
-      "        if ( mutations.some(surveysMutation) === false ) { return; }\n"
-      "        if ( mutations.length >= 4 || pendingLists.length >= 8 ) {\n"
-      "            if ( domObserver !== undefined ) {\n"
-      "                domObserver.disconnect();\n"
-      "            }\n"
-      "            pendingLists.length = 0;\n"
-      "            if ( surveyBurstTimer !== undefined ) {\n"
-      "                clearTimeout(surveyBurstTimer);\n"
-      "            }\n"
-      "            surveyBurstTimer = vAPI.setTimeout(resumeSurveyAfterBurst, 200);\n"
-      "            return;\n"
-      "        }\n"
-      "        for ( const mutation of mutations ) {\n"
-      "            if ( mutation.type === 'childList' ) {\n"
-      "                const { addedNodes } = mutation;\n"
-      "                if ( addedNodes.length === 0 ) { continue; }\n"
-      "                for ( const node of addedNodes ) {\n"
-      "                    if ( node.nodeType !== 1 ) { continue; }\n"
-      "                    if ( ignoreTags[node.localName] ) { continue; }\n"
-      "                    if ( node.isConnected === false ) { continue; }\n"
-      "                    addPendingList([ node ]);\n"
-      "                    if ( node.firstElementChild === null ) { continue; }\n"
-      "                    addPendingList(qsa(node, '[id],[class]'));\n"
-      "                }\n"
-      "            } else if ( mutation.attributeName === 'class' ) {\n"
-      "                classesFromNode(mutation.target);\n"
-      "            } else {\n"
-      "                idFromNode(mutation.target);\n"
-      "            }\n"
-      "        }\n"
-      "        if ( hasPendingNodes() ) {\n"
-      "            surveyTimer.start();\n"
-      "        }\n"
-      "    };\n"
-      "\n"
-      "    const runInitialSurvey = ( ) => {\n"
-      "        surveyInitTimer = undefined;\n"
-      "        if ( stopped ) { return; }\n"
-      "        if ( document.documentElement !== null ) {\n"
-      "            idFromNode(document.documentElement);\n"
-      "            classesFromNode(document.documentElement);\n"
-      "        }\n"
-      "        if ( document.body !== null ) {\n"
-      "            idFromNode(document.body);\n"
-      "            classesFromNode(document.body);\n"
-      "        }\n"
-      "        if ( newHashes.size !== 0 ) {\n"
-      "            getSurveyResults(true);\n"
-      "        }\n"
-      "        addPendingList(qsa(document, '[id],[class]'));\n"
-      "        if ( hasPendingNodes() ) {\n"
-      "            surveyTimer.start(0);\n"
-      "        }\n"
-      "        observeDom();\n"
-      "    };\n"
-      "\n"
-      "    const start = details => {\n"
-      "        if ( Boolean(self.vAPI?.domFilterer) === false ) { return stop(); }\n"
-      "        hostname = details.hostname;\n"
-      "        domFilterer = vAPI.domFilterer;\n"
-      "        if ( window === window.top ) {\n"
-      "            runInitialSurvey();\n"
-      "            return;\n"
-      "        }\n"
-      "        surveyInitTimer = vAPI.setTimeout(( ) => {\n"
-      "            if ( self.requestIdleCallback instanceof Function ) {\n"
-      "                self.requestIdleCallback(runInitialSurvey, { timeout: 100 });\n"
-      "            } else {\n"
-      "                runInitialSurvey();\n"
-      "            }\n"
-      "        }, 200);\n"
-      "    };\n")
-patch("js/contentscript.js",
       "        vAPI.messaging.send('contentscript', {\n"
       "            what: 'shouldRenderNoscriptTags',\n"
       "        });\n",
@@ -1108,6 +742,52 @@ patch("js/contentscript.js",
       "                what: 'shouldRenderNoscriptTags',\n"
       "            });\n"
       "        }\n")
+patch("js/start.js",
+      "µb.isReadyPromise = (async function start() {\n",
+      "let ardiaFilteringReady;\n"
+      "µb.ardiaFilteringReady = new Promise(resolve => { ardiaFilteringReady = resolve; });\n"
+      "\n"
+      "µb.isReadyPromise = (async function start() {\n")
+patch("js/start.js",
+      "    µb.readyToFilter = true;\n",
+      "    µb.readyToFilter = true;\n"
+      "    ardiaFilteringReady();\n")
+patch("js/messaging.js",
+      "    case 'getLists':\n"
+      "        return µb.isReadyPromise.then(( ) => {\n",
+      "    case 'getLists':\n"
+      "        return µb.ardiaFilteringReady.then(( ) => {\n")
+patch("js/start.js",
+      "µb.isReadyPromise = (async function start() {\n"
+      "    try {\n",
+      "const ardiaSeedFromPackage = async ( ) => {\n"
+      "    try {\n"
+      "        const stored = await vAPI.storage.get('version');\n"
+      "        if ( stored instanceof Object && stored.version !== undefined ) { return; }\n"
+      "        const response = await fetch('/ardia-seed/storage.json').catch(( ) => undefined);\n"
+      "        if ( response === undefined || response.ok !== true ) { return; }\n"
+      "        const seed = await response.json();\n"
+      "        if ( seed instanceof Object === false || seed.storage instanceof Object === false ) { return; }\n"
+      "        if ( seed.storage.version !== vAPI.app.version ) { return; }\n"
+      "        const env = vAPI.webextFlavor.env.slice().sort().join(' ');\n"
+      "        if ( Array.isArray(seed.env) === false || seed.env.slice().sort().join(' ') !== env ) { return; }\n"
+      "        const selected = seed.storage.selectedFilterLists;\n"
+      "        if ( Array.isArray(selected) === false ) { return; }\n"
+      "        const assets = await fetch('/assets/assets.json').then(r => r.json());\n"
+      "        for ( const [ key, list ] of Object.entries(assets) ) {\n"
+      "            if ( list.content !== 'filters' || list.off !== true ) { continue; }\n"
+      "            if ( µb.listMatchesEnvironment(list) && selected.includes(key) === false ) { return; }\n"
+      "        }\n"
+      "        await cacheStorage.seedFilteringEngines(seed.storage);\n"
+      "        ubolog(`Storage seeded from the package ${Date.now()-vAPI.T0} ms after launch`);\n"
+      "    } catch (reason) {\n"
+      "        ubolog(reason);\n"
+      "    }\n"
+      "};\n"
+      "\n"
+      "µb.isReadyPromise = (async function start() {\n"
+      "    try {\n"
+      "        await ardiaSeedFromPackage();\n")
 PY
   [ -d "$ubo/ext" ] && mv "$ubo/ext" "$ubo/ext.old"
   mv "$ubo/ext.new" "$ubo/ext"
