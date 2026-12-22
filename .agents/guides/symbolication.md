@@ -70,6 +70,8 @@ because the other choice is sending a crash twice or sending one that belongs to
      symbols archive and unpacks only that image's DWARF file;
    - it reads the file's Mach-O symbol table and demangles the names (`swift-demangle`, `c++filt`). There is no
      `atos`, so it runs on Linux;
+   - a stack holds the crashing instruction first and return addresses after it. A return address is looked up one byte
+     earlier, because after a call that never returns it is already the start of the next function;
    - it writes one row per frame to `sandbox.ardia_frame_symbols`: UUID, offset, image, function, offset inside the
      function, and source.
    Maps are cached per UUID (`dist/frame-symbols/maps`, gzipped, with the Actions cache keyed by their content), so a
@@ -99,9 +101,7 @@ The same job, store, maps and table name Linux crash frames. Only the reading di
   an archive holds in `maps/<tag>--<archive>.ids`, so an archive without the wanted ID isn't downloaded again.
 - **Untrusted archives.** Only entries with that exact path are read, through a pipe and never onto disk, up to 512 MB
   each. The ELF file's own build ID must be the wanted one.
-- **Return addresses.** Every crash frame but the innermost is looked up one byte earlier, inside the call, as
-  `scripts/linux/symbolize.py` does. A call that never returns (a panic) can be a function's last instruction, and its
-  return address then belongs to the next function. Mac frames are still looked up as sent.
+- **Return addresses** are looked up as on the Mac, one byte earlier.
 - **What stays raw.** System libraries, whose build IDs aren't sent, and app libraries from before 0.2.53-nightly.3.
 - **One name per address.** A stored name belongs to a build ID and an offset, not to the frame's place in the stack. If
   one build's crashes have the same offset both as the innermost frame and as a return address, and it is exactly where a
@@ -125,6 +125,14 @@ people, ended, still frozen at 10 s, median seconds, longest seconds, median min
 main thread and machine processor share, commonest activities, commonest last actions, builds. A freeze over 10 seconds
 can count in both `ended` and `still frozen`. A session sends at most 5 freezes, so a repeating one is undercounted.
 Builds up to 0.2.53-nightly.4 send no `wait`.
+
+## Out-of-memory crashes
+
+Every process that runs out of memory stops at the same address, `partition_alloc::internal::OnNoMemoryInternal`, so the
+address and the signal say nothing about the cause. `apps/dashboard/src/lib/memory-stop.ts` finds the first function
+below that stop which isn't the allocator or V8's own way of giving up, and that function is the group. Dashboard ›
+Errors and `scripts/telemetry-causes.mjs --names` both use it. It needs function names: a crash whose stop has no name
+stays in its signal's group. When a new helper shows up as a cause, add it to `PASSES_IT_ON`.
 
 ## Builds without a dSYM
 

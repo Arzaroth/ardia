@@ -1,5 +1,5 @@
 import { frameKey, IMAGE_ID, wantedFrames } from "./frames.mjs";
-import { lookup } from "./symbol-map.mjs";
+import { lookupFrame } from "./symbol-map.mjs";
 
 export const TABLE = "ardia_frame_symbols";
 export const RETRY_MISSING_MS = 24 * 60 * 60_000;
@@ -53,8 +53,7 @@ export function resolve(todo, maps, now, known = []) {
   const kept = new Map(known.filter((k) => k.symbol).map((k) => [frameKey(k.uuid, Number(k.offset)), k]));
   return todo.map((frame) => {
     const map = maps.get(frame.uuid);
-    const back = frame.returns ? 1 : 0;
-    const found = map ? lookup(map, frame.offset - back) : null;
+    const found = map ? lookupFrame(map, frame) : null;
     const hit = found?.name ? found : null;
     const previous = kept.get(frameKey(frame.uuid, frame.offset));
     if (!hit && previous) {
@@ -65,7 +64,7 @@ export function resolve(todo, maps, now, known = []) {
       offset: frame.offset,
       image: frame.image,
       symbol: hit ? hit.name : "",
-      symbol_offset: hit ? hit.delta + back : 0,
+      symbol_offset: hit ? hit.delta : 0,
       source: hit ? map.source : map ? "outside" : "none",
       resolved_at: stamp(now),
     };
