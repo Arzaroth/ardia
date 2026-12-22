@@ -52,7 +52,7 @@ pub fn install_background_guard_if_requested() -> EngineResult<bool> {
 }
 
 pub fn external_url_allowed(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once(':') else {
+    let Some((scheme, _)) = url.split_once(':') else {
         return false;
     };
     let scheme = scheme.to_ascii_lowercase();
@@ -62,7 +62,6 @@ pub fn external_url_allowed(url: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     valid
-        && !rest.is_empty()
         && !matches!(
             scheme.as_str(),
             "javascript" | "data" | "file" | "blob" | "about" | "vbscript"
@@ -185,6 +184,8 @@ mod tests {
             "zoommtg://join?x=1",
             "https://ardia.dev",
             "x-apple.systempreferences:com.apple",
+            "zoommtg:",
+            "mailto:",
         ] {
             assert!(external_url_allowed(allowed), "{allowed}");
         }
@@ -196,7 +197,6 @@ mod tests {
             "noscheme",
             ":",
             "1abc:x",
-            "mailto:",
             "a b:c",
         ] {
             assert!(!external_url_allowed(refused), "{refused}");
