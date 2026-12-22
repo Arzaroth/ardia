@@ -22,6 +22,7 @@ pub enum StorageCode {
     NewerSchema,
     ProtectedDataUnavailable,
     Io,
+    ChangeDropped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

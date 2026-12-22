@@ -51,14 +51,19 @@ fn every_problem_the_store_reports_reaches_the_app_without_its_content() {
     use ardia_mobile_store::{StoreError, StoreEvent};
     for (error, code) in [
         (StoreError::Full, crate::StorageCode::Full),
-        (StoreError::Invalid("url"), crate::StorageCode::Io),
-        (StoreError::Panicked, crate::StorageCode::Io),
+        (StoreError::Sqlite(1), crate::StorageCode::Io),
+        (StoreError::Sqlite(19), crate::StorageCode::ChangeDropped),
+        (
+            StoreError::Invalid("url"),
+            crate::StorageCode::ChangeDropped,
+        ),
+        (StoreError::Panicked, crate::StorageCode::ChangeDropped),
         (
             StoreError::TooLarge {
                 field: "title",
                 limit: 1,
             },
-            crate::StorageCode::Io,
+            crate::StorageCode::ChangeDropped,
         ),
     ] {
         assert_eq!(

@@ -71,6 +71,9 @@ impl CoreEvent {
             StoreEvent::BookmarksChanged => Self::BookmarksChanged,
             StoreEvent::DownloadsChanged { change } => Self::DownloadsChanged { change },
             StoreEvent::SettingsChanged { keys } => Self::SettingsChanged { keys },
+            StoreEvent::Problem { error } if error.can_never_succeed() => Self::StorageProblem {
+                code: StorageCode::ChangeDropped,
+            },
             StoreEvent::Problem { error } => Self::StorageProblem {
                 code: CoreError::from(error)
                     .storage_code()

@@ -6,9 +6,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use rusqlite::{Connection, Transaction, TransactionBehavior, ffi};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::error::{StoreError, StoreResult, UNUSABLE_VALUE};
+use crate::error::{StoreError, StoreResult};
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 type BatchStep = Box<dyn Fn(&Transaction<'_>) -> StoreResult<()> + Send>;
@@ -32,20 +32,6 @@ pub struct Writer {
 
 type OnError = Arc<dyn Fn(&StoreError) + Send + Sync>;
 
-fn can_never_succeed(error: &StoreError) -> bool {
-    match error {
-        StoreError::Invalid(_)
-        | StoreError::TooLarge { .. }
-        | StoreError::Panicked
-        | StoreError::Sqlite(UNUSABLE_VALUE) => true,
-        StoreError::Sqlite(code) => matches!(
-            code & 0xff,
-            ffi::SQLITE_CONSTRAINT | ffi::SQLITE_MISMATCH | ffi::SQLITE_TOOBIG | ffi::SQLITE_RANGE
-        ),
-        _ => false,
-    }
-}
-
 fn guarded<T>(work: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
     catch_unwind(AssertUnwindSafe(work)).unwrap_or(Err(StoreError::Panicked))
 }
@@ -66,7 +52,7 @@ fn commit_steps(conn: &mut Connection, steps: &[BatchStep]) -> StoreResult<()> {
 fn commit_alone(conn: &mut Connection, step: &BatchStep) -> StoreResult<()> {
     let mut outcome = commit_steps(conn, std::slice::from_ref(step));
     for _ in 1..TRIES_ALONE {
-        if !matches!(&outcome, Err(error) if can_never_succeed(error)) {
+        if !matches!(&outcome, Err(error) if error.can_never_succeed()) {
             break;
         }
         outcome = commit_steps(conn, std::slice::from_ref(step));
@@ -90,7 +76,7 @@ impl Pending {
                 self.steps.clear();
                 Ok(())
             }
-            Err(error) if can_never_succeed(&error) => self.commit_apart(conn),
+            Err(error) if error.can_never_succeed() => self.commit_apart(conn),
             Err(error) => Err(error),
         };
         self.retry = outcome.is_err().then(|| {
@@ -105,7 +91,7 @@ impl Pending {
         while let Some(step) = steps.next() {
             match commit_alone(conn, &step) {
                 Ok(()) => {}
-                Err(error) if can_never_succeed(&error) => report(&self.on_error, &error),
+                Err(error) if error.can_never_succeed() => report(&self.on_error, &error),
                 Err(error) => {
                     self.steps.push(step);
                     self.steps.extend(steps);
