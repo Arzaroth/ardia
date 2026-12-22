@@ -108,6 +108,7 @@ pub fn start(
         coordinator,
         once_owned,
     } = hosted_coordinator(&config, engine, false, Vec::new())?;
+    coordinator.start_blocker_before_windows();
     let (sender, wakes) = shell::wake_channel();
     coordinator.set_waker(move || {
         let _ = sender.try_send(());
