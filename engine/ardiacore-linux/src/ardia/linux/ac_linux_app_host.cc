@@ -1343,6 +1343,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return answer && answer->is_bool() && answer->GetBool();
   }
 
+  void GivePageQuestionTheKeyboard(content::WebContents* contents) {
+    auto hosted = hosted_.find(BrowserOf(contents));
+    if (hosted == hosted_.end() || !IsRunningOnX11() || BackgroundInstance()) {
+      return;
+    }
+    const uint32_t focused = FocusedX11Window();
+    const uint32_t parent = static_cast<uint32_t>(hosted->second.parent);
+    if (focused != 0 &&
+        (focused == parent || X11WindowIsDescendantOf(focused, parent))) {
+      FocusX11PageWindow(X11WindowOf(hosted->first));
+    }
+  }
+
   void OfferPageShortcut(ui::KeyEvent* event) {
     const bool released = event->type() == ui::EventType::kKeyReleased;
     if ((event->type() != ui::EventType::kKeyPressed && !released) ||
@@ -2737,19 +2750,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     } else if (page_xid != 0 && !BackgroundInstance()) {
       FocusX11PageWindow(page_xid);
-    }
-  }
-
-  void GivePageQuestionTheKeyboard(content::WebContents* contents) {
-    auto hosted = hosted_.find(BrowserOf(contents));
-    if (hosted == hosted_.end() || !IsRunningOnX11() || BackgroundInstance()) {
-      return;
-    }
-    const uint32_t focused = FocusedX11Window();
-    const uint32_t parent = static_cast<uint32_t>(hosted->second.parent);
-    if (focused != 0 &&
-        (focused == parent || X11WindowIsDescendantOf(focused, parent))) {
-      FocusX11PageWindow(X11WindowOf(hosted->first));
     }
   }
 
