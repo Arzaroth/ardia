@@ -5,6 +5,7 @@
     "main-world": "a value returned from script evaluated in the page's main world, which the page can rewrite (Chromium evaluates there; WebKit uses an isolated world)",
     "sync": "a record from another device that holds the sync key",
     "sync-drive": "Google Drive metadata, sealed media, upload confirmations, OAuth replies and local OAuth redirects for sync",
+    "sync-bucket": "Listings, sealed media and error replies from an S3-compatible bucket the user sets up for sync",
     "other-app": "another app on this Mac, through an opened URL, an Apple Event, a notification, or an input event posted while it is in front",
     "plugin": "an approved plugin, within its manifest's permissions",
     "socket": "a same-user process on the control socket while cliControl is on (set by the Command Line plugin's switch in Settings > Plugins, or by Settings > Advanced > Let programs control Ardia where Command Line isn't installed)",
@@ -3282,6 +3283,28 @@
       "guard": "The download is bounded by its declared size and the transport cap. Each candidate must authenticate against the logical scope and file ID before merge.",
       "checks": [
         "crates/ardia-sync/src/drive.rs#fn download",
+        "crates/ardia-sync/src/vault/mod.rs#fn open_remote_copies"
+      ],
+      "detected": false
+    },
+    {
+      "id": "desktop-sync-bucket:listing",
+      "source": "sync-bucket",
+      "guard": "S3 listings must complete within the byte, page and cycle bounds, and redirects are refused. A truncated page without a token, or a key outside the requested prefix, fails the whole listing before anything reaches the vault or deletion.",
+      "checks": [
+        "crates/ardia-sync/src/s3.rs#fn send",
+        "crates/ardia-sync/src/s3.rs#fn list",
+        "crates/ardia-sync/src/s3/listing.rs#fn parse_page",
+        "crates/ardia-sync/src/s3/removal_tests.rs#fn a_listing_with_other_files_in_it_deletes_nothing"
+      ],
+      "detected": false
+    },
+    {
+      "id": "desktop-sync-bucket:media",
+      "source": "sync-bucket",
+      "guard": "The download is bounded by its listed size and the sealed file cap, and must match that size. Each candidate must authenticate against the logical scope and file ID before merge.",
+      "checks": [
+        "crates/ardia-sync/src/s3.rs#fn download",
         "crates/ardia-sync/src/vault/mod.rs#fn open_remote_copies"
       ],
       "detected": false

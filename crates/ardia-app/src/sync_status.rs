@@ -408,6 +408,17 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_sync_location_is_never_looked_up_as_a_folder() {
+        for location in [
+            ardia_ui::sync_api::google_drive_location(&"a".repeat(32)),
+            ardia_ui::sync_api::s3_location(&"a".repeat(32)),
+        ] {
+            assert!(ardia_ui::sync_api::is_remote_location(&location));
+            assert_eq!(folder_state(Some(&location)), SyncFolderState::Reachable);
+        }
+    }
+
+    #[test]
     fn folder_probe_is_only_settled_when_idle_fresh_and_matching() {
         let mut probe = FolderProbe::default();
         assert!(!probe.settled(Some("/vault")));

@@ -153,11 +153,11 @@ impl KeyStore for TestKeys {
     }
 }
 
-struct LockableKeys {
-    keys: FileKeyStore,
-    locked: Arc<AtomicBool>,
-    says_nothing: bool,
-    prompts: Arc<AtomicUsize>,
+pub(super) struct LockableKeys {
+    pub(super) keys: FileKeyStore,
+    pub(super) locked: Arc<AtomicBool>,
+    pub(super) says_nothing: bool,
+    pub(super) prompts: Arc<AtomicUsize>,
 }
 
 impl LockableKeys {

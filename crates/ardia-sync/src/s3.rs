@@ -1,6 +1,10 @@
 mod engine;
 mod listing;
+#[cfg(test)]
+mod removal_tests;
 mod sign;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
