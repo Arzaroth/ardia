@@ -36,7 +36,7 @@ test("an unknown version sorts last and is never where a crash began", () => {
   assert.deepEqual(rows.map((r) => [r.version, r.crashes]), [["0.2.53", 1], ["0.2.52", 0], ["unknown", 4]]);
   const earliest = earliestVersions([
     { key: "a", version: "unknown" }, { key: "a", version: "0.2.53" }, { key: "a", version: "0.2.52" }, { key: "a", version: "unknown" },
-    { key: "b", version: "unknown" },
+    { key: "b", version: "unknown" }, { key: "c", version: "" }, { key: "c", version: "0.2.53" }, { key: "d", version: "" },
   ]);
-  assert.deepEqual([...earliest], [["a", "0.2.52"], ["b", "unknown"]]);
+  assert.deepEqual([...earliest], [["a", "0.2.52"], ["b", "unknown"], ["c", "0.2.53"], ["d", "unknown"]]);
 });

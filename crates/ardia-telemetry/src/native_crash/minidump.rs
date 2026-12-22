@@ -23,6 +23,7 @@ const PROCESS_TIMES: u32 = 2;
 const MAIN_QUEUE: &str = "com.apple.main-thread";
 const MAX_COUNT: u32 = 4096;
 const MAX_TEXT_BYTES: usize = 4096;
+const MAX_NOTE_BYTES: usize = 1024 * 1024;
 const MAX_SCAN_BYTES: u64 = 64 * 1024;
 const MAX_WALK_STEPS: usize = 4 * MAX_FRAMES;
 const NOT_A_CRASH: [u32; 3] = [0xffff_ffff, 0x0517_a7ed, 0x0cca_11ed];
@@ -320,62 +321,79 @@ fn frame_at(address: u64, modules: &[Module], home: &str) -> NativeFrame {
     }
 }
 
-fn dictionary(reader: &Reader, start: usize, into: &mut BTreeMap<String, String>) {
-    for index in 0..reader.count(start) {
-        let at = start + 4 + index * 8;
-        let entry = (|| {
-            Some((
-                reader.utf8(reader.place(at)?)?,
-                reader.utf8(reader.place(at + 4)?)?,
-            ))
-        })();
-        into.extend(entry);
-    }
+struct Notes<'a> {
+    reader: &'a Reader<'a>,
+    left: usize,
+    found: BTreeMap<String, String>,
 }
 
-fn annotation_objects(reader: &Reader, start: usize, into: &mut BTreeMap<String, String>) {
-    for index in 0..reader.count(start) {
-        let at = start + 4 + index * 12;
-        if reader.u16(at + 4) != Some(ANNOTATION_STRING) {
-            continue;
+impl Notes<'_> {
+    fn spend(&mut self, bytes: usize) -> Option<()> {
+        self.left = self.left.saturating_sub(bytes);
+        (self.left > 0).then_some(())
+    }
+
+    fn text(&mut self, at: usize) -> Option<String> {
+        let place = self.reader.place(at)?;
+        self.spend(self.reader.text(place)?.len())?;
+        self.reader.utf8(place)
+    }
+
+    fn located(&mut self, at: usize) -> Option<usize> {
+        self.spend(8)?;
+        self.reader.u32(at).filter(|size| *size > 0)?;
+        self.reader.place(at + 4)
+    }
+
+    fn dictionary(&mut self, at: usize) -> Option<()> {
+        let start = self.located(at)?;
+        for index in 0..self.reader.count(start) {
+            self.spend(8)?;
+            let entry = start + 4 + index * 8;
+            if let (Some(name), Some(value)) = (self.text(entry), self.text(entry + 4)) {
+                self.found.insert(name, value);
+            }
         }
-        let entry = (|| {
-            Some((
-                reader.utf8(reader.place(at)?)?,
-                reader.utf8(reader.place(at + 8)?)?,
-            ))
-        })();
-        into.extend(entry);
+        Some(())
+    }
+
+    fn annotation_objects(&mut self, at: usize) -> Option<()> {
+        let start = self.located(at)?;
+        for index in 0..self.reader.count(start) {
+            self.spend(12)?;
+            let entry = start + 4 + index * 12;
+            if self.reader.u16(entry + 4) == Some(ANNOTATION_STRING)
+                && let (Some(name), Some(value)) = (self.text(entry), self.text(entry + 8))
+            {
+                self.found.insert(name, value);
+            }
+        }
+        Some(())
+    }
+
+    fn modules(&mut self, at: usize) -> Option<()> {
+        let list = self.located(at)?;
+        for index in 0..self.reader.count(list) {
+            self.spend(12)?;
+            let module = self.reader.place(list + 4 + index * 12 + 8)?;
+            self.dictionary(module.saturating_add(12));
+            self.annotation_objects(module.saturating_add(20));
+        }
+        Some(())
     }
 }
 
 fn annotations(reader: &Reader, stream: Option<&usize>) -> BTreeMap<String, String> {
-    let mut found = BTreeMap::new();
-    let Some(info) = stream else {
-        return found;
+    let mut notes = Notes {
+        reader,
+        left: MAX_NOTE_BYTES,
+        found: BTreeMap::new(),
     };
-    let located = |at: usize| {
-        reader.u32(at).filter(|size| *size > 0)?;
-        reader.place(at + 4)
-    };
-    if let Some(simple) = located(info + 36) {
-        dictionary(reader, simple, &mut found);
+    if let Some(info) = stream {
+        notes.dictionary(info + 36);
+        notes.modules(info + 44);
     }
-    let Some(list) = located(info + 44) else {
-        return found;
-    };
-    for index in 0..reader.count(list) {
-        let Some(module) = reader.place(list + 4 + index * 12 + 8) else {
-            break;
-        };
-        if let Some(simple) = located(module.saturating_add(12)) {
-            dictionary(reader, simple, &mut found);
-        }
-        if let Some(objects) = located(module.saturating_add(20)) {
-            annotation_objects(reader, objects, &mut found);
-        }
-    }
-    found
+    notes.found
 }
 
 fn thread_name(reader: &Reader, stream: Option<&usize>, thread: u32) -> Option<String> {

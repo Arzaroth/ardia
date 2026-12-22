@@ -7,7 +7,8 @@ const noUsage = (version: string): VersionUsage => ({ version, users: 0, launche
 
 export function earliestVersions(crashes: { key: string; version: string }[]) {
   const earliest = new Map<string, string>();
-  for (const { key, version } of crashes) {
+  for (const { key, version: recorded } of crashes) {
+    const version = recorded || UNKNOWN_VERSION;
     const seen = earliest.get(key);
     const known = version !== UNKNOWN_VERSION;
     if (seen === undefined || (known && (seen === UNKNOWN_VERSION || compareVersions(version, seen) < 0))) earliest.set(key, version);

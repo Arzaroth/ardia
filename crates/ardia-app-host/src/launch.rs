@@ -26,13 +26,21 @@ pub(crate) fn shared_profile(
     Ok(Some(expected))
 }
 
+pub(crate) fn crash_profile(
+    windows: bool,
+    profile: Option<PathBuf>,
+    engine_keeps_crashes_in_profile: bool,
+) -> Option<PathBuf> {
+    profile.filter(|_| !windows || engine_keeps_crashes_in_profile)
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
 
     use ardia_app::cli::{CliOutcome, parse};
 
-    use super::{launch_args, shared_profile};
+    use super::{crash_profile, launch_args, shared_profile};
 
     #[test]
     fn without_the_engines_launch_arguments_the_process_arguments_count() {
@@ -48,6 +56,15 @@ mod tests {
                 OsString::from("https://example.com/")
             ]
         );
+    }
+
+    #[test]
+    fn windows_crashes_are_read_only_from_an_engine_that_keeps_every_launchs_dumps_apart() {
+        let profile = || Some(std::path::PathBuf::from("/scratch/Chromium"));
+        assert_eq!(crash_profile(true, profile(), false), None);
+        assert_eq!(crash_profile(true, profile(), true), profile());
+        assert_eq!(crash_profile(false, profile(), false), profile());
+        assert_eq!(crash_profile(true, None, true), None);
     }
 
     #[test]

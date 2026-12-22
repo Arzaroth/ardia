@@ -90,7 +90,7 @@ pub struct LaunchConfig {
     pub framework: Option<PathBuf>,
     pub named_engine_dir: Option<PathBuf>,
     pub kept_engine_dir: Option<PathBuf>,
-    pub engine_profile: Option<PathBuf>,
+    pub crash_profile: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,7 +394,7 @@ pub fn parse(
         framework,
         named_engine_dir: named_engine,
         kept_engine_dir,
-        engine_profile: None,
+        crash_profile: None,
     }))
 }
 

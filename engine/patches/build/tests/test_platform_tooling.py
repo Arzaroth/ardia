@@ -912,7 +912,8 @@ class PackagingTests(unittest.TestCase):
             ('everyday', (), home, '/home/me/.local/share/ardia-gpui/Chromium'),
             ('scratch', (), {**home, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
             ('scratch that inherits the everyday folder', (), {**home, **inherited, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
-            ('named profile that inherits the everyday folder', ('--user-data-dir=/one',), {**home, **inherited}, '/one'),
+            ('scratch that names the everyday profile', ('--user-data-dir=/home/me/.local/share/ardia-gpui/Chromium',), {**home, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('a profile the app refuses', ('--user-data-dir=/one',), {**home, **inherited}, '/home/me/.local/share/ardia-gpui/Chromium'),
             ('config folders never matter', (), {**home, 'ARDIA_CONFIG_HOME': '/a', 'XDG_CONFIG_HOME': '/x'}, '/home/me/.local/share/ardia-gpui/Chromium'),
         ]
         for label, extra, variables, profile in cases:
@@ -920,6 +921,19 @@ class PackagingTests(unittest.TestCase):
                 result = self.launcher_run(pathlib.Path(scratch), {'vars': variables, 'hosts_app': True, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [f'{profile}/Ardia Crash Reports'])
+
+    def test_a_launch_without_the_app_or_with_two_data_folders_leaves_its_dumps_where_the_app_never_reads(self):
+        everyday = '/home/me/.local/share/ardia-gpui'
+        cases = [
+            ('headless in the everyday profile', ('--headless', f'--user-data-dir={everyday}/Chromium'), {}, f'{everyday}/Chromium'),
+            ('web UI', ('--ardia-shell=webui',), {'ARDIA_DATA_DIR': '/scratch'}, '/home/me/.config/ardia'),
+            ('two data folders', (f'--data-dir={everyday}',), {'ARDIA_DATA_DIR': '/scratch'}, f'{everyday}/Chromium'),
+        ]
+        for label, extra, variables, profile in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                result = self.launcher_run(pathlib.Path(scratch), {'vars': {'HOME': '/home/me', **variables}, 'hosts_app': True, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [f'{profile}/Crash Reports'])
 
     @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb is required')
     def test_the_deb_installs_under_usr_with_a_setuid_helper_the_policy_and_the_apparmor_profile(self):

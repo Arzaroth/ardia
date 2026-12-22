@@ -429,3 +429,26 @@ fn a_stack_at_the_very_top_of_memory_is_read_without_overflow() {
     };
     assert_eq!(functions(&crash.sent(), 0), ["ardia + 0x100"]);
 }
+
+#[test]
+fn notes_shared_by_every_module_are_read_only_up_to_the_budget() {
+    let mut dump = Dump::new();
+    let ptype = dump.sized(b"ptype");
+    let renderer = dump.sized(b"renderer");
+    let simple = dump.put(&words(&[1, ptype, renderer]));
+    let long = dump.sized(&[b'x'; MAX_TEXT_BYTES]);
+    let mut entries = vec![MAX_COUNT];
+    entries.extend((0..MAX_COUNT).flat_map(|_| [long, long]));
+    let shared = dump.put(&words(&entries));
+    let module = dump.put(&words(&[1, 0, 0, 4, shared, 4, shared]));
+    let mut listed = vec![MAX_COUNT];
+    listed.extend((0..MAX_COUNT).flat_map(|_| [0, 28, module]));
+    let list = dump.put(&words(&listed));
+    let mut info = vec![0; 9];
+    info.extend([12, simple, 4, list]);
+    let info = dump.put(&words(&info)) as usize;
+    let started = std::time::Instant::now();
+    let found = annotations(&Reader(&dump.bytes), Some(&info));
+    assert_eq!(found["ptype"], "renderer");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}

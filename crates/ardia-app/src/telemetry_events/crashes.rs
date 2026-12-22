@@ -54,7 +54,7 @@ pub fn plist_string(plist: &str, key: &str) -> Option<String> {
 }
 
 fn own_database(os: OsKind) -> Option<PathBuf> {
-    let profile = super::coordinator()?.config().engine_profile.clone()?;
+    let profile = super::coordinator()?.config().crash_profile.clone()?;
     let dump_location = std::env::var_os("BREAKPAD_DUMP_LOCATION")
         .filter(|chosen| !chosen.is_empty())
         .map(PathBuf::from);
