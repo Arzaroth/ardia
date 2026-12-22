@@ -188,6 +188,7 @@ object FaviconCache {
     private var httpCache: Cache? = null
     private val regular = PageImageCache { HttpFaviconFetcher(cache = disk()) }
     private val privately = PageImageCache { HttpFaviconFetcher() }
+    private val artwork = PageImageCache { HttpFaviconFetcher(httpsOnly = true) }
 
     @Synchronized
     private fun disk(): Cache? = httpCache ?: diskCacheDir?.let { Cache(it, 8L * 1024 * 1024) }?.also { httpCache = it }
@@ -201,6 +202,7 @@ object FaviconCache {
     fun trimImages(level: Int) {
         regular.trimImages(level)
         privately.trimImages(level)
+        artwork.trimImages(level)
     }
 
     fun privateBrowsingEnded() = privately.forget()
@@ -208,12 +210,17 @@ object FaviconCache {
     suspend fun clear() {
         regular.forget()
         privately.forget()
+        artwork.forget()
         withContext(Dispatchers.IO) { runCatching { disk()?.evictAll() } }
     }
 
     fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)
 
     suspend fun load(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).load(url, longestSide)
+
+    fun cachedArtwork(url: String, longestSide: Int): ImageBitmap? = artwork.cached(url, longestSide)
+
+    suspend fun loadArtwork(url: String, longestSide: Int): ImageBitmap? = artwork.load(url, longestSide)
 }
 
 fun fallbackFavicon(pageUrl: String?): String? {
