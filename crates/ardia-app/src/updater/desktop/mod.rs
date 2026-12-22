@@ -184,7 +184,7 @@ pub(crate) fn after_launch_with<D: DesktopUpdateDriver>(coordinator: &AppCoordin
 
 pub fn flush_settings(wait_at_most: Duration) {
     PREFS.with(|prefs| {
-        if let Some(prefs) = prefs.borrow().as_ref()
+        if let Some(prefs) = prefs.borrow_mut().as_mut()
             && !prefs.flush_within(wait_at_most)
         {
             log::warn!("[updater] the update settings weren't all saved before quitting");

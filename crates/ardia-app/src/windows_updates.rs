@@ -2,7 +2,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, SyncSender};
 use std::time::Duration;
 
 use ardia_crypto::RustCrypto;
@@ -856,30 +855,37 @@ impl DesktopBackend<WindowsInstaller> {
     }
 }
 
-enum PrefWrite {
-    Save(String),
-    Flush(SyncSender<()>),
-}
+type SavedPrefs = serde_json::Map<String, Value>;
 
 pub struct Prefs {
-    values: serde_json::Map<String, Value>,
-    writer: Option<Sender<PrefWrite>>,
+    values: SavedPrefs,
+    path: Option<PathBuf>,
+    unread: bool,
+    unsaved: bool,
+}
+
+fn read_prefs(path: &Path) -> std::io::Result<SavedPrefs> {
+    let read =
+        ardia_fs::durable::read_recovering(path, MAX_PREFS_BYTES, crate::state_files::json_object)?;
+    Ok(read
+        .bytes
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default())
 }
 
 impl Prefs {
     pub fn open(path: Option<PathBuf>) -> Prefs {
-        let values = path
+        let read = path
             .as_deref()
-            .and_then(|path| read_capped(path, MAX_PREFS_BYTES))
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|value| match value {
-                Value::Object(values) => Some(values),
-                _ => None,
-            })
-            .unwrap_or_default();
+            .map_or_else(|| Ok(SavedPrefs::new()), read_prefs);
+        if let Err(problem) = &read {
+            log::warn!("[updater] couldn't read the update settings: {problem}");
+        }
         Prefs {
-            values,
-            writer: path.and_then(start_writer),
+            unread: read.is_err(),
+            values: read.unwrap_or_default(),
+            path,
+            unsaved: false,
         }
     }
 
@@ -900,64 +906,46 @@ impl Prefs {
             return;
         }
         self.values.insert(key.to_owned(), value);
-        if let Some(writer) = &self.writer {
-            let text = Value::Object(self.values.clone()).to_string();
-            writer.send(PrefWrite::Save(text)).ok();
-        }
+        self.unsaved = true;
+        self.save();
     }
 
-    pub fn flush(&self) -> bool {
+    fn save(&mut self) {
+        let Some(path) = &self.path else {
+            self.unsaved = false;
+            return;
+        };
+        if self.unread {
+            let Ok(saved) = read_prefs(path) else {
+                return;
+            };
+            for (key, value) in saved {
+                self.values.entry(key).or_insert(value);
+            }
+            self.unread = false;
+        }
+        let text = Value::Object(self.values.clone()).to_string();
+        ardia_fs::durable::save_later(
+            path.clone(),
+            text.into_bytes(),
+            ardia_fs::durable::Options::PLAIN,
+        );
+        self.unsaved = false;
+    }
+
+    pub fn flush(&mut self) -> bool {
         self.flush_within(PREFS_FLUSH_WAIT)
     }
 
-    pub fn flush_within(&self, wait_at_most: Duration) -> bool {
-        let Some(writer) = &self.writer else {
-            return true;
-        };
-        let (done, wait) = std::sync::mpsc::sync_channel(1);
-        writer.send(PrefWrite::Flush(done)).is_ok() && wait.recv_timeout(wait_at_most).is_ok()
-    }
-}
-
-fn start_writer(path: PathBuf) -> Option<Sender<PrefWrite>> {
-    spawn_writer(move |text| save_atomically(&path, text))
-}
-
-fn spawn_writer(mut save: impl FnMut(&str) + Send + 'static) -> Option<Sender<PrefWrite>> {
-    let (writer, writes) = std::sync::mpsc::channel::<PrefWrite>();
-    let started =
-        crate::counted::utility_under("update-settings", crate::counted::token(), move || {
-            while let Ok(first) = writes.recv() {
-                let mut newest = None;
-                let mut flushes = Vec::new();
-                for write in std::iter::once(first).chain(writes.try_iter()) {
-                    match write {
-                        PrefWrite::Save(text) => newest = Some(text),
-                        PrefWrite::Flush(done) => flushes.push(done),
-                    }
-                }
-                if let Some(text) = newest {
-                    save(&text);
-                }
-                for done in flushes {
-                    done.send(()).ok();
-                }
-            }
-        });
-    match started {
-        Ok(()) => Some(writer),
-        Err(problem) => {
-            log::warn!("[updater] the update settings can't be saved: {problem}");
-            None
+    pub fn flush_within(&mut self, wait_at_most: Duration) -> bool {
+        if self.unsaved {
+            self.save();
         }
-    }
-}
-
-fn save_atomically(path: &Path, text: &str) {
-    if let Err(problem) =
-        ardia_fs::durable::replace(path, text.as_bytes(), ardia_fs::durable::Options::PLAIN)
-    {
-        log::warn!("[updater] couldn't save the update settings: {problem}");
+        !self.unsaved
+            && self
+                .path
+                .as_deref()
+                .is_none_or(|path| ardia_fs::durable::flush_path(path, wait_at_most))
     }
 }
 
@@ -1692,38 +1680,77 @@ mod tests {
     }
 
     #[test]
-    fn a_backlog_of_update_settings_is_saved_once_as_its_newest_snapshot() {
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let saved = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let seen = saved.clone();
-        let mut prefs = Prefs {
-            values: serde_json::Map::new(),
-            writer: spawn_writer(move |text| {
-                seen.lock().push(serde_json::from_str(text).unwrap());
-                entered_tx.send(()).ok();
-                release_rx.recv().ok();
-            }),
-        };
-        prefs.set("ACUpdateLastCheckMs", Value::from(0));
-        entered_rx.recv().unwrap();
-        for step in 1..50 {
-            prefs.set("ACUpdateLastCheckMs", Value::from(step));
-        }
+    fn a_channel_whose_save_is_refused_is_saved_once_the_file_can_be_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(PREFS_FILE);
+        let mut prefs = Prefs::open(Some(path.clone()));
+        let refused = ardia_fs::durable::refuse_writes_to(&path);
         prefs.set("ACUpdateChannel", Value::from("nightly"));
-        release_tx.send(()).unwrap();
-        release_tx.send(()).unwrap();
-        assert!(prefs.flush_within(Duration::from_secs(60)));
-        let saved = saved.lock();
-        assert_eq!(
-            saved.len(),
-            2,
-            "the writes queued behind a slow save collapse into one"
+        assert!(
+            !prefs.flush_within(Duration::from_millis(20)),
+            "a refused save is never reported as saved"
         );
+        drop(refused);
+        assert!(prefs.flush());
         assert_eq!(
-            saved[1],
-            serde_json::json!({"ACUpdateLastCheckMs": 49, "ACUpdateChannel": "nightly"}),
-            "only the newest snapshot is written"
+            Prefs::open(Some(path)).string("ACUpdateChannel").as_deref(),
+            Some("nightly")
         );
+    }
+
+    #[cfg(windows)]
+    fn hold_unreadable(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    fn let_read(held: File, _path: &Path) {
+        drop(held);
+    }
+
+    #[cfg(unix)]
+    fn hold_unreadable(path: &Path) -> std::fs::Permissions {
+        use std::os::unix::fs::PermissionsExt;
+        let readable = std::fs::metadata(path).unwrap().permissions();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        readable
+    }
+
+    #[cfg(unix)]
+    fn let_read(readable: std::fs::Permissions, path: &Path) {
+        std::fs::set_permissions(path, readable).unwrap();
+    }
+
+    #[test]
+    fn settings_that_couldnt_be_read_at_launch_are_never_replaced_by_the_next_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(PREFS_FILE);
+        std::fs::write(
+            &path,
+            br#"{"ACUpdateChannel": "nightly", "ACUpdateLastCheckMs": 1}"#,
+        )
+        .unwrap();
+        let held = hold_unreadable(&path);
+        let mut prefs = Prefs::open(Some(path.clone()));
+        prefs.set("ACUpdateLastCheckMs", Value::from(2));
+        assert!(
+            !prefs.flush_within(Duration::from_millis(20)),
+            "a change that waits for the file is never reported as saved"
+        );
+        let_read(held, &path);
+        assert!(prefs.flush());
+        assert_eq!(prefs.string("ACUpdateChannel").as_deref(), Some("nightly"));
+        let reopened = Prefs::open(Some(path));
+        assert_eq!(
+            reopened.string("ACUpdateChannel").as_deref(),
+            Some("nightly")
+        );
+        assert_eq!(reopened.string("ACUpdateLastCheckMs").as_deref(), Some("2"));
     }
 }
