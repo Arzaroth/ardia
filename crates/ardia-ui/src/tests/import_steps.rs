@@ -412,6 +412,52 @@ fn an_arc_profile_without_spaces_is_listed_beside_the_spaces(cx: &mut TestAppCon
     assert_eq!(plan.profiles.len(), 2);
 }
 
+fn planned_profiles(host: &MockUiHost) -> Vec<String> {
+    let plan = last_plan(host);
+    plan.profiles.into_iter().map(|p| p.id).collect()
+}
+
+#[gpui::test]
+fn a_profile_whose_spaces_are_all_unticked_is_left_out(cx: &mut TestAppContext) {
+    let mut browser = arc();
+    browser.profiles.push(ImportBrowserProfile {
+        id: "Profile 1".into(),
+        name: "Work".into(),
+        path: "/browsers/arc-work".into(),
+        spaces: vec![crate::host_data::ImportSpace {
+            id: "clients".into(),
+            name: "Clients".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let (host, handle) = open(cx, browser);
+    click(cx, handle, "import-start");
+    click(cx, handle, "import-space:home");
+    click(cx, handle, "import-space:work");
+    click(cx, handle, "import-start");
+    assert_eq!(last_plan(&host).spaces, ["clients"]);
+    assert_eq!(planned_profiles(&host), ["Profile 1"]);
+}
+
+#[gpui::test]
+fn picking_only_a_profile_without_spaces_leaves_the_default_one_out(cx: &mut TestAppContext) {
+    let mut browser = arc();
+    browser.profiles.push(ImportBrowserProfile {
+        id: "Profile 1".into(),
+        name: "Work".into(),
+        path: "/browsers/arc-work".into(),
+        ..Default::default()
+    });
+    let (host, handle) = open(cx, browser);
+    click(cx, handle, "import-start");
+    click(cx, handle, "import-space:home");
+    click(cx, handle, "import-space:work");
+    click(cx, handle, "import-profile:Profile 1");
+    click(cx, handle, "import-start");
+    assert_eq!(planned_profiles(&host), ["Profile 1"]);
+}
+
 #[gpui::test]
 fn closing_the_window_mid_import_cancels_it_and_forgets_the_key(cx: &mut TestAppContext) {
     let (host, handle) = open(cx, chrome());

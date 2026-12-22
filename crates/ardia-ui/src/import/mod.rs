@@ -297,9 +297,11 @@ impl ImportWindowView {
             .profiles
             .iter()
             .filter(|profile| {
-                self.source_profiles.contains(&profile.id)
-                    || (browser.by_spaces()
-                        && profile.spaces.iter().any(|s| self.spaces.contains(&s.id)))
+                if browser.by_spaces() && !profile.spaces.is_empty() {
+                    profile.spaces.iter().any(|s| self.spaces.contains(&s.id))
+                } else {
+                    self.source_profiles.contains(&profile.id)
+                }
             })
             .cloned()
             .collect()
@@ -1933,7 +1935,7 @@ impl Render for ImportWindowView {
                                 .clone()
                                 .unwrap_or_else(|| steps::keychain_service(&b.id, &b.name)),
                             b.name.clone(),
-                            self.source_profiles.len() > 1,
+                            self.selected_profiles(b).len() > 1,
                         )
                     })
                     .unwrap_or_default();
