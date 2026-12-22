@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ardia_state::TabId;
+use ardia_state::{Action, TabId};
 use ardia_ui::host::ReplaceNote;
 use ardia_ui::host_data::HostTopics;
 use futures::FutureExt;
@@ -20,6 +20,7 @@ const PAGE: &str = include_str!("find_replace/page.js");
 pub(crate) struct FindField {
     world: Option<i64>,
     asked: bool,
+    newest_waiting_search: Option<bool>,
 }
 
 fn page_call(op: &str, args: &[Value]) -> String {
@@ -87,7 +88,16 @@ impl AppCoordinator {
         });
         let fresh = {
             let mut bridge = self.bridge.lock();
-            !std::mem::replace(&mut bridge.runtime_mut(&tab).find_field.asked, true)
+            let field = &mut bridge.runtime_mut(&tab).find_field;
+            let fresh = !std::mem::replace(&mut field.asked, true);
+            if let Some(newest) = &mut field.newest_waiting_search {
+                *newest = forward;
+                return;
+            }
+            if fresh || replacing {
+                field.newest_waiting_search = Some(forward);
+            }
+            fresh
         };
         if !fresh && !replacing {
             self.with_engine_tab(&tab, "find", |engine, id| engine.find(id, &query, forward));
@@ -97,22 +107,40 @@ impl AppCoordinator {
         let me = self.weak();
         self.spawn(async move {
             let _ = remembered.await;
-            let Some(me) = me.upgrade() else {
-                return;
-            };
-            let wanted = me.store.read(|state| {
-                state
-                    .tab(tab.as_str())
-                    .is_some_and(|listed| listed.live.find.open && listed.live.find.query == query)
-            });
-            if wanted {
-                me.with_engine_tab(&tab, "find", |engine, id| engine.find(id, &query, forward));
+            if let Some(me) = me.upgrade() {
+                me.run_waiting_search(&tab);
             }
         });
     }
 
-    pub(crate) fn forget_find_field(&self, tab: &TabId) {
-        self.bridge.lock().runtime_mut(tab).find_field.asked = false;
+    fn run_waiting_search(&self, tab: &TabId) {
+        let Some(find) = self.store.read(|state| {
+            state
+                .tab(tab.as_str())
+                .map(|listed| listed.live.find.clone())
+        }) else {
+            return;
+        };
+        let waiting = self
+            .bridge
+            .lock()
+            .runtime_mut(tab)
+            .find_field
+            .newest_waiting_search
+            .take();
+        if let Some(forward) = waiting.filter(|_| find.open && !find.query.is_empty()) {
+            self.with_engine_tab(tab, "find", |engine, id| {
+                engine.find(id, &find.query, forward)
+            });
+        }
+    }
+
+    pub(crate) fn note_find_closed(&self, action: &Action) {
+        if let Action::SetFind { tab, find } = action
+            && !find.open
+        {
+            self.bridge.lock().runtime_mut(tab).find_field.asked = false;
+        }
     }
 
     pub fn replace_in_tab(&self, tab: TabId, query: String, replacement: String, all: bool) {

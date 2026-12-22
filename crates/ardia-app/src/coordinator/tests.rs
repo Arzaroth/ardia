@@ -128,8 +128,7 @@ fn page_work(mock: &MockBrowserEngine) -> Vec<String> {
         .filter_map(|call| match call {
             MockCall::DevTools(_, method, params) if method == "Runtime.evaluate" => {
                 let script = params?["expression"].as_str()?.to_owned();
-                let op = script.rsplit_once("})()).")?.1;
-                Some(op.split_once('(')?.0.to_owned())
+                Some(script.rsplit_once("})()).")?.1.to_owned())
             }
             MockCall::Tab(_, ardia_engine::TabCommand::Find { text, .. }) => {
                 Some(format!("find {text}"))
@@ -139,44 +138,83 @@ fn page_work(mock: &MockBrowserEngine) -> Vec<String> {
         .collect()
 }
 
+fn show_find(host: &dyn UiHost, tab: &TabId, query: &str, open: bool, replace: bool) {
+    host.dispatch(Action::SetFind {
+        tab: tab.clone(),
+        find: FindState {
+            open,
+            replace,
+            query: query.into(),
+            ..FindState::default()
+        },
+    });
+}
+
+fn search(host: &dyn UiHost, tab: &TabId, query: &str, replace: bool) {
+    show_find(host, tab, query, true, replace);
+    host.send(HostCommand::FindInPage {
+        tab: tab.clone(),
+        query: query.into(),
+        forward: true,
+    });
+}
+
 #[test]
 fn a_search_remembers_the_text_field_before_it_takes_the_focus_away() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, mock) = plain_app();
     let tab = app.active_tab().expect("active tab");
     let host: &dyn UiHost = app.as_ref();
-    let search = |query: &str, replace: bool| {
-        host.dispatch(Action::SetFind {
-            tab: tab.clone(),
-            find: FindState {
-                open: true,
-                replace,
-                query: query.into(),
-                ..FindState::default()
-            },
-        });
-        host.send(HostCommand::FindInPage {
-            tab: tab.clone(),
-            query: query.into(),
-            forward: true,
-        });
+    let searched = |query: &str, replace: bool| {
+        search(host, &tab, query, replace);
         page_work(&mock)
     };
     mock.take_calls();
-    assert_eq!(search("a", false), ["remember", "find a"]);
-    assert_eq!(search("aw", false), ["find aw"], "plain find asks once");
-    assert_eq!(search("aw", true), ["remember", "find aw"]);
-    assert_eq!(search("away", true), ["remember", "find away"]);
+    assert_eq!(searched("a", false), ["remember(true)", "find a"]);
+    assert_eq!(searched("aw", false), ["find aw"], "plain find asks once");
+    assert_eq!(searched("aw", true), ["remember(false)", "find aw"]);
     host.send(HostCommand::ReplaceInPage {
         tab: tab.clone(),
-        query: "away".into(),
+        query: "aw".into(),
         replacement: "here".into(),
         all: true,
     });
-    assert_eq!(page_work(&mock), ["remember", "replace", "find away"]);
+    let replaced = [
+        "remember(false)",
+        r#"replace("aw", "here", true)"#,
+        "find aw",
+    ];
+    assert_eq!(page_work(&mock), replaced);
     host.send(HostCommand::StopFinding(tab.clone()));
+    show_find(host, &tab, "", true, true);
+    let cleared = searched("a", true);
+    assert_eq!(cleared, ["remember(false)", "find a"], "clearing keeps it");
+    host.send(HostCommand::StopFinding(tab.clone()));
+    show_find(host, &tab, "a", false, true);
+    let reopened = searched("a", true);
+    assert_eq!(reopened, ["remember(true)", "find a"], "closing forgets it");
+}
+
+#[test]
+fn searches_typed_before_the_field_is_remembered_wait_and_run_once() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let tab = app.active_tab().expect("active tab");
+    let host: &dyn UiHost = app.as_ref();
     mock.take_calls();
-    assert_eq!(search("a", false), ["remember", "find a"], "a new search");
+    mock.gate().hold(|kind| {
+        matches!(kind, ardia_engine::mock_gate::HeldKind::DevTools { method, .. } if method == "Page.getFrameTree")
+    });
+    for query in ["a", "aw", "away"] {
+        search(host, &tab, query, false);
+    }
+    assert_eq!(page_work(&mock), Vec::<String>::new(), "nothing runs yet");
+    mock.gate().stop_holding();
+    mock.gate().release_all();
+    app.pump();
+    assert_eq!(page_work(&mock), ["remember(true)", "find away"]);
+    search(host, &tab, "aways", false);
+    assert_eq!(page_work(&mock), ["find aways"]);
 }
 
 fn open_window(

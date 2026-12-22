@@ -1,11 +1,12 @@
 (() => {
   const KEPT = Symbol.for("ardia.find-field");
+  const OUT_OF_REACH = Symbol();
   const focused = () => {
     let el = document.activeElement;
     for (;;) {
       if (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
       else if (el && (el.tagName === "IFRAME" || el.tagName === "FRAME")) {
-        try { el = el.contentDocument.activeElement; } catch { return null; }
+        try { el = el.contentDocument.activeElement; } catch { return OUT_OF_REACH; }
       } else return el;
     }
   };
@@ -17,7 +18,12 @@
     return el?.isConnected && el.ownerDocument.defaultView ? editable(el) : null;
   };
   const field = () => {
-    const el = editable(focused());
+    const at = focused();
+    if (at === OUT_OF_REACH) {
+      delete globalThis[KEPT];
+      return null;
+    }
+    const el = editable(at);
     if (!el) return kept();
     globalThis[KEPT] = el;
     return el;

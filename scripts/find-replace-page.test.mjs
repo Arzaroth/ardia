@@ -68,6 +68,20 @@ const ALONE = {
     },
     gives: [{ field: true, count: 2 }, TEXT, HERE],
   },
+  "clicking into a frame Ardia can't reach stops the replacement": {
+    html: `<textarea id="a">${TEXT}</textarea><iframe id="b" sandbox srcdoc="<textarea>away</textarea>"></iframe>`,
+    run({ call, blur }) {
+      const [a, b] = ["a", "b"].map((id) => document.getElementById(id));
+      a.focus();
+      call("remember", true);
+      blur();
+      b.focus();
+      const inside = call("replace", "away", "here", true);
+      b.blur();
+      return [inside, call("replace", "away", "here", true), a.value];
+    },
+    gives: [{ field: false, count: 0 }, { field: false, count: 0 }, TEXT],
+  },
   "a new search forgets the last one's field": {
     html: `<textarea id="a">${TEXT}</textarea>`,
     run({ call, blur }) {

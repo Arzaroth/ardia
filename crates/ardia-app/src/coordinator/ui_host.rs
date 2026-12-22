@@ -30,6 +30,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn dispatch(&self, action: Action) {
+        self.note_find_closed(&action);
         super::new_tab::dispatch(self, action);
     }
 
