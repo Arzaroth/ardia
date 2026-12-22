@@ -55,12 +55,22 @@ fn read_revision(own: &OwnBoard, expected: isize) -> Option<String> {
 }
 
 pub fn read_later(board: *mut AnyObject) -> Option<BoxFuture<'static, Option<String>>> {
+    read_later_through(board, OwnBoard::named)
+}
+
+fn read_later_through(
+    board: *mut AnyObject,
+    own_board: fn(&NSString) -> Option<OwnBoard>,
+) -> Option<BoxFuture<'static, Option<String>>> {
     let expected = revision(board)?;
     if !is_remote(board) {
         return None;
     }
     let name: Option<Retained<NSString>> = unsafe { msg_send![board, name] };
-    let own = OwnBoard::named(&*name?)?;
+    let own = own_board(&*name?)?;
+    if revision(Retained::as_ptr(own.board()).cast_mut())? != expected {
+        return None;
+    }
     let (send, receive) = futures::channel::oneshot::channel();
     let carried = crate::counted::carried();
     std::thread::Builder::new()
@@ -164,6 +174,21 @@ mod tests {
 
         assert!(!is_remote(std::ptr::null_mut()));
         assert!(read_later(std::ptr::null_mut()).is_none());
+    }
+
+    #[test]
+    fn without_an_up_to_date_object_a_remote_paste_is_read_on_the_main_thread() {
+        let remote = board_with(&[
+            ("public.utf8-plain-text", "from the phone"),
+            (REMOTE_CLIPBOARD, ""),
+        ]);
+        assert!(read_later_through(remote, |_| None).is_none());
+        let behind = |_: &NSString| OwnBoard::named(&NSString::from_str("dev.ardia.test.behind"));
+        assert!(read_later_through(remote, behind).is_none());
+        assert_eq!(board_text(remote).as_deref(), Some("from the phone"));
+        let reading = read_later(remote).expect("with an object of its own it reads later");
+        assert!(futures::executor::block_on(reading).is_some());
+        release(remote);
     }
 
     #[test]
