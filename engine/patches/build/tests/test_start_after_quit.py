@@ -51,11 +51,16 @@ namespace profiles {
 bool IsProfileLocked(const std::string&) { return false; }
 }
 
+namespace ardiacore {
+bool ending = false;
+bool IsEnding() { return ending; }
+}
+
 int restores = 0;
 struct SessionRestore {
   enum Behavior { RESTORE_APPS };
   static void RestoreSession(Profile*, void*, Behavior, std::vector<int>) {
-    assert(!process.shutting_down);
+    assert(!process.shutting_down && !ardiacore::ending);
     ++restores;
   }
 };
@@ -63,11 +68,11 @@ struct SessionRestore {
 int services = 0;
 int announcements = 0;
 void Start() {
-  assert(!process.shutting_down);
+  assert(!process.shutting_down && !ardiacore::ending);
   ++services;
 }
 void AnnounceStart() {
-  assert(!process.shutting_down);
+  assert(!process.shutting_down && !ardiacore::ending);
   ++announcements;
 }
 
@@ -104,6 +109,12 @@ int main() {
   assert(restores == 0 && services == 0 && announcements == 0);
 
   process.shutting_down = false;
+  ardiacore::ending = true;
+  ardiacore::OnEngineStarted();
+  RestoreAppWindows(&later);
+  assert(restores == 0 && services == 0 && announcements == 0);
+
+  ardiacore::ending = false;
   ardiacore::OnEngineStarted();
   assert(restores == 1 && services > 0 && announcements == 1);
   RestoreAppWindows(&later);

@@ -53,11 +53,15 @@ pub(crate) fn ask(dialog: &Dialog) -> Choice {
             }
         }
         let response: isize = msg_send![&*alert, runModal];
-        usize::try_from(response - 1000)
-            .ok()
-            .and_then(|index| dialog.buttons.get(index))
-            .map_or(Choice::Quit, |(_, choice)| *choice)
+        choice_for(response, dialog)
     }
+}
+
+fn choice_for(response: isize, dialog: &Dialog) -> Choice {
+    usize::try_from(response - 1000)
+        .ok()
+        .and_then(|index| dialog.buttons.get(index))
+        .map_or(Choice::Quit, |(_, choice)| *choice)
 }
 
 pub(crate) fn copy_text(text: &str) {
@@ -91,5 +95,39 @@ pub(crate) fn alert(title: &str, detail: &str) {
         let _: () = msg_send![&*alert, setInformativeText: &*detail];
         let _: Option<Retained<AnyObject>> = msg_send![&*alert, addButtonWithTitle: &*ok];
         let _: isize = msg_send![&*alert, runModal];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_closed_without_a_button_means_quit() {
+        const CLOSED_BY_STOP_MODAL: isize = -1000;
+        const CLOSED_BY_ABORT_MODAL: isize = -1001;
+        const FIRST_BUTTON: isize = 1000;
+        let dialog = Dialog {
+            title: String::new(),
+            detail: String::new(),
+            buttons: vec![
+                ("Continue", Choice::ContinueWithoutBackup),
+                ("Copy", Choice::CopyDetails),
+                ("Quit", Choice::Quit),
+            ],
+        };
+        for closed in [
+            CLOSED_BY_STOP_MODAL,
+            CLOSED_BY_ABORT_MODAL,
+            0,
+            FIRST_BUTTON + 3,
+        ] {
+            assert_eq!(choice_for(closed, &dialog), Choice::Quit);
+        }
+        assert_eq!(
+            choice_for(FIRST_BUTTON, &dialog),
+            Choice::ContinueWithoutBackup
+        );
+        assert_eq!(choice_for(FIRST_BUTTON + 1, &dialog), Choice::CopyDetails);
     }
 }

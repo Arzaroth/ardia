@@ -15,6 +15,7 @@ void StartLifetimeObservers();
 
 void QuitEngine();
 bool IsQuitting();
+bool IsEnding();
 
 void HostQuitCancelled();
 

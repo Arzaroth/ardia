@@ -48,6 +48,9 @@ namespace {
 enum class QuitPhase { kNone, kAskingHost, kAskingDownloads, kClosing, kCancelling, kExiting };
 QuitPhase g_phase = QuitPhase::kNone;
 int g_quit_generation = 0;
+bool g_launch_finished = false;
+bool g_end_waits_for_launch = false;
+constexpr int64_t kLongestWaitForLaunchSeconds = 5;
 
 base::CallbackListSubscription& ClosingAllBrowsersSubscription() {
   static base::NoDestructor<base::CallbackListSubscription> subscription;
@@ -67,6 +70,71 @@ void QuitCancelled() {
         NotifyWindowsQuitCancelled();
         HostQuitCancelled();
       }));
+}
+
+void CloseLaunchQuestion() {
+  if (!NSApp.modalWindow) {
+    return;
+  }
+  [NSApp stopModal];
+  [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:0
+                                       context:nil
+                                       subtype:0
+                                         data1:0
+                                         data2:0]
+           atStart:NO];
+}
+
+bool LaunchIsOver() {
+  return NSRunningApplication.currentApplication.finishedLaunching &&
+         !NSApp.modalWindow;
+}
+
+void ReleaseApp() {
+  ReleaseAppKeepAlive();
+  ChromeDevToolsManagerDelegate::AllowBrowserToClose();
+}
+
+void EndNowIfStillWaiting() {
+  if (g_end_waits_for_launch) {
+    chrome::SessionEnding();
+  }
+}
+
+void AppIsEnding() {
+  g_phase = QuitPhase::kExiting;
+  if (g_launch_finished || LaunchIsOver()) {
+    g_end_waits_for_launch = false;
+    ReleaseApp();
+    return;
+  }
+  if (std::exchange(g_end_waits_for_launch, true)) {
+    return;
+  }
+  dispatch_after(
+      dispatch_time(DISPATCH_TIME_NOW, kLongestWaitForLaunchSeconds * NSEC_PER_SEC),
+      dispatch_get_main_queue(), ^{
+        EndNowIfStillWaiting();
+      });
+  CloseLaunchQuestion();
+}
+
+void ReleaseWaitingApp() {
+  if (std::exchange(g_end_waits_for_launch, false)) {
+    ReleaseApp();
+  }
+}
+
+void LaunchFinished() {
+  g_launch_finished = true;
+  if (g_end_waits_for_launch) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ReleaseWaitingApp));
+  }
 }
 
 void StartQuit() {
@@ -113,6 +181,10 @@ bool IsQuitting() {
   return g_phase != QuitPhase::kNone;
 }
 
+bool IsEnding() {
+  return g_phase == QuitPhase::kExiting;
+}
+
 void QuitEngine() {
   if (g_phase != QuitPhase::kNone || browser_shutdown::IsTryingToQuit()) {
     return;
@@ -157,10 +229,18 @@ void StartLifetimeObservers() {
                   object:nil
                    queue:nil
               usingBlock:^(NSNotification*) {
-                g_phase = QuitPhase::kExiting;
-                ReleaseAppKeepAlive();
-                ChromeDevToolsManagerDelegate::AllowBrowserToClose();
+                AppIsEnding();
               }];
+  [NSNotificationCenter.defaultCenter
+      addObserverForName:NSApplicationDidFinishLaunchingNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification*) {
+                LaunchFinished();
+              }];
+  if (LaunchIsOver()) {
+    LaunchFinished();
+  }
 }
 
 }
