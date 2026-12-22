@@ -3421,6 +3421,31 @@ test("every pub item in crates is named somewhere besides its own definition", (
   assert.deepEqual(unnamedPublicItems(sources, corpus), [], "delete each unused item, or use it");
 });
 
+const testGatedItem = /#\[cfg\((?:any\()?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*pub[^\n]*/g;
+const shippedCode = (text) => production(text).replace(testGatedItem, "");
+
+function testOnlyItems(sources, corpus) {
+  const roots = sources.flatMap(([path, text]) => {
+    const uncommented = withoutComments(text);
+    return outOfLineTestRoots(path, uncommented, maskLiterals(uncommented));
+  });
+  const isTest = (path, text) => /\/(?:tests|benches|race_lab|fixtures)\/|[/_]tests?\.rs$|\/src\/mock(?:\.rs$|\/)/.test(path)
+    || roots.some((root) => path === `${root}.rs` || path.startsWith(`${root}/`))
+    || /^\s*#!\[cfg\(test\)\]/.test(text);
+  const shipped = sources.filter(([path, text]) => !isTest(path, text)).map(([path, text]) => [path, shippedCode(text)]);
+  return unnamedPublicItems(shipped, [...shipped.map(([, text]) => text), ...corpus]);
+}
+
+test("a pub item in ardia-ui or ardia-theme that only tests use is on the shrinking list", () => {
+  const sources = tracked("crates/*/src/*.rs", "crates/*/src/**/*.rs", "crates/*/examples/*.rs").map((path) => [path, read(path)]);
+  const other = tracked("apps", "engine", "scripts", "third_party/gpui")
+    .filter((path) => /\.(?:rs|mm|m|h|cc|cpp|swift|kt|toml|json|mjs|py|sh)$/.test(path) && !/\.test\.mjs$|-baseline\.json$/.test(path) && existsSync(join(root, path)))
+    .map((path) => readCache.get(path) ?? readFileSync(join(root, path), "utf8"));
+  const found = testOnlyItems(sources, other).filter((item) => /^crates\/ardia-(?:ui|theme)\//.test(item)).sort();
+  assert.deepEqual(found, baseline.testOnlyItems,
+    "delete an item only tests use, along with the test of it, or put #[cfg(test)] on a test helper; the testOnlyItems list in scripts/gpui-invariants-baseline.json only shrinks");
+});
+
 test("the dead code rules reject the leftovers they target", () => {
   assert.ok(wholesaleDeadCode('#![cfg_attr(\n    not(target_os = "macos"),\n    allow(dead_code, unused_imports)\n)]\npub mod a;'));
   assert.ok(wholesaleDeadCode("#![allow(unused, dead_code)]"));
@@ -3428,6 +3453,9 @@ test("the dead code rules reject the leftovers they target", () => {
   assert.ok(!wholesaleDeadCode("#![cfg_attr(not(test), forbid(unsafe_code))]\n#[allow(dead_code)]\nfn f() {}"));
   const source = "pub fn used() {}\npub(crate) struct Unused;\n#[cfg(test)]\nmod tests {\n    pub fn helper() {}\n}\n";
   assert.deepEqual(unnamedPublicItems([["a.rs", source]], [source, "used();"]), ["a.rs Unused"]);
+  const lib = "mod suite_tests;\npub fn shipped() {}\npub fn probed() {}\npub fn leftover() {}\n#[cfg(test)]\npub fn helper() {}\nfn main() { shipped(); }\n#[cfg(test)]\nmod tests {\n    fn t() { leftover(); helper(); }\n}\n";
+  assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", lib], ["crates/a/src/suite_tests.rs", "fn t() { super::probed(); }"]], []), ["crates/a/src/lib.rs probed", "crates/a/src/lib.rs leftover"]);
+  assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", lib]], ["probed(); leftover();"]), []);
 });
 
 const minMacos = () => block(read("version.env"), /^ARDIA_MIN_MACOS=["']?([\d.]+)/m, "ARDIA_MIN_MACOS in version.env");
@@ -5824,6 +5852,13 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
   assert.deepEqual(gpuiImages, engineImages, "GPUI forwards every image type the web view takes");
 });
 
+test("every sync cycle drains what Cocoa hands back to the sync thread (#13720)", () => {
+  const loop = functionBody(production(read("crates/ardia-sync/src/lib.rs")), "run_loop");
+  assert.match(loop, /ardia_platform::scheduling::drained\(\|\| me\.cycle\(false, job\)\);/);
+  assert.equal(matches(loop, /\b(cycle)\b/g).length, 1, "no cycle runs outside the pool, however it is called");
+  assert.match(functionBody(production(read("crates/ardia-platform/src/macos/mod.rs")), "drained"), /objc2::rc::autoreleasepool\(\|_\| work\(\)\)/);
+});
+
 test("typed text reaches a suggestion endpoint only as a SuggestRequest", () => {
   const callers = [...rust("crates")].filter((path) => /"ac_search_suggest"/.test(production(read(path))));
   assert.deepEqual(callers, [`${app}/ntp_extras.rs`], "one function talks to the engine's suggestion service");
@@ -5913,4 +5948,12 @@ test("nothing between the engine and the first window waits for the control pipe
   assert.match(visible, /manager\.hold_until_launch_is_saved\(\);[\s\S]*\.replace\(Arc::clone\(&manager\)\)/, "no plugin can start before the launch is saved, however early the app reaches the manager (#13770)");
   assert.match(start, /if spawned\.is_err\(\) \{\s*waiting\.release_launch\(\);/, "a start thread that never ran doesn't keep plugins waiting");
   assert.match(plugins.split("fn begin_launch(")[1]?.split("\n}\n")[0] ?? "", /if !manager\.save_launch\(&launch\) \{\s*return false;/);
+});
+
+test("the content blocker's state read asks uBlock for its version and never opens a file", () => {
+  const blocker = "crates/ardia-app/src/content_blocker";
+  for (const [path, name] of [["mod.rs", "read_content_blocker"], ["launch.rs", "read_content_blocker_at_launch"], ["launch.rs", "publish_launch_read_timed_out"]]) {
+    assert.doesNotMatch(functionBody(read(`${blocker}/${path}`), name), /\bfs::|File::open|manifest\.json|bundled_version/, `${name} runs on the main thread`);
+  }
+  assert.match(read(`${blocker}/scripts.rs`), /pub const STATE: &str = [\s\S]*?chrome\.runtime\.getManifest\(\)[\s\S]*?version: versionName \|\| version/);
 });
