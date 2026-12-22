@@ -53,7 +53,13 @@ echo "$*" >> "${ghLog}"
 case "$*" in
   "auth status") echo "API rate limit exceeded for user ID 1." >&2; exit 1 ;;
   "auth token") [ -n "$FAKE_GH_SIGNED_IN" ] ;;
-  *dispatches*) echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
+  *dispatches*)
+    if [ -s "$FAKE_GH_LIMITS" ]; then
+      printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}\\n' "$(head -n 1 "$FAKE_GH_LIMITS")"
+      sed -i.old 1d "$FAKE_GH_LIMITS"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1
+    fi
+    printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: 4102444800\\r\\n\\r\\n'
+    echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
   "api graphql"*) [ -z "$FAKE_GH_NO_CACHE" ] && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
   *"actions/runs?per_page=50") [ -z "$FAKE_GH_NO_CACHE" ] || exit 1; echo '{"workflow_runs":[{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}]}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
@@ -168,6 +174,31 @@ test("on battery the command goes to CI: a snapshot of the working tree is pushe
   assert.equal(git("rev-parse", "HEAD"), head, "HEAD and the index are untouched");
   assert.equal(execFileSync("git", ["-C", origin, "branch", "--list", "agent-check/*"], { encoding: "utf8" }).trim(), "", "the scratch branch is deleted");
   assert.doesNotMatch(readFileSync(ghLog, "utf8"), /actions\/runs\/5150 --jq \.status/, "the wait read the shared CI status cache, not GitHub");
+});
+
+test("a spent rate limit delays the CI run until it resets, and one that outlasts the wait gives up", () => {
+  const limits = join(scratch, "gh-limits");
+  const start = (resets, ...options) => {
+    writeFileSync(limits, resets.map((reset) => `${reset}\n`).join(""));
+    const before = existsSync(ghLog) ? readFileSync(ghLog, "utf8").length : 0;
+    const result = spawnSync(runScript, ["--ci", ...options, "--", "true"], {
+      cwd: repo,
+      env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_LIMITS: limits }),
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    return { ...result, tries: logTail(ghLog, before).split("\n").filter((line) => line.includes("dispatches")).length };
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const waited = start([now, now - 3600]);
+  assert.equal(waited.status, 0, waited.stderr);
+  assert.equal(waited.tries, 3);
+  assert.match(waited.stderr, /GitHub's rate limit is used up until \d\d:\d\d; the CI run starts then/);
+  const outlasted = start([now + 7200], "--timeout", "60");
+  assert.equal(outlasted.status, 75, outlasted.stderr);
+  assert.equal(outlasted.tries, 1);
+  assert.match(outlasted.stderr, /didn't start: \{"message":"API rate limit exceeded"\}/);
+  assert.doesNotMatch(outlasted.stderr, /X-Ratelimit/i);
 });
 
 test("no script asks GitHub whether gh is signed in, since a spent rate limit answers no", () => {
