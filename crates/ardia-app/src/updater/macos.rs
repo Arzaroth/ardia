@@ -54,7 +54,9 @@ pub fn attach(_coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>)
 pub fn held_update_dropped() {}
 pub fn remember_install_failure(_build: u64) {}
 pub fn after_launch(_coordinator: &crate::coordinator::AppCoordinator) {}
-pub fn flush_settings(_wait_at_most: std::time::Duration) {}
+pub fn flush_settings(_wait_at_most: std::time::Duration) -> bool {
+    true
+}
 pub fn channel_switched(_channel: super::UpdateChannel) {}
 
 pub fn retry_after(after: std::time::Duration) {
@@ -176,7 +178,10 @@ pub fn set_default_integer(key: &str, value: i64) {
     let _: () = unsafe { msg_send![&*defaults, setInteger: value as isize, forKey: &*key] };
 }
 
-fn defaults() -> Option<Retained<AnyObject>> {
+pub(super) fn defaults() -> Option<Retained<AnyObject>> {
+    if cfg!(test) {
+        return None;
+    }
     unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
 }
 
