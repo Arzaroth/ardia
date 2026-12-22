@@ -696,7 +696,7 @@ fn entries_that_aged_out_are_saved_as_soon_as_sync_has_loaded() {
             let device = stored_doc(dir)["deviceId"].as_str().unwrap().to_owned();
             FileKeyStore::new(dir).delete(&device);
         }
-        let engine = open_engine(dir, after.store.clone(), "after-the-update");
+        let engine = open_engine(dir, after.store, "after-the-update");
         let state = engine.published().status.state;
         assert_eq!(state == SyncState::Locked, locked);
         assert!(stored_time(dir, &after.tab).is_some(), "locked: {locked}");
@@ -712,7 +712,7 @@ fn entries_that_aged_out_survive_a_failed_save() {
     let engine = SyncEngine::with_fs(
         dir,
         true,
-        after.store.clone(),
+        after.store,
         None,
         Box::new(FileKeyStore::new(dir)),
         Arc::new(PlainFolders),

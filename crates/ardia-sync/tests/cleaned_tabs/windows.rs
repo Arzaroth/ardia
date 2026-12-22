@@ -44,7 +44,7 @@ fn clean_in_one_of_two_windows(case: Case) {
     pair.here.open(&second, "https://after.example/");
     if case.second_profile {
         pair.here.act(Action::SwitchProfile {
-            window: second.clone(),
+            window: second,
             profile: profile(),
         });
     }
