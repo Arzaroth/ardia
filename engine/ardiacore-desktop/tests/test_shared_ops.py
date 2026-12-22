@@ -1574,6 +1574,7 @@ namespace content { enum class Visibility { HIDDEN, VISIBLE }; }
 #ifndef CONTENT_PUBLIC_BROWSER_WEB_CONTENTS_H_
 #define CONTENT_PUBLIC_BROWSER_WEB_CONTENTS_H_
 #include "ui/views/widget/widget.h"
+#include <optional>
 #include <cstdint>
 #include <map>
 #include <memory>
