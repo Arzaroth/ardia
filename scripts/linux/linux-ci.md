@@ -336,16 +336,9 @@ and system authentication). It launches Ardia in the foreground (a background in
 own D-Bus session with an unlocked gnome-keyring (Sync's key store, from [`keyring-session`](keyring-session)) and `DBUS_SYSTEM_BUS_ADDRESS` pointing at a
 missing socket, turns Sync on through Settings search and opens Connect Another Device. Then Show Code must open
 "Confirm It's You" (`xwininfo -name`) three times: its Cancel button must log the engine's `Denied` and leave the
-code's box dark; a wrong password must make it ask again in a new window, which must stay open until the engine's last page has closed
-(uBlock Origin's, 10 s after its last use; read from `/json/list` on the DevTools port, waiting 20 s at most), then Escape must
-log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the
+code's box dark; a wrong password must make it ask again in a new window, then Escape must log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the
 password must log `Granted` and draw the code. CI gives its throwaway runner user a random password for that last case
 (`chpasswd`); never set it for a real account, since it is typed for real. Without it the case reports `SKIP`. That case runs in a second launch with its own profile.
-
-An engine that drops the question without an answer (`ac_sync_owner_confirm: no reply` in the log) fails the check, even where
-the app then logs `Denied`. With only New Tab open, uBlock Origin's hidden page is the profile's last Chromium window, and
-engines before #13236 unloaded the profile, and the open question with it, when that page closed. CI passes
-`--allow-lost-answer` when the package doesn't carry its key's exact engine, which reports that one symptom as `GAP`.
 
 Engines without the fix for #13236 can drop an open question when their last page closes, and the app then refuses. CI passes
 `--allow-lost-answer` for them: when the package's engine isn't this commit's own, or this commit's engine sources lack
@@ -354,6 +347,10 @@ if the log shows `ac_sync_owner_confirm: no reply` right before `Denied`, no cod
 a wrong password makes the dialog ask again, so a question dropped after Cancel or the right password fails. A fixed engine gets
 no `GAP` whatever CI passes: the check looks for `FIX_MARKER`, a string the fix adds, in the packaged engine. Every step needs a
 result line, or the run fails as incomplete.
+
+With a fixed engine, the second dialog after a wrong password and the one for the right password must also stay open until the
+engine's last page has closed (uBlock Origin's, 10 s after its last use; read from `/json/list` on the DevTools port, waiting 20 s
+at most) and still take an answer.
 
 A Show Code that opens no window fails, saying whether the owner check answered without asking (the app asking
 polkit alone, or an engine that can't show the dialog: #10233) or never ran (the click missed because the Settings

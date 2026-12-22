@@ -205,6 +205,17 @@ test("a packaged engine that has the fix gets no gap, even as a fallback (#13326
   assert.throws(() => check.gapAllowed({ allowLostAnswer: true }, join(runtime, "missing")), /ENOENT/);
 });
 
+test("openPages counts the engine's pages, and says nothing when DevTools can't tell", async () => {
+  const log = "DevTools listening on ws://127.0.0.1:43979/devtools/browser/9ef0\n";
+  const urls = [];
+  assert.equal(await check.openPages(log, async (url) => (urls.push(url), [{ type: "page" }, { type: "service_worker" }])), 1);
+  assert.deepEqual(urls, ["http://127.0.0.1:43979/json/list"]);
+  assert.equal(await check.openPages(log, async () => [{ type: "service_worker" }]), 0);
+  assert.equal(await check.openPages(log, async () => Promise.reject(new Error("refused"))), null);
+  assert.equal(await check.openPages("no port yet", async () => []), null);
+  assert.deepEqual([parseArgs(["--app", "d", "--out", "o"]).record, parseArgs(["--app", "d", "--out", "o", "--record"]).record], [false, true]);
+});
+
 test("askedAgain reads the dialog once per probe, so a window that unmaps between reads is a miss, not a crash (#12876)", () => {
   const first = { id: "0x200009", x: 600, y: 393, width: 400, height: 214 };
   const replies = (...windows) => {
