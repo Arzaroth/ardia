@@ -5,7 +5,7 @@ pub mod minidump;
 mod runs;
 mod sending;
 
-pub use dump_scan::report_new_dumps;
+pub use dump_scan::{report_new_dumps, trust_dumps_from_now_on};
 pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
 pub use runs::note_run;
 pub use sending::report_new;
@@ -51,6 +51,7 @@ pub const THIRD_PARTY_IMAGE: &str = "third party";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
+    pub file_name: String,
     pub pid: Option<u64>,
     pub parent: Option<u64>,
     pub launched: Option<f64>,
@@ -925,6 +926,7 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
     let launched = report_time(body.get("procLaunch"));
     let captured = report_time(body.get("captureTime"));
     Some(Report {
+        file_name: String::new(),
         pid: body["pid"].as_u64(),
         parent: body["parentPid"].as_u64(),
         launched: report_time_exact(body.get("procLaunch")),
@@ -998,8 +1000,9 @@ fn read_since(dir: &Path, since: f64, owner: &Owner, runs: &runs::Runs) -> Vec<R
             if modified <= since {
                 return None;
             }
-            parse(&std::fs::read(entry.path()).ok()?, owner, modified)
-                .filter(|report| runs.own(report))
+            let mut report = parse(&std::fs::read(entry.path()).ok()?, owner, modified)?;
+            report.file_name = name;
+            runs.own(&report).then_some(report)
         })
         .collect();
     reports.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));

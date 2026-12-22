@@ -1085,6 +1085,15 @@ impl Client {
         self.save(patch);
     }
 
+    pub(crate) fn save_after_queued_events(&self, patch: Map<String, Value>) {
+        {
+            let mut saved = self.saved.lock();
+            saved.apply(patch);
+            self.revision.fetch_add(1, Ordering::SeqCst);
+        }
+        self.deliver(Msg::SaveChoice);
+    }
+
     fn begin_session(&self, continuing: bool) -> ClientSession {
         let info = self.info();
         let saved = self.saved.lock().clone();

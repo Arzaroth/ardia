@@ -36,7 +36,7 @@ build scripts and docs aren't shipped and aren't scanned.
 | `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | Update downloads (GitHub redirects release assets to its asset hosts; Linux and Windows allow only these three), the Windows and Linux update feeds, official plugin downloads | Sparkle's URLSession (Mac), the app's own client (Linux, Windows, plugins) | Yes | App-wide | App-wide | None | Updates: automatic checks or Check for Updates; plugins: you install or update one | Install updates automatically; don't install the plugin | `apps/browser/official-plugins.json`, `engine/ardiacore-linux/src/ardia/linux/ac_linux_self_update_policy.h`, `scripts/windows/engine/src/ardia/win/webui/webui_updates.cc`, `scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h` |
 | `api.github.com` | Linux release list for updates | Chromium system context | Yes | App-wide | App-wide | None | Automatic update checks on | Install updates automatically | `engine/ardiacore-linux/src/ardia/linux/ac_linux_updates_policy.h` |
 | `services.helium.imput.net` | The `!bang` list (`/bangs.json`), refreshed at most once a day when you type `!`; no query is sent | Ephemeral URLSession with no cookies (Mac), Chromium system context (Linux and Windows) | Yes | Any window can start it, a private one included: typing `!` there can start the once-a-day refresh of the public list, with no query, no cookies and no profile | App-wide | None | You type `!` in the address bar | None; the bundled list works offline | `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_bang_list_policy.h` |
-| `www.google.com`, `api.bing.com`, `duckduckgo.com`, `ac.ecosia.org`, `search.brave.com`, `www.startpage.com`, `search.yahoo.com`, `www.baidu.com`, `suggest.yandex.com` | Search suggestions from the profile's search engine as you type | The window profile's Chromium network context | Yes, plus extension and policy proxies | Off | Each window asks with its own profile | Mac and Windows: that engine's own cookies from the profile, as Chrome does, never saved; Linux: none | Suggest while typing on | Settings › Profiles › Suggest while typing | `packages/core/src/engines.ts`, `engine/chromium/src/chrome/browser/ardia/ac_search_suggest.cc`, `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_suggest_policy.h` |
+| `www.google.com`, `api.bing.com`, `duckduckgo.com`, `ac.ecosia.org`, `search.brave.com`, `www.startpage.com`, `search.yahoo.com`, `www.baidu.com`, `suggest.yandex.com` | Search suggestions from the profile's search engine as you type | The window profile's Chromium network context | Yes, plus extension and policy proxies | Off | Each window asks with its own profile | Mac and Windows: that engine's own cookies from the profile, as Chrome does, never saved; Linux: none | Suggest while typing on | Settings › Profiles › Suggest while typing | `crates/ardia-omnibox/src/engines.rs`, `engine/chromium/src/chrome/browser/ardia/ac_search_suggest.cc`, `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_suggest_policy.h` |
 | A page's icon host (from the page) | The icon a page reports, and the icon the app fetches when Chromium hasn't stored one | The tab's own profile's network context (a private tab's is its off-the-record one, as for the page's own requests) | Yes, plus extension and policy proxies | A private tab's reported icon loads through its own off-the-record profile and the app fetches no missing icon for it; the private window reads regular profiles' local icon stores read-only (see below, #3837) | Only the tab's own profile fetches | Mac: no cookies (the profile's icon fetcher); Linux: Chromium's page image download from the tab, which can send the tab profile's cookies for that host like the page's own requests | Shown tabs only | None | `crates/ardia-app/src/favicons.rs`, `crates/ardia-app/src/icon_loader.rs`, `engine/ardiacore-linux/src/ardia/linux/ac_linux_favicons.cc` |
 | A search engine's or scoped site's host (from the engine or page) | `https://<host>/favicon.ico` for the icons in Settings › Profiles › Search and the address bar's scope chip, when no bundled or stored icon exists | The given profile's Chromium network context (Default in Settings, the window's own in the address bar) | Yes, plus extension and policy proxies | Not fetched for a private window's profile | That profile only | No cookies | The row is shown | None | `crates/ardia-app/src/icon_loader.rs` |
 | Media artwork hosts (from the page) | The Media Session artwork a page names, or its video's poster, for a session that is playing or paused but still shown in the sidebar and mini players | The tab's own profile's icon fetcher (`fetchIcon`, credentials omitted, 2 MiB cap) on macOS, Linux and Windows | Yes, plus extension and policy proxies | A private tab's artwork loads through its own off-the-record profile, as the page's own requests | The tab's own profile only | No cookies | A tab's media session, playing or paused, is shown in a player | None | `crates/ardia-app/src/media_artwork.rs`, `engine/ardiacore/src/ardia/core/ac_icon_fetch.mm`, `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc`, `crates/ardia-engine/src/page_script.js` |
@@ -97,13 +97,15 @@ never sends the everyday app's crashes, and the everyday app never sends that la
 
 - **Linux.** `ardia-launch` gives the crash handler `<profile>/Ardia Crash Reports` in the profile the app itself will
   use, whatever `--user-data-dir` or an inherited `BREAKPAD_DUMP_LOCATION` says. A launch that doesn't run the app, or
-  that names two data folders or an empty one, leaves its crashes in `Crash Reports`, which the app never reads. A test runs
-  the launcher and the app's own rule against each other for every way to name a folder. Starting the browser binary
-  itself, without `ardia-launch`, isn't covered: it writes wherever the `BREAKPAD_DUMP_LOCATION` it inherits says (#13403).
+  that names two data folders or an empty one, leaves its crashes in `Crash Reports`, which the app never reads. A test
+  runs the launcher and the app's own rule against each other for every way to name a folder. Starting the browser
+  binary itself, without `ardia-launch`, isn't covered: it writes wherever the `BREAKPAD_DUMP_LOCATION` it inherits says
+  (#13403).
 - **Windows.** The app reads `<profile>\Crashpad`, and only with an engine that says every launch's crashes stay in its
   own profile (`crashesStayInProfile`). With an older engine it reads nothing, because a launch given both
-  `ARDIA_DATA_DIR` and another profile's `--user-data-dir` left its crashes in that other profile (#13317). It also
-  reads nothing when `BREAKPAD_DUMP_LOCATION` sends dumps elsewhere.
+  `ARDIA_DATA_DIR` and another profile's `--user-data-dir` left its crashes in that other profile (#13317). For the same
+  reason it never reads a crash from before it first ran with such an engine. It also reads nothing when
+  `BREAKPAD_DUMP_LOCATION` sends dumps elsewhere.
 - **macOS** keeps every copy's crash reports in one folder for the user. So each launch notes its process ID and start
   time in its own data folder (`telemetry-runs`, the last 64, never sent), and a report is read only when it names one
   of them: the browser by its own ID and start time, any other process by the browser that started it. A copied data
@@ -111,8 +113,11 @@ never sends the everyday app's crashes, and the everyday app never sends that la
 
 A crash from while sharing was off is never sent, then or later. What's sent is the module and offset of each frame, the
 signal or exception code, the kind of process, its uptime, version and build IDs: never the report itself, memory,
-folders or an unknown library's name. A report that can't be read yet, or that a full queue refused, is tried again by a
-later scan and never counted twice.
+folders or an unknown library's name.
+
+A report that a full queue refused is tried again by a later scan. A report read twice keeps one event ID, so the queue
+drops the repeat, and so does the server on the same day. On Linux and Windows a dump that can't be read yet is tried in
+five scans, then passed over. On macOS an unreadable report is passed over once a newer one is sent.
 
 ## What a freeze report says
 
