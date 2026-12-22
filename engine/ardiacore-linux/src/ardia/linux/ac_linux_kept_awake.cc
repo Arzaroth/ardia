@@ -1,5 +1,7 @@
 #include "ardia/linux/ac_linux_kept_awake.h"
 
+#include <optional>
+
 #include "base/functional/function_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
@@ -57,21 +59,30 @@ void VisitFrames(const FrameNode* frame,
   }
 }
 
-void NoteLocks(content::WebContents* contents, LinuxTabKeptAwake& kept_awake) {
+struct PageUse {
+  bool used = false;
+  bool web_lock = false;
+  bool indexed_db_lock = false;
+};
+
+std::optional<PageUse> PageUseOf(content::WebContents* contents) {
   if (!PerformanceManager::IsAvailable()) {
-    return;
+    return std::nullopt;
   }
   auto page = PerformanceManager::GetPrimaryPageNodeForWebContents(contents);
   if (!page) {
-    return;
+    return std::nullopt;
   }
+  PageUse use;
   for (const FrameNode* main : page->GetMainFrameNodes()) {
-    VisitFrames(main, [&kept_awake](const FrameNode* frame) {
-      kept_awake.web_lock = kept_awake.web_lock || frame->IsHoldingWebLock();
-      kept_awake.indexed_db_lock = kept_awake.indexed_db_lock ||
-                                   frame->IsHoldingBlockingIndexedDBLock();
+    VisitFrames(main, [&use](const FrameNode* frame) {
+      use.used = use.used || frame->HadUserActivation();
+      use.web_lock = use.web_lock || frame->IsHoldingWebLock();
+      use.indexed_db_lock =
+          use.indexed_db_lock || frame->IsHoldingBlockingIndexedDBLock();
     });
   }
+  return use;
 }
 
 }
@@ -82,15 +93,17 @@ LinuxTabKeptAwake LinuxTabKeptAwakeNow(content::WebContents* contents) {
   }
   const content::NavigationEntry* entry =
       contents->GetController().GetLastCommittedEntry();
-  LinuxTabKeptAwake kept_awake{
+  const std::optional<PageUse> use = PageUseOf(contents);
+  return {
       .posted_document = entry && entry->GetHasPostData(),
-      .before_unload = contents->NeedToFireBeforeUnload(),
+      .before_unload =
+          contents->NeedToFireBeforeUnload() && (!use || use->used),
       .download = RunsDownload(contents),
       .cli_session = ardia::HasOwnVisibleCapture(contents),
       .live_connection = HasLiveConnection(contents),
+      .web_lock = use && use->web_lock,
+      .indexed_db_lock = use && use->indexed_db_lock,
   };
-  NoteLocks(contents, kept_awake);
-  return kept_awake;
 }
 
 std::vector<int> LinuxTabKeptAwakeCodesNow(content::WebContents* contents) {
