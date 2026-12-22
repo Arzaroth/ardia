@@ -1,9 +1,15 @@
 --- a/chrome/install_static/user_data_dir.cc
 +++ b/chrome/install_static/user_data_dir.cc
-@@ -354,6 +354,12 @@ bool IsHeadlessMode(const std::wstring& command_line) {
+@@ -354,6 +354,18 @@ bool IsHeadlessMode(const std::wstring& command_line) {
    return ParseLaunchSwitches(command_line).headless;
  }
  
++bool SameFolder(const std::wstring& a, const std::wstring& b) {
++  const std::wstring first = ResolvedFolder(a);
++  const std::wstring second = ResolvedFolder(b);
++  return first.size() == second.size() && WithinOrSameFolder(first, second);
++}
++
 +bool HostsReactNativeApp(const std::wstring& command_line) {
 +  const LaunchSwitches switches = ParseLaunchSwitches(command_line);
 +  return switches.process_type.empty() && !switches.headless &&
@@ -13,7 +19,7 @@
  bool VanishedWhileListing(DWORD error) {
    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ||
           error == ERROR_ACCESS_DENIED;
-@@ -515,18 +521,19 @@ bool GetUserDataDirectoryImpl(const std::wstring& command_line,
+@@ -515,18 +527,22 @@ bool GetUserDataDirectoryImpl(const std::wstring& command_line,
  
    // Ardia: a launch with its own data directory (ARDIA_DATA_DIR, a test
    // instance) keeps Chromium's data inside it, as on the Mac.
@@ -28,23 +34,27 @@
 -        user_data_dir.pop_back();
 -      }
 -      user_data_dir.append(L"\\Chromium");
+-    }
 +  std::wstring data_dir = GetEnvironmentString(L"ARDIA_DATA_DIR");
 +  const bool own_folder_or_none =
 +      !data_dir.empty() && HostsReactNativeApp(command_line);
-+  if (own_folder_or_none && set_by_policy) {
++  while (!data_dir.empty() &&
++         (data_dir.back() == '\\' || data_dir.back() == '/')) {
++    data_dir.pop_back();
++  }
++  const std::wstring own_profile = data_dir + L"\\Chromium";
++  if (own_folder_or_none && set_by_policy &&
++      !SameFolder(user_data_dir, own_profile)) {
 +    ::TerminateProcess(::GetCurrentProcess(), 1);
 +    return false;
 +  }
-+  if (!data_dir.empty() && (own_folder_or_none || user_data_dir.empty())) {
-+    while (!data_dir.empty() &&
-+           (data_dir.back() == '\\' || data_dir.back() == '/')) {
-+      data_dir.pop_back();
-     }
-+    user_data_dir = data_dir + L"\\Chromium";
++  if (!data_dir.empty() && !set_by_policy &&
++      (own_folder_or_none || user_data_dir.empty())) {
++    user_data_dir = own_profile;
    }
  
    const bool webui = IsWebUIShellCommandLine(command_line);
-@@ -575,6 +582,10 @@ bool GetUserDataDirectoryImpl(const std::wstring& command_line,
+@@ -575,6 +591,10 @@ bool GetUserDataDirectoryImpl(const std::wstring& command_line,
      RefuseWebUIShell();
      return false;
    }
@@ -57,7 +67,7 @@
      *invalid_supplied_directory = user_data_dir;
 --- a/chrome/install_static/user_data_dir_win_unittest.cc
 +++ b/chrome/install_static/user_data_dir_win_unittest.cc
-@@ -553,6 +553,43 @@ TEST_F(UserDataDir, ArdiaShellPicksTheProfileForEachLaunch) {
+@@ -553,6 +553,66 @@ TEST_F(UserDataDir, ArdiaShellPicksTheProfileForEachLaunch) {
                       false);
  }
  
@@ -96,6 +106,29 @@
 +    EXPECT_EQ(launch.profile, result);
 +    EXPECT_EQ(std::wstring(), invalid);
 +  }
++}
++
++TEST_F(UserDataDir, APolicyThatNamesTheDataFoldersOwnProfileStillLaunches) {
++  base::ScopedTempDir temp;
++  ASSERT_TRUE(temp.CreateUniqueTempDir());
++  const std::wstring root = temp.GetPath().value();
++  const std::wstring own = root + L"\\Chromium";
++  base::ScopedEnvironmentVariableOverride data_dir("ARDIA_DATA_DIR",
++                                                   base::WideToUTF8(root));
++  registry_util::RegistryOverrideManager override_manager;
++  std::wstring temp_path;
++  ASSERT_NO_FATAL_FAILURE(
++      override_manager.OverrideRegistry(HKEY_LOCAL_MACHINE, &temp_path));
++  ScopedNTRegistryTestingOverride nt_override(nt::HKLM, temp_path);
++  base::win::RegKey key(HKEY_LOCAL_MACHINE, kPolicyRegistryKey, KEY_WRITE);
++  ASSERT_EQ(ERROR_SUCCESS,
++            key.WriteValue(kUserDataDirRegistryKey, own.c_str()));
++  std::wstring result, invalid;
++  bool policy_set = false;
++  ASSERT_TRUE(GetUserDataDirectoryImpl(L"m.exe", kFakeInstallConstants, &result,
++                                       &invalid, &policy_set));
++  EXPECT_EQ(own, result);
++  EXPECT_TRUE(policy_set);
 +}
 +
  TEST_F(UserDataDir, ArdiaShellTokensMatchCommandLineToArgvW) {
