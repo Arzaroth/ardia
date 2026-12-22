@@ -379,6 +379,77 @@ fn deferred_start_waits_for_its_turn_respects_stop_and_yields_to_eager_user_acti
 }
 
 #[test]
+fn the_deferred_start_prepares_on_a_worker_and_starts_where_it_was_asked() {
+    use super::schedule::{on_worker, prepare_then};
+    use std::sync::mpsc::{Receiver, channel};
+    type Prepared = Receiver<(std::thread::ThreadId, Box<dyn FnOnce() + Send>)>;
+    fn preparing(generation: u64, stopped: bool, loaded: bool) -> (Prepared, impl FnOnce()) {
+        let (back, prepared) = channel();
+        let (release, held) = channel::<()>();
+        prepare_then(
+            Some(move || held.recv_timeout(Duration::from_secs(5)).is_ok() && loaded),
+            on_worker,
+            move |start| back.send((std::thread::current().id(), start)).unwrap(),
+            move || {
+                deferred_start_if(generation, true, true, stopped);
+            },
+        );
+        (prepared, move || drop(release.send(())))
+    }
+    let forget = || UPDATER.with(|slot| *slot.borrow_mut() = None);
+    reset();
+    for (loaded, stopped, person_first, starts) in [
+        (true, false, false, true),
+        (false, false, false, true),
+        (true, true, false, false),
+        (true, false, true, true),
+    ] {
+        forget();
+        let generation = schedule_deferred_start(true, true).expect("scheduled");
+        let (prepared, release) = preparing(generation, stopped, loaded);
+        assert!(!updater_running(), "nothing starts while the worker loads");
+        if person_first {
+            with(true, true, |updater| updater.background = false);
+        }
+        release();
+        let (worker, start) = prepared.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_ne!(
+            worker,
+            std::thread::current().id(),
+            "the load never runs on the thread that asked for the start"
+        );
+        start();
+        assert_eq!(updater_running(), starts);
+        if person_first {
+            assert!(
+                with(true, true, |updater| !updater.background),
+                "the updater the person started is kept"
+            );
+        }
+    }
+
+    forget();
+    let generation = schedule_deferred_start(true, true).expect("scheduled");
+    prepare_then(
+        Some(|| -> bool { panic!("a worker that never started can't prepare") }),
+        |_| Err(std::io::Error::other("no threads left")),
+        |_| panic!("nothing to hand back"),
+        move || {
+            deferred_start_if(generation, true, true, false);
+        },
+    );
+    assert!(updater_running(), "without a worker it starts right away");
+
+    forget();
+    prepare_start_with(|| panic!("a build without a feed has nothing to load"));
+    let generation = schedule_deferred_start(true, true).expect("scheduled");
+    schedule::deferred_start(generation, true, true);
+    assert!(updater_running(), "an isolated instance starts as before");
+    forget();
+    reset();
+}
+
+#[test]
 fn a_nightly_version_belongs_to_the_nightly_channel() {
     for (version, channel) in [
         ("0.2.51-nightly.2", NIGHTLY),
