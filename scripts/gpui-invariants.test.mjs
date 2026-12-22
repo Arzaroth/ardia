@@ -2044,9 +2044,7 @@ test("all desktop page channels forward missing driver updates and revalidate ic
   assert.match(read(linux + "/ac_linux_page_channel.cc"), /case LinuxPageMessageKind::kFaviconLinks:[\s\S]*?tab->Send\("favicon",/);
   assert.match(read(win + "/page_links.cc"), /"faviconLinks" && frame->IsInPrimaryMainFrame\(\)[\s\S]*?tab->Send\("favicon",/);
   assert.match(read("crates/ardia-engine/src/bridge_event.rs"), /"pageMessage" if event\["kind"\] == "faviconLinks"[\s\S]*?EngineEvent::FaviconChanged/);
-  for (const file of ["engine/ardiacore/src/ardia/core/ac_icon_fetch.mm", "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc"]) {
-    assert.match(read(file), /request->load_flags = net::LOAD_VALIDATE_CACHE;/);
-  }
+  assert.match(read("engine/chromium/src/chrome/browser/ardia/ac_image_fetch.cc"), /request->load_flags = net::LOAD_VALIDATE_CACHE;/);
 });
 
 test("WebKit and Chromium validate inline favicon prefixes without changing the payload", () => {

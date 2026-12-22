@@ -1823,7 +1823,7 @@ class DesktopProfileOpsTests(unittest.TestCase):
         create = core[core.index('Browser* DesktopHostCore::CreateHostedBrowser('):]
         prepare = create[create.index('{') + 1:create.index('  Browser* browser = nullptr;')]
         source = (DESKTOP / 'ac_desktop_profile_ops.cc').read_text()
-        helpers = source[source.index('bool BoolPref('):source.index('constexpr base::TimeDelta kIconFetchTimeout')]
+        helpers = source[source.index('bool BoolPref('):source.index('constexpr uint64_t kMaxIconBytesArg')]
         icon_helpers = source[source.index('base::DictValue NoIconDict('):source.index('class DesktopIconFetch')]
         dispatch = source[source.index('void DispatchDesktopProfileOp('):source.index('  if (op == "clearBrowsingData"')]
         program = r"""
@@ -2499,7 +2499,7 @@ int main() {
     def test_fetch_icon_avif_transcode_and_lifecycle(self):
         source = (DESKTOP / 'ac_desktop_profile_ops.cc').read_text()
         icon_fetch = source[
-            source.index('constexpr base::TimeDelta kIconFetchTimeout'):
+            source.index('constexpr uint64_t kMaxIconBytesArg'):
             source.index('void DispatchDesktopProfileOp(')
         ]
         program = r"""
@@ -2673,6 +2673,11 @@ auto BindOnce(Fn fn, Bound&&... bound) {
   };
 }
 
+template <typename Fn, typename... Bound>
+auto BindRepeating(Fn fn, Bound... bound) {
+  return [=] { std::invoke(fn, bound...); };
+}
+
 enum class TaskPriority { USER_VISIBLE };
 struct TaskTraits {
   TaskPriority priority = TaskPriority::USER_VISIBLE;
@@ -2781,11 +2786,6 @@ struct GURL {
 
 namespace net {
 constexpr int OK = 0;
-constexpr int LOAD_VALIDATE_CACHE = 1;
-struct NetworkTrafficAnnotationTag {};
-constexpr NetworkTrafficAnnotationTag DefineNetworkTrafficAnnotation(const char*, const char*) {
-  return {};
-}
 struct HttpResponseHeaders {
   int code = 200;
   int response_code() const { return code; }
@@ -2817,21 +2817,11 @@ bool IsSupportedImageMimeType(std::string_view mime) {
 
 namespace network {
 namespace mojom {
-enum class CredentialsMode { kOmit };
-enum class RequestDestination { kImage };
 struct URLResponseHead {
   std::unique_ptr<net::HttpResponseHeaders> headers;
   std::string mime_type;
 };
 }
-
-struct ResourceRequest {
-  int load_flags = 0;
-  GURL url{""};
-  std::string method;
-  mojom::CredentialsMode credentials_mode = mojom::CredentialsMode::kOmit;
-  mojom::RequestDestination destination = mojom::RequestDestination::kImage;
-};
 
 struct SharedURLLoaderFactory {};
 
@@ -2841,16 +2831,9 @@ SimpleURLLoader* g_active_loader = nullptr;
 class SimpleURLLoader {
  public:
   using BodyCallback = base::OnceCallback<void(std::optional<std::string>)>;
-  static std::unique_ptr<SimpleURLLoader> Create(std::unique_ptr<ResourceRequest> req,
-                                                 net::NetworkTrafficAnnotationTag) {
-    auto loader = std::make_unique<SimpleURLLoader>();
-    loader->request = std::move(req);
-    return loader;
-  }
   ~SimpleURLLoader() {
     if (g_active_loader == this) g_active_loader = nullptr;
   }
-  void SetTimeoutDuration(base::TimeDelta) {}
   void DownloadToString(SharedURLLoaderFactory*, BodyCallback cb, size_t max_bytes) {
     callback = std::move(cb);
     downloaded_max_bytes = max_bytes;
@@ -2867,12 +2850,23 @@ class SimpleURLLoader {
     std::move(cb).Run(std::move(body));
   }
 
-  std::unique_ptr<ResourceRequest> request;
+  std::string url;
+  base::RepeatingCallback<void()> on_redirect_refused;
   BodyCallback callback;
   size_t downloaded_max_bytes = 0;
   mojom::URLResponseHead response_head;
   int net_error = net::OK;
 };
+}
+
+namespace ardia {
+std::unique_ptr<network::SimpleURLLoader> CreatePublicImageLoader(
+    const GURL& url, base::RepeatingCallback<void()> on_redirect_refused) {
+  auto loader = std::make_unique<network::SimpleURLLoader>();
+  loader->url = url.spec;
+  loader->on_redirect_refused = std::move(on_redirect_refused);
+  return loader;
+}
 }
 
 namespace content {
@@ -3080,8 +3074,7 @@ int main() {
 
     start(profile, 64, &shutting_down, &replies, &out);
     assert(network::g_active_loader != nullptr);
-    assert(network::g_active_loader->request->load_flags == net::LOAD_VALIDATE_CACHE);
-    assert(network::g_active_loader->request->credentials_mode == network::mojom::CredentialsMode::kOmit);
+    assert(network::g_active_loader->url == "https://i.ytimg.com/vi/abc/hqdefault.jpg");
     network::g_active_loader->Deliver(kAvifBody, "image/avif");
     assert(replies == 0);
     assert(g_decode_calls == 1);
@@ -3300,6 +3293,20 @@ int main() {
     assert(replies == 1);
     assert(g_decode_calls == 0);
     assert(out.FindBool("bytes") == false);
+    assert(g_live_decoders == 0 && g_live_observers == 0);
+  }
+
+  {
+    Profile profile;
+    bool shutting_down = false;
+    int replies = 0;
+    base::DictValue out;
+    start(profile, 64, &shutting_down, &replies, &out);
+    const auto refused = network::g_active_loader->on_redirect_refused;
+    refused.Run();
+    assert(replies == 1);
+    assert(out.FindBool("bytes") == false);
+    assert(network::g_active_loader == nullptr);
     assert(g_live_decoders == 0 && g_live_observers == 0);
   }
 

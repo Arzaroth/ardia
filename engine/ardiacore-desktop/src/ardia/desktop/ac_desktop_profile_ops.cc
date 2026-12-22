@@ -28,6 +28,7 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_image_fetch.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/component_loader.h"
@@ -47,12 +48,9 @@
 #include "extensions/browser/extension_system.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
-#include "net/base/load_flags.h"
 #include "net/base/mime_sniffer.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
-#include "net/traffic_annotation/network_traffic_annotation.h"
-#include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
@@ -584,25 +582,8 @@ void FinishDesktopProfileLoad(
   std::move(done).Run(OkDict());
 }
 
-constexpr base::TimeDelta kIconFetchTimeout = base::Seconds(30);
 constexpr uint64_t kMaxIconBytesArg = 1ULL << 40;
 constexpr int kMaxDecodedIconSide = 4096;
-
-constexpr net::NetworkTrafficAnnotationTag kIconFetchTrafficAnnotation =
-    net::DefineNetworkTrafficAnnotation("ardia_icon_fetch", R"(
-      semantics {
-        sender: "Ardia favicons"
-        description:
-          "Downloads an icon for a tab, bookmark or history entry."
-        trigger: "An icon is missing or a live page updates its favicon."
-        data: "None: no cookies or credentials are sent."
-        destination: WEBSITE
-      }
-      policy {
-        cookies_allowed: NO
-        setting: "None."
-        policy_exception_justification: "Not implemented."
-      })");
 
 base::DictValue NoIconDict() {
   base::DictValue result;
@@ -966,20 +947,16 @@ class DesktopIconFetch : public ProfileObserver {
       Finish(NoIconDict());
       return;
     }
-    auto request = std::make_unique<network::ResourceRequest>();
-    request->url = url;
-    request->method = "GET";
-    request->load_flags = net::LOAD_VALIDATE_CACHE;
-    request->credentials_mode = network::mojom::CredentialsMode::kOmit;
-    request->destination = network::mojom::RequestDestination::kImage;
-    loader_ = network::SimpleURLLoader::Create(std::move(request),
-                                               kIconFetchTrafficAnnotation);
-    loader_->SetTimeoutDuration(kIconFetchTimeout);
+    loader_ = ardia::CreatePublicImageLoader(
+        url, base::BindRepeating(&DesktopIconFetch::OnRedirectRefused,
+                                 base::Unretained(this)));
     loader_->DownloadToString(
         factory.get(),
         base::BindOnce(&DesktopIconFetch::OnLoaded, base::Unretained(this)),
         max_bytes_);
   }
+
+  void OnRedirectRefused() { Finish(NoIconDict()); }
 
   void OnLoaded(std::optional<std::string> body) {
     const network::mojom::URLResponseHead* head =

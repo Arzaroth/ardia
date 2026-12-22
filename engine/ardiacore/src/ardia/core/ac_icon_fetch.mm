@@ -11,17 +11,14 @@
 #include "base/functional/bind.h"
 #include "base/scoped_observation.h"
 #include "base/strings/sys_string_conversions.h"
-#include "base/time/time.h"
+#include "chrome/browser/ardia/ac_image_fetch.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "content/public/browser/storage_partition.h"
-#include "net/base/load_flags.h"
 #include "net/base/mime_sniffer.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
-#include "net/traffic_annotation/network_traffic_annotation.h"
 #include "ardia/core/ardiacore_internal.h"
-#include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
@@ -29,24 +26,6 @@
 #include "url/gurl.h"
 
 namespace {
-
-constexpr base::TimeDelta kTimeout = base::Seconds(30);
-
-constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
-    net::DefineNetworkTrafficAnnotation("ardia_icon_fetch", R"(
-      semantics {
-        sender: "Ardia favicons"
-        description:
-          "Downloads an icon for a tab, bookmark or history entry."
-        trigger: "An icon is missing or a live page updates its favicon."
-        data: "None: no cookies or credentials are sent."
-        destination: WEBSITE
-      }
-      policy {
-        cookies_allowed: NO
-        setting: "None."
-        policy_exception_justification: "Not implemented."
-      })");
 
 bool IsAvif(std::string_view body) {
   if (body.size() < 16 || body.substr(4, 4) != "ftyp") {
@@ -369,15 +348,9 @@ class IconFetch : public ProfileObserver {
   ~IconFetch() override = default;
 
   void Load(Profile* profile, const GURL& url, size_t max_bytes) {
-    auto request = std::make_unique<network::ResourceRequest>();
-    request->url = url;
-    request->method = "GET";
-    request->load_flags = net::LOAD_VALIDATE_CACHE;
-    request->credentials_mode = network::mojom::CredentialsMode::kOmit;
-    request->destination = network::mojom::RequestDestination::kImage;
-    loader_ = network::SimpleURLLoader::Create(std::move(request),
-                                               kTrafficAnnotation);
-    loader_->SetTimeoutDuration(kTimeout);
+    loader_ = ardia::CreatePublicImageLoader(
+        url, base::BindRepeating(&IconFetch::OnRedirectRefused,
+                                 base::Unretained(this)));
     loader_->DownloadToString(
         profile->GetDefaultStoragePartition()
             ->GetURLLoaderFactoryForBrowserProcess()
@@ -385,6 +358,8 @@ class IconFetch : public ProfileObserver {
         base::BindOnce(&IconFetch::OnLoaded, base::Unretained(this)),
         max_bytes);
   }
+
+  void OnRedirectRefused() { Finish(nil); }
 
   void OnLoaded(std::optional<std::string> body) {
     const network::mojom::URLResponseHead* head = loader_->ResponseInfo();
