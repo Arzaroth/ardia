@@ -1,8 +1,9 @@
 use ardia_mobile_store::ids::new_id;
+use ardia_omnibox::engines::validate_custom_engine;
 use ardia_omnibox::safety::{LONGEST_QUERY, clamp_text};
 use ardia_omnibox::site_search::{
     CustomSiteSearch, POPULAR_SITE_SEARCHES, ScopeKind, ScopeSources, SearchScope, keyword_scope,
-    offered_site_search, scoped_search_url, validate_custom_engine, validate_site_search,
+    offered_site_search, scoped_search_url, validate_site_search,
 };
 
 use crate::browsing::web_page_url;
@@ -173,6 +174,7 @@ impl Omnibox {
         url: String,
         brand_color: String,
     ) -> CoreResult<SiteSearchSave> {
+        let _saving = self.inner.omnibox.saving.lock();
         let sites = self.saved(SavedSearchKind::Site);
         let saved = self.saved(kind);
         let edited = saved.iter().find(|saved| Some(&saved.id) == id.as_ref());

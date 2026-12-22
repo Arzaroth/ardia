@@ -212,6 +212,38 @@ fn save_engine(omnibox: &Omnibox, id: Option<&str>, keyword: &str, url: &str) ->
         .unwrap()
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn searches_saved_at_once_never_share_a_shortcut() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let omnibox = core.omnibox();
+    for round in 0..20 {
+        let keyword = format!("same{round}");
+        let start = std::sync::Barrier::new(8);
+        let save = |nth: usize| {
+            let kind = [SavedSearchKind::Site, SavedSearchKind::Engine][nth % 2];
+            start.wait();
+            omnibox.save_site_search(
+                kind,
+                None,
+                format!("Docs {nth}"),
+                keyword.clone(),
+                format!("https://docs{nth}.example/?q=%s"),
+                String::new(),
+            )
+        };
+        let save = &save;
+        let saved = std::thread::scope(|scope| {
+            let running: [_; 8] = std::array::from_fn(|nth| scope.spawn(move || save(nth)));
+            let done = running.into_iter().map(|run| run.join().unwrap().unwrap());
+            done.filter(|save| matches!(save, SiteSearchSave::Saved { .. }))
+                .count()
+        });
+        assert_eq!(saved, 1, "{keyword}");
+    }
+    core.close().await.unwrap();
+}
+
 fn choose(core: &Core, id: &str) {
     core.settings()
         .set(SettingKey::SearchEngine, SettingValue::Text(id.into()))
