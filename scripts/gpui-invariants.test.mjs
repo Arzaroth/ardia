@@ -194,6 +194,16 @@ test("a release build never reads ARDIA_GPUI_DEBUG_STALL, so an inherited variab
   }
 });
 
+test("a macOS frame-source restart counts only when a frame source is running, not when a display link failed to subscribe", () => {
+  const window = "third_party/gpui/gpui_macos/src/window.rs";
+  const text = withoutComments(read(window));
+  const recover = text.match(/fn recover_frame_source\(&self\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(recover, /let armed = lock\.frame_source_running\(\) \|\| lock\.commit_request\.is_pending\(\);/, `${window}: recover_frame_source arms on a running source`);
+  assert.doesNotMatch(recover, /frame_source_attached/, `${window}: an attached CVDisplayLink whose subscribe failed isn't a restart`);
+  const running = text.match(/fn frame_source_running\(&self\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(running, /WindowFrameSource::is_running/, `${window}: a CVDisplayLink runs only once it holds a registration`);
+});
+
 test("a Windows draw that renders or presents no frame never reports it as shown, so the window keeps owing that present", () => {
   const window = "third_party/gpui/gpui_windows/src/window.rs";
   const draw = withoutComments(read(window)).match(/fn draw\(&self, scene: &Scene\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";

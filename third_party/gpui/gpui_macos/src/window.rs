@@ -3693,7 +3693,7 @@ impl PlatformWindow for MacWindow {
         lock.frame_demand.request();
         lock.stop_display_link();
         lock.start_display_link(&self.0);
-        let armed = lock.frame_source_attached() || lock.commit_request.is_pending();
+        let armed = lock.frame_source_running() || lock.commit_request.is_pending();
         if armed {
             lock.stalled_with = stalled_with;
             lock.stall_recoveries += 1;
@@ -5376,6 +5376,15 @@ impl MacWindowState {
             FrameSource::Metal(frames) => frames.is_attached(),
             FrameSource::DisplayLink(source) => {
                 source.as_ref().is_some_and(WindowFrameSource::is_attached)
+            }
+        }
+    }
+
+    fn frame_source_running(&self) -> bool {
+        match &self.frame_source {
+            FrameSource::Metal(frames) => frames.is_attached(),
+            FrameSource::DisplayLink(source) => {
+                source.as_ref().is_some_and(WindowFrameSource::is_running)
             }
         }
     }
