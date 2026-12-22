@@ -41,7 +41,7 @@ BINS = "windows-x64-bins"
 JSON = r"\S+ +(?P<json>\S.*)"
 VALUES = {
     "setting": JSON, "control": JSON, "open": r"https?://\S+", "key": r"[A-Za-z0-9]+(\+[A-Za-z0-9]+)*", "type": r".+",
-    "click": r"\d+,\d+( +(left|right|middle))?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
+    "click": r"\d+,\d+( +(left|right|middle|shift))?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
 }
 LONGEST_FILM = 180
 

@@ -51,6 +51,7 @@ public static class FilmInput {
   public static void Chord(ushort[] keys) { foreach (var k in keys) Vk(k, false); for (int n = keys.Length - 1; n >= 0; n--) Vk(keys[n], true); }
   public static void Text(string text) { foreach (var c in text) foreach (var up in new[] { 4u, 6u }) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wScan = c, dwFlags = up }; Send(i); } }
   public static void Click(int x, int y, string button) {
+    if (button == "shift") { Vk(0x10, false); try { Click(x, y, "left"); } finally { Vk(0x10, true); } return; }
     uint down = button == "middle" ? 0x20u : button == "right" ? 8u : 2u;
     SetCursorPos(x, y); Thread.Sleep(120);
     foreach (var flag in new[] { down, down * 2 }) { var i = new INPUT { type = 0 }; i.u.mi = new MOUSEINPUT { dwFlags = flag }; Send(i); Thread.Sleep(50); }
