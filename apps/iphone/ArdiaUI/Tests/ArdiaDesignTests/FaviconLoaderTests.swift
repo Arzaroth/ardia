@@ -59,23 +59,106 @@ import UniformTypeIdentifiers
     #expect(web.asked.withLock { $0.isEmpty })
   }
 
-  @Test func hugeImagesAreRefusedAndLargeOnesShrink() async throws {
-    #expect(await FaviconLoader.decode(try Self.picture(side: 4097)) == nil)
-    #expect(await FaviconLoader.decode(Data(count: FaviconLoader.largestFile + 1)) == nil)
-    #expect(await FaviconLoader.decode(Data("not an image".utf8)) == nil)
-    #expect(await FaviconLoader.decode(try Self.picture(side: 512))?.width == FaviconLoader.shownSide)
+  static func scratch() -> URL {
+    FileManager.default.temporaryDirectory.appending(path: "favicons-\(UUID().uuidString)/SiteIcons", directoryHint: .isDirectory)
   }
 
-  @Test func nothingUsesTheSharedSession() throws {
+  static func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
+
+  @Test func clearingLeavesNoIconInMemoryOrOnDisk() async throws {
+    let folder = Self.scratch()
+    let web = Web(["https://news.example/favicon.ico": try Self.picture(side: 32)])
+    let loader = FaviconLoader(files: FaviconFiles(folder: folder), fetch: web.fetch)
+    #expect(await loader.load(for: "https://news.example/", isPrivate: false) != nil)
+    #expect(await loader.load(for: "https://none.example/", isPrivate: false) == nil)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).count == 1)
+    let relaunched = FaviconLoader(files: FaviconFiles(folder: folder), fetch: web.fetch)
+    #expect(await relaunched.load(for: "https://news.example/", isPrivate: false) != nil)
+    #expect(web.asked.withLock { $0.count } == 4)
+
+    #expect(await loader.forget())
+    #expect(!Self.exists(folder))
+    #expect(loader.cached(for: "https://news.example/") == nil)
+    #expect(await loader.load(for: "https://none.example/", isPrivate: false) == nil)
+    #expect(web.asked.withLock { $0.count } == 6)
+    #expect(await loader.load(for: "https://news.example/", isPrivate: false) != nil)
+    #expect(web.asked.withLock { $0.count } == 8)
+    #expect(await loader.forget())
+  }
+
+  @Test func anIconThatArrivesAfterClearingIsNotKept() async throws {
+    let folder = Self.scratch()
+    let picture = try Self.picture(side: 32)
+    let (asked, askedNow) = AsyncStream.makeStream(of: Void.self)
+    let (release, releaseNow) = AsyncStream.makeStream(of: Void.self)
+    let loader = FaviconLoader(files: FaviconFiles(folder: folder)) { _ in
+      askedNow.yield()
+      await Task.detached { for await _ in release { break } }.value
+      return picture
+    }
+    let late = Task { await loader.load(for: "https://news.example/", isPrivate: false) }
+    for await _ in asked { break }
+    let clearing = Task { await loader.forget() }
+    while loader.generation == 0 { await Task.yield() }
+    releaseNow.finish()
+    #expect(await clearing.value)
+    #expect(await late.value == nil)
+    #expect(loader.cached(for: "https://news.example/") == nil)
+    #expect(!Self.exists(folder))
+  }
+
+  @Test func storedIconsStayInTheirFolderAndUnderTheLimit() async throws {
+    let folder = Self.scratch()
+    let files = FaviconFiles(folder: folder, limit: 250)
+    for host in ["..", "a.example", "b.example", "c.example"] {
+      #expect(files.file(for: host).deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path)
+      await files.save(Data(count: 100), for: host)
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(await files.data(for: "a.example") == nil)
+    #expect(await files.data(for: "c.example")?.count == 100)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).count == 2)
+    #expect(await files.removeAll())
+  }
+
+  @Test func iconsKeptByTheEarlierCacheAreRemoved() throws {
+    let folder = Self.scratch()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data("https://news.example/favicon.ico".utf8).write(to: folder.appending(path: "Cache.db"))
+    _ = FaviconFiles(folder: folder)
+    #expect(!Self.exists(folder))
+  }
+
+  static func decode(_ data: Data) async -> CGImage? {
+    await WebImage.decode(data, shownSide: FaviconLoader.shownSide, largestSide: FaviconLoader.largestSide)
+  }
+
+  @Test func nothingIsAskedUntilTheAppGivesItACheckedFetch() async {
+    #expect(await FaviconLoader().load(for: "https://news.example/", isPrivate: false) == nil)
+  }
+
+  @Test func hugeImagesAreRefusedAndLargeOnesShrink() async throws {
+    #expect(await Self.decode(try Self.picture(side: 4097)) == nil)
+    #expect(await Self.decode(Data("not an image".utf8)) == nil)
+    #expect(await Self.decode(try Self.picture(side: 512))?.width == FaviconLoader.shownSide)
+  }
+
+  static let sessionOwners: Set<String> = [
+    "ChatGPTAccount.swift", "CustomFilterLists.swift", "ResearchPageFetcher.swift", "SearchSystem.swift", "VoiceDownload.swift",
+  ]
+
+  @Test func onlyKnownFilesOpenTheirOwnConnections() throws {
     let iphone = URL(filePath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    var found: [String] = []
+    var owners = Set<String>()
     for folder in ["App", "Extensions", "ArdiaRuntime/Sources", "ArdiaUI/Sources"] {
       let files = try #require(FileManager.default.enumerator(at: iphone.appending(path: folder), includingPropertiesForKeys: nil))
       for case let file as URL in files where file.pathExtension == "swift" {
-        if try String(contentsOf: file, encoding: .utf8).contains("URLSession.shared") { found.append(file.lastPathComponent) }
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(!text.contains("URLSession.shared") && !text.contains("AsyncImage("), "\(file.lastPathComponent): load web images with PageImageFetcher")
+        if text.contains("URLSession(configuration:") { owners.insert(file.lastPathComponent) }
       }
     }
-    #expect(found.isEmpty, "The shared session keeps cookies and an on-disk cache for the whole app; use an ephemeral one")
+    #expect(owners == Self.sessionOwners, "An address a page chose must load through PageImageFetcher")
   }
 }

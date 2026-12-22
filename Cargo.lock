@@ -668,6 +668,7 @@ name = "ardia-profile"
 version = "0.3.0"
 dependencies = [
  "ardia-flight-recorder",
+ "ardia-fs",
  "ardia-platform",
  "libc",
  "log",
@@ -675,6 +676,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "serde_json",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
@@ -3250,7 +3252,9 @@ dependencies = [
  "calloop",
  "calloop-wayland-source",
  "collections",
+ "cosmic-text",
  "filedescriptor",
+ "fontconfig-parser",
  "futures",
  "gpui",
  "gpui_util",
@@ -3264,9 +3268,13 @@ dependencies = [
  "open",
  "parking_lot",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "smallvec",
  "smol",
  "strum",
+ "sys-locale",
+ "tempfile",
  "url",
  "uuid",
  "wayland-backend",
