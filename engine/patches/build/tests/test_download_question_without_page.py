@@ -37,6 +37,13 @@ SAME_AS_UPSTREAM = ('page still there', 'page still there, then cancelled by the
                     'page gone, started by an agent', 'page still there, started by an agent',
                     'page still there, started by an agent, its window closes under the question',
                     'page gone, private session ended', 'page gone, private session ended and another profile has a window')
+WITHOUT_OUR_HOST = {
+    'page gone, only an agent window, without our host': 'agent',
+    'page gone, only a window whose page the app hides, without our host': 'page hidden by the app',
+    'page gone, only a window without a page, without our host': 'empty',
+    'page gone, only a hidden window, without our host': 'no window',
+    'page gone, started by an agent, without our host': 'agent',
+}
 EXTENSION = ('extension without a page, another profile was used last',)
 
 STUBS = r'''
@@ -313,7 +320,7 @@ int main(int, char** argv) {
   const std::string scenario = argv[1];
   const auto has = [&](const char* text) { return scenario.find(text) != std::string::npos; };
 #if defined(HOOK)
-  ardia::InstallSaveQuestion();
+  if (!has("without our host")) ardia::InstallSaveQuestion();
 #endif
   Profile mine, other;
   mine.off_the_record = has("private session");
@@ -350,7 +357,7 @@ int main(int, char** argv) {
 #ifdef HOOK
   if (has("started by an agent")) agent_page = &page;
   item.page = &page;
-  g_ardia_download_started(&item);
+  if (g_ardia_download_started) g_ardia_download_started(&item);
   item.page = has("page gone") || has("without a page, another") ? nullptr : &page;
 #endif
   if (has("download destroyed")) page.on_leaving_full_screen = [&] { item.observer->OnDownloadDestroyed(&item); };
@@ -471,6 +478,14 @@ class DownloadQuestionWithoutPageTests(unittest.TestCase):
                 for scenario in SAME_AS_UPSTREAM:
                     with self.subTest('unchanged', system=system, scenario=scenario):
                         self.assertEqual(run(upstream[system], scenario), expected(scenario, system))
+            for system in SYSTEMS:
+                for scenario, window in WITHOUT_OUR_HOST.items():
+                    with self.subTest('Chromium decides alone and still asks', system=system, scenario=scenario):
+                        where = window if system in AURA else 'no window'
+                        self.assertEqual(run(patched[system], scenario),
+                                         f'1 question(s) on {where}, 1 answer(s): saved /chosen/file.bin')
+                    with self.subTest('plain Chromium cancels', system=system, scenario=scenario):
+                        self.assertEqual(run(upstream[system], scenario), '0 question(s) on no window, 1 answer(s): cancelled')
             for system in AURA:
                 self.assertIn('on other profile', run(upstream[system], EXTENSION[0]))
 
