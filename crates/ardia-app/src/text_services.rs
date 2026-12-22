@@ -46,12 +46,6 @@ pub fn utf8_to_utf16(text: &str, offset: usize) -> usize {
         .map_or(0, |head| head.chars().map(char::len_utf16).sum())
 }
 
-pub(crate) fn count_failed_pastes(cx: &mut App) {
-    cx.set_global(ardia_ui::primitives::text_input::PasteTrouble(
-        std::rc::Rc::new(|_, _| ardia_telemetry::counts::count("field_pastes_failed")),
-    ));
-}
-
 fn apply(command: FieldCommand, cx: &mut App) {
     let action: Option<Box<dyn gpui::Action>> = match command {
         FieldCommand::Selector(selector) => {

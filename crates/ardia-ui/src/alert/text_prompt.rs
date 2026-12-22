@@ -246,6 +246,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn neither_return_nor_the_button_confirms_while_a_paste_waits(cx: &mut TestAppContext) {
+        use crate::primitives::text_input::PasteboardLater;
+        let (send, read) = oneshot::channel();
+        let read = std::sync::Mutex::new(Some(read));
+        cx.update(|cx| {
+            cx.set_global(PasteboardLater(std::sync::Arc::new(move || {
+                let read = read.lock().unwrap().take().expect("one paste");
+                futures::FutureExt::boxed(async move { read.await.unwrap_or(Err("gone")) })
+            })))
+        });
+        let (cx, reply) = shown(cx, rename("Work"));
+        cx.dispatch_action(crate::primitives::text_input::Paste);
+        let button = cx
+            .debug_bounds("text-prompt-action-0")
+            .expect("the button")
+            .center();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_click(button, gpui::Modifiers::none());
+        assert!(cx.update(|window, _| window.has_active_prompt()));
+        send.send(Ok("Projects".into())).unwrap();
+        cx.run_until_parked();
+        cx.simulate_click(button, gpui::Modifiers::none());
+        assert_eq!(answered(cx, reply), Some(Some("Projects".into())));
+    }
+
+    #[gpui::test]
     fn escape_cancels_without_an_answer(cx: &mut TestAppContext) {
         let (cx, reply) = shown(cx, rename("Work"));
         cx.simulate_input("Projects");

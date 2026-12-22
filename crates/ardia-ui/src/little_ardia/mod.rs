@@ -698,6 +698,7 @@ impl LittleArdiaWindowView {
                 shift,
                 ctrl,
             }) => self.panel.enter(meta, alt, shift, ctrl, &engine, cx),
+            PanelMsg::Go if crate::primitives::text_input::waits_for_paste(window) => Outcome::Stay,
             PanelMsg::Go => self.panel.submit(Disposition::Current, &engine, cx),
             PanelMsg::Copying => {
                 let page = state.active_tab(self.window_id.as_str());

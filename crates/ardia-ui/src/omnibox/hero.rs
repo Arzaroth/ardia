@@ -263,6 +263,7 @@ impl BrowserWindowView {
                 self.panel.rows_hovered(over, cx);
                 Outcome::Stay
             }
+            PanelMsg::Go if crate::primitives::text_input::waits_for_paste(window) => Outcome::Stay,
             PanelMsg::Go => self.panel.submit(Disposition::Current, &engine, cx),
             PanelMsg::AddMenu(at) => {
                 let native = at.is_some() && self.host.native_menus();

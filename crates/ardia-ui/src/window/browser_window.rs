@@ -2594,6 +2594,7 @@ impl BrowserWindowView {
                     self.refocus_page(window, cx);
                 }
             }
+            FindMsg::Replace { .. } if crate::primitives::text_input::waits_for_paste(window) => {}
             FindMsg::Replace { all } => {
                 if !state.query.is_empty() {
                     let replacement = self.replace_input.read(cx).text().to_owned();
