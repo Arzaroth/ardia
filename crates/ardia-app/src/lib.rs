@@ -73,6 +73,7 @@ pub mod favicons;
 pub use ardia_fs::file_coordination;
 pub use platform::file_arms;
 pub mod find_replace;
+mod first_load;
 pub(crate) use ardia_fs::fs_modes;
 pub use platform::folder_watch;
 mod front_window;

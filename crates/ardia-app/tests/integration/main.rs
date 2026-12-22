@@ -36,6 +36,7 @@ mod route_shortcut_parity;
 mod selection_search;
 mod shutdown_exit;
 mod state_invariants;
+mod stopped_first_load;
 mod strip_follow;
 mod translate;
 mod typed_redirects;

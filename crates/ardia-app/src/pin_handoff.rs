@@ -306,6 +306,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_page_opened(&self, tab: &ardia_state::tabs::Tab) {
+        self.note_opened_by_ardia(&tab.id);
         if tab.page.has_page() || tab.url.is_empty() {
             return;
         }

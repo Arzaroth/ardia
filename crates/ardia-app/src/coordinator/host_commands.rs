@@ -76,6 +76,7 @@ impl AppCoordinator {
                 if self.internal_page_of(&tab).is_some() || self.webkit_stop(&tab) {
                     return;
                 }
+                self.note_stopped_load(&tab);
                 self.with_engine_tab(&tab, "stop", |engine, id| engine.stop(id));
             }
             HostCommand::RecoverCrashedPage(tab) => self.reload(tab, false),
@@ -452,6 +453,10 @@ impl AppCoordinator {
             log::debug!("{tab} has no page yet to reload");
             return;
         };
+        if self.loads_asked_address_again(&tab) {
+            self.reload_accepted(&tab);
+            return;
+        }
         let result = if ignore_cache {
             engine.reload_ignoring_cache(engine_tab)
         } else {

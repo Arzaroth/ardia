@@ -15,6 +15,7 @@ pub struct MockRequest {
 
 #[derive(Default)]
 pub(super) struct MockNavigations {
+    pub(super) slow: super::slow_loads::SlowLoads,
     holds: BTreeSet<EngineProfileId>,
     requests: Vec<MockRequest>,
 }

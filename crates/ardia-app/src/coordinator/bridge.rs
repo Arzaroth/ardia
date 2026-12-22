@@ -130,6 +130,7 @@ pub(crate) struct EngineTabState {
     pub theme_stale: bool,
     pub home: super::TabHomeState,
     pub first_page: FirstPage,
+    pub first_load: crate::first_load::FirstLoad,
 }
 
 #[derive(Default)]

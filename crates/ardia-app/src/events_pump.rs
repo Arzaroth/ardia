@@ -695,7 +695,7 @@ impl AppCoordinator {
                     ..PageUpdate::default()
                 }
             }
-            EngineEvent::UrlChanged { tab, url } if !self.keeps_pin_address(*tab, url) => {
+            EngineEvent::UrlChanged { tab, url } if !self.keeps_address(*tab, url) => {
                 PageUpdate {
                     url: Some(url.clone()),
                     ..PageUpdate::default()
@@ -1602,6 +1602,7 @@ impl AppCoordinator {
                 let tab = self.state_tab(page);
                 self.drop_app_link_asks_of_left_document(tab.as_ref(), Some(page));
                 if let Some(tab) = tab {
+                    self.forget_stopped_load(&tab, page);
                     self.bridge
                         .lock()
                         .note_first_page(&tab, crate::coordinator::FirstPage::Committed);
