@@ -220,6 +220,9 @@ function report({ out, symbols, program, under, top, json }) {
       table.close();
     }
   }
+  for (const [name, id] of namer.withoutSymbols) {
+    console.log(`::warning::${name} (build ID ${id}) has no symbols here, so its frames stay unnamed and the event loop can't be told apart. The browser's are in its engine's release (ArdiaCore-…-symbols.tar.xz), Ardia's own library's in the app's (Ardia-…-symbols.tar.xz)`);
+  }
   const groups = group(all);
   console.log(`graphics libraries: ${graphicsLibraries(libraries).join(", ") || "none"}`);
   console.log(`by service: ${JSON.stringify(countByService(all))}`);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -314,4 +314,25 @@ test("the CI step also runs when only the nearest engine is published, and says 
   assert.match(step, /ENGINE_EXACT: \$\{\{ steps\.prep\.outputs\.engine_exact \}\}/);
   const script = readFileSync(new URL("../linux/main-thread-waits.sh", import.meta.url), "utf8");
   assert.match(script, /if \[\[ "\$exact" != true \]\]; then\n  echo "::notice::[^\n]*isn't compared"\n  exit 0/);
+});
+
+test("a stripped browser stays unnamed and says so, instead of borrowing its nearest exported name", () => {
+  inFolder((folder) => {
+    const tool = (name, body) => {
+      const path = join(folder, name);
+      writeFileSync(path, `#!/bin/sh\n${body}\n`);
+      chmodSync(path, 0o755);
+      return path;
+    };
+    const tools = { nm: tool("nm", '[ "$1" = -D ] && echo "0000000000000010 T wrong_neighbour"; exit 0'), filter: tool("filter", "cat") };
+    const [browser, library] = ["ardia", "libother.so"].map((name) => {
+      writeFileSync(join(folder, name), "");
+      return { path: join(folder, name), buildId: "" };
+    });
+    const namer = new Namer([], tools);
+    namer.learn([browser, library], [{ frames: [{ module: 0, offset: 64 }, { module: 1, offset: 64 }] }]);
+    assert.equal(namer.name([browser, library], { module: 0, offset: 64 }), "ardia+0x40");
+    assert.equal(namer.name([browser, library], { module: 1, offset: 64 }), "wrong_neighbour");
+    assert.deepEqual([...namer.withoutSymbols.keys()], ["ardia"]);
+  });
 });

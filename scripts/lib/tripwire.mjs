@@ -213,11 +213,14 @@ function sharedCacheNames(path, offsets) {
 
 export const plainName = (name) => name.replace(/::h[0-9a-f]{16}$/, "").replace(/\[[0-9a-f]{12,16}\]/g, "");
 
+const OURS = /\/(ardia|chrome|libardia_app[^/]*)$/;
+
 export class Namer {
   constructor(symbols = [], tools = { nm: "nm", filter: "c++filt" }) {
     this.symbols = symbols;
     this.tools = tools;
     this.known = new Map();
+    this.withoutSymbols = new Map();
     this.underscored = process.platform === "darwin";
   }
 
@@ -241,7 +244,12 @@ export class Namer {
       const cached = !file && this.underscored && module.path.startsWith("/");
       if (!file && !cached) continue;
       let found = cached ? sharedCacheNames(module.path, missing) : nearestSymbols(run(this.tools.nm, ["-n", "--defined-only", file]), missing);
-      if (file && [...found.values()].every((name) => !name)) found = nearestSymbols(run(this.tools.nm, ["-D", "-n", "--defined-only", file]), missing);
+      const stripped = file && [...found.values()].every((name) => !name);
+      if (stripped && OURS.test(module.path)) {
+        this.withoutSymbols.set(module.path.split("/").pop(), module.buildId);
+        continue;
+      }
+      if (stripped) found = nearestSymbols(run(this.tools.nm, ["-D", "-n", "--defined-only", file]), missing);
       const mangled = [...new Set([...found.values()].filter(Boolean))];
       const readable = mangled.length ? run(this.tools.filter, [], `${mangled.join("\n")}\n`).split("\n") : [];
       const plain = new Map(mangled.map((name, at) => [name, plainName(readable[at] ?? name)]));
