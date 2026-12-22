@@ -69,10 +69,12 @@ them (`packages/sync/sync.md`). Only Google Drive sync, listed above, sends anyt
 
 ### Site icons on phones
 
-Ardia asks the site itself for its icon, never a third party that would learn which sites you open.
+Ardia asks the site itself for its icon, never a third party that would learn which sites you open. A site can redirect
+its own icon to another host, such as its image host, and Ardia follows that, as it does for the page's other files.
 
 - iPhone (`apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift`): `https://<host>/apple-touch-icon.png`, then
-  `https://<host>/favicon.ico`, with no cookies. Answers stay in the app's own `Caches/SiteIcons`, 8 MB at most. In
+  `https://<host>/favicon.ico`, with no cookies, and only from public addresses. Answers stay in the app's own
+  `Caches/SiteIcons`, 8 MB at most, until you clear the cache or your data. In
   Incognito the app requests no icon and stores none. It shows an icon regular tabs already loaded in this run, or a letter.
 - Android (`apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt`): the icon the page names, or
   `/favicon.ico` on its host, with no cookies. Incognito icons stay in memory.
@@ -146,6 +148,14 @@ percentages and counts. The lists are in `crates/ardia-profile/src/freeze/cause.
 described in `crates/ardia-telemetry/port-fields.json`. On a Mac Ardia works them out from the names of the macOS
 functions it was stopped in. Those names stay on the Mac, as do file names, other programs' names and anything on the
 stack: what's sent is offsets into Ardia, its engine and macOS. With sharing off nothing is sent, then or later.
+
+A freeze that ends in a force quit is sent by the next launch. While sharing is on, a freeze that reaches 2 seconds is
+written to one file, `freeze-note` in the data folder: at most 4 KB, readable only by the user on macOS and Linux and
+with the data folder's permissions on Windows. It holds the event's own fields, Ardia's version and the sharing period's
+ID. It is emptied, then erased, when the freeze ends, before its 10-second report goes out, on quit and when sharing is
+turned off, and an empty note is never sent, even if erasing it fails. The next launch erases what is left before it
+sends anything, and sends it only when sharing is on and was never turned off since. A damaged, oversized or linked file
+is erased and never sent (`crates/ardia-profile/src/stuck_note.rs`).
 
 ## Where a Windows crash dump is kept
 
