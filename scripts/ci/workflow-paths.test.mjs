@@ -601,8 +601,8 @@ test("gpui.yml uploads a dmg of the selected macOS bundle and GPUI crates requir
   assert.ok(bundle, "gpui.yml has a bundle job");
   assert.match(bundle, /mv "\$RUNNER_TEMP\/gpui-app\/Ardia\.app" "\$stage\/"\n +readme="\$stage\/README.txt"/);
   assert.match(bundle, /hdiutil create -quiet -volname "\$volume" -srcfolder "\$stage\/Ardia\.app" -srcfolder "\$readme" -ov -format ULFO "\$DMG" && break/);
-  assert.match(bundle, /hdiutil attach -quiet -readonly -nobrowse -mountpoint "\$mount" "\$DMG"/);
-  assert.match(bundle, /trap 'hdiutil detach -quiet "\$mount"' EXIT/);
+  assert.match(bundle, /hdiutil attach -quiet -readonly -nobrowse -noverify -mountpoint "\$mount" "\$DMG"/);
+  assert.match(bundle, /trap 'rc=\$\?; if \[ -n "\$mount" \]; then hdiutil detach -quiet "\$mount" 2>\/dev\/null \|\| true; fi; printf "%s\\n" "\$rc" > "\$status\.part" && mv "\$status\.part" "\$status"' EXIT/);
   assert.match(bundle, /cmp "\$readme" "\$mount\/README.txt"/);
   assert.match(bundle, /codesign --verify --deep --strict "\$mount\/Ardia\.app"/);
   assert.match(bundle, /^          volume="Ardia-PR-\$PR"$/m);
@@ -614,7 +614,14 @@ test("gpui.yml uploads a dmg of the selected macOS bundle and GPUI crates requir
   assert.match(bundle, /^          hdiutil verify -quiet "\$DMG"$/m, "a corrupt dmg fails the job instead of being uploaded");
   assert.match(bundle, /^          name: Ardia-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-macos-dmg$/m);
   assert.match(bundle, /^          if-no-files-found: error\n          overwrite: true\n          compression-level: 0\n          retention-days: 14$/m, "a re-run replaces the first attempt's dmg instead of failing on its name");
-  assert.equal(bundle.match(/^      - (?:name: Package the app as a dmg\n {8})?if: github\.event_name == 'pull_request'$/gm)?.length, 2, "only a pull request packages and uploads the dmg");
+  assert.equal(bundle.match(/^      - (?:name: (?:Start|Finish) packaging the app as a dmg\n {8})?if: github\.event_name == 'pull_request'$/gm)?.length, 3, "only a pull request packages, joins and uploads the dmg");
+  const steps = YAML.parse(text).jobs.bundle.steps;
+  const startDmg = steps.findIndex((s) => s.name === "Start packaging the app as a dmg");
+  const prune = steps.findIndex((s) => s.name === "Prune the bundle cache");
+  const save = steps.findIndex((s) => s.uses === "./.github/actions/rust-cache-save");
+  const finishDmg = steps.findIndex((s) => s.name === "Finish packaging the app as a dmg");
+  const upload = steps.findIndex((s) => s.uses?.startsWith("actions/upload-artifact@"));
+  assert.ok(startDmg >= 0 && startDmg < prune && prune < save && save < finishDmg && finishDmg < upload, "DMG packaging overlaps with cache pruning and saving and joins before upload");
 });
 
 test("gpui.yml builds GPUI Linux once on an 8-vCPU Blacksmith runner with mold and a sticky disk, runs free shards and gates GPUI crates", () => {
@@ -1118,13 +1125,21 @@ test("Mac release shards run sync once and every release and Darwin root test ex
   const root = job.steps.find((step) => step.name === "Mac root tests");
   assert.equal(root.if, "matrix.suite != 'sync'");
   assert.equal(root.env.SUITE, "${{ matrix.suite }}");
+  const invariantsCheckout = jobs["gpui-invariants"].steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+  assert.equal(invariantsCheckout?.with?.filter, "blob:none");
+  assert.match(invariantsCheckout?.with?.["sparse-checkout"] ?? "", /\/scripts\/gpui-ux-invariants\.mjs/);
+  assert.match(invariantsCheckout?.with?.["sparse-checkout"] ?? "", /\/scripts\/release\/launch-check\.sh/);
+  assert.match(invariantsCheckout?.with?.["sparse-checkout"] ?? "", /\/scripts\/verify-packaged-features\.mjs/);
+  assert.match(invariantsCheckout?.with?.["sparse-checkout"] ?? "", /\/scripts\/verify-packaged-features-client\.c/);
+  assert.match(invariantsCheckout?.with?.["sparse-checkout"] ?? "", /\/scripts\/lib\//);
+  assert.match(invariantsCheckout?.with?.["sparse-checkout"] ?? "", /\/version\.env/);
   const files = suites.slice(1).flatMap((SUITE) => {
     const result = spawnSync("bash", ["-ec", 'node() { printf "%s\\n" "$@"; }\n' + root.run], {
       cwd: REPO, encoding: "utf8", env: { ...process.env, SUITE },
     });
     assert.equal(result.status, 0, result.stderr);
     const args = result.stdout.trim().split("\n");
-    assert.deepEqual(args.slice(0, 3), ["--no-warnings", "--test", "--test-concurrency=2"]);
+    assert.deepEqual(args.slice(0, 3), ["--no-warnings", "--test", "--test-concurrency=4"]);
     assert.ok(args.length > 3, SUITE);
     return args.slice(3);
   });
@@ -1410,10 +1425,18 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     assert.match(repoFile("scripts/release/gpui-archive.sh"), /ARDIA_WAIT_FOR_METAL[\s\S]*wait_bg metal[\s\S]*"\$gpui\/scripts\/build-gpui-macos.sh" "\$\{build_args/);
     const archive = steps.findIndex((step) => step.run?.includes("start_bg archive"));
     const verify = steps.findIndex((step) => step.run?.includes("wait_bg symbols"));
-    assert.ok(build < verify && verify < archive && archive < index("prepare-cache"));
+    assert.ok(build < archive && archive < verify && verify < index("prepare-cache"));
     assert.match(steps[verify].run, /ARDIA_METAL_STATUS_FILE[\s\S]*wait_bg metal[\s\S]*wait_bg symbols[\s\S]*wait_bg dependencies/);
     assert.equal(steps[verify].env.MATCHED, steps[fetch].env.MATCHED);
     assert.ok(build < index("prepare-cache") && index("prepare-cache") < index("enable-fast-zstd") && index("enable-fast-zstd") < index("save-gpui-cache") && index("save-gpui-cache") < index("restore-default-zstd"));
+    if (id === "build") {
+      assert.match(steps[finish].run, /wait_bg sources[\s\S]*engine\/engine-key\.sh" --platform macos > "\$prep\/engine\.key" &[\s\S]*p_times=\$![\s\S]*wait "\$p_times"/);
+      assert.equal(steps[index("enable-fast-zstd")].if, steps[index("save-gpui-cache")].if);
+    } else {
+      assert.ok(index("save-gpui-cache") < index("save-rustup-cache") && index("save-rustup-cache") < index("restore-default-zstd"));
+      assert.match(steps[index("enable-fast-zstd")].if, /steps\.gpui-cache\.outputs\.cache-hit != 'true'/);
+      assert.match(steps[index("enable-fast-zstd")].if, /steps\.rustup-cache\.outputs\.cache-hit != 'true'/);
+    }
     const prepare = steps[index("prepare-cache")];
     assert.match(prepare.run, /gpui-cache-times\.py" record "\$PORT_SHA" "\$GPUI_TARGET_DIR\/gpui-source-times\.json"\) &\s+times_pid=\$!/);
     assert.match(prepare.run, /wait "\$metal_pid"/);
@@ -1423,7 +1446,6 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     assert.match(prepare.run, /find "\$GPUI_TARGET_DIR" -maxdepth 6 -type d \\\( -name deps -o -name \.fingerprint -o -name 'gpui-\*' \\\) -prune/);
     assert.match(prepare.run, /find "\$GPUI_TARGET_DIR" -type d \\\( -name \.fingerprint -o -name 'gpui-\*' \\\) -prune -o -type f \\\( -name '\*\.d' -o -name '\*\.rcgu\.o' \\\) -exec rm -f \{\} \+/);
     assert.equal(prepare.if, steps[index("save-gpui-cache")].if);
-    assert.equal(steps[index("enable-fast-zstd")].if, steps[index("save-gpui-cache")].if);
     assert.match(steps[index("enable-fast-zstd")].run, /exec zstd -T0 -1 "\$@"/);
     assert.equal(steps[index("restore-default-zstd")].if, "always()");
     assert.match(steps[index("restore-default-zstd")].run, /rm -f "\$RUNNER_TEMP\/gpui-release-zstd\/zstdmt"/);
@@ -1433,6 +1455,13 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
       assert.ok(step.run.includes('metal-inputs.py ' + command + ' "$GPUI_TARGET_DIR/gpui-metal-inputs.sha256" --root "$GPUI_TREE" --profile "$METAL_PROFILE"'));
     }
   }
+  const uboUpload = jobs["ubo-seed"].steps.find((s) => s.uses?.startsWith("actions/upload-artifact@") && s.with?.name === "ubo-seeded");
+  assert.equal(uboUpload?.with["compression-level"], 1);
+  const gpuiJobs = YAML.parse(workflow("gpui.yml")).jobs;
+  const dmgUpload = gpuiJobs.bundle.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@") && s.with?.name?.endsWith("-macos-dmg"));
+  assert.equal(dmgUpload?.with["compression-level"], 0);
+  const macReportUpload = gpuiJobs.macos.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@") && s.with?.name === "gpui-report-macos");
+  assert.equal(macReportUpload?.with["compression-level"], 1);
 });
 
 test("Mac release builds hand each unsigned archive to its matching signing job", () => {
@@ -2023,6 +2052,38 @@ test("Linux verifies each recorded display independently and keeps both failure 
     assert.deepEqual(rows.map((row) => row.slice(1)), display === "X11"
       ? [[kind, "41"], ["reauth-tar", "43"], ["reauth-appimage", "44"]] : [[kind, "42"]]);
   }
+});
+
+test("the Linux reauth check allows a dropped question only with an engine that lacks the #13236 fix", (t) => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const { run } = jobs["gpui-verify"].steps.find((step) => step.id === "smoke");
+  const [snippet] = run.match(/^ *reauth_args=\(--package [\s\S]*?^ *fi$/m) ?? [];
+  assert.ok(snippet, "the smoke step builds reauth_args");
+  assert.match(run, /node scripts\/linux\/reauth-check\.mjs "\$\{reauth_args\[@\]\}"/);
+  const source = "engine/ardiacore-linux/src/ardia/linux";
+  assert.ok(existsSync(join(REPO, source, "ac_linux_password_check.h")));
+  const checkout = jobs["gpui-verify"].steps.find((step) => step.with?.["sparse-checkout"]).with["sparse-checkout"];
+  assert.ok(checkout.split("\n").includes("/engine/"));
+  const allows = (exact, files) => {
+    const dir = mkdtempSync(join(tmpdir(), "reauth-args-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, source), { recursive: true });
+    for (const file of files) writeFileSync(join(dir, source, file), "");
+    const result = spawnSync("bash", ["-c", `set -euo pipefail\n${snippet}\nprintf '%s\\n' "\${reauth_args[@]}"`], {
+      cwd: dir, encoding: "utf8", env: { ...process.env, ENGINE_EXACT: exact, RUNNER_TEMP: dir, reauth_package: "a b.tar.xz", format: "tar" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const args = result.stdout.trim().split("\n");
+    assert.deepEqual(args.slice(0, 4), ["--package", "a b.tar.xz", "--out", `${dir}/reauth/tar`]);
+    return args.includes("--allow-lost-answer");
+  };
+  const unfixed = ["ac_linux_password_check.h"];
+  const fixed = [...unfixed, "ac_linux_password_turn.h"];
+  assert.equal(allows("false", unfixed), true, "an older engine, before the fix");
+  assert.equal(allows("false", fixed), true, "an older engine under a commit with the fix");
+  assert.equal(allows("true", unfixed), true, "this commit's engine, before the fix");
+  assert.equal(allows("true", fixed), false, "this commit's engine, with the fix");
+  assert.equal(allows("true", []), false, "a checkout without the engine sources proves nothing");
 });
 
 function sparseSelection(t, checkout) {
@@ -5144,4 +5205,29 @@ test("Windows GPUI seeds and caches its own OS-native uBlock Origin seed", () =>
   assert.equal(x64[seedIndex].with.out_dir, "${{ runner.temp }}/gpui-ubo");
   assert.equal(x64[seedIndex].with.chrome, "${{ runner.temp }}/engine/chrome.exe");
   assert.equal(x64[seedIndex].with.save, "${{ steps.ubo.outputs.cache_hit != 'true' }}");
+});
+
+test("Linux release and verify apt caches fall back to warm verify and prior-epoch caches", () => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const relMeta = jobs["release-packages-x64"].steps.find((step) => step.id === "apt-meta");
+  const relCache = jobs["release-packages-x64"].steps.find((step) => step.id === "apt-cache");
+  assert.match(relMeta.run, /verify_key=apt-v3-ubuntu-24\.04-\$\{\{ env\.MACHINE \}\}-linux-verify-debs-\$epoch/);
+  assert.match(relMeta.run, /prev_prefix=apt-v2-ubuntu-24\.04-\$\{\{ env\.MACHINE \}\}-linux-release-\$\{\{ matrix\.lane == 'appimage' && 'deb' \|\| matrix\.lane \}\}-/);
+  assert.equal(
+    relCache.with["restore-keys"].trim(),
+    "${{ steps.apt-meta.outputs.verify_key }}\n${{ steps.apt-meta.outputs.prev_prefix }}",
+  );
+  const verifyCache = jobs["gpui-verify"].steps.find((step) => step.id === "apt-cache");
+  assert.equal(
+    verifyCache.with["restore-keys"],
+    "apt-v3-ubuntu-24.04-${{ env.MACHINE }}-linux-verify-debs-",
+  );
+  const relInstall = jobs["release-packages-x64"].steps.find((step) => step.name === "Runtime and packaging tools (release)");
+  const verifyInstall = jobs["gpui-verify"].steps.find((step) => step.id === "runtime-start");
+  for (const step of [relInstall, verifyInstall]) {
+    assert.equal(
+      step.env.ARDIA_APT_REFRESH_CACHE,
+      "${{ steps.apt-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}",
+    );
+  }
 });
