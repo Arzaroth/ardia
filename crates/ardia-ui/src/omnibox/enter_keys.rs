@@ -54,7 +54,7 @@ impl CommandPanel {
             shift: false,
             ctrl,
         };
-        if ctrl && self.queue_key(waits) {
+        if ctrl && self.queue_key(waits, cx) {
             return Outcome::Stay;
         }
         self.enter(false, false, false, ctrl, engine, cx)
