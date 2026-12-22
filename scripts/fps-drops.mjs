@@ -6,12 +6,17 @@ import { join } from "node:path";
 import { clickhouse } from "./symbols/job.mjs";
 import { telemetryEnv } from "./telemetry-env.mjs";
 
+export const visible = { missedRefreshes: 4, workMs: 33 };
+
 const usage = `node scripts/fps-drops.mjs [--data-dir DIR]
 Follow local FPS drops, slow frames and suspected dead clicks with usage sharing enabled.
 Defaults to ARDIA_DATA_DIR or the installed app. Press Ctrl+C to stop.
+Shows only visible stutters: ${visible.missedRefreshes} or more missed refreshes in one burst, or a frame with ${visible.workMs} ms or more of work.
+At most 6 of each a minute, up to 10 seconds late. A quiet screen here doesn't mean every frame was on time:
+run ardia call profile --json for totals that count every missed refresh.
 
 node scripts/fps-drops.mjs --prod
-Show one aggregate production report covering the past hour.`;
+Show one aggregate production report covering the past hour, with the same limits applied to older versions.`;
 
 const events = ["app_fps_drop", "app_slow_frame", "app_suspected_dead_click"];
 const activities = ["profile_swipe", "tab_drag", "scroll", "animation", "keyboard", "click", "pointer", "gesture", "drag", "redraw"];
@@ -44,7 +49,7 @@ function dataDir() {
 }
 
 function describe(event, props) {
-  const { window_kind, activity, target_hz, work_us, component, request_line } = props;
+  const { window_kind, activity, target_hz, work_us, component, request_line, skipped_reports } = props;
   if (event === "app_suspected_dead_click") {
     const { control, reason, attempts, wait_ms } = props;
     if (!knownClick(window_kind, control, reason) || !integer(attempts, 1, 255) || !integer(wait_ms, 1, 60000)) return;
@@ -56,6 +61,7 @@ function describe(event, props) {
     if (!components.includes(component) || !integer(request_line, 1, 1000000)) return;
     site = `  ${component} line ${request_line}`;
   }
+  if (integer(skipped_reports, 1, 1000000)) site += `  after ${skipped_reports} left out`;
   if (event === "app_slow_frame") {
     if (!work_us) return;
     return `slow frame  ${activity} ${window_kind}  work ${ms(work_us)} ms / ${(1000 / target_hz).toFixed(2)} ms at ${target_hz} Hz${site}`;
@@ -156,7 +162,7 @@ function follow(root) {
   }
   tick();
   setInterval(tick, 1000);
-  console.error("Following local FPS drops, slow frames and suspected dead clicks. Requires usage sharing and a supported build. Ctrl+C stops.");
+  console.error(`Following local FPS drops (${visible.missedRefreshes}+ missed refreshes), slow frames (${visible.workMs}+ ms of work) and suspected dead clicks, at most 6 of each frame report a minute. Requires usage sharing and a supported build. Ctrl+C stops.`);
 }
 
 async function queryProduction(sql) {
@@ -181,7 +187,8 @@ export async function production(query = queryProduction) {
       AND category IN ('${controls.join("','")}') AND detail IN ('${reasons.join("','")}'))
       OR (event IN ('app_fps_drop','app_slow_frame') AND surface IN ('${windows.join("','")}')
       AND category IN ('${activities.join("','")}') AND hz BETWEEN 10 AND 1000
-      AND (event = 'app_slow_frame' OR detail IN ('${sources.join("','")}'))))
+      AND ((event = 'app_slow_frame' AND toFloat64OrZero(properties['work_us']) >= ${visible.workMs * 1000})
+        OR (event = 'app_fps_drop' AND toFloat64OrZero(properties['missed_refreshes']) >= ${visible.missedRefreshes} AND detail IN ('${sources.join("','")}')))))
     GROUP BY event, surface, category, detail, hz, area ORDER BY count() DESC LIMIT 20 BY event`);
   const lines = [];
   for (const [event, window, category, detail, hz, count, fps, gap, work, area = "", wait = null] of rows) {
@@ -201,7 +208,7 @@ export async function production(query = queryProduction) {
       lines.push(`${category} ${window} ${detail} ${hz} Hz  ${n} bursts  median ${fps.toFixed(1)} FPS  p95 gap ${ms(gap)} ms  p95 work ${ms(work)} ms${waited}${site}`);
     }
   }
-  return lines.length ? ["Recorded production events over the last hour", ...lines].join("\n") : "No production FPS drops, slow frames or suspected dead clicks recorded in the last hour.";
+  return lines.length ? ["Recorded production events over the last hour (visible stutters only, at most 6 of each kind a minute per app)", ...lines].join("\n") : "No production FPS drops, slow frames or suspected dead clicks recorded in the last hour.";
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {

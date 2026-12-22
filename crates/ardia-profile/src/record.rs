@@ -658,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn a_120_hz_animation_that_misses_a_refresh_in_every_burst_reports_at_most_six_a_minute() {
+    fn a_120_hz_animation_that_stutters_in_every_burst_reports_at_most_six_a_minute() {
         let _guard = crate::tests::GLOBALS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -680,7 +680,7 @@ mod tests {
         let started = clock.now();
         let (mut bursts, mut times) = (0, Vec::new());
         while clock.now() - started < Duration::from_secs(180) {
-            animate(2);
+            animate(5);
             bursts += 1;
             for _ in 0..3 {
                 animate(1);
@@ -690,7 +690,7 @@ mod tests {
                 times.push(clock.now() - started);
             }
         }
-        assert!(bursts > 4_000, "{bursts}");
+        assert!(bursts > 2_000, "{bursts}");
         assert!((12..=18).contains(&times.len()), "{}", times.len());
         assert_at_most_six_in_any_minute(&times);
     }
@@ -708,7 +708,7 @@ mod tests {
         let started = clock.now();
         let (mut redraws, mut times) = (0, Vec::new());
         while clock.now() - started < Duration::from_secs(180) {
-            let work = Duration::from_millis(12);
+            let work = Duration::from_millis(40);
             cadence.submit_frame(
                 Some(budget),
                 FrameActivity::Click,
@@ -718,7 +718,7 @@ mod tests {
                 None,
             );
             redraws += 1;
-            clock.advance(Duration::from_millis(138));
+            clock.advance(Duration::from_millis(110));
             for (name, _) in take_fps_events(0) {
                 assert_eq!(name, SLOW_FRAME_EVENT);
                 times.push(clock.now() - started);
@@ -749,7 +749,7 @@ mod tests {
             );
         };
         let burst = || {
-            animate(2);
+            animate(5);
             for _ in 0..3 {
                 animate(1);
             }
@@ -773,7 +773,8 @@ mod tests {
         let next = burst();
         assert_eq!(next.len(), 1);
         assert!(!next[0].1.contains_key("skipped_reports"));
-        let work = Duration::from_millis(12);
+        cadence.end_demand();
+        let work = Duration::from_millis(40);
         cadence.submit_frame(
             Some(budget),
             FrameActivity::Click,
