@@ -2308,7 +2308,7 @@ impl TextInput {
 
     fn paste_clipboard(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(engine) = cx.try_global::<EngineClipboard>().cloned() {
-            self.paste_when_ready((engine.0)(), window, cx);
+            self.paste_from_engine(&engine, window, cx);
         } else if let Some(later) = cx.try_global::<PasteboardLater>().cloned() {
             self.paste_off_main((later.0)(), window, cx);
         } else if let Some(text) = clipboard_text(cx) {
@@ -2316,12 +2316,13 @@ impl TextInput {
         }
     }
 
-    fn paste_when_ready(
+    fn paste_from_engine(
         &mut self,
-        mut reading: futures::future::LocalBoxFuture<'static, Option<String>>,
+        engine: &EngineClipboard,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let mut reading = (engine.0)();
         let paste = move |input: &mut Self, answer, cx: &mut Context<Self>| {
             let text = engine_answer_or(answer, || clipboard_text(cx));
             if let Some(text) = text {
