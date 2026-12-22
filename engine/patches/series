@@ -195,6 +195,7 @@ chromium chromium-blink-memory-monitor-off.patch
 chromium chromium-selector-token-collector-fast-path.patch
 chromium chromium-html-fastpath-character-references.patch
 chromium chromium-viz-compositor-hang-watchdog.patch
+chromium chromium-mac-battery-read-off-main.patch mac
 chromium chromium-regexp-interpreter-fallback.patch
 chromium chromium-console-flood-limit.patch
 
