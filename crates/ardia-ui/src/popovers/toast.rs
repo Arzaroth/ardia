@@ -769,13 +769,7 @@ fn chips(c: &Chrome, toast: &Toast, focusable: bool, leaving: bool) -> Vec<AnyEl
                 .into_any_element(),
             };
             div()
-                .debug_selector(move || {
-                    if leaving {
-                        "toast-leaving-action".into()
-                    } else {
-                        "toast-action".into()
-                    }
-                })
+                .debug_selector(move || ["toast-action", "toast-faded"][leaving as usize].into())
                 .child(chip)
                 .into_any_element()
         })
