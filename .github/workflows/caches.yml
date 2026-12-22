@@ -155,7 +155,8 @@ jobs:
           --newest-only nextest-v1-Windows-X64-
           --newest-only kani-tool-v1-
           --newest-only kani-cargo-v1-
-          --newest-only pdd-kit-verus-v1-Linux-X64-
+          --drop-prefix pdd-kit-verus-v1-
+          --newest-only pdd-kit-verus-v2-Linux-X64-
           --newest-only verus-cargo-v1-Linux-X64-
           --drop-prefix linux-tools-v1-
           --main-only linux-tools-v2-main-full-
