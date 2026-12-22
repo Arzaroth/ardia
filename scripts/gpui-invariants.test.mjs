@@ -3333,6 +3333,15 @@ test("the source path guard catches slash literals and variable paths but allows
   assert.doesNotMatch("site.file().replace('\\\\', \"/\").contains(path)", rawFileMatch);
 });
 
+test("a caught GPU call catches every kind of error, since any other kind ends the app (#14034)", () => {
+  const scopes = "third_party/gpui/gpui_wgpu/src/fast/error_scopes.rs";
+  const caught = [...production(read(scopes)).matchAll(/ErrorFilter::(\w+)/g)].map(([, kind]) => kind).sort();
+  assert.deepEqual(caught, ["Internal", "OutOfMemory", "Validation"]);
+  for (const path of [...rust("third_party/gpui"), ...crateRustPaths].filter((path) => path !== scopes)) {
+    assert.doesNotMatch(read(path), /\bpush_error_scope\b/, `${path} must catch GPU errors with ErrorScopes`);
+  }
+});
+
 test("Rust files stay within 600 production lines and structs within three bool fields", () => {
   checkRustStructure(crateRustPaths, JSON.parse(read("scripts/gpui-structure-baseline.json")));
 });
@@ -5104,6 +5113,21 @@ test("sidebar docking uses the resting viewport so hover-expanded footer slots c
   assert.deepEqual(rawViewportDockCalls("fn page() { let resting = resting_list_viewport(span.viewport, slot_expansion(w, p)); dock_during(was_docked, resting - measured_room, height, folding); }"), []);
 });
 
+test("only a worker asks a folder watcher whether it is live, because the answer waits for the watcher's own queue", () => {
+  const askers = rust(app).filter((path) => !/\/(?:folder_watch|round_tests)\//.test(path) && /\.watching\(\)/.test(production(read(path))));
+  assert.deepEqual(
+    askers.sort(),
+    [`${app}/plugins/v3/host/fs.rs`, `${app}/sync_engine/folder_watch.rs`, `${app}/user_scripts/worker.rs`],
+    "move the question to the worker that owns the watcher, and let the main thread only leave a request, as sync_engine/folder_watch.rs does",
+  );
+  const sync = production(read(`${app}/sync_engine/folder_watch.rs`));
+  for (const name of ["follow_folder", "sync_coordinator", "stop"]) {
+    const body = functionBody(sync, name);
+    assert.ok(body, `SyncFolderWatch::${name} exists`);
+    assert.doesNotMatch(body, /watcher|\.follow\(|\.watch\(|\.stop\(/, `SyncFolderWatch::${name} runs on the main thread, so it only leaves a request`);
+  }
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(
@@ -5658,6 +5682,19 @@ test("the blocking animation rule rejects animated frame changes in both languag
   assert.deepEqual(blockingWindowAnimations("window.setFrame_display_animate(frame, false, std::cmp::max(false, true));"), []);
 });
 
+test("a save dialog whose window closes asks again, and no popover covers a dialog (#14015)", () => {
+  const bridge = withoutComments(read("crates/ardia-engine/src/macos/bridge.mm"));
+  const panels = bridge.slice(bridge.indexOf("int gOwnPanels"), bridge.lastIndexOf("namespace guard {"));
+  assert.match(panels, /if \(!Answered\(panel, window, &response\)\)\s*return kept_panels::Begin\(panel, window, handler, PanelDesk\(\),/);
+  assert.equal(panels.match(/\boriginal\(panel, sheet,/g)?.length, 1, "AppKit's sheet call runs only inside kept_panels::Begin");
+  assert.match(panels, /Desk PanelDesk\(\)[\s\S]*core\.activeProfile\)\s*return kept_panels::Session\{ProfileIdent\(core\.activeProfile\), bool\(core\.activeProfile\.offTheRecord\)\};[\s\S]*return kept_panels::Session\{\};/, "each window names its session, and an unknown one stays unknown");
+  const kept = withoutComments(read("crates/ardia-engine/src/macos/sheets/kept_panels.mm"));
+  assert.match(kept, /if \(!MayAskAgain\(question\.session, desk\)\) return;/, "a private dialog never outlives its session or reopens outside it");
+  assert.match(kept, /Dismiss\(panel\);[\s\S]*AskAgain\(question, panel, parent, desk\)[\s\S]*watch\(NSWindowWillCloseNotification, recover\);[\s\S]*watch\(NSWindowDidEndSheetNotification[\s\S]*recover\(\)/);
+  const popovers = withoutComments(read("crates/ardia-app/swift/popovers/Popovers.swift"));
+  assert.match(popovers, /anchorWindow\.sheetParent == nil, anchorWindow\.attachedSheet == nil,[\s\S]*?else \{\s*Self\.send\("closed"/);
+});
+
 test("opening or closing a sheet never spins AppKit's slide animation on the main thread", () => {
   const bridge = withoutComments(read("crates/ardia-engine/src/macos/bridge.mm"));
   const install = bridge.slice(bridge.indexOf('extern "C" ArdiaBridgeStatus ardia_bridge_install(const ArdiaBridgeHost *host) {'));
@@ -5757,6 +5794,20 @@ function checkProfiledLaunches(source) {
   assert.match(body(events, "handle_size_move_loop"), /main_loop::modal_loop_entered\s*\(/, "entering a native size/move or menu loop must hand turn accounting to the messages it runs");
   assert.match(body(events, "handle_size_move_loop_exit"), /main_loop::modal_loop_exited\s*\(/, "leaving a native modal loop must restore the turns outside it");
 }
+
+function checkReturnedChoicesAtQuit(source) {
+  const quit = functionBody(production(source), "persist_and_stop_by") ?? "";
+  const again = quit.search(/save_returned_choices_by\(coordinator, deadline\)/);
+  assert.ok(quit.search(/stop_before_returned_choices_by\(/) >= 0 && again > quit.search(/end_state_files_by\(/) && again < quit.search(/\.close_files_by\(/), "a quit must try the sync choices the disk refused once more, after the other saves and before the folder closes, or they are lost (#14051)");
+  assert.match(quit, /\.and\(returned_choices\)/, "a sync choice refused twice must count as a failed save at quit (#14051)");
+}
+
+test("a quit tries refused sync choices once more before the folder closes (#14051)", () => {
+  const source = read(`${app}/boot/shutdown.rs`);
+  checkReturnedChoicesAtQuit(source);
+  assert.throws(() => checkReturnedChoicesAtQuit(source.replace("save_returned_choices_by(coordinator, deadline)", "Settled::DONE")), assert.AssertionError);
+  assert.throws(() => checkReturnedChoicesAtQuit(source.replace(".and(returned_choices)", "")), assert.AssertionError);
+});
 
 test("every desktop launch starts profiling and attached loops report their turns", () => {
   checkProfiledLaunches(read);
