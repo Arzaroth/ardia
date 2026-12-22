@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const reachConfig = join(root, "tools/lint-rules/reach-sgconfig.yml");
 const allowPath = "tools/lint-rules/reach-allow.txt";
-const rootName = /^(render|render_root|isPublic(\w+_)?window(_\w+)?)$/;
+const rootName = /^(render|render_root|open_(\w+_)?window(_\w+)?)$/;
 const uiParameter = /^&\s*(?:'\w+\s+)?(?:mut\s+)?(?:gpui::)?(?:App|Window|Context<.*>)$/s;
 const hostImplementation = "crates/ardia-app/src/coordinator/ui_host.rs";
 const mainThreadType = "crates/ardia-app#AppCoordinator";
@@ -141,14 +141,7 @@ function chainStart(text, end) {
   for (;;) {
     at = backOver(spaceOrTry, text, at);
     if (text[at - 1] === ")" || text[at - 1] === "]") {
-      let depth = 0;
-      do {
-        at -= 1;
-        if (text[at] === '"') while (at > 0 && !(text[at - 1] === '"' && text[at - 2] !== "\\")) at -= 1;
-        if (text[at] === '"') at -= 1;
-        if (")]}".includes(text[at])) depth += 1;
-        else if ("([{".includes(text[at])) depth -= 1;
-      } while (at > 0 && depth > 0);
+      at = openOf(text, at - 1);
       if (/[\w>]/.test(text[at - 1] ?? "")) continue;
     }
     if (text[at - 1] === ">") {
@@ -727,10 +720,12 @@ function reallyBlocks(workspace, fn, site, call) {
   if (call.background || /^\s*\.await\b/.test(entry.text.slice(site.end, site.end + 40))) return false;
   const receiver = workspace.receiver(call);
   if (receiver === null) return true;
-  const bound = boundText(fn, entry.text.slice(...receiver).trim(), call.start);
-  if (/^is_(file|dir|symlink)$/.test(call.name)) return !/metadata|Metadata|file_type|FileType|\bmeta\b/.test(bound);
+  const bound = boundText(fn, entry.text.slice(...receiver).trim(), call.start).replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  if (/^is_(file|dir|symlink)$/.test(call.name)) return !/metadata\(|Metadata\b|file_type\(|FileType\b|^(?:[\w.]*\.)?(?:meta|metadata|file_type)\b(?!\()/.test(bound);
   if (/^(status|output)$/.test(call.name)) return /Command|\b(cmd|command)\b/.test(bound);
-  return call.name !== "open";
+  if (call.name !== "open") return true;
+  const builder = entry.callByEnd.get(openOf(entry.text, receiver[1] - 1));
+  return /options/i.test(bound) || Boolean(builder && workspace.targets(builder).some((target) => /\bOpenOptions\b/.test(target.returns)));
 }
 
 function blockingSites(workspace, reached) {
@@ -744,7 +739,7 @@ function blockingSites(workspace, reached) {
       const chain = [];
       for (let step = hit, line = fn.line; step; line = step.line, step = step.via) chain.unshift(`${step.fn.name} (${step.fn.file}:${line})`);
       const text = entry.text.slice(site.start, site.end).split("\n")[0].trim();
-      lookup(groups, `${fn.file}::${fn.name}`, () => []).push({ file: fn.file, line: call.line, call: text, name: /^(new|options)$/.test(call.name) && /OpenOptions|File::/.test(text) ? "open" : call.name, function: fn.name, chain });
+      lookup(groups, `${fn.file}::${fn.name}`, () => []).push({ file: fn.file, line: call.line, call: text, name: call.name, function: fn.name, chain });
     }
   }
   return groups;

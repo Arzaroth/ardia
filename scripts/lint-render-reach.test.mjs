@@ -57,6 +57,10 @@ test("blind spot: coordinator methods run on the main thread though they take no
   finds({ [`${app}/history.rs`]: `use crate::coordinator::AppCoordinator;\nimpl AppCoordinator {\n    pub(crate) fn restore(&self) { ${reads} }\n}\n`, [`${app}/coordinator.rs`]: coordinator("") }, ["restore"]);
 });
 
+test("functions that draw or open a window are starting points by name alone", () => {
+  finds({ [`${app}/window.rs`]: `fn render() { drawn() }\nfn render_root() { drawn_root() }\nfn open_settings_window() { opened() }\nfn reopen_window_later() { missed() }\nfn drawn() { ${reads} }\nfn drawn_root() { ${reads} }\nfn opened() { ${reads} }\nfn missed() { ${reads} }\n` }, ["drawn", "drawn_root", "opened"]);
+});
+
 test("blind spot: methods are followed on fields, parameters, variables, closure and match bindings, and returned values", () => {
   finds({
     [`${app}/manager.rs`]: `pub struct Manager;\npub struct Other;\nimpl Manager {\n    pub fn field(&self) { ${reads} }\n    pub fn parameter(&self) { ${reads} }\n    pub fn variable(&self) { ${reads} }\n    pub fn returned(&self) { ${reads} }\n    pub fn borrowed(&self) { ${reads} }\n    pub fn matched(&self) { ${reads} }\n    pub fn load(&self) { ${reads} }\n}\nimpl Other {\n    pub fn load(&self) {}\n    pub fn borrowed(&self) {}\n    pub fn matched(&self) {}\n}\n`,
@@ -131,10 +135,15 @@ fn checked(cx: &mut App) {
     found.is_dir();
     entry.file_type().is_symlink();
 }
+fn named(cx: &mut App) { Path::new("metadata.json").is_file(); }
+fn builds(cx: &mut App) {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+}
 `,
-  }, ["checked"]);
-  const { findings } = check({ [`${app}/quiet.rs`]: `fn checked(cx: &mut App) {\n    let found = std::fs::metadata("a").ok();\n    found.is_file();\n    std::fs::OpenOptions::new().read(true).open("a");\n}\n` });
-  assert.deepEqual(findings.map((finding) => finding.name), ["metadata", "open"]);
+  }, ["checked", "named"]);
+  const { findings } = check({ [`${app}/quiet.rs`]: `fn checked(cx: &mut App) {\n    let found = std::fs::metadata("a").ok();\n    found.is_file();\n    std::fs::OpenOptions::new().read(true).open("a");\n    let mut options = std::fs::OpenOptions::new();\n    options.open("b");\n    options.open("c");\n    private_file().open("d");\n}\nfn private_file() -> std::fs::OpenOptions { todo() }\n` });
+  assert.deepEqual(findings.map((finding) => finding.name), ["metadata", "open", "open", "open", "open"]);
 });
 
 test("guard: work handed to another thread is not main-thread work", () => {
@@ -153,6 +162,7 @@ test("guard: work handed to another thread is not main-thread work", () => {
         cx.background_spawn(async move { slow() });
     }`) + `fn slow() { ${reads} }\n`,
   }, []);
+  finds({ [`${app}/worker.rs`]: `fn on_click(cx: &mut App) {\n    let executor = cx.foreground_executor().clone();\n    executor.spawn(async move { ${reads} });\n}\n` }, ["on_click"]);
   finds({
     [`${app}/worker.rs`]: coordinator(`    fn on_both(&self) { ${reads} }\n    fn starts(&self) {\n        std::thread::spawn(move || self.on_both());\n        self.on_both();\n    }`),
   }, ["on_both"]);

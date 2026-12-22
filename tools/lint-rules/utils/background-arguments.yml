@@ -11,7 +11,6 @@ rule:
           any:
             - regex: background_spawn$
             - regex: background_executor\(\)\s*\.spawn(_with_priority)?$
-            - regex: \bexecutor\s*\.spawn(_with_priority)?$
             - regex: (^|::)thread::spawn$
             - regex: thread::Builder[\s\S]*\.spawn$
             - regex: \.spawn_scoped$
