@@ -58,6 +58,7 @@ pub enum MockCall {
     WakeIfSleeping(EngineTabId),
     AdoptOffer(EngineWindowId, String),
     RefuseOffer(String),
+    PagesPeekingOtherSites(Vec<EngineTabId>),
     LinkKeys {
         peek: String,
         split: String,
@@ -1235,6 +1236,11 @@ impl BrowserEngine for MockBrowserEngine {
         })
     }
 
+    fn set_pages_peeking_other_sites(&self, pages: &[EngineTabId]) -> EngineResult<()> {
+        self.record(MockCall::PagesPeekingOtherSites(pages.to_vec()));
+        Ok(())
+    }
+
     fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
         let mut state = self.state.lock();
         let tabs_open = state.tabs.len();
@@ -1247,11 +1253,8 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn set_page_script(&self, script: Option<&str>) -> EngineResult<()> {
-        let mut state = self.state.lock();
-        state.page_script = script.map(str::to_owned);
-        state
-            .calls
-            .push(MockCall::PageScript(script.map(str::to_owned)));
+        self.state.lock().page_script = script.map(str::to_owned);
+        self.record(MockCall::PageScript(script.map(str::to_owned)));
         Ok(())
     }
 
