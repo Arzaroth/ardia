@@ -10,13 +10,13 @@ Works on a bare Ubuntu 22.04 or later (x64 or arm64): installs what it needs, do
 and runs every case at once under Xvfb. The app runs as a throwaway user, with its own unlocked
 keyring, in a network namespace that has only a loopback address, so nothing can reach the real collector. It gets a local receiver instead. Without that namespace it refuses to run.
 
-  --version V    the release to test                  --app DIR      test an unpacked build instead of downloading
+  --version V    the published release to test
   --out DIR      where the results go (default ./crash-report-results)
   --patience SECS  how long a start or a report may take (default 90)
   --repeat N     runs of each case (default 2)        --settle SECS  how long "no report" is watched (default 60)
   --cases A,B    only these cases                     --no-install   skip apt
   --setuid-sandbox  leave out the AppArmor profile an install adds, so Ubuntu 24.04 falls back to the older sandbox
-                    and make its sandbox helper setuid root. Only for a published release, never with --app
+                    and make the sandbox helper of the release setuid root
                     (known gap: a page crash leaves no dump there, so the page case fails, #14135)
 
 Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page crashes itself), off (sharing off gives
@@ -87,7 +87,7 @@ allow_user_namespaces() {
 }
 
 main() {
-  local app="" out="$PWD/crash-report-results" install=1 launcher older_sandbox=0
+  local out="$PWD/crash-report-results" install=1 launcher older_sandbox=0
   version="" work="" account="" profile="" driver=""
   local pass=()
   while [ $# -gt 0 ]; do
@@ -95,19 +95,17 @@ main() {
       -h | --help) echo "$HELP"; exit 0 ;;
       --no-install) install=0; shift; continue ;;
       --setuid-sandbox) older_sandbox=1; shift; continue ;;
-      --version | --app | --out | --repeat | --settle | --patience | --cases) [ $# -gt 1 ] || die "$1 needs a value" ;;
+      --version | --out | --repeat | --settle | --patience | --cases) [ $# -gt 1 ] || die "$1 needs a value" ;;
       *) die "unknown option $1 (--help)" ;;
     esac
     case "$1" in
       --version) version=$2 ;;
-      --app) app=$2 ;;
       --out) out=$2 ;;
       *) pass+=("$1" "$2") ;;
     esac
     shift 2
   done
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]+)?$ ]] || die "--version needs a release such as 0.2.53-nightly.5"
-  if [ "$older_sandbox" = 1 ] && [ -n "$app" ]; then die "--setuid-sandbox runs a file of the build as root, so it takes only a published release, not --app"; fi
   [ "$(uname -s)" = Linux ] || die "this needs Linux"
   [ "$EUID" = 0 ] || die "run it with sudo: it needs a network namespace and a throwaway user"
   [ "$(df -Pk /var/tmp | awk 'NR==2 {print $4}')" -gt 4000000 ] || die "needs 4 GB free in /var/tmp"
@@ -116,10 +114,10 @@ main() {
   touch "$work/.made-by-crash-report-test"
   chmod 755 "$work"
   if [ "$install" = 1 ]; then echo "Installing packages…"; install_packages; fi
-  if [ -z "$app" ]; then echo "Downloading $version…"; download; else cp -a "$app" "$work/app"; fi
+  echo "Downloading $version…"
+  download
   launcher=$(find "$work/app" -type f -name ardia-launch | awk 'NR == 1')
   [ -n "$launcher" ] || die "no ardia-launch in the package"
-  [[ "$launcher" =~ ^[A-Za-z0-9._/-]+$ ]] || die "the build's folders have names this script doesn't take"
   chown -R root:root "$work/app"
   if [ "$older_sandbox" = 0 ]; then allow_user_namespaces; else chmod 4755 "$(dirname "$launcher")/chrome-sandbox"; fi
   local candidate="ardiacrash$RANDOM$RANDOM"

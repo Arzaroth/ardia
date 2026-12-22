@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,17 +120,23 @@ if state["sharing"] and bug != "forgets":
 pause()
 `;
 
-function runFake(t, bug, cases, folder = "lib") {
+function runFake(t, bug, cases) {
   const dir = mkdtempSync(join(tmpdir(), "ardia-crash-fake-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const app = join(dir, "build", folder, "ardia");
+  const app = join(dir, "build/lib/ardia");
   mkdirSync(app, { recursive: true });
   writeFileSync(join(app, "ardia"), FAKE);
   writeFileSync(join(app, "ardia-launch"), '#!/usr/bin/env bash\nexec "$(dirname "$0")/ardia" "$@"\n');
   writeFileSync(join(app, "bug"), bug);
   for (const name of ["ardia", "ardia-launch"]) chmodSync(join(app, name), 0o755);
+  const release = join(dir, `Ardia-9.9.9-linux-${process.arch}.tar.xz`);
+  assert.equal(spawnSync("tar", ["-cJf", release, "-C", join(dir, "build"), "."]).status, 0);
+  writeFileSync(`${release}.sha256`, createHash("sha256").update(readFileSync(release)).digest("hex"));
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "bin/curl"), `#!/usr/bin/env bash\nwhile [ $# -gt 1 ]; do if [ "$1" = -o ]; then to=$2; fi; shift; done\ncp "${dir}/$(basename "$1")" "$to"\n`);
+  chmodSync(join(dir, "bin/curl"), 0o755);
   const out = join(dir, "out");
-  const args = ["-n", "bash", script, "--version", "9.9.9", "--app", join(dir, "build"), "--out", out, "--no-install", "--repeat", "1", "--settle", "2", "--patience", "20", "--cases", cases];
+  const args = ["-n", "env", `PATH=${join(dir, "bin")}:${process.env.PATH}`, "bash", script, "--version", "9.9.9", "--out", out, "--no-install", "--repeat", "1", "--settle", "2", "--patience", "20", "--cases", cases];
   return new Promise((resolve) => {
     const child = spawn("sudo", args, { stdio: ["ignore", "pipe", "pipe"] });
     let text = "";
@@ -144,14 +151,14 @@ function runFake(t, bug, cases, folder = "lib") {
 test("the help and the refusals work anywhere", () => {
   const run = (...args) => spawnSync("bash", [script, ...args], { encoding: "utf8" });
   assert.match(run("--help").stdout, /sudo bash crash-report-test\.sh --version/);
-  for (const [args, problem] of [[[], /--version needs/], [["--version", "1.2.3; id"], /--version needs/], [["--nope"], /unknown option/], [["--version"], /needs a value/], [["--version", "0.2.53", "--app", "/tmp", "--setuid-sandbox"], /only a published release/]]) {
+  for (const [args, problem] of [[[], /--version needs/], [["--version", "1.2.3; id"], /--version needs/], [["--nope"], /unknown option/], [["--version"], /needs a value/]]) {
     const refused = run(...args);
     assert.equal(refused.status, 2);
     assert.match(refused.stderr, problem);
   }
 });
 
-test("root never reads the settings a tested build can replace", () => {
+test("root never reads the settings the app can replace", () => {
   assert.doesNotMatch(readFileSync(script, "utf8"), /open\(f"\{(?:path|self\.home|lab\.home)\}[^"]*\.json"\)/);
 });
 
@@ -166,13 +173,7 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     assert.match(text, /Hosts looked up with sharing off: updates\.example\.com\n/);
   });
 
-  test("a build whose folder name could be read as a command is refused", async (t) => {
-    const { status, text } = await runFake(t, "none", "on", "lib|;e  #");
-    assert.equal(status, 2, text);
-    assert.match(text, /names this script doesn't take/);
-  });
-
-  test("a build that plants a link where its next folder goes gets nothing of root's", async (t) => {
+  test("an app that plants a link where its next folder goes gets nothing of root's", async (t) => {
     const target = join("/var/tmp", `ardia-planted-${process.pid}`);
     assert.equal(spawnSync("sudo", ["-n", "mkdir", "-m", "755", target]).status, 0);
     t.after(() => spawnSync("sudo", ["-n", "rm", "-r", target]));
