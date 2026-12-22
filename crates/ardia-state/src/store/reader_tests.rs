@@ -30,8 +30,10 @@ fn new_tab(window: WindowId) -> Action {
 fn a_save_finishes_while_a_commit_holds_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    store.hold_saves();
     open_window(&store);
     let committing = store.shared.committing.lock();
+    store.release_saves();
     let saved = store.flush(GIVE_UP);
     drop(committing);
     assert!(saved, "the save thread waited for the commit to end");

@@ -93,6 +93,7 @@ mod tests {
                 let _ = resume.recv();
             }
         });
+        store.hold_saves();
         store.dispatch(upsert("other", 1.0)).unwrap();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
@@ -100,6 +101,7 @@ mod tests {
         let ticking = Arc::clone(&store);
         let tick = std::thread::spawn(move || ticking.dispatch(upsert("live", 2.0)).map(|_| ()));
         entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        store.release_saves();
         let saved = store.flush(Duration::from_secs(30));
         let during = saved_received(dir.path(), "live");
         drop(resume_tx);
