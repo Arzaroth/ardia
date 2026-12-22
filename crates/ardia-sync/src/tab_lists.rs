@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::adapters::CycleContext;
 use crate::adapters::pinned::open_tabs::{
-    OPEN_TAB, OPEN_TABS_ON, cleaned_up_here, local_open_tabs, newly_cleaned_up, open_tabs_on,
+    OPEN_TAB, OPEN_TABS_ON, cleaned_up_here, newly_cleaned_up, open_tabs_on,
 };
 use crate::store::migrate::patch_value;
 use crate::{AFTER_EDIT_MS, SyncEngine};
@@ -154,12 +154,18 @@ pub fn settle(cx: &CycleContext, profile: &ProfileId, state: &ScopeState, tabs_s
         keys.extend(aged_out.map(|(_, key)| key.clone()));
     }
     if !keys.is_empty() {
-        let held = local_open_tabs(&s, profile).held;
+        for tab in s.tabs.values().filter(|t| t.profile_id == *profile) {
+            keys.shift_remove(tab.pin_key());
+        }
+        let parked = s.persisted.parked_pins.get(profile);
+        for pin in parked.into_iter().flat_map(|parked| &parked.tabs) {
+            keys.shift_remove(&pin.id);
+        }
         keys.retain(|key| {
             let may_have_a_record = tabs_sync
                 || !state.joined
                 || state.records.contains_key(&format!("{OPEN_TAB}{key}"));
-            may_have_a_record && !held.contains(key) && !really_closed(state, key)
+            may_have_a_record && !really_closed(state, key)
         });
     }
     if !keys.is_empty() || was.contains_key(profile.as_str()) {
@@ -176,7 +182,11 @@ pub fn kept_away(cx: &CycleContext, profile: &ProfileId) -> HashSet<String> {
 
 impl SyncEngine {
     pub fn note_cleaned_tabs(&self, prev: &BrowserState, next: &BrowserState) {
-        if !self.quitting.load(Ordering::Acquire) && note(&mut self.doc.lock(), prev, next) {
+        let lists_unchanged = Arc::ptr_eq(&prev.closed, &next.closed);
+        if lists_unchanged || self.quitting.load(Ordering::Acquire) {
+            return;
+        }
+        if note(&mut self.doc.lock(), prev, next) {
             self.schedule(Duration::from_millis(AFTER_EDIT_MS));
         }
     }
