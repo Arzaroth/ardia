@@ -212,7 +212,7 @@ public struct BrowsingRoot: View {
     PageStrip(pager: pager, line: line, index: index, corner: geometry.insets.displayCorner?.radius ?? 0) { core, isCurrent in
       let slotTab = isCurrent ? tab : session.existingTab(core.id)
       ZStack {
-        PageSlot(core: core, tab: slotTab, isCurrent: isCurrent, snapshots: session.snapshots, topInset: safeTop, bottomInset: bottomInset)
+        PageSlot(core: core, tab: slotTab, isCurrent: isCurrent, snapshots: session.snapshots, topInset: safeTop, bottomInset: bottomInset, holdsInsets: isMovingToOrFromDeck)
         if let slotTab {
           if #unavailable(iOS 26) {
             PageStatusBand(page: slotTab.state, height: safeTop)
@@ -277,6 +277,11 @@ public struct BrowsingRoot: View {
     case .landingInDeck, .openingCard: return true
     case .idle, .pulling, .returningToPage: return false
     }
+  }
+
+  private var isMovingToOrFromDeck: Bool {
+    guard let phase = deckTransition?.phase else { return false }
+    return phase != .idle
   }
 
   private var isDeckOpening: Bool {

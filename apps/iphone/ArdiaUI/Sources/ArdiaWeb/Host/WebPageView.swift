@@ -8,12 +8,14 @@ public struct WebPageView: UIViewRepresentable {
   let webView: WKWebView?
   let topInset: CGFloat
   let bottomInset: CGFloat
+  let holdsInsets: Bool
 
-  public init(tab: WebTab, topInset: CGFloat, bottomInset: CGFloat) {
+  public init(tab: WebTab, topInset: CGFloat, bottomInset: CGFloat, holdsInsets: Bool = false) {
     self.tab = tab
     webView = tab.state.isFloatingVideo ? nil : tab.webView
     self.topInset = topInset
     self.bottomInset = bottomInset
+    self.holdsInsets = holdsInsets
   }
 
   public func makeUIView(context: Context) -> PageContainerView {
@@ -23,7 +25,7 @@ public struct WebPageView: UIViewRepresentable {
   public func updateUIView(_ container: PageContainerView, context: Context) {
     let page = tab.state.isFloatingVideo ? nil : webView
     container.host(page, tab: tab)
-    if tab.pageContainer === container { tab.setInsets(top: topInset, bottom: bottomInset) }
+    if tab.pageContainer === container { tab.setInsets(top: topInset, bottom: bottomInset, held: holdsInsets) }
   }
 
   public static func dismantleUIView(_ container: PageContainerView, coordinator: ()) {
