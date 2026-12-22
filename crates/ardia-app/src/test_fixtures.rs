@@ -32,7 +32,10 @@ impl AppThreads {
             }
             self.0.tick(false);
         }
-        Err(waiting())
+        match waiting() {
+            0 => Ok(()),
+            left => Err(left),
+        }
     }
 }
 
