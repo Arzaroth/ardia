@@ -103,6 +103,15 @@ frame, the signal or exception code, the kind of process, its uptime, version an
 memory, folders or an unknown library's name. macOS keeps every copy's crash reports in one folder for the user, so there
 a report is matched to the app by its path and version, which can't tell two running copies apart (#13316).
 
+## What a freeze report says
+
+With sharing on, a freeze of 0.4 seconds or more sends one `app_freeze` event. What held the main thread is two words
+from fixed lists, `wait` (such as `lock`, `file` or `ipc`) and `cause` (such as `file_panel` or `window_server`), plus
+percentages and counts. The lists are in `crates/ardia-profile/src/freeze/cause.rs`, and a test fails when a value isn't
+described in `crates/ardia-telemetry/port-fields.json`. On a Mac Ardia works them out from the names of the macOS
+functions it was stopped in. Those names stay on the Mac, as do file names, other programs' names and anything on the
+stack: what's sent is offsets into Ardia, its engine and macOS. With sharing off nothing is sent, then or later.
+
 ## Hosts named in the source that Ardia doesn't contact
 
 Pages, links and patterns: Ardia opens these only as pages you navigate to, or matches them as text.

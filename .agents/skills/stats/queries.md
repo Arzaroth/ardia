@@ -176,7 +176,7 @@ GROUP BY ALL ORDER BY reports DESC;
 -- New exceptions, site and app (last 24 h), grouped by type and message
 SELECT if(APP, 'app', 'site') AS where, properties['$exception_types'] AS type,
        substring(properties['$exception_values'], 1, 120) AS message,
-       if(properties['crashed_version'] != '', properties['crashed_version'], properties['$app_version']) AS app_version,
+       multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', properties['$app_version']) AS app_version,
        count(), uniqExact(distinct_id), max(timestamp)
 FROM telemetry.events WHERE event = '$exception' AND (SITE OR APP) AND timestamp > now() - INTERVAL 24 HOUR
 GROUP BY where, type, message, app_version ORDER BY 5 DESC LIMIT 30;
