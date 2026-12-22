@@ -357,6 +357,7 @@ public final class SyncCoordinator {
 
   private func activate(_ client: SyncClient, cached: CachedSyncView, folder: CoordinatedSyncFolder?) async {
     session = client
+    if isForeground { client.session.watchChanges() }
     use(folder)
     if case .read(let snapshot) = cached {
       apply(view: snapshot.view, syncedAtMs: snapshot.syncedAtMs)
@@ -365,8 +366,14 @@ public final class SyncCoordinator {
     await cycleNow()
   }
 
+  private func dropSession() {
+    session?.session.stopWatching()
+    session = nil
+  }
+
   public func sceneBecameActive() {
     isForeground = true
+    session?.session.watchChanges()
     watchFolder()
     Task { await cycleNow() }
     foregroundTimer?.cancel()
@@ -381,6 +388,7 @@ public final class SyncCoordinator {
 
   public func sceneEnteredBackground() {
     isForeground = false
+    session?.session.stopWatching()
     folder?.watcher.stop()
     folderSettling?.cancel()
     folderSettling = nil
@@ -707,6 +715,7 @@ public final class SyncCoordinator {
     case .syncStatusChanged(let status, _, let pending):
       self.pending = pending
       if status == .unavailable, case .ok = health { health = .offline }
+    case .syncChangesWaiting where isForeground: Task { await cycleNow() }
     default: break
     }
   }
@@ -916,7 +925,7 @@ public final class SyncCoordinator {
         },
         forgetLocally: forgetRelayLocally)
       guard stopped else {
-        if self.pairing?.relayStop != nil { session = nil }
+        if self.pairing?.relayStop != nil { dropSession() }
         health = pairing.relayOrigin == SyncRelay.origin ? .offline : .needsReset
         return false
       }
@@ -936,7 +945,7 @@ public final class SyncCoordinator {
         secrets.remove(deviceId: pairing.deviceId)
       }
     }
-    session = nil
+    dropSession()
     use(nil)
     self.pairing = nil
     pending = 0

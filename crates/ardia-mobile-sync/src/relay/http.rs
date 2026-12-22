@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use super::{MAX_BLOB, RelayRefusal, invalid};
+use super::{LiveRelay, MAX_BLOB, RelayRefusal, invalid};
 use crate::{FolderError, SyncError};
 
 pub fn checked_origin(origin: &str) -> Result<String, SyncError> {
@@ -36,6 +36,22 @@ pub(super) struct Http {
     pub(super) device_id: String,
     signing_key: SigningKey,
     entitlement: Option<HeaderValue>,
+}
+
+pub(super) fn signed(
+    key: &SigningKey,
+    method: &str,
+    path: &str,
+    hash: &str,
+) -> Result<(String, String), FolderError> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| FolderError::Io("Check this device’s clock.".into()))?
+        .as_millis()
+        .to_string();
+    let canonical = format!("{method}\n{path}\n{timestamp}\n{hash}");
+    let signature = URL_SAFE_NO_PAD.encode(key.sign(canonical.as_bytes()).to_bytes());
+    Ok((timestamp, signature))
 }
 
 pub(super) struct Reply {
@@ -132,6 +148,10 @@ impl Http {
         })
     }
 
+    pub fn live(&self) -> LiveRelay {
+        LiveRelay::new(&self.base, &self.device_id, self.signing_key.clone())
+    }
+
     pub fn request(
         &mut self,
         method: &Method,
@@ -178,20 +198,14 @@ impl Http {
         limit: u64,
     ) -> Result<Reply, FolderError> {
         let url = Url::parse(&format!("{}/{path}", self.base)).map_err(|_| invalid())?;
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| FolderError::Io("Check this device’s clock.".into()))?
-            .as_millis();
         let hash = digest(body);
-        let canonical = format!("{method}\n{}\n{timestamp}\n{hash}", url.path());
-        let signature =
-            URL_SAFE_NO_PAD.encode(self.signing_key.sign(canonical.as_bytes()).to_bytes());
+        let (timestamp, signature) = signed(&self.signing_key, method.as_str(), url.path(), &hash)?;
         let mut request = self
             .client
             .request(method.clone(), url)
             .timeout(Duration::from_secs(12))
             .header("x-ardia-device", &self.device_id)
-            .header("x-ardia-timestamp", timestamp.to_string())
+            .header("x-ardia-timestamp", timestamp)
             .header("x-ardia-signature", signature);
         if let Some(token) = &self.entitlement {
             request = request.header("x-ardia-entitlement", token);

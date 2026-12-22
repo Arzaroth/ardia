@@ -146,6 +146,7 @@ class AndroidSync(
     private var renaming: Job? = null
     private var pendingApproval: Job? = null
     private var foregroundTimer: Job? = null
+    private var isForeground = false
     private var events: Job? = null
     private var fetchedDue: List<String> = emptyList()
 
@@ -181,6 +182,8 @@ class AndroidSync(
     }
 
     fun foregrounded() {
+        isForeground = true
+        session?.watchChanges()
         scope.launch {
             if (session == null) start()
             cycleNow()
@@ -199,6 +202,8 @@ class AndroidSync(
     }
 
     fun backgrounded() {
+        isForeground = false
+        session?.stopWatching()
         foregroundTimer?.cancel()
         foregroundTimer = null
         scope.launch {
@@ -701,6 +706,7 @@ class AndroidSync(
                         val health = if (event.status == ChainStatus.UNAVAILABLE && current.health is SyncHealth.Ok) SyncHealth.Offline else current.health
                         current.copy(pending = event.pending, health = health)
                     }
+                    is CoreEvent.SyncChangesWaiting -> if (isForeground) launch { cycleNow() }
                     else -> Unit
                 }
             }
@@ -742,6 +748,7 @@ class AndroidSync(
             closeSession()
             began = started.session
             session = started.session
+            if (isForeground) started.session.watchChanges()
             folder = opened
             if (stateFlow.value.stopping) return
             val cached = started.cached
@@ -1196,7 +1203,10 @@ class AndroidSync(
         val closing = session
         session = null
         folder = null
-        closing?.let { runCatching { it.close() } }
+        closing?.let {
+            it.stopWatching()
+            runCatching { it.close() }
+        }
     }
 
     private fun healthFor(error: CoreException, current: SyncTransport?): SyncHealth? = when (error) {

@@ -329,6 +329,183 @@ fn catch_up_never_retries_without_a_cursor_and_only_a_complete_pull_advances_it(
     assert_eq!(cursors, ["7", "7", "7", "8"]);
 }
 
+fn compacted(snapshot: &str, floor: u64, head: u64, ops: &[Value]) -> (u16, Vec<u8>) {
+    json_reply(
+        200,
+        &json!({
+            "log_epoch": 3, "head_seq": head, "floor_seq": floor, "snapshot_id": snapshot,
+            "has_more": false, "ops": ops,
+        }),
+    )
+}
+
+#[test]
+fn a_later_listing_asks_only_for_newer_changes_and_keeps_the_earlier_files() {
+    let keys = SyncKeys::from_entropy(&ROOT).unwrap();
+    let scope = keys.scope_tag("app");
+    let dir = format!("{}/{scope}", keys.chain_tag());
+    let third = "c".repeat(26);
+    let newer = json_reply(
+        200,
+        &json!({
+            "log_epoch": 3, "head_seq": 9, "floor_seq": 0, "has_more": false,
+            "ops": [op(9, SECOND, b"new", true)],
+        }),
+    );
+    let (folder, received) = relay(vec![
+        hello(&scope),
+        page(&[op(7, FIRST, b"old", true)], false),
+        newer,
+        (200, b"old".to_vec()),
+        compacted(&third, 9, 9, &[]),
+        compacted(&third, 9, 9, &[]),
+        compacted(&third, 9, 9, &[]),
+    ]);
+    let names = |entries: Vec<ardia_mobile_sync::FolderEntry>| -> Vec<String> {
+        entries.into_iter().map(|entry| entry.name).collect()
+    };
+    let file = |id: &str| format!("{id}.nns");
+    assert_eq!(names(folder.list(&dir).unwrap()), [file(FIRST)]);
+    assert_eq!(
+        names(folder.list(&dir).unwrap()),
+        [file(FIRST), file(SECOND)]
+    );
+    assert_eq!(
+        folder
+            .read(&format!("{dir}/{}", file(SECOND)), 100)
+            .unwrap(),
+        b"new"
+    );
+    assert_eq!(
+        folder.read(&format!("{dir}/{}", file(FIRST)), 100).unwrap(),
+        b"old"
+    );
+    assert_eq!(names(folder.list(&dir).unwrap()), [file(&third)]);
+    assert_eq!(names(folder.list(&dir).unwrap()), [file(&third)]);
+    let since: Vec<_> = received
+        .try_iter()
+        .filter_map(|request| Some(request.target.split_once("since=")?.1.to_owned()))
+        .map(|rest| rest.split('&').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(since, ["0", "7", "9", "0", "9"]);
+}
+
+fn live_relay(
+    sessions: Vec<Vec<&'static str>>,
+) -> (
+    RelayFolder,
+    Receiver<BTreeMap<String, String>>,
+    Receiver<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (send, opened) = channel();
+    let (closed, gone) = channel();
+    std::thread::spawn(move || {
+        for frames in sessions {
+            let (stream, _) = listener.accept().unwrap();
+            let mut seen = BTreeMap::new();
+            let mut socket = tungstenite::accept_hdr(
+                stream,
+                |request: &tungstenite::handshake::server::Request, response| {
+                    seen.insert("target".to_owned(), request.uri().to_string());
+                    for (name, value) in request.headers() {
+                        seen.insert(name.to_string(), value.to_str().unwrap().to_owned());
+                    }
+                    Ok(response)
+                },
+            )
+            .unwrap();
+            send.send(seen).unwrap();
+            for frame in frames {
+                if frame == "drop" {
+                    break;
+                }
+                if frame == "hold" {
+                    while socket.read().is_ok() {}
+                    closed.send(()).unwrap();
+                    break;
+                }
+                socket
+                    .send(tungstenite::Message::Text(frame.into()))
+                    .unwrap();
+            }
+        }
+    });
+    (
+        RelayFolder::new(&origin, "test-phone", &ROOT, &SEED).unwrap(),
+        opened,
+        gone,
+    )
+}
+
+const HELLO: &str = r#"{"type":"hello","log_epoch":3}"#;
+const OP: &str = r#"{"type":"op","scope_tag":"x","server_seq":8}"#;
+const LONG_ENOUGH: Duration = Duration::from_secs(10);
+
+#[test]
+fn a_live_connection_is_signed_and_reports_each_change_until_it_is_dropped() {
+    let (folder, opened, gone) = live_relay(vec![vec![
+        HELLO,
+        r#"{"type":"pong","server_time_ms":1}"#,
+        "not json",
+        OP,
+        OP,
+        OP,
+        "hold",
+    ]]);
+    let (send, changes) = channel();
+    let watch = folder.live().watch(move || send.send(()).unwrap()).unwrap();
+    let request = opened.recv_timeout(LONG_ENOUGH).unwrap();
+    let chain = SyncKeys::from_entropy(&ROOT)
+        .unwrap()
+        .chain_tag()
+        .to_owned();
+    let path = format!("/v1/chains/{chain}/stream");
+    assert_eq!(request["target"], format!("{path}?replace=true"));
+    assert_eq!(request["x-ardia-device"], "test-phone");
+    let message = format!(
+        "GET\n{path}\n{}\n{:x}",
+        request["x-ardia-timestamp"],
+        Sha256::digest(b"")
+    );
+    let signature = URL_SAFE_NO_PAD
+        .decode(&request["x-ardia-signature"])
+        .unwrap();
+    SigningKey::from_bytes(&SEED)
+        .verifying_key()
+        .verify_strict(
+            message.as_bytes(),
+            &Signature::from_slice(&signature).unwrap(),
+        )
+        .unwrap();
+    changes.recv_timeout(LONG_ENOUGH).unwrap();
+    changes.recv_timeout(LONG_ENOUGH).unwrap();
+    assert!(changes.try_recv().is_err(), "a burst is one more notice");
+    drop(watch);
+    gone.recv_timeout(LONG_ENOUGH).unwrap();
+    assert!(changes.recv_timeout(LONG_ENOUGH).is_err());
+}
+
+#[test]
+fn a_live_connection_reconnects_after_a_drop_and_ends_once_the_phone_is_removed() {
+    let (folder, opened, _gone) = live_relay(vec![
+        vec![HELLO, "drop"],
+        vec![HELLO, r#"{"type":"goaway","jitter_ms":1}"#],
+        vec![r#"{"type":"revoked"}"#],
+    ]);
+    let (send, changes) = channel();
+    let _watch = folder.live().watch(move || send.send(()).unwrap()).unwrap();
+    for _ in 0..3 {
+        opened.recv_timeout(LONG_ENOUGH).unwrap();
+        changes.recv_timeout(LONG_ENOUGH).unwrap();
+    }
+    assert_eq!(
+        changes.recv_timeout(LONG_ENOUGH),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
 const PROFILE: &str = "personalaaaaaaaaaaaaaaaa";
 
 fn retirement_relay(
@@ -367,7 +544,16 @@ fn retirement_relay(
         let (scope, _) = rest.split_once('/').unwrap();
         let ops = scopes.entry(scope.to_owned()).or_default();
         if request.target.starts_with("GET ") {
-            return (page(ops, false), false);
+            let since: usize = request
+                .target
+                .split_once("since=")
+                .and_then(|(_, rest)| rest.split('&').next()?.parse().ok())
+                .unwrap();
+            let newer = json!({
+                "log_epoch": 3, "head_seq": ops.len(), "floor_seq": 0,
+                "has_more": false, "ops": ops.get(since..).unwrap_or_default(),
+            });
+            return (json_reply(200, &newer), false);
         }
         let id = &request.headers["x-ardia-file-id"];
         if scope == profile && conflict {

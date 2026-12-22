@@ -157,7 +157,7 @@ nonisolated enum CoreMapping {
     case .outboxDropped(let refused, let expired): .outboxDropped(refused: refused, expired: expired)
     case .storageProblem(let code): .storageProblem(code: storage(code))
     case .resync: .resync
-    case .syncStatusChanged, .syncViewChanged, .syncNeedsAttention: nil
+    case .syncStatusChanged, .syncViewChanged, .syncChangesWaiting, .syncNeedsAttention: nil
     }
   }
 }

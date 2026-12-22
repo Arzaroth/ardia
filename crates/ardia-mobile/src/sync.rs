@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use ardia_mobile_sync::companion::send_state::SendState;
 use ardia_mobile_sync::engine::{CachedSnapshot, FolderCheck};
+use ardia_mobile_sync::relay::{LiveRelay, LiveWatch, RelayFolder};
 use ardia_mobile_sync::{
     ChainStatus, CycleOutcome, EngineOptions, HistoryRemoval, LocalBrowsing, ReceivedTab,
     SyncEngine, SyncError,
@@ -137,6 +138,8 @@ pub struct SyncSession {
     engine: Arc<Mutex<SyncEngine>>,
     cancel: ardia_mobile_sync::CancelToken,
     device_id: String,
+    live: Option<LiveRelay>,
+    watch: Mutex<Option<LiveWatch>>,
 }
 
 impl SyncSession {
@@ -163,8 +166,9 @@ impl SyncSession {
         let opening_device = device_id.clone();
         inner.worker.ensure_open()?;
         let lane = Lane::new("ardia-sync")?;
-        let (engine, cached) = lane
+        let (engine, cached, live) = lane
             .run(move || {
+                let mut live = None;
                 let folder: Arc<dyn ardia_mobile_sync::SyncFolder> = match source {
                     SyncSource::Folder(folder) => Arc::new(FolderBridge(folder)),
                     SyncSource::Relay {
@@ -172,12 +176,10 @@ impl SyncSession {
                         signing_seed,
                     } => {
                         checked_entropy(&signing_seed)?;
-                        Arc::new(ardia_mobile_sync::relay::RelayFolder::new(
-                            &origin,
-                            &opening_device,
-                            &secret,
-                            &signing_seed,
-                        )?)
+                        let relay =
+                            RelayFolder::new(&origin, &opening_device, &secret, &signing_seed)?;
+                        live = Some(relay.live());
+                        Arc::new(relay)
                     }
                 };
                 let engine = SyncEngine::new(
@@ -189,7 +191,7 @@ impl SyncSession {
                     options,
                 )?;
                 let cached = engine.cached_snapshot();
-                Ok((engine, cached))
+                Ok((engine, cached, live))
             })
             .await?;
         let cancel = engine.cancel_token();
@@ -204,6 +206,8 @@ impl SyncSession {
             engine,
             cancel,
             device_id,
+            live,
+            watch: Mutex::new(None),
         });
         Ok(SyncStarted {
             session,
@@ -255,6 +259,21 @@ impl SyncSession {
 
     pub fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    pub fn watch_changes(&self) {
+        let Some(live) = &self.live else { return };
+        let mut watch = self.watch.lock();
+        if watch.is_none() {
+            let inner = Arc::clone(&self.inner);
+            *watch = live
+                .watch(move || inner.hub.send(CoreEvent::SyncChangesWaiting))
+                .ok();
+        }
+    }
+
+    pub fn stop_watching(&self) {
+        self.watch.lock().take();
     }
 
     pub async fn cycle(

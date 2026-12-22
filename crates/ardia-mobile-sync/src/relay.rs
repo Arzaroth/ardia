@@ -1,4 +1,5 @@
 mod http;
+mod live;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use serde::Deserialize;
 use crate::{FolderEntry, FolderError, SyncError, SyncFolder, SyncKeys};
 pub use http::checked_origin;
 use http::{Http, digest};
+pub use live::{LiveRelay, LiveWatch};
 
 const MAX_BLOB: u64 = 8 * 1024 * 1024;
 const MAX_PAGE: u64 = 5 * 1024 * 1024;
@@ -38,7 +40,7 @@ struct Session {
     http: Http,
     hello: Option<Hello>,
     cursors: BTreeMap<String, u64>,
-    cache: ScopeFiles,
+    scopes: BTreeMap<String, ScopeFiles>,
 }
 
 #[derive(Deserialize)]
@@ -85,9 +87,11 @@ struct Removed {
 
 #[derive(Default)]
 struct ScopeFiles {
-    scope: String,
     files: BTreeMap<String, File>,
     cached: usize,
+    snapshot: Option<String>,
+    floor: u64,
+    head: u64,
 }
 
 struct File {
@@ -125,7 +129,7 @@ impl RelayFolder {
                 http,
                 hello: None,
                 cursors: BTreeMap::new(),
-                cache: ScopeFiles::default(),
+                scopes: BTreeMap::new(),
             }),
         })
     }
@@ -133,6 +137,10 @@ impl RelayFolder {
     pub fn verify_enrollment(&self) -> Result<(), SyncError> {
         self.session.lock().hello()?;
         Ok(())
+    }
+
+    pub fn live(&self) -> LiveRelay {
+        self.session.lock().http.live()
     }
 
     pub(crate) fn leave(&self) -> Result<(), FolderError> {
@@ -243,8 +251,8 @@ impl SyncFolder for RelayFolder {
         if !removed.ok {
             return Err(invalid());
         }
-        if session.cache.scope == scope {
-            session.cache.files.remove(&id);
+        if let Some(files) = session.scopes.get_mut(scope) {
+            files.files.remove(&id);
         }
         Ok(())
     }
@@ -258,7 +266,7 @@ impl Session {
         if reply.status == StatusCode::NOT_FOUND && reply.error_is("chain_not_found") {
             self.hello = None;
             self.cursors.clear();
-            self.cache = ScopeFiles::default();
+            self.scopes.clear();
             return Err(FolderError::Missing);
         }
         let hello: Hello = reply.decode()?;
@@ -274,7 +282,7 @@ impl Session {
             .is_some_and(|prev| prev.log_epoch != hello.log_epoch)
         {
             self.cursors.clear();
-            self.cache = ScopeFiles::default();
+            self.scopes.clear();
         }
         Ok(self.hello.insert(hello))
     }
@@ -290,9 +298,13 @@ impl Session {
         let started = Instant::now();
         let path = format!("scopes/{scope}/ops");
         let mut epoch = self.current()?.log_epoch;
-        let mut since = 0;
+        for files in self.scopes.values_mut() {
+            files.forget_bytes();
+        }
+        let mut files = self.scopes.remove(scope).unwrap_or_default();
+        let mut since = files.head;
+        let mut resuming = since > 0;
         let mut restarted = false;
-        let mut files = ScopeFiles::default();
         loop {
             if started.elapsed() >= Duration::from_secs(45) {
                 return Err(FolderError::TimedOut);
@@ -308,10 +320,22 @@ impl Session {
                 epoch = self.hello()?.log_epoch;
                 since = 0;
                 files = ScopeFiles::default();
+                resuming = false;
                 restarted = true;
                 continue;
             }
             let page: Page = reply.decode()?;
+            if resuming {
+                resuming = false;
+                if page.head_seq < since
+                    || page.floor_seq != files.floor
+                    || page.snapshot_id != files.snapshot
+                {
+                    since = 0;
+                    files = ScopeFiles::default();
+                    continue;
+                }
+            }
             if page.log_epoch != epoch
                 || i64::try_from(page.head_seq).is_err()
                 || page.head_seq < since
@@ -323,6 +347,8 @@ impl Session {
                 return Err(invalid());
             }
             if since == 0 {
+                files.floor = page.floor_seq;
+                files.snapshot.clone_from(&page.snapshot_id);
                 if let Some(id) = page.snapshot_id {
                     files.insert(
                         id,
@@ -337,7 +363,7 @@ impl Session {
                 || page
                     .snapshot_id
                     .as_ref()
-                    .is_some_and(|id| !files.files.contains_key(id))
+                    .is_some_and(|id| files.snapshot.as_ref() != Some(id))
             {
                 return Err(invalid());
             }
@@ -353,10 +379,8 @@ impl Session {
             }
             if !page.has_more {
                 self.cursors.insert(scope.to_owned(), page.head_seq);
-                scope.clone_into(&mut files.scope);
-                self.cache = files;
-                return Ok(self
-                    .cache
+                files.head = page.head_seq;
+                let entries = files
                     .files
                     .iter()
                     .map(|(id, file)| FolderEntry {
@@ -366,17 +390,23 @@ impl Session {
                         modified_ms: None,
                         downloaded: true,
                     })
-                    .collect());
+                    .collect();
+                self.scopes.insert(scope.to_owned(), files);
+                return Ok(entries);
             }
         }
     }
 
     fn read(&mut self, scope: &str, id: &str, limit: u64) -> Result<Vec<u8>, FolderError> {
-        let file = self
-            .cache
-            .files
-            .get(id)
-            .filter(|_| self.cache.scope == scope);
+        let read = self.read_listed(scope, id, limit);
+        if matches!(&read, Err(error) if *error != FolderError::TooLarge) {
+            self.scopes.remove(scope);
+        }
+        read
+    }
+
+    fn read_listed(&mut self, scope: &str, id: &str, limit: u64) -> Result<Vec<u8>, FolderError> {
+        let file = self.scopes.get(scope).and_then(|s| s.files.get(id));
         if let Some(file) = file {
             if file.hash.is_some() && file.size > limit {
                 return Err(FolderError::TooLarge);
@@ -430,6 +460,13 @@ impl Session {
 }
 
 impl ScopeFiles {
+    fn forget_bytes(&mut self) {
+        self.cached = 0;
+        for file in self.files.values_mut() {
+            file.inline = None;
+        }
+    }
+
     fn insert(&mut self, id: String, file: File) -> Result<(), FolderError> {
         if self.files.len() >= MAX_FILES {
             return Err(FolderError::TooLarge);
