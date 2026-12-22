@@ -1,8 +1,8 @@
 use ardia_engine::desktop::original_of_private_profile;
 use ardia_engine::{EngineBackend, EngineTabId, EngineWindowId, TabInfo, TabOffer};
-use ardia_state::WindowId;
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::windows::WindowKind;
+use ardia_state::{TabId, WindowId};
 
 use crate::coordinator::{AppCoordinator, Owner};
 
@@ -253,10 +253,16 @@ impl AppCoordinator {
         true
     }
 
-    pub(crate) fn private_page_has_its_window(&self, tab: EngineTabId) {
-        let muted = self.bridge.lock().muted_strays.remove(&tab);
-        if muted && let Some(engine) = self.engine() {
-            let _ = engine.set_muted(tab, false);
+    pub(crate) fn private_page_has_its_window(&self, page: EngineTabId, tab: Option<&TabId>) {
+        let muted = self.bridge.lock().muted_strays.remove(&page);
+        match (muted, tab) {
+            (false, _) => {}
+            (true, Some(tab)) => self.send_mute_again(tab),
+            (true, None) => {
+                if let Some(engine) = self.engine() {
+                    let _ = engine.set_muted(page, false);
+                }
+            }
         }
     }
 

@@ -696,15 +696,16 @@ impl AppCoordinator {
                 bridge.strays.remove(&window);
                 bridge.placeholders.remove(&window)
             };
-            if matches!(adoption, Ok(Adoption::Adopted)) {
-                self.private_page_has_its_window(stray);
-            }
             match (adoption, placeholder) {
                 (Ok(Adoption::Adopted), Some(placeholder)) => {
                     self.bind_tab(&placeholder, stray, &window);
+                    self.private_page_has_its_window(stray, Some(&placeholder));
                     self.apply_stray_rewrite(stray, Some(&placeholder));
                 }
-                (Ok(Adoption::Adopted), None) => self.apply_stray_rewrite(stray, None),
+                (Ok(Adoption::Adopted), None) => {
+                    self.private_page_has_its_window(stray, None);
+                    self.apply_stray_rewrite(stray, None);
+                }
                 _ => {
                     self.forget_stray_rewrite(stray);
                     log::info!(
@@ -6996,6 +6997,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_private_page_of_a_muted_site_is_never_heard_on_the_way_to_its_window() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.app
+            .dispatch_action(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("mutedSites", json!(["once.test"])),
+                from_sync: false,
+            })
+            .unwrap();
+        offer_private_link(&h, "ardiacore:95", "@");
+        let private = || {
+            h.app
+                .store()
+                .snapshot()
+                .windows
+                .values()
+                .find(|window| window.kind == WindowKind::Incognito)
+                .map(|window| window.id.clone())
+        };
+        h.wait_until(|_| private().is_some());
+        h.app.attach_app_window(
+            &private().expect("a private window"),
+            NativeWindowHandle(0x95 as *mut std::ffi::c_void),
+            h.frame,
+        );
+        h.wait_until(|h| h.app.bridge.lock().strays.is_empty());
+        h.pump_all();
+        assert_eq!(mutes(&h).first(), Some(&true));
+        assert!(mutes(&h).iter().all(|muted| *muted), "{:?}", mutes(&h));
+    }
+
     fn files_naming(folder: &std::path::Path, address: &str) -> Vec<std::path::PathBuf> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -7073,7 +7108,8 @@ mod tests {
             offer_private_link(&h, "ardiacore:92", "@");
             assert_nothing_kept(&h, dir.path(), "the engine offered the tab");
             h.transport.hold_creates.store(false, Ordering::Relaxed);
-            for held in std::mem::take(&mut *h.transport.held_creates.lock()) {
+            let creates = std::mem::take(&mut *h.transport.held_creates.lock());
+            for held in creates {
                 held(Ok(json!({ "tab": 92 })));
             }
             let private = || {
@@ -7164,7 +7200,8 @@ mod tests {
                 bridge.profiles.forget_engine(private);
             }
             h.transport.forgets_private.store(true, Ordering::Relaxed);
-            for held in std::mem::take(&mut *h.transport.held_creates.lock()) {
+            let creates = std::mem::take(&mut *h.transport.held_creates.lock());
+            for held in creates {
                 held(Ok(json!({ "tab": 94 })));
             }
             h.pump_all();
