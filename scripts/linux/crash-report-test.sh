@@ -16,6 +16,7 @@ keyring, in a network namespace that has only a loopback address, so nothing can
   --repeat N     runs of each case (default 2)        --settle SECS  how long "no report" is watched (default 60)
   --cases A,B    only these cases                     --no-install   skip apt
   --setuid-sandbox  leave out the AppArmor profile an install adds, so Ubuntu 24.04 falls back to the older sandbox
+                    (known gap: a page crash leaves no dump there, so the page case fails, #14135)
 
 Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page crashes itself), off (sharing off gives
 none, and nothing but the anonymous daily count), later (sharing turned on after the crash gives none for it), other (another data folder never sends it).
