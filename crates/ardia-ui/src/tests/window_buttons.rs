@@ -2612,10 +2612,14 @@ fn nothing_in_the_top_strip_sits_under_the_window_buttons(cx: &mut TestAppContex
                             })
                             .collect();
                         assert!(!items.is_empty(), "{case}: tabs are drawn");
+                        let strip = browser.drawn(cx, "tab-strip");
                         for name in ["strip-new-tab", "tab-strip-controls", "downloads-button"] {
-                            if let Some(bounds) = browser.bounds(cx, name) {
-                                items.push((name, bounds));
-                            }
+                            let bounds = browser.drawn(cx, name);
+                            assert!(
+                                strip.contains(&bounds.center()),
+                                "{case}: {name} {bounds:?} is in the strip {strip:?}"
+                            );
+                            items.push((name, bounds));
                         }
                         measured += 1;
                         for (name, item) in &items {
