@@ -587,17 +587,18 @@ It covers profiles that share another's data (tabs are each profile's own).
     this list had already dropped it but not reopened it; if the sync store was deleted and sync set up again; if the
     switch was off for more than 45 days; or if two computers switch All Open Tabs off and on at the same moment. An
     older version that runs in between doesn't know the list and can open cleaned tabs again. Tabs cleaned while all
-    of sync was off can come back, possibly many at once, if they left Recently Cleaned in an earlier session in which
-    sync was never turned on. Another computer's own tab on the same page has its own key, so it still arrives. A tab
-    someone moves to another profile on another computer opens here in that profile, since moving it counts as wanting
-    it. A tab another computer closes and brings back can open here once, if this computer read the deletion but not
-    yet the undo when the deletion turned a day old: it slept in between, or the undo was sent late. The day counts
-    from the deletion, and the list is checked before anything new is read. A tab another computer deletes and brings
-    back more than a day later stays away here while Recently Cleaned still has it. A page cleaned twice within a week
-    has two entries: if someone restores the newer one, closes that window and opens another, the older entry keeps
-    the tab away. A tab cleaned while this computer's clock was more than a day ahead can still be joined later than 7
-    days after it. With a single computer the list only grows, as the live records behind it already did; nothing
-    deletes either yet ([#14105](https://github.com/ardia-browser/ardia/issues/14105)).
+    of sync was off can come back, possibly many at once, if their entries were already gone when sync is turned on:
+    nothing is noted while sync is off, and `aged_out` is only in memory, so it knows just what aged out at that
+    launch. Another computer's own tab on the same page has its own key, so it still arrives. A tab someone moves to
+    another profile on another computer opens here in that profile, since moving it counts as wanting it. A tab
+    another computer closes and brings back can open here once, if this computer read the deletion but not yet the
+    undo when the deletion turned a day old: it slept in between, or the undo was sent late. The day counts from the
+    deletion, and the list is checked before anything new is read. A tab another computer deletes and brings back more
+    than a day later stays away here while Recently Cleaned still has it. A page cleaned twice within a week has two
+    entries: if someone restores the newer one, closes that window and opens another, the older entry keeps the tab
+    away. A tab cleaned while this computer's clock was more than a day ahead can still be joined later than 7 days
+    after it. With a single computer the list only grows, as the live records behind it already did; nothing deletes
+    either yet ([#14105](https://github.com/ardia-browser/ardia/issues/14105)).
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
   sync with a window for the profile checks for live records that have no local tab and weren't closed here, and opens
