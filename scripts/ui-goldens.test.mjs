@@ -13,6 +13,14 @@ function scratch(t, folder, files) {
   return root;
 }
 
+test("a Linux build of the pictures has the features that draw text", () => {
+  const manifest = readFileSync(new URL("../crates/ardia-ui/Cargo.toml", import.meta.url), "utf8");
+  const [, features] = manifest.split(/^\[.*dev-dependencies\]$/m).slice(1).join("\n").match(/^gpui_platform = \{.*features = \[(.*)\]/m) ?? [];
+  for (const feature of ["wayland", "x11"]) {
+    assert.ok(features?.includes(`"${feature}"`), `ardia-ui's tests don't ask for ${feature}; with neither wayland nor x11, GPUI draws no text on Linux`);
+  }
+});
+
 test("the review page shows before, after and diff, and marks a new image", (t) => {
   const root = scratch(t, "out", ["a.after.png", "a.before.png", "a.diff.png", "b.after.png", "notes.txt"]);
   const images = changedImages(join(root, "out"));
