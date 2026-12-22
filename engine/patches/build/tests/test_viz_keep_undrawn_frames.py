@@ -11,6 +11,7 @@ SERIES = REPO / 'engine/patches/series'
 MANAGER = 'components/viz/service/frame_sinks/frame_sink_manager_impl.cc'
 SUPPORT = 'components/viz/service/frame_sinks/compositor_frame_sink_support.cc'
 HOST = 'components/viz/host/host_frame_sink_manager.cc'
+WIDGET = 'content/browser/renderer_host/render_widget_host_impl.cc'
 
 HARNESS = r'''#include <cassert>
 #include <cstdio>
@@ -171,6 +172,12 @@ class KeepUndrawnFrames(unittest.TestCase):
         self.assertEqual(host.count('+    frame_sink_manager_->KeepUndrawnFrames('), 2)
         restart = host[host.index('data.children'):] if 'data.children' in host else host[host.index('@@', host.index('frame_sink_ids_kept_undrawn_ = ids')):]
         self.assertIn('+    frame_sink_manager_->KeepUndrawnFrames(frame_sink_ids_kept_undrawn_);', restart)
+
+    def test_only_a_named_page_is_captured_without_waiting_for_a_presented_frame(self):
+        self.assertIn('return std::ranges::contains(frame_sink_ids_kept_undrawn_, id);', added(sections()[HOST]))
+        self.assertEqual(' '.join(added(sections()[WIDGET]).split()),
+                         'if (GetHostFrameSinkManager()->KeepsUndrawnFrames(frame_sink_id_) || '
+                         'base::FeatureList::IsEnabled(features::kCDPScreenshotNewSurface)) {')
 
     def test_every_hierarchy_change_applies_the_set(self):
         body = added(sections()[MANAGER])
