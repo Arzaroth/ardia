@@ -304,7 +304,7 @@ pub struct X11WindowState {
     edge_constraints: Option<EdgeConstraints>,
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
-    accesskit_adapter: Option<accesskit_unix::Adapter>,
+    accesskit_adapter: Option<crate::linux::accessibility::Adapter>,
 }
 
 impl X11WindowState {
@@ -2382,24 +2382,14 @@ impl PlatformWindow for X11Window {
     }
 
     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
-        let activation_handler = TrivialActivationHandler {
-            callback: callbacks.activation,
-        };
-        let action_handler = TrivialActionHandler(callbacks.action);
-        let deactivation_handler = TrivialDeactivationHandler {
-            callback: callbacks.deactivation,
-        };
-
-        let adapter =
-            accesskit_unix::Adapter::new(activation_handler, action_handler, deactivation_handler);
-
-        self.0.state.borrow_mut().accesskit_adapter = Some(adapter);
+        self.0.state.borrow_mut().accesskit_adapter =
+            Some(crate::linux::accessibility::Adapter::new(callbacks));
     }
 
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
         let mut state = self.0.state.borrow_mut();
         if let Some(adapter) = state.accesskit_adapter.as_mut() {
-            adapter.update_if_active(|| tree_update);
+            adapter.update(tree_update);
         }
     }
 
@@ -2431,34 +2421,6 @@ impl PlatformWindow for X11Window {
         if let Some(adapter) = state.accesskit_adapter.as_mut() {
             adapter.set_root_window_bounds(outer, inner);
         }
-    }
-}
-
-struct TrivialActivationHandler {
-    callback: Box<dyn Fn() -> Option<accesskit::TreeUpdate> + Send + 'static>,
-}
-
-impl accesskit::ActivationHandler for TrivialActivationHandler {
-    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
-        (self.callback)()
-    }
-}
-
-struct TrivialActionHandler(Box<dyn Fn(accesskit::ActionRequest) + Send + 'static>);
-
-impl accesskit::ActionHandler for TrivialActionHandler {
-    fn do_action(&mut self, request: accesskit::ActionRequest) {
-        (self.0)(request);
-    }
-}
-
-struct TrivialDeactivationHandler {
-    callback: Box<dyn Fn() + Send + 'static>,
-}
-
-impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
-    fn deactivate_accessibility(&mut self) {
-        (self.callback)();
     }
 }
 

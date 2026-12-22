@@ -107,6 +107,7 @@ x11rb = { version = "0.13.1", features = [ "allow-unsafe-code", "xkb", "randr", 
 xim = { git = "https://github.com/zed-industries/xim-rs.git", rev = "16f35a2c881b815a2b6cdfd6687988e84f8447d8", features = [ "x11rb-xcb", "x11rb-client", ], package = "zed-xim", version = "0.4.0-zed", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
+accesskit_atspi_common = "0.19"
 gpui = { path = "../gpui", default-features = false, features = ["test-support"] }
 gpui_wgpu = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", features = ["test-support"] }
 
