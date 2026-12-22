@@ -1047,8 +1047,8 @@
       "macos": "implemented",
       "windows": "tracked:#8567",
       "linux": "implemented",
-      "iphone": "tracked:#11988",
-      "android": "tracked:#11988",
+      "iphone": "desktop-only:phones-pause-a-closed-picture-in-picture",
+      "android": "desktop-only:phones-pause-a-closed-picture-in-picture",
       "needs": [
         "op:engine.setPictureInPictureClosePausesVideo"
       ]
