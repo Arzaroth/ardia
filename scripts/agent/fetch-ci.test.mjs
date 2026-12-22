@@ -155,6 +155,19 @@ test("nothing is fetched into a full Mac or past the limit", async () => {
   assert.ok(fs.existsSync(used));
 });
 
+test("the size limit counts what an artifact takes unpacked", async () => {
+  const { data, artifact } = zipped({ "zeros.bin": Buffer.alloc(1 << 20) });
+  const limits = { ...LIMITS, maxBytes: 64 * 1024 };
+  const root = scratch();
+  const small = put(root, 1, { hours: 2, kib: 4 });
+  await assert.rejects(store(root, artifact, chunks(data), { ...quiet, ...roomy, say() {}, limits }), /the whole cache may take/);
+  assert.deepEqual(fs.readdirSync(root), [path.basename(small)]);
+  const older = put(root, 2, { hours: 5, kib: 512 });
+  const dir = await store(root, artifact, chunks(data), { ...quiet, ...roomy, say() {}, limits: { ...LIMITS, maxBytes: 1.2 * 2 ** 20 } });
+  assert.ok(!fs.existsSync(older));
+  assert.deepEqual(fs.readdirSync(root).sort(), [path.basename(small), path.basename(dir)].sort());
+});
+
 test("the command streams from gh through ssh to the other Mac", { skip: spawnSync("sh", ["-c", "command -v lockf || command -v flock"]).status !== 0 && "needs lockf or flock" }, () => {
   const { data, artifact } = zipped();
   const dir = scratch();

@@ -44,11 +44,11 @@ export function inUse(dir) {
   return Boolean(result.error) || result.stdout.trim() !== "" || !(result.status === 0 || result.status === 1);
 }
 
-export function clean(root, { need = 0, now = Date.now(), limits = LIMITS, busy = inUse, log = console.error } = {}) {
+export function clean(root, { need = 0, skip = null, now = Date.now(), limits = LIMITS, busy = inUse, log = console.error } = {}) {
   const stored = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    if (entry.name === ".lock") continue;
     const dir = path.join(root, entry.name);
+    if (entry.name === ".lock" || dir === skip) continue;
     const record = recordOf(root, dir);
     if (record) stored.push({ dir, record, bytes: sizeOf(dir), partial: entry.name.startsWith(PARTIAL) });
     else log(`fetch-ci: left ${dir} alone: fetch-ci has no record of storing it`);
@@ -91,13 +91,14 @@ export async function store(root, artifact, input, { limits = LIMITS, free = (di
     return dir;
   }
   if (fs.lstatSync(dir, { throwIfNoEntry: false })) throw new Error(`${dir} is there already, but fetch-ci has no matching record of it`);
-  const room = (need) => {
-    const { total } = clean(root, { need, limits, busy, log, now: now() });
+  const partial = path.join(root, PARTIAL + folderName(artifact));
+  const room = (need, skip) => {
+    if (need > limits.maxBytes) throw new Error(`it needs ${gib(need)}, and the whole cache may take ${gib(limits.maxBytes)}`);
+    const { total } = clean(root, { need, skip, limits, busy, log, now: now() });
     if (total + need > limits.maxBytes) throw new Error(`no room: ${gib(total)} stored, ${gib(need)} more needed, ${gib(limits.maxBytes)} allowed, and the rest is in use or was used in the last hour`);
     if (free(root) - need < limits.floorBytes) throw new Error(`only ${gib(free(root))} is free there, and ${gib(need)} more would go below ${gib(limits.floorBytes)}`);
   };
   room(2 * artifact.bytes);
-  const partial = path.join(root, PARTIAL + folderName(artifact));
   fs.mkdirSync(partial);
   try {
     writeRecord(partial, artifact);
@@ -118,8 +119,7 @@ export async function store(root, artifact, input, { limits = LIMITS, free = (di
     }
     const digest = `sha256:${hash.digest("hex")}`;
     if (digest !== artifact.digest) throw new Error(`the download is damaged or cut off: ${received} of ${artifact.bytes} bytes, ${digest} instead of ${artifact.digest}`);
-    const unpacked = unpackedBytes(zip);
-    if (free(root) - unpacked < limits.floorBytes) throw new Error(`unpacked it takes ${gib(unpacked)}, and only ${gib(free(root))} is free there`);
+    room(unpackedBytes(zip), partial);
     const files = path.join(partial, "files");
     fs.mkdirSync(files);
     const result = spawnSync("unzip", ["-qq", zip, "-d", files], { encoding: "utf8" });
