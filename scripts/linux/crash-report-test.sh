@@ -179,6 +179,15 @@ for number, (method, params) in enumerate([("hello", {"protocol": 4}), ("new_tab
 DAILY_COUNT = {"event", "uuid", "distinct_id", "$lib", "$lib_version", "$app_name", "$app_version", "$os", "os_major", "arch", "channel", "$environment",
                "$process_person_profile", "$geoip_disable", "first", "daily", "weekly", "monthly", "service.name", "service.version", "deployment.environment"}
 FAULTS = (signal.SIGSEGV, signal.SIGTRAP, signal.SIGILL)
+PUT = """
+import json, os, sys
+path, content = json.load(sys.stdin)
+if content is None:
+    os.makedirs(path, mode=0o700, exist_ok=True)
+else:
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        json.dump(content, file)
+"""
 UNLOCKED = """
 if command -v gnome-keyring-daemon >/dev/null; then
   printf throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null || exit 70
@@ -385,21 +394,20 @@ class Lab:
         self.display = f":{number}"
 
     def spawn(self, command, env, **more):
-        log = open(os.path.join(self.home, "output.log"), "ab")
+        log = open(os.path.join(os.path.dirname(options.home), f"output-{os.path.basename(self.home)}.log"), "ab")
         child = subprocess.Popen(command, env=env, cwd=self.home, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                  start_new_session=True, user=USER.pw_uid, group=USER.pw_gid, extra_groups=[], umask=0o077, **more)
         self.children.append(child)
         return child
 
     def make(self, path):
-        os.makedirs(path, mode=0o700, exist_ok=True)
-        os.chown(path, USER.pw_uid, USER.pw_gid)
+        self.write(path, None)
 
     def write(self, path, content):
-        with open(path, "w") as file:
-            json.dump(content, file)
-        os.chmod(path, 0o600)
-        os.chown(path, USER.pw_uid, USER.pw_gid)
+        done = subprocess.run(["python3", "-c", PUT], input=json.dumps([path, content]), text=True, env={"PATH": "/usr/bin:/bin"}, cwd="/", check=False,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, user=USER.pw_uid, group=USER.pw_gid, extra_groups=[], umask=0o077)
+        if done.returncode:
+            raise Blocked("the throwaway user couldn't write its own folder")
 
     def folder(self, name, sharing):
         path = os.path.join(self.home, name)

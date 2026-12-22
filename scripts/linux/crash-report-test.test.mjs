@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -13,6 +13,8 @@ const FAKE = String.raw`#!/usr/bin/env python3
 import glob, json, os, signal, socket, subprocess, sys, threading, time, urllib.request, uuid
 bug = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bug")).read()
 data = os.environ["ARDIA_DATA_DIR"]
+if bug.startswith("plants-a-link ") and not os.path.lexists(os.environ["HOME"] + "/b"):
+    os.symlink(bug.split()[1], os.environ["HOME"] + "/b")
 dumps = data + "/Chromium/Ardia Crash Reports"
 os.makedirs(dumps, exist_ok=True)
 page = "--type=renderer" in sys.argv
@@ -158,6 +160,17 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     assert.equal(named.on.crash_signal, "SIGSEGV");
     assert.equal(named.page.crash_process, "renderer");
     assert.match(text, /Hosts looked up with sharing off: updates\.example\.com\n/);
+  });
+
+  test("a build that plants a link where its next folder goes gets nothing of root's", async (t) => {
+    const target = join("/var/tmp", `ardia-planted-${process.pid}`);
+    assert.equal(spawnSync("sudo", ["-n", "mkdir", "-m", "755", target]).status, 0);
+    t.after(() => spawnSync("sudo", ["-n", "rm", "-r", target]));
+    const { status, text } = await runFake(t, `plants-a-link ${target}`, "other");
+    assert.notEqual(status, 0, text);
+    assert.match(text, /couldn't write its own folder/);
+    assert.equal(statSync(target).uid, 0);
+    assert.deepEqual(readdirSync(target), []);
   });
 
   for (const [bug, name, problem] of [
