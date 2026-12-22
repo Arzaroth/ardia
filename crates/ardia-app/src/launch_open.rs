@@ -131,7 +131,7 @@ fn launch_window_target(input: &str, search: &str) -> Option<String> {
 #[derive(Default)]
 struct LaunchProgress {
     window: Option<WindowId>,
-    last: Option<TabId>,
+    tabs: Vec<TabId>,
     links: usize,
     activation: ardia_engine::LinkActivation,
 }
@@ -162,15 +162,6 @@ impl LaunchProgress {
         } else {
             WindowKind::Main
         };
-        if let Some(id) = &self.window
-            && app
-                .store()
-                .snapshot()
-                .window(id.as_str())
-                .is_none_or(|w| w.kind != kind)
-        {
-            return Err(ControlError::new("no_window", "The launch window closed."));
-        }
         let has_link = url.is_some();
         let action = match &self.window {
             None if self.activation == ardia_engine::LinkActivation::Background => {
@@ -186,16 +177,28 @@ impl LaunchProgress {
                 url,
                 frame: None,
             },
-            Some(window) => Action::NewTab {
-                window: window.clone(),
-                tab: NewTab {
-                    url,
-                    background: true,
-                    after: self.last.clone(),
-                    require_profile,
-                    ..NewTab::default()
-                },
-            },
+            Some(window) => {
+                let state = app.store().snapshot();
+                let destination = state
+                    .window(window.as_str())
+                    .filter(|w| w.kind == kind)
+                    .ok_or_else(|| ControlError::new("no_window", "The launch window closed."))?;
+                let after = self
+                    .tabs
+                    .iter()
+                    .rev()
+                    .find(|id| destination.tab_ids.contains(id));
+                Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url,
+                        background: true,
+                        after: after.cloned(),
+                        require_profile,
+                        ..NewTab::default()
+                    },
+                }
+            }
         };
         let opened = crate::control_decide::passing_gate(|| app.dispatch_action(action))
             .map_err(|problem| ControlError::new("failed", problem.to_string()))?;
@@ -216,7 +219,7 @@ impl LaunchProgress {
             }
         }
         if let Some(tab) = opened.tab {
-            self.last = Some(tab);
+            self.tabs.push(tab);
             self.links += usize::from(has_link);
         }
         Ok(())
@@ -282,6 +285,7 @@ impl LaunchProgress {
 
     async fn run(
         weak: Weak<AppCoordinator>,
+        connection: u64,
         private: bool,
         targets: Vec<String>,
         counters: &'static [&'static str],
@@ -297,7 +301,7 @@ impl LaunchProgress {
         };
         for url in targets {
             progress
-                .decide_link(&weak, private, url, counters, 0)
+                .decide_link(&weak, private, url, counters, connection)
                 .await?;
         }
         if private && progress.window.is_none() {
@@ -340,7 +344,7 @@ impl AppCoordinator {
 
     pub(crate) fn open_launch_window(&self, params: &Value) -> Result<Value, ControlError> {
         let (send, mut receive) = futures::channel::oneshot::channel();
-        self.open_launch_window_then(params, move |answer| {
+        self.open_launch_window_then(0, params, move |answer| {
             let _ = send.send(answer);
         });
         receive.try_recv().ok().flatten().unwrap_or_else(|| {
@@ -392,6 +396,7 @@ impl AppCoordinator {
 
     pub(crate) fn open_launch_window_then(
         &self,
+        connection: u64,
         params: &Value,
         done: impl FnOnce(Result<Value, ControlError>) + 'static,
     ) {
@@ -404,6 +409,7 @@ impl AppCoordinator {
                 );
             }
             Ok((private, targets)) => self.start_launch_window(
+                connection,
                 private,
                 targets,
                 &[WINDOWS_OPENED],
@@ -415,6 +421,7 @@ impl AppCoordinator {
 
     fn start_launch_window(
         &self,
+        connection: u64,
         private: bool,
         targets: Vec<String>,
         counters: &'static [&'static str],
@@ -424,6 +431,7 @@ impl AppCoordinator {
         let weak = self.weak();
         let mut launch = Box::pin(LaunchProgress::run(
             weak.clone(),
+            connection,
             private,
             targets,
             counters,
@@ -495,7 +503,7 @@ impl AppCoordinator {
                 urls.len() - targets.len()
             );
         }
-        self.start_launch_window(private, targets, counters, activation, |answer| {
+        self.start_launch_window(0, private, targets, counters, activation, |answer| {
             if let Err(problem) = answer {
                 log::warn!("a launch's window couldn't open: {}", problem.message);
             }
@@ -560,7 +568,8 @@ impl AppCoordinator {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
 
     use ardia_engine::{BrowserEngine, MockBrowserEngine};
 
@@ -785,7 +794,11 @@ mod tests {
         }
         settle(&app);
         assert!(app.links_wait_on_hooks());
-        runner.answer(&app, "https://a.test/", json!({"cancel":true}));
+        runner.answer(
+            &app,
+            runner.asked("https://a.test/"),
+            json!({"cancel":true}),
+        );
         assert_eq!(
             call.join().unwrap(),
             json!({"id":7,"result":{"opened":false,"links":0}})
@@ -1127,11 +1140,11 @@ mod tests {
         app
     }
 
-    struct Lines(Arc<parking_lot::Mutex<Vec<u8>>>);
+    struct Lines(mpsc::Sender<serde_json::Value>);
 
     impl std::io::Write for Lines {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().extend_from_slice(bytes);
+            let _ = self.0.send(serde_json::from_slice(bytes)?);
             Ok(bytes.len())
         }
 
@@ -1142,62 +1155,50 @@ mod tests {
 
     struct Runner {
         connection: u64,
-        lines: Arc<parking_lot::Mutex<Vec<u8>>>,
-        loaded: Vec<ardia_state::automation_rules::HookSpec>,
+        lines: mpsc::Receiver<serde_json::Value>,
     }
 
     impl Runner {
         fn serve(app: &AppCoordinator, hooks: &serde_json::Value, connection: u64) -> Self {
             let held = std::time::Instant::now();
             app.set_clock(move || held);
-            let lines = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let (tx, lines) = mpsc::channel();
             let writer: crate::control_events::Writer =
-                Arc::new(parking_lot::Mutex::new(Box::new(Lines(lines.clone()))));
+                Arc::new(parking_lot::Mutex::new(Box::new(Lines(tx))));
             crate::control_events::connected(connection, writer);
             let (loaded, _) = app.active_decide_hooks();
             let (served, _) =
                 crate::control_decide::serve_hooks(connection, Some(&hooks["hooks"]), &loaded)
                     .expect("served");
             assert_eq!(served.len(), loaded.len(), "every hook is served");
-            Self {
-                connection,
-                lines,
-                loaded,
-            }
+            Self { connection, lines }
         }
 
         fn asked(&self, url: &str) -> serde_json::Value {
-            for _ in 0..200 {
-                let found = String::from_utf8(self.lines.lock().clone())
-                    .expect("utf-8")
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                    .find(|line| line["event"] == "tab.opening" && line["data"]["url"] == url);
-                if let Some(found) = found {
-                    return found;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            panic!("the program was never asked about {url}");
+            let line = self.lines.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(line["event"], "tab.opening");
+            assert_eq!(line["data"]["url"], url);
+            line
         }
 
-        fn answer(&self, app: &AppCoordinator, url: &str, answer: serde_json::Value) {
-            let asked = self.asked(url);
+        fn answer(
+            &self,
+            app: &AppCoordinator,
+            asked: serde_json::Value,
+            answer: serde_json::Value,
+        ) {
             crate::control_decide::answer(
                 self.connection,
                 &json!({ "decide": asked["decide"], "answer": answer }),
             )
             .expect("answered");
-            for _ in 0..100 {
-                settle(app);
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            settle(app);
         }
     }
 
     impl Drop for Runner {
         fn drop(&mut self) {
-            let _ = crate::control_decide::serve_hooks(self.connection, None, &self.loaded);
+            crate::control_events::closed(self.connection);
         }
     }
 
@@ -1507,7 +1508,7 @@ mod tests {
         assert_eq!(windows(&app, WindowKind::Main).len(), before);
         assert_eq!(switch_windows_counted(), 0);
         assert!(app.links_wait_on_hooks());
-        runner.answer(&app, "https://a.test/", json!({}));
+        runner.answer(&app, runner.asked("https://a.test/"), json!({}));
         let main = windows(&app, WindowKind::Main);
         assert_eq!(main.len(), before + 1);
         assert_eq!(main.last().unwrap().1, ["https://a.test/"]);
@@ -1555,7 +1556,7 @@ mod tests {
         if params.get("more").is_some() {
             super::handoff::receive(app, 0, params, Box::new(done));
         } else {
-            app.open_launch_window_then(&params, done);
+            app.open_launch_window_then(0, &params, done);
         }
         settle(app);
         rx.try_recv().unwrap()
@@ -1639,7 +1640,7 @@ mod tests {
         assert_eq!(windows(&app, WindowKind::Main).len(), before);
         runner.answer(
             &app,
-            "https://a.test/",
+            runner.asked("https://a.test/"),
             json!({"url":"https://rewritten.test/"}),
         );
         assert_eq!(rx.try_recv().unwrap().unwrap(), json!({"accepted":[0]}));
@@ -1647,6 +1648,148 @@ mod tests {
             windows(&app, WindowKind::Main).last().unwrap().1,
             ["https://rewritten.test/"]
         );
+    }
+
+    #[test]
+    fn slow_launch_handoff_reports_accepted_positions_before_timeout() {
+        use crate::ipc::wire::ANSWER_TIMEOUT;
+        use crate::request_ticket::{self, Ticket};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().unwrap();
+        let hooks = json!({"hooks":[{"name":"Ask","on":"tab.opening","match":["*://slow.test/*"],"run":["/bin/cat"]}]});
+        let app = app_with_hooks(dir.path(), hooks.clone());
+        let runner = Runner::serve(&app, &hooks, 9389005);
+        let urls: Vec<_> = (0..38).map(|i| format!("https://slow.test/{i}")).collect();
+        let before = windows(&app, WindowKind::Main).len();
+        let deliver = |params, batch: &[String]| {
+            let clock = app.clock();
+            let start = clock.now();
+            let ticket = Ticket::admitted(clock.clone(), ANSWER_TIMEOUT, Arc::default());
+            let (tx, rx) = mpsc::channel();
+            request_ticket::under(Some(ticket), || {
+                super::handoff::receive(
+                    &app,
+                    0,
+                    params,
+                    Box::new(move |reply| tx.send((clock.now() - start, reply)).unwrap()),
+                );
+            });
+            settle(&app);
+            for url in batch {
+                if !app.links_wait_on_hooks() {
+                    break;
+                }
+                let asked = runner.asked(url);
+                let now = app.clock_now() + Duration::from_millis(200);
+                app.set_clock(move || now);
+                runner.answer(&app, asked, json!({"cancel":url == &urls[1]}));
+            }
+            let (elapsed, reply) = rx.try_recv().unwrap();
+            assert!(elapsed < ANSWER_TIMEOUT, "reply took {elapsed:?}");
+            reply.unwrap()
+        };
+        let start = app.clock_now();
+        let (first, rest) = urls.split_at(30);
+        let reply = deliver(json!({"private":false,"more":true,"urls":first}), first);
+        let accepted: Vec<usize> = (0..22).filter(|&i| i != 1).collect();
+        assert_eq!(reply["accepted"], json!(accepted));
+        let next =
+            json!({"private":false,"more":false,"continuation":reply["continuation"],"urls":rest});
+        assert_eq!(
+            deliver(next.clone(), rest),
+            json!({"accepted":[0,1,2,3,4,5,6,7]})
+        );
+        assert!(forwarded(&app, next).is_err());
+        assert_eq!(app.clock_now() - start, Duration::from_secs(6));
+        let mut expected: Vec<_> = accepted.iter().map(|&i| urls[i].clone()).collect();
+        expected.extend_from_slice(rest);
+        let main = windows(&app, WindowKind::Main);
+        assert_eq!(main.len(), before + 1);
+        assert_eq!(main.last().unwrap().1, expected);
+    }
+
+    #[test]
+    fn legacy_launch_rechecks_the_requester_after_a_hook_but_local_launch_does_not() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().unwrap();
+        let hooks = json!({"hooks":[{"name":"Ask","on":"tab.opening","run":["/bin/cat"]}]});
+        let app = app_with_hooks(dir.path(), hooks.clone());
+        app.dispatch_action(ardia_state::actions::Action::UpdateSettings {
+            patch: SettingsPatch::new().set("cliControl", true),
+            from_sync: false,
+        })
+        .unwrap();
+        settle(&app);
+        let runner = Runner::serve(&app, &hooks, 9389006);
+        let connection = 9389007;
+        app.admit_remote_control_connection(connection);
+        let before = windows(&app, WindowKind::Main);
+        let (wake, ready) = mpsc::channel();
+        app.set_waker(move || {
+            let _ = wake.send(());
+        });
+        let weak = app.weak();
+        let request =
+            json!({"id":7,"method":"open_window","params":{"urls":["https://remote.test/"]}});
+        let call = std::thread::spawn(move || {
+            crate::ipc::wire::answer_line_from(connection, request.to_string().as_bytes(), &weak)
+        });
+        while !app.links_wait_on_hooks() {
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            settle(&app);
+        }
+        let asked = runner.asked("https://remote.test/");
+        app.control_closed(connection);
+        runner.answer(&app, asked, json!({}));
+        let reply = call.join().unwrap();
+        assert_eq!(windows(&app, WindowKind::Main), before);
+        assert_eq!(reply["error"]["message"], crate::ipc::LEFT_BEFORE_ANSWER);
+        app.take_launch(
+            &["--new-window".to_owned()],
+            launch(&["https://local.test/"]),
+        );
+        settle(&app);
+        runner.answer(&app, runner.asked("https://local.test/"), json!({}));
+        assert_eq!(
+            windows(&app, WindowKind::Main).last().unwrap().1,
+            ["https://local.test/"]
+        );
+    }
+
+    #[test]
+    fn pending_launch_tab_follows_the_last_surviving_tab_at_the_top() {
+        use ardia_state::actions::Action;
+
+        for close_b in [false, true] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().unwrap();
+            let hooks = json!({"hooks":[{"name":"Ask","on":"tab.opening","match":["*://c.test/*"],"run":["/bin/cat"]}]});
+            let app = app_with_hooks(dir.path(), hooks.clone());
+            app.dispatch_action(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("newTabPosition", "top"),
+                from_sync: false,
+            })
+            .unwrap();
+            let runner = Runner::serve(&app, &hooks, 9389008);
+            let urls = ["https://a.test/", "https://b.test/", "https://c.test/"];
+            app.take_launch(&["--new-window".to_owned()], launch(&urls));
+            settle(&app);
+            let asked = runner.asked(urls[2]);
+            let state = app.store().snapshot();
+            let window = &state.windows[state.window_order.last().unwrap()];
+            let mut expected = urls.to_vec();
+            if close_b {
+                app.dispatch_action(Action::CloseTabs {
+                    tabs: vec![window.tab_ids[1].clone()],
+                    last_closes_window: false,
+                })
+                .unwrap();
+                expected.remove(1);
+            }
+            runner.answer(&app, asked, json!({}));
+            assert_eq!(windows(&app, WindowKind::Main).last().unwrap().1, expected);
+        }
     }
 
     #[test]
@@ -1681,13 +1824,13 @@ mod tests {
             Box::new(move |reply| tx.send(reply).unwrap()),
         );
         settle(&app);
-        runner.asked("https://b.test/");
+        let asked = runner.asked("https://b.test/");
         app.dispatch_action(Action::SwitchProfile {
             window,
             profile: work,
         })
         .unwrap();
-        runner.answer(&app, "https://b.test/", json!({}));
+        runner.answer(&app, asked, json!({}));
         assert!(
             rx.try_recv()
                 .unwrap()
@@ -1724,14 +1867,14 @@ mod tests {
             );
         });
         settle(&app);
-        runner.asked("https://a.test/");
+        let asked = runner.asked("https://a.test/");
         abandoned.store(true, Ordering::Release);
         let newer = forwarded(
             &app,
             json!({"private":true,"more":true,"urls":["https://b.test/"]}),
         )
         .unwrap();
-        runner.answer(&app, "https://a.test/", json!({"cancel":true}));
+        runner.answer(&app, asked, json!({"cancel":true}));
         let last = forwarded(&app, json!({"private":true,"more":false,"continuation":newer["continuation"],"urls":["https://c.test/"]})).unwrap();
         assert_eq!(last["accepted"], json!([0]));
         assert_eq!(

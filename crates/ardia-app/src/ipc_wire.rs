@@ -245,7 +245,7 @@ fn answer_parsed(
                 let _ = sender.send(answer);
             };
             if method == crate::control_protocol::OPEN_WINDOW {
-                coordinator.open_launch_window_then(&params, done);
+                coordinator.open_launch_window_then(connection, &params, done);
             } else if usage {
                 coordinator.read_workspace_usage(params, done);
             } else {

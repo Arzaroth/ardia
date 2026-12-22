@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::control_decide::deadline_of;
 use crate::control_ops::table::Done;
 use crate::control_scope::PerScope;
 
@@ -122,7 +123,12 @@ impl Destination {
                 app.open_launch_home()?;
             }
         }
+        let ticket = crate::request_ticket::current();
+        let hook_budget = deadline_of("tab.opening") + deadline_of("link.opening");
         for (index, input) in urls.into_iter().enumerate() {
+            if !self.private && ticket.as_ref().is_some_and(|t| t.left() <= hook_budget) {
+                break;
+            }
             let Some(url) = launch_window_target(&input, &search) else {
                 continue;
             };
