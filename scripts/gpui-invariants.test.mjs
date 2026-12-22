@@ -390,6 +390,16 @@ test("search suggestions are asked for only where typing is waited out and the s
     "both senders wait for a pause in typing");
 });
 
+test("automatic clean-up waits for the coordinator to apply pending engine reports (#14147)", () => {
+  const cleanup = production(read(`${app}/auto_clean_up.rs`));
+  const start = block(cleanup, /pub fn start\([^{]+\{([\s\S]*?)\n\}/, "start");
+  assert.match(start, /start_on\(app,/);
+  const startOn = block(cleanup, /fn start_on\([^{]+\{([\s\S]*?)\n\}/, "start_on");
+  assert.match(startOn, /coordinator\.post\(move \|_\| shared\.sweep\(\)\)/);
+  const run = block(cleanup, /fn run\([^{]+\{([\s\S]*?)\n    \}/, "timer loop");
+  assert.doesNotMatch(run, /\.sweep\(/, "the timer thread only dispatches the sweep");
+});
+
 test("every close Ardia dispatches says who picked the tab, and an automatic one asks the shared answer first (#13211)", () => {
   const picked = {
     "app_link_tabs.rs": 1,
