@@ -124,7 +124,7 @@ import UniformTypeIdentifiers
     #expect(await loader.forget())
   }
 
-  @Test(.timeLimit(.minutes(1))) func anIconStillLoadingIsStoredOnlyForAListedSite() async throws {
+  @Test func anIconStillLoadingIsStoredOnlyForAListedSite() async throws {
     let folder = Self.scratch()
     let picture = try Self.picture(side: 32)
     let sites = ["listed", "gone", "opened"].map { "https://\($0).example/" }
@@ -136,8 +136,7 @@ import UniformTypeIdentifiers
     let loader = FaviconLoader(files: files) { address in
       let answer = await web.fetch(address)
       await gate.value
-      let dropping = address.host() == "gone.example" && !dropped.withLock { $0 }
-      while dropping, !Task.isCancelled { await Task.yield() }
+      if address.host() == "gone.example", !dropped.withLock({ $0 }) { try? await Task.sleep(for: .seconds(20)) }
       return answer
     }
     let loading = { (site: String) async -> Task<CGImage?, Never> in

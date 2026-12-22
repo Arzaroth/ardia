@@ -15,7 +15,7 @@ struct HistoryList: View {
 
   var body: some View {
     Group {
-      if let visits {
+      if let visits = visits?.filter({ !deleted.contains($0.id) }) {
         if visits.isEmpty {
           if query.isEmpty {
             ContentUnavailableView("No History", systemImage: "clock", description: Text("Pages you visit here and on your Mac show up here."))
@@ -49,21 +49,19 @@ struct HistoryList: View {
       let result = try? await store.source.history(query: query)
       guard !Task.isCancelled else { return }
       if result == nil, shownQuery == query { return }
-      visits = result?.filter { !deleted.contains($0.id) } ?? []
+      visits = result ?? []
       shownQuery = query
     }
   }
 
   private func delete(_ ids: [String]) {
     let source = store.source
-    deleted.formUnion(ids)
-    withAnimation { visits?.removeAll { ids.contains($0.id) } }
+    withAnimation { deleted.formUnion(ids) }
     Task {
       do {
         try await source.deleteVisits(ids: ids)
       } catch {
-        deleted.subtract(ids)
-        changes += 1
+        withAnimation { deleted.subtract(ids) }
       }
     }
   }
