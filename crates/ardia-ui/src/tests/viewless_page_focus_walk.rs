@@ -65,7 +65,7 @@ fn settle(browser: &Browser, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_page_owed_the_keyboard_gets_it_once_nothing_covers_it(cx: &mut TestAppContext) {
+fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it(cx: &mut TestAppContext) {
     let browser = Browser::open_with(cx, |host| host.enable_viewless_page_slots());
     activate(cx, browser.handle.into());
     let tabs = [
@@ -87,7 +87,7 @@ fn a_page_owed_the_keyboard_gets_it_once_nothing_covers_it(cx: &mut TestAppConte
             let shown = browser.active();
             let before = browser.host.page_focus_asks().len();
             take(&browser, cx, &tabs, *step);
-            if browser.active() != shown || *step == Step::Commit {
+            if browser.active() != shown {
                 asked_before = Some(before);
             }
         }

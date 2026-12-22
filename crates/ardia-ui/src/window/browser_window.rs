@@ -3625,9 +3625,6 @@ impl BrowserWindowView {
     }
 
     fn defer_commit_refocus_or_leave_to_chrome(&mut self, tab: TabId) {
-        if self.owe_page_focus(&tab) {
-            return;
-        }
         if self.removed || !self.menu_blocks_commit_focus() {
             ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
         } else if !self.commit_refocus_after_menu.contains(&tab) {
