@@ -15,22 +15,21 @@ use gpui::{
     DevicePixels, ExternalDragPayload, FileDropEvent, ForegroundExecutor, FrameRequestSource,
     InputLatencySample, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, ScrollPhase, SharedString, Size, SystemWindowTab,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind,
-    WindowParams, WindowVisibility, point, px, size,
+    PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PresentationHealth, PromptButton, PromptLevel, RequestFrameOptions, ScrollPhase, SharedString,
+    Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
 };
 
 use core_foundation::base::{CFRelease, CFTypeRef};
 use core_foundation_sys::base::{CFEqual, CFIndex, kCFAllocatorDefault};
 use core_foundation_sys::number::{CFBooleanGetValue, CFBooleanRef};
 use core_foundation_sys::runloop::{
-    CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopGetMain, CFRunLoopObserverContext,
-    CFRunLoopObserverCreate, CFRunLoopObserverRef, CFRunLoopWakeUp, kCFRunLoopBeforeWaiting,
-    kCFRunLoopCommonModes,
+    CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopGetMain, CFRunLoopObserverCallBack,
+    CFRunLoopObserverContext, CFRunLoopObserverCreate, CFRunLoopObserverRef, CFRunLoopWakeUp,
+    kCFRunLoopBeforeWaiting, kCFRunLoopCommonModes,
 };
 use core_graphics::display::CGDirectDisplayID;
-use ctor::ctor;
 use futures::channel::oneshot;
 use gpui_util::ResultExt;
 use objc2::{
@@ -44,10 +43,10 @@ use objc2_app_kit::{
     NSButton, NSColor, NSDragOperation, NSDraggingImageComponent, NSDraggingImageComponentIconKey,
     NSDraggingItem, NSEventModifierFlags, NSEventType, NSPasteboardWriting,
     NSRequestUserAttentionType, NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
-    NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWorkspace,
+    NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSWindow, NSWindowAnimationBehavior,
+    NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -80,24 +79,30 @@ mod deferred_presents;
 mod drawable_parking;
 pub(crate) mod external_drag_source;
 use external_drag_source::ExternalDragSource;
+mod drawable_budget;
 mod external_drop;
 mod first_frame;
 mod frame_drawable;
+#[cfg(test)]
+mod frame_sequences;
 pub(crate) mod gesture_forwarding;
 mod gesture_present;
 pub(crate) mod hosted;
 pub(crate) mod key_appearance;
 pub(crate) mod layout_writes;
 use layout_writes::Writer;
+pub mod glass_controls;
 mod liquid_glass;
 pub(crate) mod native_views;
+mod present_mode;
+mod renderer_health;
 mod snapshot;
 mod traffic_lights;
 mod underlay;
 mod visual_effect;
 
 pub(crate) const WINDOW_STATE_IVAR: &CStr = c"windowState";
-const PRESENT_RETRIES: u32 = 3;
+use drawable_budget::PRESENT_RETRIES;
 
 static RESTORES_WORKSPACE_AT_LAUNCH_DEFAULT: Once = Once::new();
 
@@ -136,7 +141,11 @@ pub enum UserTabbingPreference {
     InFullScreen,
 }
 
-#[ctor(unsafe)]
+pub(crate) fn ensure_classes() {
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| unsafe { build_classes() });
+}
+
 unsafe fn build_classes() {
     unsafe {
         WINDOW_CLASS = build_window_class(c"GPUIWindow", class!(NSWindow));
@@ -737,11 +746,17 @@ pub(crate) struct MacWindowState {
     instance_buffer_pool: renderer::Context,
     drawable_parking: drawable_parking::DrawableParking,
     drawable_acquisition: frame_drawable::Acquisition,
-    idle_park_scheduled: bool,
+    idle_park_task: Option<gpui::Task<()>>,
+    present_mode: present_mode::PresentMode,
+    link_detach_task: Option<gpui::Task<()>>,
     last_frame_at: std::time::Instant,
     first_frame: first_frame::FirstFrame,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     in_frame_callback: bool,
+    in_commit_frame: bool,
+    in_link_step: bool,
+    commit_frame_drew: bool,
+    dispatching_movement: bool,
     pending_material_motion: bool,
     frame_drawable_discarded: bool,
     last_present_deferred: bool,
@@ -750,6 +765,7 @@ pub(crate) struct MacWindowState {
     input_latency_delivery: Option<InputLatencyDelivery>,
     pub(crate) event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
+    idle_park_callback: Option<Box<dyn FnMut()>>,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
     // `None` until a callback is registered, so notifications during
     // construction are not queued for delivery to a callback registered later.
@@ -767,6 +783,8 @@ pub(crate) struct MacWindowState {
     pub(crate) window_move_serial: u64,
     pub(crate) synthetic_drag_counter: usize,
     traffic_light_position: Option<Point<Pixels>>,
+    traffic_light_alpha: f64,
+    sharing_indicator_hidden_by_us: bool,
     native_titlebar_visible: bool,
     traffic_light_frames: Option<TrafficLightFrames>,
     traffic_lights_await_sheet_end: bool,
@@ -819,9 +837,15 @@ pub(crate) struct MacWindowState {
     host: Option<hosted::Host>,
     material_change_presents: u64,
     traffic_light_requests: traffic_lights::TrafficLightRequests,
+    traffic_light_watch: Option<traffic_lights::TrafficLightWatch>,
+    state_handle: Weak<Mutex<MacWindowState>>,
     films_while_hidden: bool,
     unpresented_frames: u32,
+    unavailable_drawables: u64,
     layouts_held_for_present: u64,
+    pending_drawable_size: Option<Size<DevicePixels>>,
+    zoom_drawable_size: Option<Size<DevicePixels>>,
+    link_frames_deferred_for_groups: u64,
     deferred_presents:
         deferred_presents::DeferredPresents<renderer::DeferredPresent, native_views::Layout>,
     deferred_present_delivery: Option<deferred_presents::DeferredPresentDelivery>,
@@ -914,7 +938,7 @@ impl MacWindowState {
             return false;
         }
         self.last_frame_at = std::time::Instant::now();
-        !self.idle_park_scheduled
+        self.idle_park_task.is_none()
     }
 
     fn unpainted_base(&self) -> f32 {
@@ -973,11 +997,27 @@ impl MacWindowState {
         }
     }
 
+    fn draws_a_frame(&self) -> bool {
+        self.in_frame_callback || self.in_commit_frame || self.in_link_step
+    }
+
+    fn flush_traffic_light_no_frame_carried(&mut self) {
+        if !self.closed.load(Ordering::Acquire)
+            && self.unpresented_frames == 0
+            && self.deferred_presents.is_empty()
+        {
+            self.flush_pending_traffic_light();
+        }
+    }
+
     pub(in crate::window) fn apply_traffic_light_request(
         &mut self,
         request: traffic_lights::TrafficLightRequest,
     ) {
         if let Some(position) = self.traffic_light_requests.accept(request) {
+            if let Some(alpha) = request.alpha {
+                self.traffic_light_alpha = f64::from(alpha);
+            }
             self.traffic_light_position = Some(position);
             self.move_traffic_light();
         }
@@ -988,7 +1028,49 @@ impl MacWindowState {
         self.traffic_lights_await_sheet_end
     }
 
+    fn fade_traffic_lights(&mut self) {
+        self.sync_sharing_indicator();
+        let Some(buttons) = self.traffic_light_buttons() else {
+            return;
+        };
+        for button in [&buttons.close, &buttons.minimize, &buttons.zoom] {
+            if button.alphaValue() != self.traffic_light_alpha {
+                button.setAlphaValue(self.traffic_light_alpha);
+            }
+        }
+    }
+
+    fn sync_sharing_indicator(&mut self) {
+        let Some(indicator) = traffic_lights::sharing_indicator(self.native_window()) else {
+            return;
+        };
+        match traffic_lights::sharing_indicator_step(
+            self.traffic_light_alpha,
+            indicator.isHidden(),
+            self.sharing_indicator_hidden_by_us,
+        ) {
+            traffic_lights::SharingIndicatorStep::Hide => {
+                indicator.setHidden(true);
+                self.sharing_indicator_hidden_by_us = true;
+            }
+            traffic_lights::SharingIndicatorStep::Show => {
+                indicator.setHidden(false);
+                self.sharing_indicator_hidden_by_us = false;
+            }
+            traffic_lights::SharingIndicatorStep::Keep => {}
+        }
+    }
+
+    fn take_hidden_sharing_indicator(&mut self) -> Option<Retained<NSView>> {
+        if !std::mem::take(&mut self.sharing_indicator_hidden_by_us) {
+            return None;
+        }
+        traffic_lights::sharing_indicator(self.native_window())
+            .filter(|indicator| indicator.isHidden())
+    }
+
     pub(super) fn move_traffic_light(&mut self) {
+        self.fade_traffic_lights();
         if self.traffic_light_position.is_none()
             && self.traffic_light_frames.is_none()
             && !self.pending_titlebar_visibility
@@ -1022,6 +1104,7 @@ impl MacWindowState {
                 let Some(titlebar_container) = Self::titlebar_container(&buttons.close) else {
                     return;
                 };
+                self.watch_traffic_lights(&buttons, &titlebar_container);
 
                 let close_frame = buttons.close.frame();
                 let minimize_frame = buttons.minimize.frame();
@@ -1091,6 +1174,27 @@ impl MacWindowState {
         } else {
             self.restore_traffic_light();
         }
+    }
+
+    fn watch_traffic_lights(&mut self, buttons: &TrafficLightButtons, titlebar_container: &NSView) {
+        let views: [&NSView; 4] = [
+            titlebar_container,
+            &buttons.close,
+            &buttons.minimize,
+            &buttons.zoom,
+        ];
+        if self
+            .traffic_light_watch
+            .as_ref()
+            .is_some_and(|watch| watch.watches(&views))
+        {
+            return;
+        }
+        let window_state = self.state_handle.clone();
+        self.traffic_light_watch =
+            Some(traffic_lights::TrafficLightWatch::new(&views, move || {
+                put_back_traffic_lights(&window_state)
+            }));
     }
 
     fn update_native_titlebar_visibility(&mut self) {
@@ -1254,7 +1358,38 @@ impl MacWindowState {
 
     pub(crate) fn start_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
         self.stop_display_link();
+        if self.presents_directly() {
+            if self.frame_demand.pending() {
+                self.request_direct_frame(window_state);
+            }
+            return;
+        }
         self.attach_display_link(window_state);
+        schedule_link_detach(self, window_state);
+    }
+
+    fn presents_directly(&self) -> bool {
+        matches!(self.frame_source, FrameSource::Metal(_)) && !self.present_mode.wants_link()
+    }
+
+    fn request_direct_frame(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
+        if self.closed.load(Ordering::Acquire) || !self.is_occlusion_visible() {
+            return;
+        }
+        if self.commit_request.display() {
+            schedule_commit_display(window_state);
+        }
+    }
+
+    fn escalate_to_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
+        let attached = matches!(
+            &self.frame_source,
+            FrameSource::Metal(frames) if frames.is_attached()
+        );
+        if !attached {
+            self.attach_display_link(window_state);
+        }
+        schedule_link_detach(self, window_state);
     }
 
     fn attach_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
@@ -1265,6 +1400,7 @@ impl MacWindowState {
         let Some(display_id) = display_id_for_screen(screen) else {
             return;
         };
+        let interval = self.cached_refresh_interval();
         match &mut self.frame_source {
             FrameSource::Metal(metal_frames) => {
                 let Some(layer) = self.renderer.layer() else {
@@ -1273,7 +1409,7 @@ impl MacWindowState {
                 let main_thread =
                     crate::main_thread_marker().expect("macOS windows require the main thread");
                 let window_state = Rc::downgrade(window_state);
-                let source = MetalFrameSource::new(layer, main_thread, move |update| {
+                let source = MetalFrameSource::new(layer, main_thread, interval, move |update| {
                     if let Some(window_state) = window_state.upgrade() {
                         metal_frame(&window_state, update);
                     }
@@ -1305,35 +1441,76 @@ impl MacWindowState {
     }
 
     fn park_drawables(&mut self) {
+        self.idle_park_task.take();
         drawable_parking::park_layer(
             &mut self.drawable_parking,
             &mut self.renderer,
             &self.instance_buffer_pool,
         );
+        if self.drawable_parking.is_parked() {
+            self.deferred_presents.invalidate_geometry();
+            self.composited_groups.park_drawables();
+        }
     }
 
     fn park_idle_drawables(&mut self) {
-        drawable_parking::park_layer_idle(
+        if drawable_parking::park_layer_idle(
             &mut self.drawable_parking,
             &mut self.renderer,
             &self.instance_buffer_pool,
-        );
+        ) {
+            self.composited_groups.park_drawables();
+        }
     }
 
     fn unpark_drawables(&mut self) -> bool {
         drawable_parking::unpark_layer(&mut self.drawable_parking, &mut self.renderer)
     }
 
-    fn update_can_draw(
-        &mut self,
+    fn current_drawable_size(
+        &self,
         drawable: &objc2::runtime::ProtocolObject<dyn objc2_quartz_core::CAMetalDrawable>,
-    ) -> bool {
+    ) -> Option<Size<DevicePixels>> {
         let texture = objc2_quartz_core::CAMetalDrawable::texture(drawable);
         let drawable_size = size(
             DevicePixels(objc2_metal::MTLTexture::width(&*texture) as i32),
             DevicePixels(objc2_metal::MTLTexture::height(&*texture) as i32),
         );
+        if !self.drawable_parking.is_parked()
+            && self
+                .pending_drawable_size
+                .is_some_and(|expected| !first_frame::drawable_fits(drawable_size, expected))
+        {
+            return None;
+        }
+        Some(drawable_size)
+    }
+
+    fn update_can_draw(
+        &mut self,
+        drawable: &objc2::runtime::ProtocolObject<dyn objc2_quartz_core::CAMetalDrawable>,
+    ) -> bool {
+        let Some(drawable_size) = self.current_drawable_size(drawable) else {
+            return false;
+        };
         drawable_parking::update_can_draw(
+            &mut self.drawable_parking,
+            &mut self.renderer,
+            drawable_size,
+        )
+    }
+
+    pub(super) fn can_draw_acquired(
+        &mut self,
+        drawable: &objc2::runtime::ProtocolObject<dyn objc2_quartz_core::CAMetalDrawable>,
+    ) -> bool {
+        if self.keeps_drawables_parked() {
+            return false;
+        }
+        let Some(drawable_size) = self.current_drawable_size(drawable) else {
+            return false;
+        };
+        drawable_parking::acquired_can_draw(
             &mut self.drawable_parking,
             &mut self.renderer,
             drawable_size,
@@ -1348,6 +1525,7 @@ impl MacWindowState {
     }
 
     fn stop_deferred_presents(&mut self) {
+        self.idle_park_task.take();
         self.renderer.set_deferred_present_ready(None);
         self.deferred_presents.clear();
         drop(self.deferred_present_delivery.take());
@@ -1369,7 +1547,21 @@ impl MacWindowState {
     }
 
     fn set_drawable_size(&mut self, drawable_size: Size<DevicePixels>) {
-        if let Some(drawable_size) = self.drawable_parking.resize(drawable_size) {
+        let drawable_size = self
+            .zoom_drawable_size
+            .map_or(drawable_size, |zoom| zoom.max(&drawable_size));
+        self.pending_drawable_size = Some(drawable_size);
+        if let Some(glass) = &mut self.liquid_glass {
+            glass.invalidate_frames();
+        }
+        if let Some(effects) = &mut self.visual_effects {
+            effects.invalidate_frames();
+        }
+        self.deferred_presents.invalidate_geometry();
+        if let Some(drawable_size) = self.drawable_parking.resize(drawable_size)
+            && (self.zoom_drawable_size.is_none()
+                || drawable_parking::layer_drawable_size(&self.renderer) != Some(drawable_size))
+        {
             self.renderer.update_drawable_size(drawable_size);
         }
     }
@@ -1383,8 +1575,20 @@ impl MacWindowState {
         }
     }
 
+    fn cancel_pending_material_motion(&mut self) {
+        let canceled_material_motion = std::mem::take(&mut self.pending_material_motion);
+        if canceled_material_motion
+            && !matches!(
+                &self.frame_source,
+                FrameSource::Metal(frames) if frames.is_in_gesture_mode()
+            )
+        {
+            self.renderer.set_presents_with_transaction(false);
+        }
+    }
+
     pub(crate) fn stop_display_link(&mut self) {
-        self.pending_material_motion = false;
+        self.cancel_pending_material_motion();
         match &mut self.frame_source {
             FrameSource::Metal(metal_frames) => {
                 if metal_frames.is_attached() {
@@ -1397,20 +1601,6 @@ impl MacWindowState {
             FrameSource::DisplayLink(Some(frame_source)) => frame_source.stop(),
             FrameSource::DisplayLink(None) => {}
         }
-    }
-
-    fn is_maximized(&self) -> bool {
-        fn rect_to_size(rect: NSRect) -> Size<Pixels> {
-            let NSSize { width, height } = rect.size;
-            size(width.into(), height.into())
-        }
-
-        let bounds = self.bounds();
-        let screen_frame = self
-            .native_window()
-            .screen()
-            .map_or_default(|screen| screen.visibleFrame());
-        bounds.size == rect_to_size(screen_frame)
     }
 
     fn is_fullscreen(&self) -> bool {
@@ -1527,10 +1717,31 @@ fn wake_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         FrameSource::Metal(frames) => {
             let frames = frames.clone();
             let in_frame = state.in_frame_callback;
+            let dispatching_movement = state.dispatching_movement;
+            let route = (state.present_mode.is_direct()
+                && !in_frame
+                && !state.in_commit_frame
+                && !frames.is_in_gesture_mode())
+            .then(|| {
+                if state.pending_material_motion || dispatching_movement {
+                    present_mode::FrameRoute::Direct
+                } else {
+                    state.present_mode.on_wake(std::time::Instant::now())
+                }
+            });
             drop(lock);
             frames.wake();
-            if !in_frame && frames.is_in_gesture_mode() {
+            if !in_frame && !dispatching_movement && frames.is_in_gesture_mode() {
                 gesture_present::schedule_tick(window_state, &frames);
+            }
+            let Some(route) = route else {
+                return;
+            };
+            let mut lock = window_state.lock();
+            if route == present_mode::FrameRoute::Direct && !frames.is_attached() {
+                lock.request_direct_frame(window_state);
+            } else {
+                lock.escalate_to_display_link(window_state);
             }
         }
         FrameSource::DisplayLink(source) => {
@@ -1569,6 +1780,7 @@ impl MacWindow {
         renderer_context: renderer::Context,
         marker: MainThreadMarker,
     ) -> Result<Self> {
+        ensure_classes();
         let (focus, show, fast_popup) = crate::fast::anchored_popup::prepare(&kind, focus, show);
         let fast_renderer_context = renderer_context.clone();
         autoreleasepool(|_| unsafe {
@@ -1725,11 +1937,17 @@ impl MacWindow {
                 instance_buffer_pool: renderer_context,
                 drawable_parking,
                 drawable_acquisition: frame_drawable::Acquisition::default(),
-                idle_park_scheduled: false,
+                idle_park_task: None,
+                present_mode: present_mode::PresentMode::default(),
+                link_detach_task: None,
                 last_frame_at: std::time::Instant::now(),
                 first_frame: first_frame::FirstFrame::from_env(),
                 request_frame_callback: None,
                 in_frame_callback: false,
+                in_commit_frame: false,
+                in_link_step: false,
+                commit_frame_drew: false,
+                dispatching_movement: false,
                 pending_material_motion: false,
                 frame_drawable_discarded: false,
                 last_present_deferred: false,
@@ -1738,6 +1956,7 @@ impl MacWindow {
                 input_latency_delivery: None,
                 event_callback: None,
                 activate_callback: None,
+                idle_park_callback: None,
                 visibility_callback: None,
                 last_visibility: None,
                 resize_callback: None,
@@ -1786,6 +2005,8 @@ impl MacWindow {
                 pending_appearance_change: false,
                 delivered_appearance: None,
                 pending_traffic_light_layout: false,
+                traffic_light_alpha: 1.0,
+                sharing_indicator_hidden_by_us: false,
                 title_generation: 0,
                 edited_generation: 0,
                 document_path_generation: 0,
@@ -1804,9 +2025,15 @@ impl MacWindow {
                 host: None,
                 material_change_presents: 0,
                 traffic_light_requests: traffic_lights::TrafficLightRequests::default(),
+                traffic_light_watch: None,
+                state_handle: Weak::new(),
                 films_while_hidden,
                 unpresented_frames: 0,
+                unavailable_drawables: 0,
                 layouts_held_for_present: 0,
+                pending_drawable_size: None,
+                zoom_drawable_size: None,
+                link_frames_deferred_for_groups: 0,
                 deferred_presents: Default::default(),
                 deferred_present_delivery: None,
                 cached_view_frame: Cell::new(None),
@@ -1818,6 +2045,7 @@ impl MacWindow {
                 cached_appearance: Cell::new(None),
                 cached_is_active: Cell::new(None),
             }));
+            state.lock().state_handle = Rc::downgrade(&state);
             let mut window = Self(state, marker);
             {
                 let delivery =
@@ -1892,6 +2120,7 @@ impl MacWindow {
             // on we explicitly make the view layer-backed up front so that AppKit doesn't do it
             // itself and break the association with its context.
             let _: () = msg_send![native_view, setWantsLayer: Bool::YES];
+            let _: () = msg_send![native_view, setLayerContentsPlacement: NSViewLayerContentsPlacement::TopLeft];
             let _: () = msg_send![
             native_view,
             setLayerContentsRedrawPolicy: NSViewLayerContentsRedrawPolicy::DuringViewResize
@@ -1995,6 +2224,10 @@ impl MacWindow {
                 }
             }
 
+            if host_window.is_none() {
+                let _: () = msg_send![native_window, setFrameTopLeftPoint: window_rect.origin];
+            }
+
             if focus && show && host_window.is_none() {
                 let _: () =
                     msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
@@ -2002,13 +2235,6 @@ impl MacWindow {
                 let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
             }
 
-            // Set the initial position of the window to the specified origin.
-            // Although we already specified the position using `initWithContentRect_styleMask_backing_defer_screen_`,
-            // the window position might be incorrect if the main screen (the screen that contains the window that has focus)
-            //  is different from the primary screen.
-            if host_window.is_none() {
-                let _: () = msg_send![native_window, setFrameTopLeftPoint: window_rect.origin];
-            }
             {
                 let mut window_state = window.0.lock();
                 window_state.move_traffic_light();
@@ -2019,6 +2245,20 @@ impl MacWindow {
         })
     }
 
+    fn place_native_views_unseen(
+        &self,
+        mut this: parking_lot::MutexGuard<'_, MacWindowState>,
+        scene: &gpui::Scene,
+    ) {
+        let places_every_view = this.deferred_presents.holds_layouts();
+        let native_view_layout = native_views::plan_layout(&this, scene, places_every_view, &[]);
+        let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
+        native_views::update_background(&mut this, scene);
+        native_views::scene_drawn(&mut this, scene);
+        drop(this);
+        native_views::apply_layout(&self.0, native_view_layout);
+    }
+
     fn draw_scene(&self, scene: &gpui::Scene, presentation: first_frame::Presentation) -> bool {
         if layout_writes::in_layout_or_display_callback() {
             self.draw_with_next_commit();
@@ -2027,27 +2267,53 @@ impl MacWindow {
         let mut this = self.0.lock();
         if this.keeps_drawables_parked() {
             this.unpresented_frames = 0;
-            let places_every_view = this.deferred_presents.holds_layouts();
-            let mut native_view_layout =
-                native_views::plan_layout(&this, scene, places_every_view, &[]);
-            native_view_layout.set_traffic_light(this.traffic_light_requests.for_frame());
-            let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
-            native_views::update_background(&mut this, scene);
-            native_views::scene_drawn(&mut this, scene);
-            drop(this);
-            native_views::apply_layout(&self.0, native_view_layout);
+            self.place_native_views_unseen(this, scene);
             return false;
         }
-        let follows_deferred_presents = this.deferred_presents.holds_layouts();
+        let groups = scene.composited_groups();
+        let needs_full_layout =
+            this.pending_drawable_size.is_some() || this.deferred_presents.holds_layouts();
         let mut native_view_layout =
-            native_views::plan_layout(&this, scene, follows_deferred_presents, &[]);
-        let material_changes = follows_deferred_presents
-            || this.traffic_light_requests.pending().is_some()
-            || native_view_layout.changes_shown_materials(&this, scene);
+            native_views::plan_layout(&this, scene, needs_full_layout, &groups);
+        let shown = this.traffic_light_position;
+        let alpha = this.traffic_light_alpha;
+        native_view_layout.set_traffic_light(this.traffic_light_requests.for_scene(
+            scene.traffic_lights,
+            shown,
+            alpha,
+            needs_full_layout,
+        ));
+        if scene.traffic_lights.is_some() && native_view_layout.traffic_light.is_none() {
+            this.sync_sharing_indicator();
+        }
+        let material_changes = needs_full_layout
+            || native_view_layout.changes_shown_materials(&this)
+            || this.native_window().inLiveResize();
         let metal_frames = match &this.frame_source {
             FrameSource::Metal(metal_frames) => Some(metal_frames.clone()),
             FrameSource::DisplayLink(_) => None,
         };
+        let link_callback = this.in_frame_callback
+            && metal_frames
+                .as_ref()
+                .is_some_and(|frames| frames.is_attached());
+        let supports_gesture_present = metal_frames
+            .as_ref()
+            .is_some_and(|frames| frames.supports_gesture_present());
+        let chrome_transaction = material_changes
+            && presentation == first_frame::Presentation::Normal
+            && (!link_callback || this.deferred_present_delivery.is_some())
+            && (scene.traffic_lights.is_some()
+                || native_view_layout.changes_composited_groups(&this)
+                || (link_callback && !supports_gesture_present));
+        this.renderer.set_chrome_transaction(chrome_transaction);
+        if this.in_commit_frame
+            && !material_changes
+            && presentation == first_frame::Presentation::Normal
+            && this.renderer.presents_with_transaction()
+        {
+            this.renderer.set_presents_with_transaction(false);
+        }
         if material_changes
             && let Some(metal_frames) = &metal_frames
             && metal_frames.is_in_gesture_mode()
@@ -2056,15 +2322,12 @@ impl MacWindow {
         }
         let presents_material_changes = presentation == first_frame::Presentation::Normal
             && !this.renderer.presents_with_transaction()
-            && material_changes;
+            && material_changes
+            && !(link_callback && this.renderer.uses_chrome_surfaces());
         let onset = presents_material_changes && this.in_frame_callback;
         let mut restart_link = false;
         if presents_material_changes {
-            if onset
-                && !metal_frames
-                    .as_ref()
-                    .is_some_and(|frames| frames.supports_gesture_present())
-            {
+            if onset && !supports_gesture_present {
                 this.renderer.set_frame_drawable(None);
                 this.frame_drawable_discarded = true;
                 this.unpresented_frames = this.unpresented_frames.saturating_add(1);
@@ -2078,35 +2341,54 @@ impl MacWindow {
             this.pending_material_motion = onset;
             this.renderer.set_presents_with_transaction(true);
         }
-        let (drawable, composited, mut this) =
-            if this.renderer.is_display_link_attached() && (onset || scene.groups.is_empty()) {
-                (
-                    frame_drawable::FrameDrawable::Supplied,
-                    composited_groups::Prepared::none(),
-                    this,
-                )
-            } else {
-                drop(this);
-                let drawable = frame_drawable::next_drawable(&self.0);
-                let composited = if onset {
-                    composited_groups::Prepared::none()
-                } else {
-                    self.prepare_composited(scene, &drawable)
-                };
-                (drawable, composited, self.0.lock())
-            };
-        native_view_layout.apply_composited(&this, scene, &composited.groups);
-        native_view_layout.set_traffic_light(this.traffic_light_requests.for_frame());
-        if this.in_frame_callback
-            && let Some(metal_frames) = &metal_frames
+        drop(this);
+        let drawable = self.usable_drawable(frame_drawable::next_drawable(&self.0));
+        let composited = if onset && !chrome_transaction {
+            composited_groups::Prepared::none()
+        } else {
+            self.prepare_composited(&groups, &drawable)
+        };
+        let mut this = self.0.lock();
+        if composited.groups.len() < groups.len()
+            && this.in_frame_callback
+            && this.unpresented_frames < PRESENT_RETRIES
+            && !this.renderer.records_frames()
+            && let Some(size) = this.renderer.supplied_drawable_size()
+            && composited.missing_visible_glass(&groups, size)
         {
-            native_view_layout.gesture_started = metal_frames.gesture_frame_started();
+            this.renderer.set_frame_drawable(None);
+            this.frame_drawable_discarded = true;
+            this.unpresented_frames += 1;
+            return false;
         }
+        let draws_into_link_drawable =
+            link_callback && matches!(drawable, frame_drawable::FrameDrawable::Supplied);
+        if draws_into_link_drawable
+            && !this.renderer.uses_chrome_surfaces()
+            && composited_groups::moves_groups(
+                &this.composited_groups.placed_keys(),
+                &composited.groups,
+            )
+        {
+            this.renderer.set_frame_drawable(None);
+            this.frame_drawable_discarded = true;
+            this.pending_material_motion = supports_gesture_present;
+            this.unpresented_frames = this.unpresented_frames.saturating_add(1);
+            this.link_frames_deferred_for_groups += 1;
+            return false;
+        }
+        native_view_layout.apply_composited(&this, scene, composited.groups);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
         this.renderer.set_composited_targets(composited.targets);
+        let uses_chrome_surfaces = this.renderer.uses_chrome_surfaces();
+        let present = || self.present_and_place(this, drawable, scene, native_view_layout);
+        let drew = if uses_chrome_surfaces {
+            liquid_glass::with_disabled_actions(present)
+        } else {
+            present()
+        };
         if !presents_material_changes {
-            let drew = self.present_and_place(this, drawable, scene, native_view_layout);
             if drew
                 && material_changes
                 && metal_frames
@@ -2117,7 +2399,6 @@ impl MacWindow {
             }
             return drew;
         }
-        let drew = self.present_and_place(this, drawable, scene, native_view_layout);
         let mut this = self.0.lock();
         if onset {
             this.frame_drawable_discarded = !drew;
@@ -2135,7 +2416,7 @@ impl MacWindow {
 
     fn prepare_composited(
         &self,
-        scene: &gpui::Scene,
+        groups: &[gpui::CompositedGroup],
         drawable: &frame_drawable::FrameDrawable,
     ) -> composited_groups::Prepared {
         let frame_size = match drawable {
@@ -2182,7 +2463,21 @@ impl MacWindow {
             this.composited_groups
                 .layers_for(groups, &main, scale_factor, window)
         };
-        composited_groups::prepare(scene, acquire)
+        composited_groups::prepare(groups, acquire)
+    }
+
+    fn usable_drawable(
+        &self,
+        drawable: frame_drawable::FrameDrawable,
+    ) -> frame_drawable::FrameDrawable {
+        let frame_drawable::FrameDrawable::Acquired(acquired) = drawable else {
+            return drawable;
+        };
+        if self.0.lock().can_draw_acquired(&acquired) {
+            frame_drawable::FrameDrawable::Acquired(acquired)
+        } else {
+            frame_drawable::FrameDrawable::Unavailable
+        }
     }
 
     fn present_and_place(
@@ -2190,26 +2485,70 @@ impl MacWindow {
         mut this: parking_lot::MutexGuard<'_, MacWindowState>,
         drawable: frame_drawable::FrameDrawable,
         scene: &gpui::Scene,
-        native_view_layout: native_views::Layout,
+        mut native_view_layout: native_views::Layout,
     ) -> bool {
+        if this.renderer.presents_with_transaction() || this.renderer.uses_chrome_surfaces() {
+            let interval = this.cached_refresh_interval();
+            this.renderer.set_display_refresh_interval(interval);
+        }
+        let watch =
+            |this: &MacWindowState,
+             drawable: &ProtocolObject<dyn objc2_quartz_core::CAMetalDrawable>| {
+                if let FrameSource::Metal(frames) = &this.frame_source
+                    && let Some(drawable) = this.renderer.observable_drawable(drawable)
+                {
+                    if this.in_frame_callback {
+                        frames.watch_gesture_display(drawable);
+                    }
+                    if let Some(log) = &*frames.latency_log() {
+                        log.watch(drawable, this.deferred_presents.oldest_input());
+                    }
+                }
+            };
         let drew = match drawable {
             frame_drawable::FrameDrawable::Acquired(drawable)
                 if !this.renderer.is_display_link_attached() =>
             {
-                frame_drawable::draw_into(&mut this.renderer, drawable, scene)
+                if this.can_draw_acquired(&drawable) {
+                    watch(&this, &drawable);
+                    frame_drawable::draw_into(&mut this.renderer, drawable, scene)
+                } else {
+                    log::warn!("skipped a frame: acquired a parked-size drawable");
+                    false
+                }
             }
             frame_drawable::FrameDrawable::Unavailable => {
+                this.unavailable_drawables += 1;
+                let pending = this.drawable_acquisition.is_pending();
+                let failures = this.unpresented_frames;
+                this.commit_request
+                    .retry_after_acquisition(pending, failures);
                 log::warn!("skipped a frame: the layer had no drawable to give");
                 false
             }
-            _ => this.renderer.draw(scene).is_some(),
+            _ => {
+                if let Some(drawable) = this.renderer.supplied_drawable() {
+                    watch(&this, drawable);
+                }
+                this.renderer.draw(scene).is_some()
+            }
         };
         if drew {
+            this.commit_frame_drew |= this.in_commit_frame;
+            this.pending_drawable_size = None;
             crate::fast::anchored_popup::drawn(&this);
             this.unpresented_frames = 0;
             let needs_idle_park = this.note_idle_park_activity();
             if let Some(present) = this.renderer.take_deferred_present() {
                 this.last_present_deferred = true;
+                if let FrameSource::Metal(frames) = &this.frame_source {
+                    if this.in_frame_callback {
+                        native_view_layout.deferred_gesture = frames.deferred_gesture();
+                    }
+                    if let Some(log) = &*frames.latency_log() {
+                        native_view_layout.deferred_input = log.defer();
+                    }
+                }
                 this.deferred_presents.push(present, native_view_layout);
                 drop(this);
                 if needs_idle_park {
@@ -2225,6 +2564,7 @@ impl MacWindow {
                 schedule_idle_park(&self.0);
             }
         } else {
+            this.frame_drawable_discarded |= this.in_frame_callback;
             this.unpresented_frames = this.unpresented_frames.saturating_add(1);
             this.layouts_held_for_present += 1;
         }
@@ -2234,12 +2574,11 @@ impl MacWindow {
     pub fn active_window() -> Option<AnyWindowHandle> {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let key_window: *mut AnyObject = msg_send![app, keyWindow];
             let main_window: *mut AnyObject = msg_send![app, mainWindow];
-            if main_window.is_null() {
-                return None;
-            }
-
-            normal_window_state(main_window).map(|window_state| window_state.lock().handle)
+            normal_window_state(key_window)
+                .or_else(|| normal_window_state(main_window))
+                .map(|window_state| window_state.lock().handle)
         }
     }
 
@@ -2258,6 +2597,46 @@ impl MacWindow {
             }
 
             window_handles
+        }
+    }
+
+    pub fn trim_memory_all() {
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if app.is_null() {
+                return;
+            }
+            let windows: *mut AnyObject = msg_send![app, windows];
+            if windows.is_null() {
+                return;
+            }
+            let count: NSUInteger = msg_send![windows, count];
+            let mut states = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let window: *mut AnyObject = msg_send![windows, objectAtIndex:i];
+                if let Some(window_state) = normal_window_state(window) {
+                    states.push(window_state);
+                }
+            }
+            for window_state in states {
+                let Some(mut lock) = window_state.try_lock() else {
+                    continue;
+                };
+                if lock.closed.load(Ordering::Acquire)
+                    || lock.in_frame_callback
+                    || lock.in_commit_frame
+                    || lock.in_link_step
+                {
+                    continue;
+                }
+                let hidden = !lock.is_occlusion_visible()
+                    || lock.native_window().isMiniaturized()
+                    || !lock.native_window().isVisible();
+                if hidden {
+                    lock.park_drawables();
+                }
+                lock.renderer.trim_unused_memory();
+            }
         }
     }
 
@@ -2291,9 +2670,10 @@ impl MacWindow {
 
 impl Drop for MacWindow {
     fn drop(&mut self) {
+        let host_closed = self.0.lock().closed.swap(true, Ordering::AcqRel);
+        native_views::cancel_pending(&self.0);
         let mut this = self.0.lock();
-        let host_closed = this.closed.load(Ordering::Acquire);
-        this.closed.store(true, Ordering::Release);
+        this.traffic_light_watch = None;
         drop(this.accesskit_adapter.take());
         this.pending_a11y_updates.clear();
         this.pending_a11y_focus = None;
@@ -2327,6 +2707,7 @@ impl Drop for MacWindow {
         this.input_handler.take();
         this.visibility_callback.take();
         let blurred_view = this.blurred_view.take();
+        let hidden_sharing_indicator = this.take_hidden_sharing_indicator();
         if let Some(mut detached) = detached {
             if !host_closed {
                 if layout_writes::in_layout_or_display_callback()
@@ -2348,6 +2729,9 @@ impl Drop for MacWindow {
                     detached.defer_chrome_restore();
                 } else {
                     detached.restore_chrome();
+                    if let Some(indicator) = &hidden_sharing_indicator {
+                        indicator.setHidden(false);
+                    }
                 }
             }
             foreground_executor
@@ -2355,6 +2739,9 @@ impl Drop for MacWindow {
                     layout_writes::after_callbacks().await;
                     if !host_closed && in_callbacks {
                         detached.restore_chrome();
+                        if let Some(indicator) = &hidden_sharing_indicator {
+                            indicator.setHidden(false);
+                        }
                     }
                     detached.finish(native_views.into_iter().chain(blurred_view), host_closed);
                     if let Some(glass) = glass {
@@ -2410,6 +2797,60 @@ fn if_window_not_closed(closed: Arc<AtomicBool>, f: impl FnOnce()) {
     }
 }
 
+fn zoom_window(state: &Rc<Mutex<MacWindowState>>, fill: bool) {
+    let mut lock = state.lock();
+    if lock.zoom_drawable_size.is_some() {
+        return;
+    }
+    let window = lock.native_window;
+    let was_occluded = lock.drawable_parking.is_occlusion_parked();
+    lock.unpark_drawables();
+    let current = lock.content_size().to_device_pixels(lock.scale_factor());
+    let target = lock
+        .native_window()
+        .screen()
+        .map(|screen| {
+            let visible = screen.visibleFrame().size;
+            size(px(visible.width as f32), px(visible.height as f32))
+                .to_device_pixels(lock.scale_factor())
+        })
+        .unwrap_or(current);
+    let capacity = current.max(&target);
+    lock.zoom_drawable_size = Some(capacity);
+    if was_occluded || capacity != current {
+        lock.set_drawable_size(capacity);
+        gesture_present::present_resize(state, lock);
+        if state.lock().closed.load(Ordering::Acquire) {
+            return;
+        }
+    } else {
+        drop(lock);
+    }
+    unsafe {
+        let supports_fill: Bool = msg_send![window, respondsToSelector: sel!(_zoomFill:)];
+        if fill && supports_fill.as_bool() {
+            let _: () = msg_send![window, _zoomFill: ptr::null_mut::<AnyObject>()];
+        } else {
+            let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
+        }
+    }
+    let mut lock = state.lock();
+    lock.zoom_drawable_size = None;
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
+    if was_occluded && !lock.is_occlusion_visible() {
+        lock.exit_gesture_mode();
+        lock.stop_display_link();
+        lock.park_drawables();
+    }
+    let actual = lock.content_size().to_device_pixels(lock.scale_factor());
+    if drawable_parking::layer_drawable_size(&lock.renderer) != Some(actual) {
+        lock.set_drawable_size(actual);
+        gesture_present::present_resize(state, lock);
+    }
+}
+
 impl PlatformWindow for MacWindow {
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.as_ref().lock().bounds()
@@ -2420,7 +2861,7 @@ impl PlatformWindow for MacWindow {
     }
 
     fn is_maximized(&self) -> bool {
-        self.0.as_ref().lock().is_maximized()
+        self.0.lock().native_window().isZoomed()
     }
 
     fn content_size(&self) -> Size<Pixels> {
@@ -2635,7 +3076,7 @@ impl PlatformWindow for MacWindow {
     fn set_traffic_light_position(&self, position: Point<Pixels>) {
         let mut state = self.0.lock();
         let request = state.traffic_light_requests.request(position);
-        if state.in_frame_callback {
+        if state.draws_a_frame() {
             return;
         }
         if layout_writes::in_layout_or_display_callback() {
@@ -2771,6 +3212,19 @@ impl PlatformWindow for MacWindow {
             .spawn(async move {
                 if !closed.load(Ordering::Acquire) {
                     let window = unsafe { &*window.cast::<NSWindow>() };
+                    let app: *mut AnyObject =
+                        unsafe { msg_send![class!(NSApplication), sharedApplication] };
+                    let app_active: Bool = unsafe { msg_send![app, isActive] };
+                    let ordered_index: NSInteger = unsafe { msg_send![window, orderedIndex] };
+                    if activation_is_redundant(
+                        app_active.as_bool(),
+                        window.isKeyWindow(),
+                        window.isVisible(),
+                        window.isMiniaturized(),
+                        ordered_index,
+                    ) {
+                        return;
+                    }
                     if !window.isVisible() {
                         let view = unsafe { &*view.cast::<NSView>() };
                         view.setNeedsDisplay(true);
@@ -2803,6 +3257,22 @@ impl PlatformWindow for MacWindow {
 
     fn visibility(&self) -> WindowVisibility {
         visibility(&self.0.lock())
+    }
+
+    fn presentation_health(&self) -> PresentationHealth {
+        let state = self.0.lock();
+        let window = state.native_window();
+        PresentationHealth {
+            key: window.isKeyWindow(),
+            main: window.isMainWindow(),
+            on_screen: window.isVisible() && visibility(&state).is_visible(),
+            display_link_attached: state.frame_source_attached(),
+            drawables_parked: state.drawable_parking.is_parked(),
+            pending_presents: state
+                .unpresented_frames
+                .saturating_add(u32::try_from(state.deferred_presents.len()).unwrap_or(u32::MAX)),
+            renderer: Some(renderer_health::of(&state)),
+        }
     }
 
     // is_hovered is unused on macOS. See Window::is_window_hovered.
@@ -2923,16 +3393,7 @@ impl PlatformWindow for MacWindow {
     }
 
     fn zoom(&self) {
-        let this = self.0.lock();
-        let window = this.native_window;
-        let closed = this.closed.clone();
-        this.foreground_executor
-            .spawn(async move {
-                if_window_not_closed(closed, || unsafe {
-                    let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
-                })
-            })
-            .detach();
+        after_window_callbacks(&self.0, |state| zoom_window(state, false));
     }
 
     fn toggle_fullscreen(&self) {
@@ -2986,6 +3447,17 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().request_frame_callback = Some(callback);
     }
 
+    fn on_display_time(
+        &self,
+        callback: Arc<dyn Fn(usize, Duration) + Send + Sync>,
+    ) -> Option<Rc<Cell<Option<usize>>>> {
+        let mut lock = self.0.lock();
+        if lock.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(lock.renderer.set_display_time_callback(callback))
+    }
+
     fn on_input_latency(&self, callback: Option<Box<dyn FnMut(InputLatencySample)>>) {
         let mut lock = self.0.lock();
         let FrameSource::Metal(metal_frames) = &lock.frame_source else {
@@ -3020,6 +3492,10 @@ impl PlatformWindow for MacWindow {
     }
 
     fn on_hover_status_change(&self, _: Box<dyn FnMut(bool)>) {}
+
+    fn on_idle_park(&self, callback: Box<dyn FnMut()>) {
+        self.0.as_ref().lock().idle_park_callback = Some(callback);
+    }
 
     fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
         self.0.as_ref().lock().resize_callback = Some(callback);
@@ -3126,12 +3602,7 @@ impl PlatformWindow for MacWindow {
         }
         let presentation =
             first_frame::Presentation::first(lock.host.is_some(), lock.native_window().isVisible());
-        let attached = match &lock.frame_source {
-            FrameSource::Metal(frames) => frames.is_attached(),
-            FrameSource::DisplayLink(source) => {
-                source.as_ref().is_some_and(WindowFrameSource::is_attached)
-            }
-        };
+        let attached = lock.frame_source_attached();
         if attached {
             lock.stop_display_link();
         }
@@ -3148,8 +3619,16 @@ impl PlatformWindow for MacWindow {
         if !drew {
             lock.frame_demand.request();
         }
-        lock.attach_display_link(&self.0);
+        lock.start_display_link(&self.0);
         drew
+    }
+
+    fn try_adopt_staged_native_view(
+        &self,
+        id: gpui::NativeViewId,
+        view: NonNull<c_void>,
+    ) -> Result<Option<Box<dyn std::any::Any>>> {
+        native_views::try_adopt(&self.0, id, view)
     }
 
     unsafe fn attach_native_view(
@@ -3157,8 +3636,6 @@ impl PlatformWindow for MacWindow {
         id: gpui::NativeViewId,
         view: NonNull<c_void>,
     ) -> Option<Box<dyn std::any::Any>> {
-        // SAFETY: The caller guarantees `view` is a live `NSView` with no superview, and
-        // platform windows are only used on the main thread.
         unsafe { native_views::attach(&self.0, id, view) }
     }
 
@@ -3219,6 +3696,19 @@ impl PlatformWindow for MacWindow {
         update_backdrop(&self.0);
     }
 
+    fn set_backdrop_layer_and_gradients(
+        &self,
+        spec: Option<BackdropLayerSpec>,
+        gradients: gpui::BackdropGradients,
+    ) {
+        {
+            let mut lock = self.0.lock();
+            lock.backdrop_spec = spec.map(BackdropLayerSpec::sanitized);
+            lock.backdrop_gradients = gradients.sanitized();
+        }
+        update_backdrop(&self.0);
+    }
+
     fn set_keeps_key_appearance(&self, keeps: bool) {
         let mut this = self.0.lock();
         let window = this.native_window();
@@ -3239,19 +3729,50 @@ impl PlatformWindow for MacWindow {
         self.set_traffic_light_position(origin);
     }
 
+    fn set_traffic_light_alpha(&self, alpha: f32) {
+        let mut state = self.0.lock();
+        let alpha = f64::from(alpha.clamp(0.0, 1.0));
+        if state.traffic_light_alpha == alpha {
+            if !layout_writes::in_layout_or_display_callback() {
+                state.sync_sharing_indicator();
+            }
+            return;
+        }
+        state.traffic_light_alpha = alpha;
+        if layout_writes::in_layout_or_display_callback() {
+            drop(state);
+            schedule_traffic_light_layout(&self.0);
+            return;
+        }
+        state.fade_traffic_lights();
+    }
+
     fn set_native_view_corner_radius(&self, id: gpui::NativeViewId, radii: gpui::Corners<Pixels>) {
         native_views::set_corner_radius(&self.0, id, radii);
+    }
+
+    fn supports_native_view_warp(&self) -> bool {
+        native_views::warp_available()
+    }
+
+    fn set_native_view_warp(&self, id: gpui::NativeViewId, warp: Option<gpui::NativeViewWarp>) {
+        native_views::set_warp(&self.0, id, warp);
     }
 
     fn wake_native_view_behind(&self, id: gpui::NativeViewId, behind: gpui::NativeViewId) -> bool {
         let woken = native_views::wake_behind(&self.0, id, behind);
         if woken {
-            self.0
-                .lock()
-                .commit_request
-                .yield_until(std::time::Instant::now() + WAKE_COMMIT_YIELD);
+            let mut lock = self.0.lock();
+            if let Some(wait) = lock.present_mode.wake_commit_yield(WAKE_COMMIT_YIELD) {
+                lock.commit_request
+                    .yield_until(std::time::Instant::now() + wait);
+            }
         }
         woken
+    }
+
+    fn reveal_native_view(&self, id: gpui::NativeViewId) -> bool {
+        native_views::reveal(&self.0, id)
     }
 
     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
@@ -3302,6 +3823,35 @@ impl PlatformWindow for MacWindow {
 
     fn films_while_hidden(&self) -> bool {
         gpui::frame_tap::films_hidden_windows()
+    }
+
+    fn begin_material_motion(&self) {
+        let mut lock = self.0.lock();
+        if lock.closed.load(Ordering::Acquire) || lock.keeps_drawables_parked() {
+            return;
+        }
+        let FrameSource::Metal(frames) = &lock.frame_source else {
+            return;
+        };
+        if !frames.supports_gesture_present() {
+            return;
+        }
+        frames.note_material_motion();
+        if !frames.is_in_gesture_mode() {
+            lock.pending_material_motion = true;
+            if !lock.in_frame_callback && !lock.in_commit_frame {
+                lock.request_direct_frame(&self.0);
+            }
+        }
+    }
+
+    fn continue_gesture_motion(&self) {
+        let lock = self.0.lock();
+        if lock.in_frame_callback
+            && let FrameSource::Metal(frames) = &lock.frame_source
+        {
+            frames.continue_gesture_motion();
+        }
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
@@ -3369,6 +3919,7 @@ impl PlatformWindow for MacWindow {
             "screen_display_id": display_id_for_screen(screen),
             "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
             "backing_scale_factor": window.backingScaleFactor(),
+            "present_mode": state.present_mode.debug_state(),
             "frame_source": match &state.frame_source {
                 FrameSource::Metal(metal_frames) => metal_frames.debug_state(),
                 FrameSource::DisplayLink(Some(frame_source)) => frame_source.debug_state(),
@@ -3377,12 +3928,16 @@ impl PlatformWindow for MacWindow {
                     "attached": false,
                 }),
             },
-            "renderer": {
+            "renderer": renderer_health::with_health(serde_json::json!({
                 "display_link_attached": state.renderer.is_display_link_attached(),
                 "presents_with_transaction": state.renderer.presents_with_transaction(),
                 "material_change_presents": state.material_change_presents,
                 "transaction_presents_handed_off": state.renderer.transaction_presents_handed_off(),
                 "unpresented_frames": state.unpresented_frames,
+                "unavailable_drawables": state.unavailable_drawables,
+                "drawable_acquisition_pending": state.drawable_acquisition.is_pending(),
+                "presentation_required": state.commit_request.requested(),
+                "commit_request_pending": state.commit_request.is_pending(),
                 "layouts_held_for_present": state.layouts_held_for_present,
                 "deferred_presents_pending": state.deferred_presents.len(),
                 "deferred_presents_presented": state.deferred_presents.presented(),
@@ -3390,12 +3945,14 @@ impl PlatformWindow for MacWindow {
                 "traffic_light_pending": state.traffic_light_requests.pending().is_some(),
                 "traffic_light_stale_dropped": state.traffic_light_requests.stale_dropped(),
                 "layer": layer,
-            },
+            }), &renderer_health::of(&state)),
             "composited_groups": {
                 "frames": state.renderer.composited_frames(),
                 "shown": state.composited_groups.shown(),
                 "torn_down": state.composited_groups.torn_down(),
                 "live": state.composited_groups.keys().len(),
+                "placed": state.composited_groups.placed_keys().len(),
+                "link_frames_deferred": state.link_frames_deferred_for_groups,
             },
             "request_frame_callback_installed": state.request_frame_callback.is_some(),
             "last_reported_visibility": state
@@ -3426,70 +3983,36 @@ impl PlatformWindow for MacWindow {
     }
 
     fn titlebar_double_click(&self, is_resizable: bool, is_minimizable: bool) {
-        let this = self.0.lock();
-        if this.simple_fullscreen_state.is_some() {
+        if self.0.lock().simple_fullscreen_state.is_some() {
             return;
         }
-        let window = this.native_window;
-        let closed = this.closed.clone();
-        this.foreground_executor
-            .spawn(async move {
-                if_window_not_closed(closed, || {
-                    unsafe {
-                        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
-                        let domain = ns_string("NSGlobalDomain");
-                        let key = ns_string("AppleActionOnDoubleClick");
-
-                        let dict: *mut AnyObject = msg_send![defaults, persistentDomainForName: domain];
-                        let action: *mut AnyObject = if !dict.is_null() {
-                            msg_send![dict, objectForKey: key]
-                        } else {
-                            ptr::null_mut::<AnyObject>()
-                        };
-
-                        let action_str = if !action.is_null() {
-                            CStr::from_ptr(msg_send![action, UTF8String]).to_string_lossy()
-                        } else {
-                            "".into()
-                        };
-
-                        match action_str.as_ref() {
-                            "None" => {
-                                // "Do Nothing" selected, so do no action
-                            }
-                            "Minimize" => {
-                                if is_minimizable {
-                                    let _: () = msg_send![window, miniaturize: ptr::null_mut::<AnyObject>()];
-                                }
-                            }
-                            "Maximize" => {
-                                if is_resizable {
-                                    let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
-                                }
-                            }
-                            "Fill" => {
-                                if is_resizable {
-                                    // Unlike `zoom:`, AppKit's private Fill action honors the system's
-                                    // "Tiled windows have margins" setting.
-                                    let responds_to_zoom_fill: Bool =
-                                        msg_send![window, respondsToSelector: sel!(_zoomFill:)];
-                                    if responds_to_zoom_fill == Bool::YES {
-                                        let _: () = msg_send![window, _zoomFill: ptr::null_mut::<AnyObject>()];
-                                    } else {
-                                        let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
-                                    }
-                                }
-                            }
-                            _ => {
-                                if is_resizable {
-                                    let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
-                                }
-                            }
-                        }
+        after_window_callbacks(&self.0, move |state| unsafe {
+            let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+            let domain = ns_string("NSGlobalDomain");
+            let key = ns_string("AppleActionOnDoubleClick");
+            let dict: *mut AnyObject = msg_send![defaults, persistentDomainForName: domain];
+            let action: *mut AnyObject = if !dict.is_null() {
+                msg_send![dict, objectForKey: key]
+            } else {
+                ptr::null_mut()
+            };
+            let action = if !action.is_null() {
+                CStr::from_ptr(msg_send![action, UTF8String]).to_string_lossy()
+            } else {
+                "".into()
+            };
+            match action.as_ref() {
+                "None" => {}
+                "Minimize" => {
+                    if is_minimizable {
+                        let window = state.lock().native_window;
+                        let _: () = msg_send![window, miniaturize: ptr::null_mut::<AnyObject>()];
                     }
-                })
-            })
-            .detach();
+                }
+                _ if is_resizable => zoom_window(state, action == "Fill"),
+                _ => {}
+            }
+        });
     }
 
     fn start_window_move(&self) {
@@ -3499,6 +4022,11 @@ impl PlatformWindow for MacWindow {
 
     fn can_start_external_drag(&self) -> bool {
         true
+    }
+
+    fn primary_mouse_button_held(&self) -> bool {
+        let pressed: NSUInteger = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
+        synthetic_drag_button_is_pressed(Some(MouseButton::Left), pressed)
     }
 
     fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
@@ -4051,10 +4579,13 @@ fn update_backdrop(window_state: &Rc<Mutex<MacWindowState>>) {
 
 fn sync_fullscreen_backdrop(window_state: &Rc<Mutex<MacWindowState>>) {
     let needs_update = {
-        let lock = window_state.lock();
+        let mut lock = window_state.lock();
+        let looks_key = backdrop_looks_key_window(lock.native_window());
+        let fullscreen = lock.uses_fullscreen_backdrop();
+        sync_effect_backings(&mut lock, looks_key);
         lock.backdrop
             .as_ref()
-            .is_some_and(|backdrop| backdrop.is_fullscreen() != lock.uses_fullscreen_backdrop())
+            .is_some_and(|backdrop| backdrop.is_fullscreen() != fullscreen)
     };
     if needs_update {
         update_backdrop(window_state);
@@ -4144,7 +4675,7 @@ unsafe fn normal_window_state(window: *mut AnyObject) -> Option<Rc<Mutex<MacWind
 }
 
 #[cfg(feature = "test-support")]
-pub(crate) fn stall_gpu_queue(window: &dyn PlatformWindow) -> Result<renderer::GpuQueueStall> {
+fn test_window_state(window: &dyn PlatformWindow) -> Result<Rc<Mutex<MacWindowState>>> {
     let handle = window
         .window_handle()
         .map_err(|error| anyhow::anyhow!("{error:?}"))?;
@@ -4152,8 +4683,22 @@ pub(crate) fn stall_gpu_queue(window: &dyn PlatformWindow) -> Result<renderer::G
         anyhow::bail!("a GPUI window has an AppKit view");
     };
     let view = unsafe { &*handle.ns_view.as_ptr().cast::<AnyObject>() };
-    let state = unsafe { get_window_state(view) };
-    state.lock().renderer.stall_gpu_queue()
+    Ok(unsafe { get_window_state(view) })
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn stall_gpu_queue(window: &dyn PlatformWindow) -> Result<renderer::GpuQueueStall> {
+    test_window_state(window)?.lock().renderer.stall_gpu_queue()
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn wait_for_last_frame(window: &dyn PlatformWindow) -> Result<()> {
+    let frame = test_window_state(window)?
+        .lock()
+        .renderer
+        .take_last_command_buffer()
+        .ok_or_else(|| anyhow::anyhow!("the window did not submit a Metal frame"))?;
+    renderer::wait_until_rendered(&frame)
 }
 
 #[inline]
@@ -4530,6 +5075,7 @@ extern "C" fn handle_key_event(
                 && !key_down_event.keystroke.modifiers.control
                 && !key_down_event.keystroke.modifiers.function
                 && !key_down_event.keystroke.modifiers.platform
+                && crate::fast::ime_key::ime_sees_key_first(&key_down_event.keystroke)
                 && unsafe { is_ime_input_source_active() }
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
@@ -4788,6 +5334,17 @@ pub(crate) extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_even
     }
 }
 
+impl MacWindowState {
+    fn frame_source_attached(&self) -> bool {
+        match &self.frame_source {
+            FrameSource::Metal(frames) => frames.is_attached(),
+            FrameSource::DisplayLink(source) => {
+                source.as_ref().is_some_and(WindowFrameSource::is_attached)
+            }
+        }
+    }
+}
+
 fn visibility(state: &MacWindowState) -> WindowVisibility {
     if state.is_occlusion_visible() {
         WindowVisibility::Visible
@@ -4846,6 +5403,28 @@ fn place_traffic_lights(window_state: &Rc<Mutex<MacWindowState>>) {
     }
 }
 
+fn put_back_traffic_lights(window_state: &Weak<Mutex<MacWindowState>>) {
+    let Some(window_state) = window_state.upgrade() else {
+        return;
+    };
+    let Some(mut lock) = window_state.try_lock() else {
+        return;
+    };
+    if lock.closed.load(Ordering::Acquire)
+        || lock.traffic_light_position.is_none()
+        || lock.traffic_light_frames.is_none()
+        || lock.uses_fullscreen_backdrop()
+    {
+        return;
+    }
+    if layout_writes::in_layout_or_display_callback() {
+        drop(lock);
+        schedule_traffic_light_layout(&window_state);
+        return;
+    }
+    lock.move_traffic_light();
+}
+
 fn schedule_traffic_light_layout(window_state: &Rc<Mutex<MacWindowState>>) {
     let mut lock = window_state.lock();
     if lock.closed.load(Ordering::Acquire) || lock.pending_traffic_light_layout {
@@ -4876,7 +5455,7 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
         drop(lock);
         schedule_traffic_light_layout(&window_state);
         if unparked {
-            present_unparked_frame(&window_state);
+            request_unparked_frame(&window_state);
         }
         window_state.lock().start_display_link(&window_state);
     } else {
@@ -4888,43 +5467,14 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
     report_visibility(&window_state);
 }
 
-/// Draws a frame at the restored drawable size and presents it with the
-/// current Core Animation transaction, so the frame and the size change reach
-/// the screen together instead of showing a stretched or empty layer.
-fn present_unparked_frame(window_state: &Rc<Mutex<MacWindowState>>) {
-    let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
-    let drawable = frame_drawable::immediate(window_state, |state| {
-        if layout_writes::in_layout_or_display_callback() {
-            return false;
-        }
-        state.stop_display_link();
-        true
-    });
-    let mut lock = window_state.lock();
-    lock.commit_request.take();
-    let Some(drawable) = drawable.filter(|drawable| lock.update_can_draw(drawable)) else {
-        lock.commit_request.require_next_frame();
-        lock.frame_demand.request();
-        return;
+fn request_unparked_frame(window_state: &Rc<Mutex<MacWindowState>>) {
+    let scheduled = {
+        let mut lock = window_state.lock();
+        !lock.closed.load(Ordering::Acquire) && lock.commit_request.request()
     };
-    let Some(mut callback) = lock.request_frame_callback.take() else {
-        return;
-    };
-    lock.frame_demand.take();
-    lock.renderer.set_presents_with_transaction(true);
-    lock.renderer.set_display_link_attached(true);
-    lock.renderer.set_frame_drawable(Some(drawable));
-    drop(lock);
-    callback(RequestFrameOptions {
-        require_presentation: true,
-        signal_at,
-        signal_source: FrameRequestSource::NativeCallback,
-        ..Default::default()
-    });
-    let mut lock = window_state.lock();
-    lock.request_frame_callback = Some(callback);
-    lock.renderer.set_display_link_attached(false);
-    lock.renderer.set_presents_with_transaction(false);
+    if scheduled {
+        schedule_commit_display(window_state);
+    }
 }
 
 const SHEET_DIMMING_VIEW_CLASS: &CStr = c"NSSheetEffectDimmingView";
@@ -4999,6 +5549,13 @@ extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
         schedule_traffic_light_layout(&window_state);
     } else {
         lock.move_traffic_light();
+        if lock.pending_drawable_size.is_some()
+            && !lock.pending_resize
+            && lock.resize_callback.is_some()
+        {
+            drop(layout_guard);
+            gesture_present::present_resize(&window_state, lock);
+        }
     }
 }
 
@@ -5179,13 +5736,9 @@ extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObje
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
     lock.invalidate_screen_cache();
-    let in_gesture = match &lock.frame_source {
-        FrameSource::Metal(metal_frames) if metal_frames.is_in_gesture_mode() => {
-            Some(metal_frames.clone())
-        }
-        _ => None,
-    };
-    if let Some(metal_frames) = in_gesture {
+    if let FrameSource::Metal(metal_frames) = &lock.frame_source
+        && (metal_frames.is_attached() || metal_frames.is_in_gesture_mode())
+    {
         metal_frames.set_refresh_interval(gesture_present::refresh_interval(&lock));
     } else {
         lock.start_display_link(&window_state);
@@ -5261,14 +5814,14 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
 
     if selector == sel!(windowDidBecomeKey:) && is_active {
         native_views::report_held_modifiers_later(window_state.clone());
+        native_views::reconcile_first_responder(&window_state);
         let mut lock = window_state.lock();
         if lock.closed.load(Ordering::Acquire) {
             return;
         }
 
         if lock.activated_least_once {
-            drop(lock);
-            present_commit_frame(&window_state);
+            queue_display_frame(&window_state, lock);
         } else {
             lock.activated_least_once = true;
         }
@@ -5309,8 +5862,8 @@ extern "C" fn window_should_close(this: &AnyObject, _: Sel, _: *mut AnyObject) -
 
 extern "C" fn close_window(this: &AnyObject, _: Sel) {
     unsafe {
+        let window_state = get_window_state(this);
         let (close_callback, simple_fullscreen_state) = {
-            let window_state = get_window_state(this);
             let mut lock = window_state.as_ref().lock();
             lock.closed.store(true, Ordering::Release);
             lock.exit_gesture_mode();
@@ -5322,6 +5875,7 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
             )
         };
 
+        native_views::cancel_pending(&window_state);
         if simple_fullscreen_state.is_some() {
             pop_simple_fullscreen_presentation_options();
         }
@@ -5386,6 +5940,9 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
     crate::fast::composition::drawable_size_changed(&mut lock, drawable_size);
 
     drop(lock);
+    native_views::with_backdrop(&window_state, |backdrop, host, _| {
+        backdrop.resize_blurs(host.bounds().size);
+    });
     notify_resize(&window_state, layout_guard.is_nested());
 }
 
@@ -5420,14 +5977,19 @@ fn present_commit_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         queue_display_frame(window_state, lock);
         return;
     }
+    if lock.in_frame_callback || lock.in_commit_frame {
+        return;
+    }
     if std::mem::take(&mut lock.pending_material_motion)
+        && !lock.keeps_drawables_parked()
         && let FrameSource::Metal(frames) = &lock.frame_source
     {
         let frames = frames.clone();
         let interval = gesture_present::refresh_interval(&lock);
         if frames.enter_material_motion_mode(&mut lock.renderer, interval) {
+            let requested = lock.commit_request.hand_off_to_next_frame();
             frames.mark_gesture_wanted();
-            let retry = lock.unpresented_frames > 0;
+            let retry = requested || lock.unpresented_frames > 0;
             drop(lock);
             if retry {
                 gesture_present::schedule_immediate(window_state, &frames);
@@ -5450,6 +6012,11 @@ fn present_commit_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         let pending = lock.drawable_acquisition.is_pending();
         let requested = lock.commit_request.take_for_layer(pending);
         crate::fast::composition::set_presents_with_transaction(&mut lock, true);
+        lock.in_commit_frame = true;
+        lock.commit_frame_drew = false;
+        if let FrameSource::Metal(frames) = &lock.frame_source {
+            frames.begin_commit_frame();
+        }
         lock.frame_demand.take();
         if pending {
             lock.frame_demand.request();
@@ -5464,12 +6031,30 @@ fn present_commit_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         });
 
         let mut lock = window_state.lock();
+        lock.in_commit_frame = false;
+        lock.flush_traffic_light_no_frame_carried();
+        if let FrameSource::Metal(frames) = &lock.frame_source {
+            let idle = !lock.frame_demand.pending()
+                && lock.unpresented_frames == 0
+                && !lock.commit_request.is_pending();
+            frames.end_commit_frame(lock.commit_frame_drew, idle);
+        }
         if lock.closed.load(Ordering::Acquire) {
             return;
         }
         lock.request_frame_callback = Some(callback);
         crate::fast::composition::set_presents_with_transaction(&mut lock, false);
-        lock.start_display_link(window_state);
+        let wants_more = lock.frame_demand.pending() || lock.unpresented_frames > 0;
+        if lock.pending_material_motion && wants_more {
+            lock.request_direct_frame(window_state);
+            return;
+        }
+        let route = lock
+            .present_mode
+            .after_discrete_frame(wants_more, std::time::Instant::now());
+        if route == present_mode::FrameRoute::DisplayLink {
+            lock.start_display_link(window_state);
+        }
         drop(lock);
         native_views::check_pointer_after_frame(window_state);
     }
@@ -5565,25 +6150,38 @@ extern "C" fn release_weak_window_state(info: *const c_void) {
     }
 }
 
+fn observed_window(info: *mut c_void) -> Option<Rc<Mutex<MacWindowState>>> {
+    if info.is_null() {
+        return None;
+    }
+    let weak =
+        mem::ManuallyDrop::new(unsafe { Weak::from_raw(info.cast::<Mutex<MacWindowState>>()) });
+    weak.upgrade()
+}
+
 extern "C" fn commit_display_before_waiting(
     _observer: CFRunLoopObserverRef,
     _activity: CFRunLoopActivity,
     info: *mut c_void,
 ) {
-    if info.is_null() {
-        return;
-    }
-    let weak = unsafe { Weak::from_raw(info.cast::<Mutex<MacWindowState>>()) };
-    let state = weak.upgrade();
-    let _ = Weak::into_raw(weak);
-    let Some(state) = state else {
+    let Some(state) = observed_window(info) else {
         return;
     };
     let action = {
         let mut lock = state.lock();
         let closed = lock.closed.load(Ordering::Acquire);
-        lock.commit_request
-            .before_waiting(closed, std::time::Instant::now())
+        let now = std::time::Instant::now();
+        if !closed
+            && !lock.pending_material_motion
+            && let FrameSource::Metal(frames) = &lock.frame_source
+            && frames.is_attached()
+            && frames.has_follow_up()
+            && !lock.native_window().inLiveResize()
+        {
+            let interval = lock.cached_refresh_interval();
+            lock.commit_request.yield_to_link(now, interval);
+        }
+        lock.commit_request.before_waiting(closed, now)
     };
     use commit_request::BeforeWaiting;
     match action {
@@ -5591,6 +6189,7 @@ extern "C" fn commit_display_before_waiting(
         BeforeWaiting::Commit => present_commit_frame(&state),
         BeforeWaiting::AfterCallback | BeforeWaiting::YieldFor(_) => {
             let lock = state.lock();
+            let deadline = lock.commit_request.link_deadline();
             let background = lock.background_executor.clone();
             let weak = Rc::downgrade(&state);
             lock.foreground_executor
@@ -5599,7 +6198,9 @@ extern "C" fn commit_display_before_waiting(
                         background.timer(remaining).await;
                     }
                     layout_writes::after_callbacks().await;
-                    if let Some(state) = weak.upgrade() {
+                    if let Some(state) = weak.upgrade()
+                        && state.lock().commit_request.link_deadline() == deadline
+                    {
                         schedule_commit_display(&state);
                     }
                 })
@@ -5608,7 +6209,10 @@ extern "C" fn commit_display_before_waiting(
     }
 }
 
-fn schedule_commit_display(window_state: &Rc<Mutex<MacWindowState>>) {
+fn schedule_before_ca_commit(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    callback: CFRunLoopObserverCallBack,
+) -> bool {
     let info = Weak::into_raw(Rc::downgrade(window_state))
         .cast::<c_void>()
         .cast_mut();
@@ -5619,13 +6223,13 @@ fn schedule_commit_display(window_state: &Rc<Mutex<MacWindowState>>) {
         release: Some(release_weak_window_state),
         copyDescription: None,
     };
-    let scheduled = unsafe {
+    unsafe {
         let observer = CFRunLoopObserverCreate(
             kCFAllocatorDefault,
             kCFRunLoopBeforeWaiting,
             0,
             BEFORE_CA_COMMIT_ORDER,
-            commit_display_before_waiting,
+            callback,
             &mut context,
         );
         if observer.is_null() {
@@ -5638,8 +6242,11 @@ fn schedule_commit_display(window_state: &Rc<Mutex<MacWindowState>>) {
             CFRunLoopWakeUp(run_loop);
             true
         }
-    };
-    if !scheduled {
+    }
+}
+
+fn schedule_commit_display(window_state: &Rc<Mutex<MacWindowState>>) {
+    if !schedule_before_ca_commit(window_state, commit_display_before_waiting) {
         after_window_callbacks(window_state, |state| {
             let mut lock = state.lock();
             if lock.commit_request.observer_failed() {
@@ -5687,6 +6294,7 @@ extern "C" fn step(view: *mut c_void) {
         |(at, source)| (Some(at), source),
     );
     crate::fast::composition::present_for_native_views(&mut lock);
+    lock.in_link_step = true;
     drop(lock);
     callback(RequestFrameOptions {
         signal_at,
@@ -5695,12 +6303,14 @@ extern "C" fn step(view: *mut c_void) {
         ..Default::default()
     });
     let mut lock = window_state.lock();
+    lock.in_link_step = false;
+    lock.flush_traffic_light_no_frame_carried();
     lock.request_frame_callback = Some(callback);
     let idle = !lock.frame_demand.pending();
     if idle && let FrameSource::DisplayLink(Some(source)) = &mut lock.frame_source {
         source.pause();
     }
-    let park = idle && !lock.idle_park_scheduled;
+    let park = idle && lock.idle_park_task.is_none();
     drop(lock);
     if park {
         schedule_idle_park(&window_state);
@@ -5737,45 +6347,112 @@ fn schedule_idle_park(window_state: &Rc<Mutex<MacWindowState>>) {
             return;
         }
         lock.last_frame_at = std::time::Instant::now();
-        if lock.idle_park_scheduled {
+        if lock.idle_park_task.is_some() {
             return;
         }
-        lock.idle_park_scheduled = true;
         (
             lock.foreground_executor.clone(),
             lock.background_executor.clone(),
         )
     };
     let weak = Rc::downgrade(window_state);
-    foreground
-        .spawn(async move {
-            let mut wait = IDLE_PARK_DELAY;
-            loop {
-                background.timer(wait).await;
-                let Some(window_state) = weak.upgrade() else {
-                    return;
-                };
-                let mut lock = window_state.lock();
-                if lock.closed.load(Ordering::Acquire)
-                    || lock.films_while_hidden
-                    || !lock.drawable_parking.can_park_idle()
-                {
-                    lock.idle_park_scheduled = false;
-                    return;
-                }
-                let elapsed = lock.last_frame_at.elapsed();
-                if elapsed < IDLE_PARK_DELAY {
-                    wait = IDLE_PARK_DELAY - elapsed;
-                    continue;
-                }
-                lock.idle_park_scheduled = false;
-                if lock.deferred_presents.is_empty() && !lock.frame_demand.pending() {
-                    lock.park_idle_drawables();
-                }
+    let task = foreground.spawn(async move {
+        let mut wait = IDLE_PARK_DELAY;
+        loop {
+            background.timer(wait).await;
+            let Some(window_state) = weak.upgrade() else {
+                return;
+            };
+            let mut lock = window_state.lock();
+            if lock.closed.load(Ordering::Acquire)
+                || lock.films_while_hidden
+                || !lock.drawable_parking.can_park_idle()
+            {
+                lock.idle_park_task.take();
                 return;
             }
-        })
-        .detach();
+            let elapsed = lock.last_frame_at.elapsed();
+            if elapsed < IDLE_PARK_DELAY {
+                wait = IDLE_PARK_DELAY - elapsed;
+                continue;
+            }
+            lock.idle_park_task.take();
+            if lock.deferred_presents.is_empty() && !lock.frame_demand.pending() {
+                lock.park_idle_drawables();
+                let callback = lock.idle_park_callback.take();
+                drop(lock);
+                if let Some(mut callback) = callback {
+                    callback();
+                    let mut lock = window_state.lock();
+                    if lock.idle_park_callback.is_none() {
+                        lock.idle_park_callback = Some(callback);
+                    }
+                }
+            }
+            return;
+        }
+    });
+    window_state.lock().idle_park_task = Some(task);
+}
+
+fn watches_metal_link(mode: &present_mode::PresentMode, source: &FrameSource) -> bool {
+    mode.is_direct()
+        && mode.wants_link()
+        && matches!(source, FrameSource::Metal(frames) if frames.is_attached())
+}
+
+fn schedule_link_detach(state: &mut MacWindowState, window_state: &Rc<Mutex<MacWindowState>>) {
+    if state.link_detach_task.is_some()
+        || state.closed.load(Ordering::Acquire)
+        || !watches_metal_link(&state.present_mode, &state.frame_source)
+    {
+        return;
+    }
+    let background = state.background_executor.clone();
+    let weak = Rc::downgrade(window_state);
+    let task = state.foreground_executor.spawn(async move {
+        let mut wait = present_mode::DETACH_AFTER;
+        loop {
+            background.timer(wait).await;
+            layout_writes::after_callbacks().await;
+            let Some(window_state) = weak.upgrade() else {
+                return;
+            };
+            let mut lock = window_state.lock();
+            let link_idle = !lock.frame_demand.pending()
+                && !lock.in_frame_callback
+                && !lock.in_commit_frame
+                && !lock.pending_material_motion
+                && !matches!(
+                    &lock.frame_source,
+                    FrameSource::Metal(frames) if frames.is_in_gesture_mode()
+                );
+            let due = if lock.closed.load(Ordering::Acquire)
+                || !watches_metal_link(&lock.present_mode, &lock.frame_source)
+            {
+                present_mode::Detach::Never
+            } else {
+                lock.present_mode
+                    .detach_due(link_idle, std::time::Instant::now())
+            };
+            match due {
+                present_mode::Detach::After(remaining) => {
+                    wait = remaining;
+                }
+                present_mode::Detach::Never => {
+                    lock.link_detach_task.take();
+                    return;
+                }
+                present_mode::Detach::Now => {
+                    lock.link_detach_task.take();
+                    lock.present_mode.detached();
+                    lock.stop_display_link();
+                    return;
+                }
+            }
+        }
+    });
+    state.link_detach_task = Some(task);
 }
 
 fn metal_frame(
@@ -5794,11 +6471,11 @@ fn metal_frame(
     let metal_frames = metal_frames.clone();
     if layout_writes::in_layout_or_display_callback() || !lock.update_can_draw(&update.drawable()) {
         drop(lock);
-        metal_frames.wake();
+        metal_frames.retry_update();
         return;
     }
     let Some(mut callback) = lock.request_frame_callback.take() else {
-        if !lock.in_frame_callback {
+        if !lock.in_frame_callback && !lock.in_commit_frame {
             metal_frames.begin_frame();
             metal_frames.end_frame(false);
         }
@@ -5828,13 +6505,26 @@ fn metal_frame(
     }
     lock.request_frame_callback = Some(callback);
     let used_drawable = !discarded && lock.renderer.set_frame_drawable(None).is_none();
-    let paused = metal_frames.end_frame(used_drawable);
-    let recommit = !lock.closed.load(Ordering::Acquire)
-        && if (requested || discarded) && !used_drawable {
-            lock.commit_request.request()
-        } else {
-            lock.pending_material_motion && lock.commit_request.display()
-        };
+    let paused = metal_frames.end_update(used_drawable, requested || discarded);
+    lock.present_mode.note_link_frame(std::time::Instant::now());
+    if paused {
+        schedule_link_detach(&mut lock, window_state);
+    }
+    let recommit = if lock.closed.load(Ordering::Acquire) {
+        false
+    } else {
+        let missed = (requested || discarded) && !used_drawable;
+        let motion = lock.pending_material_motion;
+        let idle = paused && !used_drawable && lock.unpresented_frames == 0;
+        match lock.commit_request.after_link_frame(missed, motion, idle) {
+            commit_request::LinkCommit::Schedule => true,
+            commit_request::LinkCommit::CancelMotion => {
+                lock.cancel_pending_material_motion();
+                false
+            }
+            commit_request::LinkCommit::None => false,
+        }
+    };
     drop(lock);
     if recommit {
         schedule_commit_display(window_state);
@@ -6395,6 +7085,16 @@ fn counts_as_occlusion_visible(occlusion_visible: bool, films_while_hidden: bool
     occlusion_visible || films_while_hidden
 }
 
+fn activation_is_redundant(
+    app_active: bool,
+    key: bool,
+    visible: bool,
+    miniaturized: bool,
+    ordered_index: NSInteger,
+) -> bool {
+    app_active && key && visible && !miniaturized && ordered_index == 0
+}
+
 fn paces_with_metal_frames(metal_available: bool, films_while_hidden: bool) -> bool {
     metal_available && !films_while_hidden
 }
@@ -6590,6 +7290,20 @@ mod tests {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 
     #[test]
+    fn an_occluded_burst_keeps_frame_demand_without_polling_an_absent_link() {
+        let mut mode = present_mode::PresentMode::new(true);
+        let frames = Rc::new(MetalFrames::default());
+        let source = FrameSource::Metal(frames.clone());
+        let now = std::time::Instant::now();
+        mode.after_discrete_frame(false, now);
+        frames.wake();
+        assert_eq!(mode.on_wake(now), present_mode::FrameRoute::DisplayLink);
+        assert!(mode.wants_link());
+        assert!(!watches_metal_link(&mode, &source));
+        assert!(frames.demand.take());
+    }
+
+    #[test]
     fn a_filmed_window_counts_as_visible_and_paces_with_the_display_link() {
         assert!(!counts_as_occlusion_visible(false, false));
         assert!(counts_as_occlusion_visible(true, false));
@@ -6598,6 +7312,17 @@ mod tests {
         assert!(!paces_with_metal_frames(true, true));
         assert!(!paces_with_metal_frames(false, false));
         assert!(!paces_with_metal_frames(false, true));
+    }
+
+    #[test]
+    fn activating_the_frontmost_key_window_of_the_active_app_reorders_nothing() {
+        assert!(activation_is_redundant(true, true, true, false, 0));
+        assert!(!activation_is_redundant(false, true, true, false, 0));
+        assert!(!activation_is_redundant(true, false, true, false, 0));
+        assert!(!activation_is_redundant(true, true, false, false, 0));
+        assert!(!activation_is_redundant(true, true, true, true, 0));
+        assert!(!activation_is_redundant(true, true, true, false, 1));
+        assert!(!activation_is_redundant(true, true, true, false, -1));
     }
 
     #[test]

@@ -5,7 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
+ardia-platform.workspace = true
 ardia-fs.workspace = true
 ardia-sync-protocol.workspace = true
 ardia-theme.workspace = true
@@ -35,6 +39,13 @@ security-framework = "3"
 block2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }
+windows-core = "0.62"
+windows-future = "0.3"
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [features]
 test-hooks = []
 
@@ -43,6 +54,8 @@ ardia-mobile-sync = { path = "../ardia-mobile-sync" }
 ardia-fs = { workspace = true, features = ["test-hooks"] }
 ardia-state = { workspace = true, features = ["test-hooks"] }
 ardia-telemetry = { workspace = true, features = ["test-hooks"] }
+rayon = "1.12"
+stateright = "0.31"
 tempfile = "3"
 
 [lints]

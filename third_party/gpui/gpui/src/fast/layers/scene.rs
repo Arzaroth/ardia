@@ -154,13 +154,29 @@ pub struct LayerContent {
 
 /// A part of a layer's content.
 #[derive(Clone)]
-pub(crate) struct LayerPart {
-    /// Where the part's primitives can draw, if known: a tile it misses
-    /// draws nothing of it.
-    pub(crate) bounds: Option<Bounds<ScaledPixels>>,
-    /// The part's paint operations, in drawing order. A row's scene holds
-    /// nothing else.
-    pub(crate) scene: Rc<Scene>,
+pub(crate) enum LayerPart {
+    Scene {
+        bounds: Option<Bounds<ScaledPixels>>,
+        scene: Rc<Scene>,
+    },
+    Row {
+        bounds: Option<Bounds<ScaledPixels>>,
+        operations: Rc<Vec<PaintOperation>>,
+    },
+}
+
+impl LayerPart {
+    pub(crate) fn operations(&self) -> &[PaintOperation] {
+        match self {
+            Self::Scene { scene, .. } => &scene.paint_operations,
+            Self::Row { operations, .. } => operations,
+        }
+    }
+
+    fn intersects(&self, viewport: &Bounds<ScaledPixels>) -> bool {
+        let (Self::Row { bounds, .. } | Self::Scene { bounds, .. }) = self;
+        bounds.is_none_or(|bounds| bounds.intersects(viewport))
+    }
 }
 
 impl From<Scene> for LayerContent {
@@ -208,7 +224,7 @@ impl RowBatchMeta {
 impl From<Rc<Scene>> for LayerContent {
     fn from(scene: Rc<Scene>) -> Self {
         LayerContent {
-            parts: Rc::new([LayerPart {
+            parts: Rc::new([LayerPart::Scene {
                 bounds: None,
                 scene,
             }]),
@@ -218,16 +234,32 @@ impl From<Rc<Scene>> for LayerContent {
 
 impl LayerContent {
     /// Content made of `parts`, drawn in order.
-    pub(crate) fn from_parts(parts: impl IntoIterator<Item = LayerPart>) -> Self {
-        LayerContent {
-            parts: parts.into_iter().collect(),
+    pub(crate) fn from_parts<'a>(
+        mut parts: impl ExactSizeIterator<Item = &'a mut LayerPart>,
+    ) -> Self {
+        if parts.len() == 1 {
+            let part = parts.next().unwrap();
+            if let LayerPart::Row { bounds, operations } = part {
+                let mut scene = Scene::default();
+                scene.paint_operations = std::mem::take(Rc::make_mut(operations));
+                *part = LayerPart::Scene {
+                    bounds: *bounds,
+                    scene: Rc::new(scene),
+                };
+            }
+            return Self {
+                parts: Rc::new([part.clone()]),
+            };
+        }
+        Self {
+            parts: parts.map(|part| part.clone()).collect(),
         }
     }
 
     /// The content's scene, when it is one part, as a `div`'s is.
     pub fn scene(&self) -> Option<&Scene> {
         match &*self.parts {
-            [part] => Some(&part.scene),
+            [LayerPart::Scene { scene, .. }] => Some(scene),
             _ => None,
         }
     }
@@ -246,7 +278,8 @@ impl LayerContent {
             _ => *slot = Some(None),
         };
         for part in self.parts.iter() {
-            let Some(reach) = part.bounds else {
+            let (LayerPart::Scene { bounds, .. } | LayerPart::Row { bounds, .. }) = part;
+            let Some(reach) = *bounds else {
                 return false;
             };
             if reach.is_empty() {
@@ -298,7 +331,7 @@ impl LayerContent {
                     mask_bottom = mb;
                 }
             };
-            for operation in &part.scene.paint_operations {
+            for operation in part.operations() {
                 match operation {
                     PaintOperation::Primitive(Primitive::Quad(q)) if q.order != 0 => {
                         record_order(&mut quad_order, q.order);
@@ -365,16 +398,15 @@ impl LayerContent {
     }
 
     pub(crate) fn scene_mut(&mut self) -> Option<&mut Scene> {
-        let [part] = Rc::get_mut(&mut self.parts)? else {
+        let [LayerPart::Scene { scene, .. }] = Rc::get_mut(&mut self.parts)? else {
             return None;
         };
-        Rc::get_mut(&mut part.scene)
+        Rc::get_mut(scene)
     }
 
-    /// The scenes of the content's parts, in order.
     #[cfg(test)]
-    pub(crate) fn part_scenes(&self) -> impl Iterator<Item = &Rc<Scene>> {
-        self.parts.iter().map(|part| &part.scene)
+    pub(crate) fn parts(&self) -> &[LayerPart] {
+        &self.parts
     }
 
     /// Whether `self` and `other` are the same content, shared.
@@ -384,9 +416,7 @@ impl LayerContent {
 
     /// Every paint operation of the content, in drawing order.
     pub(crate) fn operations(&self) -> impl Iterator<Item = &PaintOperation> {
-        self.parts
-            .iter()
-            .flat_map(|part| part.scene.paint_operations.iter())
+        self.parts.iter().flat_map(|part| part.operations().iter())
     }
 
     /// The paint operations of the parts that can draw over `bounds`, in
@@ -399,8 +429,8 @@ impl LayerContent {
     ) -> impl Iterator<Item = &PaintOperation> {
         self.parts
             .iter()
-            .filter(move |part| part.bounds.is_none_or(|part| part.intersects(&bounds)))
-            .flat_map(|part| part.scene.paint_operations.iter())
+            .filter(move |part| part.intersects(&bounds))
+            .flat_map(|part| part.operations().iter())
     }
 }
 
@@ -495,47 +525,109 @@ pub(crate) fn translate_primitive(primitive: &Primitive, delta: Point<ScaledPixe
 
 /// Moves `primitive` by `delta`, as [`translate_primitive`] does, in place.
 pub(crate) fn move_primitive(primitive: &mut Primitive, delta: Point<ScaledPixels>) {
+    move_with_clip(primitive, delta, None);
+}
+
+pub(super) fn insert_clipped(
+    scene: &mut Scene,
+    primitive: &Primitive,
+    delta: Point<ScaledPixels>,
+    viewports: &super::paint::Viewports,
+) {
+    let visible = |bounds| {
+        let moved = translate_bounds(bounds, delta);
+        moved.intersects(&viewports.snapped).then_some(moved)
+    };
+    let clip = |bounds| translate_bounds(bounds, delta).intersect(&viewports.snapped);
+    match primitive {
+        Primitive::MonochromeSprite(sprite)
+            if sprite.transformation == TransformationMatrix::unit() =>
+        {
+            if let Some(bounds) = visible(sprite.bounds) {
+                let mut sprite = *sprite;
+                sprite.bounds = bounds;
+                sprite.content_mask.bounds = clip(sprite.content_mask.bounds);
+                scene.insert_layer_text(sprite, bounds, sprite.content_mask.bounds);
+            }
+        }
+        Primitive::SubpixelSprite(sprite)
+            if sprite.transformation == TransformationMatrix::unit() =>
+        {
+            if let Some(bounds) = visible(sprite.bounds) {
+                let mut sprite = *sprite;
+                sprite.bounds = bounds;
+                sprite.content_mask.bounds = clip(sprite.content_mask.bounds);
+                scene.insert_layer_text(sprite, bounds, sprite.content_mask.bounds);
+            }
+        }
+        Primitive::PolychromeSprite(p) if visible(p.bounds).is_none() => {}
+        Primitive::Underline(p) if visible(p.bounds).is_none() => {}
+        _ => {
+            let mut moved = primitive.clone();
+            move_with_clip(&mut moved, delta, Some(viewports));
+            scene.insert_primitive(moved);
+        }
+    }
+}
+
+#[inline(always)]
+fn move_with_clip(
+    primitive: &mut Primitive,
+    delta: Point<ScaledPixels>,
+    viewports: Option<&super::paint::Viewports>,
+) {
     let mv = |bounds: &mut Bounds<ScaledPixels>| *bounds = translate_bounds(*bounds, delta);
+    let mask = |bounds: &mut Bounds<ScaledPixels>| {
+        mv(bounds);
+        if let Some(viewports) = viewports {
+            *bounds = bounds.intersect(&viewports.snapped);
+        }
+    };
     match primitive {
         Primitive::Shadow(shadow) => {
             mv(&mut shadow.bounds);
             mv(&mut shadow.shape_bounds);
-            mv(&mut shadow.content_mask.bounds);
+            mask(&mut shadow.content_mask.bounds);
         }
         Primitive::Quad(quad) => {
             mv(&mut quad.bounds);
-            mv(&mut quad.content_mask.bounds);
+            mask(&mut quad.content_mask.bounds);
         }
-        Primitive::Path(path) => path.translate(delta),
+        Primitive::Path(path) => {
+            path.translate(delta);
+            if let Some(viewports) = viewports {
+                path.clip_content_mask(&viewports.exact);
+            }
+        }
         Primitive::Underline(underline) => {
             mv(&mut underline.bounds);
-            mv(&mut underline.content_mask.bounds);
+            mask(&mut underline.content_mask.bounds);
         }
         Primitive::MonochromeSprite(sprite) => {
             mv(&mut sprite.bounds);
-            mv(&mut sprite.content_mask.bounds);
+            mask(&mut sprite.content_mask.bounds);
             translate_transformation(&mut sprite.transformation, delta);
         }
         Primitive::SubpixelSprite(sprite) => {
             mv(&mut sprite.bounds);
-            mv(&mut sprite.content_mask.bounds);
+            mask(&mut sprite.content_mask.bounds);
             translate_transformation(&mut sprite.transformation, delta);
         }
         Primitive::PolychromeSprite(sprite) => {
             mv(&mut sprite.bounds);
-            mv(&mut sprite.content_mask.bounds);
+            mask(&mut sprite.content_mask.bounds);
         }
         Primitive::Surface(surface) => {
             mv(&mut surface.bounds);
-            mv(&mut surface.content_mask.bounds);
+            mask(&mut surface.content_mask.bounds);
         }
         Primitive::NativeView(native_view) => {
             mv(&mut native_view.bounds);
-            mv(&mut native_view.content_mask.bounds);
+            mask(&mut native_view.content_mask.bounds);
         }
         Primitive::Group(group) => {
             mv(&mut group.bounds);
-            mv(&mut group.content_mask.bounds);
+            mask(&mut group.content_mask.bounds);
         }
     }
 }
@@ -595,7 +687,17 @@ pub(crate) fn translate_operation(
             region.content_mask = translate_bounds(region.content_mask, delta);
             PaintOperation::VisualEffect(region)
         }
-        PaintOperation::StartGroup(alpha) => PaintOperation::StartGroup(*alpha),
+        PaintOperation::StartGroup(style) => {
+            let mut style = *style;
+            if let Some(blur) = &mut style.blur {
+                blur.bounds = translate_bounds(blur.bounds, delta);
+            }
+            if let Some(surface) = &mut style.surface {
+                surface.bounds = translate_bounds(surface.bounds, delta);
+                surface.content_mask = translate_bounds(surface.content_mask, delta);
+            }
+            PaintOperation::StartGroup(style)
+        }
         PaintOperation::EndGroup => PaintOperation::EndGroup,
     }
 }
@@ -608,7 +710,37 @@ pub(crate) fn insert_effect(
     match translate_operation(operation, delta) {
         PaintOperation::LiquidGlass(region) => scene.insert_liquid_glass(region),
         PaintOperation::VisualEffect(region) => scene.insert_visual_effect(region),
-        PaintOperation::StartGroup(alpha) => scene.push_group(alpha),
+        PaintOperation::StartGroup(style) => scene.push_styled_group(style),
+        PaintOperation::EndGroup => scene.pop_group(),
+        _ => {}
+    }
+}
+
+pub(crate) fn insert_effect_clipped(
+    scene: &mut Scene,
+    operation: &PaintOperation,
+    delta: Point<ScaledPixels>,
+    viewport: Bounds<ScaledPixels>,
+) {
+    match translate_operation(operation, delta) {
+        PaintOperation::LiquidGlass(mut region) => {
+            region.content_mask = region.content_mask.intersect(&viewport);
+            if !region.visible_bounds().is_empty() {
+                scene.insert_liquid_glass(region);
+            }
+        }
+        PaintOperation::VisualEffect(mut region) => {
+            region.content_mask = region.content_mask.intersect(&viewport);
+            if !region.visible_bounds().is_empty() {
+                scene.insert_visual_effect(region);
+            }
+        }
+        PaintOperation::StartGroup(mut style) => {
+            if let Some(surface) = &mut style.surface {
+                surface.content_mask = surface.content_mask.intersect(&viewport);
+            }
+            scene.push_styled_group(style);
+        }
         PaintOperation::EndGroup => scene.pop_group(),
         _ => {}
     }
@@ -643,7 +775,7 @@ pub(crate) fn replay_effect(
             let fallback = translate_list(source.fallback_at(index));
             target.insert_visual_effect_or(region, fallback);
         }
-        PaintOperation::StartGroup(alpha) => target.push_group(alpha),
+        PaintOperation::StartGroup(style) => target.push_styled_group(style),
         PaintOperation::EndGroup => target.pop_group(),
         _ => {}
     }
@@ -716,4 +848,72 @@ mod tests {
             Primitive::MonochromeSprite(sprite(SpriteAnimationId(0))),
         )]));
     }
+
+    #[test]
+    fn insert_effect_clipped_intersects_liquid_glass_and_visual_effect_with_viewport() {
+        use super::insert_effect_clipped;
+        use crate::{
+            BackdropAppearance, Corners, LiquidGlassRegion, LiquidGlassStyle, Point, ScaledPixels,
+            Scene, Size, VisualEffectBlending, VisualEffectMaterial, VisualEffectRegion,
+            VisualEffectState,
+        };
+        let rect = |x, y, w, h| Bounds {
+            origin: Point::new(ScaledPixels(x), ScaledPixels(y)),
+            size: Size::new(ScaledPixels(w), ScaledPixels(h)),
+        };
+        let viewport = rect(0., 50., 200., 100.);
+        let mut scene = Scene::default();
+        let inside_glass = PaintOperation::LiquidGlass(LiquidGlassRegion {
+            id: 1,
+            order: 0,
+            bounds: rect(10., 30., 80., 60.),
+            content_mask: rect(0., 0., 200., 200.),
+            corner_radius: ScaledPixels(8.),
+            tint: None,
+            style: LiquidGlassStyle::Regular,
+            group_id: None,
+            alpha: 1.,
+            triangle: None,
+        });
+        let outside_glass = PaintOperation::LiquidGlass(LiquidGlassRegion {
+            id: 2,
+            order: 0,
+            bounds: rect(10., 0., 80., 40.),
+            content_mask: rect(0., 0., 200., 200.),
+            corner_radius: ScaledPixels(8.),
+            tint: None,
+            style: LiquidGlassStyle::Regular,
+            group_id: None,
+            alpha: 1.,
+            triangle: None,
+        });
+        let inside_effect = PaintOperation::VisualEffect(VisualEffectRegion {
+            id: 3,
+            order: 0,
+            bounds: rect(10., 30., 80., 60.),
+            content_mask: rect(0., 0., 200., 200.),
+            continuous: false,
+            corner_radii: Corners::default(),
+            material: VisualEffectMaterial::Sidebar,
+            blending: VisualEffectBlending::WithinWindow,
+            state: VisualEffectState::Active,
+            emphasized: false,
+            appearance: BackdropAppearance::System,
+            layers: None,
+            alpha: 1.,
+            triangle: None,
+        });
+        insert_effect_clipped(&mut scene, &inside_glass, Point::default(), viewport);
+        insert_effect_clipped(&mut scene, &outside_glass, Point::default(), viewport);
+        insert_effect_clipped(&mut scene, &inside_effect, Point::default(), viewport);
+        assert_eq!(scene.liquid_glass_regions.len(), 1);
+        assert_eq!(scene.liquid_glass_regions[0].id, 1);
+        assert_eq!(scene.liquid_glass_regions[0].content_mask, viewport);
+        assert_eq!(scene.visual_effect_regions.len(), 1);
+        assert_eq!(scene.visual_effect_regions[0].content_mask, viewport);
+    }
 }
+
+#[cfg(test)]
+#[path = "../tests/layer_primitives.rs"]
+mod layer_primitive_tests;

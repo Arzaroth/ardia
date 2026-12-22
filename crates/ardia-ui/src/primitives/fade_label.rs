@@ -8,7 +8,7 @@ use gpui::{
 };
 
 pub const TITLE_FADE: f32 = 24.0;
-pub const LABEL_CELL_INSET: f32 = 2.0;
+pub const LABEL_CELL_INSET: f32 = ardia_theme::tokens::space::XXS;
 
 static TABULAR_DIGITS: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
@@ -37,6 +37,7 @@ pub struct FadeLabel {
     fade: Pixels,
     hug_trailing: Option<Pixels>,
     text_inset: Pixels,
+    bold: Vec<std::ops::Range<usize>>,
 }
 
 pub fn fade_label(
@@ -53,6 +54,7 @@ pub fn fade_label(
         fade: px(TITLE_FADE),
         hug_trailing: None,
         text_inset: gpui::px(0.),
+        bold: Vec::new(),
     }
 }
 
@@ -69,6 +71,12 @@ impl FadeLabel {
 
     pub fn fade_width(mut self, fade: f32) -> Self {
         self.fade = px(fade.max(1.0));
+        self
+    }
+
+    pub fn bold(mut self, ranges: impl IntoIterator<Item = std::ops::Range<usize>>) -> Self {
+        self.bold = ranges.into_iter().collect();
+        self.bold.sort_by_key(|range| range.start);
         self
     }
 
@@ -103,6 +111,13 @@ pub fn single_line(text: SharedString) -> SharedString {
     SharedString::from(parts.join(" "))
 }
 
+pub fn without_orphan(text: &str) -> String {
+    match text.trim_end().rsplit_once(' ') {
+        Some((head, last)) if head.contains(' ') => format!("{head}\u{a0}{last}"),
+        _ => text.to_owned(),
+    }
+}
+
 pub fn ceil_to_pixel_grid(width: Pixels, scale: f32) -> Pixels {
     let scale = if scale > 0.0 { scale } else { 1.0 };
     gpui::px((f32::from(width) * scale).ceil() / scale)
@@ -114,6 +129,18 @@ pub fn overflows(line_width: f32, room: f32) -> bool {
 
 pub fn fade_length(room: f32, fade: f32) -> f32 {
     fade.min(room).max(0.0)
+}
+
+pub fn head_shift(glyphs: &[(usize, f32)], width: f32, room: f32) -> f32 {
+    let Some(&(_, head)) = glyphs.iter().min_by_key(|(index, _)| *index) else {
+        return 0.0;
+    };
+    let head_end = glyphs
+        .iter()
+        .map(|&(_, x)| x)
+        .filter(|&x| x > head)
+        .fold(width, f32::min);
+    (room - head_end).min(0.0)
 }
 
 impl Element for FadeLabel {
@@ -178,10 +205,30 @@ impl Element for FadeLabel {
         PAINTED_LABELS.with(|labels| labels.borrow_mut().push((bounds, self.color)));
         let line_height = self.line_height;
         let text_inset = self.text_inset;
+        let shift = if *fades {
+            let glyphs: Vec<(usize, f32)> = line
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+                .collect();
+            head_shift(
+                &glyphs,
+                f32::from(line.width),
+                f32::from(bounds.size.width - text_inset * 2.),
+            )
+        } else {
+            0.0
+        };
+        let edge = if shift < 0.0 {
+            FadeEdge::Leading
+        } else {
+            FadeEdge::Trailing
+        };
         let draw = |window: &mut Window, cx: &mut App| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let painted = line.paint(
-                    bounds.origin + gpui::point(text_inset, gpui::px(0.)),
+                    bounds.origin + gpui::point(text_inset + gpui::px(shift), gpui::px(0.)),
                     line_height,
                     TextAlign::Left,
                     None,
@@ -196,7 +243,7 @@ impl Element for FadeLabel {
         if *fades {
             let mask = FadeMask {
                 bounds,
-                edge: FadeEdge::Trailing,
+                edge,
                 length: px(fade_length(
                     f32::from(bounds.size.width),
                     f32::from(self.fade),
@@ -232,10 +279,33 @@ impl FadeLabel {
         Some(window.text_system().shape_line(
             self.text.clone(),
             self.font_size,
-            std::slice::from_ref(&template),
+            &bold_runs(&template, &self.bold),
             None,
         ))
     }
+}
+
+pub fn bold_runs(template: &TextRun, bold: &[std::ops::Range<usize>]) -> Vec<TextRun> {
+    let len = template.len;
+    let mut runs = Vec::new();
+    let mut at = 0;
+    let push = |runs: &mut Vec<TextRun>, from: usize, to: usize, weight: FontWeight| {
+        if to > from {
+            let mut run = template.clone();
+            run.len = to - from;
+            run.font.weight = weight;
+            runs.push(run);
+        }
+    };
+    for range in bold {
+        let start = range.start.clamp(at, len);
+        let end = range.end.clamp(start, len);
+        push(&mut runs, at, start, template.font.weight);
+        push(&mut runs, start, end, FontWeight::BOLD);
+        at = end;
+    }
+    push(&mut runs, at, len, template.font.weight);
+    runs
 }
 
 #[cfg(test)]
@@ -269,6 +339,55 @@ mod tests {
         assert_eq!(fade_length(200.0, TITLE_FADE), 24.0);
         assert_eq!(fade_length(10.0, TITLE_FADE), 10.0);
         assert_eq!(fade_length(-4.0, TITLE_FADE), 0.0);
+    }
+
+    #[test]
+    fn a_wrapped_hint_never_leaves_its_last_word_alone() {
+        assert_eq!(
+            without_orphan("Choose the Glass style to use this"),
+            "Choose the Glass style to use\u{a0}this"
+        );
+        assert_eq!(without_orphan("Two words"), "Two words");
+        assert_eq!(without_orphan("使用此项"), "使用此项");
+    }
+
+    #[test]
+    fn an_overflowing_title_keeps_the_glyph_it_starts_with_in_view() {
+        let left_to_right = [(0, 0.0), (1, 8.0), (2, 16.0), (3, 24.0)];
+        assert_eq!(head_shift(&left_to_right, 32.0, 20.0), 0.0);
+        let right_to_left = [(6, 0.0), (4, 10.0), (2, 20.0), (0, 30.0)];
+        assert_eq!(head_shift(&right_to_left, 40.0, 25.0), -15.0);
+        let persian_then_latin_in_a_left_to_right_paragraph = [
+            (6, 0.0),
+            (4, 10.0),
+            (2, 20.0),
+            (0, 30.0),
+            (8, 40.0),
+            (9, 48.0),
+            (10, 56.0),
+        ];
+        assert_eq!(
+            head_shift(&persian_then_latin_in_a_left_to_right_paragraph, 64.0, 50.0),
+            0.0
+        );
+        assert_eq!(
+            head_shift(&persian_then_latin_in_a_left_to_right_paragraph, 64.0, 25.0),
+            -15.0
+        );
+        let latin_then_persian_in_a_right_to_left_paragraph = [
+            (14, 0.0),
+            (12, 8.0),
+            (10, 16.0),
+            (6, 24.0),
+            (4, 34.0),
+            (2, 44.0),
+            (0, 54.0),
+        ];
+        assert_eq!(
+            head_shift(&latin_then_persian_in_a_right_to_left_paragraph, 64.0, 30.0),
+            -34.0
+        );
+        assert_eq!(head_shift(&[], 0.0, 30.0), 0.0);
     }
 
     #[test]

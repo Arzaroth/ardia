@@ -24,6 +24,9 @@ pub const CLOSING: &str = "Ardia is closing";
 pub const STALE_REVIEW: &str =
     "It changed while you were reviewing it. Check What it gets on its page, then turn it on.";
 
+#[cfg(test)]
+#[path = "manager_launch_tests.rs"]
+mod launch_tests;
 #[path = "manager_ops.rs"]
 mod ops;
 #[path = "manager_park.rs"]
@@ -37,6 +40,10 @@ mod catalog;
 mod delivery;
 #[path = "manager_entry.rs"]
 mod entry;
+#[path = "manager_updates.rs"]
+mod updates;
+#[path = "manager_upgrade.rs"]
+pub mod upgrade;
 
 use entry::{Entry, still_approved};
 
@@ -135,7 +142,11 @@ impl Drop for WorkGuard {
 }
 
 impl Manager {
-    pub fn new(config: ManagerConfig, env: Arc<dyn V3Env>, ui: Arc<dyn UiSink>) -> Arc<Manager> {
+    pub(super) fn prepare(
+        config: ManagerConfig,
+        env: Arc<dyn V3Env>,
+        ui: Arc<dyn UiSink>,
+    ) -> Arc<Self> {
         let book = if config.persist_grants {
             GrantBook::load(&config.data_dir)
         } else {
@@ -147,10 +158,7 @@ impl Manager {
             &config.data_dir,
             config.isolated,
         ));
-        let official_transport = (!config.isolated).then(|| {
-            Arc::new(crate::plugins::official::HttpDownload)
-                as Arc<dyn crate::plugins::official::Download>
-        });
+        let official_transport = updates::transport(config.isolated);
         let journal = Arc::new(super::event_journal::EventJournal::open(
             &config.data_dir,
             config.persist_grants,
@@ -159,7 +167,7 @@ impl Manager {
         let tree_hashes_before = crate::plugins::official::tree_hashes_beneath(
             &discovery::roots(&config.data_dir, &config.config_dir)[1].0,
         );
-        let manager = Arc::new(Manager {
+        Arc::new(Manager {
             config,
             env,
             ui,
@@ -192,9 +200,7 @@ impl Manager {
             tree_hashes_before: AtomicUsize::new(tree_hashes_before),
             #[cfg(test)]
             hashes_during_discovery: AtomicUsize::new(0),
-        });
-        manager.start_journal_watch();
-        manager
+        })
     }
 
     #[cfg(test)]
@@ -205,25 +211,6 @@ impl Manager {
     #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.pending_work.load(Ordering::Acquire) == 0
-    }
-
-    #[cfg(test)]
-    pub fn intact_hash_passes(&self) -> usize {
-        crate::plugins::official::tree_hashes_beneath(&self.official_root())
-            - self.tree_hashes_before.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub fn intact_hash_passes_during_discovery(&self) -> usize {
-        self.hashes_during_discovery.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub fn reset_intact_hash_passes(&self) {
-        self.tree_hashes_before.store(
-            crate::plugins::official::tree_hashes_beneath(&self.official_root()),
-            Ordering::Release,
-        );
     }
 
     #[cfg(test)]
@@ -292,7 +279,7 @@ impl Manager {
         self.start_hot_reload();
         self.warm_intact_cache();
         self.env.changed();
-        self.upgrade_legacy_officials();
+        self.update_plugins_for_browser(crate::cli::app_version());
     }
 
     pub fn profiles_changed(&self) {
@@ -318,7 +305,7 @@ impl Manager {
         });
     }
 
-    pub(super) fn start_journal_watch(self: &Arc<Self>) {
+    pub(crate) fn start_journal_watch(self: &Arc<Self>) {
         if self.closing() || self.journal_watch.lock().is_some() {
             return;
         }
@@ -459,16 +446,17 @@ impl Manager {
         if self.refuses_in_safe_mode() {
             return Some(super::safe_mode::SAFE_MODE_ON);
         }
-        let Some(manifest) = self.manifest(id) else {
+        if self.manifest(id).is_none() {
             return Some("Couldn't load plugin.json. Check Settings › Plugins for details.");
-        };
-        let book = self.book.lock();
-        let Some(grants) = book.get(id).filter(|grants| !grants.approved.is_empty()) else {
-            return Some(
-                "Not approved. In Settings › Plugins, review What it gets and turn the plugin on.",
-            );
-        };
-        grants::needs_review(&manifest, Some(grants)).then_some(super::migrate::CHANGED_SINCE)
+        }
+        let approved = self
+            .book
+            .lock()
+            .get(id)
+            .is_some_and(|grants| !grants.approved.is_empty());
+        (!approved).then_some(
+            "Not approved. In Settings › Plugins, review What it gets and turn the plugin on.",
+        )
     }
 
     pub fn running(&self, id: &str) -> Option<Arc<PluginCtx>> {
@@ -542,6 +530,7 @@ impl Manager {
         if !effective.enabled {
             return Err("it's turned off or asks for new access".into());
         }
+        self.refresh_official_approval(id, &manifest, launch_pin.is_some());
         let storage_dir = host::storage::storage_dir(&self.config.data_dir, id);
         std::fs::create_dir_all(&storage_dir).map_err(|error| {
             format!("Couldn't create the plugin's storage folder. Check its permissions. {error}")

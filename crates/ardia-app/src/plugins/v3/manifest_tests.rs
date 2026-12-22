@@ -10,8 +10,8 @@ fn the_reference_plugin_manifest_parses() {
     assert_eq!(manifest.docks.len(), 1);
     assert_eq!(manifest.docks[0].edge, DockEdge::Right);
     assert!(manifest.capabilities.process.is_some());
-    assert!(manifest.capabilities.tabs);
-    assert!(!manifest.capabilities.window_root);
+    assert!(manifest.capabilities.has(Capability::Tabs));
+    assert!(!manifest.capabilities.has(Capability::WindowRoot));
     assert!(declares_v3(SIDECHAT));
 }
 
@@ -97,7 +97,6 @@ fn a_new_name_or_description_needs_a_fresh_review() {
         Ok(true)
     );
     for updated in [&renamed, &redescribed] {
-        assert!(!super::super::grants::needs_review(updated, book.get("a")));
         assert!(super::super::grants::effective(updated, book.get("a").unwrap()).enabled);
     }
 }

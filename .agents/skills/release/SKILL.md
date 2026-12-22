@@ -12,7 +12,7 @@ rollback path, below).
 A release is: notes → version bump → `scripts/release.sh` → smoke test → GitHub release → site deploy.
 The build and the publishing run in GitHub Actions: the **Release** workflow (`.github/workflows/release.yml`,
 `.agents/guides/releasing-reference.md` › CI releases) runs `release.sh`, signs, notarizes and publishes.
-Locally you write the notes, bump the version, publish the engine when `engine/` changed, smoke-test, run the
+Locally you write the notes, bump the version, confirm Engine CI's `engine-tables/*` PR is merged when `engine/` changed, smoke-test, run the
 stable perf gate and the site's Ardia-only benchmarks, and update the site.
 Users get it through Sparkle (Ardia › Check for Updates…), and the first launch of the new version
 opens `https://ardia.dev/release-notes#<version>`. So the release isn't done until the site is
@@ -57,9 +57,9 @@ For each fix:
      appcast item twice: a copy of the previous nightly on Stable must not be offered it, one on Nightly must install
      it. All of it must pass, as for stable. To test CI's own build instead of a local one, see "Smoke-testing CI's
      build" in step 5.
-   - Quick perf gate: commit and push the bump and notes, dispatch a dry run
-     (`gh workflow run release.yml -R ardia-browser/ardia -f version=<version>`, "Smoke-testing CI's build" below), and
-     as soon as its `release` artifact exists start, with `run_in_background`:
+   - Quick perf gate: commit and push the bump, plugin history and notes, dispatch a dry run
+     (`gh workflow run release.yml -R ardia-browser/ardia -f version=<version> -f windows=true -f linux=true`, "Smoke-testing CI's build" below), and
+     as soon as its `release-dmg` artifact exists start, with `run_in_background`:
      ```bash
      .claude/skills/release/scripts/nightly-gate.sh <version> <dry-run id>    # about 15 min on mini
      ```
@@ -71,27 +71,34 @@ For each fix:
      and the per-round deltas, and find the cause like any regression; 2 is an invalid round: run it again. Publish
      over a FAIL only when the owner says so in the thread ("publish over the gate"), and say in the report which rows
      failed and that the owner overrode them.
-   - Publish: only after the quick gate passed (or the owner overrode it),
-     `gh workflow run release.yml -R ardia-browser/ardia -f version=<version> -f dry_run=false` and
-     watch it (`gh run watch <id> --exit-status`, in pieces under 10 minutes). It builds, tags, and runs
+   - Publish: only after the quick gate passed (or the owner overrode it), promote that exact dry run rather than
+     building again:
+     ```bash
+     gh workflow run release.yml -R ardia-browser/ardia --ref main -f version=<version> -f dry_run=false -f windows=true -f linux=true -f from_run=<dry-run id>
+     ```
+     and watch it (`gh run watch <id> --exit-status`, in pieces under 10 minutes). Pass the same `linux`, `windows`
+     and `gpui_ref` the dry run had. It skips every build, sign and smoke job, downloads the gated candidate's
+     artifacts from the dry run ("Promoting a dry run" in step 5), tags the commit the dry run built, and runs
      `.claude/skills/release/scripts/publish.sh <version>` (a prerelease with the DMG, zip, appcast and CLI
      tarball, plus the Linux and Windows files when their jobs passed; the merged feed onto the latest stable release;
      `Ardia-Nightly.dmg` behind https://ardia.dev/nightly; it checks all of them), then refreshes the Windows update
      feed (step 5e), and the Homebrew tap's `ardia@nightly` cask when the `HOMEBREW_TAP_TOKEN` secret is set
      (otherwise run `update-tap.sh <version>` yourself, step 5c). Locally the same is `git tag v<version> && git push
      origin main v<version>` and `.claude/skills/release/scripts/publish.sh <version>` after `release.sh`.
-   - Intel Mac: the same run builds the `x86_64` app in `intel-build`/`intel-sign` when a `mac-x64` engine is published
-     for the commit, and `intel-publish` adds `Ardia-<version>-x86_64.*`, `appcast-x86_64.xml` and
+   - Intel Mac: the same run builds the `x86_64` app in `intel-build` and `intel-sign-package` when a `mac-x64` engine is published
+     for the commit. After `intel-launch` passes and Apple Silicon publishes,
+     `publish` adds `Ardia-<version>-x86_64.*`, `appcast-x86_64.xml` and
      `Ardia-Nightly-x86_64.dmg` (https://ardia.dev/nightly-intel) to the release and the Intel DMG to the tap's cask
      (the run summary says when it's skipped). Locally: `ARDIA_ARCH=x86_64 scripts/release.sh <version>`, then
      `ARDIA_ARCH=x86_64 .claude/skills/release/scripts/publish.sh <version>` after the Apple Silicon publish
      (`.agents/guides/releasing-reference.md` › Intel Macs).
    - Site: pushing the notes redeploys it (`.github/workflows/deploy.yml`), so the after-update tab finds the nightly's
-     entry; check the deploy run finished (no claims or screenshots). The Mac nightly link and the Windows installers
-     (`windows-alpha`) never change. The Linux download is versioned: once the release is published, run
-     `.claude/skills/release/scripts/site-version.mjs <version>`. It points `release.json`'s `linux` at the nightly when
-     the release carries `Ardia-<version>-linux-x64.tar.xz` and leaves it on the last one that did otherwise; commit it
-     as "Site: Linux download <version>" and push (another deploy).
+     entry; check the deploy run finished (no claims or screenshots). The Mac nightly links stay fixed.
+     Release requests a fresh site build after publishing Windows or Linux. The build resolves their latest published
+     versions without writing to the branch. Run `.claude/skills/release/scripts/site-version.mjs <version>` to
+     record the same pins in `release.json`. Both Windows installers must be uploaded for `windows` to advance.
+     A Linux x64 tarball advances `linux` and updates `nix/nightly.json` from its SHA-256. Commit the changed
+     files together as "Site: desktop downloads <version>". The default Nix output stays on stable.
    - Report in two lines: the version, the fix, the smoke result and the quick gate's verdict.
 
 **Batches, cut lines and freezes.**
@@ -110,9 +117,9 @@ For each fix:
 **The Mac app is the GPUI app** (`.agents/guides/releasing-reference.md` › The GPUI app as the Mac app): dispatch the
 loop above, or a stable, with `version` and `dry_run`; `gpui_ref` defaults to the dispatched commit, whose checks must
 be green. CI builds `crates/ardia-app` as `com.ardia.browser`, refuses an engine older than the newest release's
-Chromium, signs and notarizes it, and its `gpui-update-smoke` job (`gpui-smoke.sh` against the newest published build
+Chromium, signs and notarizes it, and its `gpui-smoke` and `gpui-update-smoke` jobs (`gpui-smoke.sh` against the newest published build
 of the release's own channel: the appcast item on that channel, Sparkle and, on CI, the delta from that build,
-entitlement parity, then the data carry-over) must pass before publish. The carry-over is `carryover.sh --gpui` from
+entitlement parity and data carry-over) must pass before publish. The carry-over is `carryover.sh --gpui` from
 a React Native build (the build it replaces, else the newest React Native stable the feed still offers: 0.2.50 for
 0.2.51 and after it), plus `carryover.sh --gpui-update` once the build it replaces and the newest stable are both the
 GPUI app. Locally:
@@ -131,11 +138,10 @@ everything since the previous stable, nightlies included.
 
 ## Ground rules (why they exist)
 
-- **Never touch the Chromium build cache.** release.sh only reads the engine framework from
-  `~/chromium-build/chromium_git/chromium/src/out/Release_GN_arm64` (and refuses one older than the tree's ArdiaCore
-  sources: rebuilding it is an incremental `chrome_framework` build under the chromium lock). Never delete or clean
-  `~/chromium-build/chromium_git/chromium/src/out`, run `gclient sync` or `gn clean`: a full Chromium
-  rebuild costs ~5 hours and the user has been emphatic about it.
+- **Use published CI prebuilt engines.** `release.sh` and the Release workflow fetch prebuilt engines automatically
+  from `packages/ardiacore/prebuilt-engines*.tsv` and `scripts/windows/engine/prebuilt.json` (no local
+  Chromium checkout is needed). When `engine/` changed, wait for Engine CI (`.github/workflows/engine-ci.yml`)
+  on `main` to publish the new engines and merge its `engine-tables/*` PR before cutting the release.
 - **Never launch or touch `/Applications/Ardia.app`** (`Netnyahoo.app` until the owner updates past the rename) —
   the user is using it. Test only the exported
   build in `dist/`, only hidden (`ARDIA_BACKGROUND=1`, throwaway `ARDIA_DATA_DIR`), never with
@@ -204,9 +210,14 @@ pinned `UBO_VERSION` followed by ubo.sh's patch level as a fourth part (`1.75.0.
 scriptlets when that version changes, so our patches reach existing profiles), and the smoke test's "uBlock blocks an ad script" check passes. An error means
 the release is odd (no digest, a version mismatch): keep the old pin and say so in the report.
 
+For every stable and nightly bump, append a row to `plugins.<name>` in `apps/browser/official-plugins-history.json`
+for each plugin with a published `macos-arm64` artifact in `apps/browser/official-plugins.json`, even when the pin
+hasn't changed. Set `release` to `v<version>`, copy the plugin's `version`, and use `artifacts.macos-arm64.sha256`
+for `artifact`. Commit the history with `version.env` and the notes.
+
 ```bash
 sed -i '' 's/^ARDIA_VERSION=.*/ARDIA_VERSION=<version>/; s/^ARDIA_BUILD=.*/ARDIA_BUILD=<n+1>/' version.env
-git add apps/site/src/content/release-notes/<version>.md version.env
+git add apps/site/src/content/release-notes/<version>.md version.env apps/browser/official-plugins-history.json
 git commit -m "Release <version>"
 scripts/release.sh <version>     # ~15–25 min with notarization; run it in the background and wait
 ```
@@ -223,7 +234,7 @@ scripts/release/preflight.mjs <version>    # --mode dry-run as the CI dry run ch
 It reads the published appcast once and fails on everything that would stop the release later: a version that fits
 no channel, missing, empty or unreadable notes, `ARDIA_VERSION`, `ARDIA_BUILD` or `ARDIA_MIN_MACOS` set more than
 once in `version.env` or a version that isn't `<version>`, a GPUI `Info.plist` template that stopped taking them from
-the build (`@VERSION@`, `@BUILD@`), an Arch `pkgver` that `update-pkgbuild.sh` wouldn't derive from `<version>`, a stable
+the build (`@VERSION@`, `@BUILD@`), a missing or mismatched plugin history entry for `v<version>`, a stable
 that isn't above the latest stable in the feed, and a build number that isn't above every build in it (stable and
 nightly share one feed). `release.sh` and the
 Release workflow's `preflight` job run it first, so a stale build number fails in seconds instead of after the engine
@@ -236,18 +247,16 @@ GitHub notes without touching anything.
 
 To release from CI instead, push the commit and dispatch the Release workflow (step 5): it runs this same `release.sh`
 on GitHub's runner, so everything below about what it checks holds there too.
-When `engine/` changed since the last published engine, publish the engine you built first, or CI has nothing to link:
-
-```bash
-scripts/publish-engine.sh --dry-run    # packs into dist/engine-<tree>, prints what it would upload
-scripts/publish-engine.sh              # the engine-<tree> prerelease, never latest; appends prebuilt-engines.tsv's line
-git add packages/ardiacore/prebuilt-engines.tsv && git commit -m "Prebuilt engine: <tree>" && git push origin main
-```
+When `engine/` changed since the last published engine, wait for Engine CI (`.github/workflows/engine-ci.yml`) on
+`main` to build and publish all six targets (`mac-arm64`, `mac-x64`, `linux-x64`, `linux-arm64`, `win-x64`,
+`win-arm64`) and merge its `engine-tables/*` PR (`packages/ardiacore/prebuilt-engines*.tsv` and
+`scripts/windows/engine/prebuilt.json`) before cutting the release, or CI has nothing to link. (Manual local fallback
+only if building from `AC_CHROMIUM_BUILD`: `scripts/publish-engine.sh`.)
 
 `ARDIA_BUILD` in `version.env` is the build number Sparkle compares — it must go up every release, nightlies included
 (release.sh refuses one that isn't above every build in the published feed; read the current value with `grep ARDIA_BUILD version.env`). release.sh refuses to run
 if `ARDIA_VERSION` doesn't match, the notes file is missing, the tree has uncommitted app or engine
-changes, or the engine framework is stale (`.agents/guides/releasing-reference.md` lists what it checks). It notarizes the app and the DMG with the
+changes, or `prebuilt-engines*.tsv` lacks a published engine for HEAD's engine key (`.agents/guides/releasing-reference.md` lists what it checks). It notarizes the app and the DMG with the
 `ardia` notarytool profile (an App Store Connect API key in the login keychain, set up 2026-09-26) and
 ends with "Notarized and stapled." If it says "NOT notarized.", the profile is gone or invalid
 (`xcrun notarytool history --keychain-profile ardia` shows why): stop and tell the user rather than
@@ -257,8 +266,9 @@ Notarization adds a few minutes per submission.
 ## 4. Smoke test the build
 
 Every release, either channel, runs `gpui-smoke.sh` on its signed zip and appcast before publish: CI's
-`gpui-update-smoke` job does it on every Release run (and `gpui-smoke` runs `scripts/gpui-ux-invariants.mjs` on the
-same zip), so a dry run already tells you. Locally, on a build from `release.sh`:
+`gpui-smoke` runs launch, UX and carry-over on the signed app while Apple notarizes it.
+`gpui-update-smoke` checks the final stapled ZIP, appcast and updates while `dmg` builds and notarizes the
+Apple Silicon disk image from that ZIP. Both jobs must pass before `publish`. Locally, on a build from `release.sh`:
 
 ```bash
 .claude/skills/release/scripts/gpui-smoke.sh dist/<version> <version>     # dist/<version>-rc for a candidate
@@ -383,20 +393,20 @@ node scripts/benchmarks/desktop/xbench.mjs clean --out $X/out --apps $X/apps --b
 ## 5. Publish
 
 Both channels publish with `publish.sh` (`.agents/guides/releasing-reference.md` › Cutting a release, step 4). From CI, after the smoke test
-and, for a stable, the perf gate passed:
+and, for a stable, the perf gate passed, promote the dry run that passed them ("Promoting a dry run" below):
 
 ```bash
-gh workflow run release.yml -R ardia-browser/ardia -f version=<version> -f dry_run=false
+gh workflow run release.yml -R ardia-browser/ardia --ref main -f version=<version> -f dry_run=false -f windows=true -f linux=true -f from_run=<dry-run id>
 gh run list -R ardia-browser/ardia -w release.yml -L 1        # its id; then gh run watch <id> --exit-status, in pieces
 .claude/skills/release/scripts/feed.sh <version>           # with a local dist/<version>/export, or curl ardia.dev/appcast.xml
 ```
 
-`publish.sh` runs in the workflow's last job: it tags nothing itself (the job pushes `v<version>`), merges the appcast
+The `publish` job pushes `v<version>` (on the dry run's commit when promoting) and runs `publish.sh`, which merges the appcast
 onto the published feed, creates the release as latest with the DMG, zip and appcast (the `ardia` command is released from ardia-browser/plugins, `spec/cli.md`), checks
 `releases/latest/download/appcast.xml` and `https://ardia.dev/appcast.xml` list the version, and updates the tap when it has `HOMEBREW_TAP_TOKEN` (else run `update-tap.sh <version>`). Locally:
 `git tag v<version> && git push origin main v<version>`, then `.claude/skills/release/scripts/publish.sh <version>`.
 The release also ships up to three Sparkle deltas (`Ardia<build>-<earlier build>.delta`) that `appcast.sh` builds
-from the newest earlier zips; when none come out the sign job warns and the release goes on, so mention it in the
+from the newest earlier zips; when none come out the appcast job warns and the release goes on, so mention it in the
 report (`.agents/guides/releasing-reference.md` › Deltas). `publish.sh` stops when the live feed is listed but won't download, and when the
 latest stable has no `appcast.xml` unless `PUBLISH_NEW_FEED=1`. If it stops on a missing feed, re-upload the last good
 `appcast.xml` (the last publishing run's `release` artifact) to the latest stable release with
@@ -404,10 +414,13 @@ latest stable has no `appcast.xml` unless `PUBLISH_NEW_FEED=1`. If it stops on a
 `PUBLISH_NEW_FEED=1`, with a local `publish.sh`, is only for a genuinely new feed. A dry run only notes a missing feed.
 It holds the `release-lock` branch while it publishes, so
 it refuses to run alongside another publish, local or CI, naming the holder; `--break-lock` clears a lock older than
-2 h left by a publish that died. The build job has no secrets; a separate sign job, which installs nothing, holds the
-keys and deletes them before the launch check (`.agents/guides/releasing-reference.md` › CI releases).
+2 h left by a publish that died. Every Mac build hands off its unsigned archive to a fresh `macos-26` runner.
+Only `sign-package` and `intel-sign-package` receive Developer ID and notary credentials.
+Only `appcast-deltas` and `intel-appcast-deltas` receive `SPARKLE_ED_PRIVATE_KEY`.
+These jobs never restore build caches or run Cargo.
+Launch checks run on separate runners (`.agents/guides/releasing-reference.md` › CI releases).
 
-**Smoke-testing CI's build.** Commit the bump and the notes first, then dispatch with `dry_run=true` (the default):
+**Smoke-testing CI's build.** Commit the bump, plugin history and notes first, then dispatch with `dry_run=true` (the default):
 the same build as a release candidate (`release.sh --rc`, signed and notarized), published nowhere. Its preflight
 fails on everything a real run would, except a nightly that's already released at the checkout's build and still the
 newest build (the feed must list it; a published tag alone fails), which
@@ -416,11 +429,24 @@ only warns (`publish.sh --dry-run` refuses an already released stable anyway). I
 
 ```bash
 gh run download <id> -R ardia-browser/ardia -n release -D dist/<version>-rc
+gh run download <id> -R ardia-browser/ardia -n release-zip -D dist/<version>-rc
+gh run download <id> -R ardia-browser/ardia -n release-dmg -D dist/<version>-rc
 .claude/skills/release/scripts/gpui-smoke.sh dist/<version>-rc <version>
 scripts/benchmarks/desktop/stable-gate.sh dist/<version>-rc/Ardia-<version>.dmg      # a stable only (step 4b)
 ```
 
-The release itself is then a second run with `dry_run=false` on the same commit.
+**Promoting a dry run.** Once a dry run passed its smoke jobs and the perf gate, publish its exact artifacts with
+`-f dry_run=false -f from_run=<dry-run id>` (and the same `linux`, `windows` and `gpui_ref`) instead of building again.
+Leave `from_run` empty only to rebuild from scratch. Preflight (`scripts/release/promote-source.sh`) refuses unless
+`from_run` is the numeric ID of a completed, successful `release.yml` dry run in this repository whose `publish` job
+passed, built on the dispatched commit or one before it, whose `version.env` there is `<version>`, and whose
+`release`, `release-zip` and `release-dmg` artifacts haven't expired (14 days). With `linux=true` it also needs
+`linux` and `linux-update` and a passed `linux-sign`; with `windows=true`, the three `windows-release-*` artifacts,
+`windows-update` and a passed `windows-sign`. Intel ships when the dry run has `intel-release` and a passed
+`intel-launch`. Every build, sign and smoke job is skipped; `publish` checks the downloaded provenance names
+`<version>`, the dry run's commit and the port, that the notes say it was notarized and carry the committed release
+notes, and that the zip matches the appcast. Then it tags `v<version>` on the dry run's commit, not the newer one
+dispatched, and `arch` and `aur` take the Linux files from the dry run too.
 
 **iPhone TestFlight.** Add `-f iphone=true` to both desktop runs only when the owner asks for TestFlight as part of the
 release. Both use the iPhone version pinned in `ios-release.yml`, and the real run uploads to Internal. Use the
@@ -428,10 +454,12 @@ separate `public-link` run for public testers. A request to get a build on the o
 Xcode development build or the iOS Release `device` IPA over USB or Xcode's paired wireless connection. See
 `apps/phone/ARCHITECTURE.md` for both paths.
 
-The engine is never packed by a release: when engine/ changed since the last prebuilt engine, release.sh stops and
-asks for `scripts/publish-engine.sh` first, which publishes `engine-<tree:12>` (with the Helium source and the unstripped
-symbols that `scripts/symbolicate-crash.sh` reads) and appends its line to `packages/ardiacore/prebuilt-engines.tsv`;
-commit that line before the release. Every release's notes end
+The engine is never packed by a release: when `engine/` changed since the last prebuilt engine, `release.sh` stops
+until the new engine is published and pinned. Engine CI (`.github/workflows/engine-ci.yml`) on `main` publishes
+`engine-<key:12>` (with the Helium source and unstripped symbols that `scripts/symbolicate-crash.sh` reads) and
+`windows-engine-<key:12>`, and opens an `engine-tables/*` PR adding the rows to
+`packages/ardiacore/prebuilt-engines*.tsv` and `scripts/windows/engine/prebuilt.json`; merge that PR before
+cutting the release. Every release's notes end
 with a Source section linking its tag, so never delete or move a published tag (`.agents/guides/releasing-reference.md` › Source and
 licenses).
 
@@ -510,22 +538,15 @@ still ships, and `publish` warns that Linux was skipped. After a stable release 
 `ardia-bin` to it (`scripts/linux/arch/publish-aur.sh`) when the `AUR_SSH_PRIVATE_KEY` secret is set; a dry run, or a
 missing secret, only shows the commit it would push.
 
-Linux engines are built in `msi`'s WSL 2 Ubuntu (never in GitHub Actions). On `msi`'s WSL, at the commit whose engine
-key needs one:
+Linux engines (`linux-x64` and `linux-arm64`) are built and published on Blacksmith Engine CI
+(`.github/workflows/engine-ci.yml`) on `main`, which publishes the `engine-<key12>` prerelease assets and opens an
+`engine-tables/*` PR updating `packages/ardiacore/prebuilt-engines-linux.tsv` and
+`packages/ardiacore/prebuilt-engines-linux-arm64.tsv`. Merge that PR before dispatching the release; fetches also read
+the tables on `main`, so older commits find them.
 
-```bash
-scripts/linux/build.sh --apply
-source engine/patches/build/env.sh
-scripts/linux/publish-engine.sh --out "$CB/chromium_git/chromium/src/out/$GN_OUT_CONFIGS" --source <ardia checkout> --upload
-```
-
-`--upload` creates the `engine-<key12>` prerelease in ardia-browser/ardia and adds the row to
-`packages/ardiacore/prebuilt-engines-linux.tsv` without committing it. Commit that row on `main` (stage it, then a
-bare `git commit`) before dispatching the release; fetches also read the table on `main`, so older commits find it.
-
-To add Linux to a release that shipped without it: publish the engine, then on a Linux machine at the release commit
-run `scripts/linux/release.sh <version>` and the `gh release upload` line it prints, then for a stable
-`scripts/linux/arch/publish-aur.sh <version> --package <tarball>`. `--engine nearest` or
+To add Linux to a release that shipped without it: wait for Engine CI to publish the engine and merge its table PR,
+then on a Linux machine at the release commit run `scripts/linux/release.sh <version>` and the `gh release upload` line
+it prints, then for a stable `scripts/linux/arch/publish-aur.sh <version> --package <tarball>`. `--engine nearest` or
 `--allow-dirty` make test builds, never releases (`scripts/linux/linux-ci.md` › Linux releases).
 
 ### 5e. Windows installers and update feed
@@ -576,9 +597,14 @@ older version until this step. After a stable publish, point both at it:
 ```
 
 It reads the published DMG's size from GitHub, writes `apps/site/src/data/release.json` (`VERSION` and `DMG_SIZE`
-in `release.ts` come from it, `linux`, the Linux download, when the release has its tarball, and `intel`, the Intel Mac
-download, when it has `Ardia-<version>-x86_64.dmg`) and rewrites the README's links, labels and sizes. Commit both. The
-Intel DMG lands only when the Release workflow's `intel-publish` job finishes, after `publish`: run this once that job
+in `release.ts` come from it, `linux`, the Linux download, when the release has its tarball, `windows` when both
+GPUI installers are uploaded, and `intel`, the Intel Mac
+download, when it has `Ardia-<version>-x86_64.dmg`) and rewrites the README's links, labels and sizes.
+For a stable release with a Linux x64 tarball, it also writes `nix/stable.json` using GitHub's SHA-256 for that asset.
+Commit the updated Nix pin with the site metadata and README. If GitHub hasn't published the digest yet, rerun
+the command once it has.
+
+The Intel DMG lands when the Release workflow's `intel-publish` job finishes. Run this once that job
 is done, or run it again then, or the Intel download stays on the previous version. If a release changes a
 claim on the landing page (below), change the README's matching line too.
 
@@ -648,7 +674,15 @@ first.
 
 ### 6b. The before-and-after film (every release, nightlies included)
 
-Each release gets a Remotion film of its fixes: the same clicks on the previous release and on this one, side by side
+Start every nightly and stable film from the approved launch style in [the video design guide](../../../apps/videos/DESIGN.md#approved-launch-style).
+Review the [nightly.6 reference](../../../apps/site/public/release-videos/fixes-0251n6.mp4) before planning the shot.
+Keep one real browser window in the default plum glass theme against a painted landscape. Move continuously
+between wide and detail views. Deliver a 4K60 master. Extend the shared system for new treatments and run
+`pnpm -C apps/videos typecheck`. Show the same action on the previous release and then the current one at matching
+framing. For every visual UI change show matched PNG crops side by side with prominent Before and After labels.
+Never pair videos. Use `stillAt` for the PNG capture time and `showAction` to keep an interaction before the pair.
+Use soft glow or clear glass for the cursor and active control, and show recorded shortcuts at keydown. For the painted version follow the
+Painted nightly section of `apps/videos/README.md`. For Remotion use the paired recording workflow
 (composition `fixes-<id>`, like `fixes-0245n3`; footage in `apps/videos/public/footage/fixes-<id>`, filmed in hidden
 instances, captured by pid). A film is data, never a copied folder. In `apps/videos/scripts/fixes`:
 
@@ -657,13 +691,13 @@ instances, captured by pid). A film is data, never a copied folder. In `apps/vid
 2. `fixes-<id>.json` lists the segments (scene, title, body, cam, lead, tail; `dropEvents` for recorded event kinds the
    film shouldn't draw). Scenes are `scenes/<name>.mjs`; `gpui-run.mjs <scene>…` films them on both GPUI builds
    (`BEFORE_APP`, `AFTER_APP`, the DMGs' apps) with the frame tap, and `film-<id>.sh` runs the whole film
-   (`film-0251n5.sh` is the model; `apps/videos/README.md` › Release films has the runner's traps).
-3. `python3 gen.py fixes-<id>` writes `src/videos/fixes-<id>/segments.json`. A film that needs more than the shared
+   (`film-0251n5.sh` is the model; `apps/videos/README.md` › Archived paired recordings).
+3. `python3 gen.py fixes-<id>` writes `src/videos/fixes-<id>/segments.ts`. Run `pnpm -C apps/videos typecheck` after generation. A film that needs more than the shared
    overlays adds `hooks/fixes-<id>.py` with `clip(seg, side, clip, video_id)`.
-4. `src/videos/fixes-<id>/index.tsx` is six lines: `fixesFilm({ id, release, before, channel, segments })` from
-   `src/lib/fixes-film/Film.tsx`, which draws the intro, cards, panels, pointer, keycaps, dialogs, notes, banners,
-   menus, overlays and outro from the segment data (`fixes-0245n3/index.tsx` is the model). New drawing goes in
-   `src/lib/fixes-film`, driven by a segment field, so every film can use it.
+4. `src/videos/fixes-<id>/index.tsx` calls `productChangelog({ id, release, before, channel, segments })` from
+   `src/templates/ProductChangelog.tsx`, following `apps/videos/DESIGN.md` (continuous product demo changelog flow,
+   Allo + Martian Mono, winter stages, zero slide cards, zero eyebrows/kickers/overlines). New shared drawing goes in
+   `src/components/` or `src/templates/`, driven by segment data.
 
 Once the release is published:
 

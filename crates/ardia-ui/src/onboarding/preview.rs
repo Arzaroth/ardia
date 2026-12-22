@@ -1,9 +1,11 @@
 mod desktop;
 
+use crate::primitives::tokens::typography::TextRole;
 use std::time::{Duration, Instant};
 
 use crate::sidebar::motion_clock;
 use crate::window::motion::{Curve, Motion};
+use ardia_theme::motion::duration;
 
 use ardia_theme::tokens::{radius, space};
 use gpui::{
@@ -14,8 +16,8 @@ use gpui::{
 use super::OnboardingWindowView;
 use super::flow::QuestionId;
 use super::parts::{self, MOCK_ASPECT, PANE_MARGIN, PANE_PAD};
-use crate::primitives::controls::shadow;
 use crate::primitives::icons::{Icon, icon};
+use crate::primitives::tokens::{DISABLED_OPACITY, shadows};
 use crate::scale::px;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,16 +30,26 @@ pub enum Overlay {
 
 impl Overlay {
     pub fn of(question: Option<QuestionId>) -> Option<Overlay> {
+        Self::of_on(ardia_state::platform::Platform::current(), question)
+    }
+
+    pub fn of_on(
+        platform: ardia_state::platform::Platform,
+        question: Option<QuestionId>,
+    ) -> Option<Overlay> {
+        let native_desktop = ardia_state::platform::PlatformProfile::for_os(platform)
+            .capabilities
+            .native_onboarding_desktop();
         Some(match question? {
-            QuestionId::Default if !cfg!(target_os = "macos") => Overlay::Default,
-            QuestionId::Plugins if !cfg!(target_os = "macos") => Overlay::Plugins,
+            QuestionId::Default if !native_desktop => Overlay::Default,
+            QuestionId::Plugins if !native_desktop => Overlay::Plugins,
             _ => return None,
         })
     }
 }
 
 pub const LAYER_RISE: f32 = 0.98;
-pub const PREVIEW_SWAP: Duration = Duration::from_millis(400);
+pub const PREVIEW_SWAP: Duration = duration::LONG;
 
 #[derive(Clone, Debug)]
 pub struct Stage {
@@ -187,7 +199,7 @@ impl OnboardingWindowView {
             (Some(QuestionId::Source), Some(super::setup_screen::SetupCode::Applied(_))) => {
                 Some(Overlay::SetupApplied)
             }
-            _ => Overlay::of(current),
+            _ => Overlay::of_on(crate::platform::current(cx), current),
         };
         let special = matches!(
             current,
@@ -225,26 +237,33 @@ impl OnboardingWindowView {
                 want,
                 &settings,
                 &group,
-                parts::SECTION_SCROLL_MS as u64,
+                parts::SECTION_SCROLL_SETTLE_MS,
                 now,
             );
             running |= waiting;
-            let profile = self.state.profile(self.profile().as_str()).cloned();
-            let accent = profile
-                .as_ref()
-                .map_or(ardia_theme::ProfileColor::Plum.spec().swatch, |p| {
-                    ardia_theme::profile_accent(p.look())
-                });
+            let id = self.profile();
+            let profile = self.state.profile(id.as_str());
+            let draft = crate::theme_editor::LiveTheme::draft(id.as_str(), cx);
+            let accent = draft.map_or_else(
+                || {
+                    profile.map_or(ardia_theme::ProfileColor::Plum.spec().swatch, |p| {
+                        ardia_theme::profile_accent(p.look())
+                    })
+                },
+                |theme| theme.accent(),
+            );
             let inputs = super::mock::MockInputs {
                 settings: &shown,
                 accent,
-                custom: profile.as_ref().and_then(|p| p.theme.clone()),
+                custom: draft
+                    .cloned()
+                    .or_else(|| profile.and_then(|p| p.theme.clone())),
                 system_dark: crate::look::system_dark(window.appearance()),
             };
             let host = self.host.clone();
             viewport.new_tab = self.stage.new_tab.value(now);
             viewport.dim = desktop.terminal * 0.14;
-            if cfg!(target_os = "macos")
+            if crate::platform::capabilities(cx).native_onboarding_desktop()
                 && !self.stage.dock_icons_requested
                 && !matches!(current, None | Some(QuestionId::Source | QuestionId::Outro))
             {
@@ -327,7 +346,10 @@ impl OnboardingWindowView {
             .bg(ink.stage)
             .border(px(parts::PANEL_BORDER))
             .border_color(ink.tile_border)
-            .shadow(vec![shadow(ink.pane_shadow, 10., 24.)])
+            .shadow(shadows(
+                &ardia_theme::tokens::onboarding::PREVIEW_PANE_SHADOW,
+                ink.dark,
+            ))
             .child(
                 div()
                     .absolute()
@@ -346,7 +368,7 @@ impl OnboardingWindowView {
     fn system_preview(&self) -> AnyElement {
         let ink = self.ink();
         let extras = &self.flow.extras;
-        let system = self.system;
+        let system = self.system();
         let set_default = extras.set_default.unwrap_or(true);
         let trial = !self.flow.redo && extras.trial.unwrap_or(false);
         let default_on = system.is_default || set_default;
@@ -363,12 +385,11 @@ impl OnboardingWindowView {
                 .flex_row()
                 .items_center()
                 .gap(px(space::M))
-                .opacity(if on { 1.0 } else { 0.45 })
+                .opacity(if on { 1.0 } else { DISABLED_OPACITY })
                 .child(icon(glyph, 13., ink.title))
                 .child(
-                    div()
-                        .text_size(px(crate::primitives::tokens::type_size::small()))
-                        .font_weight(FontWeight::MEDIUM)
+                    TextRole::SupportingEmphasis
+                        .apply(div())
                         .text_color(ink.title)
                         .child(label),
                 )

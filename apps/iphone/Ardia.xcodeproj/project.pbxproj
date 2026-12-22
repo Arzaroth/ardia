@@ -17,6 +17,7 @@
 		510894662467AC982336F9CE = {isa = PBXBuildFile; productRef = CB9BFCE16DDC0CF380C90488; };
 		670C0ACA2E54BCC4ED7EE6EC = {isa = PBXBuildFile; productRef = 384FF9C003DAA006B889A2EB; };
 		685472C2B77529E37B65F40F = {isa = PBXBuildFile; productRef = B6FB5C14AF7D7C15BDA6AA3D; };
+		6CBC2ACD35C906F532CCD016 = {isa = PBXBuildFile; fileRef = 0C79A8D8ADF9654676B09BEE; };
 		7249A3400DAD34A301DDC66E = {isa = PBXBuildFile; fileRef = 3883E3B74717CA15BD3047B1; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		793436A712CC6CCEB99DB6A6 = {isa = PBXBuildFile; productRef = 3A135F606140535D7561E578; };
 		7D5E6D2F171C64B9F3765CF8 = {isa = PBXBuildFile; productRef = 4B98A03FA9FA2E75F7364071; };
@@ -46,6 +47,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0C79A8D8ADF9654676B09BEE = {isa = PBXFileReference; lastKnownFileType = folder; name = "site-icons"; path = "../../crates/ardia-ui/assets/site-icons"; sourceTree = SOURCE_ROOT; };
 		3883E3B74717CA15BD3047B1 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ArdiaWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A7FAB32B968FB9207AF0A7E6 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Ardia.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB665A1481CA13A6B31D53D4 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ArdiaOpen.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -69,7 +71,7 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		664F835B1ED89846DAB355B5 = {isa = PBXGroup; children = (CF4E9F881684EB1AA7B5023E, 721A6791D77A52B818CB6B65, 764B7A8527FAD96E02F0DE36, 3C67B0C73B77773AFDE4851B, 822B40FB1A2468E7A2FAA3A3, 5AFC3157472F0E98314FE4F4, BEAD8915881B60FC177E63AB, ); sourceTree = "<group>"; };
+		664F835B1ED89846DAB355B5 = {isa = PBXGroup; children = (CF4E9F881684EB1AA7B5023E, 721A6791D77A52B818CB6B65, 764B7A8527FAD96E02F0DE36, 3C67B0C73B77773AFDE4851B, 822B40FB1A2468E7A2FAA3A3, 5AFC3157472F0E98314FE4F4, 0C79A8D8ADF9654676B09BEE, BEAD8915881B60FC177E63AB, ); sourceTree = "<group>"; };
 		BEAD8915881B60FC177E63AB = {isa = PBXGroup; children = (A7FAB32B968FB9207AF0A7E6, E70E1DABB337AE13B1A30E87, AB665A1481CA13A6B31D53D4, 3883E3B74717CA15BD3047B1, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -160,6 +162,7 @@
 				4EB25914FB53FCB0D9C536F3,
 				D3DF48737CD4A7B9646404E5,
 				86676DD8EDBA100C97446C2C,
+				CC0F898CD0DB57811FCE734C,
 				8E70465FD97C1DD0339488BD,
 			);
 			buildRules = (
@@ -248,13 +251,14 @@
 /* Begin PBXResourcesBuildPhase section */
 		2B342D8010D0B47D283B4148 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		627143E2CE84118F7389CB85 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		86676DD8EDBA100C97446C2C = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		86676DD8EDBA100C97446C2C = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (6CBC2ACD35C906F532CCD016, ); runOnlyForDeploymentPostprocessing = 0; };
 		E244BC26F4A50119FD7484A4 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
 		6125F95F0B25CC7FF317A6BD = {isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputFileListPaths = (); inputPaths = (); name = "Check Mobile Core"; outputFileListPaths = (); outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "if [ \"${ARDIA_BUILD_CORE:-0}\" = 1 ]; then exec \"$SRCROOT/../../scripts/mobile/build-core.sh\"; fi\nexec \"$SRCROOT/../../scripts/mobile/build-core.sh\" --check\n"; showEnvVarsInLog = 0; };
 		8CF47FB40359714D8D2783EE = {isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputFileListPaths = (); inputPaths = (); name = "Check App Identity"; outputFileListPaths = (); outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "case \"$ARDIA_IDENTITY\" in\n  isolated) expected=\"com.shivamhwp.ardiarust group.com.shivamhwp.ardiarust ardiarust\" ;;\n  replacement) expected=\"com.ardia.browser.ios group.com.ardia.browser.ios ardia\" ;;\n  fixture) expected=\"com.shivamhwp.ardiaupgrade group.com.shivamhwp.ardiaupgrade ardiaupgrade\" ;;\n  *) echo \"error: ARDIA_IDENTITY must be one of isolated, replacement, fixture, not '$ARDIA_IDENTITY'\"; exit 1 ;;\nesac\nif [ \"$PRODUCT_BUNDLE_IDENTIFIER $ARDIA_APP_GROUP $ARDIA_URL_SCHEME\" != \"$expected\" ]; then\n  echo \"error: $ARDIA_IDENTITY builds must use $expected, got $PRODUCT_BUNDLE_IDENTIFIER $ARDIA_APP_GROUP $ARDIA_URL_SCHEME\"\n  exit 1\nfi\nif [ \"$ARDIA_IDENTITY\" = replacement ]; then\n  echo \"warning: in-place replacement build for $PRODUCT_BUNDLE_IDENTIFIER; installing it replaces the Expo app and imports its data\"\nfi\n"; showEnvVarsInLog = 0; };
+		CC0F898CD0DB57811FCE734C = {isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputFileListPaths = (); inputPaths = (); name = "Stage Content Rules"; outputFileListPaths = (); outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "dest=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ContentRules\"\nif [ \"$CONFIGURATION\" = Release ]; then\n  exec \"$SRCROOT/scripts/stage-content-rules\" \"$dest\"\nfi\nexec \"$SRCROOT/scripts/stage-content-rules\" --optional \"$dest\"\n"; showEnvVarsInLog = 0; };
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -406,7 +410,7 @@
 		37606148498283B2D4A1C224 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-midnight AppIcon-daylight AppIcon-plum AppIcon-ocean AppIcon-mono AppIcon-noir AppIcon-default-flat AppIcon-midnight-flat AppIcon-daylight-flat AppIcon-plum-flat AppIcon-ocean-flat AppIcon-mono-flat AppIcon-noir-flat";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-midnight AppIcon-daylight AppIcon-plum AppIcon-ocean AppIcon-mono AppIcon-noir AppIcon-default-flat AppIcon-midnight-flat AppIcon-daylight-flat AppIcon-plum-flat AppIcon-ocean-flat AppIcon-mono-flat AppIcon-noir-flat AppIcon-tinted-plum AppIcon-tinted-plum-dark AppIcon-tinted-blue AppIcon-tinted-blue-dark AppIcon-tinted-purple AppIcon-tinted-purple-dark AppIcon-tinted-pink AppIcon-tinted-pink-dark AppIcon-tinted-red AppIcon-tinted-red-dark AppIcon-tinted-orange AppIcon-tinted-orange-dark AppIcon-tinted-yellow AppIcon-tinted-yellow-dark AppIcon-tinted-green AppIcon-tinted-green-dark";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Config/Ardia$(ARDIA_ENTITLEMENTS_$(ARDIA_DEFAULT_BROWSER)).entitlements";
@@ -467,7 +471,7 @@
 		A0158A3D6B44AD65C46DB424 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-midnight AppIcon-daylight AppIcon-plum AppIcon-ocean AppIcon-mono AppIcon-noir AppIcon-default-flat AppIcon-midnight-flat AppIcon-daylight-flat AppIcon-plum-flat AppIcon-ocean-flat AppIcon-mono-flat AppIcon-noir-flat";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-midnight AppIcon-daylight AppIcon-plum AppIcon-ocean AppIcon-mono AppIcon-noir AppIcon-default-flat AppIcon-midnight-flat AppIcon-daylight-flat AppIcon-plum-flat AppIcon-ocean-flat AppIcon-mono-flat AppIcon-noir-flat AppIcon-tinted-plum AppIcon-tinted-plum-dark AppIcon-tinted-blue AppIcon-tinted-blue-dark AppIcon-tinted-purple AppIcon-tinted-purple-dark AppIcon-tinted-pink AppIcon-tinted-pink-dark AppIcon-tinted-red AppIcon-tinted-red-dark AppIcon-tinted-orange AppIcon-tinted-orange-dark AppIcon-tinted-yellow AppIcon-tinted-yellow-dark AppIcon-tinted-green AppIcon-tinted-green-dark";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Config/Ardia$(ARDIA_ENTITLEMENTS_$(ARDIA_DEFAULT_BROWSER)).entitlements";

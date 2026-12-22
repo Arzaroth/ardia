@@ -2,6 +2,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ardia_theme::tokens::{TypeSize, radius, space};
 use gpui::{
     AnyElement, App, ClickEvent, Element, ElementId, Image, ImageFormat, InteractiveElement,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -15,7 +16,6 @@ use crate::snapshot::{MAX_DEPTH, Node, NodeKind, Snapshot};
 use crate::style::{CompiledStyle, ThemePalette, sanitize_px};
 use crate::widgets::{NativeWidgetRegistry, WidgetContext, WidgetEmitter};
 
-pub type ImagePolicy = Arc<dyn Fn(&ImageKind) -> bool + Send + Sync>;
 pub type ImageLoader = Arc<dyn Fn(ImageKind) -> Option<gpui::ImageSource> + Send + Sync>;
 
 pub struct Materializer<'a> {
@@ -32,6 +32,13 @@ pub struct MaterializeStats {
     pub skipped: u32,
 }
 
+struct Walk<'a> {
+    path: &'a mut String,
+    stats: &'a mut MaterializeStats,
+    window: &'a mut Window,
+    cx: &'a mut App,
+}
+
 impl Materializer<'_> {
     pub fn build(&self, window: &mut Window, cx: &mut App) -> (AnyElement, MaterializeStats) {
         let mut stats = MaterializeStats::default();
@@ -40,33 +47,30 @@ impl Materializer<'_> {
         } else {
             let mut path = String::new();
             push_segment(&mut path, self.snapshot.nodes[0].key.as_deref(), 0);
-            self.node(0, 0, &mut path, &mut stats, window, cx)
+            let mut walk = Walk {
+                path: &mut path,
+                stats: &mut stats,
+                window,
+                cx,
+            };
+            self.node(0, 0, &mut walk)
         };
         (element, stats)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn node(
-        &self,
-        index: u32,
-        depth: usize,
-        path: &mut String,
-        stats: &mut MaterializeStats,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    fn node(&self, index: u32, depth: usize, walk: &mut Walk<'_>) -> AnyElement {
         let Some(node) = self.snapshot.nodes.get(index as usize) else {
-            stats.skipped += 1;
+            walk.stats.skipped += 1;
             return div().into_any_element();
         };
         if depth > MAX_DEPTH {
-            stats.skipped += 1;
+            walk.stats.skipped += 1;
             return div().into_any_element();
         }
-        stats.elements += 1;
+        walk.stats.elements += 1;
         let style = self.snapshot.style(node).map(Arc::as_ref);
         match &node.kind {
-            NodeKind::Div => self.div(index, node, style, depth, path, stats, window, cx),
+            NodeKind::Div => self.div(index, node, style, depth, walk),
             NodeKind::Text(text) => text.clone().into_any_element(),
             NodeKind::Svg(path) => {
                 let mut element = gpui::svg().size(px(16.0));
@@ -91,7 +95,7 @@ impl Materializer<'_> {
                 }
             }
             NodeKind::Widget(widget) => {
-                let id = path_id(path);
+                let id = path_id(walk.path);
                 let emitter = WidgetEmitter::new(
                     self.sink.clone(),
                     self.snapshot.generation,
@@ -101,18 +105,18 @@ impl Materializer<'_> {
                 let mut children = Vec::with_capacity(node.children.len());
                 for (position, child) in node.children.iter().enumerate() {
                     if *child <= index {
-                        stats.skipped += 1;
+                        walk.stats.skipped += 1;
                         continue;
                     }
-                    let parent = path.len();
+                    let parent = walk.path.len();
                     let key = self
                         .snapshot
                         .nodes
                         .get(*child as usize)
                         .and_then(|child| child.key.as_deref());
-                    push_segment(path, key, position);
-                    children.push(self.node(*child, depth + 1, path, stats, window, cx));
-                    path.truncate(parent);
+                    push_segment(walk.path, key, position);
+                    children.push(self.node(*child, depth + 1, walk));
+                    walk.path.truncate(parent);
                 }
                 match self.widgets.get(&widget.name) {
                     Some(native) => self.guarded(&widget.name, || {
@@ -127,8 +131,8 @@ impl Materializer<'_> {
                                 children,
                                 image_loader: self.image_loader,
                             },
-                            window,
-                            cx,
+                            walk.window,
+                            walk.cx,
                         )
                     }),
                     None => self.placeholder(format!("Unknown widget <{}>", widget.name)),
@@ -136,7 +140,7 @@ impl Materializer<'_> {
             }
             NodeKind::Slot(name) => match self.widgets.slot(name) {
                 Some(content) => {
-                    let id = path_id(path);
+                    let id = path_id(walk.path);
                     let emitter = WidgetEmitter::new(
                         self.sink.clone(),
                         self.snapshot.generation,
@@ -155,8 +159,8 @@ impl Materializer<'_> {
                                 children: Vec::new(),
                                 image_loader: self.image_loader,
                             },
-                            window,
-                            cx,
+                            walk.window,
+                            walk.cx,
                         )
                     })
                 }
@@ -176,7 +180,11 @@ impl Materializer<'_> {
     }
 
     fn placeholder(&self, message: String) -> AnyElement {
-        let mut element = div().px(px(6.0)).py(px(2.0)).rounded(px(4.0)).text_xs();
+        let mut element = div()
+            .px(px(space::S))
+            .py(px(space::XXS))
+            .rounded(px(radius::badge()))
+            .text_size(px(TypeSize::Small.points()));
         if let Some(color) = self.palette.get("danger") {
             element = element.text_color(color).border_1().border_color(color);
         }
@@ -192,33 +200,29 @@ impl Materializer<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn div(
         &self,
         index: u32,
         node: &Node,
         style: Option<&CompiledStyle>,
         depth: usize,
-        path: &mut String,
-        stats: &mut MaterializeStats,
-        window: &mut Window,
-        cx: &mut App,
+        walk: &mut Walk<'_>,
     ) -> AnyElement {
         let mut element = div();
         for (position, child) in node.children.iter().enumerate() {
             if *child <= index {
-                stats.skipped += 1;
+                walk.stats.skipped += 1;
                 continue;
             }
-            let parent = path.len();
+            let parent = walk.path.len();
             let key = self
                 .snapshot
                 .nodes
                 .get(*child as usize)
                 .and_then(|child| child.key.as_deref());
-            push_segment(path, key, position);
-            element = element.child(self.node(*child, depth + 1, path, stats, window, cx));
-            path.truncate(parent);
+            push_segment(walk.path, key, position);
+            element = element.child(self.node(*child, depth + 1, walk));
+            walk.path.truncate(parent);
         }
         self.finish(element, index, node, style)
     }
@@ -277,18 +281,18 @@ impl Materializer<'_> {
         if let Some(handler) = handlers.scroll {
             let sink = self.sink.clone();
             element = element.on_scroll(move |event: &ScrollEvent, _, _| {
-                let (dx, dy, unit) = match event.delta {
-                    ScrollDelta::Pixels(delta) => {
-                        (f32::from(delta.x), f32::from(delta.y), "pixels")
-                    }
-                    ScrollDelta::Lines(delta) => (delta.x, delta.y, "lines"),
-                };
                 sink.send_coalesced(
                     generation,
                     handler,
-                    &json!({ "dx": finite(dx), "dy": finite(dy), "unit": unit }),
+                    &scroll_payload(event),
                     Coalesce::SumScroll,
                 );
+            });
+        }
+        if let Some(handler) = handlers.pinch {
+            let sink = self.sink.clone();
+            element = element.on_pinch(move |event, _, _| {
+                sink.send(generation, handler, &pinch_payload(event));
             });
         }
         let needs_id = handlers.any_stateful()
@@ -514,19 +518,6 @@ fn local_image_path(source: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn resolve_image_source_with_policy(
-    source: &str,
-    policy: Option<&ImagePolicy>,
-) -> Option<ImageKind> {
-    let kind = resolve_image_source(source)?;
-    match &kind {
-        ImageKind::Asset(_) | ImageKind::Inline(_) => Some(kind),
-        ImageKind::Uri(_) | ImageKind::File(_) => {
-            policy.is_some_and(|allow| allow(&kind)).then_some(kind)
-        }
-    }
-}
-
 pub fn resolve_image_source(source: &str) -> Option<ImageKind> {
     if is_asset_path(source) {
         return Some(ImageKind::Asset(SharedString::from(source.to_owned())));
@@ -547,6 +538,35 @@ fn refined(mut base: StyleRefinement, extra: &StyleRefinement) -> StyleRefinemen
 
 fn finite(value: f32) -> f32 {
     sanitize_px(value).unwrap_or(0.0)
+}
+
+pub fn gesture_phase(phase: gpui::TouchPhase) -> &'static str {
+    match phase {
+        gpui::TouchPhase::Started => "started",
+        gpui::TouchPhase::Moved => "moved",
+        gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => "ended",
+    }
+}
+
+pub fn pinch_payload(event: &gpui::PinchEvent) -> JsonValue {
+    json!({
+        "delta": finite(event.delta),
+        "x": finite(event.position.x.into()),
+        "y": finite(event.position.y.into()),
+        "phase": gesture_phase(event.phase),
+        "modifiers": modifiers_payload(event.modifiers),
+    })
+}
+
+pub fn scroll_payload(event: &ScrollEvent) -> JsonValue {
+    let (dx, dy, unit) = match event.delta {
+        ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y), "pixels"),
+        ScrollDelta::Lines(delta) => (delta.x, delta.y, "lines"),
+    };
+    json!({
+        "dx": finite(dx), "dy": finite(dy), "unit": unit,
+        "modifiers": modifiers_payload(event.modifiers),
+    })
 }
 
 pub fn modifiers_payload(modifiers: Modifiers) -> JsonValue {
@@ -673,37 +693,5 @@ mod tests {
         assert!(resolve_image_source("javascript:alert(1)").is_none());
         assert!(resolve_image_source("data:text/html;base64,PGgxPg==").is_none());
         assert!(resolve_image_source("../escape.png").is_none());
-    }
-
-    #[test]
-    fn image_policy_blocks_network_and_file_sources_by_default() {
-        assert!(matches!(
-            resolve_image_source_with_policy("icons/close.png", None),
-            Some(ImageKind::Asset(_))
-        ));
-        assert!(matches!(
-            resolve_image_source_with_policy("data:image/png;base64,iVBORw0KGgo=", None),
-            Some(ImageKind::Inline(_))
-        ));
-        assert!(resolve_image_source_with_policy("https://example.com/a.png", None).is_none());
-        assert!(resolve_image_source_with_policy("http://127.0.0.1:8080/a.png", None).is_none());
-        assert!(resolve_image_source_with_policy("file:///tmp/local.png", None).is_none());
-        assert!(resolve_image_source_with_policy("/tmp/local.png", None).is_none());
-
-        let policy: ImagePolicy = Arc::new(|kind| match kind {
-            ImageKind::Uri(uri) => uri.as_ref().starts_with("https://allowed.example/"),
-            ImageKind::File(path) => path.starts_with("/allowed/"),
-            _ => true,
-        });
-        assert!(
-            resolve_image_source_with_policy("https://allowed.example/a.png", Some(&policy))
-                .is_some()
-        );
-        assert!(
-            resolve_image_source_with_policy("https://blocked.example/a.png", Some(&policy))
-                .is_none()
-        );
-        assert!(resolve_image_source_with_policy("/allowed/pic.png", Some(&policy)).is_some());
-        assert!(resolve_image_source_with_policy("/etc/passwd", Some(&policy)).is_none());
     }
 }

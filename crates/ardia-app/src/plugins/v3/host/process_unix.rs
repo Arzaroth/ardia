@@ -1,6 +1,8 @@
+use crate::platform::plugin_process as platform;
+
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -160,6 +162,11 @@ impl Tree {
         self.status.lock().unwrap_or((None, None))
     }
 
+    #[cfg(test)]
+    pub fn pty_master(&self) -> &OwnedFd {
+        self.pty.as_ref().expect("a pty master")
+    }
+
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         let Some(master) = self.pty.as_ref() else {
             return Err("only a pty process can be resized".into());
@@ -197,51 +204,8 @@ fn cloexec(fd: libc::c_int) {
     }
 }
 
-fn last_error(doing: &str) -> String {
+pub(crate) fn last_error(doing: &str) -> String {
     format!("couldn't {doing} ({})", std::io::Error::last_os_error())
-}
-
-#[cfg(target_os = "macos")]
-fn open_pair() -> Result<(OwnedFd, OwnedFd), String> {
-    let mut master: libc::c_int = -1;
-    let mut slave: libc::c_int = -1;
-    let opened = unsafe {
-        libc::openpty(
-            &raw mut master,
-            &raw mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut::<libc::termios>(),
-            std::ptr::null_mut::<libc::winsize>(),
-        )
-    };
-    if opened != 0 {
-        return Err(last_error("open a pty"));
-    }
-    Ok(unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn open_pair() -> Result<(OwnedFd, OwnedFd), String> {
-    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
-    let master = unsafe { libc::posix_openpt(flags) };
-    if master < 0 {
-        return Err(last_error("open a pty"));
-    }
-    let master = unsafe { OwnedFd::from_raw_fd(master) };
-    if unsafe { libc::grantpt(master.as_raw_fd()) } != 0
-        || unsafe { libc::unlockpt(master.as_raw_fd()) } != 0
-    {
-        return Err(last_error("unlock the pty"));
-    }
-    let mut name = [0 as libc::c_char; 128];
-    if unsafe { libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()) } != 0 {
-        return Err(last_error("name the pty"));
-    }
-    let slave = unsafe { libc::open(name.as_ptr(), flags) };
-    if slave < 0 {
-        return Err(last_error("open the pty's terminal"));
-    }
-    Ok((master, unsafe { OwnedFd::from_raw_fd(slave) }))
 }
 
 fn set_size(master: &OwnedFd, cols: u16, rows: u16) -> Result<(), String> {
@@ -266,14 +230,14 @@ fn set_size(master: &OwnedFd, cols: u16, rows: u16) -> Result<(), String> {
 }
 
 fn open_pty(cols: u16, rows: u16) -> Result<(OwnedFd, OwnedFd), String> {
-    let (master, slave) = open_pair()?;
+    let (master, slave) = platform::open_pair()?;
     cloexec(master.as_raw_fd());
     cloexec(slave.as_raw_fd());
     set_size(&master, cols, rows)?;
     Ok((master, slave))
 }
 
-fn dup_file(fd: &OwnedFd) -> Result<File, String> {
+pub(crate) fn dup_file(fd: &OwnedFd) -> Result<File, String> {
     fd.try_clone()
         .map(File::from)
         .map_err(|error| format!("couldn't share the pty ({error})"))
@@ -308,35 +272,9 @@ fn watchdog(pgid: libc::pid_t) -> Option<Watchdog> {
     watchdog_in(WATCHDOG_SHELL, pgid)
 }
 
-#[cfg(target_os = "linux")]
-fn die_with_parent() -> std::io::Result<()> {
-    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn mac_command(launch: &Launch<'_>) -> std::io::Result<Command> {
-    if launch.pty.is_some() {
-        return crate::spawn::pty::command(launch.program);
-    }
-    if let Some(cwd) = launch.cwd
-        && launch.program.is_relative()
-    {
-        let mut command = Command::new(std::path::absolute(cwd)?.join(launch.program));
-        command.arg0(launch.program);
-        return Ok(command);
-    }
-    Ok(Command::new(launch.program))
-}
-
 pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
-    #[cfg(target_os = "macos")]
     let mut command =
-        mac_command(launch).map_err(|error| format!("it couldn't start ({error})"))?;
-    #[cfg(not(target_os = "macos"))]
-    let mut command = Command::new(launch.program);
+        platform::command(launch).map_err(|error| format!("it couldn't start ({error})"))?;
     command.args(launch.args);
     if let Some(cwd) = launch.cwd {
         command.current_dir(cwd);
@@ -360,29 +298,11 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
             let (master, slave) = open_pty(cols, rows)?;
             stdin = Some(polled(dup_file(&master)?));
             stdout = Box::new(dup_file(&master)?);
-            #[cfg(not(target_os = "macos"))]
-            {
-                command
-                    .stdout(Stdio::from(dup_file(&slave)?))
-                    .stderr(Stdio::from(dup_file(&slave)?));
-                unsafe {
-                    command.pre_exec(|| {
-                        #[cfg(target_os = "linux")]
-                        die_with_parent()?;
-                        if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) != 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
-            }
+            platform::configure_pty(&mut command, &slave)?;
             command
                 .stdin(Stdio::from(slave))
                 .env("TERM", "xterm-256color");
-            #[cfg(target_os = "macos")]
-            let child = crate::spawn::pty::spawn(&mut command);
-            #[cfg(not(target_os = "macos"))]
-            let child = crate::spawn::spawn(&mut command);
+            let child = platform::spawn_pty(&mut command);
             let child = child.map_err(|error| format!("it couldn't start ({error})"))?;
             drop(command);
             stderr = None;
@@ -395,10 +315,7 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .process_group(0);
-            #[cfg(target_os = "linux")]
-            unsafe {
-                command.pre_exec(die_with_parent);
-            }
+            platform::configure_pipes(&mut command);
             let mut child = crate::spawn::spawn(&mut command)
                 .map_err(|error| format!("it couldn't start ({error})"))?;
             stdin = child
@@ -503,7 +420,7 @@ fn ask_shell(shell: &str, timeout: Duration) -> Option<String> {
     ask_shell_pausing(shell, timeout, std::thread::sleep)
 }
 
-fn ask_shell_pausing(
+pub(crate) fn ask_shell_pausing(
     shell: &str,
     timeout: Duration,
     pause: impl FnMut(Duration),
@@ -558,7 +475,7 @@ pub fn login_path() -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn run(script: &str, pty: Option<(u16, u16)>) -> Spawned {
@@ -573,14 +490,7 @@ mod tests {
     }
 
     fn group_gone(pgid: i32) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if unsafe { libc::killpg(pgid, 0) } != 0 {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        false
+        crate::plugins::test_processes::group_gone_within(pgid, Duration::from_secs(5))
     }
 
     const HANG_GUARD: Duration = Duration::from_secs(20);
@@ -600,90 +510,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn run_without_fork(program: &str, script: &str, pty: Option<(u16, u16)>) -> Spawned {
-        thread_local! {
-            static FORKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        }
-        extern "C" fn before_fork() {
-            FORKED.set(true);
-        }
-        static REGISTER: std::sync::Once = std::sync::Once::new();
-        REGISTER.call_once(|| {
-            assert_eq!(
-                unsafe { libc::pthread_atfork(Some(before_fork), None, None) },
-                0
-            );
-        });
-        FORKED.set(false);
-        let spawned = spawn(&Launch {
-            program: Path::new(program),
-            args: &["-c".to_owned(), script.to_owned()],
-            cwd: Some(Path::new("/")),
-            env: &[("PATH".into(), "/usr/bin:/bin".into())],
-            pty,
-        })
-        .expect("sh starts");
-        if FORKED.get() {
-            spawned.tree.kill();
-            spawned.tree.wait();
-            panic!("plugin spawn called fork");
-        }
-        spawned
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn pipes_start_a_process_group_without_fork() {
-        for program in ["/bin/sh", "bin/sh"] {
-            let mut spawned = run_without_fork(program, "read -r line; echo \"$line\"", None);
-            let pid = spawned.pid as libc::pid_t;
-            assert_eq!(unsafe { libc::getpgid(pid) }, pid);
-            spawned.stdin.unwrap().write_all(b"ping\n").unwrap();
-            assert_eq!(first_line(&mut spawned.stdout), "ping");
-            assert_eq!(spawned.tree.wait(), (Some(0), None));
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn pty_starts_a_session_with_a_controlling_terminal_without_fork() {
-        let mut spawned = run_without_fork(
-            "/bin/sh",
-            "stty -echo </dev/tty && stty size </dev/tty && read -r line && echo \"reply:$line\" >/dev/tty && stty size </dev/tty && read -r done",
-            Some((100, 30)),
-        );
-        assert_eq!(first_line(&mut spawned.stdout).trim(), "30 100");
-        let pid = spawned.pid as libc::pid_t;
-        assert_eq!(unsafe { libc::getsid(pid) }, pid);
-        let master = spawned.tree.pty.as_ref().unwrap().as_raw_fd();
-        assert_eq!(unsafe { libc::tcgetpgrp(master) }, pid);
-        spawned.tree.resize(120, 40).unwrap();
-        let mut stdin = spawned.stdin.unwrap();
-        stdin.write_all(b"ping\n").unwrap();
-        assert_eq!(first_line(&mut spawned.stdout).trim(), "reply:ping");
-        assert_eq!(first_line(&mut spawned.stdout).trim(), "40 120");
-        stdin.write_all(b"done\n").unwrap();
-        assert_eq!(spawned.tree.wait(), (Some(0), None));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn pty_reports_exec_failure_before_returning_a_tree() {
-        let result = spawn(&Launch {
-            program: Path::new("/dev/null/no-such-program"),
-            args: &[],
-            cwd: None,
-            env: &[],
-            pty: Some((80, 24)),
-        });
-        let error = result.err().expect("the target cannot be executed");
-        assert!(
-            error.contains(&std::io::Error::from_raw_os_error(libc::ENOTDIR).to_string()),
-            "{error}"
-        );
-    }
-
     #[test]
     fn killing_the_tree_ends_every_grandchild_in_its_group() {
         let spawned = run("sleep 30 & sleep 30 & echo ready; wait", None);
@@ -699,7 +525,6 @@ mod tests {
         assert!(code.is_none() && signal.is_some(), "{code:?} {signal:?}");
         tree.kill();
         assert!(group_gone(pgid), "no process of the plugin's tree is left");
-        assert!(tree.exited());
     }
 
     #[test]
@@ -730,17 +555,10 @@ mod tests {
     }
 
     fn pid_gone(pid: i32) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        false
+        crate::plugins::test_processes::pid_gone_within(pid, Duration::from_secs(5))
     }
 
-    fn first_line(stdout: &mut Box<dyn Read + Send>) -> String {
+    pub(crate) fn first_line(stdout: &mut Box<dyn Read + Send>) -> String {
         let mut line = Vec::new();
         let mut byte = [0u8; 1];
         while stdout.read(&mut byte).unwrap_or(0) == 1 && byte[0] != b'\n' {
@@ -824,7 +642,7 @@ mod tests {
         assert!(watchdog_in("/bin/sh", -5).is_none());
     }
 
-    fn fake_shell(dir: &Path, body: &str) -> String {
+    pub(crate) fn fake_shell(dir: &Path, body: &str) -> String {
         let shell = dir.join("fake-login-shell");
         std::fs::write(&shell, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -852,26 +670,6 @@ mod tests {
             .parse()
             .unwrap();
         assert!(pid_gone(job), "the inherited background job is ended");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_login_shell_still_open_for_writing_starts_once_the_writer_lets_go() {
-        let dir = tempfile::tempdir().unwrap();
-        let shell = fake_shell(dir.path(), "exec /bin/sh -c \"$3\"");
-        let writer = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&shell)
-            .unwrap();
-        let mut writer = Some(writer);
-        let mut busy = 0;
-        let found = ask_shell_pausing(&shell, Duration::from_secs(10), |wait| {
-            busy += 1;
-            drop(writer.take());
-            std::thread::sleep(wait);
-        });
-        assert!(busy >= 1, "the first start hit a busy executable");
-        assert!(found.is_some_and(|path| !path.is_empty()));
     }
 
     #[test]

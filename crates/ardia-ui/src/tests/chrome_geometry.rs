@@ -1,11 +1,11 @@
 use ardia_state::model::EffectiveLayout;
-use ardia_theme::layout::{concentric_radius, lights, tab_strip};
+use ardia_theme::layout::{PAGE_FRAME_MAX, PAGE_FRAME_MIN, concentric_radius, lights, tab_strip};
 
 use crate::window::layout::{
     ChromeLayout, LayoutInput, PEEK_OVERRUN, Rect, STRIP_PEEK_HEIGHT, WINDOW_CORNER_RADIUS,
     chrome_layout, strip_peek_rect,
 };
-use crate::window::motion::{Curve, DOCK_SLIDE_MS, dock_move, peek_move};
+use crate::window::motion::{Curve, PEEK_MOVE, dock_move};
 
 const LAYOUTS: [EffectiveLayout; 3] = [
     EffectiveLayout::ArcSidebar,
@@ -18,7 +18,6 @@ const SIZES: [(f32, f32); 4] = [
     (1512.0, 949.0),
     (2560.0, 1440.0),
 ];
-const INSETS: [f32; 6] = [0.0, 1.0, 2.0, 4.0, 9.0, 12.0];
 const WINDOW_RADII: [f32; 3] = [10.0, WINDOW_CORNER_RADIUS, 26.0];
 const STEPS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 const EXACT: f32 = 0.01;
@@ -38,7 +37,7 @@ fn base(layout: EffectiveLayout, (width, height): (f32, f32), inset: f32) -> Lay
         titled_by_desktop: false,
         page_full_screen: false,
         has_sidebar: true,
-        field_hidden: false,
+        address: crate::window::layout::AddressChrome::Field,
         window_radius: WINDOW_CORNER_RADIUS,
         window_edge_radius: WINDOW_CORNER_RADIUS,
     }
@@ -47,7 +46,7 @@ fn base(layout: EffectiveLayout, (width, height): (f32, f32), inset: f32) -> Lay
 fn every_input() -> impl Iterator<Item = LayoutInput> {
     LAYOUTS.into_iter().flat_map(|layout| {
         SIZES.into_iter().flat_map(move |size| {
-            INSETS.into_iter().flat_map(move |inset| {
+            (PAGE_FRAME_MIN..=PAGE_FRAME_MAX).flat_map(move |inset| {
                 WINDOW_RADII.into_iter().flat_map(move |radius| {
                     [false, true].into_iter().flat_map(move |compact| {
                         [false, true].into_iter().map(move |trailing| LayoutInput {
@@ -55,7 +54,7 @@ fn every_input() -> impl Iterator<Item = LayoutInput> {
                             trailing,
                             window_radius: radius,
                             window_edge_radius: radius,
-                            ..base(layout, size, inset)
+                            ..base(layout, size, f32::from(inset))
                         })
                     })
                 })
@@ -116,7 +115,11 @@ fn hidden_chrome_leaves_one_even_concentric_bezel_on_all_four_sides() {
     }
     assert_eq!(
         checked,
-        LAYOUTS.len() * SIZES.len() * INSETS.len() * WINDOW_RADII.len() * 4
+        LAYOUTS.len()
+            * SIZES.len()
+            * usize::from(PAGE_FRAME_MAX - PAGE_FRAME_MIN + 1)
+            * WINDOW_RADII.len()
+            * 4
     );
 }
 
@@ -160,9 +163,9 @@ fn every_floating_card_rests_one_even_inset_from_the_window_with_a_concentric_co
         let side = if input.trailing { right } else { left };
         for (name, edge) in [("side", side), ("top", top), ("bottom", bottom)] {
             assert!(
-                near(edge, gap.left),
+                near(edge, laid.frame.inset),
                 "{case}: the sidebar peek's {name} gap is {edge}, not {}",
-                gap.left
+                laid.frame.inset
             );
         }
     }
@@ -227,16 +230,36 @@ fn every_layout_docks_through_strictly_monotonic_rects_never_a_jump() {
                 "{case}: card heights {heights:?}"
             );
             assert!(cards.iter().all(|card| near(card.x, cards[0].x)), "{case}");
-            let strips: Vec<f32> = steps[1..]
+            for laid in &steps[1..] {
+                assert_eq!(
+                    laid.strip,
+                    Some(Rect::new(0.0, 0.0, laid.width, tab_strip::CARD_TOP)),
+                    "{case}: the strip holds still while the card uncovers it"
+                );
+                assert_eq!(
+                    laid.controls,
+                    Some(lights::TOP_STRIP_CENTER),
+                    "{case}: the window controls hold still"
+                );
+            }
+            let alphas: Vec<f32> = steps
                 .iter()
-                .map(|laid| laid.strip.expect("a sliding strip").y)
+                .map(|step| step.lights_alpha(step.strip_cover(0.0)))
                 .collect();
-            assert!(strictly_rising(&strips), "{case}: strip tops {strips:?}");
-            let lights: Vec<f32> = steps[1..]
-                .iter()
-                .map(|laid| laid.controls.expect("the strip carries the controls")[1])
-                .collect();
-            assert!(strictly_rising(&lights), "{case}: controls {lights:?}");
+            assert!(
+                alphas.windows(2).all(|pair| pair[1] >= pair[0]),
+                "{case}: the lights only grow clearer as the card uncovers them: {alphas:?}"
+            );
+            assert_eq!(
+                alphas[0],
+                if input.full_screen || input.page_full_screen {
+                    1.0
+                } else {
+                    0.0
+                },
+                "{case}"
+            );
+            assert_eq!(*alphas.last().expect("a docked step"), 1.0, "{case}");
             let shown = steps.last().expect("a docked step");
             assert!(near(shown.card.y, tab_strip::CARD_TOP), "{case}");
             assert_eq!(
@@ -248,14 +271,17 @@ fn every_layout_docks_through_strictly_monotonic_rects_never_a_jump() {
         }
         let widths: Vec<f32> = cards.iter().map(|card| card.w).collect();
         assert!(strictly_falling(&widths), "{case}: card widths {widths:?}");
+        let shown_sidebar = steps.last().and_then(|laid| laid.sidebar);
         let edges: Vec<f32> = steps[1..]
             .iter()
             .map(|laid| {
                 let sidebar = laid.sidebar.expect("a sliding sidebar");
+                assert_eq!(Some(sidebar), shown_sidebar, "{case}: the sidebar moved");
+                let clip = laid.sidebar_clip.expect("a sliding sidebar is clipped");
                 if input.trailing {
-                    -sidebar.x
+                    -clip.x
                 } else {
-                    sidebar.x
+                    clip.right()
                 }
             })
             .collect();
@@ -296,27 +322,24 @@ fn every_floating_card_reveals_through_strictly_monotonic_rects_never_a_jump() {
 fn the_strip_and_sidebar_share_one_reveal_and_dock_motion() {
     assert_eq!(
         crate::sidebar::tab_strip::PEEK_IN,
-        peek_move(true, false).0,
+        PEEK_MOVE.0,
         "the strip reveals on the sidebar's clock"
     );
     assert_eq!(
         crate::sidebar::tab_strip::PEEK_OUT,
-        peek_move(false, false).0,
+        PEEK_MOVE.0,
         "the strip dismisses on the sidebar's clock"
     );
-    for wanted in [true, false] {
-        let (_, curve) = peek_move(wanted, false);
-        let samples: Vec<f32> = STEPS.iter().map(|&t| curve.apply(t)).collect();
-        assert!(strictly_rising(&samples), "{curve:?}: {samples:?}");
-        assert_eq!((samples[0], samples[4]), (0.0, 1.0));
-    }
+    let samples: Vec<f32> = STEPS.iter().map(|&t| PEEK_MOVE.1.apply(t)).collect();
+    assert!(strictly_rising(&samples), "{:?}: {samples:?}", PEEK_MOVE.1);
+    assert_eq!((samples[0], samples[4]), (0.0, 1.0));
     let dock: Vec<f32> = STEPS.iter().map(|&t| Curve::DockSlide.apply(t)).collect();
     assert!(strictly_rising(&dock), "{dock:?}");
     for open in [true, false] {
         assert_eq!(
-            dock_move(open, true, false, false),
+            dock_move(open, true, true, false),
             crate::window::motion::DockMove::Slide,
-            "the classic strip docks with the sidebar's {DOCK_SLIDE_MS}ms slide"
+            "the classic strip docks on its own critically damped spring"
         );
     }
 }

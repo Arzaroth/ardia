@@ -9,7 +9,7 @@ mod display_link;
 mod events;
 mod fast;
 mod keyboard;
-mod metal_prewarm;
+pub mod metal_prewarm;
 mod pasteboard;
 mod system_notifications;
 #[cfg(any(test, feature = "font-kit"))]
@@ -46,12 +46,15 @@ pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 pub(crate) use window::*;
 
+pub use fast::menu::{PopupOption, present_popup, show_popup};
 pub use metal_prewarm::start as prewarm_metal;
 pub use platform::MacPlatform;
 #[doc(hidden)]
 pub use window::external_drag_source::external_drag_sources_in_flight;
 #[doc(hidden)]
 pub use window::gesture_forwarding::monitor_gesture;
+#[doc(hidden)]
+pub use window::glass_controls::{GlassButton, GlassControls, GlassSwitch, SwitchState};
 pub use window::layout_writes::{
     Writer as LayoutWriter, observe_layout_exceptions, observe_layout_write_bursts,
 };
@@ -63,6 +66,12 @@ pub fn stall_gpu_queue(
     window: &dyn gpui::PlatformWindow,
 ) -> anyhow::Result<gpui_apple::metal_renderer::GpuQueueStall> {
     window::stall_gpu_queue(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn wait_for_last_frame(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
+    window::wait_for_last_frame(window)
 }
 
 #[doc(hidden)]

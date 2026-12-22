@@ -29,15 +29,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,19 +52,26 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import com.ardia.android.browse.SearchOrigin
-import com.ardia.design.ArdiaSymbols
 import com.ardia.android.theme.LocalBarLook
 import com.ardia.android.theme.MaterialType
-import kotlin.math.abs
+import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
+import com.ardia.design.LocalReduceMotion
+import kotlin.math.abs
 
 val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
@@ -94,7 +99,7 @@ fun BarSurface(modifier: Modifier = Modifier, plain: Boolean = false, content: @
         modifier = modifier.fillMaxWidth().height(Bar.height),
         shape = CircleShape,
         color = if (plain) Color.Transparent else barFill(),
-        shadowElevation = if (plain) 0.dp else 3.dp,
+        shadowElevation = if (plain) 0.dp else 2.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxHeight().padding(horizontal = Bar.pad),
@@ -109,7 +114,7 @@ fun BarSurface(modifier: Modifier = Modifier, plain: Boolean = false, content: @
 fun barFill(): Color = MaterialTheme.colorScheme.surfaceContainer.let { fill -> LocalBarLook.current.tint?.compositeOver(fill) ?: fill }
 
 @Composable
-fun plusMenuFill(): Color = MenuDefaults.containerColor.let { fill -> LocalBarLook.current.menuTint?.compositeOver(fill) ?: fill }
+fun plusMenuFill(): Color = MenuDefaults.groupStandardContainerColor.let { fill -> LocalBarLook.current.menuTint?.compositeOver(fill) ?: fill }
 
 @Composable
 fun LoadWash(progress: Float, loading: Boolean, modifier: Modifier = Modifier) {
@@ -171,7 +176,10 @@ fun PageBar(
                     .size(Bar.touchTarget)
                     .clip(CircleShape)
                     .combinedClickable(
-                        onClick = onTabs,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onTabs()
+                        },
                         onLongClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             tabsMenu = true
@@ -193,19 +201,19 @@ fun PageBar(
                     Text(tabCountLabel(model.tabCount), style = MaterialType.labelSmall, color = scheme.onSurfaceVariant)
                 }
             }
-            DropdownMenu(expanded = tabsMenu, onDismissRequest = { tabsMenu = false }, shape = Corners.field) {
+            ExpressiveMenu(expanded = tabsMenu, onDismissRequest = { tabsMenu = false }) {
                 recentTabs.forEach { (id, title) ->
-                    DropdownMenuItem(text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = {
+                    menuItem(text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = {
                         tabsMenu = false
                         onPickTab(id)
                     })
                 }
-                if (recentTabs.isNotEmpty()) HorizontalDivider()
-                DropdownMenuItem(text = { Text(if (model.isPrivate) "New Incognito Tab" else "New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = {
+                if (recentTabs.isNotEmpty()) nextGroup()
+                menuItem(text = { Text(if (model.isPrivate) "New Incognito Tab" else "New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = {
                     tabsMenu = false
                     onNewTab()
                 })
-                DropdownMenuItem(text = { Text("Close Tab") }, leadingIcon = { Symbol(ArdiaSymbols.xmark) }, onClick = {
+                menuItem(text = { Text("Close Tab") }, leadingIcon = { Symbol(ArdiaSymbols.xmark) }, onClick = {
                     tabsMenu = false
                     onCloseTab()
                 })
@@ -282,7 +290,7 @@ fun AddressGlyph(model: PageBarModel, size: androidx.compose.ui.unit.Dp = Bar.fi
     when {
         model.isPrivate -> Symbol(ArdiaSymbols.eyes, size = size + 4.dp, tint = scheme.onSurfaceVariant)
         model.insecure -> Symbol(ArdiaSymbols.lockOpenFill, size = size, tint = scheme.error)
-        model.pageUrl != null -> Favicon(model.iconUrl, model.pageUrl, size)
+        model.pageUrl != null -> Favicon(model.iconUrl, model.pageUrl, size, isPrivate = model.isPrivate)
         else -> Symbol(ArdiaSymbols.magnifyingglass, tint = scheme.onSurfaceVariant)
     }
 }
@@ -302,7 +310,7 @@ fun BarPill(
         modifier = modifier.height(Bar.pillHeight).widthIn(max = Bar.pillMaxWidth),
         shape = CircleShape,
         color = barFill(),
-        shadowElevation = 3.dp,
+        shadowElevation = 2.dp,
     ) {
         Box(
             Modifier
@@ -330,8 +338,12 @@ fun BarPill(
 fun Modifier.combinedClickableCompat(onClick: () -> Unit, onLongClick: (() -> Unit)? = null): Modifier =
     this.combinedClickable(onClick = onClick, onLongClick = onLongClick)
 
+internal fun foldingBarHeight(expanded: Int, folded: Int, progress: Float): Int =
+    lerp(expanded, folded, progress.coerceIn(0f, 1f))
+
 @Composable
 fun FoldingPageBar(
+    playerRoom: Dp,
     collapsed: Boolean,
     model: PageBarModel,
     bar: @Composable (Modifier) -> Unit,
@@ -341,26 +353,43 @@ fun FoldingPageBar(
     onStep: ((Int) -> Unit)? = null,
     pager: TabSwipeController? = null,
 ) {
-    val fold by animateFloatAsState(if (collapsed) 1f else 0f, tween(300, easing = Emphasized), label = "fold")
-    Box(contentAlignment = Alignment.BottomCenter) {
-        if (fold < 1f) {
+    val reduceMotion = LocalReduceMotion.current
+    val motion = if (reduceMotion) BrowserMotion.fade else BrowserMotion.reveal
+    val fold = animateFloatAsState(if (collapsed) 1f else 0f, motion.spec(), label = "fold")
+    val showBar by remember(fold) { derivedStateOf { fold.value < 1f } }
+    val showPill by remember(fold) { derivedStateOf { fold.value > 0f } }
+    val pillInFront by remember(fold) { derivedStateOf { fold.value >= 0.5f } }
+    val foreground = Modifier.zIndex(1f)
+    val background = Modifier.clearAndSetSemantics {}
+    val pillScale = Bar.pillHeight / Bar.height
+    Box(
+        modifier = Modifier.layout { measurable, constraints ->
+            val child = measurable.measure(constraints)
+            val height = constraints.constrainHeight(
+                foldingBarHeight(Bar.height.roundToPx() + playerRoom.roundToPx(), Bar.pillHeight.roundToPx(), fold.value),
+            )
+            layout(child.width, height) { child.place(0, height - child.height) }
+        },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        if (showBar) {
             bar(
-                Modifier.graphicsLayer {
-                    val scale = 1f + (Bar.PILL_SCALE - 1f) * fold
+                (if (pillInFront) background else foreground).graphicsLayer {
+                    val scale = if (reduceMotion) 1f else lerp(1f, pillScale, fold.value)
                     scaleX = scale
                     scaleY = scale
-                    alpha = 1f - fold
+                    alpha = 1f - fold.value
                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
                 },
             )
         }
-        if (fold > 0f) {
+        if (showPill) {
             Row(
-                modifier = Modifier.graphicsLayer {
-                    val scale = 1f / Bar.PILL_SCALE + (1f - 1f / Bar.PILL_SCALE) * fold
+                modifier = (if (pillInFront) foreground else background).graphicsLayer {
+                    val scale = if (reduceMotion) 1f else lerp(1f / pillScale, 1f, fold.value)
                     scaleX = scale
                     scaleY = scale
-                    alpha = fold
+                    alpha = fold.value
                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
                 },
                 verticalAlignment = Alignment.CenterVertically,
@@ -410,8 +439,8 @@ fun DeckBar(
             ) {
                 IncognitoMark(Bar.icon, if (incognito) scheme.primary else scheme.onSurfaceVariant, closed = incognito)
             }
-            DropdownMenu(expanded = incognitoMenu, onDismissRequest = { incognitoMenu = false }, shape = Corners.field) {
-                DropdownMenuItem(text = { Text("Close Incognito Tabs", color = scheme.error) }, leadingIcon = { Symbol(ArdiaSymbols.xmark, tint = scheme.error) }, onClick = {
+            ExpressiveMenu(expanded = incognitoMenu, onDismissRequest = { incognitoMenu = false }) {
+                menuItem(text = { Text("Close Incognito Tabs", color = scheme.error) }, leadingIcon = { Symbol(ArdiaSymbols.xmark, tint = scheme.error) }, onClick = {
                     incognitoMenu = false
                     onCloseIncognito()
                 })
@@ -459,19 +488,18 @@ fun DeckBar(
             ) {
                 Symbol(ArdiaSymbols.plus, tint = scheme.onSurfaceVariant)
             }
-            DropdownMenu(
+            ExpressiveMenu(
                 expanded = plusMenu,
                 onDismissRequest = { plusMenu = false },
-                shape = Corners.field,
                 containerColor = plusMenuFill(),
             ) {
                 if (incognito) {
-                    DropdownMenuItem(text = { Text("New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = { plusMenu = false; onNewTab() })
+                    menuItem(text = { Text("New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = { plusMenu = false; onNewTab() })
                 } else {
-                    DropdownMenuItem(text = { Text("New Incognito Tab") }, leadingIcon = { Symbol(ArdiaSymbols.eyes) }, onClick = { plusMenu = false; onNewIncognitoTab() })
+                    menuItem(text = { Text("New Incognito Tab") }, leadingIcon = { Symbol(ArdiaSymbols.eyes) }, onClick = { plusMenu = false; onNewIncognitoTab() })
                 }
-                if (canReopen && !incognito) DropdownMenuItem(text = { Text("Reopen Closed Tab") }, leadingIcon = { Symbol(ArdiaSymbols.arrowUturnBackward) }, onClick = { plusMenu = false; onReopen() })
-                DropdownMenuItem(text = { Text(if (incognito) "Close All Incognito Tabs" else "Close All Tabs", color = scheme.error) }, leadingIcon = { Symbol(ArdiaSymbols.xmark, tint = scheme.error) }, onClick = { plusMenu = false; onCloseAll() })
+                if (canReopen && !incognito) menuItem(text = { Text("Reopen Closed Tab") }, leadingIcon = { Symbol(ArdiaSymbols.arrowUturnBackward) }, onClick = { plusMenu = false; onReopen() })
+                menuItem(text = { Text(if (incognito) "Close All Incognito Tabs" else "Close All Tabs", color = scheme.error) }, leadingIcon = { Symbol(ArdiaSymbols.xmark, tint = scheme.error) }, onClick = { plusMenu = false; onCloseAll() })
             }
         }
     }

@@ -10,7 +10,68 @@ pub(crate) fn carry_consent_with_updates(store: &ardia_state::BrowserStore) {
     });
 }
 
+pub(crate) fn spawn_in_app(
+    cx: &gpui::App,
+    task: impl AsyncFnOnce(&mut gpui::AsyncApp) + 'static,
+) -> gpui::Task<()> {
+    let consent = token();
+    cx.spawn(async move |cx| counting_in(consent, task(cx)).await)
+}
+
+pub(crate) fn prepare_in_background<T: Send + 'static>(
+    executor: Option<&gpui::BackgroundExecutor>,
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> futures::channel::oneshot::Receiver<T> {
+    let (send, receive) = futures::channel::oneshot::channel();
+    let job = move || {
+        if !send.is_canceled() {
+            let _ = send.send(work());
+        }
+    };
+    if let Some(executor) = executor {
+        let scope = ardia_telemetry::scope::Carried::here();
+        let carried = carried();
+        executor
+            .spawn_with_priority(gpui::Priority::Low, async move {
+                scope.run(|| {
+                    let _counting = carried.enter();
+                    job();
+                });
+            })
+            .detach();
+    } else if let Err(error) = utility_under(name, token(), job) {
+        log::debug!("{name} worker unavailable: {error}");
+    }
+    receive
+}
+
 impl AppCoordinator {
+    pub(crate) fn report_in_background<T: Send + 'static>(
+        &self,
+        reply: ardia_engine::Reply<T>,
+        report: impl FnOnce(T) + Send + 'static,
+    ) {
+        let scope = ardia_telemetry::scope::Carried::here();
+        let token = token();
+        let publish = move |value| scope.run(|| counting_under(token, || report(value)));
+        if let Some(executor) = self.background_executor.get() {
+            executor
+                .spawn_with_priority(gpui::Priority::Low, async move {
+                    if let Ok(value) = reply.await {
+                        publish(value);
+                    }
+                })
+                .detach();
+        } else {
+            self.spawn(async move {
+                if let Ok(value) = reply.await {
+                    schedule_under("engine-diagnostic", Duration::ZERO, move || publish(value));
+                }
+            });
+        }
+    }
+
     pub(crate) fn spawn_under(&self, token: Token, task: impl Future<Output = ()> + 'static) {
         let ticket = crate::request_ticket::current();
         self.spawn_uncounted(counting_in(
@@ -20,6 +81,17 @@ impl AppCoordinator {
     }
 
     pub(crate) fn post_under(
+        &self,
+        token: Token,
+        job: impl FnOnce(&AppCoordinator) + Send + 'static,
+    ) {
+        self.post_effect_under(token, move |c| {
+            c.require_reconcile();
+            job(c);
+        });
+    }
+
+    pub(crate) fn post_effect_under(
         &self,
         token: Token,
         job: impl FnOnce(&AppCoordinator) + Send + 'static,

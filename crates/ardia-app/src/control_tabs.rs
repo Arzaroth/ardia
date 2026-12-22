@@ -341,6 +341,7 @@ pub fn tab_row(state: &BrowserState, id: &str) -> Value {
         "id": id,
         "window": t.window_id.as_str(),
         "profile": t.profile_id.as_str(),
+        "container": t.container_id.as_ref().map(|c| c.as_str()),
         "url": url,
         "title": title,
         "customTitle": t.custom_title,
@@ -552,7 +553,10 @@ pub(crate) fn shared_link_refusal(
     let Some(t) = state.tab(tab.as_str()) else {
         return Ok(());
     };
-    if t.pinned_url.as_deref().is_some_and(|u| !u.is_empty()) {
+    if t.pinned_url
+        .as_deref()
+        .is_some_and(|u| !ardia_state::tabs::is_blank_address(u))
+    {
         return Ok(());
     }
     let Some(folders) = crate::sync_engine::ui_bridge::shared_folders(c) else {
@@ -693,21 +697,9 @@ impl AppCoordinator {
                         .cloned()
                         .collect(),
                 };
-                let profile = match text("profile") {
-                    None => None,
-                    Some(p)
-                        if state.profile(p).is_some()
-                            && !ardia_state::ProfileId::new(p).is_incognito() =>
-                    {
-                        Some(p.to_owned())
-                    }
-                    Some(p) => {
-                        return Err(ControlError::new(
-                            "no_window",
-                            format!("There's no profile {p}."),
-                        ));
-                    }
-                };
+                let profile = text("profile")
+                    .map(|p| crate::control_profiles::control_profile(&state, p))
+                    .transpose()?;
                 let rows: Vec<Value> = windows
                     .iter()
                     .filter_map(|w| state.window(w.as_str()))
@@ -715,9 +707,7 @@ impl AppCoordinator {
                     .filter(|(w, t)| {
                         state.tab(t.as_str()).is_some_and(|tab| {
                             &tab.window_id == w
-                                && profile
-                                    .as_deref()
-                                    .is_none_or(|p| tab.profile_id.as_str() == p)
+                                && profile.as_ref().is_none_or(|p| &tab.profile_id == p)
                         }) && eligible_tab(&state, t.as_str())
                     })
                     .map(|(_, t)| tab_row(&state, t.as_str()))
@@ -1200,5 +1190,38 @@ mod tests {
                 "{id} reaches the plugin path of run"
             );
         }
+    }
+
+    #[test]
+    fn caller_rpc_updates_title_and_validates_params() {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::ids::IdGen;
+
+        use crate::coordinator::CoordinatorConfig;
+
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "ctrl-caller-rpc",
+        )));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let visible = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        visible.start();
+        visible.pump();
+
+        visible
+            .answer_control(
+                "hello",
+                &json!({ "caller": { "agent": "claude-code", "title": "Inspect tabs" } }),
+            )
+            .expect("hello");
+        let updated = visible
+            .answer_control("caller", &json!({ "title": "Settings QA" }))
+            .expect("caller update");
+        assert_eq!(updated["ok"], json!(true));
+        let bad = visible
+            .answer_control("caller", &json!({ "title": 123 }))
+            .expect_err("bad title");
+        assert_eq!(bad.code, "bad_request");
     }
 }

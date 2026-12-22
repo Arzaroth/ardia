@@ -37,6 +37,8 @@ pub(super) fn dispatch_event(
     let mut callback = lock.event_callback.take()?;
     let metal_frames = metal_frames(&lock);
     if let Some(metal_frames) = &metal_frames {
+        lock.dispatching_movement =
+            gesture_phase == Some(GesturePhase::Moving) && metal_frames.supports_gesture_present();
         metal_frames.begin_dispatch();
         record_latency_input(metal_frames, native_event, Some(&event));
     }
@@ -44,6 +46,9 @@ pub(super) fn dispatch_event(
     let result = callback(event);
     crate::fast::composition::complete_event(window_state, native_event, callback, result.clone());
     if let Some(metal_frames) = &metal_frames {
+        if gesture_phase == Some(GesturePhase::Moving) {
+            window_state.lock().dispatching_movement = false;
+        }
         metal_frames.end_dispatch(result.invalidated);
     }
     if let Some(phase) = gesture_phase {
@@ -58,11 +63,45 @@ fn after_dispatch(window_state: &Rc<Mutex<MacWindowState>>, phase: GesturePhase)
     };
     if metal_frames.gesture_after_event(phase) == GestureTransition::Enter {
         let mut lock = window_state.lock();
+        if lock.closed.load(Ordering::Acquire)
+            || lock.in_frame_callback
+            || lock.in_commit_frame
+            || lock.keeps_drawables_parked()
+        {
+            metal_frames.abandon_gesture_mode();
+            return;
+        }
         lock.stop_display_link();
         let refresh_interval = refresh_interval(&lock);
         metal_frames.enter_gesture_mode(&mut lock.renderer, refresh_interval);
     }
     present_if_due(window_state, &metal_frames);
+}
+
+pub(super) fn present_resize(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    mut lock: MutexGuard<'_, MacWindowState>,
+) {
+    if lock.request_frame_callback.is_none()
+        || lock.closed.load(Ordering::Acquire)
+        || lock.keeps_drawables_parked()
+    {
+        return;
+    }
+    lock.commit_request.require_next_frame();
+    let Some(frames) = metal_frames(&lock).filter(|frames| frames.supports_gesture_present())
+    else {
+        drop(lock);
+        super::present_commit_frame(window_state);
+        return;
+    };
+    let interval = refresh_interval(&lock);
+    lock.pending_material_motion = false;
+    frames.enter_material_motion_mode(&mut lock.renderer, interval);
+    frames.mark_gesture_wanted();
+    drop(lock);
+    draw(window_state, &frames);
+    schedule_tick(window_state, &frames);
 }
 
 pub(super) fn present_if_due(
@@ -112,13 +151,16 @@ fn draw(window_state: &Rc<Mutex<MacWindowState>>, metal_frames: &MetalFrames) {
     let Some(drawable) = frame_drawable::immediate(window_state, |state| {
         !state.closed.load(Ordering::Acquire)
             && !state.keeps_drawables_parked()
-            && state.deferred_presents.is_empty()
+            && state.deferred_presents.len() < 2
     }) else {
         return;
     };
     let mut lock = window_state.lock();
     if lock.closed.load(Ordering::Acquire) || lock.keeps_drawables_parked() {
         lock.exit_gesture_mode();
+        return;
+    }
+    if !lock.can_draw_acquired(&drawable) {
         return;
     }
     let Some(mut callback) = lock.request_frame_callback.take() else {
@@ -129,7 +171,7 @@ fn draw(window_state: &Rc<Mutex<MacWindowState>>, metal_frames: &MetalFrames) {
         return;
     }
     let requested = lock.commit_request.take();
-    metal_frames.begin_gesture_frame(&drawable);
+    metal_frames.begin_gesture_frame();
     lock.frame_drawable_discarded = false;
     lock.in_frame_callback = true;
     lock.last_present_deferred = false;
@@ -157,6 +199,10 @@ fn draw(window_state: &Rc<Mutex<MacWindowState>>, metal_frames: &MetalFrames) {
         lock.renderer.set_display_link_attached(false);
         !discarded && unused.is_none()
     };
+    if discarded && !lock.closed.load(Ordering::Acquire) {
+        lock.commit_request.require_next_frame();
+        metal_frames.mark_gesture_wanted();
+    }
     drop(lock);
     metal_frames.end_gesture_frame(used_drawable, deferred);
     native_views::check_pointer_after_frame(window_state);
@@ -168,17 +214,42 @@ pub(super) fn schedule_tick(window_state: &Rc<Mutex<MacWindowState>>, metal_fram
     };
     let lock = window_state.lock();
     let foreground_executor = lock.foreground_executor.clone();
-    let background_executor = lock.background_executor.clone();
+    let wait = wait_for_tick(
+        &lock.background_executor,
+        delay,
+        metal_frames.arm_gesture_frame(delay),
+    );
     drop(lock);
     let window_state = Rc::downgrade(window_state);
     let timer = foreground_executor.spawn(async move {
-        background_executor.timer(delay).await;
-        layout_writes::after_callbacks().await;
-        if let Some(window_state) = window_state.upgrade() {
+        if wait.await
+            && let Some(window_state) = window_state.upgrade()
+        {
             tick(&window_state);
         }
     });
     metal_frames.set_gesture_timer(timer);
+}
+
+fn wait_for_tick(
+    executor: &gpui::BackgroundExecutor,
+    delay: std::time::Duration,
+    frame: Option<futures::channel::oneshot::Receiver<()>>,
+) -> impl Future<Output = bool> + use<> {
+    let timer = frame
+        .is_none()
+        .then(|| executor.scheduler_executor().scheduler().timer(delay));
+    async move {
+        if let Some(frame) = frame {
+            if frame.await.is_err() {
+                return false;
+            }
+        } else if let Some(timer) = timer {
+            timer.await;
+        }
+        layout_writes::after_callbacks().await;
+        true
+    }
 }
 
 fn tick(window_state: &Rc<Mutex<MacWindowState>>) {
@@ -198,8 +269,44 @@ fn tick(window_state: &Rc<Mutex<MacWindowState>>) {
     if metal_frames.gesture_tick() == GestureTransition::Exit {
         let mut lock = window_state.lock();
         metal_frames.exit_gesture_mode(&mut lock.renderer);
-        lock.start_display_link(window_state);
+        let has_work = lock.frame_demand.pending()
+            || lock.commit_request.is_pending()
+            || lock.commit_request.requested()
+            || lock.unpresented_frames > 0
+            || lock.pending_material_motion
+            || lock.drawable_acquisition.is_pending()
+            || !lock.deferred_presents.is_empty()
+            || lock.native_window().inLiveResize();
+        if lock.present_mode.finish_gesture(has_work) {
+            lock.start_display_link(window_state);
+        } else {
+            lock.link_detach_task.take();
+        }
         return;
     }
     present_if_due(window_state, &metal_frames);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::FutureExt;
+    use std::time::Duration;
+
+    #[gpui::test]
+    fn a_busy_main_turn_does_not_delay_the_next_refresh(cx: &mut gpui::TestAppContext) {
+        let refresh = Duration::from_secs_f64(1. / 120.);
+        let wait = wait_for_tick(&cx.background_executor, refresh, None);
+        cx.background_executor.advance_clock(refresh);
+        cx.run_until_parked();
+        assert_eq!(wait.now_or_never(), Some(true));
+    }
+
+    #[gpui::test]
+    fn a_superseded_frame_does_not_fire_the_new_tick(cx: &mut gpui::TestAppContext) {
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        let wait = wait_for_tick(&cx.background_executor, Duration::ZERO, Some(receiver));
+        drop(sender);
+        assert_eq!(wait.now_or_never(), Some(false));
+    }
 }

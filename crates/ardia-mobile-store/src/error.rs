@@ -42,7 +42,7 @@ impl From<rusqlite::Error> for StoreError {
                 }
                 ErrorCode::CannotOpen => Self::Io(io::ErrorKind::NotFound),
                 ErrorCode::SystemIoFailure => Self::Io(io::ErrorKind::Other),
-                _ => Self::Sqlite(failure.extended_code),
+                _ => Self::Sqlite(failure.extended_code.get()),
             },
             rusqlite::Error::QueryReturnedNoRows => Self::Invalid("row"),
             rusqlite::Error::FromSqlConversionFailure(..)
@@ -50,6 +50,12 @@ impl From<rusqlite::Error> for StoreError {
             | rusqlite::Error::IntegralValueOutOfRange(..) => Self::Corrupt,
             _ => Self::Sqlite(-1),
         }
+    }
+}
+
+impl From<ardia_browsing_core::settings::SettingError> for StoreError {
+    fn from(error: ardia_browsing_core::settings::SettingError) -> Self {
+        Self::Invalid(error.label())
     }
 }
 

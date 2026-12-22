@@ -7,6 +7,7 @@ use gpui::{
     WindowHandle, point, px,
 };
 
+use super::support::OpenWindow;
 use crate::mock::MockUiHost;
 use crate::onboarding::{OnboardingWindowView, Step};
 use crate::{UiHost, bind_global_keybindings, open_onboarding_window};
@@ -44,12 +45,10 @@ impl Onboarding {
             .downcast::<OnboardingWindowView>()
             .expect("an onboarding window");
         cx.run_until_parked();
-        handle
-            .update(cx, |view, _, _| {
-                view.flow.mode = crate::onboarding::flow::SetupMode::Custom;
-                view.flow.go_to(Step::Layout, 0)
-            })
-            .expect("open");
+        handle.with_view(cx, |view, _, _| {
+            view.flow.mode = crate::onboarding::flow::SetupMode::Custom;
+            view.flow.go_to(Step::Layout, 0)
+        });
         let mut onboarding = Onboarding {
             handle,
             visual: VisualTestContext::from_window(handle.into(), cx),
@@ -313,18 +312,11 @@ fn small_and_large_windows_hand_over_from_where_the_section_was(cx: &mut TestApp
 
 #[gpui::test]
 fn a_section_taller_than_a_small_window_scrolls_inside_before_it_turns(cx: &mut TestAppContext) {
-    let mut onboarding = Onboarding::sized(cx, Some((760.0, 480.0)));
+    let mut onboarding = Onboarding::sized(cx, Some((760.0, 360.0)));
     let room = f32::from(onboarding.bounds("onboarding-sections").size.height);
-    let mut tall = false;
-    for _ in 0..12 {
-        if f32::from(onboarding.bounds("onboarding-active").size.height) > room {
-            tall = true;
-            break;
-        }
-        onboarding.visual.simulate_keystrokes("down");
-        onboarding.settle();
-    }
-    assert!(tall, "some question is taller than a 480-point window");
+    onboarding.visual.simulate_keystrokes("down");
+    onboarding.settle();
+    assert!(f32::from(onboarding.bounds("onboarding-active").size.height) > room);
     let index = onboarding.index();
     let rest = onboarding.top("onboarding-active");
     onboarding.swipe(&[-20.0; 5]);
@@ -434,13 +426,10 @@ fn onboarding_views_leave_native_actions_available(cx: &mut TestAppContext) {
     onboarding.bounds("reading-onboarding");
     onboarding.bounds("onboarding-actions");
     for step in [Step::SearchPrivacy, Step::Layout] {
-        onboarding
-            .handle
-            .update(cx, |view, _, cx| {
-                view.flow.go_to(step, 0);
-                cx.notify();
-            })
-            .expect("open");
+        onboarding.handle.with_view(cx, |view, _, cx| {
+            view.flow.go_to(step, 0);
+            cx.notify();
+        });
         onboarding.settle();
         assert_eq!(
             onboarding
@@ -460,4 +449,51 @@ fn onboarding_views_leave_native_actions_available(cx: &mut TestAppContext) {
             .is_none()
     );
     onboarding.bounds("onboarding-sections");
+}
+
+#[gpui::test]
+fn moving_forward_from_the_pins_step_pins_the_chosen_apps(cx: &mut TestAppContext) {
+    use crate::onboarding::flow::SetupMode;
+
+    let mut onboarding = Onboarding::on_layout(cx);
+    let pinned = onboarding
+        .handle
+        .update(&mut onboarding.visual, |view, window, cx| {
+            view.flow.mode = SetupMode::Custom;
+            view.flow.go_to(Step::Pins, 0);
+            view.flow.extras.pins = Some(vec!["github".to_owned()]);
+            view.key_forward(window, cx);
+            view.host
+                .store()
+                .snapshot()
+                .tabs
+                .values()
+                .any(|tab| tab.pin.is_some() && tab.url.contains("github.com"))
+        })
+        .unwrap();
+    assert!(pinned);
+}
+
+#[gpui::test]
+fn the_pin_button_pins_the_chosen_apps_in_the_open_window(cx: &mut TestAppContext) {
+    use crate::onboarding::flow::SetupMode;
+
+    let mut onboarding = Onboarding::on_layout(cx);
+    let pinned = onboarding
+        .handle
+        .update(&mut onboarding.visual, |view, window, cx| {
+            view.flow.mode = SetupMode::Quick;
+            view.flow.go_to(Step::Pins, 0);
+            view.flow.extras.pins = Some(vec!["gmail".to_owned()]);
+            view.forward(window, cx);
+            let state = view.host.store().snapshot();
+            state
+                .tabs
+                .values()
+                .filter(|tab| tab.pin.is_some() && tab.url.contains("mail.google.com"))
+                .map(|tab| tab.window_id.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(pinned.len(), 1);
 }

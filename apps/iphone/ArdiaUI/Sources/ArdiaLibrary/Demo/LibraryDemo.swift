@@ -82,9 +82,27 @@ public enum LibraryDemo {
         id: "home", name: "Home", symbol: "house", look: SpaceLook(preset: .blue),
         pinned: Array(links.prefix(3)),
         folders: [SpaceFolder(id: "f-1", title: "Trip to Lisbon", links: [links[8], links[7]])],
-        devices: [SpaceDevice(id: "mac", name: "Luke’s MacBook Pro", kind: .laptop, links: links + links.prefix(2).map { SpaceLink(id: $0.id + "-b", url: $0.url, title: $0.title, host: $0.host) })]
+        pinnedTabs: [
+          SpaceNode(link: links[5]),
+          SpaceNode(id: "g-1", title: "Projects", children: [
+            SpaceNode(link: links[6]),
+            SpaceNode(id: "g-2", title: "Archive", children: [SpaceNode(link: links[9])]),
+          ]),
+        ],
+        bookmarks: [
+          SpaceNode(id: "b-1", title: "Design", children: [
+            SpaceNode(link: SpaceLink(id: "b-2", url: "https://developer.apple.com/design/human-interface-guidelines", title: "Human Interface Guidelines", host: "developer.apple.com")),
+            SpaceNode(id: "b-3", title: "Type", children: [SpaceNode(link: SpaceLink(id: "b-4", url: "https://developer.apple.com/sf-symbols/", title: "SF Symbols", host: "developer.apple.com"))]),
+          ]),
+          SpaceNode(link: links[1]),
+        ],
+        devices: [SpaceDevice(id: "mac", name: "Luke’s MacBook Pro", kind: .laptop, links: links + links.prefix(2).map { SpaceLink(id: $0.id + "-b", url: $0.url, title: $0.title, host: $0.host) }, lastSeen: now.addingTimeInterval(-120))]
       ),
-      SpacePage(id: "work", name: "Work", symbol: "briefcase", look: SpaceLook(preset: .orange), pinned: [links[4]], devices: [SpaceDevice(id: "mac-w", name: "Luke’s MacBook Pro", kind: .laptop, links: [links[0], links[6]])]),
+      SpacePage(id: "work", name: "Work", symbol: "briefcase", look: SpaceLook(preset: .orange), pinned: [links[4]], devices: [
+        SpaceDevice(id: "mac", name: "Luke’s MacBook Pro", kind: .laptop, links: [links[0], links[6]], lastSeen: now.addingTimeInterval(-120)),
+        SpaceDevice(id: "studio", name: "Studio iMac", kind: .desktop, links: [links[3], links[9]], lastSeen: now.addingTimeInterval(-3 * hour)),
+        SpaceDevice(id: "phone", name: "Luke’s iPhone", kind: .phone, links: [links[2]], lastSeen: now.addingTimeInterval(-hour)),
+      ]),
       SpacePage(id: "reading", name: "Reading", symbol: "book", look: SpaceLook(preset: .green)),
     ]
     return PreviewLibrarySource(

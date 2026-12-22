@@ -31,6 +31,9 @@ const LAND = "land";
 const UNVOUCHED = "vouch:unvouched";
 const DENOUNCED = "vouch:denounced";
 const PR_EVENTS = new Set(["pull_request", "pull_request_target"]);
+const CACHES_WORKFLOW = "caches.yml";
+const CACHE_USAGE_ROUTE = "GET /repos/{owner}/{repo}/actions/cache/usage";
+const CACHE_DISPATCH_BYTES = 7.5e9;
 const FLAKY_PATH = path.join(__dirname, "flaky.json");
 const TEAM_PATH = path.join(__dirname, "..", "TEAM.td");
 
@@ -284,12 +287,12 @@ async function contextsFor(github, repo, node) {
   return full && full.head === node.headRefOid && full.baseOid === (node.baseRefOid || "") ? { contexts: full.contexts, complete: full.complete } : { contexts: [], complete: false };
 }
 
-async function readPrs(github, repo, now, visualCache) {
+async function readPrs(github, repo, now, visualCache, uiSurfaceCache) {
   const prs = [];
   const issueCache = new Map();
   const read = async (node) => {
     const { contexts, complete } = await contextsFor(github, repo, node);
-    return gate.resolveFacts(github, repo, describe(node, contexts, complete), issueCache, visualCache);
+    return gate.resolveFacts(github, repo, describe(node, contexts, complete), issueCache, visualCache, uiSurfaceCache);
   };
   let cursor = null;
   let defaultBranch = "main";
@@ -329,7 +332,7 @@ async function readPrs(github, repo, now, visualCache) {
   return { prs, defaultBranch, mainSha, autoMergeAllowed };
 }
 
-async function siblingsOutsideRead(github, repo, prs, byHead, visualCache) {
+async function siblingsOutsideRead(github, repo, prs, byHead, visualCache, uiSurfaceCache) {
   const greenHeads = [...byHead.keys()].filter((head) => /^[0-9a-f]{40}$/.test(head) && byHead.get(head).every((pr) => gate.evaluate(pr).state === "success"));
   const found = new Map();
   const unread = new Set();
@@ -348,14 +351,14 @@ async function siblingsOutsideRead(github, repo, prs, byHead, visualCache) {
       }
       const extra = nodes
         .filter((node) => node.state === "OPEN" && node.headRefOid === head && !known.has(node.number))
-        .map((node) => ({ number: node.number, head: node.headRefOid, base: node.baseRefName, baseOid: node.baseRefOid || "", isDraft: node.isDraft, labels: node.labels.nodes.filter(Boolean).map((item) => item.name), labelsComplete: node.labels.nodes.every(Boolean) && node.labels.totalCount <= node.labels.nodes.length, issue: gate.issueFacts(node), visual: gate.visualFacts(node) }));
+        .map((node) => ({ number: node.number, head: node.headRefOid, base: node.baseRefName, baseOid: node.baseRefOid || "", isDraft: node.isDraft, labels: node.labels.nodes.filter(Boolean).map((item) => item.name), labelsComplete: node.labels.nodes.every(Boolean) && node.labels.totalCount <= node.labels.nodes.length, issue: gate.issueFacts(node), visual: gate.visualFacts(node), uiSurface: gate.uiSurfaceFacts(node), codex: gate.codexFacts(node) }));
       if (extra.length) found.set(head, extra);
     });
   }
   const issueCache = new Map();
   for (const [head, extra] of found) {
     const resolved = [];
-    for (const sibling of extra) resolved.push(await gate.resolveFacts(github, repo, sibling, issueCache, visualCache));
+    for (const sibling of extra) resolved.push(await gate.resolveFacts(github, repo, sibling, issueCache, visualCache, uiSurfaceCache));
     found.set(head, resolved);
   }
   return { found, unread };
@@ -448,6 +451,36 @@ async function ensureLabel(github, repo, spec) {
   }
 }
 
+async function fetchCacheUsage(github, repo) {
+  const params = { owner: repo.owner, repo: repo.repo };
+  if (typeof github.request === "function") return github.request(CACHE_USAGE_ROUTE, params);
+  if (github.rest && github.rest.actions && typeof github.rest.actions.getActionsCacheUsage === "function") {
+    return github.rest.actions.getActionsCacheUsage(params);
+  }
+  return null;
+}
+
+async function guardCacheUsage(github, repo, defaultBranch, core, dryRun) {
+  try {
+    const response = await fetchCacheUsage(github, repo);
+    if (!response) {
+      core.warning("cache usage guard: github.request is unavailable");
+      return null;
+    }
+    const { data } = response;
+    const bytes = Number(data && data.active_caches_size_in_bytes);
+    if (!Number.isFinite(bytes) || bytes <= CACHE_DISPATCH_BYTES) return null;
+    if (!dryRun) {
+      await github.rest.actions.createWorkflowDispatch({ owner: repo.owner, repo: repo.repo, workflow_id: CACHES_WORKFLOW, ref: defaultBranch });
+    }
+    core.info(`Actions cache at ${(bytes / 1e9).toFixed(2)} GB (> ${CACHE_DISPATCH_BYTES / 1e9} GB): ${dryRun ? "would dispatch" : "dispatched"} ${CACHES_WORKFLOW} on ${defaultBranch}`);
+    return { action: dryRun ? "would-prune-caches" : "prune-caches", bytes };
+  } catch (error) {
+    core.warning(`cache usage guard: ${error.message}`);
+    return null;
+  }
+}
+
 async function stillMergeable(github, repo, candidate, defaultBranch) {
   const { data } = await github.rest.pulls.get({ owner: repo.owner, repo: repo.repo, pull_number: candidate.number });
   const labels = (data.labels || []).map((item) => item.name);
@@ -473,12 +506,13 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   const stalledState = { ...(state.stalled || {}) };
   const tried = { ...(state.jsonTried || {}) };
   const visualCache = { ...(state.visualByHead || {}) };
+  const uiSurfaceCache = { ...(state.uiSurfaceByHead || {}) };
   const examined = [...(state.examinedRuns || [])];
-  const { prs, defaultBranch, mainSha, autoMergeAllowed } = await readPrs(github, repo, now, visualCache);
+  const { prs, defaultBranch, mainSha, autoMergeAllowed } = await readPrs(github, repo, now, visualCache, uiSurfaceCache);
   const team = loadTeam();
   const byHead = new Map();
   for (const pr of prs) byHead.set(pr.head, [...(byHead.get(pr.head) || []), pr]);
-  const { found: unseenSiblings, unread: unreadHeads } = await siblingsOutsideRead(github, repo, prs, byHead, visualCache);
+  const { found: unseenSiblings, unread: unreadHeads } = await siblingsOutsideRead(github, repo, prs, byHead, visualCache, uiSurfaceCache);
   const verdicts = new Map(
     prs.map((pr) => {
       const known = byHead.get(pr.head).map((sibling) => [sibling.number, gate.evaluate(sibling)]);
@@ -559,9 +593,9 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     core.info(`JSON merge candidates waiting for the ardia-agents App: ${candidates.map((candidate) => `#${candidate.number}`).join(", ")}`);
   }
 
-  if (!dryRun) await attempt("stalled label", () => ensureLabel(github, repo, STALLED_SPEC));
   const entries = [];
   let newFlags = 0;
+  let ensuredStalledLabel = false;
   for (const pr of prs) {
     const verdict = verdicts.get(pr.number);
     const jsonAttempt = tried[pr.number] && tried[pr.number].key === `${pr.head}:${mainSha}` ? tried[pr.number] : null;
@@ -577,6 +611,10 @@ async function run({ github, context, core, now = Date.now(), appToken = process
       actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
       flagged = plan.action === "flag";
       if (!dryRun) {
+        if (plan.action === "flag" && !pr.labels.includes(STALLED) && !ensuredStalledLabel) {
+          ensuredStalledLabel = true;
+          await attempt("stalled label", () => ensureLabel(github, repo, STALLED_SPEC));
+        }
         await attempt(`stalled #${pr.number}`, async () => {
           const next = await applyStalled(github, repo, pr, plan, previous, core);
           if (next) stalledState[pr.number] = next;
@@ -587,6 +625,9 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     entries.push(boardEntry(pr, verdict, reasons, flagged));
   }
 
+  const cacheAction = await guardCacheUsage(github, repo, defaultBranch, core, dryRun);
+  if (cacheAction) actions.push(cacheAction);
+
   const open = new Set(prs.map((pr) => String(pr.number)));
   const activeVisual = new Set(
     [...prs, ...[...unseenSiblings.values()].flat()]
@@ -596,6 +637,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   for (const number of Object.keys(stalledState)) if (!open.has(number)) delete stalledState[number];
   for (const number of Object.keys(tried)) if (!open.has(number)) delete tried[number];
   for (const key of Object.keys(visualCache)) if (!activeVisual.has(key)) delete visualCache[key];
+  for (const key of Object.keys(uiSurfaceCache)) if (!activeVisual.has(key)) delete uiSurfaceCache[key];
   const board = {
     version: BOARD_VERSION,
     generatedAt: new Date(now).toISOString(),
@@ -604,7 +646,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     autoMergeAllowed,
     prs: entries,
     actions,
-    state: { stalled: stalledState, jsonTried: tried, visualByHead: visualCache, examinedRuns: examined.slice(-EXAMINED_KEEP) },
+    state: { stalled: stalledState, jsonTried: tried, visualByHead: visualCache, uiSurfaceByHead: uiSurfaceCache, examinedRuns: examined.slice(-EXAMINED_KEEP) },
   };
   if (dryRun) core.info(JSON.stringify({ actions, prs: entries.length }, null, 1));
   else await writeBoard(github, repo, board, refSha);
@@ -621,6 +663,10 @@ module.exports = {
   QUIET_MS,
   MAX_FLAKY_DAYS,
   MAX_NEW_FLAGS,
+  CACHES_WORKFLOW,
+  CACHE_USAGE_ROUTE,
+  CACHE_DISPATCH_BYTES,
+  guardCacheUsage,
   describe,
   parseTeam,
   stalledReasons,

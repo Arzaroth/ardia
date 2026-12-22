@@ -1,4 +1,4 @@
-use ardia_mobile_store::{OpenRequest, SettingKey, SettingValue, TabAction, TabOrigin};
+use ardia_mobile_store::{OpenRequest, SettingKey, SettingValue, TabAction, TabOrigin, TabSpaces};
 
 use super::*;
 use crate::tests::config;
@@ -22,13 +22,15 @@ async fn phones_close_duplicates_and_reopen_any_closed_tab() {
     let core = Core::open(config(dir.path(), None)).await.unwrap();
     let tabs = core.tabs();
     let first = open(&tabs, "https://dup.example/", 1);
-    let kept = open(&tabs, "https://dup.example/#section", 2);
+    let screen = open(&tabs, "https://dup.example/#spam", 2);
+    let kept = open(&tabs, "https://dup.example/#", 3);
     assert_eq!(tabs.duplicate_tab_ids(), std::slice::from_ref(&first));
-    let closed = tabs.close_duplicate_tabs(3).unwrap();
+    let closed = tabs.close_duplicate_tabs(4).unwrap();
     assert_eq!(closed.ended_page_ids, std::slice::from_ref(&first));
     assert!(closed.can_reopen);
     assert_eq!(closed.selected_id, Some(kept));
-    let reopened = tabs.reopen_closed_tab(first.clone(), 4).unwrap();
+    assert!(tabs.snapshot().open.iter().any(|tab| tab.id == screen));
+    let reopened = tabs.reopen_closed_tab(first.clone(), 5).unwrap();
     assert_eq!(reopened.reopened_ids, std::slice::from_ref(&first));
     assert_eq!(reopened.selected_id, Some(first));
     assert_eq!(tabs.recently_closed(10), Vec::new());
@@ -368,4 +370,107 @@ fn air_traffic_rules_match_like_the_mac_and_skip_bad_rules() {
         }),
         None
     );
+}
+
+#[test]
+fn equivalent_ipv6_spellings_match_the_same_air_traffic_rule() {
+    let rule = LinkRule {
+        id: "docs".into(),
+        enabled: true,
+        condition: LinkRuleCondition::Pattern {
+            pattern: "https://[2001:0db8:0:0:0:0:0:1]:8443/docs/*".into(),
+        },
+    };
+    assert_eq!(link_rule_problem(rule.condition.clone()), None);
+    assert_eq!(
+        match_air_traffic_rule(
+            vec![rule.clone()],
+            "https://[2001:db8::1]:8443/docs/a".into()
+        ),
+        Some("docs".into())
+    );
+    assert_eq!(
+        match_air_traffic_rule(vec![rule], "https://[2001:db8::1]/docs/a".into()),
+        None
+    );
+}
+
+#[test]
+fn malformed_air_traffic_pattern_hosts_are_rejected() {
+    for pattern in [
+        "https://[oops]/*",
+        "https://docs.example?query/*",
+        "https://docs.example#part/*",
+        "https://*../*",
+    ] {
+        assert!(
+            link_rule_problem(LinkRuleCondition::Pattern {
+                pattern: pattern.into()
+            })
+            .is_some(),
+            "{pattern}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_across_spaces_reports_the_space_it_switched_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let tabs = core.tabs();
+    let spaces = |current: &str| TabSpaces {
+        current: Some(current.into()),
+        default_id: Some("home".into()),
+        known: vec!["home".into(), "work".into()],
+    };
+    tabs.set_spaces(spaces("home")).unwrap();
+    let home = open(&tabs, "https://home.example/", 1);
+    tabs.apply(TabAction::Close { id: home.clone() }, 2)
+        .unwrap();
+    tabs.set_spaces(spaces("work")).unwrap();
+    let change = tabs.apply(TabAction::ReopenLastClosed, 3).unwrap();
+    assert_eq!(change.selected_id.as_deref(), Some(home.as_str()));
+    assert_eq!(change.spaces, Some(spaces("home")));
+    assert_eq!(change.spaces.as_ref(), Some(&tabs.snapshot().spaces));
+    let unchanged = tabs.apply(TabAction::Select { id: Some(home) }, 4).unwrap();
+    assert_eq!(unchanged.spaces, None);
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tab_groups_round_trip_through_the_core_and_tidy_keeps_every_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let tabs = core.tabs();
+    let groups = core.tab_groups();
+    let a = open(&tabs, "https://github.com/a", 1);
+    let b = open(&tabs, "https://github.com/b", 2);
+    let c = open(&tabs, "https://other.example/", 3);
+    let before = groups.revision();
+    let tidied = groups
+        .tidy(vec![a.clone(), b.clone(), c.clone()], 4)
+        .unwrap();
+    assert_eq!((tidied.created, tidied.tabs), (1, 2));
+    assert!(groups.revision() > before);
+    let listed = groups.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].tab_ids, vec![a.clone(), b.clone()]);
+    assert!(groups.rename(listed[0].id.clone(), "Code".into()).unwrap());
+    assert!(groups.rename(listed[0].id.clone(), " ".into()).is_err());
+    assert!(groups.set_collapsed(listed[0].id.clone(), true).unwrap());
+    assert!(
+        groups
+            .add_tabs(listed[0].id.clone(), vec![c.clone()])
+            .unwrap()
+    );
+    assert!(groups.remove_tabs(vec![a.clone()]).unwrap());
+    assert!(groups.ungroup(listed[0].id.clone()).unwrap());
+    assert_eq!(groups.list(), []);
+    assert_eq!(tabs.snapshot().open.len(), 3);
+    assert!(
+        groups
+            .create(String::new(), vec!["missing".into()], 5)
+            .is_err()
+    );
+    core.close().await.unwrap();
 }

@@ -2,9 +2,9 @@ use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
     ptr::NonNull,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use calloop::ping::Ping;
@@ -34,7 +34,9 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
-use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+use crate::linux::{
+    Globals, Output, PendingActivation, WaylandClientStatePtr, WindowMoveStart, get_window,
+};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
@@ -139,7 +141,6 @@ pub struct WaylandWindowState {
     hovered: bool,
     redraw_requested: bool,
     presentation: PresentationState,
-    pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
     resize_throttle: bool,
     interactive_resize: bool,
@@ -178,7 +179,7 @@ impl WaylandSurfaceState {
                 &surface,
                 target_output.as_ref(),
                 super::layer_shell::wayland_layer(options.layer),
-                options.namespace.clone(),
+                truncate_wayland_wire_string(&options.namespace),
                 &globals.qh,
                 surface.id(),
             );
@@ -269,6 +270,18 @@ impl WaylandSurfaceState {
             .get_xdg_surface(&surface, &globals.qh, surface.id());
 
         let toplevel = xdg_surface.get_toplevel(&globals.qh, surface.id());
+
+        if let Some(title) = params
+            .titlebar
+            .as_ref()
+            .and_then(|titlebar| titlebar.title.as_ref())
+        {
+            toplevel.set_title(truncate_wayland_wire_string(title.as_ref()));
+        }
+        if let Some(app_id) = params.app_id.as_ref() {
+            toplevel.set_app_id(truncate_wayland_wire_string(app_id));
+        }
+
         let xdg_parent = parent.as_ref().and_then(|w| w.toplevel());
 
         let role = crate::linux::toplevel_role::ToplevelRole::of(&params.kind);
@@ -561,6 +574,7 @@ pub struct WaylandWindowStatePtr {
     state: Rc<RefCell<WaylandWindowState>>,
     callbacks: Rc<RefCell<Callbacks>>,
     frame_loop: Rc<Cell<FrameLoop>>,
+    frame_callbacks: Rc<RefCell<FrameCallbacks<wl_callback::WlCallback>>>,
     frame_ping: Ping,
     native_views: Rc<super::WaylandNativeViews>,
 }
@@ -602,14 +616,6 @@ impl WaylandWindowState {
         };
 
         if let WaylandSurfaceState::Xdg(ref xdg_state) = surface_state {
-            if let Some(title) = options.titlebar.and_then(|titlebar| titlebar.title) {
-                xdg_state.toplevel.set_title(title.to_string());
-            }
-
-            if let Some(app_id) = options.app_id.as_ref() {
-                xdg_state.toplevel.set_app_id(app_id.clone());
-            }
-
             // Set max window size based on the GPU's maximum texture dimension.
             // This prevents the window from being resized larger than what the GPU can render.
             let max_texture_size = renderer.max_texture_size() as i32;
@@ -658,7 +664,6 @@ impl WaylandWindowState {
             hovered: false,
             redraw_requested: false,
             presentation: PresentationState::Unpresented,
-            pending_frame_callback: None,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
             client_inset: None,
@@ -785,6 +790,215 @@ enum FrameLoop {
     Scheduled,
     RetryScheduled,
     Parked,
+}
+
+const FRAME_CALLBACK_TIMEOUT: Duration = Duration::from_millis(250);
+const INACTIVE_FRAME_CALLBACK_TIMEOUT: Duration = Duration::from_millis(1250);
+
+impl WaylandWindowState {
+    fn frame_timeout(&self) -> Option<Duration> {
+        frame_timeout(
+            self.visibility,
+            self.active,
+            self.presentation,
+            self.renderer.as_ref()?.present_mode(),
+        )
+    }
+}
+
+fn frame_timeout(
+    visibility: WindowVisibility,
+    active: bool,
+    presentation: PresentationState,
+    mode: wgpu::PresentMode,
+) -> Option<Duration> {
+    if !visibility.is_visible()
+        || presentation != PresentationState::Presented
+        || mode != wgpu::PresentMode::Mailbox
+    {
+        return None;
+    }
+    Some(if active {
+        FRAME_CALLBACK_TIMEOUT
+    } else {
+        INACTIVE_FRAME_CALLBACK_TIMEOUT
+    })
+}
+
+struct FrameCallbacks<T> {
+    pending: Option<T>,
+    delayed: Option<T>,
+    requested: Option<Instant>,
+    timer: Weak<Instant>,
+}
+
+impl<T> Default for FrameCallbacks<T> {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            delayed: None,
+            requested: None,
+            timer: Weak::new(),
+        }
+    }
+}
+
+impl<T: PartialEq> FrameCallbacks<T> {
+    fn demand(&mut self, now: Instant, timeout: Duration) -> Option<(Duration, Rc<Instant>)> {
+        if self.delayed.is_some() || self.pending.is_none() {
+            return None;
+        }
+        let deadline = *self.requested.get_or_insert(now) + timeout;
+        if self.timer.upgrade().is_some_and(|armed| *armed <= deadline) {
+            return None;
+        }
+        let timer = Rc::new(deadline);
+        self.timer = Rc::downgrade(&timer);
+        Some((deadline.saturating_duration_since(now), timer))
+    }
+
+    fn should_wake(&self, timer: &Rc<Instant>) -> bool {
+        self.requested.is_some() && self.timer.ptr_eq(&Rc::downgrade(timer))
+    }
+
+    fn recover(&mut self, now: Instant, timeout: Option<Duration>) -> bool {
+        let Some(timeout) = timeout else {
+            self.requested = None;
+            return false;
+        };
+        if self.requested.is_none_or(|start| now < start + timeout) {
+            return false;
+        }
+        self.requested = None;
+        self.delayed = self.pending.take();
+        true
+    }
+
+    fn done(&mut self, callback: &T) -> bool {
+        if self.pending.as_ref() != Some(callback) && self.delayed.as_ref() != Some(callback) {
+            return false;
+        }
+        self.pending = None;
+        self.delayed = None;
+        self.requested = None;
+        true
+    }
+}
+
+#[cfg(test)]
+mod frame_callback_tests {
+    use super::{
+        FRAME_CALLBACK_TIMEOUT as TIMEOUT, FrameCallbacks, Instant, PresentationState,
+        WindowVisibility, frame_timeout, wgpu::PresentMode,
+    };
+
+    fn pending() -> FrameCallbacks<u32> {
+        FrameCallbacks {
+            pending: Some(1),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_new_demand_can_trigger_one_extra_present() {
+        let now = Instant::now();
+        let mut callbacks = pending();
+        assert!(!callbacks.recover(now, Some(TIMEOUT)));
+        let (delay, timer) = callbacks.demand(now, TIMEOUT).unwrap();
+        assert_eq!(delay, TIMEOUT);
+        let deadline = now + delay;
+        assert!(callbacks.demand(deadline, TIMEOUT).is_none());
+        drop(timer);
+        assert!(callbacks.recover(deadline, Some(TIMEOUT)));
+        callbacks.pending = Some(2);
+        assert!(callbacks.demand(deadline, TIMEOUT).is_none());
+        assert!(!callbacks.recover(deadline + delay, Some(TIMEOUT)));
+    }
+
+    #[test]
+    fn either_callback_resumes_pacing_and_the_other_cannot_clear_a_new_request() {
+        let now = Instant::now();
+        for (first, late) in [(1, 2), (2, 1)] {
+            let mut callbacks = pending();
+            drop(callbacks.demand(now, TIMEOUT));
+            assert!(callbacks.recover(now + TIMEOUT, Some(TIMEOUT)));
+            callbacks.pending = Some(2);
+            assert!(callbacks.done(&first));
+            callbacks.pending = Some(3);
+            assert!(!callbacks.done(&late));
+            assert!(callbacks.done(&3));
+        }
+    }
+
+    #[test]
+    fn reusing_or_dropping_a_timer_preserves_the_next_deadline() {
+        let now = Instant::now();
+        let half = TIMEOUT / 2;
+        let mut callbacks = pending();
+        let (_, timer) = callbacks.demand(now, TIMEOUT).unwrap();
+        assert!(callbacks.done(&1));
+        callbacks.pending = Some(2);
+        assert!(callbacks.demand(now + half, TIMEOUT).is_none());
+        drop(timer);
+        let wake = now + TIMEOUT;
+        assert!(!callbacks.recover(wake, Some(TIMEOUT)));
+        let (remaining, refused) = callbacks.demand(wake, TIMEOUT).unwrap();
+        assert_eq!(remaining, half);
+        drop(refused);
+        assert_eq!(callbacks.demand(wake, TIMEOUT).unwrap().0, remaining);
+        assert!(callbacks.recover(wake + half, Some(TIMEOUT)));
+    }
+
+    #[test]
+    fn focus_replaces_a_later_wake_without_restarting_the_wait() {
+        let now = Instant::now();
+        let mut callbacks = pending();
+        let (_, inactive) = callbacks
+            .demand(now, super::INACTIVE_FRAME_CALLBACK_TIMEOUT)
+            .unwrap();
+        let (remaining, focused) = callbacks.demand(now + TIMEOUT / 2, TIMEOUT).unwrap();
+        assert_eq!(remaining, TIMEOUT / 2);
+        assert!(!callbacks.should_wake(&inactive));
+        assert!(callbacks.should_wake(&focused));
+        assert!(callbacks.recover(now + TIMEOUT, Some(TIMEOUT)));
+        assert!(!callbacks.should_wake(&focused));
+    }
+
+    #[test]
+    fn only_visible_mailbox_windows_can_recover_after_a_successful_present() {
+        let visible = WindowVisibility::Visible;
+        let hidden = WindowVisibility::Hidden;
+        let presented = PresentationState::Presented;
+        let mailbox = PresentMode::Mailbox;
+        assert_eq!(
+            frame_timeout(visible, true, presented, PresentMode::Fifo),
+            None
+        );
+        assert_eq!(frame_timeout(hidden, true, presented, mailbox), None);
+        assert_eq!(
+            frame_timeout(visible, true, presented.failed(), mailbox),
+            None
+        );
+        assert_eq!(
+            frame_timeout(visible, true, presented, mailbox),
+            Some(TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn losing_focus_extends_the_wait_and_suspension_cancels_it() {
+        let visible = WindowVisibility::Visible;
+        let presented = PresentationState::Presented;
+        let inactive = frame_timeout(visible, false, presented, PresentMode::Mailbox);
+        let now = Instant::now();
+        let mut callbacks = pending();
+        drop(callbacks.demand(now, TIMEOUT));
+        assert!(!callbacks.recover(now + TIMEOUT, inactive));
+        assert!(callbacks.requested.is_some());
+        assert!(!callbacks.recover(now + TIMEOUT, None));
+        assert!(callbacks.requested.is_none());
+        assert!(callbacks.done(&1));
+    }
 }
 
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
@@ -960,6 +1174,7 @@ impl WaylandWindow {
             )?)),
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
+            frame_callbacks: Rc::default(),
             frame_ping,
             native_views,
         });
@@ -987,6 +1202,17 @@ impl WaylandWindow {
 }
 
 impl WaylandWindowStatePtr {
+    pub(crate) fn begin_window_move(&self, press: Option<u32>) {
+        let state = self.state.borrow();
+        let serial =
+            press.unwrap_or_else(|| state.client.get_serial(SerialKind::MousePress).as_raw());
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
+            toplevel._move(&seat, serial);
+        }
+    }
+
     pub(crate) fn is_floating(&self) -> bool {
         self.state.borrow().role.parented
     }
@@ -1017,6 +1243,13 @@ impl WaylandWindowStatePtr {
             toplevel.set_parent(Some(&parent_toplevel));
         }
         state.parent = Some(parent);
+    }
+
+    pub(crate) fn pointer_target(&self, position: Point<Pixels>) -> Option<gpui::PointerTarget> {
+        let state = self.state.borrow();
+        Bounds::new(Point::default(), state.bounds.size)
+            .contains(&position)
+            .then_some((state.handle, position))
     }
 
     pub fn handle(&self) -> AnyWindowHandle {
@@ -1150,7 +1383,7 @@ impl WaylandWindowStatePtr {
     }
 
     fn complete_frame(&self) {
-        let mut state = self.state.borrow_mut();
+        let state = self.state.borrow();
 
         let frame_loop = self.frame_loop.get();
         if frame_loop == FrameLoop::AwaitingCallback {
@@ -1164,10 +1397,12 @@ impl WaylandWindowStatePtr {
             if frame_loop == FrameLoop::PresentationFailed
                 && state.presentation == PresentationState::RetryAfterPresent
             {
-                if state.pending_frame_callback.is_none() {
-                    let callback = state.surface.frame(&state.globals.qh, state.surface.id());
-                    state.pending_frame_callback = Some(callback);
-                }
+                self.frame_callbacks
+                    .borrow_mut()
+                    .pending
+                    .get_or_insert_with(|| {
+                        state.surface.frame(&state.globals.qh, state.surface.id())
+                    });
                 state.surface.commit();
                 self.frame_loop.set(FrameLoop::AwaitingCallback);
                 return;
@@ -1193,16 +1428,72 @@ impl WaylandWindowStatePtr {
         self.frame_loop.set(FrameLoop::Parked);
     }
 
-    pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
+    pub fn frame_callback_fired(
+        &self,
+        callback: &wl_callback::WlCallback,
+        signal_at: Option<Instant>,
+    ) {
         // Another wl_surface commit may have carried this callback while a retry
         // timer owned the render-loop wakeup.
-        self.state.borrow_mut().pending_frame_callback = None;
-        if self.frame_loop.get() == FrameLoop::AwaitingCallback {
+        if self.frame_callbacks.borrow_mut().done(callback)
+            && self.frame_loop.get() == FrameLoop::AwaitingCallback
+        {
             self.frame(signal_at, FrameRequestSource::NativeCallback);
         }
     }
 
+    fn requested_frame_timeout(&self) -> Option<Duration> {
+        let Ok(state) = self.state.try_borrow() else {
+            return Some(FRAME_CALLBACK_TIMEOUT);
+        };
+        state.frame_timeout()
+    }
+
+    fn arm_frame_timeout(&self) {
+        let Some(host) = self.native_views.host() else {
+            return;
+        };
+        let Some(timeout) = self.requested_frame_timeout() else {
+            return;
+        };
+        let Some((delay, timer)) = self
+            .frame_callbacks
+            .borrow_mut()
+            .demand(Instant::now(), timeout)
+        else {
+            return;
+        };
+        let callbacks = Rc::downgrade(&self.frame_callbacks);
+        let ping = self.frame_ping.clone();
+        host.post_task(
+            delay,
+            Box::new(move || {
+                if let Some(callbacks) = callbacks.upgrade()
+                    && callbacks.borrow().should_wake(&timer)
+                {
+                    ping.ping();
+                }
+            }),
+        );
+    }
+
     pub fn scheduled_frame_fired(&self) {
+        if self.frame_loop.get() == FrameLoop::AwaitingCallback
+            && self.frame_callbacks.borrow().requested.is_some()
+        {
+            let state = self.state.borrow();
+            let timeout = state.frame_timeout();
+            drop(state);
+            if self
+                .frame_callbacks
+                .borrow_mut()
+                .recover(Instant::now(), timeout)
+            {
+                self.frame_loop.set(FrameLoop::Scheduled);
+            } else if timeout.is_some() {
+                self.arm_frame_timeout();
+            }
+        }
         if self.frame_loop.get() == FrameLoop::Scheduled {
             // Stamped when the frame turn starts rather than when it was
             // scheduled, as display-driven signals are on other platforms:
@@ -1237,8 +1528,7 @@ impl WaylandWindowStatePtr {
             FrameLoop::Ticking => {
                 self.frame_loop.set(FrameLoop::RescheduleRequested);
             }
-            // A wake is already armed: a ping or retry timer is in flight, or a
-            // presented buffer guarantees a compositor frame callback.
+            FrameLoop::AwaitingCallback => self.arm_frame_timeout(),
             _ => {}
         }
     }
@@ -1364,6 +1654,7 @@ impl WaylandWindowStatePtr {
             .map(|v| f32::from(v) as i32)
             .map_size(|v| if v <= 0 { 1 } else { v });
 
+            self.native_views.stage_parent_geometry();
             state.surface_state.set_geometry(
                 window_geometry.origin.x,
                 window_geometry.origin.y,
@@ -1722,6 +2013,7 @@ impl WaylandWindowStatePtr {
             {
                 return;
             }
+            self.native_views.stage_parent_geometry();
             if let Some(size) = size {
                 state.bounds.size = size;
             }
@@ -1830,6 +2122,9 @@ impl WaylandWindowStatePtr {
     pub fn set_focused(&self, focus: bool) {
         crate::fast::popup_host::wayland::activated(self, focus);
         self.state.borrow_mut().active = focus;
+        if focus && self.frame_callbacks.borrow().requested.is_some() {
+            self.arm_frame_timeout();
+        }
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -2016,6 +2311,9 @@ impl PlatformWindow for WaylandWindow {
         .map(|v| f32::from(v) as i32)
         .map_size(|v| if v <= 0 { 1 } else { v });
 
+        if size != state.bounds.size || state.redraw_requested {
+            self.0.native_views.stage_parent_geometry();
+        }
         state.surface_state.set_geometry(
             window_geometry.origin.x,
             window_geometry.origin.y,
@@ -2098,12 +2396,14 @@ impl PlatformWindow for WaylandWindow {
                 &state.globals.qh,
                 PendingActivation::Window(state.surface.id()),
             );
-            token.set_app_id(app_id);
+            token.set_app_id(truncate_wayland_wire_string(&app_id));
             // Without a recent press the compositor won't grant focus, but still request a
             // token: KWin and Mutter mark the window as demanding attention and end their
             // launch feedback once the token is passed to `activate`.
             if let Some(context) = state.client.activation_context() {
-                token.set_serial(context.serial.as_raw(), &state.globals.seat);
+                if let Some(seat) = state.globals.seat.get() {
+                    token.set_serial(context.serial.as_raw(), &seat);
+                }
                 token.set_surface(&context.requesting_surface);
             } else {
                 token.set_surface(&state.surface);
@@ -2114,9 +2414,11 @@ impl PlatformWindow for WaylandWindow {
 
     fn activate_with_token(&self, token: &str) {
         let state = self.borrow();
-        if let Some(activation) = &state.globals.activation {
-            activation.activate(token.to_owned(), &state.surface);
-        }
+        super::client::activate_surface(
+            state.globals.activation.as_ref(),
+            token.to_owned(),
+            &state.surface,
+        );
     }
 
     fn request_attention(&self) {}
@@ -2135,14 +2437,14 @@ impl PlatformWindow for WaylandWindow {
 
     fn set_title(&mut self, title: &str) {
         if let Some(toplevel) = self.borrow().surface_state.toplevel() {
-            toplevel.set_title(title.to_string());
+            toplevel.set_title(truncate_wayland_wire_string(title));
         }
     }
 
     fn set_app_id(&mut self, app_id: &str) {
         let mut state = self.borrow_mut();
         if let Some(toplevel) = state.surface_state.toplevel() {
-            toplevel.set_app_id(app_id.to_owned());
+            toplevel.set_app_id(truncate_wayland_wire_string(app_id));
         }
         state.app_id = Some(app_id.to_owned());
     }
@@ -2257,6 +2559,10 @@ impl PlatformWindow for WaylandWindow {
         self.0.set_focused_native_view(id);
     }
 
+    fn native_view_frame_shown(&self, id: gpui::NativeViewId) -> Option<bool> {
+        self.0.native_views.frame_shown(id)
+    }
+
     fn native_view_placements_shown(&self) -> bool {
         self.0.native_views.placements_shown()
     }
@@ -2344,10 +2650,11 @@ impl PlatformWindow for WaylandWindow {
         }
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
-        if state.pending_frame_callback.is_none() {
-            let callback = state.surface.frame(&state.globals.qh, state.surface.id());
-            state.pending_frame_callback = Some(callback);
-        }
+        self.0
+            .frame_callbacks
+            .borrow_mut()
+            .pending
+            .get_or_insert_with(|| state.surface.frame(&state.globals.qh, state.surface.id()));
         let scale = state.scale;
         let surface = &state.surface;
         let globals = &state.globals;
@@ -2426,9 +2733,11 @@ impl PlatformWindow for WaylandWindow {
     fn show_window_menu(&self, position: Point<Pixels>) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
-        if let Some(toplevel) = state.surface_state.toplevel() {
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
             toplevel.show_window_menu(
-                &state.globals.seat,
+                &seat,
                 serial.as_raw(),
                 f32::from(position.x) as i32,
                 f32::from(position.y) as i32,
@@ -2437,11 +2746,20 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn start_window_move(&self) {
-        let state = self.borrow();
-        let serial = state.client.get_serial(SerialKind::MousePress);
-        if let Some(toplevel) = state.surface_state.toplevel() {
-            toplevel._move(&state.globals.seat, serial.as_raw());
+        let client = self.borrow().client.clone();
+        if let WindowMoveStart::Now(press) = client.window_move_start() {
+            self.0.begin_window_move(press);
         }
+    }
+
+    fn start_held_window_move(&self) {
+        let client = self.borrow().client.clone();
+        self.0.begin_window_move(client.held_window_move_press());
+    }
+
+    fn start_tab_drag(&self) -> Option<Receiver<Option<gpui::PointerTarget>>> {
+        let state = self.borrow();
+        state.client.start_tab_drag(&state.surface)
     }
 
     fn can_start_external_drag(&self) -> bool {
@@ -2455,9 +2773,11 @@ impl PlatformWindow for WaylandWindow {
 
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
         let state = self.borrow();
-        if let Some(toplevel) = state.surface_state.toplevel() {
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
             toplevel.resize(
-                &state.globals.seat,
+                &seat,
                 state.client.get_serial(SerialKind::MousePress).as_raw(),
                 edge.to_xdg(),
             )
@@ -3186,4 +3506,69 @@ fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) ->
     }
 
     bounds
+}
+
+const MAX_WAYLAND_WIRE_STRING_BYTES: usize = 2048;
+
+fn truncate_wayland_wire_string(value: &str) -> String {
+    if value.len() <= MAX_WAYLAND_WIRE_STRING_BYTES {
+        return value.to_owned();
+    }
+    let mut end = MAX_WAYLAND_WIRE_STRING_BYTES;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
+}
+
+#[cfg(test)]
+mod wayland_wire_string_tests {
+    use super::{MAX_WAYLAND_WIRE_STRING_BYTES, truncate_wayland_wire_string};
+
+    const WAYLAND_MAX_MESSAGE_BYTES: usize = 4096;
+
+    fn wayland_string_message_bytes(value: &str) -> usize {
+        let payload_with_nul = value.len() + 1;
+        let padded_payload = (payload_with_nul + 3) & !3;
+        8 + 4 + padded_payload
+    }
+
+    #[test]
+    fn normal_title_is_untouched() {
+        let title = "Ardia — New Tab";
+        assert_eq!(truncate_wayland_wire_string(title), title);
+        assert!(
+            wayland_string_message_bytes(&truncate_wayland_wire_string(title))
+                <= WAYLAND_MAX_MESSAGE_BYTES
+        );
+    }
+
+    #[test]
+    fn ascii_title_over_4096_bytes_is_truncated_below_wire_limit() {
+        let title = "a".repeat(4096);
+        assert_eq!(wayland_string_message_bytes(&title), 4112);
+
+        let truncated = truncate_wayland_wire_string(&title);
+        assert_eq!(truncated.len(), MAX_WAYLAND_WIRE_STRING_BYTES);
+        assert!(wayland_string_message_bytes(&truncated) < WAYLAND_MAX_MESSAGE_BYTES);
+        assert!(title.starts_with(&truncated));
+    }
+
+    #[test]
+    fn multibyte_utf8_boundary_truncates_cleanly() {
+        let prefix = "x".repeat(MAX_WAYLAND_WIRE_STRING_BYTES - 1);
+        let title = format!("{prefix}🦀🎉");
+
+        let truncated = truncate_wayland_wire_string(&title);
+        assert_eq!(truncated, prefix);
+        assert!(truncated.len() <= MAX_WAYLAND_WIRE_STRING_BYTES);
+        assert!(wayland_string_message_bytes(&truncated) < WAYLAND_MAX_MESSAGE_BYTES);
+
+        let all_cjk = "漢".repeat(2000);
+        let truncated_cjk = truncate_wayland_wire_string(&all_cjk);
+        assert!(truncated_cjk.len() <= MAX_WAYLAND_WIRE_STRING_BYTES);
+        assert_eq!(truncated_cjk.len() % 3, 0);
+        assert!(all_cjk.starts_with(&truncated_cjk));
+        assert!(wayland_string_message_bytes(&truncated_cjk) < WAYLAND_MAX_MESSAGE_BYTES);
+    }
 }

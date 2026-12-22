@@ -16,7 +16,7 @@ const IDENTITIES = {
   fixture: { bundleRoot: "com.shivamhwp.ardiaupgrade", appGroup: "group.com.shivamhwp.ardiaupgrade", urlScheme: "ardiaupgrade", displayName: "Ardia Upgrade" },
 };
 const DEFAULT_IDENTITY = "isolated";
-const TEST_TARGETS = ["ArdiaDesignTests", "ArdiaShellTests", "ArdiaPageMenuTests", "ArdiaSettingsTests", "ArdiaOnboardingTests", "ArdiaSystemTests"];
+const TEST_TARGETS = ["ArdiaDesignTests", "ArdiaShellTests", "ArdiaWebTests", "ArdiaPageMenuTests", "ArdiaSettingsTests", "ArdiaOnboardingTests", "ArdiaSystemTests"];
 
 const id = (...parts) => createHash("sha256").update(parts.join("/")).digest("hex").slice(0, 24).toUpperCase();
 
@@ -39,8 +39,9 @@ const targets = [
     runtimePackages: ["ArdiaRuntime"],
     checksCore: true,
     checksIdentity: true,
+    stagesContentRules: true,
     settings: {
-      ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-midnight AppIcon-daylight AppIcon-plum AppIcon-ocean AppIcon-mono AppIcon-noir AppIcon-default-flat AppIcon-midnight-flat AppIcon-daylight-flat AppIcon-plum-flat AppIcon-ocean-flat AppIcon-mono-flat AppIcon-noir-flat",
+      ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-midnight AppIcon-daylight AppIcon-plum AppIcon-ocean AppIcon-mono AppIcon-noir AppIcon-default-flat AppIcon-midnight-flat AppIcon-daylight-flat AppIcon-plum-flat AppIcon-ocean-flat AppIcon-mono-flat AppIcon-noir-flat AppIcon-tinted-plum AppIcon-tinted-plum-dark AppIcon-tinted-blue AppIcon-tinted-blue-dark AppIcon-tinted-purple AppIcon-tinted-purple-dark AppIcon-tinted-pink AppIcon-tinted-pink-dark AppIcon-tinted-red AppIcon-tinted-red-dark AppIcon-tinted-orange AppIcon-tinted-orange-dark AppIcon-tinted-yellow AppIcon-tinted-yellow-dark AppIcon-tinted-green AppIcon-tinted-green-dark",
       ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon",
       ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: "AccentColor",
       CODE_SIGN_ENTITLEMENTS: "Config/Ardia$(ARDIA_ENTITLEMENTS_$(ARDIA_DEFAULT_BROWSER)).entitlements",
@@ -205,12 +206,23 @@ const identityCheck = [
 
 const list = (ids) => `(\n${ids.map((value) => `\t\t\t\t${value},`).join("\n")}\n\t\t\t)`;
 
+const contentRulesStage = [
+  'dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ContentRules"',
+  'if [ "$CONFIGURATION" = Release ]; then',
+  '  exec "$SRCROOT/scripts/stage-content-rules" "$dest"',
+  "fi",
+  'exec "$SRCROOT/scripts/stage-content-rules" --optional "$dest"',
+  "",
+].join("\n");
+
 const PROJECT_ID = id("project");
 const MAIN_GROUP = id("group", "main");
 const PRODUCTS_GROUP = id("group", "products");
 const PACKAGE_REF = id("package", "ArdiaUI");
 const CORE_PACKAGE_REF = id("package", "ArdiaMobileCore");
 const RUNTIME_PACKAGE_REF = id("package", "ArdiaRuntime");
+const SITE_ICONS_REF = id("folder", "site-icons");
+const SITE_ICONS_BUILD_FILE = id("buildfile", "Ardia", "site-icons");
 const sections = new Map();
 const add = (isa, objectId, body) => {
   if (!sections.has(isa)) sections.set(isa, []);
@@ -256,7 +268,8 @@ for (const target of targets) {
   const resources = id("phase", target.name, "resources");
   add("PBXSourcesBuildPhase", sources, "buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; ");
   add("PBXFrameworksBuildPhase", frameworks, `buildActionMask = 2147483647; files = (${frameworkFiles.map((file) => `${file.buildFile}, `).join("")}); runOnlyForDeploymentPostprocessing = 0; `);
-  add("PBXResourcesBuildPhase", resources, "buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; ");
+  const resourceFiles = target.name === "Ardia" ? [SITE_ICONS_BUILD_FILE] : [];
+  add("PBXResourcesBuildPhase", resources, `buildActionMask = 2147483647; files = (${resourceFiles.map((file) => `${file}, `).join("")}); runOnlyForDeploymentPostprocessing = 0; `);
   const phases = [sources, frameworks, resources];
   if (target.checksCore) {
     const check = id("phase", target.name, "check-core");
@@ -268,6 +281,11 @@ for (const target of targets) {
     const check = id("phase", target.name, "check-identity");
     add("PBXShellScriptBuildPhase", check, `alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputFileListPaths = (); inputPaths = (); name = "Check App Identity"; outputFileListPaths = (); outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "${pbxText(identityCheck)}"; showEnvVarsInLog = 0; `);
     phases.unshift(check);
+  }
+  if (target.stagesContentRules) {
+    const stage = id("phase", target.name, "stage-content-rules");
+    add("PBXShellScriptBuildPhase", stage, `alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputFileListPaths = (); inputPaths = (); name = "Stage Content Rules"; outputFileListPaths = (); outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "${pbxText(contentRulesStage)}"; showEnvVarsInLog = 0; `);
+    phases.push(stage);
   }
   const dependencies = [];
   if (target.name === "Ardia") {
@@ -305,8 +323,10 @@ const configGroup = id("syncgroup", "Config");
 add("PBXFileSystemSynchronizedRootGroup", configGroup, 'path = Config; sourceTree = "<group>"; ');
 const scriptsGroup = id("syncgroup", "scripts");
 add("PBXFileSystemSynchronizedRootGroup", scriptsGroup, 'path = scripts; sourceTree = "<group>"; ');
+add("PBXFileReference", SITE_ICONS_REF, 'lastKnownFileType = folder; name = "site-icons"; path = "../../crates/ardia-ui/assets/site-icons"; sourceTree = SOURCE_ROOT; ');
+add("PBXBuildFile", SITE_ICONS_BUILD_FILE, `fileRef = ${SITE_ICONS_REF}; `);
 add("PBXGroup", PRODUCTS_GROUP, `children = (${targets.map((target) => `${target.productRef}, `).join("")}); name = Products; sourceTree = "<group>"; `);
-add("PBXGroup", MAIN_GROUP, `children = (${[...targets.map((target) => target.group), configGroup, scriptsGroup, PRODUCTS_GROUP].map((value) => `${value}, `).join("")}); sourceTree = "<group>"; `);
+add("PBXGroup", MAIN_GROUP, `children = (${[...targets.map((target) => target.group), configGroup, scriptsGroup, SITE_ICONS_REF, PRODUCTS_GROUP].map((value) => `${value}, `).join("")}); sourceTree = "<group>"; `);
 add("XCLocalSwiftPackageReference", PACKAGE_REF, "relativePath = ArdiaUI; ");
 add("XCLocalSwiftPackageReference", CORE_PACKAGE_REF, "relativePath = ../../packages/mobile-core; ");
 add("XCLocalSwiftPackageReference", RUNTIME_PACKAGE_REF, "relativePath = ArdiaRuntime; ");

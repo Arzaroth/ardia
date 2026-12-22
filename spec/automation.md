@@ -78,7 +78,12 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   `/proc/<pid>/exe` itself, so it hashes the inode the process runs rather than whatever the path names now, and keeps
   the hash only when that file is a regular, linked file of at most 512 MiB that didn't change while it was read, its
   path still names that same file afterwards and the process is still the one that connected. So a file changed or
-  swapped on disk can't borrow an approval, and Allow for 30 Minutes and Always Allow work as on macOS. A deleted,
+  swapped on disk can't borrow an approval, and Allow for 30 Minutes and Always Allow work as on macOS. A plugin
+  update moves the official command to a new version folder (`ProgramsV3/<plugin>/<version>/…`), so its path changes;
+  an approval saved for the old folder still lets it in when the file hashes the same, the plugin and the path inside
+  the version folder match, and the plugin's `current` link names the folder it now runs from
+  (`control_peer::carries_over`; macOS keys an unsigned program by cdhash and path the same way, so the rule applies
+  there too). The grant stays under the saved key, so removing that approval still ends it. A deleted,
   replaced or in-memory executable, one the user can't read, the app's own install, and a program that acts for
   others (a shell, `env`, `busybox` or `toybox`; an interpreter such as `python3`, `python3.13t`, `node`, `perl`,
   `osascript` or `dotnet` whatever its version or ABI suffix; a code host such as `gdb`, `lldb`, `valgrind`,
@@ -212,6 +217,11 @@ bookmark searches) and their fixed page title.
   tookMs}`: names a known bot challenge on the tab (reCAPTCHA, hCaptcha, Cloudflare Turnstile or interstitial,
   GeeTest, Arkose) without touching it, so the agent can hand that tab over with `tabs.handoff`
   (`spec/control-socket.md` › Seeing a bot challenge).
+- `tabs.clone` `{"tab"?, "background"?, "preserveState"?, "session"?, "untilDisconnect"?}` → `{tabId, windowId, url,
+  title, background, sourceTabId, preserved, session, untilDisconnect, tab}`: forks the person's tab into a background
+  copy the agent owns (same profile, container and cookies, history, session storage and scroll) without moving focus;
+  `tabs.closeClone` `{"tab", "session"?}` closes only that copy and refuses every other tab (`spec/control-socket.md` ›
+  Forking a tab into a background clone).
 
 ### Tabs and groups
 
@@ -288,8 +298,8 @@ profile goes where the store puts moved tabs.
 
 | `op` | Fields | Does |
 |---|---|---|
-| `open` | `urls` (one or a list), `window`?, `profile`?, `group`?, `before`?/`after`?, `pin`? (`tile`/`row`), `activate`? | `newTab` in the background for each, in order, where new tabs go (or as placed); `window` defaults to the last focused one, or one showing `profile`. `activate` shows the first (never focuses the window) |
-| `tab.move` | `tabs`, `group`? (id, or null for the top level), `before`?/`after`?, `window`?, `profile`? | Moves without reloading: into another profile (`moveTabToProfile`), window (`moveTabsToWindow`), then placed (`placeTabs`), keeping the order given. A group or anchor in another window or profile takes the tabs there. `null` with no anchor puts them just below their old top group |
+| `open` | `urls` (one or a list), `window`?, `profile`?, `group`?, `before`?/`after`?, `pin`? (`tile`/`row`), `activate`?, `container`? | `newTab` in the background for each, in order, where new tabs go (or as placed); `window` defaults to the last focused one, or one showing `profile`. `activate` shows the first (never focuses the window). `container` opens them in one of that profile's containers, by id or by a name only one has (`profiles.containers`); an unknown or ambiguous one opens nothing |
+| `tab.move` | `tabs`, `group`? (id, or null for the top level), `before`?/`after`?, `window`?, `profile`? | Moves without reloading: into another profile (`moveTabToProfile`), window (`moveTabsToWindow`), then placed (`placeTabs`), keeping the order given. A group or anchor in another window or profile takes the tabs there. `null` with no anchor puts them just below their old outermost group in the same section. Members of a pinned group become pinned rows. A top-level tab keeps its section |
 | `tab.pin` / `tab.unpin` | `tabs`, `as`? (`tile`/`row`) | `pinTabs`; unpinning a tab of a pinned group takes it out (`placeTabs`), as Unpin does. A split's panes pin together, as rows: `as: "tile"` on one is `bad_request` |
 | `tab.activate` | `tab` | `activate` |
 | `tab.mute` / `tab.unmute` | `tabs` | `setMuted`; unmute also unmutes the site, as the menu does |

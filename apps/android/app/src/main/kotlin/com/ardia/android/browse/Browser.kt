@@ -38,16 +38,21 @@ import com.ardia.mobile.TabPatch
 import com.ardia.mobile.TabSpaces
 import com.ardia.mobile.TabsSnapshot
 import com.ardia.mobile.Transition
+import com.ardia.mobile.UrlSource
+import com.ardia.mobile.validateExternalUrl
 import com.ardia.phone.NativePictureInPicture
 import java.lang.ref.WeakReference
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -62,7 +67,7 @@ data class SearchSession(val origin: SearchOrigin, val text: String, val editsTa
 
 enum class LibrarySection { History, Bookmarks, ReadingList, Downloads }
 
-data class LinkMenu(val tabId: String, val target: PressTarget)
+data class LinkMenu(val tabId: String, val target: PressTarget, val isPrivate: Boolean = false, val inPeek: Boolean = false)
 
 class Browser(
     private val context: Context,
@@ -75,8 +80,8 @@ class Browser(
     private val surfaceState = MutableStateFlow(Surface.Start)
     val surface: StateFlow<Surface> = surfaceState.asStateFlow()
 
-    private val incognitoState = MutableStateFlow(false)
-    val incognito: StateFlow<Boolean> = incognitoState.asStateFlow()
+    private val incognitoGate = IncognitoGate({ engine.separatesPrivatePages }, { notice(IncognitoGate.NEEDS_WEBVIEW) })
+    val incognito: StateFlow<Boolean> = incognitoGate.shown
 
     private val searchState = MutableStateFlow<SearchSession?>(null)
     val search: StateFlow<SearchSession?> = searchState.asStateFlow()
@@ -101,6 +106,9 @@ class Browser(
 
     private val shownPageState = MutableStateFlow<Page?>(null)
     val shownPage: StateFlow<Page?> = shownPageState.asStateFlow()
+
+    private val peekState = MutableStateFlow<Peek?>(null)
+    val peek: StateFlow<Peek?> = peekState.asStateFlow()
 
     private val noticeFlow = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val notices = noticeFlow.asSharedFlow()
@@ -232,19 +240,25 @@ class Browser(
     }
 
     fun start() {
+        blocking.startPreparing()
         NativePictureInPicture.bind({ engine }, { hostActivity?.get() }, ::handlePictureInPictureEvent, ::handleVideoAssistantUsage)
         engine.onPrivateBrowsingEnded = {
             blocking.endPrivateBrowsing()
-            reading.privateBrowsingEnded()
+            clearPrivateSession()
             scope.launch { store.apply(TabAction.CloseAllPrivate) }
         }
         engine.onPageMedia = { payload -> nowPlaying.take(NativePictureInPicture.media(payload)) }
         carryEngineMediaSettings(store, PageMediaSettingsStore(context).current)
         scope.launch { store.settingValues.map(::mediaSettingsOf).distinctUntilChanged().collect(::setMediaSettings) }
-        runAutoArchive()
+        scope.launch {
+            combine(store.snapshot, surfaceState) { snapshot, surface -> snapshot to surface }.collect { (snapshot, surface) ->
+                val peek = peekState.value ?: return@collect
+                val ids = buildSet { snapshot.open.forEach { add(it.id) }; snapshot.privates.forEach { add(it.id) } }
+                if (!LinkPeek.keepsOpen(peek.sourceTabId, snapshot.selectedId, ids, surface == Surface.Browsing)) endPeek(lingers = false)
+            }
+        }
         val selected = store.snapshot.value.selected()
         if (selected != null) {
-            incognitoState.value = selected.isPrivate
             showTab(selected.id)
         } else {
             surfaceState.value = Surface.Start
@@ -265,11 +279,9 @@ class Browser(
         else -> AutoArchiveInterval.NEVER
     }
 
-    fun visibleTabs(privately: Boolean = incognitoState.value): List<Tab> {
+    fun visibleTabs(privately: Boolean = incognito.value): List<Tab> {
         val snapshot = store.snapshot.value
-        if (privately) return snapshot.privates
-        val ordered = runCatching { store.tabs.deckOrder() }.getOrDefault(snapshot.open)
-        return ordered.filter { !it.isPrivate }
+        return snapshot.visibleTabs(privately) { store.deckOrderFor(snapshot) }
     }
 
     fun tab(id: String?): Tab? = id?.let { wanted -> store.snapshot.value.let { s -> s.open.firstOrNull { it.id == wanted } ?: s.privates.firstOrNull { it.id == wanted } } }
@@ -298,8 +310,13 @@ class Browser(
 
     private fun showTabKeepingLine(id: String) {
         val tab = tab(id) ?: return
+        if (!incognitoGate.show(tab.isPrivate)) {
+            closeIncognito()
+            showStart()
+            return
+        }
+        peekState.value?.let { if (!LinkPeek.keepsOpenOnShow(it.sourceTabId, id)) endPeek(lingers = false) }
         if (store.snapshot.value.selectedId != id) store.apply(TabAction.Select(id))
-        incognitoState.value = tab.isPrivate
         closeTransient()
         surfaceState.value = Surface.Browsing
         val live = engine.existing(id)
@@ -321,16 +338,16 @@ class Browser(
     }
 
     fun showDeck() {
+        endPeek(lingers = false)
         val page = shownPageState.value
-        if (page != null) {
-            capture(page)
-            saveState(page)
-        }
+        if (page != null) capture(page)
         closeTransient()
         searchState.value = null
         frozenSwipeState.value = null
+        expandGroupOf(store.snapshot.value.selectedId)
         surfaceState.value = Surface.Deck
         engine.show(null)
+        if (page != null) scope.launch { saveState(page) }
     }
 
     private val spacesRequested = MutableStateFlow(false)
@@ -348,18 +365,17 @@ class Browser(
     }
 
     fun showStart() {
+        endPeek(lingers = false)
         closeTransient()
         surfaceState.value = Surface.Start
         shownPageState.value = null
         engine.show(null)
     }
 
-    fun setIncognito(on: Boolean) {
-        incognitoState.value = on
-    }
+    fun setIncognito(on: Boolean): Boolean = incognitoGate.show(on)
 
     fun toggleDeckIncognito() {
-        incognitoState.value = !incognitoState.value
+        setIncognito(!incognito.value)
     }
 
     private fun closeTransient() {
@@ -371,6 +387,7 @@ class Browser(
     fun openSearch(origin: SearchOrigin, text: String = "", editsTabId: String? = null) {
         searchSerial += 1
         pageMenuState.value = false
+        closePeek()
         searchState.value = SearchSession(origin, text, editsTabId, searchSerial)
     }
 
@@ -384,12 +401,11 @@ class Browser(
     }
 
     fun newIncognitoTab() {
-        incognitoState.value = true
-        newTab()
+        if (setIncognito(true)) newTab()
     }
 
     fun newRegularTab() {
-        incognitoState.value = false
+        setIncognito(false)
         newTab()
     }
 
@@ -399,7 +415,7 @@ class Browser(
     }
 
     fun browseForMe(query: String) {
-        val privately = incognitoState.value
+        val privately = incognito.value
         searchState.value = null
         reading.browseForMe(query, privately)
     }
@@ -409,7 +425,7 @@ class Browser(
     }
 
     fun toggleSearchIncognito() {
-        incognitoState.value = !incognitoState.value
+        setIncognito(!incognito.value)
     }
 
     fun submit(text: String): Boolean {
@@ -423,11 +439,11 @@ class Browser(
     }
 
     fun go(url: String, origin: TabOrigin = TabOrigin.TYPED) {
-        if (origin == TabOrigin.SEARCH) NativeTelemetry.countPublic(Counted.Searches, incognitoState.value)
+        if (origin == TabOrigin.SEARCH) NativeTelemetry.countPublic(Counted.Searches, incognito.value)
         val session = searchState.value
         val edits = session?.editsTabId?.let(::tab)
         searchState.value = null
-        if (edits != null && edits.isPrivate == incognitoState.value) {
+        if (edits != null && edits.isPrivate == incognito.value) {
             val page = engine.existing(edits.id)
             if (page != null) {
                 page.load(url)
@@ -435,7 +451,7 @@ class Browser(
                 return
             }
         }
-        openTab(url, origin, incognitoState.value)
+        openTab(url, origin, incognito.value)
     }
 
     fun switchToTab(id: String) {
@@ -443,11 +459,21 @@ class Browser(
         showTab(id)
     }
 
-    fun openTab(url: String, origin: TabOrigin, isPrivate: Boolean, select: Boolean = true, after: String? = store.snapshot.value.selectedId, spaceId: String? = null): String? {
+    fun openTab(
+        url: String,
+        origin: TabOrigin,
+        isPrivate: Boolean,
+        select: Boolean = true,
+        after: String? = store.snapshot.value.selectedId,
+        spaceId: String? = null,
+        title: String? = null,
+        savedState: ByteArray? = null,
+    ): String? {
+        if (!incognitoGate.admits(isPrivate)) return null
         val insertAfter = if (!isPrivate && tab(after)?.isPrivate == true) null else after
         val request = OpenRequest(
             url = url,
-            title = null,
+            title = title,
             origin = origin,
             isPrivate = isPrivate,
             after = insertAfter,
@@ -460,9 +486,15 @@ class Browser(
         val opened = change.opened ?: return null
         NativeTelemetry.countPublic(Counted.TabsOpened, opened.isPrivate)
         val kind = if (origin == TabOrigin.LINK) VisitKind.Link else VisitKind.Typed
-        val page = engine.open(opened.id, PageSetup.fresh(url, kind, isPrivate = opened.isPrivate))
+        val setup = if (savedState == null) {
+            PageSetup.fresh(url, kind, isPrivate = opened.isPrivate)
+        } else {
+            PageSetup(url = url, title = title.orEmpty(), isPrivate = opened.isPrivate, savedState = savedState, firstVisit = kind)
+        }
+        val page = engine.open(opened.id, setup)
         watch(page)
-        if (select) showTab(opened.id)
+        if (savedState != null) recordCarriedVisit(opened.id, page, url, title.orEmpty(), transitionOf(kind))
+        if (select) showTab(opened.id) else peekState.value?.let(::keepPeekLive)
         return opened.id
     }
 
@@ -483,6 +515,7 @@ class Browser(
     }
 
     fun closeTab(id: String) {
+        if (peekState.value?.sourceTabId == id) endPeek(lingers = false)
         val wasSelected = store.snapshot.value.selectedId == id
         val tab = tab(id)
         store.apply(TabAction.Close(id))
@@ -496,24 +529,28 @@ class Browser(
     }
 
     fun closeAll() {
-        val privately = incognitoState.value
+        val privately = incognito.value
         val ids = visibleTabs(privately).map { it.id }
         store.apply(if (privately) TabAction.CloseAllPrivate else TabAction.CloseAll)
         ids.forEach { forgetPage(it); pictures.forget(it) }
         if (privately) {
-            downloads.forgetPrivate()
-            reading.privateBrowsingEnded()
-            incognitoState.value = false
+            clearPrivateSession()
+            setIncognito(false)
         }
+    }
+
+    private fun clearPrivateSession() {
+        clearPrivateSessionState(downloads.prompts, NightShadeController.of(store))
+        com.ardia.android.ui.FaviconCache.privateBrowsingEnded()
+        reading.privateBrowsingEnded()
     }
 
     fun closeIncognito() {
         val ids = store.snapshot.value.privates.map { it.id }
         store.apply(TabAction.CloseAllPrivate)
         ids.forEach { forgetPage(it); pictures.forget(it) }
-        downloads.forgetPrivate()
-        reading.privateBrowsingEnded()
-        incognitoState.value = false
+        clearPrivateSession()
+        setIncognito(false)
         if (surfaceState.value == Surface.Browsing) showDeck()
     }
 
@@ -549,15 +586,16 @@ class Browser(
     private val frozenSwipeState = MutableStateFlow<List<String>?>(null)
     val frozenSwipe = frozenSwipeState.asStateFlow()
 
-    fun swipeLine(privately: Boolean): List<Tab> {
-        val snapshot = store.snapshot.value
-        val live = runCatching { store.tabs.deckOrder() }.getOrDefault(snapshot.open + snapshot.privates).filter { it.isPrivate == privately }
-        return SwipeLine.frozen(live, frozenSwipeState.value) { it.id }
-    }
+    fun swipeLine(privately: Boolean): List<Tab> =
+        SwipeLine.frozen(visibleTabs(privately), frozenSwipeState.value) { it.id }
 
     fun warmTab(id: String) {
         if (engine.existing(id)?.state?.value?.isLive == true || !warming.add(id)) return
         val tab = tab(id) ?: run {
+            warming.remove(id)
+            return
+        }
+        if (tab.isPrivate && !engine.separatesPrivatePages) {
             warming.remove(id)
             return
         }
@@ -597,9 +635,9 @@ class Browser(
         return if (index < 0) null else line.getOrNull(index + delta)
     }
 
-    fun back(): Boolean {
+    fun back(openDeckTab: (Tab) -> Unit = { showTab(it.id) }): Boolean {
         if (NativePictureInPicture.isFullscreenShowing) {
-            val active = shownPageState.value?.fullscreen?.value
+            val active = shownPageState.value?.fullscreen?.value ?: peekState.value?.page?.fullscreen?.value
             if (active != null) active.exit() else NativePictureInPicture.hideFullscreen("back")
             return true
         }
@@ -610,6 +648,10 @@ class Browser(
         }
         if (linkMenuState.value != null) {
             linkMenuState.value = null
+            return true
+        }
+        if (peekState.value != null) {
+            closePeek()
             return true
         }
         if (pageMenuState.value) {
@@ -635,7 +677,7 @@ class Browser(
         return when (surfaceState.value) {
             Surface.Deck -> {
                 val selected = selectedTab.value
-                if (selected != null && selected.isPrivate == incognitoState.value) showTab(selected.id) else showStart()
+                if (selected != null && selected.isPrivate == incognito.value) openDeckTab(selected) else showStart()
                 true
             }
             Surface.Browsing -> {
@@ -680,7 +722,7 @@ class Browser(
     }
 
     fun openLibrary(section: LibrarySection) {
-        if (libraryState.value == null) NativeTelemetry.countPublic(Counted.LibraryOpened, incognitoState.value)
+        if (libraryState.value == null) NativeTelemetry.countPublic(Counted.LibraryOpened, incognito.value)
         pageMenuState.value = false
         libraryState.value = section
     }
@@ -722,34 +764,56 @@ class Browser(
         }
     }
 
-    suspend fun clearBrowsingData(fromMs: Long?, history: Boolean, cookies: Boolean, cache: Boolean) {
-        if (history) {
-            runCatching {
-                if (fromMs == null) store.history.clear() else store.history.deleteRange(fromMs, System.currentTimeMillis())
-            }
-        }
+    suspend fun clearBrowsingData(fromMs: Long?, history: Boolean, cookies: Boolean, cache: Boolean): Boolean {
+        val historyGone = !history || runCatching {
+            if (fromMs == null) store.history.clear() else store.history.deleteRange(fromMs, System.currentTimeMillis())
+        }.isSuccess
         val kinds = buildSet {
             if (cookies) add(WebsiteDataKind.CookiesAndSiteData)
             if (cache) add(WebsiteDataKind.Cache)
         }
-        if (kinds.isNotEmpty()) runCatching { engine.clearWebsiteData(kinds) }
+        val siteDataGone = kinds.isEmpty() || runCatching { engine.clearWebsiteData(kinds) }.isSuccess
+        val iconsGone = !cache || com.ardia.android.ui.FaviconCache.clear()
+        return historyGone && siteDataGone && iconsGone
     }
 
+    private val exitClear = ExitClear(
+        enabled = { store.flag(SettingKey.CLEAR_DATA_ON_EXIT) },
+        pending = { store.flag(SettingKey.CLEAR_DATA_ON_EXIT_PENDING) },
+        mark = { store.setFlag(SettingKey.CLEAR_DATA_ON_EXIT_PENDING, it) },
+        clear = ::forgetEverything,
+    )
+
+    fun becameActive() = exitClear.becameActive()
+
+    fun setClearsDataOnExit(on: Boolean) {
+        store.setFlag(SettingKey.CLEAR_DATA_ON_EXIT, on)
+        exitClear.changed(store.flag(SettingKey.CLEAR_DATA_ON_EXIT))
+    }
+
+    suspend fun clearLeftFromLastSession() = exitClear.launched()
+
     suspend fun clearOnLeaving() {
-        if (!store.flag(SettingKey.CLEAR_DATA_ON_EXIT)) return
-        NativeTelemetry.count(Counted.DataClearedOnLeaving)
+        if (store.flag(SettingKey.CLEAR_DATA_ON_EXIT)) NativeTelemetry.count(Counted.DataClearedOnLeaving)
+        exitClear.left()
+    }
+
+    private suspend fun forgetEverything(): Boolean {
+        endPeek(lingers = false)
         reading.closeResearch()
         reading.closeReader()
         reading.closeSummary()
         val ids = (store.snapshot.value.open + store.snapshot.value.privates).map { it.id }
-        store.apply(TabAction.ForgetAll)
+        val tabsGone = store.apply(TabAction.ForgetAll) != null
         ids.forEach { forgetPage(it); pictures.forget(it) }
-        clearBrowsingData(null, history = true, cookies = true, cache = true)
         surfaceState.value = Surface.Start
         searchState.value = null
         libraryState.value = null
         settingsState.value = false
         archiveState.value = false
+        val picturesGone = pictures.clear()
+        val dataGone = clearBrowsingData(null, history = true, cookies = true, cache = true)
+        return tabsGone && picturesGone && dataGone
     }
 
     fun persistShown() {
@@ -766,8 +830,10 @@ class Browser(
     private fun capture(page: Page) {
         val id = page.id
         scope.launch {
-            val shot = runCatching { page.snapshot(Page.SNAPSHOT_WIDTH, true) }.getOrNull() ?: return@launch
-            val file = pictures.save(id, shot.bitmap) ?: return@launch
+            val started = pictures.imageGeneration
+            val width = TabPictures.captureWidth(page.view.value)
+            val shot = runCatching { page.snapshot(width, true) }.getOrNull() ?: return@launch
+            val file = pictures.save(id, shot.bitmap, started) ?: return@launch
             if (tab(id)?.snapshotFile != file) patch(id, TabPatch(url = null, title = null, faviconUrl = null, themeColor = null, snapshotFile = file, pinnedKey = null))
         }
     }
@@ -792,17 +858,7 @@ class Browser(
             launch {
                 page.events.collect { event -> handle(id, page, event) }
             }
-            launch {
-                var shown: FullscreenVideo? = null
-                page.fullscreen.drop(1).collect { video ->
-                    if (video != null) {
-                        NativePictureInPicture.showFullscreen(hostActivity?.get(), video, id)
-                        shown = video
-                    } else {
-                        NativePictureInPicture.endFullscreen(shown, "the page left fullscreen")
-                    }
-                }
-            }
+            launch { followFullscreen(id, page) }
             launch {
                 var previousIcon: String? = null
                 var icon: String? = null
@@ -817,6 +873,18 @@ class Browser(
                         }
                         describe(id, page, title, icon, theme)
                     }
+            }
+        }
+    }
+
+    private suspend fun followFullscreen(id: String, page: Page) {
+        var shown: FullscreenVideo? = null
+        page.fullscreen.drop(1).collect { video ->
+            if (video != null) {
+                NativePictureInPicture.showFullscreen(hostActivity?.get(), video, id)
+                shown = video
+            } else {
+                NativePictureInPicture.endFullscreen(shown, "the page left fullscreen")
             }
         }
     }
@@ -850,7 +918,7 @@ class Browser(
             }
             is PageEvent.OpenWindow -> openPopup(page, event.popup)
             is PageEvent.Download -> downloads.ask(event.download)
-            is PageEvent.LongPress -> linkMenuState.value = LinkMenu(id, event.target)
+            is PageEvent.LongPress -> linkMenuState.value = LinkMenu(id, event.target, page.isPrivate)
             PageEvent.CloseRequested -> closeTab(id)
             is PageEvent.ExternalAppMissing -> notice("No app can open this link")
             is PageEvent.ProcessEnded -> Log.w(TAG, "page $id process ended: ${event.outcome}")
@@ -871,19 +939,21 @@ class Browser(
             canGoForward = state.canGoForward,
             committedMs = System.currentTimeMillis(),
         )
-        scope.launch {
+        scope.launch(commitDispatcher) {
             try {
                 store.tabs.commitNavigation(commit)
-                store.refreshTabs()
             } catch (error: CoreException) {
                 Log.w(TAG, "commitNavigation failed: $error")
             }
         }
     }
 
+    private val commitDispatcher = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
+
     private fun openPopup(opener: Page, popup: PopupRequest) {
         val url = popup.url ?: "about:blank"
-        val request = OpenRequest(url, null, TabOrigin.LINK, opener.isPrivate, opener.id, true, null, null, null)
+        val after = LinkPeek.popupParent(opener.id, peekState.value?.takeIf { it.id == opener.id }?.sourceTabId)
+        val request = OpenRequest(url, null, TabOrigin.LINK, opener.isPrivate, after, true, null, null, null)
         val change = store.apply(TabAction.Open(request)) ?: return
         val opened = change.opened ?: return
         val page = runCatching { engine.openPopup(opened.id, popup) }.getOrNull() ?: run {
@@ -899,6 +969,104 @@ class Browser(
         linkMenuState.value = null
         val id = openTab(url, TabOrigin.LINK, privately, select = !background)
         if (background && id != null) notice(if (privately) "Opened in a new Incognito tab" else "Opened in a new tab")
+    }
+
+    fun peekLink(menu: LinkMenu, url: String) {
+        linkMenuState.value = null
+        val source = tab(menu.tabId) ?: return
+        if (!LinkPeek.opens(source.id, store.snapshot.value.selectedId, surfaceState.value == Surface.Browsing)) return
+        val checked = runCatching { validateExternalUrl(url, UrlSource.PAGE).url }.getOrNull()
+        if (checked == null) {
+            notice("Couldn’t peek this link")
+            return
+        }
+        endPeek(lingers = false)
+        val id = LinkPeek.ID_PREFIX + UUID.randomUUID()
+        val page = runCatching { engine.open(id, PageSetup.fresh(checked, VisitKind.Link, isPrivate = source.isPrivate)) }.getOrNull()
+        if (page == null) {
+            notice("Couldn’t peek this link")
+            return
+        }
+        watchPeek(page)
+        peekState.value = Peek(id, source.id, source.isPrivate, checked, page)
+        engine.show(id)
+    }
+
+    fun closePeek() {
+        endPeek(lingers = true)
+    }
+
+    fun openPeekAsTab() {
+        val peek = peekState.value ?: return
+        val state = peek.page.state.value
+        val promotion = LinkPeek.promotion(peek.url, peek.sourceTabId, peek.isPrivate, state.url, state.title)
+        val saved = peek.page.saveState()
+        peekState.value = null
+        val id = runCatching {
+            openTab(promotion.url, TabOrigin.LINK, promotion.isPrivate, select = true, after = promotion.after, title = promotion.title, savedState = saved)
+        }.getOrNull()
+        forgetPage(peek.id)
+        if (id == null) {
+            notice("Couldn’t open this page in a tab")
+            reshowAfterPeek(peek)
+        }
+    }
+
+    private fun endPeek(lingers: Boolean) {
+        val peek = peekState.value ?: return
+        peekState.value = null
+        watches.remove(peek.id)?.cancel()
+        if (lingers) {
+            scope.launch {
+                delay(LinkPeek.LINGER_MILLIS)
+                forgetPage(peek.id)
+            }
+            reshowAfterPeek(peek)
+        } else {
+            forgetPage(peek.id)
+        }
+    }
+
+    private fun reshowAfterPeek(peek: Peek) {
+        if (surfaceState.value != Surface.Browsing || store.snapshot.value.selectedId != peek.sourceTabId) return
+        val page = shownPageState.value?.takeIf { it.id == peek.sourceTabId } ?: return
+        if (engine.existing(page.id) == null) return
+        engine.open(page.id, PageSetup(url = page.state.value.url, isPrivate = page.isPrivate))
+        engine.show(page.id)
+    }
+
+    private fun keepPeekLive(peek: Peek) {
+        val source = engine.existing(peek.sourceTabId)?.takeIf { it.state.value.isLive }
+        source?.let { engine.open(it.id, PageSetup(url = it.state.value.url, isPrivate = it.isPrivate)) }
+        engine.open(peek.id, PageSetup(url = peek.url, isPrivate = peek.isPrivate))
+    }
+
+    private fun watchPeek(page: Page) {
+        val id = page.id
+        watches.remove(id)?.cancel()
+        watches[id] = scope.launch {
+            launch { page.events.collect { event -> handlePeek(page, event) } }
+            launch { followFullscreen(id, page) }
+        }
+    }
+
+    private fun handlePeek(page: Page, event: PageEvent) {
+        when (event) {
+            is PageEvent.Visited -> Unit
+            is PageEvent.OpenWindow -> openPopup(page, event.popup)
+            is PageEvent.Download -> downloads.ask(event.download)
+            is PageEvent.LongPress -> linkMenuState.value = LinkMenu(page.id, event.target, page.isPrivate, inPeek = true)
+            PageEvent.CloseRequested -> if (peekState.value?.id == page.id) closePeek()
+            is PageEvent.ExternalAppMissing -> notice("No app can open this link")
+            is PageEvent.ProcessEnded -> Log.w(TAG, "peek ${page.id} process ended: ${event.outcome}")
+        }
+    }
+
+    private fun recordCarriedVisit(id: String, page: Page, url: String, title: String, transition: Transition) {
+        val navigation = (navigations[id] ?: 0L) + 1
+        navigations[id] = navigation
+        committed[id] = url
+        commit(id, page, navigation, url, title, transition)
     }
 
     fun openExternally(url: String) {
@@ -931,6 +1099,14 @@ internal fun storableFaviconUrl(url: String?): String? {
 
 private fun isBidiControl(c: Char): Boolean =
     c == '\u061C' || c == '\u200E' || c == '\u200F' || c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
+
+internal fun clearPrivateSessionState(prompts: PendingDownloads, shade: NightShadeController) {
+    prompts.dropWhere { it.isPrivate }
+    shade.privateBrowsingEnded()
+}
+
+internal fun TabsSnapshot.visibleTabs(privately: Boolean, deckOrder: () -> List<Tab>): List<Tab> =
+    runCatching { deckOrder() }.getOrElse { if (privately) privates else open }.filter { it.isPrivate == privately }
 
 fun TabsSnapshot.selected(): Tab? = selectedId?.let { id -> open.firstOrNull { it.id == id } ?: privates.firstOrNull { it.id == id } }
 

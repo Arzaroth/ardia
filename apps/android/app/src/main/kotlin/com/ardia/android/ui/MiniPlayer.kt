@@ -183,7 +183,7 @@ private fun MiniPlayerCard(browser: Browser, media: PageMediaSessionItem, skipSe
         modifier = Modifier.fillMaxWidth().height(MiniPlayerSize.height),
         shape = CircleShape,
         color = scheme.surfaceContainer,
-        shadowElevation = 3.dp,
+        shadowElevation = 2.dp,
     ) {
         BoxWithConstraints {
             val lead = MiniPlayerSize.inset + MiniPlayerSize.art + 10.dp + MiniPlayerSize.titleRoom * fontScale + 4.dp + 6.dp
@@ -244,7 +244,7 @@ fun MiniPlayerBeside(browser: Browser, view: MiniPlayerView, visible: Boolean) {
                 modifier = Modifier.width(MiniPlayerSize.besideWidth).height(Bar.pillHeight),
                 shape = CircleShape,
                 color = scheme.surfaceContainer,
-                shadowElevation = 3.dp,
+                shadowElevation = 2.dp,
             ) {
                 Row(Modifier.fillMaxHeight().padding(start = (Bar.pillHeight - MiniPlayerSize.besideArt) / 2, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -273,15 +273,16 @@ fun MiniPlayerBeside(browser: Browser, view: MiniPlayerView, visible: Boolean) {
 private fun Artwork(media: PageMediaSessionItem, tab: Tab?, size: Dp, shape: Shape) {
     val scheme = MaterialTheme.colorScheme
     val art = MiniPlayerRules.artwork(media)
-    var image by remember(art) { mutableStateOf<ImageBitmap?>(art?.let(FaviconCache::cached)) }
+    val isPrivate = tab?.isPrivate != false
     val longestSide = with(LocalDensity.current) { size.roundToPx() * 2 }
-    LaunchedEffect(art) { if (art != null && image == null) image = FaviconCache.load(art, longestSide) }
+    var image by remember(art, longestSide, isPrivate) { mutableStateOf<ImageBitmap?>(art?.let { FaviconCache.cached(it, longestSide, isPrivate) }) }
+    LaunchedEffect(art, longestSide, isPrivate) { if (art != null && image == null) image = FaviconCache.load(art, longestSide, isPrivate) }
     Box(Modifier.size(size).clip(shape).background(scheme.onSurface.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
         val shown = image
         if (shown != null) {
             Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(size))
         } else {
-            Favicon(tab?.faviconUrl, tab?.url, size * 0.55f)
+            Favicon(tab?.faviconUrl, tab?.url, size * 0.55f, isPrivate = isPrivate)
         }
     }
 }

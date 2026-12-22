@@ -45,10 +45,10 @@
 #include "ardia/linux/ac_linux_credential_service.h"
 #include "ardia/linux/ac_linux_credentials.h"
 #include "ardia/linux/ac_linux_live_service.h"
-#include "ardia/linux/ac_linux_search_engines.h"
 #include "ardia/linux/ac_linux_sync_service.h"
 #include "ardia/linux/ac_linux_desktop_core.h"
 #include "ardia/desktop/ac_desktop_platform.h"
+#include "ardia/desktop/ac_desktop_search_engines.h"
 #include "ardia/linux/ac_linux_hardware.h"
 #include "ardia/linux/ac_linux_dialog_views.h"
 #include "ardia/linux/ac_linux_document_service.h"
@@ -93,6 +93,7 @@
 #include "ardia/linux/ac_linux_private_services.h"
 #include "ardia/linux/ac_linux_profile_service.h"
 #include "ardia/linux/ac_linux_profiles.h"
+#include "chrome/browser/ardia/ac_page_commands.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "chrome/browser/ardia/ac_load_signals.h"
 #include "ardia/core/ac_launch_switches.h"
@@ -192,6 +193,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/unload_controller.h"
@@ -4919,7 +4921,9 @@ void DeliverOpenUrls() {
   }
   if (!chosen) return;
   base::ListValue urls;
-  for (std::string& url : ardia::TakeLinuxOpenUrls()) urls.Append(std::move(url));
+  for (auto& batch : ardia::TakeLinuxOpenUrls()) {
+    for (auto& url : batch.urls) urls.Append(std::move(url));
+  }
   if (urls.empty()) return;
   chosen->Event("ArdiaShell", "onOpenURLs", base::Value(base::DictValue().Set("urls", std::move(urls))));
 }
@@ -5775,7 +5779,10 @@ void ShellHostView::LayoutPane(TabBinding* binding) {
     page->SetVisible(true);
     owner_view->GetActiveContentsWebView()->SetWebContents(nullptr);
     page->SetWebContents(contents);
-    if (!attached) page->SyncClipLayout();
+    if (!attached) {
+      page->SyncClipLayout();
+      ardia::RefreshWebModalDialogs(contents);
+    }
     ClipPaneView(binding, page);
     ardiacore::NoteTabInShownSlot(contents);
   } else {
@@ -5963,6 +5970,7 @@ void ShellHostView::ReattachViewports() {
       if (focused) focus->ClearFocus();
       page->SetWebContents(nullptr);
       page->SetWebContents(contents);
+      ardia::RefreshWebModalDialogs(contents);
       if (focused) binding->FocusFromHost();
     }
     if (binding->devtools_viewport()) LayoutPane(binding.get());
@@ -6561,7 +6569,8 @@ void ShellHostView::TabCommand(
     if (values.empty() || !values[0].is_bool()) {
       return std::move(done).Run(false, base::Value("setMuted requires a boolean"));
     }
-    contents->SetAudioMuted(values[0].GetBool());
+    SetTabAudioMuted(contents, values[0].GetBool(), TabMutedReason::kAudioIndicator,
+                     std::string());
   } else if (command == "zoomStep") {
     if (!binding->page() || !binding->page()->ZoomStep(values)) {
       return std::move(done).Run(false, base::Value("zoomStep requires -1, 0 or 1 on a live page"));
@@ -8319,7 +8328,7 @@ void ShellHostView::Invoke(
     return std::move(done).Run(true, base::Value());
   }
   if (method == "search.setEngineName") {
-    const std::optional<std::string> error = ardiacore::SetLinuxDefaultSearchEngine(
+    const std::optional<std::string> error = ardia::desktop::SetDesktopDefaultSearchEngine(
         ArgumentString(values, 0), ArgumentString(values, 1), ArgumentString(values, 2));
     if (error) return std::move(done).Run(false, base::Value(*error));
     return std::move(done).Run(true, base::Value());

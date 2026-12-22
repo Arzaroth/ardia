@@ -40,7 +40,7 @@ struct CoreClientTests {
         let opened = try #require(change.opened)
         #expect(change.selectedId == opened.id)
         #expect(client.tabs.snapshot().open.map(\.url) == ["https://example.com/"])
-        #expect(await events.next() == .tabsChanged(revision: change.revision))
+        #expect(await events.next() == .tabsChanged(revision: change.revision, change: nil))
         try await client.close()
         #expect(await events.next() == nil)
     }
@@ -202,11 +202,11 @@ struct SyncTests {
         let entropy = try syncGenerateEntropy()
         let folder = try syncFolderAt(directory: shared.path(percentEncoded: false))
         let store = try syncStoreAt(directory: local.path(percentEncoded: false))
-        #expect(syncCheckFolder(entropy: entropy, folder: folder) == .noSyncData)
+        #expect(syncCheckFolder(secret: entropy, folder: folder) == .noSyncData)
         let device = try syncNewDeviceId()
         try syncPrepareFresh(store: store, deviceId: device, ghosts: [])
         let started = try await client.startSync(
-            SyncStart(deviceId: device, entropy: entropy, folderIdentity: "file:///shared/", chainSeen: false),
+            SyncStart(deviceId: device, secret: entropy, folderIdentity: "file:///shared/", chainSeen: false),
             folder: folder,
             store: store
         )

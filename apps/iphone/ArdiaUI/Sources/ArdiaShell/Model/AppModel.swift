@@ -13,6 +13,7 @@ public final class AppModel {
   public private(set) var tabs: CoreTabsSnapshot
   public private(set) var scenePhase: ScenePhase = .inactive
   public private(set) var memoryWarnings = 0
+  public private(set) var pageReveals = 0
   public private(set) var openedAsDefaultBrowser = false
   public private(set) var heldLink: ReceivedLink?
   public private(set) var lastRefusal: LinkRefusal?
@@ -26,9 +27,11 @@ public final class AppModel {
   public var chosenLook: SpaceLook?
   public var macLook: SpaceLook?
   public var preferredDark: Bool?
+  public var appIconPreviewName = "AppIconPreview-default"
   public var spaceLook: SpaceLook { chosenLook ?? macLook ?? syncedLook }
   public var isIncognito = false
-  public var isSearchClosing = false
+  public private(set) var isSearchClosing = false
+  public private(set) var searchEpoch = 0
   public var onboardingStep: Int?
   public private(set) var outboxWaiting: UInt32 = 0
   public private(set) var presentationOrigin: PresentationOrigin?
@@ -41,11 +44,13 @@ public final class AppModel {
   @ObservationIgnored private var recentOpens = RecentOpens()
   @ObservationIgnored var pinnedTabs = PinnedTabs()
   @ObservationIgnored private var hydrationPending = true
+  @ObservationIgnored private var launchLinks: [ReceivedLink] = []
   @ObservationIgnored private var linkEpoch = 0
   @ObservationIgnored private var restoredSurface: Surface?
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
   @ObservationIgnored public var pageCommands: (any PageCommands)?
   @ObservationIgnored public var isSyncEnabled: () -> Bool = { false }
+  @ObservationIgnored public var makeSettingsSearch: () -> (any SettingsSearching)? = { nil }
   @ObservationIgnored public var canSearchByVoice: () -> Bool = { true }
   @ObservationIgnored public var restoreArchivedTab: (String) -> Bool = { _ in false }
   @ObservationIgnored public var airTraffic: AirTrafficStore?
@@ -108,16 +113,34 @@ public final class AppModel {
     presentationOrigin?.presentation == presentation ? presentationOrigin?.source : nil
   }
 
+  public func revealSelectedPage() {
+    pageReveals += 1
+  }
+
+  public func beginSearchClose() -> Int {
+    isSearchClosing = true
+    return searchEpoch
+  }
+
+  public func finishSearchClose(_ epoch: Int) {
+    guard isSearchClosing, epoch == searchEpoch else { return }
+    send(.closeSearch)
+  }
+
   public func send(_ event: ShellEvent) {
     let wasOnboarding = shell.isOnboarding
     var next = shell
     next.handle(event)
     if next != shell { shell = next }
-    if isSearchClosing, shell.search == nil || event.opensSearch { isSearchClosing = false }
+    if isSearchClosing, shell.search == nil || event.opensSearch {
+      isSearchClosing = false
+      searchEpoch += 1
+    }
     if event.endsPresentation, let origin = presentationOrigin, !origin.isShowing(in: shell) { presentationOrigin = nil }
     if wasOnboarding, !shell.isOnboarding, let held = heldLink {
       heldLink = nil
-      perform(held)
+      launchLinks.removeAll()
+      dispatch(held)
     }
   }
 
@@ -188,10 +211,18 @@ public final class AppModel {
       if shell.isOnboarding, !received.link.isInbox {
         heldLink = received
       } else {
-        perform(received)
+        dispatch(received)
       }
       return result
     }
+  }
+
+  private func dispatch(_ received: ReceivedLink) {
+    if !received.link.isInbox, !launchLinks.isEmpty || (received.needsOpenCore && core.isOpening) {
+      launchLinks.append(received)
+      return
+    }
+    perform(received)
   }
 
   private func perform(_ received: ReceivedLink) {
@@ -213,6 +244,7 @@ public final class AppModel {
       send(.dismissAll)
       openRouted(url)
     case .tab(let id):
+      if hydrationPending { refreshTabs() }
       openTab(id: id, origin: received.origin)
     case .macTabs:
       send(isSyncEnabled() ? .present(.spaces) : .present(.settings(page: "sync")))
@@ -220,6 +252,10 @@ public final class AppModel {
       send(.closeSearch)
       send(.present(.library(.downloads)))
     case .inbox:
+      guard received.origin.actsForThePerson else {
+        lastRefusal = .badParameter
+        return
+      }
       let epoch = linkEpoch
       let received = now()
       ingestOutbox { [weak self] report in
@@ -279,6 +315,10 @@ public final class AppModel {
       isIncognito = open.isPrivate
       send(.dismissAll)
       selectTab(id: id)
+      return
+    }
+    guard origin.actsForThePerson else {
+      lastRefusal = .badParameter
       return
     }
     guard restoreArchivedTab(id) else { return }
@@ -353,6 +393,7 @@ public final class AppModel {
     case .tabsChanged(let revision):
       if hydrationPending || revision > tabs.revision { refreshTabs() }
     case .storageProblem(let code):
+      if !core.isOpening, !launchLinks.isEmpty { hydrate() }
       toasts.show(.storageProblem(code))
     case .outboxWaiting(let count):
       outboxWaiting = count
@@ -363,8 +404,17 @@ public final class AppModel {
 
   private func hydrate() {
     let opening = core.isOpening
-    defer { if !opening { stopAwaitingHydration() } }
     reloadTabs()
+    if !opening {
+      stopAwaitingHydration()
+      let links = launchLinks
+      launchLinks.removeAll()
+      if shell.isOnboarding {
+        heldLink = heldLink ?? links.last
+      } else {
+        links.forEach(perform)
+      }
+    }
     guard hydrationPending, tabs.revision > 0 || !tabs.tabs.isEmpty else { return }
     hydrationPending = false
     let wanted = restoredSurface ?? (tabs.selected?.hasPage == true ? .browsing : .start)

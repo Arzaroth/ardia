@@ -15,10 +15,10 @@ const demoSrc = `${base}/demo/?embed`;
       <Plate hour="morning" sun={{ x: 0.84, y: 0.16 }} still class="showcase-plate">
         <div class="demo" data-demo style={`--demo-ratio: ${windowShot.width} / ${windowShot.height}`}>
           <p class="label demo-cue">
-            <span>Not a screenshot.</span>
+            <span>Try the sidebar.</span>
             <span class="demo-cue-swap">
-              <span class="demo-nudge"><span class="go-on">Go on, </span><span class="by-pointer">click</span><span class="by-touch">tap</span> a tab</span>
-              <span class="demo-told" aria-hidden="true">Told you.</span>
+              <span class="demo-nudge"><span class="by-pointer">Click</span><span class="by-touch">Tap</span> a tab</span>
+              <span class="demo-told" aria-hidden="true">Try Split View.</span>
             </span>
           </p>
           <div class="demo-poster" data-demo-poster>
@@ -33,7 +33,7 @@ const demoSrc = `${base}/demo/?embed`;
               class="demo-frame"
               src={fullPage ? demoSrc : undefined}
               data-src={fullPage ? undefined : demoSrc}
-              title="Ardia, live: try the sidebar, split view and the command bar"
+              title="Interactive Ardia demo with tabs, Split View and the command bar"
               allow="clipboard-write; fullscreen"
               loading={fullPage ? "eager" : "lazy"}></iframe>
           </div>
@@ -41,12 +41,12 @@ const demoSrc = `${base}/demo/?embed`;
       </Plate>
       <div class="demo-controls" data-demo-controls hidden>
         <div class="demo-actions">
-          <a class="btn demo-action" href={`${base}/demo/`} data-liquid-glass="light">Open full screen</a>
+          <a class="btn demo-action" href={`${base}/demo/`} data-frost="paper">Open full screen</a>
         </div>
       </div>
     </figure>
     <aside class="band" aria-label="Download" data-download-band hidden>
-      <p class="band-line poster"><span data-band-lead>Done clicking around? </span><span>Get the app.</span></p>
+      <p class="band-line poster"><span data-band-lead>Keep your tabs close. </span><span>Get Ardia.</span></p>
       <DownloadButton location="office-band" />
     </aside>
   </div>
@@ -147,11 +147,6 @@ const demoSrc = `${base}/demo/?embed`;
       display: none;
     }
   }
-  @media (max-width: 400px) {
-    .go-on {
-      display: none;
-    }
-  }
   .showcase :global(.showcase-plate) {
     padding-top: clamp(50px, 6.5%, 78px);
   }
@@ -214,7 +209,6 @@ const demoSrc = `${base}/demo/?embed`;
   }
   .demo-action {
     --h: 44px;
-    --btn-bg: transparent;
     --btn-fg: var(--ink);
     --btn-wipe: color-mix(in srgb, var(--ink) 10%, transparent);
     box-shadow: inset 0 0 0 1.5px var(--ink);
@@ -222,10 +216,6 @@ const demoSrc = `${base}/demo/?embed`;
     cursor: pointer;
     border: 0;
     text-decoration: none;
-  }
-  .demo-action[data-lg-ready] {
-    --btn-bg: transparent;
-    box-shadow: 0 8px 22px rgb(22 19 15 / 0.14);
   }
   .demo-action:focus-visible {
     outline: 2px solid var(--accent);

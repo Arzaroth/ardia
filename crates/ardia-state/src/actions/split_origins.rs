@@ -28,23 +28,27 @@ impl Tx<'_> {
         {
             return None;
         }
-        let mut group_ids: Vec<GroupId> = Vec::new();
-        if let Some(inner) = self.s.group_of(tab_id.as_str()) {
-            let mut chain = groups::ancestors(&self.s.groups, inner.id.as_str());
-            chain.reverse();
-            chain.push(inner.id.clone());
-            group_ids = chain;
-        }
         let lead_row = lead.pin.as_ref().is_some_and(TabPin::is_row);
         let tab_row = tab.pin.as_ref().is_some_and(TabPin::is_row);
         let lead_group = (!lead_row)
             .then(|| self.s.group_of(anchor.as_str()).map(|g| &g.id))
             .flatten();
-        let tab_group = group_ids.last();
+        let tab_group = self.s.group_of(tab_id.as_str()).map(|g| &g.id);
         let same_lane =
             (lead_row && tab_row) || (!lead_row && tab.pin.is_none() && lead_group == tab_group);
         if same_lane {
             return None;
+        }
+        self.pane_origin_snapshot(tab_id)
+    }
+
+    pub(super) fn pane_origin_snapshot(&self, tab_id: &TabId) -> Option<PaneOrigin> {
+        let tab = self.s.tabs.get(tab_id)?;
+        let mut group_ids: Vec<GroupId> = Vec::new();
+        if let Some(inner) = self.s.group_of(tab_id.as_str()) {
+            group_ids = groups::ancestors(&self.s.groups, inner.id.as_str());
+            group_ids.reverse();
+            group_ids.push(inner.id.clone());
         }
         let w = self.s.windows.get(&tab.window_id)?;
         let index = w.tab_ids.iter().position(|t| t == tab_id)?;
@@ -241,9 +245,17 @@ impl Tx<'_> {
             return false;
         }
         entries.sort_by_key(|(_, origin)| std::cmp::Reverse(origin.index));
-        for (tab_id, origin) in entries {
-            self.restore_single_origin(window, &tab_id, &origin);
+        for (tab_id, origin) in &entries {
+            self.restore_single_origin(window, tab_id, origin);
         }
+        let holding: Vec<GroupId> = self
+            .s
+            .groups
+            .values()
+            .filter(|g| entries.iter().any(|(t, _)| g.tab_ids.contains(t)))
+            .map(|g| g.id.clone())
+            .collect();
+        self.dissolve_lone_groups(&holding);
         self.reorder_window(window);
         true
     }
@@ -258,11 +270,7 @@ impl Tx<'_> {
             origin.pin.clone()
         };
         let pinned_url = pin.as_ref().and_then(|_| {
-            origin
-                .pinned_url
-                .clone()
-                .filter(|u| !u.is_empty())
-                .or_else(|| (!tab.url.is_empty()).then(|| tab.url.clone()))
+            crate::tabs::pins::pin_home_address(origin.pinned_url.as_deref(), &tab.url)
         });
         let pin_key = pin.as_ref().and_then(|_| origin.pin_key.clone());
         if let Some(t) = self.tab_mut(tab_id) {
@@ -276,6 +284,15 @@ impl Tx<'_> {
         let Some(tab) = self.s.tabs.get(tab_id).cloned() else {
             return;
         };
+        if let Some(home) = origin.groups.last()
+            && self
+                .s
+                .group_of(tab_id.as_str())
+                .is_some_and(|g| g.id == home.id)
+        {
+            self.place_restored_tab(window, tab_id, origin, Some(&home.id));
+            return;
+        }
         let left = groups::leave_groups(&self.s.groups, &HashSet::from([tab_id.clone()]));
         if left != *self.s.groups {
             self.set_groups(left);
@@ -290,14 +307,7 @@ impl Tx<'_> {
                     .is_some_and(|g| g.window_id == tab.window_id && g.profile_id == tab.profile_id)
             });
             let target_gid = if existing_at == Some(origin.groups.len() - 1) {
-                let gid = origin.groups[origin.groups.len() - 1].id.clone();
-                if let Some(g) = next.get_mut(&gid)
-                    && !g.tab_ids.contains(tab_id)
-                {
-                    Arc::make_mut(g).tab_ids.push(tab_id.clone());
-                }
-                groups::hold_in_ancestors(&mut next, &gid, std::slice::from_ref(tab_id));
-                gid
+                origin.groups[origin.groups.len() - 1].id.clone()
             } else {
                 let (mut parent_id, start_idx) = match existing_at {
                     Some(k) => (Some(origin.groups[k].id.clone()), k + 1),
@@ -337,24 +347,19 @@ impl Tx<'_> {
                     next.insert(gid.clone(), Arc::new(group));
                     parent_id = Some(gid);
                 }
-                let target_gid = parent_id.expect("at least one origin group");
-                if let Some(g) = next.get_mut(&target_gid)
-                    && !g.tab_ids.contains(tab_id)
-                {
-                    Arc::make_mut(g).tab_ids.push(tab_id.clone());
-                }
-                groups::hold_in_ancestors(&mut next, &target_gid, std::slice::from_ref(tab_id));
-                target_gid
+                parent_id.expect("at least one origin group")
             };
+            if let Some(g) = next.get_mut(&target_gid)
+                && !g.tab_ids.contains(tab_id)
+            {
+                Arc::make_mut(g).tab_ids.push(tab_id.clone());
+            }
+            groups::hold_in_ancestors(&mut next, &target_gid, std::slice::from_ref(tab_id));
             let target_pinned = next.get(&target_gid).is_some_and(|g| g.pinned);
             self.set_groups(next);
             let pinned_url = target_pinned
                 .then(|| {
-                    origin
-                        .pinned_url
-                        .clone()
-                        .filter(|u| !u.is_empty())
-                        .or_else(|| (!tab.url.is_empty()).then(|| tab.url.clone()))
+                    crate::tabs::pins::pin_home_address(origin.pinned_url.as_deref(), &tab.url)
                 })
                 .flatten();
             let pin_key = target_pinned.then(|| origin.pin_key.clone()).flatten();

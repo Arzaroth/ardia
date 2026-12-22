@@ -1,11 +1,16 @@
+mod snapshot;
+
+pub use snapshot::TabSnapshot;
+
 use crate::ids::{ContainerId, ProfileId, TabId, WindowId};
 use crate::json::{self, Fields};
 use crate::macros::string_enum;
 use crate::model::{LiveItem, Millis, PageEngine, TabPage, TabPin, page_from_disk, pin_from_disk};
-use crate::omnibox::url::{app_url_origin, display_host};
+use crate::omnibox::url::{app_url_origin, display_host, strip_trailing_path_slash};
 use ardia_theme::{IconTheme, RgbaColor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use std::sync::Arc;
 
 fn zoom<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let value = Value::deserialize(deserializer)?;
@@ -67,14 +72,18 @@ pub enum SitePrompt {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabLive {
+    pub new_tab_home: Option<crate::new_tab_home::NewTabHome>,
+    pub window_generation: u64,
     pub engine_tab_id: Option<String>,
     pub loading: bool,
     pub progress: f32,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub audible: bool,
+    pub in_use: crate::tab_use::TabUse,
     pub theme_color: Option<RgbaColor>,
     pub icon_theme: Option<IconTheme>,
+    pub favicon_navigation: Option<u64>,
     pub security: SecurityState,
     pub unread_count: u32,
     pub blocked_requests: u32,
@@ -86,7 +95,15 @@ pub struct TabLive {
     pub navigation: Option<String>,
     pub discarded: bool,
     pub opened_by_page: bool,
+    pub opening_started_at: Option<Millis>,
 }
+
+mod compare;
+pub(crate) mod pins;
+pub use pins::{
+    MAX_PINNED_FAVICON_BYTES, MAX_PINNED_FAVICON_HOST_BYTES, PinnedFavicon, pin_address,
+    pin_home_address,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,6 +141,12 @@ pub struct Tab {
     pub tile_letters: Option<String>,
     #[serde(default, deserialize_with = "pinned_url_from_disk")]
     pub pinned_url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "pins::skip_pinned_favicon",
+        deserialize_with = "pins::pinned_favicon_from_disk"
+    )]
+    pub pinned_favicon: Option<Arc<PinnedFavicon>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -181,6 +204,12 @@ pub struct Tab {
         deserialize_with = "json::true_flag"
     )]
     pub chrome_opened: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::duplicate_tabs::OpeningLink::is_current",
+        deserialize_with = "json::lenient"
+    )]
+    pub opening_link: crate::duplicate_tabs::OpeningLink,
     #[serde(default, deserialize_with = "json::millis")]
     pub created_at: Millis,
     #[serde(default, deserialize_with = "json::millis")]
@@ -205,13 +234,14 @@ pub struct Tab {
 }
 
 pub fn same_page_key(a: &str, b: &str) -> bool {
-    fn key(url: &str) -> &str {
+    fn key(url: &str) -> (&str, &str) {
         let page = url.split_once('#').map_or(url, |(page, _)| page);
-        page.strip_suffix('/').unwrap_or(page)
+        let (path, query) = page.split_at(page.find('?').unwrap_or(page.len()));
+        (path.strip_suffix('/').unwrap_or(path), query)
     }
-    let a = key(a);
-    let b = key(b);
-    a == b || crate::omnibox::url::same_page(a, b)
+    let (a_path, a_query) = key(a);
+    let (b_path, b_query) = key(b);
+    a_query == b_query && crate::omnibox::url::same_page(a_path, b_path)
 }
 
 pub fn single_line(text: &str) -> String {
@@ -252,7 +282,7 @@ fn url_label(url: &str) -> String {
         _ => url,
     };
     let rest = rest.strip_prefix("www.").unwrap_or(rest);
-    rest.strip_suffix('/').unwrap_or(rest).to_owned()
+    strip_trailing_path_slash(rest).to_owned()
 }
 
 impl Tab {
@@ -274,6 +304,7 @@ impl Tab {
             url,
             title: _,
             favicon: _,
+            pinned_favicon: _,
             pin,
             muted: _,
             zoom,
@@ -290,6 +321,7 @@ impl Tab {
             pin_key,
             engine,
             chrome_opened,
+            opening_link,
             created_at,
             last_active_at: _,
             restored_at,
@@ -320,6 +352,7 @@ impl Tab {
             && *pin_key == other.pin_key
             && *engine == other.engine
             && *chrome_opened == other.chrome_opened
+            && *opening_link == other.opening_link
             && *created_at == other.created_at
             && *restored_at == other.restored_at
             && *extra == other.extra
@@ -353,6 +386,7 @@ impl Tab {
             custom_icon: None,
             tile_letters: None,
             pinned_url: None,
+            pinned_favicon: None,
             reopen_at_pinned_url: None,
             page,
             opener_id: None,
@@ -363,6 +397,7 @@ impl Tab {
             container_id: None,
             engine: None,
             chrome_opened: false,
+            opening_link: Default::default(),
             created_at: now,
             last_active_at: now,
             restored_at: None,
@@ -372,38 +407,21 @@ impl Tab {
         }
     }
 
+    pub(crate) fn move_to_window(&mut self, window: &WindowId) {
+        if self.window_id != *window {
+            self.window_id = window.clone();
+            self.live.new_tab_home = None;
+            self.live.window_generation += 1;
+        }
+    }
+
     pub(crate) fn move_to_profile(&mut self, profile: ProfileId) {
         if self.profile_id != profile {
             self.profile_id = profile;
             self.container_id = None;
+            self.live.new_tab_home = None;
             self.profile_generation += 1;
         }
-    }
-
-    pub fn apply_snapshot(&mut self, snapshot: TabSnapshot, now: Millis) {
-        self.url = snapshot.url;
-        self.title = snapshot.title;
-        self.favicon = snapshot.favicon;
-        self.pin = snapshot.pin;
-        self.muted = snapshot.muted;
-        self.zoom = snapshot.zoom;
-        self.custom_title = snapshot.custom_title;
-        self.custom_icon = snapshot.custom_icon;
-        self.pinned_url = snapshot.pinned_url;
-        self.engine = snapshot.engine;
-        self.tile_letters = snapshot.tile_letters;
-        self.reopen_at_pinned_url = snapshot.reopen_at_pinned_url;
-        self.profile_id = snapshot.profile_id;
-        self.container_id = snapshot.container_id;
-        if let Some(last) = snapshot.last_active_at {
-            self.last_active_at = last;
-            self.restored_at = Some(now);
-        }
-        self.extra = snapshot.extra;
-    }
-
-    pub fn is_pinned(&self) -> bool {
-        self.pin.is_some()
     }
 
     pub fn is_unloaded(&self) -> bool {
@@ -416,17 +434,6 @@ impl Tab {
 
     pub fn is_incognito(&self) -> bool {
         self.profile_id.is_incognito()
-    }
-
-    pub fn pin_key(&self) -> &str {
-        self.pin_key.as_deref().unwrap_or(self.id.as_str())
-    }
-
-    pub fn pin_home(&self) -> &str {
-        self.pinned_url
-            .as_deref()
-            .filter(|u| !u.is_empty())
-            .unwrap_or(&self.url)
     }
 
     pub fn own_title(&self) -> String {
@@ -505,27 +512,6 @@ impl Tab {
         }
     }
 
-    pub fn snapshot(&self) -> TabSnapshot {
-        TabSnapshot {
-            url: self.url.clone(),
-            title: self.title.clone(),
-            favicon: self.favicon.clone(),
-            pin: self.pin.clone(),
-            muted: self.muted,
-            zoom: self.zoom,
-            custom_title: self.custom_title.clone(),
-            custom_icon: self.custom_icon.clone(),
-            pinned_url: self.pinned_url.clone(),
-            engine: self.engine,
-            tile_letters: self.tile_letters.clone(),
-            reopen_at_pinned_url: self.reopen_at_pinned_url,
-            profile_id: self.profile_id.clone(),
-            container_id: self.container_id.clone(),
-            last_active_at: Some(self.last_active_at),
-            extra: Fields::new(),
-        }
-    }
-
     pub fn row_is_valid(row: &Value) -> bool {
         let Some(fields) = row.as_object() else {
             return false;
@@ -534,73 +520,6 @@ impl Tab {
             && json::own_id(fields.get("windowId"))
             && json::own_id(fields.get("profileId"))
             && json::string(fields.get("url"))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TabSnapshot {
-    #[serde(deserialize_with = "url_from_disk")]
-    pub url: String,
-    #[serde(default, deserialize_with = "json::lenient")]
-    pub title: String,
-    #[serde(default, deserialize_with = "json::lenient")]
-    pub favicon: Option<String>,
-    #[serde(default, deserialize_with = "pin_from_disk")]
-    pub pin: Option<TabPin>,
-    #[serde(default, deserialize_with = "json::lenient")]
-    pub muted: bool,
-    #[serde(
-        default = "one",
-        deserialize_with = "zoom",
-        serialize_with = "json::serialize_f64"
-    )]
-    pub zoom: f64,
-    #[serde(default, deserialize_with = "json::lenient")]
-    pub custom_title: Option<String>,
-    #[serde(default, deserialize_with = "json::lenient")]
-    pub custom_icon: Option<String>,
-    #[serde(default, deserialize_with = "pinned_url_from_disk")]
-    pub pinned_url: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "json::lenient_option"
-    )]
-    pub engine: Option<PageEngine>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "json::lenient"
-    )]
-    pub tile_letters: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "json::lenient"
-    )]
-    pub reopen_at_pinned_url: Option<bool>,
-    pub profile_id: ProfileId,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "json::lenient_option"
-    )]
-    pub container_id: Option<ContainerId>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "json::option_millis"
-    )]
-    pub last_active_at: Option<Millis>,
-    #[serde(flatten)]
-    pub extra: Fields,
-}
-
-impl TabSnapshot {
-    pub fn row_is_valid(row: &Value) -> bool {
-        row.as_object()
-            .is_some_and(|f| json::string(f.get("url")) && json::string(f.get("profileId")))
     }
 }
 
@@ -634,6 +553,35 @@ pub fn is_placeholder_title(title: &str, url: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pinned_page_preserves_query_slashes() {
+        assert!(!same_page_key(
+            "https://a.example/x?q=/",
+            "https://a.example/x?q="
+        ));
+        assert!(!same_page_key(
+            "https://a.example/x?q=/#top",
+            "https://a.example/x?q=#bottom"
+        ));
+    }
+
+    #[test]
+    fn pinned_page_ignores_path_slashes_and_fragments() {
+        assert!(same_page_key("https://a.example/x/", "https://a.example/x"));
+        assert!(same_page_key(
+            "https://a.example/x/?q=1",
+            "https://a.example/x?q=1"
+        ));
+        assert!(same_page_key(
+            "chrome://flags/#experiments",
+            "ardia://flags"
+        ));
+        assert!(same_page_key(
+            "https://a.example/x#one",
+            "https://a.example/x#two"
+        ));
+    }
 
     fn real_tab() -> Value {
         json!({
@@ -854,6 +802,13 @@ mod tests {
         assert!(!Tab::row_is_valid(
             &json!({"id": "t", "windowId": "w", "profileId": "p"})
         ));
+    }
+
+    #[test]
+    fn tab_url_label_trims_only_a_final_path_slash() {
+        assert_eq!(url_label("https://a.example/x/"), "a.example/x");
+        assert_eq!(url_label("https://a.example/x?q=/"), "a.example/x?q=/");
+        assert_eq!(url_label("https://a.example/x#/foo/"), "a.example/x#/foo/");
     }
 
     #[test]

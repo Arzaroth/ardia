@@ -85,10 +85,14 @@ fn queue_outgoing(
         append_outgoing(state, device, now, ops, false);
         return Ok(0);
     };
+    let mut encoded = Vec::new();
     let sizes: Vec<usize> = state
         .outbox
         .iter()
-        .map(|op| serde_json::to_vec(op).map(|data| data.len() + 1))
+        .map(|op| {
+            encoded.clear();
+            serde_json::to_writer(&mut encoded, op).map(|()| encoded.len() + 1)
+        })
         .collect::<Result<_, _>>()
         .map_err(|_| TransportError::Failed("Sync couldn’t encode a change.".into()))?;
     let budget = limit.saturating_sub(1024);
@@ -182,7 +186,6 @@ struct OutgoingLookup {
     logs: HashMap<(String, u64), LandedLog>,
     snapshots: Vec<LandedSnapshot>,
     inspected: IndexSet<String>,
-    known: IndexSet<String>,
     read: bool,
     pending: bool,
 }
@@ -205,18 +208,10 @@ impl OutgoingLookup {
     fn new(state: &ScopeState, removed: bool) -> Self {
         let inspected: IndexSet<String> =
             state.recovery_inspected.iter().flatten().cloned().collect();
-        let journal = state.journal.as_deref().unwrap_or_default();
-        let mut known = inspected.clone();
-        for (id, entry) in &state.files {
-            if entry.k != FileKind::Bad && !carries_batch(entry, journal) {
-                known.insert(id.clone());
-            }
-        }
         OutgoingLookup {
             removed,
             logs: HashMap::new(),
             snapshots: Vec::new(),
-            known,
             inspected,
             read: false,
             pending: false,
@@ -276,8 +271,22 @@ impl OutgoingLookup {
         transport: &dyn Transport,
         scope: &str,
     ) -> Result<(), TransportError> {
-        let known: Vec<String> = self.known.iter().cloned().collect();
-        let listing = match transport.read_for_recovery(scope, &known) {
+        let journal = state.journal.as_deref().unwrap_or_default();
+        let known = |entry: &FileMeta| entry.k != FileKind::Bad && !carries_batch(entry, journal);
+        let read = if self.inspected.is_empty() && state.files.values().all(known) {
+            transport.read_for_recovery_known(scope, &state.files)
+        } else {
+            let mut ids: Vec<String> = self.inspected.iter().cloned().collect();
+            ids.extend(
+                state
+                    .files
+                    .iter()
+                    .filter(|(id, entry)| !self.inspected.contains(*id) && known(entry))
+                    .map(|(id, _)| id.clone()),
+            );
+            transport.read_for_recovery(scope, &ids)
+        };
+        let listing = match read {
             Ok(RecoveryRead::Listing(listing)) => listing,
             Ok(RecoveryRead::TimedOut) => {
                 self.pending = true;
@@ -299,7 +308,6 @@ impl OutgoingLookup {
             .chain(listing.damaged.iter().map(|(id, _)| id.as_str()))
             .collect();
         self.pending = !unreadable.is_empty();
-        let journal = state.journal.as_deref().unwrap_or_default();
         for (id, payload) in &listing.files {
             let Some(entry) = parse_sync_file(payload) else {
                 self.pending = true;
@@ -582,4 +590,56 @@ pub fn flush(
     state.recovery_inspected = None;
     settle_durable(state);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splitting_keeps_every_sendable_change_and_its_origin() {
+        use crate::scope::SyncRecord;
+        for mask in 0..8 {
+            for limit in [0, 64, 128, 256] {
+                let mut state = ScopeState::default();
+                for i in 0..3 {
+                    let k = format!("k{i}");
+                    let h = crate::format_hlc(1, i, "d");
+                    let v = if mask & (1 << i) == 0 {
+                        serde_json::Value::Null
+                    } else {
+                        "文".repeat(100).into()
+                    };
+                    state.put_record(
+                        &k,
+                        SyncRecord {
+                            h: h.clone(),
+                            v: v.clone(),
+                            o: ("d".into(), 1),
+                        },
+                    );
+                    state.outbox.push(Op { k, h, v });
+                }
+                let original = state.outbox.clone();
+                queue_outgoing(&mut state, "d", 1, Some(limit + 1024), None).unwrap();
+                let mut sent = Vec::new();
+                for file in state.journal.iter().flatten() {
+                    assert_eq!(
+                        parse_sync_file(&log_payload(file)),
+                        Some(SyncFile::Log(file.clone()))
+                    );
+                    for op in &file.ops {
+                        assert_eq!(state.records[&op.k].o.1, file.seq);
+                        sent.push(op.clone());
+                    }
+                }
+                let expected = original
+                    .into_iter()
+                    .filter(|op| serde_json::to_vec(op).unwrap().len() < limit)
+                    .collect::<Vec<_>>();
+                assert_eq!(sent, expected);
+                assert_eq!(state.skipped_oversized.len() + sent.len(), 3);
+            }
+        }
+    }
 }

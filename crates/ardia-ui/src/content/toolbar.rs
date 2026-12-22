@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
+use crate::sidebar::header::window_menu;
 use crate::sidebar::motion_clock;
-use ardia_state::omnibox::url::{breadcrumb_host, display_url};
+use ardia_state::omnibox::url::{breadcrumb_host, display_url, strip_trailing_path_slash};
 use ardia_state::settings::AddressBarButtons;
 use ardia_state::tabs::{SecurityState, Tab};
 use ardia_state::windows::Popover;
@@ -24,176 +25,39 @@ use crate::primitives::theme_bridge::hsla;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
+mod edge_motion;
+mod incognito;
+mod little_extensions;
+mod new_tab;
 mod pane;
 mod trailing;
 
 use crate::chrome_slots::{self, SlotId};
 use trailing::{leading_width, slot_needed, trailing, trailing_row};
 
+pub use incognito::{
+    IncognitoCuePlacement, floating_incognito_overlay, incognito_cue_placement,
+    inline_incognito_pill, pane_owns_incognito, shows_incognito_badge,
+    shows_incognito_badge_for_active, toolbar_incognito_owner,
+};
+pub(crate) use little_extensions::LittleExtensions;
+pub use new_tab::NewTabTrail;
+use new_tab::{new_tab_trail, update_room};
 use pane::pane_buttons;
 pub use pane::{
     PaneBadges, PaneControlLook, PaneOverflow, empty_pane_height, has_lower_row, lower_pane_bar,
     pane_controls, toolbar_width,
 };
 
-pub const FIELD_TEXT_LEFT: f32 = 8.0;
-pub const FIELD_TRAILING_INSET: f32 = 4.0;
+pub const FIELD_TEXT_LEFT: f32 = space::M;
 pub const FIELD_GLYPH: f32 = 13.0;
 pub const LOCK_LEFT: f32 = 7.0;
 pub const LOCK_WIDTH: f32 = 18.0;
 pub const BLOCKED_POPUPS: &str = "Pop-ups blocked on this page";
-pub const LOCK_GAP: f32 = 4.0;
+pub const LOCK_GAP: f32 = ardia_theme::tokens::space::XS;
 pub const EXTENSION_GLYPH: f32 = 14.0;
 pub const FIELD_MIN_WIDTH: f32 = 160.0;
-pub const DIVIDER: f32 = 0.5;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IncognitoCuePlacement {
-    None,
-    SidebarHeader,
-    SidebarAddressField,
-    TabStrip,
-    ToolbarLeadingPane,
-    CustomBar,
-    FloatingOverlay,
-}
-
-const ON_SCREEN_EPS: f32 = 0.5;
-
-fn rect_on_screen(rect: Option<Rect>, width: f32) -> bool {
-    rect.is_some_and(|rect| rect.x >= -ON_SCREEN_EPS && rect.right() <= width + ON_SCREEN_EPS)
-}
-
-pub fn incognito_cue_placement(c: &Chrome) -> IncognitoCuePlacement {
-    if c.window.kind != ardia_state::windows::WindowKind::Incognito || c.layout.page_full_screen {
-        return IncognitoCuePlacement::None;
-    }
-    if c.layout.strip.is_some() {
-        return IncognitoCuePlacement::TabStrip;
-    }
-    let has_toolbar_row = c.layout.toolbar_row > 0.0;
-    let docked_sidebar = rect_on_screen(c.layout.sidebar, c.layout.width);
-    let peek_sidebar = rect_on_screen(c.layout.peek, c.layout.width);
-    let sidebar_shows_field = c.layout.sidebar_field || crate::sidebar::footer::bottom_field(c);
-    let sidebar_header_can_show =
-        c.layout.sidebar_shows_address() || !ardia_theme::theme_look::hides("profile");
-    let sidebar_can_show = sidebar_shows_field || sidebar_header_can_show;
-    let use_sidebar = sidebar_can_show
-        && (docked_sidebar
-            || (peek_sidebar && (!has_toolbar_row || c.layout.sidebar_shows_address())));
-    if use_sidebar && sidebar_shows_field {
-        return IncognitoCuePlacement::SidebarAddressField;
-    }
-    if use_sidebar {
-        return IncognitoCuePlacement::SidebarHeader;
-    }
-    if c.layout.custom_bar {
-        return IncognitoCuePlacement::CustomBar;
-    }
-    if has_toolbar_row {
-        return IncognitoCuePlacement::ToolbarLeadingPane;
-    }
-    IncognitoCuePlacement::FloatingOverlay
-}
-
-pub fn inline_incognito_pill(c: &Chrome, ink: ToolbarInk) -> AnyElement {
-    div()
-        .id("url-incognito")
-        .a11y(crate::primitives::a11y::Role::Group, "Incognito")
-        .debug_selector(|| "url-incognito".into())
-        .flex_none()
-        .h(px(20.))
-        .px(px(7.))
-        .mr(px(4.))
-        .rounded_full()
-        .bg(c.p.toolbar_hover)
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_size(px(crate::primitives::tokens::type_size::small()))
-        .text_color(ink.secondary)
-        .tooltip(crate::primitives::controls::tooltip(
-            "Incognito".into(),
-            c.p,
-        ))
-        .child(icon(Icon::Incognito, 12., ink.secondary))
-        .child(crate::i18n::t("Incognito"))
-        .into_any_element()
-}
-
-pub fn floating_incognito_overlay(c: &Chrome, card: Rect) -> Option<AnyElement> {
-    if incognito_cue_placement(c) != IncognitoCuePlacement::FloatingOverlay {
-        return None;
-    }
-    let trailing_edge = crate::window::caption_buttons::bar_trailing_edge(
-        c.layout,
-        crate::window::caption_buttons::platform(),
-        card.w,
-        10.0,
-    );
-    let right_inset = (c.layout.width - card.right()).max(0.0) + trailing_edge;
-    Some(
-        div()
-            .id("arc-hidden-incognito")
-            .a11y(crate::primitives::a11y::Role::Group, "Incognito")
-            .debug_selector(|| "arc-hidden-incognito".into())
-            .absolute()
-            .top(px(card.y + c.layout.toolbar + 8.0))
-            .right(px(right_inset))
-            .h(px(22.))
-            .px(px(8.))
-            .rounded_full()
-            .bg(c.p.toolbar_hover)
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .text_size(px(crate::primitives::tokens::type_size::small()))
-            .text_color(c.p.text_secondary)
-            .tooltip(crate::primitives::controls::tooltip(
-                "Incognito".into(),
-                c.p,
-            ))
-            .child(crate::content::web_slot::page_hole(11.))
-            .child(icon(Icon::Incognito, 12., c.p.text_secondary))
-            .child(crate::i18n::t("Incognito"))
-            .into_any_element(),
-    )
-}
-
-pub fn toolbar_incognito_owner(c: &Chrome) -> Option<TabId> {
-    let active = c.active?;
-    let Some(split) = c.state.split_of(active.id.as_str()) else {
-        return Some(active.id.clone());
-    };
-    let page = c.layout.page();
-    let mut panes = crate::content::split_view::visible_pane_rects(c, split, page);
-    panes.sort_by(|(_, a), (_, b)| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
-    panes
-        .iter()
-        .find_map(|(id, _)| {
-            let tab = c.state.tab(id.as_str())?;
-            (!is_new_tab_page(Some(tab.as_ref()))).then(|| id.clone())
-        })
-        .or_else(|| panes.first().map(|(id, _)| id.clone()))
-}
-
-pub fn pane_owns_incognito(c: &Chrome, tab: Option<&Tab>, leading: bool) -> bool {
-    if incognito_cue_placement(c) != IncognitoCuePlacement::ToolbarLeadingPane {
-        return false;
-    }
-    match (tab, toolbar_incognito_owner(c)) {
-        (Some(tab), Some(owner)) => owner == tab.id,
-        _ => leading,
-    }
-}
-
-pub fn shows_incognito_badge(c: &Chrome, owns_incognito: bool) -> bool {
-    owns_incognito && incognito_cue_placement(c) == IncognitoCuePlacement::ToolbarLeadingPane
-}
-
-pub fn shows_incognito_badge_for_active(c: &Chrome) -> bool {
-    pane_owns_incognito(c, c.active.map(|t| t.as_ref()), true)
-}
+pub const DIVIDER: f32 = crate::primitives::tokens::border::DIVIDER;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarAction {
@@ -336,17 +200,15 @@ pub fn items_width(row: &toolbar::ToolbarRow, count: usize) -> f32 {
     if count == 0 {
         0.0
     } else {
-        count as f32 * (row.extension_button + toolbar::ITEM_GAP) - toolbar::ITEM_GAP
+        count as f32 * (row.extension_button + row.item_gap) - row.item_gap
     }
 }
 
 pub fn trailing_layout(row: &toolbar::ToolbarRow, items: usize, card_radius: f32) -> Trailing {
-    let icon_inset = (row.extension_button - toolbar::EXTENSION_ICON) / 2.0;
-    let ink_gap = toolbar::ITEM_GAP + 2.0 * icon_inset;
-    let items_right = (ink_gap - icon_inset).max(0.0);
+    let items_right = toolbar::ICON_CENTERS[0] - row.button / 2.0;
     let width = items_width(row, items);
     let field_right = if items > 0 {
-        items_right + width + ink_gap - icon_inset
+        items_right + width + row.item_gap
     } else {
         let top = toolbar::url_field_top(row);
         if top + row.field_radius >= card_radius {
@@ -372,7 +234,7 @@ pub struct SplitTrailing {
 
 pub fn split_trailing(row: &toolbar::ToolbarRow) -> SplitTrailing {
     let icon_inset = (row.extension_button - toolbar::EXTENSION_ICON) / 2.0;
-    let ink_gap = toolbar::ITEM_GAP + 2.0 * icon_inset;
+    let ink_gap = row.item_gap + 2.0 * icon_inset;
     let split_inset = (row.button - SPLIT_GLYPH_BOX) / 2.0;
     let buttons_right = ink_gap - split_inset;
     SplitTrailing {
@@ -382,12 +244,13 @@ pub fn split_trailing(row: &toolbar::ToolbarRow) -> SplitTrailing {
 }
 
 pub fn items_fitting(row: &toolbar::ToolbarRow, room: f32) -> usize {
-    let pitch = row.extension_button + toolbar::ITEM_GAP;
-    (((room + toolbar::ITEM_GAP) / pitch).floor().max(0.0)) as usize
+    let pitch = row.extension_button + row.item_gap;
+    (((room + row.item_gap) / pitch).floor().max(0.0)) as usize
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrailingItems {
+    pub bookmarks: bool,
     pub cast: bool,
     pub actions: usize,
     pub overflow: bool,
@@ -395,7 +258,10 @@ pub struct TrailingItems {
 
 impl TrailingItems {
     pub fn count(self) -> usize {
-        usize::from(self.cast) + self.actions + usize::from(self.overflow)
+        usize::from(self.bookmarks)
+            + usize::from(self.cast)
+            + self.actions
+            + usize::from(self.overflow)
     }
 }
 
@@ -407,6 +273,7 @@ pub fn trailing_items(casting: bool, actions: usize, room: usize) -> TrailingIte
     let room = room.saturating_sub(usize::from(casting));
     let overflow = actions > room;
     TrailingItems {
+        bookmarks: false,
         cast: casting,
         actions: if overflow {
             room.saturating_sub(1)
@@ -567,6 +434,9 @@ impl Bar<'_> {
         let row = self.row;
         let ink = &self.ink;
         IconButton::new(id, glyph, self.c.p)
+            .when(id == "url-site-controls", |button| {
+                button.observed_control(crate::press_telemetry::dead_click::SITE_CONTROLS)
+            })
             .selector(id)
             .square(row.field_button, row.field_button_radius)
             .glyph(FIELD_GLYPH)
@@ -603,51 +473,92 @@ fn popover_is(c: &Chrome, popover: &Popover) -> bool {
     c.window.chrome.popover.as_ref() == Some(popover)
 }
 
+pub struct PageAction {
+    pub toolbar_id: &'static str,
+    pub field_id: &'static str,
+    pub glyph: Icon,
+    pub tip: SharedString,
+    pub command: &'static str,
+}
+
+pub fn page_action(c: &Chrome, tab: &Tab) -> PageAction {
+    use ardia_state::settings::AddressBarAction;
+    let settings = &c.state.settings;
+    let on_site = || {
+        let target = c
+            .state
+            .shown_peek(c.window.id.as_str())
+            .filter(|_| c.is_active(&tab.id))
+            .and_then(|peek| c.state.tab(peek.tab_id.as_str()))
+            .map_or(tab, |page| page.as_ref());
+        crate::site::model::site_origin(&target.url).is_some()
+    };
+    let action = |toolbar_id: &'static str,
+                  field_id: &'static str,
+                  glyph: Icon,
+                  title: &str,
+                  command: &'static str| PageAction {
+        toolbar_id,
+        field_id,
+        glyph,
+        tip: crate::content::find_bar::with_shortcut(
+            title,
+            crate::keybindings::hint(c.state, command),
+        ),
+        command,
+    };
+    match settings.address_bar_action {
+        AddressBarAction::Bookmark if settings.show_bookmarks => {
+            let (glyph, title) = if crate::bookmarks_bar::tab_is_bookmarked(c.state, tab) {
+                (Icon::BookmarkFill, "Edit Bookmark")
+            } else {
+                (Icon::Bookmark, "Bookmark This Page")
+            };
+            action(
+                "url-bookmark",
+                "field-bookmark",
+                glyph,
+                title,
+                "bookmarkPage",
+            )
+        }
+        AddressBarAction::Share
+            if ardia_state::platform::PlatformProfile::current()
+                .capabilities
+                .address_bar_share()
+                && on_site() =>
+        {
+            action("url-share", "field-share", Icon::Share, "Share…", "share")
+        }
+        AddressBarAction::FindOnPage if on_site() => action(
+            "url-find",
+            "field-find",
+            Icon::Search,
+            "Find on Page",
+            "findInPage",
+        ),
+        _ => action("url-copy", "field-copy", Icon::Link, "Copy URL", "copyUrl"),
+    }
+}
+
 fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
     let c = bar.c;
-    let on_this_tab = |command: &'static str| {
-        let activate = (!c.is_active(&tab.id)).then(|| {
-            Msg::Store(ardia_state::Action::ActivateTab {
-                tab: tab.id.clone(),
-            })
-        });
+    let action = page_action(c, tab);
+    let activate = (!c.is_active(&tab.id)).then(|| {
+        Msg::Store(ardia_state::Action::ActivateTab {
+            tab: tab.id.clone(),
+        })
+    });
+    bar.field(
+        action.toolbar_id,
+        action.glyph,
+        action.tip,
+        false,
         activate
             .into_iter()
-            .chain([Msg::command(command)])
-            .collect::<Vec<_>>()
-    };
-    if c.state.settings.show_bookmarks {
-        let bookmarked = crate::bookmarks_bar::tab_is_bookmarked(c.state, tab);
-        bar.field(
-            "url-bookmark",
-            if bookmarked {
-                Icon::BookmarkFill
-            } else {
-                Icon::Bookmark
-            },
-            crate::content::find_bar::with_shortcut(
-                if bookmarked {
-                    "Edit Bookmark"
-                } else {
-                    "Bookmark This Page"
-                },
-                crate::keybindings::hint(c.state, "bookmarkPage"),
-            ),
-            false,
-            on_this_tab("bookmarkPage"),
-        )
-    } else {
-        bar.field(
-            "url-copy",
-            Icon::Link,
-            crate::content::find_bar::with_shortcut(
-                "Copy URL",
-                crate::keybindings::hint(c.state, "copyUrl"),
-            ),
-            false,
-            on_this_tab("copyUrl"),
-        )
-    }
+            .chain([Msg::command(action.command)])
+            .collect(),
+    )
 }
 
 pub fn page_host_label(url: &str) -> String {
@@ -684,23 +595,24 @@ fn is_web_url(url: &str) -> bool {
 }
 
 pub fn url_trail(url: &str, title: &str, hovered: bool, show_full_url: bool) -> String {
-    let file = url.starts_with("file:");
-    let host = page_host_label(url);
-    let full = if file {
-        let raw = url.strip_prefix("file://").unwrap_or(&url["file:".len()..]);
-        format!(" {}", percent_decoded(raw))
-    } else {
-        ardia_state::omnibox::url::url_for_display(url)
-    };
-    let path = match full.strip_prefix(host.as_str()) {
-        Some(rest) if !file => rest.to_owned(),
-        _ => full,
-    };
-    if hovered {
-        return path;
-    }
-    if show_full_url {
-        return path.strip_suffix('/').map(str::to_owned).unwrap_or(path);
+    if hovered || show_full_url {
+        if let Some(file) = url.strip_prefix("file:") {
+            let raw = file.strip_prefix("//").unwrap_or(file);
+            let path = if hovered {
+                raw
+            } else {
+                strip_trailing_path_slash(raw)
+            };
+            return format!(" {}", percent_decoded(path));
+        }
+        let host = page_host_label(url);
+        let full = ardia_state::omnibox::url::url_for_display(url);
+        let trail = full.strip_prefix(host.as_str()).unwrap_or(&full);
+        return if hovered {
+            trail.to_owned()
+        } else {
+            strip_trailing_path_slash(trail).to_owned()
+        };
     }
     let shows_title = !is_web_url(url)
         && ardia_state::omnibox::url::app_url_origin(url).is_some()
@@ -743,7 +655,11 @@ fn field_text(c: &Chrome, ink: &ToolbarInk, tab: &Tab, hovered: bool) -> AnyElem
                     .debug_selector(|| "url-trail-shown".into())
                     .min_w_0()
                     .truncate()
-                    .text_color(ink.secondary)
+                    .text_color(if c.look.glass {
+                        ink.text.opacity(crate::primitives::tokens::opacity::STRONG)
+                    } else {
+                        ink.secondary
+                    })
                     .child(SharedString::from(trail)),
             )
         })
@@ -766,13 +682,16 @@ pub const DARK_SITE_GLASS_FILL: f32 = 0.135;
 
 pub fn dark_site_glass(ink: &ToolbarInk) -> bool {
     match ink.fill {
-        Some(fill) => {
-            let fill = fill.to_rgb();
-            !ardia_theme::RgbaColor::new(fill.r, fill.g, fill.b, 1.0).is_light()
-        }
+        Some(fill) => !crate::primitives::theme_bridge::theme_color(fill)
+            .opaque()
+            .is_light(),
         None => ink.text.l > 0.5,
     }
 }
+
+mod address_glass;
+use crate::primitives::tokens::space;
+use address_glass::address_face;
 
 pub fn glass_lit(ink: &ToolbarInk, look: &crate::look::Look) -> Hsla {
     let lift = crate::primitives::theme_bridge::hsla(crate::primitives::glass::painted_glass_lift(
@@ -833,7 +752,7 @@ fn empty_field_text(c: &Chrome) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(space::S))
         .min_w_0()
         .child(icon(Icon::Search, 13.0, c.p.placeholder))
         .child(
@@ -861,7 +780,7 @@ fn address(
     feed: &ToolbarFeed,
     plan: &mut ToolbarPlan,
     in_split: bool,
-    leading: bool,
+    incognito: f32,
     focus: Option<Msg>,
     blank: bool,
 ) -> (AnyElement, PaneOverflow) {
@@ -890,7 +809,7 @@ fn address(
     let mut shown = field_buttons(&inputs);
     let developer = crate::content::developer_bar::developer_mode_shown(c.state, &tab.url);
     let capture = c.host.media_access(&tab.id);
-    let show_incognito = shows_incognito_badge(c, leading);
+    let show_incognito = incognito > 0.0;
     let badges = PaneBadges::new(tab, show_incognito);
     let mut tools = developer;
     let mut show_capture = capture.any();
@@ -988,14 +907,9 @@ fn address(
     } else {
         field_text(c, ink, tab, hovered)
     };
-    let custom = slot_needed(
-        SlotId::ToolbarOmnibox,
-        c.window.id.as_str(),
-        Some(tab.id.as_str()),
-    );
-    let field = div()
-        .id("url-field")
-        .a11y_button("Edit Address")
+    let key = Some(tab.id.as_str());
+    let custom = slot_needed(SlotId::ToolbarOmnibox, window.as_str(), key);
+    let field = crate::primitives::controls::PushButton::target("url-field", "Edit Address")
         .aria_value(if blank {
             String::new()
         } else {
@@ -1014,27 +928,10 @@ fn address(
         })
         .when(custom, |el| el.flex_1().min_w_0().w_full())
         .h(px(row.field))
-        .pr(px(FIELD_TRAILING_INSET))
-        .rounded(px(row.field_radius))
         .flex()
         .items_center()
         .cursor_pointer()
-        .when(hovered && !c.look.glass, |this| this.bg(ink.pill))
-        .when(c.look.glass, |this| {
-            this.bg(if hovered {
-                glass_lit(ink, c.look)
-            } else {
-                glass_rest(ink)
-            })
-            .when(dark_site_glass(ink), |this| {
-                this.shadow(crate::primitives::glass::surface_edge_glow())
-                    .children(crate::primitives::glass::surface_rim(
-                        true,
-                        row.field_radius,
-                        crate::primitives::glass::SURFACE_GLASS_RIM_DARK,
-                    ))
-            })
-        })
+        .child(address_face(ink, c.look, row.field_radius, hovered))
         .on_hover(move |hovered, window, cx| emit.send(Msg::UrlHover(*hovered), window, cx))
         .map(|field| {
             let open = send_all(c.emit, focus_first(Msg::OPEN_COMMAND_BAR));
@@ -1050,10 +947,14 @@ fn address(
             progress: tab.live.progress,
             width: width.max(0.0),
             height: row.field,
-            color: field_load_color(c),
+            color: field_load_color_on(c, ink.fill.unwrap_or(c.p.card)),
             radius: row.field_radius,
         })
-        .children(badges.elements(c, tab, *ink, row.field, LOCK_LEFT))
+        .children(edge_motion::collapsing_badges(
+            badges.elements(c, tab, *ink, row.field, LOCK_LEFT, row.field_button_radius),
+            incognito,
+            shown.lock,
+        ))
         .child(
             div()
                 .flex_1()
@@ -1061,17 +962,14 @@ fn address(
                 .h_full()
                 .flex()
                 .items_center()
-                .pl(px(if show_incognito || shown.lock {
-                    LOCK_GAP
-                } else {
-                    FIELD_TEXT_LEFT
-                }))
+                .pl(px(edge_motion::text_left(incognito, shown.lock)))
                 .child(text),
         )
         .child(
             div()
                 .id("url-field-buttons")
                 .flex_none()
+                .mr(px(row.field_button_inset()))
                 .flex()
                 .items_center()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1125,7 +1023,6 @@ fn address(
                         row.field_button,
                         row.field_button_radius,
                         crate::content::developer_bar::FIELD_GLYPH,
-                        focus.clone(),
                     ))
                 })
                 .when(show_capture, |this| {
@@ -1200,10 +1097,11 @@ fn address(
         .top(px(toolbar::url_field_top(row)))
         .w(px(width.max(0.0)))
         .h(px(row.field))
+        .on_mouse_down(MouseButton::Right, window_menu::control_press)
         .child(chrome_slots::compose(
             SlotId::ToolbarOmnibox,
-            c.window.id.as_str(),
-            Some(tab.id.as_str()),
+            window.as_str(),
+            key,
             || field,
         ));
     (field.into_any_element(), overflow)
@@ -1220,9 +1118,13 @@ fn action_button(
     let row = bar.row;
     let ink = bar.ink;
     let (index, count) = slot;
-    let pitch = row.extension_button + toolbar::ITEM_GAP;
+    let pitch = row.extension_button + row.item_gap;
     let shift = crate::content::toolbar_extensions::slot_shift(&c.window.id, index, pitch, count);
-    let dim = if action.enabled { 1.0 } else { 0.45 };
+    let dim = if action.enabled {
+        1.0
+    } else {
+        ardia_theme::tokens::DISABLED_OPACITY
+    };
     let glyph = match &action.icon {
         Some(image) => img(Arc::clone(image))
             .size(px(toolbar::EXTENSION_ICON))
@@ -1237,114 +1139,103 @@ fn action_button(
         .into_any_element(),
     };
     let action_selector = format!("toolbar-action:{}", action.id);
-    div()
-        .id(SharedString::from(action_selector.clone()))
-        .debug_selector(move || action_selector)
-        .a11y_raw(crate::primitives::a11y::Role::Button, action.title.clone())
-        .aria_disabled(!action.enabled)
-        .relative()
-        .flex_none()
-        .size(px(row.extension_button))
-        .rounded(px(row.button_radius))
-        .flex()
-        .items_center()
-        .justify_center()
-        .left(px(shift))
-        .when(action.open, |this| this.bg(ink.pressed))
-        .when(reorderable, |this| {
-            let drag = crate::content::toolbar_extensions::ExtensionDrag {
-                window: c.window.id.clone(),
-                id: action.id.clone(),
-                from: index,
-            };
-            this.on_drag(drag, |drag, _, _, cx| {
-                crate::content::toolbar_extensions::drag_started(&drag.window, &drag.id, drag.from);
-                cx.new(|_| crate::primitives::controls::EmptyDrag)
-            })
-            .on_drag_move(
-                |event: &gpui::DragMoveEvent<crate::content::toolbar_extensions::ExtensionDrag>,
-                 window,
-                 _| {
-                    crate::content::toolbar_extensions::drag_moved(crate::scale::points(
-                        event.event.position.x,
-                    ));
-                    window.refresh();
-                },
-            )
+    IconButton::toolbar_surface_on(
+        div(),
+        SharedString::from(action_selector.clone()),
+        "",
+        row.extension_button,
+        row.button_radius,
+        action.open,
+        (ink.hover, ink.pressed),
+    )
+    .debug_selector(move || action_selector)
+    .a11y_raw(crate::primitives::a11y::Role::Button, action.title.clone())
+    .aria_disabled(!action.enabled)
+    .left(px(shift))
+    .when(reorderable, |this| {
+        let drag = crate::content::toolbar_extensions::ExtensionDrag {
+            window: c.window.id.clone(),
+            id: action.id.clone(),
+            from: index,
+        };
+        this.on_drag(drag, |drag, _, _, cx| {
+            crate::content::toolbar_extensions::drag_started(&drag.window, &drag.id, drag.from);
+            cx.new(|_| crate::primitives::controls::EmptyDrag)
         })
-        .hover(move |style| style.bg(ink.hover))
-        .active(move |style| style.bg(ink.pressed))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, {
-            let emit = c.emit.clone();
-            let id = action.id.clone();
-            move |event, window, cx| {
-                cx.stop_propagation();
-                emit.send(
-                    Msg::Menu(Some((
-                        crate::msg::MenuTarget::Extension(id.clone()),
-                        event.position,
-                    ))),
-                    window,
-                    cx,
-                );
+        .on_drag_move(
+            |event: &gpui::DragMoveEvent<crate::content::toolbar_extensions::ExtensionDrag>,
+             window,
+             _| {
+                crate::content::toolbar_extensions::drag_moved(crate::scale::points(
+                    event.event.position.x,
+                ));
+                window.refresh();
+            },
+        )
+    })
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .on_mouse_down(MouseButton::Right, {
+        let emit = c.emit.clone();
+        let id = action.id.clone();
+        move |event, window, cx| {
+            cx.stop_propagation();
+            emit.send(
+                Msg::Menu(Some((
+                    crate::msg::MenuTarget::Extension(id.clone()),
+                    event.position,
+                ))),
+                window,
+                cx,
+            );
+        }
+    })
+    .tooltip(crate::primitives::controls::tooltip_raw(
+        action.title.clone(),
+        c.p,
+    ))
+    .child(crate::popovers::extensions::anchor_probe(
+        &c.window.id,
+        &action.id,
+    ))
+    .on_click({
+        let send = c.emit.click(if action.open {
+            Msg::CloseExtensionPopup
+        } else {
+            Msg::Extension {
+                tab: tab.clone(),
+                extension: action.id.clone(),
             }
-        })
-        .tooltip(crate::primitives::controls::tooltip_raw(
-            action.title.clone(),
-            c.p,
-        ))
-        .child(crate::popovers::extensions::anchor_probe(
-            &c.window.id,
-            &action.id,
-        ))
-        .on_click({
-            let send = c.emit.click(if action.open {
-                Msg::CloseExtensionPopup
-            } else {
-                Msg::Extension {
-                    tab: tab.clone(),
-                    extension: action.id.clone(),
-                }
-            });
-            let pressed = bar.pressed;
-            move |event, window, cx| {
-                note_press(pressed);
-                send(event, window, cx)
-            }
-        })
-        .child(glyph)
-        .when_some(action.badge.clone(), |this, badge| {
-            this.child(
-                div()
-                    .absolute()
-                    .right(px(1.))
-                    .bottom(px(3.))
-                    .h(px(11.))
-                    .px(px(2.5))
-                    .rounded_full()
-                    .bg(action.badge_fill.unwrap_or(c.p.badge_fill))
-                    .text_size(px(crate::primitives::tokens::type_size::badge()))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(action.badge_ink.unwrap_or(gpui::white()))
-                    .flex()
-                    .items_center()
-                    .child(badge),
+        });
+        let pressed = bar.pressed;
+        move |event, window, cx| {
+            note_press(pressed);
+            send(event, window, cx)
+        }
+    })
+    .child(glyph)
+    .when_some(action.badge.clone(), |this, badge| {
+        this.child(
+            crate::primitives::controls::Badge::toolbar(
+                badge,
+                action.badge_fill.unwrap_or(c.p.badge_fill),
+                action.badge_ink.unwrap_or(c.p.text_tab),
             )
-        })
-        .into_any_element()
+            .absolute()
+            .right(px(1.))
+            .bottom(px(3.)),
+        )
+    })
+    .into_any_element()
 }
 
 pub fn sidebar_field_row() -> toolbar::ToolbarRow {
-    let radius = crate::sidebar::row_look::concentric(
-        crate::sidebar::row_look::chrome_radius(),
-        crate::sidebar::FIELD_CONTROL_INSET,
-    );
+    let radius = crate::sidebar::field_control_radius();
     toolbar::ToolbarRow {
         button_radius: radius,
         field_button: crate::sidebar::FIELD_CONTROL_BOX,
         field_button_radius: radius,
         extension_button: crate::sidebar::FIELD_CONTROL_BOX,
+        item_gap: ardia_theme::tokens::space::XXS,
         ..toolbar::REGULAR
     }
 }
@@ -1442,8 +1333,9 @@ pub fn plan(
     sidebar_toggle: bool,
     casting: bool,
     actions: usize,
+    trail: NewTabTrail,
 ) -> ToolbarPlan {
-    let field_left = breadcrumb_x(sidebar_toggle) - FIELD_TEXT_LEFT;
+    let field_left = row.field_left(sidebar_toggle);
     let alone = trailing_layout(row, 0, card_radius);
     let room = card_width - field_left - FIELD_MIN_WIDTH - alone.items_right - alone.field_right;
     let needed = minimum_slots(casting, actions);
@@ -1453,7 +1345,10 @@ pub fn plan(
     if end >= minimum + row.button {
         slots = slots.max(needed);
     }
-    let items = trailing_items(casting, actions, slots);
+    let demand = (casting, actions, slots.min(needed));
+    let items = trail
+        .items(row, card_width - field_left, card_radius, demand)
+        .unwrap_or_else(|| trailing_items(casting, actions, slots));
     let trailing = trailing_layout(row, items.count(), card_radius);
     let mut plan = ToolbarPlan {
         leading_extra: 0.,
@@ -1468,7 +1363,8 @@ pub fn plan(
         field_left,
         field_width: card_width - field_left - trailing.field_right,
     };
-    plan.reserve_field(row, minimum, 1);
+    let (floor, controls) = trail.reserved_field(minimum);
+    plan.reserve_field(row, floor, controls);
     plan.field_width = plan.field_width.max(0.0);
     plan
 }
@@ -1486,25 +1382,6 @@ pub fn toolbar_update_fit(
         Some(crate::sidebar::update_button::Fit::Icon)
     } else {
         None
-    }
-}
-
-pub fn icon_centers(sidebar_toggle: bool) -> [f32; 4] {
-    let centers = toolbar::ICON_CENTERS;
-    if sidebar_toggle {
-        centers
-    } else {
-        let shift = centers[1] - centers[0];
-        centers.map(|center| center - shift)
-    }
-}
-
-pub fn breadcrumb_x(sidebar_toggle: bool) -> f32 {
-    let centers = toolbar::ICON_CENTERS;
-    if sidebar_toggle {
-        toolbar::BREADCRUMB_X
-    } else {
-        toolbar::BREADCRUMB_X - (centers[1] - centers[0])
     }
 }
 
@@ -1537,9 +1414,12 @@ pub fn field_load_color(c: &Chrome) -> Hsla {
     hsla(preset.spec().swatch)
 }
 
-pub const DIM: f32 = 0.5;
-pub const DIM_MOTION: std::time::Duration = std::time::Duration::from_millis(150);
-pub const BAND_MOTION: std::time::Duration = std::time::Duration::from_millis(150);
+pub fn field_load_color_on(c: &Chrome, backdrop: Hsla) -> Hsla {
+    crate::content::load_color::legible_on(field_load_color(c), backdrop)
+}
+
+pub const DIM_MOTION: std::time::Duration = crate::primitives::tokens::duration::BASE;
+pub const BAND_MOTION: std::time::Duration = crate::primitives::tokens::duration::BASE;
 
 #[derive(Clone, Copy)]
 struct Eased {
@@ -1585,7 +1465,7 @@ impl gpui::RenderOnce for Band {
             };
             if want != eased.to {
                 let t = eased.start.map_or(1.0, |start| {
-                    crate::content::load_fill::ease_enter(
+                    crate::primitives::tokens::ease::out_cubic(
                         now.saturating_duration_since(start).as_secs_f32()
                             / BAND_MOTION.as_secs_f32(),
                     )
@@ -1602,7 +1482,7 @@ impl gpui::RenderOnce for Band {
                         mix(
                             eased.from,
                             eased.to,
-                            crate::content::load_fill::ease_enter(t),
+                            crate::primitives::tokens::ease::out_cubic(t),
                         ),
                         true,
                     )
@@ -1637,7 +1517,11 @@ impl gpui::RenderOnce for Dimmed {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         let now = motion_clock::now();
         let reduce = cx.reduce_motion();
-        let target = if self.focused { 1.0 } else { DIM };
+        let target = if self.focused {
+            1.0
+        } else {
+            crate::primitives::tokens::opacity::HALF
+        };
         let state = window.use_keyed_state(self.key, cx, |_, _| {
             (target, target, None::<std::time::Instant>)
         });
@@ -1646,7 +1530,7 @@ impl gpui::RenderOnce for Dimmed {
                 Some(at) => {
                     let t =
                         now.saturating_duration_since(at).as_secs_f32() / DIM_MOTION.as_secs_f32();
-                    from + (to - from) * crate::content::load_fill::ease_enter(t)
+                    from + (to - from) * crate::primitives::tokens::ease::out_cubic(t)
                 }
                 None => to,
             };
@@ -1665,11 +1549,18 @@ impl gpui::RenderOnce for Dimmed {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PaneRow {
+    Lower,
+    Upper,
+    Leading,
+}
+
 pub struct PaneBar<'a> {
     pub tab: Option<&'a Arc<Tab>>,
     pub left: f32,
     pub width: f32,
-    pub upper: bool,
+    pub row: PaneRow,
     pub owns_incognito: bool,
     pub in_split: bool,
     pub focused: bool,
@@ -1680,7 +1571,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     let left = pane.left;
     let key = pane.tab.map(|t| t.id.as_str());
     if !slot_needed(SlotId::ToolbarRoot, window, key) {
-        return stock_pane_bar(c, pane, feed, left);
+        return stock_pane_bar(c, pane, feed, left, None);
     }
     div()
         .absolute()
@@ -1693,58 +1584,83 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
             window,
             key,
             || {
+                let right = (ardia_state::platform::PlatformProfile::for_os(
+                    crate::window::caption_buttons::platform(),
+                )
+                .capabilities
+                .toolbar_right_menu()
+                    && pane.row != PaneRow::Lower)
+                    .then(window_menu::ToolbarRight::default);
                 div()
                     .relative()
                     .size_full()
-                    .child(stock_pane_bar(c, pane, feed, 0.))
+                    .children(right.clone().map(window_menu::measure_toolbar_right))
+                    .child(stock_pane_bar(c, pane, feed, 0., right))
                     .into_any_element()
             },
         ))
         .into_any_element()
 }
 
-fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) -> AnyElement {
-    let row = toolbar::row(c.state.settings.compact_toolbar);
+fn stock_pane_bar(
+    c: &Chrome,
+    pane: PaneBar,
+    feed: &ToolbarFeed,
+    offset: f32,
+    right: Option<window_menu::ToolbarRight>,
+) -> AnyElement {
+    let row = &toolbar::themed_row(c.state.settings.compact_toolbar);
     let ink = ink_for(c, pane.tab.map(|t| t.as_ref()));
+    let tab = pane.tab.map(|t| t.as_ref());
+    let trail = new_tab_trail(c, tab, pane.in_split, pane.owns_incognito);
     let bar = Bar {
         c,
         ink,
         row,
-        pressed: None,
+        pressed: trail.press_counter(),
     };
-    let tab = pane.tab.map(|t| t.as_ref());
-    let leading = pane.upper && pane.left <= 0.5;
-    let mut sidebar_toggle = leading && c.state.settings.show_sidebar_button;
+    let upper = pane.row != PaneRow::Lower;
+    let leading = upper && pane.left <= 0.5;
+    let mut sidebar_toggle = pane.row == PaneRow::Leading && c.state.settings.show_sidebar_button;
     let actions = feed.actions_of(&c.window.profile_id);
     let casting = !pane.in_split && tab.is_some_and(|tab| feed.casting.contains(&tab.id));
     let shown_actions = if pane.in_split { 0 } else { actions.len() };
     let badges = tab
         .map(|tab| PaneBadges::new(tab, pane.owns_incognito))
         .unwrap_or_default();
-    let inset = if pane.upper {
-        (c.layout.toolbar_lights_inset() - pane.left).max(0.0)
+    let lights = c.layout.toolbar_lights_inset();
+    let inset = if upper {
+        (lights - pane.left).max(0.0)
     } else {
         0.0
     };
+    let drift = (pane.left + inset - lights).max(0.0);
     let width = toolbar_width(
         c,
         pane.left,
         pane.width,
-        pane.upper,
+        upper,
         pane.in_split.then_some(badges),
     );
-    let mut plan = plan(
-        row,
-        width,
-        c.layout.frame.radius,
-        sidebar_toggle,
-        casting,
-        shown_actions,
-    );
+    let mut plan = trail.fitted(update_room(c, leading), |trail| {
+        let mut plan = plan(
+            row,
+            width,
+            c.layout.frame.radius,
+            sidebar_toggle,
+            casting,
+            shown_actions,
+            trail,
+        );
+        if sidebar_toggle {
+            plan.slide_toggle(row, drift);
+        }
+        if !pane.in_split {
+            plan.reserve_plugins(c, tab);
+        }
+        plan
+    });
     let window_id = c.window.id.as_str();
-    if !pane.in_split {
-        plan.reserve_plugins(c, tab);
-    }
     let mut split_room = split_trailing(row);
     let mut folded = plan.navigation_left.is_some();
     sidebar_toggle &= plan.navigation_left != Some(0.0);
@@ -1759,7 +1675,7 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
                 .buttons_right
                 .min((width - row.button).max(0.0) / 2.0);
             split_room.field_right = row.button + split_room.buttons_right;
-            let toggle_end = toolbar::ICON_CENTERS[0] + row.button / 2.0;
+            let toggle_end = (toolbar::ICON_CENTERS[0] + row.button / 2.0 - drift).max(0.0);
             sidebar_toggle &= width >= toggle_end + leading + minimum + split_room.field_right;
             plan.field_left = if sidebar_toggle { toggle_end } else { 0.0 };
         }
@@ -1772,7 +1688,15 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
             });
         }
     }
-    let centers = icon_centers(sidebar_toggle);
+    let shift = if sidebar_toggle {
+        drift.min(row.button_pitch())
+    } else {
+        0.0
+    };
+    let centers = row
+        .icon_centers(sidebar_toggle)
+        .map(|center| center - shift);
+    let toggle_center = toolbar::ICON_CENTERS[0] - drift;
     let extension_new_tab = c.shows_extension_new_tab_page(tab);
     let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
     let update_fit = toolbar_update_fit(
@@ -1781,17 +1705,32 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
         crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Icon),
     )
     .filter(|fit| {
-        !tabs_shown
-            && leading
+        leading
             && !folded
             && (!pane.in_split
                 || plan.field_width - crate::sidebar::update_button::slot(c, *fit)
                     >= badges.field_min(row) + row.field_button)
     });
-    let update = update_fit.and_then(|fit| crate::sidebar::update_button::update_button(c, fit));
-    let update_left = update_fit.filter(|_| update.is_some()).map(|fit| {
-        plan.field_width -= crate::sidebar::update_button::slot(c, fit);
-        plan.field_left + plan.field_width + crate::sidebar::update_button::GAP
+    let targets = edge_motion::EdgeTargets {
+        reserve: plan.trailing.field_right,
+        update: update_fit.is_some() && !(tabs_shown && c.state.sidebar_shown(window_id)),
+        incognito: shows_incognito_badge(c, pane.owns_incognito),
+    };
+    let edge = match leading {
+        true => edge_motion::field_edge(c, tab.map(|t| &t.id), targets),
+        false => edge_motion::FieldEdge::at_rest(targets),
+    };
+    if !pane.in_split {
+        plan.field_width = (plan.field_width + targets.reserve - edge.reserve).max(0.0);
+    }
+    let update = update_fit
+        .filter(|_| edge.update > 0.0)
+        .and_then(|fit| crate::sidebar::update_button::update_button_shown(c, fit, edge.update));
+    let update_room = update_fit.filter(|_| update.is_some()).map(|fit| {
+        let slot = crate::sidebar::update_button::slot(c, fit) * edge.update;
+        plan.field_width -= slot;
+        let left = plan.field_left + plan.field_width + crate::sidebar::update_button::GAP;
+        (left, slot - crate::sidebar::update_button::GAP)
     });
     let key = pane
         .tab
@@ -1815,7 +1754,7 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
             feed,
             &mut plan,
             pane.in_split,
-            pane.owns_incognito,
+            edge.incognito,
             focus.clone(),
             extension_new_tab,
         );
@@ -1832,8 +1771,9 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
             controls = controls.child(
                 div()
                     .debug_selector(|| "toolbar-sidebar".into())
+                    .on_mouse_down(MouseButton::Right, window_menu::control_press)
                     .absolute()
-                    .left(px(centers[0] - row.button / 2.0))
+                    .left(px(toggle_center - row.button / 2.0))
                     .top(px(row.center - row.button / 2.0))
                     .child(crate::onboarding::tour::probe(
                         c.window.id.clone(),
@@ -1849,6 +1789,7 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
                         .glyph(toolbar::GLYPH)
                         .color(bar.ink.icon)
                         .fills(bar.ink.hover, bar.ink.pressed)
+                        .observed_control(crate::press_telemetry::dead_click::SIDEBAR_TOGGLE)
                         .tooltip(tip, c.p)
                         .on_click(c.emit.click(Msg::command("toggleSidebar"))),
                     ),
@@ -1909,13 +1850,11 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
         controls.children(reload)
     };
     controls = trailing::leading(c, tab, &plan, controls, navigation);
-    if show_field
-        && (tab.is_none() || is_new_tab_page(tab))
-        && shows_incognito_badge(c, pane.owns_incognito)
-    {
+    if show_field && (tab.is_none() || is_new_tab_page(tab)) && edge.incognito > 0.0 {
         controls = controls.child(
             div()
                 .id("url-incognito")
+                .opacity(edge.incognito)
                 .a11y(crate::primitives::a11y::Role::Group, "Incognito")
                 .debug_selector(|| "url-incognito".into())
                 .absolute()
@@ -1924,11 +1863,11 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
                 .max_w(px(plan.field_width.max(0.0)))
                 .overflow_hidden()
                 .h(px(row.field))
-                .px(px(8.))
+                .px(px(space::M))
                 .rounded(px(row.field_radius))
                 .flex()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(space::XS))
                 .text_size(px(crate::primitives::tokens::type_size::small()))
                 .text_color(bar.ink.secondary)
                 .tooltip(crate::primitives::controls::tooltip(
@@ -1944,6 +1883,8 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
     }
     if let Some(shown) = tab.filter(|_| pane.in_split && width > 0.0) {
         if folded {
+            overflow.tools |=
+                !show_field && super::developer_bar::developer_mode_shown(c.state, &shown.url);
             let capture = if plan.field_width < badges.field_min(row) + row.field_button {
                 c.host.media_access(&shown.id)
             } else {
@@ -1964,16 +1905,23 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
             },
         ));
     }
-    if let (Some(button), Some(left)) = (update, update_left) {
+    if edge.moving {
+        controls = controls.child(crate::sidebar::tab_row::frame_pump());
+    }
+    if let (Some(button), Some((left, room))) = (update, update_room) {
         controls = controls.child(
             div()
+                .debug_selector(|| "toolbar-update".into())
                 .absolute()
                 .left(px(left))
+                .w(px(room.max(0.0)))
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Right, window_menu::control_press)
                 .top(px(row.center - crate::sidebar::update_button::HEIGHT / 2.0))
                 .child(button),
         );
     }
-    div()
+    window_menu::toolbar(upper, right)
         .id(SharedString::from(format!("toolbar:{key}")))
         .debug_selector(|| "toolbar".into())
         .on_scroll(crate::window::page_overlays::tab_swipe_handler(
@@ -1986,9 +1934,6 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
         .top_0()
         .w(px(pane.width))
         .h(px(row.height))
-        .on_mouse_down(MouseButton::Left, |event, window, _| {
-            crate::sidebar::header::titlebar_press(event, window)
-        })
         .child({
             let (top_left, top_right) = band_corners(c.layout.frame.radius);
             Band {
@@ -2049,7 +1994,7 @@ pub fn lower_pane(c: &Chrome, tab: &TabId, rect: Rect, content: AnyElement) -> A
                 tab: Some(shown),
                 left: 0.0,
                 width: rect.w,
-                upper: false,
+                row: PaneRow::Lower,
                 owns_incognito,
                 in_split: true,
                 focused: c.is_active(tab),
@@ -2082,7 +2027,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                         tab: Some(active),
                         left: 0.0,
                         width: card.w,
-                        upper: true,
+                        row: PaneRow::Leading,
                         owns_incognito: pane_owns_incognito(c, Some(active.as_ref()), true),
                         in_split: false,
                         focused: true,
@@ -2100,7 +2045,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                 tab: None,
                 left: 0.0,
                 width: card.w,
-                upper: true,
+                row: PaneRow::Leading,
                 owns_incognito: pane_owns_incognito(c, None, true),
                 in_split: false,
                 focused: true,
@@ -2115,7 +2060,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                 tab: Some(active),
                 left: 0.0,
                 width: card.w,
-                upper: true,
+                row: PaneRow::Leading,
                 owns_incognito: pane_owns_incognito(c, Some(active.as_ref()), true),
                 in_split: false,
                 focused: true,
@@ -2125,6 +2070,11 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
     };
     let page = c.layout.page();
     let panes = crate::content::split_view::visible_pane_rects(c, split, page);
+    let lead = panes
+        .iter()
+        .filter(|(_, rect)| rect.y <= 0.5)
+        .min_by(|a, b| a.1.x.total_cmp(&b.1.x))
+        .map(|(id, _)| id.clone());
     div()
         .id("toolbar-panes")
         .absolute()
@@ -2141,7 +2091,11 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                             tab: Some(tab),
                             left: rect.x,
                             width: rect.w,
-                            upper: true,
+                            row: if lead.as_ref() == Some(&id) {
+                                PaneRow::Leading
+                            } else {
+                                PaneRow::Upper
+                            },
                             owns_incognito: pane_owns_incognito(
                                 c,
                                 Some(tab.as_ref()),
@@ -2161,12 +2115,31 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
 mod tests {
     use super::*;
 
+    fn plain(
+        row: &toolbar::ToolbarRow,
+        width: f32,
+        radius: f32,
+        toggle: bool,
+        cast: bool,
+        actions: usize,
+    ) -> ToolbarPlan {
+        plan(
+            row,
+            width,
+            radius,
+            toggle,
+            cast,
+            actions,
+            NewTabTrail::default(),
+        )
+    }
+
     #[test]
     fn split_pane_buttons_sit_where_the_old_trailing_math_puts_them() {
         let row = toolbar::row(false);
         let split = split_trailing(row);
         let icon_inset = (row.extension_button - toolbar::EXTENSION_ICON) / 2.0;
-        let ink_gap = toolbar::ITEM_GAP + 2.0 * icon_inset;
+        let ink_gap = row.item_gap + 2.0 * icon_inset;
         let split_inset = (row.button - SPLIT_GLYPH_BOX) / 2.0;
         assert!((split.buttons_right - (ink_gap - split_inset)).abs() < 1e-4);
         assert!(
@@ -2174,7 +2147,6 @@ mod tests {
                 .abs()
                 < 1e-4
         );
-        assert!(split.buttons_right < trailing_layout(row, 1, 0.0).items_right);
     }
 
     #[test]
@@ -2193,6 +2165,30 @@ mod tests {
             split_url("https://news.ycombinator.com/"),
             ("news.ycombinator.com".to_owned(), String::new())
         );
+    }
+
+    #[test]
+    fn full_url_does_not_repeat_an_unparseable_host_label() {
+        let url = "bad host/";
+        assert_eq!(page_host_label(url), url);
+        assert_eq!(url_trail(url, "", false, true), "");
+        assert_eq!(url_trail(url, "", true, true), "");
+    }
+
+    #[test]
+    fn full_url_trims_only_a_final_path_slash() {
+        for (url, trail) in [
+            ("https://a.example/", ""),
+            ("https://a.example/x/", "/x"),
+            ("https://a.example/x#/foo/", "/x#/foo/"),
+            ("https://a.example/x?q=/", "/x?q=/"),
+            ("https://a.example/?q=/", "/?q=/"),
+        ] {
+            assert_eq!(url_trail(url, "", false, true), trail, "{url}");
+            assert_eq!(split_url(url), ("a.example".into(), trail.into()));
+        }
+        assert_eq!(url_trail("file:///x?q=/", "", false, true), " /x?q=/");
+        assert_eq!(url_trail("file:///x%3Fy/", "", false, true), " /x?y");
     }
 
     #[test]
@@ -2287,17 +2283,21 @@ mod tests {
         assert!((alone.field_right - 6.2).abs() < 1e-4);
         let round = trailing_layout(&toolbar::REGULAR, 0, 16.0);
         assert!((round.field_right - 8.0).abs() < 1e-4);
-        let plan = plan(&toolbar::REGULAR, 1300.0, 10.0, true, false, 0);
-        assert_eq!(plan.field_left, 145.0);
+        let plan = plain(&toolbar::REGULAR, 1300.0, 10.0, true, false, 0);
+        assert_eq!(
+            plan.field_left,
+            toolbar::ICON_CENTERS[3] + toolbar::REGULAR.button / 2.0 + 4.0
+        );
         assert!((plan.field_left + plan.field_width - (1300.0 - 6.2)).abs() < 1e-3);
     }
 
     #[test]
     fn the_sidebar_fields_extensions_menu_keeps_a_slot_beside_pinned_extensions() {
         let row = sidebar_field_row();
-        let pitch = row.extension_button + toolbar::ITEM_GAP;
-        let room = |slots: f32| slots * pitch - toolbar::ITEM_GAP + 0.5;
+        let pitch = row.extension_button + row.item_gap;
+        let room = |slots: f32| slots * pitch - row.item_gap + 0.5;
         let items = |cast, actions, overflow| TrailingItems {
+            bookmarks: false,
             cast,
             actions,
             overflow,
@@ -2341,13 +2341,13 @@ mod tests {
     }
 
     #[test]
-    fn trailing_items_sit_on_the_legacy_ink_grid() {
+    fn trailing_items_mirror_the_leading_edge_and_keep_one_gap() {
         let one = trailing_layout(&toolbar::REGULAR, 1, 10.0);
-        assert_eq!(one.items_right, 8.0);
-        assert_eq!(one.items_width, 28.0);
-        assert_eq!(one.field_right, 8.0 + 28.0 + 14.0 - 6.0);
+        assert_eq!(one.items_right, 6.0);
+        assert_eq!(one.items_width, 30.0);
+        assert_eq!(one.field_right, 6.0 + 30.0 + 4.0);
         let three = trailing_layout(&toolbar::REGULAR, 3, 10.0);
-        assert_eq!(three.items_width, 3.0 * 30.0 - 2.0);
+        assert_eq!(three.items_width, 3.0 * 30.0 + 2.0 * 4.0);
     }
 
     #[test]
@@ -2362,12 +2362,12 @@ mod tests {
             for toggle in [true, false] {
                 for width in narrowest as usize..=400 {
                     for cast in [false, true] {
-                        let one = plan(row, width as f32, frame.radius, toggle, cast, 1);
+                        let one = plain(row, width as f32, frame.radius, toggle, cast, 1);
                         assert_eq!(
                             one.items.actions, 1,
                             "{width} pt, toggle={toggle}, cast={cast}"
                         );
-                        let many = plan(row, width as f32, frame.radius, toggle, cast, 10);
+                        let many = plain(row, width as f32, frame.radius, toggle, cast, 10);
                         assert!(many.items.overflow);
                         assert_eq!(many.items.cast, cast);
                         assert!(
@@ -2381,10 +2381,213 @@ mod tests {
     }
 
     #[test]
+    fn new_tab_menus_take_free_slots_and_keep_a_pinned_extension_in_a_narrow_toolbar() {
+        use crate::sidebar::EmptyFieldButtons;
+        use ardia_theme::layout::{
+            DEFAULT_SIDEBAR_WIDTH, MIN_WINDOW_WIDTH, PAGE_FRAME_MAX, PageFrame,
+        };
+        let frame = PageFrame::default_window(f32::from(PAGE_FRAME_MAX));
+        let narrowest =
+            MIN_WINDOW_WIDTH - frame.docked_card_left(DEFAULT_SIDEBAR_WIDTH) - frame.inset;
+        let menus = NewTabTrail {
+            menus: EmptyFieldButtons {
+                bookmarks: true,
+                extensions: true,
+            },
+            incognito_cue: false,
+        };
+        for row in [&toolbar::REGULAR, &toolbar::COMPACT] {
+            for width in narrowest as usize..=1400 {
+                let width = width as f32;
+                for actions in [0, 1, 3] {
+                    let plan = plan(row, width, frame.radius, true, false, actions, menus);
+                    let case = format!("{width} pt, {actions} pinned");
+                    assert!(plan.items.overflow, "{case}");
+                    assert_eq!(plan.items.actions >= 1, actions > 0, "{case}");
+                    if actions <= 1 || width >= 600.0 {
+                        assert_eq!(plan.items.actions, actions, "{case}");
+                        assert!(plan.items.bookmarks, "{case}");
+                    }
+                    assert_eq!(plan.navigation_left, None, "{case}");
+                    assert!(
+                        width - plan.trailing.field_right >= plan.field_left - 1e-3,
+                        "{case}"
+                    );
+                }
+            }
+        }
+        let private = NewTabTrail {
+            incognito_cue: true,
+            ..menus
+        };
+        for width in narrowest as usize..=1400 {
+            let width = width as f32;
+            for actions in [0, 1] {
+                let case = format!("{width} pt, {actions} pinned");
+                let plan = |trail| {
+                    plan(
+                        &toolbar::REGULAR,
+                        width,
+                        frame.radius,
+                        true,
+                        false,
+                        actions,
+                        trail,
+                    )
+                };
+                let main = plan(NewTabTrail::default());
+                let new_tab = plan(private);
+                let menus = new_tab.items.bookmarks || new_tab.items.overflow;
+                assert!(
+                    !menus || new_tab.field_width >= FIELD_MIN_WIDTH - 1e-3,
+                    "{case}"
+                );
+                assert!(
+                    new_tab.field_width >= main.field_width.min(FIELD_MIN_WIDTH) - 1e-3,
+                    "{case}"
+                );
+                if width >= 600.0 {
+                    assert!(new_tab.items.bookmarks && new_tab.items.overflow, "{case}");
+                }
+            }
+        }
+        let squeezed = plan(&toolbar::REGULAR, 225.0, 10.0, true, false, 1, menus);
+        assert_eq!(
+            squeezed.items,
+            TrailingItems {
+                bookmarks: false,
+                cast: false,
+                actions: 1,
+                overflow: true,
+            },
+            "the menu outranks Bookmarks when only two fit"
+        );
+        let page = plain(&toolbar::REGULAR, 420.0, 10.0, true, false, 3);
+        let new_tab = plan(&toolbar::REGULAR, 420.0, 10.0, true, false, 3, menus);
+        assert_eq!(page.items.actions, 3);
+        assert_eq!(
+            new_tab.items,
+            TrailingItems {
+                bookmarks: true,
+                cast: false,
+                actions: 3,
+                overflow: true,
+            },
+            "the New Tab keeps every pinned extension a page shows"
+        );
+    }
+
+    #[test]
+    fn a_new_tab_drops_its_menus_before_they_hide_a_pending_update() {
+        use crate::sidebar::EmptyFieldButtons;
+        use crate::sidebar::update_button::{GAP, HEIGHT};
+        let regular = NewTabTrail {
+            menus: EmptyFieldButtons {
+                bookmarks: true,
+                extensions: true,
+            },
+            incognito_cue: false,
+        };
+        let icon = HEIGHT + GAP;
+        let label = icon + 40.0;
+        let fits = |plan: &ToolbarPlan| toolbar_update_fit(plan.field_width, label, icon).is_some();
+        for row in [&toolbar::REGULAR, &toolbar::COMPACT] {
+            for width in 300..=1400 {
+                let width = width as f32;
+                for actions in [0, 1, 5] {
+                    let planned = |trail| plan(row, width, 10.0, true, false, actions, trail);
+                    let main = planned(NewTabTrail::default());
+                    let fitted = regular.fitted(icon, planned);
+                    assert!(
+                        !fits(&main) || fits(&fitted),
+                        "{width} pt, {actions} pinned"
+                    );
+                    if actions < 5 && width >= 900.0 {
+                        assert!(
+                            fitted.items.bookmarks && fitted.items.overflow,
+                            "{width} pt"
+                        );
+                    }
+                    let alone = regular.fitted(0.0, planned);
+                    assert_eq!(alone.items, planned(regular).items, "{width} pt, no update");
+                }
+            }
+        }
+        let codex = |trail| plan(&toolbar::REGULAR, 482.0, 10.0, true, false, 5, trail);
+        let fitted = regular.fitted(icon, codex);
+        assert!(fits(&fitted), "482 pt, five pinned: {}", fitted.field_width);
+        assert!(fitted.items.overflow, "the Extensions menu stays");
+    }
+
+    #[test]
+    fn a_pending_update_never_keeps_a_new_tab_plan_that_folds_the_navigation() {
+        use crate::sidebar::EmptyFieldButtons;
+        use crate::sidebar::update_button::{GAP, HEIGHT};
+        let regular = NewTabTrail {
+            menus: EmptyFieldButtons {
+                bookmarks: true,
+                extensions: true,
+            },
+            incognito_cue: false,
+        };
+        let folds_with_bookmarks = |trail: NewTabTrail| {
+            let mut plan = plan(&toolbar::REGULAR, 900.0, 10.0, true, false, 5, trail);
+            if trail.menus.bookmarks {
+                plan.navigation_left = Some(0.0);
+            }
+            plan
+        };
+        let beside_update = regular.fitted(HEIGHT + GAP, folds_with_bookmarks);
+        assert_eq!(beside_update.navigation_left, None);
+        assert!(!beside_update.items.bookmarks && beside_update.items.overflow);
+        let alone = regular.fitted(0.0, folds_with_bookmarks);
+        assert!(
+            alone.items.bookmarks,
+            "without an update a folded plan stays"
+        );
+    }
+
+    #[test]
+    fn a_private_new_tab_drops_its_menus_before_later_buttons_squeeze_the_cue() {
+        use crate::sidebar::EmptyFieldButtons;
+        let private = NewTabTrail {
+            menus: EmptyFieldButtons {
+                bookmarks: true,
+                extensions: true,
+            },
+            incognito_cue: true,
+        };
+        let plugins = 102.0;
+        for width in 300..=1400 {
+            let width = width as f32;
+            let planned = |trail| {
+                let mut plan = plan(&toolbar::REGULAR, width, 10.0, true, false, 0, trail);
+                plan.field_width = (plan.field_width - plugins).max(0.0);
+                plan
+            };
+            let main = planned(NewTabTrail::default());
+            for later in [0.0, 32.0] {
+                let fitted = private.fitted(later, planned);
+                assert!(
+                    fitted.field_width >= main.field_width.min(FIELD_MIN_WIDTH + later) - 1e-3,
+                    "{width} pt, {later} pt later"
+                );
+                if width >= 800.0 {
+                    assert!(
+                        fitted.items.bookmarks && fitted.items.overflow,
+                        "{width} pt"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn crowded_toolbars_fold_actions_into_an_overflow_button() {
         assert_eq!(
             trailing_items(false, 3, 10),
             TrailingItems {
+                bookmarks: false,
                 cast: false,
                 actions: 3,
                 overflow: false
@@ -2393,15 +2596,16 @@ mod tests {
         assert_eq!(
             trailing_items(true, 5, 4),
             TrailingItems {
+                bookmarks: false,
                 cast: true,
                 actions: 2,
                 overflow: true
             }
         );
         assert_eq!(trailing_items(false, 0, 0).count(), 0);
-        assert_eq!(items_fitting(&toolbar::REGULAR, 88.0), 3);
-        assert_eq!(items_fitting(&toolbar::REGULAR, 27.0), 0);
-        let narrow = plan(&toolbar::REGULAR, 400.0, 10.0, true, false, 20);
+        assert_eq!(items_fitting(&toolbar::REGULAR, 98.0), 3);
+        assert_eq!(items_fitting(&toolbar::REGULAR, 29.0), 0);
+        let narrow = plain(&toolbar::REGULAR, 400.0, 10.0, true, false, 20);
         assert!(narrow.field_width >= FIELD_MIN_WIDTH - 1e-3);
         assert!(narrow.items.overflow);
     }
@@ -2501,9 +2705,45 @@ mod tests {
     }
 
     #[test]
+    fn unfolded_toolbar_uses_one_gap_across_navigation_field_and_extensions() {
+        for row in [&toolbar::REGULAR, &toolbar::COMPACT] {
+            for toggle in [false, true] {
+                let centers = row.icon_centers(toggle);
+                let visible = &centers[usize::from(!toggle)..];
+                assert_eq!(visible[0], 21.);
+                for pair in visible.windows(2) {
+                    assert_eq!(pair[1] - pair[0] - row.button, row.item_gap);
+                }
+                for count in 1..=4 {
+                    let mut bar = plain(row, 800., 10., toggle, false, count);
+                    assert!(bar.navigation_left.is_none());
+                    assert_eq!(bar.items.actions, count);
+                    assert_eq!(bar.field_left - centers[3] - row.button / 2., row.item_gap);
+                    let trailing = bar.trailing;
+                    let gap = 800.
+                        - trailing.items_right
+                        - trailing.items_width
+                        - (bar.field_left + bar.field_width);
+                    assert_eq!(gap, row.item_gap);
+                    if toggle {
+                        bar.slide_toggle(row, 800.);
+                        assert_eq!(bar.field_left, row.field_left(false));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hiding_the_sidebar_button_shifts_the_nav_left_by_one_pitch() {
-        assert_eq!(icon_centers(true), toolbar::ICON_CENTERS);
-        assert_eq!(icon_centers(false), [-14.0, 21.0, 57.0, 92.0]);
-        assert_eq!(breadcrumb_x(false), toolbar::BREADCRUMB_X - 35.0);
+        assert_eq!(toolbar::REGULAR.icon_centers(true), toolbar::ICON_CENTERS);
+        assert_eq!(
+            toolbar::REGULAR.icon_centers(false),
+            [-13.0, 21.0, 55.0, 89.0]
+        );
+        assert_eq!(
+            toolbar::REGULAR.field_left(false) + space::M,
+            toolbar::BREADCRUMB_X - 34.0
+        );
     }
 }

@@ -7,6 +7,7 @@ use crate::msg::Msg;
 use crate::primitives::controls::IconButton;
 use crate::primitives::icons::Icon;
 use crate::scale::px;
+use crate::sidebar::header::window_menu;
 use crate::window::chrome::Chrome;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::Popover;
@@ -28,7 +29,7 @@ pub(super) fn leading_width(c: &Chrome, tab: Option<&Tab>) -> f32 {
         tab.map(|t| t.id.as_str()),
     );
     let row = toolbar::row(c.state.settings.compact_toolbar);
-    count as f32 * (row.button.max(toolbar::REGULAR.extension_button) + toolbar::ITEM_GAP)
+    count as f32 * (row.button.max(toolbar::REGULAR.extension_button) + row.item_gap)
 }
 
 impl ToolbarPlan {
@@ -44,7 +45,7 @@ impl ToolbarPlan {
         }
         let window = c.window.id.as_str();
         let key = tab.map(|t| t.id.as_str());
-        let row = toolbar::row(c.state.settings.compact_toolbar);
+        let row = &toolbar::themed_row(c.state.settings.compact_toolbar);
         let minimum = tab
             .map(|tab| PaneBadges::new(tab, pane_owns_incognito(c, Some(tab), true)))
             .unwrap_or_default()
@@ -106,7 +107,7 @@ impl ToolbarPlan {
         } else if room >= single.field_right && trim > 0. {
             self.trailing = single;
         } else if room >= single.field_right {
-            let pitch = row.extension_button + toolbar::ITEM_GAP;
+            let pitch = row.extension_button + row.item_gap;
             let more = ((room - single.field_right) / pitch).floor() as usize;
             self.trailing = trailing_layout(row, count + 1 + more, radius);
         } else if count == 0 && end >= minimum + row.button + single.field_right {
@@ -175,7 +176,7 @@ pub(super) fn trailing(
     if !slot_needed(SlotId::ToolbarTrailing, window, key)
         && !chrome_slots::shown_for(SlotId::ToolbarExtensions, window, key)
     {
-        return controls
+        return window_menu::guard(controls)
             .absolute()
             .right(px(layout.items_right))
             .top(top)
@@ -183,6 +184,7 @@ pub(super) fn trailing(
     }
     div()
         .id("plugin-toolbar-scroll")
+        .map(window_menu::guard)
         .debug_selector(|| "plugin-toolbar-scroll".into())
         .flex()
         .overflow_x_scroll()
@@ -217,7 +219,8 @@ pub(super) fn trailing_row(
         .h(px(row.extension_button))
         .flex()
         .items_center()
-        .gap(px(toolbar::ITEM_GAP))
+        .gap(px(row.item_gap))
+        .when(items.bookmarks, |this| this.child(bookmarks_button(bar)))
         .when(items.cast, |this| {
             this.child(
                 div()
@@ -271,13 +274,38 @@ pub(super) fn trailing_row(
                         .h(px(row.extension_button))
                         .flex()
                         .items_center()
-                        .gap(px(toolbar::ITEM_GAP));
+                        .gap(px(row.item_gap));
                     append(inner).into_any_element()
                 }))
             } else {
                 append(target)
             }
         })
+}
+
+fn bookmarks_button(bar: &Bar) -> AnyElement {
+    let c = bar.c;
+    let row = bar.row;
+    let ink = bar.ink;
+    let emit = c.emit.clone();
+    IconButton::new("toolbar-bookmarks", Icon::Bookmark, c.p)
+        .selector("toolbar-bookmarks")
+        .square(row.extension_button, row.button_radius)
+        .glyph(EXTENSION_GLYPH)
+        .color(ink.icon)
+        .fills(ink.hover, ink.pressed)
+        .tooltip(
+            crate::content::find_bar::with_shortcut(
+                "Bookmarks",
+                crate::keybindings::hint(c.state, "manageBookmarks"),
+            ),
+            c.p,
+        )
+        .on_click(move |_, window, cx| {
+            ardia_telemetry::counts::count("empty_tab_toolbar_bookmarks_opens");
+            emit.send(Msg::command("manageBookmarks"), window, cx);
+        })
+        .into_any_element()
 }
 
 fn extension_actions(
@@ -304,7 +332,7 @@ fn extension_actions(
         })
         .on_drop({
             let emit = c.emit.clone();
-            let pitch = row.extension_button + toolbar::ITEM_GAP;
+            let pitch = row.extension_button + row.item_gap;
             let shown = items.actions.min(actions.len());
             move |_: &crate::content::toolbar_extensions::ExtensionDrag, window, cx| {
                 if let Some((id, from, dx)) = crate::content::toolbar_extensions::drag_ended()
@@ -325,6 +353,7 @@ fn extension_actions(
         .when(items.overflow, |this| {
             this.child(
                 IconButton::new("toolbar-extensions", Icon::PuzzleExtension, c.p)
+                    .observed_control(crate::press_telemetry::dead_click::EXTENSIONS)
                     .selector("toolbar-extensions")
                     .square(row.extension_button, row.button_radius)
                     .glyph(EXTENSION_GLYPH)
@@ -354,7 +383,7 @@ fn extension_actions(
 fn narrow_toolbar_uses_outer_padding_before_clipping_a_plugin_button() {
     let row = toolbar::row(false);
     let minimum = PaneBadges::default().field_min(row) + row.field_button;
-    let leading = row.button + toolbar::ITEM_GAP;
+    let leading = row.button + row.item_gap;
     let single = trailing_layout(row, 1, 10.);
     let required = row.button + leading + minimum + single.field_right;
     for width in [
@@ -363,7 +392,15 @@ fn narrow_toolbar_uses_outer_padding_before_clipping_a_plugin_button() {
         required,
         required + 30.,
     ] {
-        let mut plan = super::plan(row, width, 10., true, false, 0);
+        let mut plan = super::plan(
+            row,
+            width,
+            10.,
+            true,
+            false,
+            0,
+            super::NewTabTrail::default(),
+        );
         plan.reserve_trailing(row, 10., minimum, leading, 28);
         plan.reserve_leading(leading, minimum);
         assert_eq!(plan.leading_extra, leading);

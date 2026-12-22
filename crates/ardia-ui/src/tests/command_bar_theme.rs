@@ -5,7 +5,7 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, ProfileId};
 use ardia_theme::RgbaColor;
 use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
-use gpui::{Hsla, TestAppContext, VisualTestContext};
+use gpui::{Hsla, TestAppContext};
 
 use super::support::{Browser, FRAME};
 use crate::UiHost as _;
@@ -107,6 +107,7 @@ fn show_results(browser: &Browser, query: &str, cx: &mut TestAppContext) {
     browser.keys(cx, "cmd-t");
     browser.typed(cx, query);
     for _ in 0..20 {
+        crate::sidebar::motion_clock::advance(FRAME);
         cx.executor().advance_clock(FRAME);
         cx.run_until_parked();
         browser.redraw(cx);
@@ -114,25 +115,23 @@ fn show_results(browser: &Browser, query: &str, cx: &mut TestAppContext) {
 }
 
 fn close(browser: &Browser, cx: &mut TestAppContext) {
-    browser
-        .handle
-        .update(cx, |_, window, _| window.remove_window())
-        .expect("open");
+    browser.update(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
 }
 
-fn fill_of(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> Hsla {
+fn maybe_fill_of(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    selector: &'static str,
+) -> Option<Hsla> {
     let bounds = browser
         .bounds(cx, selector)
         .unwrap_or_else(|| panic!("{selector} is laid out"));
-    let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let visual = browser.visual(cx);
     visual.run_until_parked();
-    let (quads, scale) = browser
-        .handle
-        .update(cx, |_, window, _| {
-            (window.painted_quads(), window.scale_factor())
-        })
-        .expect("open");
+    let (quads, scale) = browser.update(cx, |_, window, _| {
+        (window.painted_quads(), window.scale_factor())
+    });
     let near = |a: gpui::ScaledPixels, b: gpui::Pixels| (a.0 / scale - f32::from(b)).abs() < 0.75;
     quads
         .iter()
@@ -145,7 +144,10 @@ fn fill_of(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -
                 && quad.background.as_solid().is_some_and(|fill| fill.a > 0.0)
         })
         .and_then(|quad| quad.background.as_solid())
-        .unwrap_or_else(|| panic!("{selector} paints a fill"))
+}
+
+fn fill_of(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> Hsla {
+    maybe_fill_of(browser, cx, selector).unwrap_or_else(|| panic!("{selector} paints a fill"))
 }
 
 fn same(a: Hsla, b: Hsla) -> bool {
@@ -223,12 +225,12 @@ fn without_a_theme_file_the_command_bar_keeps_its_stock_panel(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn marker_contrasts_with_the_composited_selection(cx: &mut TestAppContext) {
+fn selected_row_omits_selection_marker_while_keeping_custom_fill(cx: &mut TestAppContext) {
     let rgba = |color: Hsla| {
         let c = color.to_rgb();
         RgbaColor::new(c.r, c.g, c.b, c.a)
     };
-    for (light, dark) in [("#FFFFFF", "#000000"), ("#00000020", "#FFFFFFE0")] {
+    for (light, dark) in [("#D84A8F", "#4A4FD8"), ("#00000020", "#FFFFFFE0")] {
         let text = serde_json::json!({
             "light": {"commandBarSelected": light, "ntpBarSolid": "#FFFFFF"},
             "dark": {"commandBarSelected": dark, "ntpBarSolid": "#000000"}
@@ -238,19 +240,15 @@ fn marker_contrasts_with_the_composited_selection(cx: &mut TestAppContext) {
         let _theme = base_theme_here(file.roles);
         for case in cases() {
             let browser = open_with_results(case, cx);
-            let panel = rgba(fill_of(&browser, cx, "command-panel"));
             let fill = rgba(fill_of(&browser, cx, "suggestion-0"));
-            let (expected, background) = match case.appearance {
-                "dark" => (dark, "#000000"),
-                _ => (light, "#FFFFFF"),
+            let expected = match case.appearance {
+                "dark" => dark,
+                _ => light,
             };
             assert_eq!(fill.to_hex(), expected, "{case:?}");
-            assert_eq!(panel.to_hex(), background, "{case:?}");
-            let row = fill.over(panel);
-            let marker = rgba(fill_of(&browser, cx, "suggestion-selection"));
             assert!(
-                marker.over(row).contrast_ratio(row) >= 3.0,
-                "{case:?} {expected}"
+                browser.bounds(cx, "suggestion-selection").is_none(),
+                "{case:?}: selected row must not render a vertical selection marker"
             );
             close(&browser, cx);
         }
@@ -258,20 +256,33 @@ fn marker_contrasts_with_the_composited_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_selection_marker_follows_the_keyboard_without_moving_results(cx: &mut TestAppContext) {
+fn selection_highlight_follows_the_keyboard_without_moving_results_or_rendering_marker(
+    cx: &mut TestAppContext,
+) {
+    let _theme = base_theme_here(None);
+    let _clock = super::support::SteppedClock::start();
     let browser = Browser::open(cx);
     show_results(&browser, "example.com", cx);
     let first = browser.bounds(cx, "suggestion-0").unwrap();
     let next = browser.bounds(cx, "suggestion-1").unwrap();
-    let marker = |cx: &mut TestAppContext| browser.bounds(cx, "suggestion-selection").unwrap();
-    let start = marker(cx);
-    assert!(start.is_contained_within(&first));
+    let expected = hsla(browser.view(cx, |view| view.look().theme.command_bar_selected()));
+    assert!(browser.bounds(cx, "suggestion-selection").is_none());
+    assert!(same(fill_of(&browser, cx, "suggestion-0"), expected));
+    assert!(maybe_fill_of(&browser, cx, "suggestion-1").is_none());
     browser.keys(cx, "down");
     browser.redraw(cx);
-    assert!(marker(cx).is_contained_within(&next));
+    assert_eq!(browser.view(cx, |view| view.panel.selected_index()), 1);
+    assert!(browser.bounds(cx, "suggestion-selection").is_none());
+    assert!(maybe_fill_of(&browser, cx, "suggestion-0").is_none());
+    assert!(same(fill_of(&browser, cx, "suggestion-1"), expected));
     assert_eq!(browser.bounds(cx, "suggestion-0"), Some(first));
     assert_eq!(browser.bounds(cx, "suggestion-1"), Some(next));
     browser.keys(cx, "up");
     browser.redraw(cx);
-    assert_eq!(marker(cx), start);
+    assert_eq!(browser.view(cx, |view| view.panel.selected_index()), 0);
+    assert!(browser.bounds(cx, "suggestion-selection").is_none());
+    assert!(same(fill_of(&browser, cx, "suggestion-0"), expected));
+    assert!(maybe_fill_of(&browser, cx, "suggestion-1").is_none());
+    assert_eq!(browser.bounds(cx, "suggestion-0"), Some(first));
+    assert_eq!(browser.bounds(cx, "suggestion-1"), Some(next));
 }

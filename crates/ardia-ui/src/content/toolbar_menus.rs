@@ -103,7 +103,21 @@ fn may_copy_screenshot_with_capture(
 }
 
 pub fn may_copy_screenshot(state: &BrowserState, tab: &TabId) -> bool {
-    may_copy_screenshot_with_capture(state, tab, cfg!(target_os = "macos"))
+    may_copy_screenshot_on(ardia_state::platform::Platform::current(), state, tab)
+}
+
+pub fn may_copy_screenshot_on(
+    platform: ardia_state::platform::Platform,
+    state: &BrowserState,
+    tab: &TabId,
+) -> bool {
+    may_copy_screenshot_with_capture(
+        state,
+        tab,
+        ardia_state::platform::PlatformProfile::for_os(platform)
+            .capabilities
+            .copy_screenshot(),
+    )
 }
 
 pub fn url_bar_menu(
@@ -186,6 +200,7 @@ impl PaneMenu {
         let tab = state.tab(self.tab.as_str())?;
         let active = state.active_tab(self.window.as_str())?;
         if state.split_of(self.tab.as_str()).map(|split| &split.id) != self.split.as_ref()
+            || (self.tools && !super::developer_bar::developer_mode_shown(state, &tab.url))
             || tab.window_id != self.window
             || self.active != (active.id == self.tab)
             || self.buttons.site_controls == tab.shows_new_tab()
@@ -254,9 +269,6 @@ pub fn pane_toolbar_menu(c: &crate::window::chrome::Chrome, menu: &PaneMenu) -> 
         (buttons.page, primary),
         (buttons.split, Command::OpenSplitPane),
         (buttons.reader, Command::ToggleReader),
-        (menu.tools, Command::JavaScriptConsole),
-        (menu.tools, Command::DevTools),
-        (menu.tools, Command::InspectElements),
     ] {
         if hidden {
             let key = command.id();
@@ -266,6 +278,9 @@ pub fn pane_toolbar_menu(c: &crate::window::chrome::Chrome, menu: &PaneMenu) -> 
             }
             page.push(entry.msg(Msg::FocusPanePage).msg(Msg::command(key)).entry());
         }
+    }
+    if menu.tools {
+        page.extend(super::developer_bar::tools(c, tab).map(|(_, item)| item.entry()));
     }
     if buttons.zoom {
         page.push(
@@ -583,7 +598,27 @@ mod tests {
             titles(&url_bar_menu(state, tab, None)).contains(&"Copy Screenshot".to_owned())
         };
 
-        assert_eq!(offered(&state, &active), cfg!(target_os = "macos"));
+        assert_eq!(
+            offered(&state, &active),
+            ardia_state::platform::PlatformProfile::current()
+                .capabilities
+                .copy_screenshot()
+        );
+        assert!(may_copy_screenshot_on(
+            ardia_state::platform::Platform::Mac,
+            &state,
+            &active
+        ));
+        assert!(!may_copy_screenshot_on(
+            ardia_state::platform::Platform::Windows,
+            &state,
+            &active
+        ));
+        assert!(!may_copy_screenshot_on(
+            ardia_state::platform::Platform::Linux,
+            &state,
+            &active
+        ));
         assert!(may_copy_screenshot_with_capture(&state, &active, true));
         assert!(!may_copy_screenshot_with_capture(&state, &active, false));
         assert!(!may_copy_screenshot_with_capture(&state, &background, true));

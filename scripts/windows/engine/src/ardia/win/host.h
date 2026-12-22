@@ -3,12 +3,16 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 
+#include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_window_ops.h"
 #include "ardia/win/api.h"
 #include "ardia/win/tab_state.h"
 #include "base/memory/raw_ptr.h"
@@ -23,6 +27,8 @@
 #include "ui/base/window_open_disposition.h"
 #include "ui/events/event_handler.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
+#include "url/gurl.h"
 
 class Browser;
 class BrowserWindowInterface;
@@ -48,11 +54,16 @@ class Host : public TabStripModelObserver,
   static Host* Get();
 
   void Start();
+  void Stop();
+  void AttachWindow(HWND window);
+  void DetachWindow(HWND window);
   void Call(const std::string& verb,
             base::DictValue args,
             HWND window,
-            Reply reply);
+            ValueReply reply);
   bool Keeps(const BrowserWindowInterface* browser) const;
+  bool IsAutomationBrowser(const BrowserWindowInterface* browser) const;
+  bool InAutomationWindow(content::WebContents* contents) const;
   void CloseBrowsersOf(Profile* profile);
   void ForgetProfile(Profile* profile);
   bool Shows(const std::string& key) const;
@@ -63,6 +74,9 @@ class Host : public TabStripModelObserver,
   void ParentDestroying(HWND parent);
   void ParentMoved(HWND parent);
   void ParentActivated(HWND parent);
+  void ExtensionViewFocusChanged(HWND window, bool focused);
+  void ExtensionViewPlaced(HWND window);
+  bool DockedDevToolsFocused(HWND window) const;
   bool HandOverWindowCommand(HWND window, WPARAM command, LPARAM point);
   void HoldPagePlace(HWND window, WINDOWPOS& change);
   void PageMoved(HWND window, const WINDOWPOS& change);
@@ -94,6 +108,11 @@ class Host : public TabStripModelObserver,
     gfx::Rect place;
   };
 
+  struct HostedExtensionView {
+    std::unique_ptr<ardia::desktop::DesktopExtensionView> view;
+    HWND parent = nullptr;
+  };
+
   Host();
   ~Host() override;
 
@@ -101,7 +120,10 @@ class Host : public TabStripModelObserver,
   void CreateTabInProfile(std::string key,
                           std::string url,
                           std::string profile_name,
+                          std::string container,
+                          bool names_partition,
                           HWND parent,
+                          std::optional<uint64_t> attach_generation,
                           Reply reply,
                           Profile* profile);
   base::DictValue ShowTab(const base::DictValue& args, HWND parent);
@@ -114,6 +136,35 @@ class Host : public TabStripModelObserver,
                                     const base::DictValue& args);
   base::DictValue Info();
   base::DictValue ListTabs();
+
+  void DispatchTabOp(const base::DictValue& args, ValueReply reply);
+  void DispatchExtensionViewOp(HostedExtensionView& hosted,
+                               const base::DictValue& args,
+                               ValueReply reply);
+  void DispatchWindowOp(const base::DictValue& args,
+                        HWND window,
+                        ValueReply reply);
+  void OpenExtensionView(const base::DictValue& args,
+                         HWND parent,
+                         ValueReply reply);
+  void FinishOpenExtensionView(
+      std::string key,
+      std::string source,
+      GURL url,
+      ardia::desktop::DesktopExtensionViewKind kind,
+      HWND parent,
+      ValueReply reply,
+      Profile* profile);
+  void NoteExtensionViewForTab(content::WebContents* contents);
+  void NoteExtensionViewBrowser(Browser* browser);
+  void ExtensionViewResized(const std::string& key, const gfx::Size& size);
+  void ExtensionViewClosed(const std::string& key);
+  void FitExtensionViewsTo(HWND parent);
+  void RefreshExtensionViewScales(HWND parent);
+  void CloseExtensionViewsOf(HWND parent);
+  void DispatchEngineOp(const base::DictValue& args, ValueReply reply);
+  ardia::desktop::DesktopWindowOpHooks WindowOpHooks();
+  Browser* ExistingBrowserIn(HWND parent, Profile* profile) const;
 
   content::WebContents* Find(const std::string& key) const;
   content::WebContents* FindOffered(const std::string& adopt) const;
@@ -139,6 +190,7 @@ class Host : public TabStripModelObserver,
   void CloseBrowser(Browser* browser);
   void Place(HWND window, const Hosted& hosted);
   void WatchParent(HWND parent);
+  void UnwatchParent(HWND parent);
   void FocusFor(ui::Event* event);
   std::string PageKeyFor(ui::Event* event) const;
   void EmitOpened(base::DictValue payload,
@@ -158,9 +210,15 @@ class Host : public TabStripModelObserver,
   void FullscreenLeft(HWND window);
 
   std::map<Browser*, Hosted> hosted_;
+  std::map<std::string, HostedExtensionView> extension_views_;
+  std::map<HWND, Browser*> extension_view_browsers_;
   ardia::desktop::DesktopHostCore core_;
   std::map<Profile*, std::string> profile_names_;
   std::set<HWND> parents_;
+  std::set<HWND> attached_windows_;
+  std::map<HWND, uint64_t> attach_generation_;
+  uint64_t next_attach_generation_ = 0;
+  std::set<HWND> automation_parents_;
   std::map<HWND, std::string> keyboard_wanted_;
   std::set<HWND> fullscreen_pages_;
   std::set<HWND> leaving_fullscreen_;
