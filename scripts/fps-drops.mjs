@@ -11,8 +11,9 @@ export const visible = { missedRefreshes: 4, workMs: 33 };
 const usage = `node scripts/fps-drops.mjs [--data-dir DIR]
 Follow local FPS drops, slow frames and suspected dead clicks with usage sharing enabled.
 Defaults to ARDIA_DATA_DIR or the installed app. Press Ctrl+C to stop.
-Shows only visible stutters: ${visible.missedRefreshes} or more missed refreshes in one burst, or a frame with ${visible.workMs} ms or more of work.
-At most 6 of each a minute, up to 10 seconds late. A quiet screen here doesn't mean every frame was on time:
+Newer versions record only visible stutters: ${visible.missedRefreshes} or more missed refreshes in one burst, or a frame with ${visible.workMs} ms or more of work.
+At most 6 of each a minute, up to 10 seconds late. Older versions have neither limit, so a log from one can show smaller and more frequent reports.
+A quiet screen here doesn't mean every frame was on time:
 run ardia call profile --json for totals that count every missed refresh.
 
 node scripts/fps-drops.mjs --prod
@@ -163,7 +164,7 @@ function follow(root) {
   }
   tick();
   setInterval(tick, 1000);
-  console.error(`Following local FPS drops (${visible.missedRefreshes}+ missed refreshes), slow frames (${visible.workMs}+ ms of work) and suspected dead clicks, at most 6 of each frame report a minute. Requires usage sharing and a supported build. Ctrl+C stops.`);
+  console.error(`Following local FPS drops, slow frames and suspected dead clicks. Newer versions record only FPS drops of ${visible.missedRefreshes}+ missed refreshes and slow frames of ${visible.workMs}+ ms of work, at most 6 of each a minute; older versions have neither limit, so a log from one can show smaller and more frequent reports. Requires usage sharing and a supported build. Ctrl+C stops.`);
 }
 
 async function queryProduction(sql) {
@@ -209,7 +210,7 @@ export async function production(query = queryProduction) {
       lines.push(`${category} ${window} ${detail} ${hz} Hz  ${n} bursts  median ${fps.toFixed(1)} FPS  p95 gap ${ms(gap)} ms  p95 work ${ms(work)} ms${waited}${site}`);
     }
   }
-  return lines.length ? ["Recorded production events over the last hour (visible stutters only; older versions have no limit per minute, so they can weigh more)", ...lines].join("\n") : "No production FPS drops, slow frames or suspected dead clicks recorded in the last hour.";
+  return lines.length ? ["Recorded production events over the last hour (visible stutters only; older versions have no limit per minute, so they can weigh more)", ...lines].join("\n") : `No production FPS drops (${visible.missedRefreshes}+ missed refreshes), slow frames (${visible.workMs}+ ms of work) or suspected dead clicks found in the last hour. Smaller stutters are left out of this report.`;
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {
