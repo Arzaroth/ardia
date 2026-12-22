@@ -621,7 +621,7 @@ mod tests {
             .update(|cx| open_alert(cx, spec(), |_, _| AfterChoice::Close, |_| {}))
             .expect("opened");
         cx.run_until_parked();
-        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        let visual = VisualTestContext::from_window(handle.into(), cx);
         let painted = |visual: &VisualTestContext| {
             handle
                 .read_with(visual, |view, _| view.p.panel)
