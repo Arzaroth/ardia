@@ -106,6 +106,7 @@ case "$cmd" in
   -h | --help) echo "$usage" ;;
   up)
     need_tart
+    [ "$(state)" = running ] || ask_build_gate "a Tart VM"
     mkdir -p "$lab_root/logs"
     if ! exists; then
       note "cloning $image into $linux_vm"

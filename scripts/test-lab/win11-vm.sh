@@ -169,6 +169,7 @@ boot() {
 
 boot_with_fallback() {
   local windows_iso="$1"
+  ask_build_gate "a Windows VM"
   if [ "$(cat "$dir/tpm-mode" 2>/dev/null || echo tpm)" = tpm ]; then
     if boot "$windows_iso" 1; then
       echo tpm >"$dir/tpm-mode"
