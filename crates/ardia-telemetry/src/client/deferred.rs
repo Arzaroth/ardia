@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, TrySendError};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -42,11 +43,18 @@ impl Client {
             Err(TrySendError::Disconnected(_)) => return None,
             Err(TrySendError::Full(clear)) => {
                 let tx = self.tx.clone();
+                let on_their_way = self.clears_on_their_way.clone();
+                on_their_way.fetch_add(1, Ordering::AcqRel);
                 let handed_over = std::thread::Builder::new()
                     .name("ardia-telemetry-clear".into())
-                    .spawn(move || drop(tx.send(clear)));
+                    .spawn(move || {
+                        if tx.send(clear).is_ok() {
+                            on_their_way.fetch_sub(1, Ordering::AcqRel);
+                        }
+                    });
                 if handed_over.is_err() {
                     self.tx.send(Msg::ClearLocal(ack)).ok()?;
+                    self.clears_on_their_way.fetch_sub(1, Ordering::AcqRel);
                 }
             }
         }
@@ -85,6 +93,14 @@ impl Client {
             delivery.watch = None;
         }
         (saved.install_id(), delivery)
+    }
+}
+
+impl super::Worker {
+    pub(super) fn clear_if_still_owed(&mut self) {
+        if self.client.clears_on_their_way.load(Ordering::Acquire) > 0 {
+            self.local.clear();
+        }
     }
 }
 

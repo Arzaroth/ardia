@@ -4,7 +4,7 @@ pub(crate) mod deferred;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -237,6 +237,7 @@ pub struct Client {
     upcoming_id: Mutex<Option<String>>,
     tx: SyncSender<Msg>,
     added: Mutex<Added>,
+    clears_on_their_way: Arc<AtomicUsize>,
     send: SendRule,
     poster: Option<Arc<dyn Poster>>,
     continuing: bool,
@@ -323,6 +324,7 @@ fn build(config: Config) -> (Arc<Client>, Receiver<Msg>) {
         upcoming_id: Mutex::new(None),
         tx,
         added: Mutex::default(),
+        clears_on_their_way: Arc::default(),
         send,
         poster: config.poster,
         continuing: config.continuing,
@@ -1621,6 +1623,7 @@ impl Worker {
                 let _ = ack.send(());
             }
             Msg::Shutdown(ack) => {
+                self.clear_if_still_owed();
                 self.notify_flush_waiters();
                 let persisted = self.persist();
                 let saved = self.client.write_saved();
@@ -2504,6 +2507,31 @@ pub(crate) mod tests {
         assert_eq!(returned, Ok(true), "the caller waited for a full queue");
         assert!(cleared, "the clear was lost");
         assert!(ahead >= CHANNEL_CAPACITY);
+    }
+
+    #[test]
+    fn a_stop_that_overtakes_a_clear_behind_a_full_queue_still_clears() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(false);
+        h.worker.local.record(utc_day(now_ms()), "{}".into());
+        assert!(h.worker.local.flush());
+        let log = h.client.dir.join("Telemetry").join("local");
+        let files = || std::fs::read_dir(&log).unwrap().count();
+        assert_eq!(files(), 1);
+        while h.client.tx.try_send(Msg::Flush(None)).is_ok() {}
+        let client = h.client.clone();
+        let (done, finished) = mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            let _ = done.send(client.enqueue_local_clear().is_some());
+        });
+        let returned = finished.recv_timeout(Duration::from_secs(60));
+        let (ack, _stopped) = mpsc::sync_channel(1);
+        assert!(!h.worker.handle(Msg::Shutdown(ack)));
+        let kept = files();
+        while h._messages.try_recv().is_ok() {}
+        let _ = caller.join();
+        assert_eq!(returned, Ok(true), "the caller waited for a full queue");
+        assert_eq!(kept, 0, "the stop lost the clear");
     }
 
     #[test]
