@@ -41,8 +41,9 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      commit with no unresolved findings (or the PR has `codex-waived`). `gate.serve()` polls Codex on waiting `land` PRs
      every minute, and the PR shepherd wakes `Land` if a quiet PR's verdict changes later.
      That summary can stay on running after the review ended (#13398). Once Codex has said nothing for 15 minutes the gate
-     says so: comment `@codex review` again. Codex's own result comment never counts, because it names only the first ten
-     characters of the commit;
+     says so: comment `@codex review` again, unless a maintainer chose another review
+     ([waivers](#opt-in-holds-and-waivers)). Codex's own result comment never counts, because it names only the first
+     ten characters of the commit;
      CodeRabbit and Greptile checks are advisory: pending, failed or rate-limited, they never block the gate;
    - the PR carries `land`, has no `hold` label and isn't a draft;
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after
