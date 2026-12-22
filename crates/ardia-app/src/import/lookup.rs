@@ -236,9 +236,13 @@ fn look_up(coordinator: &AppCoordinator, asked: Vec<usize>, look: &Look, waits: 
     drop(done);
     let me = coordinator.weak();
     let own_waits = waits.clone();
+    let carried = crate::counted::carried();
     let watched = std::thread::Builder::new()
         .name("ardia-import-browsers".into())
-        .spawn(move || watch(&me, &heard, asked.into_iter().collect(), &own_waits));
+        .spawn(move || {
+            let _counting = carried.enter();
+            watch(&me, &heard, asked.into_iter().collect(), &own_waits);
+        });
     if let Err(problem) = watched {
         log::warn!("the search for other browsers isn't timed: {problem}");
         show(coordinator);
