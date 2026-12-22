@@ -289,6 +289,30 @@ pub(super) fn shoot_settings_in_each_language() {
     ardia_ui::i18n::set(ardia_ui::i18n::Locale::English);
 }
 
+pub(super) fn shoot_the_question_before_deleting_a_profile() {
+    use ardia_ui::settings::{DeletedData, delete_profile_question};
+    for language in ["en", "zh-Hans"] {
+        for (deleted, name) in [
+            (DeletedData::Nothing, "nothing"),
+            (DeletedData::OnlyContainers, "containers"),
+        ] {
+            let mut shot = settings_shot(language, Pane::Profiles);
+            shot.cx.update(ardia_ui::alert::install_prompt_builder);
+            let answer = shot
+                .cx
+                .update_window(shot.handle, |_, window, cx| {
+                    let question = delete_profile_question("Work", deleted);
+                    ardia_ui::prompt_confirmation(window, cx, &question)
+                })
+                .expect("the window is open");
+            shot.settle();
+            shot.save(&format!("delete-profile-{name}-{language}"), 0, 2000);
+            drop(answer);
+        }
+    }
+    ardia_ui::i18n::set(ardia_ui::i18n::Locale::English);
+}
+
 pub(super) fn shoot_the_browser_window_in_each_language() {
     for language in ["en", "zh-Hans"] {
         let mut shot = Shot::open(|host, window| {

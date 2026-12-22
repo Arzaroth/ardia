@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
 use ardia_engine::EngineProfileId;
+use ardia_state::platform::PlatformProfile;
 use ardia_state::windows::ToastKind;
 use ardia_state::{BrowserState, ProfileId};
+use ardia_ui::settings::DeletedData;
 use futures::channel::oneshot::Receiver;
 
 use super::folders::{data_folder, same_folder_in};
@@ -11,11 +13,13 @@ use crate::coordinator::AppCoordinator;
 
 pub(crate) const DELETE_PROFILE_DATA: &str = "ac_profile_data_delete";
 
+pub(super) const TAB_CONTAINERS: bool = PlatformProfile::current().capabilities.tab_containers();
+
 pub(crate) struct ProfileFolder {
     pub name: String,
     pub current_engine: Option<EngineProfileId>,
     pub shared: bool,
-    pub stays: bool,
+    pub deletes: DeletedData,
 }
 
 struct FolderUse {
@@ -24,6 +28,7 @@ struct FolderUse {
     current_engine: Option<EngineProfileId>,
     orphaned: Vec<(String, EngineProfileId)>,
     others: Vec<(String, Option<EngineProfileId>)>,
+    has_containers: bool,
 }
 
 impl FolderUse {
@@ -44,7 +49,7 @@ impl FolderUse {
                     .is_some_and(|(owned, id)| *engine == Some(*id) || same(folder, owned))
         });
         ProfileFolder {
-            stays: shared || self.name == "Default",
+            deletes: DeletedData::decide(self.name == "Default", shared, self.has_containers),
             current_engine: owner.map(|(_, id)| id),
             name: self.name,
             shared,
@@ -58,6 +63,11 @@ impl AppCoordinator {
         let others = state.profiles.keys().filter(|other| *other != profile);
         FolderUse {
             name: folder_of(profile),
+            has_containers: TAB_CONTAINERS
+                && state
+                    .profiles
+                    .get(profile)
+                    .is_some_and(|profile| !profile.containers.is_empty()),
             data: self
                 .engine()
                 .and_then(|engine| data_folder(engine.as_ref())),
@@ -85,14 +95,14 @@ impl AppCoordinator {
         self.folder_use(state, profile).compare_on_disk()
     }
 
-    pub(crate) fn profile_data_stays(&self, profile: &ProfileId) -> Receiver<bool> {
+    pub(crate) fn data_deleted_with(&self, profile: &ProfileId) -> Receiver<DeletedData> {
         let folder = self.folder_use(&self.store().snapshot(), profile);
         let (answer, reply) = futures::channel::oneshot::channel();
         let started = crate::counted::thread_under(
             "ardia-profile-folder",
             crate::counted::token(),
             move || {
-                let _ = answer.send(folder.compare_on_disk().stays);
+                let _ = answer.send(folder.compare_on_disk().deletes);
             },
         );
         if let Err(problem) = started {

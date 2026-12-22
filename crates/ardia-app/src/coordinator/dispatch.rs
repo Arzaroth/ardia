@@ -4,6 +4,7 @@ use ardia_engine::{EngineProfileId, EngineTabId};
 use ardia_state::actions::{Action, ActionError, Outcome};
 use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
+use ardia_ui::settings::DeletedData;
 
 use super::{AppCoordinator, ContainerData, ShellEffect};
 
@@ -263,7 +264,7 @@ impl AppCoordinator {
                 engine_profile,
                 shared_engine,
                 shared_containers,
-                stays,
+                deletes,
                 name,
             } => {
                 for container in shared_containers {
@@ -272,7 +273,7 @@ impl AppCoordinator {
                 self.advance_webkit_profile_binding_epoch(&profile);
                 self.forget_webkit_cookie_profile(&webkit_store);
                 self.forget_profile_binding(&profile);
-                if !stays {
+                if deletes == DeletedData::Everything {
                     self.delete_engine_profile(engine_profile, &folder, name);
                 } else if let Some(kept) = engine_profile {
                     self.close_blocker_for_profile(kept);
@@ -452,7 +453,7 @@ enum Intent {
         engine_profile: Option<EngineProfileId>,
         shared_engine: Option<EngineProfileId>,
         shared_containers: Vec<ContainerData>,
-        stays: bool,
+        deletes: DeletedData,
         name: String,
     },
     DeleteContainer(ContainerData),
@@ -503,7 +504,7 @@ impl Intent {
                     webkit_store: state.engine_profile(profile),
                     engine_profile: folder.current_engine.filter(|_| !folder.shared),
                     shared_engine: folder.current_engine.filter(|_| folder.shared),
-                    stays: folder.stays,
+                    deletes: folder.deletes,
                     folder: folder.name,
                     name: state
                         .profiles

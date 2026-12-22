@@ -31,6 +31,7 @@ use crate::pages::reader::ReaderStatus;
 
 mod find;
 mod new_tab;
+mod profiles;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
     0.25,
@@ -2603,10 +2604,8 @@ impl UiHost for MockUiHost {
         receiver
     }
 
-    fn profile_data_stays(&self, profile: &ProfileId) -> futures::channel::oneshot::Receiver<bool> {
-        let (answer, reply) = futures::channel::oneshot::channel();
-        let _ = answer.send(self.store.snapshot().engine_profile(profile).is_empty());
-        reply
+    fn data_deleted_with(&self, profile: &ProfileId) -> crate::settings::DeletedReply {
+        self.deleted_by_key(profile)
     }
 
     fn confirm_attached(
