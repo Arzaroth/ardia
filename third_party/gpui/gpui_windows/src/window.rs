@@ -1213,7 +1213,7 @@ impl PlatformWindow for WindowsWindow {
                 }
                 presented.is_some_and(|presented| presented.presented)
             }
-            Some(None) => true,
+            Some(None) => false,
             None => {
                 self.state.force_render_pending.set(true);
                 false

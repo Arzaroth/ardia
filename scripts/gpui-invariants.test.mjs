@@ -194,6 +194,21 @@ test("a release build never reads ARDIA_GPUI_DEBUG_STALL, so an inherited variab
   }
 });
 
+test("a Windows draw that renders or presents no frame never reports it as shown, so the window keeps owing that present", () => {
+  const window = "third_party/gpui/gpui_windows/src/window.rs";
+  const draw = withoutComments(read(window)).match(/fn draw\(&self, scene: &Scene\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(draw, /Some\(None\) => false,/, `${window}: a skipped frame isn't presented`);
+  assert.doesNotMatch(draw, /=> true,/, `${window}: no arm of draw reports a present it didn't make`);
+  const renderer = "third_party/gpui/gpui_windows/src/directx_renderer.rs";
+  assert.match(
+    withoutComments(read(renderer)),
+    /pub\(crate\) fn draw\([^)]*\) -> Result<bool> \{[^}]*return Ok\(false\);\s*\};\s*Ok\(self\.present_frame\(frame\)\?\.presented\)/,
+    `${renderer}: draw reports a skipped or refused frame as not shown`,
+  );
+  const composition = "third_party/gpui/gpui_windows/src/fast/composition.rs";
+  assert.doesNotMatch(withoutComments(read(composition)), /\.map\(\|\(\)\| true\)/, `${composition}: a composed draw passes the base draw's result through`);
+});
+
 test("sliding snapshots key PiP badges by tab instead of disabling reuse globally", () => {
   for (const path of rust("crates")) {
     const text = read(path);
