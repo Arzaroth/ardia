@@ -1,8 +1,6 @@
 use std::rc::Rc;
 
-use ardia_engine::{
-    AutofillPromptAction, DevicePickerAction, PasswordPromptAction, PermissionResult,
-};
+use ardia_engine::{AutofillPromptAction, DevicePickerAction, PasswordPromptAction};
 use ardia_state::TabId;
 use ardia_state::tabs::Tab;
 use ardia_theme::layout::panel;
@@ -13,29 +11,35 @@ use gpui::{
 
 use crate::icon_picker::symbols::SymbolWeight;
 use crate::msg::Msg;
-use crate::primitives::a11y::{Accessible, Role};
-use crate::primitives::controls::spinner;
+use crate::primitives::controls::{FirstFocus, spinner};
 use crate::primitives::presence::Showing;
 use crate::primitives::tokens::typography::TextRole;
 use crate::primitives::tokens::{line_height, type_size};
 use crate::scale::px;
 use crate::site::model::{
     self, AutofillAsk, BlockedPopupItem, DeviceAsk, EngineOfferAsk, ExternalAppAsk, PasswordAsk,
-    PermissionAsk, PopupsAnswer, SiteAnswer, SitePage, VerificationAsk,
+    PopupsAnswer, SiteAnswer, SitePage, VerificationAsk,
 };
 use crate::site::parts::{
     self, BLOCKED_POPUPS_WIDTH, Click, DEVICE_CHOOSER_WIDTH, ENGINE_OFFER_WIDTH,
-    EXTERNAL_APP_WIDTH, PERMISSION_WIDTH, PanelRow, PromptBody, UNAVAILABLE_OPACITY, check_row,
-    panel_separator, pill, prompt_body, prompt_popover, sym_weight, well,
+    EXTERNAL_APP_WIDTH, PanelRow, PromptBody, UNAVAILABLE_OPACITY, check_row, closable_popover,
+    first_pill, panel_separator, pill, prompt_body, prompt_popover, sym_weight, well,
 };
 use crate::site::{PageAnchor, PageSurface, SiteMsg, SiteUi, page_surface_left};
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
 mod device_links;
+mod device_list;
+mod keys;
+mod permission;
 mod stack;
 
 use device_links::{chooser_link, help_link, notice};
+use device_list::DeviceList;
+use keys::{Keys, prompts_answer_keys, with_keys};
+pub use keys::{PromptKeyHost, TabFromPage};
+pub use permission::permission_prompt;
 pub use stack::page_prompts;
 use stack::{PROMPT_RISE, shown};
 
@@ -44,6 +48,7 @@ pub struct PromptPlace {
     pub anchor: PageAnchor,
     pub corner_plate: Option<Rect>,
     pub new_tab_shown: bool,
+    pub from_page: Option<TabFromPage>,
 }
 
 impl PromptPlace {
@@ -83,14 +88,15 @@ fn bounded(
     panel.flex().flex_col().max_h(px(place.room_below(top)))
 }
 
+fn guarded_msg(key: &str, then: Vec<Msg>) -> Vec<Msg> {
+    vec![Msg::Site(SiteMsg::Guarded {
+        key: key.to_owned(),
+        then,
+    })]
+}
+
 fn guarded(c: &Chrome, key: &str, then: Vec<Msg>) -> Click {
-    parts::emit_click(
-        c,
-        vec![Msg::Site(SiteMsg::Guarded {
-            key: key.to_owned(),
-            then,
-        })],
-    )
+    parts::emit_click(c, guarded_msg(key, then))
 }
 
 fn answer(tab: &TabId, answer: SiteAnswer) -> Msg {
@@ -106,82 +112,6 @@ fn placed(id: &'static str, at: (f32, f32), body: AnyElement) -> AnyElement {
         .top(px(at.1))
         .child(body)
         .into_any_element()
-}
-
-const ALLOW_ONCE: &str = "Allow This Time";
-
-pub fn permission_key(ask: &PermissionAsk) -> String {
-    format!("permission:{}", ask.id)
-}
-
-pub fn permission_prompt(
-    c: &Chrome,
-    ui: &SiteUi,
-    place: &PromptPlace,
-    ask: &PermissionAsk,
-    showing: Showing,
-) -> AnyElement {
-    let key = permission_key(ask);
-    ui.note_visible(&key);
-    let copy = model::describe_permission(ask);
-    let resolve = |result: PermissionResult, remember: bool| Msg::Permission {
-        request: ask.id.clone(),
-        result,
-        remember,
-    };
-    let choices = [
-        ("prompt-block", "Don't Allow", PermissionResult::Deny, true),
-        (
-            "prompt-allow-once",
-            ALLOW_ONCE,
-            PermissionResult::Accept,
-            false,
-        ),
-        ("prompt-allow", "Allow", PermissionResult::Accept, true),
-    ];
-    let buttons = choices
-        .into_iter()
-        .filter(|(.., remember)| *remember || ask.temporary)
-        .map(|(id, title, result, remember)| {
-            let send = guarded(c, &key, vec![resolve(result, remember)]);
-            pill(c, id, title, id == "prompt-allow", send)
-        })
-        .collect();
-    let body = prompt_body(
-        c,
-        PromptBody {
-            icons: copy.icons,
-            image: None,
-            title: copy.question.into(),
-            message: Some("Click the lock to change this any time".into()),
-            detail: Vec::new(),
-            buttons,
-        },
-    );
-    let width = place.fit(PERMISSION_WIDTH);
-    let at = place.at(PageSurface::Prompt, width);
-    let popover = bounded(
-        prompt_popover(
-            c,
-            "permission-prompt",
-            width,
-            body,
-            Some(guarded(
-                c,
-                &key,
-                vec![resolve(PermissionResult::Dismiss, false)],
-            )),
-        ),
-        place,
-        at.1,
-    );
-    shown(
-        "site-permission-prompt",
-        key,
-        at,
-        popover.into_any_element(),
-        showing,
-    )
 }
 
 pub fn password_prompt(
@@ -262,22 +192,30 @@ pub fn password_prompt(
         }
         well(c, false, space::XS, None, lines)
     };
+    let save = if ask.update {
+        PasswordPromptAction::Update
+    } else {
+        PasswordPromptAction::Save
+    };
+    let slots = Keys::slots::<3>();
     let mut buttons = Vec::new();
     if !ask.update {
-        buttons.push(pill(
+        buttons.push(first_pill(
             c,
             "password-never",
             "Never on This Site",
             false,
-            guarded(c, &key, vec![resolve(PasswordPromptAction::Never)]),
+            Some(slots[0].clone()),
+            Some(guarded(c, &key, vec![resolve(PasswordPromptAction::Never)])),
         ));
     }
-    buttons.push(pill(
+    buttons.push(first_pill(
         c,
         "password-not-now",
         "Not Now",
         false,
-        guarded(
+        Some(slots[1].clone()),
+        Some(guarded(
             c,
             &key,
             vec![resolve(if ask.update {
@@ -285,22 +223,15 @@ pub fn password_prompt(
             } else {
                 PasswordPromptAction::Dismiss
             })],
-        ),
+        )),
     ));
-    buttons.push(pill(
+    buttons.push(first_pill(
         c,
         "password-save",
         if ask.update { "Update" } else { "Save" },
         true,
-        guarded(
-            c,
-            &key,
-            vec![resolve(if ask.update {
-                PasswordPromptAction::Update
-            } else {
-                PasswordPromptAction::Save
-            })],
-        ),
+        Some(slots[2].clone()),
+        Some(guarded(c, &key, vec![resolve(save)])),
     ));
     let width = place.fit(if ask.update {
         popover_width::S
@@ -319,28 +250,38 @@ pub fn password_prompt(
         },
     );
     let at = place.right(width);
+    let close = FirstFocus::default();
     let popover = bounded(
-        prompt_popover(
+        closable_popover(
             c,
             "password-prompt",
             width,
             body,
-            Some(guarded(
-                c,
-                &key,
-                vec![resolve(PasswordPromptAction::Dismiss)],
+            Some((
+                guarded(c, &key, vec![resolve(PasswordPromptAction::Dismiss)]),
+                Some(close.clone()),
             )),
         ),
         place,
         at.1,
     );
-    shown(
-        "site-password-prompt",
-        key,
-        at,
-        popover.into_any_element(),
+    let keys = Keys {
+        start: Some(slots[2].clone()),
+        close,
+        row: slots.into(),
+        arrows_move_in_row: true,
+        escape: vec![resolve(PasswordPromptAction::Dismiss)],
+        ..Keys::default()
+    };
+    let body = with_keys(
+        c,
+        "password-prompt",
+        popover,
+        keys,
+        place.from_page,
         showing,
-    )
+    );
+    shown("site-password-prompt", key, at, body, showing)
 }
 
 pub fn autofill_prompt(
@@ -406,6 +347,7 @@ pub fn autofill_prompt(
                 .into_any_element(),
         );
     }
+    let slots = Keys::slots::<2>();
     let body = prompt_body(
         c,
         PromptBody {
@@ -415,47 +357,67 @@ pub fn autofill_prompt(
             message: (!ask.message.is_empty()).then(|| ask.message.clone().into()),
             detail,
             buttons: vec![
-                pill(
+                first_pill(
                     c,
                     "autofill-skip",
                     ask.decline.clone(),
                     false,
-                    guarded(c, &key, vec![resolve(AutofillPromptAction::Decline)]),
+                    Some(slots[0].clone()),
+                    Some(guarded(
+                        c,
+                        &key,
+                        vec![resolve(AutofillPromptAction::Decline)],
+                    )),
                 ),
-                pill(
+                first_pill(
                     c,
                     "autofill-fill",
                     ask.accept.clone(),
                     true,
-                    guarded(c, &key, vec![resolve(AutofillPromptAction::Accept)]),
+                    Some(slots[1].clone()),
+                    Some(guarded(
+                        c,
+                        &key,
+                        vec![resolve(AutofillPromptAction::Accept)],
+                    )),
                 ),
             ],
         },
     );
     let width = place.fit(popover_width::M);
     let at = place.right(width);
+    let close = FirstFocus::default();
     let popover = bounded(
-        prompt_popover(
+        closable_popover(
             c,
             "autofill-prompt",
             width,
             body,
-            Some(guarded(
-                c,
-                &key,
-                vec![resolve(AutofillPromptAction::Dismiss)],
+            Some((
+                guarded(c, &key, vec![resolve(AutofillPromptAction::Dismiss)]),
+                Some(close.clone()),
             )),
         ),
         place,
         at.1,
     );
-    shown(
-        "site-autofill-prompt",
-        key,
-        at,
-        popover.into_any_element(),
+    let keys = Keys {
+        start: Some(slots[1].clone()),
+        close,
+        row: slots.into(),
+        arrows_move_in_row: true,
+        escape: vec![resolve(AutofillPromptAction::Dismiss)],
+        ..Keys::default()
+    };
+    let body = with_keys(
+        c,
+        "autofill-prompt",
+        popover,
+        keys,
+        place.from_page,
         showing,
-    )
+    );
+    shown("site-autofill-prompt", key, at, body, showing)
 }
 
 pub fn verification_prompt(
@@ -917,6 +879,7 @@ pub fn device_chooser(
                 row.render(c)
             })
             .collect();
+        let picks = chooser.options.iter().map(|option| option.pick).collect();
         let status = if chooser.refreshing {
             div()
                 .flex()
@@ -957,27 +920,17 @@ pub fn device_chooser(
                 })
         };
         vec![
-            div()
-                .id("device-options")
-                .a11y(Role::ListBox, "Devices")
-                .max_h(px(200.))
-                .min_h(px(0.))
-                .mx(px(-panel::INSET))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(space::XXS))
-                .children(rows)
-                .into_any_element(),
+            DeviceList::new(c, chooser.id, rows, picks, selected).into_any_element(),
             status.into_any_element(),
         ]
     };
     let help = device(DevicePickerAction::Help);
     detail.extend(help_link(c, &chooser.help_label, help));
     let enabled = valid && !blocked;
+    let slots = Keys::slots::<2>();
     let connect = div()
         .when(!enabled, |this| this.opacity(UNAVAILABLE_OPACITY))
-        .child(pill(
+        .child(first_pill(
             c,
             "device-connect",
             if chooser.ok_label.is_empty() {
@@ -986,11 +939,8 @@ pub fn device_chooser(
                 chooser.ok_label.clone()
             },
             true,
-            if enabled {
-                guarded(c, &key, choose(selected))
-            } else {
-                parts::click(|_, _, _| {})
-            },
+            Some(slots[1].clone()),
+            enabled.then(|| guarded(c, &key, choose(selected))),
         ))
         .into_any_element();
     let body = prompt_body(
@@ -1006,7 +956,7 @@ pub fn device_chooser(
             message: None,
             detail,
             buttons: vec![
-                pill(
+                first_pill(
                     c,
                     "device-cancel",
                     if chooser.cancel_label.is_empty() {
@@ -1015,19 +965,15 @@ pub fn device_chooser(
                         chooser.cancel_label.clone()
                     },
                     false,
-                    parts::emit_click(c, vec![cancel.clone()]),
+                    Some(slots[0].clone()),
+                    Some(parts::emit_click(c, vec![cancel.clone()])),
                 ),
                 connect,
             ],
         },
     );
-    let escape = c.emit.clone();
-    let enter = c.emit.clone();
-    let enter_msgs = if enabled {
-        vec![Msg::Site(SiteMsg::Guarded {
-            key: key.clone(),
-            then: choose(selected),
-        })]
+    let connect_msgs = if enabled {
+        guarded_msg(&key, choose(selected))
     } else {
         Vec::new()
     };
@@ -1037,29 +983,35 @@ pub fn device_chooser(
         prompt_popover(c, "device-chooser", width, body, None),
         place,
         at.1,
-    )
-    .on_key_down(
-        move |event, window, cx| match event.keystroke.key.as_str() {
-            "escape" => {
-                cx.stop_propagation();
-                escape.send(cancel.clone(), window, cx)
-            }
-            "enter" => {
-                cx.stop_propagation();
-                for msg in enter_msgs.iter().cloned() {
-                    enter.send(msg, window, cx)
-                }
-            }
-            _ => {}
-        },
     );
-    shown(
-        "site-device-chooser",
-        key,
-        at,
-        popover.into_any_element(),
-        showing,
-    )
+    let body = if prompts_answer_keys(c) {
+        let keys = Keys {
+            takes_page_keys: true,
+            start: Some(slots[0].clone()),
+            row: slots.into(),
+            arrows_move_in_row: true,
+            escape: vec![cancel],
+            enter: connect_msgs,
+            ..Keys::default()
+        };
+        with_keys(c, "device-chooser", popover, keys, place.from_page, showing)
+    } else {
+        let emit = c.emit.clone();
+        popover
+            .on_key_down(move |event, window, cx| {
+                let msgs = match event.keystroke.key.as_str() {
+                    "escape" => std::slice::from_ref(&cancel),
+                    "enter" => connect_msgs.as_slice(),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                for msg in msgs.iter().cloned() {
+                    emit.send(msg, window, cx)
+                }
+            })
+            .into_any_element()
+    };
+    shown("site-device-chooser", key, at, body, showing)
 }
 
 pub fn asks_to_open_an_app(tab: &Tab) -> bool {

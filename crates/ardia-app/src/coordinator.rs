@@ -35,6 +35,7 @@ mod launch;
 mod links;
 mod new_tab;
 mod profile_waits;
+mod prompt_keys;
 use crate::platform::coordinator_platform as platform;
 mod pump;
 mod queued_records;

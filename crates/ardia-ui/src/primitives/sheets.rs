@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 
 use crate::content::web_slot::{PageHoleShell, page_hole_shell};
 use crate::look::Palette;
-use crate::primitives::controls::theme_backdrop_layer;
+use crate::primitives::controls::{FirstFocus, theme_backdrop_layer};
 use crate::primitives::presence::{Showing, inert};
 use crate::primitives::tokens::{
     HAIRLINE, ShadowLevel, SheetSize, line_height, radius, shadow, shadows, space, spacing,
@@ -87,10 +87,13 @@ enum SheetEscape {
 
 type SheetDismiss = Rc<std::cell::RefCell<Option<SheetEscape>>>;
 
+type SheetFirstTab = Rc<std::cell::RefCell<FirstFocus>>;
+
 struct SheetScope {
     surface: FocusHandle,
     restore: Option<FocusHandle>,
     dismiss: SheetDismiss,
+    first_tab: SheetFirstTab,
     _keys: gpui::Subscription,
 }
 
@@ -103,6 +106,7 @@ fn sheet_keys(
     scope: FocusHandle,
     own: gpui::AnyWindowHandle,
     dismiss: SheetDismiss,
+    first_tab: SheetFirstTab,
     cx: &mut App,
 ) -> gpui::Subscription {
     cx.intercept_keystrokes(move |event, window, cx| {
@@ -118,6 +122,14 @@ fn sheet_keys(
         if let Some(back) = sheet_tab_back(&event.keystroke) {
             cx.stop_propagation();
             ardia_telemetry::counts::count("sheet_tab_moves");
+            if scope.is_focused(window)
+                && let Some(first) = first_tab.borrow().get()
+            {
+                window.focus(&first, cx);
+                if !back {
+                    return;
+                }
+            }
             if back {
                 window.focus_prev_in(&scope, cx);
             } else {
@@ -147,6 +159,65 @@ pub fn sheet_focus(
     sheet_focus_with_escape(id, owned, dismiss.map(SheetEscape::FromSheet), window, cx)
 }
 
+pub(crate) enum PromptOpening {
+    TakesPageKeys(FirstFocus),
+    WaitsForClick,
+}
+
+pub(crate) struct PromptScope {
+    pub opening: PromptOpening,
+    pub first_tab: FirstFocus,
+    pub leaving: bool,
+    pub dismiss: DismissHandler,
+}
+
+pub(crate) fn prompt_focus(
+    id: &ElementId,
+    prompt: PromptScope,
+    in_front: impl FnOnce(&Window) -> bool + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    let PromptScope {
+        opening,
+        first_tab,
+        leaving,
+        dismiss,
+    } = prompt;
+    let escape = (!leaving).then_some(SheetEscape::FromSheet(dismiss));
+    let scope = sheet_scope(id, None, escape, window, cx, move |surface, window, cx| {
+        let PromptOpening::TakesPageKeys(first) = opening else {
+            return;
+        };
+        let page_has_keys = window.focused(cx).is_none_or(|focused| !focused.tab_stop);
+        if page_has_keys && in_front(window) {
+            ardia_telemetry::counts::count("site_prompt_takes_keys");
+            window.focus(&first.get().unwrap_or_else(|| surface.clone()), cx);
+        }
+    });
+    let surface = scope.read(cx).surface.clone();
+    scope.read(cx).first_tab.replace(first_tab);
+    let holds_keys = surface.contains_focused(window, cx);
+    if !holds_keys && !leaving {
+        let elsewhere = window.focused(cx);
+        scope.update(cx, |scope, _| scope.restore = elsewhere);
+    }
+    if leaving && holds_keys {
+        let back = scope.read(cx).restore.clone();
+        let left = surface.clone();
+        window.defer(cx, move |window, cx| {
+            if !left.contains_focused(window, cx) {
+                return;
+            }
+            match back.filter(|back| back.is_rendered(window)) {
+                Some(back) => window.focus(&back, cx),
+                None => window.blur(cx),
+            }
+        });
+    }
+    surface
+}
+
 fn sheet_focus_with_escape(
     id: &ElementId,
     owned: Option<&FocusHandle>,
@@ -154,6 +225,22 @@ fn sheet_focus_with_escape(
     window: &mut Window,
     cx: &mut App,
 ) -> FocusHandle {
+    let scope = sheet_scope(id, owned, dismiss, window, cx, |surface, window, cx| {
+        if !surface.contains_focused(window, cx) {
+            window.focus(surface, cx);
+        }
+    });
+    scope.read(cx).surface.clone()
+}
+
+fn sheet_scope(
+    id: &ElementId,
+    owned: Option<&FocusHandle>,
+    dismiss: Option<SheetEscape>,
+    window: &mut Window,
+    cx: &mut App,
+    on_open: impl FnOnce(&FocusHandle, &mut Window, &mut App) + 'static,
+) -> gpui::Entity<SheetScope> {
     let key = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "sheet-focus".into());
     let mut opened = false;
     let scope = window.use_keyed_state(key, cx, |window, cx| {
@@ -177,24 +264,21 @@ fn sheet_focus_with_escape(
         })
         .detach();
         let dismiss = SheetDismiss::default();
+        let first_tab = SheetFirstTab::default();
         SheetScope {
-            _keys: sheet_keys(surface.clone(), own, dismiss.clone(), cx),
+            _keys: sheet_keys(surface.clone(), own, dismiss.clone(), first_tab.clone(), cx),
             restore: window.focused(cx).filter(|focused| focused != &surface),
             dismiss,
+            first_tab,
             surface,
         }
     });
-    let surface = scope.read(cx).surface.clone();
     *scope.read(cx).dismiss.borrow_mut() = dismiss;
     if opened {
-        let take = surface.clone();
-        window.defer(cx, move |window, cx| {
-            if !take.contains_focused(window, cx) {
-                window.focus(&take, cx);
-            }
-        });
+        let surface = scope.read(cx).surface.clone();
+        window.defer(cx, move |window, cx| on_open(&surface, window, cx));
     }
-    surface
+    scope
 }
 
 type FocusedSurface = Box<dyn FnOnce(&FocusHandle) -> AnyElement>;

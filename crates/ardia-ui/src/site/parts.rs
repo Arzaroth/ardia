@@ -11,8 +11,7 @@ use gpui::{
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{
-    ActionTile, ActionTileSize, ButtonKind, Checkbox, CloseButton, IconButton, PANEL_CLOSE_BOX,
-    PANEL_CLOSE_GLYPH, PushButton, tooltip,
+    ActionTile, ActionTileSize, Checkbox, IconButton, PANEL_CLOSE_BOX, PANEL_CLOSE_GLYPH, tooltip,
 };
 use crate::primitives::icons::Icon;
 use crate::primitives::list::ListRow;
@@ -21,6 +20,14 @@ use crate::primitives::tokens::typography::TextRole;
 use crate::primitives::tokens::{line_height, type_size};
 use crate::scale::px;
 use crate::window::chrome::Chrome;
+
+mod pill;
+mod popover;
+
+pub(crate) use pill::first_pill;
+pub use pill::pill;
+pub(crate) use popover::closable_popover;
+pub use popover::prompt_popover;
 
 pub type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type Change = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -224,57 +231,6 @@ pub fn prompt_body(c: &Chrome, body: PromptBody) -> AnyElement {
                 .children(body.buttons),
         )
         .into_any_element()
-}
-
-pub fn pill(
-    c: &Chrome,
-    id: impl Into<SharedString>,
-    title: impl Into<SharedString>,
-    primary: bool,
-    on_click: Click,
-) -> AnyElement {
-    let id: SharedString = id.into();
-    let selector = id.to_string();
-    div()
-        .debug_selector(move || selector)
-        .child(
-            PushButton::new(ElementId::Name(id), title, c.p)
-                .kind(if primary {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Plain
-                })
-                .height(ardia_theme::tokens::pill_height::PROMPT)
-                .on_click(move |event, window, cx| on_click(event, window, cx)),
-        )
-        .into_any_element()
-}
-
-pub fn prompt_popover(
-    c: &Chrome,
-    id: impl Into<ElementId>,
-    width: f32,
-    body: AnyElement,
-    close: Option<Click>,
-) -> crate::primitives::controls::PagePanel {
-    let p = c.p;
-    p.popover_panel(id, radius::card())
-        .w(px(width))
-        .relative()
-        .text_color(p.text)
-        .child(body)
-        .when_some(close, |this, close| {
-            this.child(
-                div()
-                    .absolute()
-                    .top(px(PANEL_CLOSE_OFFSET))
-                    .right(px(PANEL_CLOSE_OFFSET))
-                    .child(
-                        CloseButton::new("prompt-dismiss", p)
-                            .on_click(move |event, window, cx| close(event, window, cx)),
-                    ),
-            )
-        })
 }
 
 pub fn well(

@@ -17,6 +17,19 @@ pub(crate) fn keyboard_focus(
         .tab_stop(enabled)
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct FirstFocus(Rc<std::cell::RefCell<Option<gpui::FocusHandle>>>);
+
+impl FirstFocus {
+    pub(crate) fn get(&self) -> Option<gpui::FocusHandle> {
+        self.0.borrow().clone()
+    }
+
+    pub(super) fn is(&self, handle: gpui::FocusHandle) {
+        self.0.replace(Some(handle));
+    }
+}
+
 pub fn presses_focused_button(keystroke: &gpui::Keystroke) -> bool {
     matches!(keystroke.key.as_str(), "space" | "enter") && !keystroke.modifiers.modified()
 }

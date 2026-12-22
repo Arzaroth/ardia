@@ -1028,85 +1028,6 @@ impl StepperButton {
     }
 }
 
-#[derive(IntoElement)]
-pub struct CloseButton {
-    id: ElementId,
-    tip: SharedString,
-    p: Palette,
-    ink: Option<Hsla>,
-    on_click: Option<ClickHandler>,
-}
-
-impl CloseButton {
-    pub fn new(id: impl Into<ElementId>, p: &Palette) -> Self {
-        CloseButton {
-            id: id.into(),
-            tip: "Dismiss".into(),
-            p: *p,
-            ink: None,
-            on_click: None,
-        }
-    }
-
-    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
-        self.tip = crate::i18n::shared(text.into());
-        self
-    }
-
-    pub fn color(mut self, ink: Hsla) -> Self {
-        self.ink = Some(ink);
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl CloseButton {
-    fn stock(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = self.p;
-        let Pressable {
-            element,
-            shown,
-            focused,
-        } = interactive(
-            self.id,
-            Some(ICON_PRESS_SCALE),
-            self.on_click.is_some(),
-            window,
-            cx,
-            |hovered, _| hovered,
-            false,
-        );
-        let corner = radius::control().min(capsule(PANEL_CLOSE_BOX));
-        clicks(element, self.on_click, Some(self.tip.clone()))
-            .relative()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .tooltip(tooltip(self.tip, &p))
-            .size(px(PANEL_CLOSE_BOX))
-            .children(hover_fill(shown, p.toolbar_hover, corner))
-            .child(div().relative().child(scaled_glyph(
-                Icon::XMark,
-                PANEL_CLOSE_GLYPH,
-                PANEL_CLOSE_GLYPH_BOX,
-                self.ink.unwrap_or(p.text_secondary),
-                shown.scale,
-                SymbolWeight::Semibold,
-            )))
-            .when(focused, |this| {
-                this.child(focus_ring(p.form_accent, corner, false))
-            })
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BadgeTone {
     Neutral,
@@ -1167,9 +1088,11 @@ pub use artwork::{ARTWORK_PRESS_GROUP, ARTWORK_SCRIM, ArtworkButton, ArtworkTile
 mod badge_face;
 pub use badge_face::{BADGE_RING_WIDTH, Badge, BadgeShape};
 mod bar;
+mod close;
 mod keyboard;
+pub use close::CloseButton;
 pub use keyboard::{FOCUS_RING_ALPHA, FOCUS_RING_WIDTH, presses_focused_button};
-pub(crate) use keyboard::{focus_ring, keyboard_focus, keyboard_only};
+pub(crate) use keyboard::{FirstFocus, focus_ring, keyboard_focus, keyboard_only};
 #[cfg(test)]
 mod keyboard_tests;
 mod push_variants;
@@ -1350,6 +1273,7 @@ pub struct PushButton {
     link_size: LinkSize,
     activity: ButtonActivity,
     tip: Option<SharedString>,
+    first_focus: Option<FirstFocus>,
     p: Palette,
     on_click: Option<ClickHandler>,
 }
@@ -1366,6 +1290,7 @@ impl PushButton {
             link_size: LinkSize::Small,
             activity: ButtonActivity::default(),
             tip: None,
+            first_focus: None,
             p: *p,
             on_click: None,
         }
@@ -1415,6 +1340,11 @@ impl PushButton {
         self
     }
 
+    pub(crate) fn first_focus(mut self, first: Option<FirstFocus>) -> Self {
+        self.first_focus = first;
+        self
+    }
+
     pub fn loading(mut self, loading: bool) -> Self {
         self.activity.loading = loading;
         self
@@ -1442,6 +1372,9 @@ impl PushButton {
         let look = push_look(&self.p, kind);
         let link = kind.is_link();
         let swaps = look.hover.is_some();
+        if let Some(first) = &self.first_focus {
+            first.is(keyboard_focus(&self.id, enabled, window, cx));
+        }
         let Pressable {
             element,
             shown,

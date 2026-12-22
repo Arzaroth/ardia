@@ -78,6 +78,7 @@ pub fn page_layer(
         anchor: page_anchor(c, page, sidebar_toggle),
         corner_plate: crate::window::caption_buttons::page_corner_plate(c.layout),
         new_tab_shown: crate::content::toolbar::is_new_tab_page(Some(tab)),
+        from_page: c.host.tab_from_page(&tab.id),
     };
     let panel_open = c.window.chrome.popover.as_ref().is_some_and(|popover| {
         *popover == Popover::SiteControls
@@ -117,6 +118,7 @@ pub fn viewport_prompt_layer(
         },
         corner_plate: crate::window::caption_buttons::page_corner_plate(c.layout),
         new_tab_shown,
+        from_page: c.host.tab_from_page(&tab.id),
     };
     let data = site_page_of(c, tab);
     let prompts = page_prompts(c, ui, &place, tab, &data)?;
@@ -143,6 +145,7 @@ fn popover_place(c: &Chrome, page: Rect, popover: &Popover, sidebar_toggle: bool
         anchor: page_anchor(c, c.layout.page(), sidebar_toggle),
         corner_plate: crate::window::caption_buttons::page_corner_plate(c.layout),
         new_tab_shown: false,
+        from_page: None,
     }
 }
 

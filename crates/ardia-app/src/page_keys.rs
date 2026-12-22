@@ -247,18 +247,24 @@ pub fn watches(window: AnyWindowHandle) -> bool {
     PAGE_KEYS.with_borrow(|keys| keys.watched.iter().any(|watched| watched.window == window))
 }
 
+fn owner_whose_page_types(window: AnyWindowHandle) -> Option<isize> {
+    let owner = hosted_page_owner((KEYBOARD.get().holder)())?;
+    PAGE_KEYS
+        .with_borrow(|keys| {
+            keys.watched
+                .iter()
+                .any(|watched| watched.window == window && watched.owner == owner)
+        })
+        .then_some(owner)
+}
+
+pub(crate) fn page_holds_keyboard(window: AnyWindowHandle) -> bool {
+    owner_whose_page_types(window).is_some()
+}
+
 pub(crate) fn take_keyboard_from_page(window: AnyWindowHandle) {
-    let keyboard = KEYBOARD.get();
-    let Some(owner) = hosted_page_owner((keyboard.holder)()) else {
-        return;
-    };
-    let matches = PAGE_KEYS.with_borrow(|keys| {
-        keys.watched
-            .iter()
-            .any(|watched| watched.window == window && watched.owner == owner)
-    });
-    if matches {
-        (keyboard.give)(owner as HWND);
+    if let Some(owner) = owner_whose_page_types(window) {
+        (KEYBOARD.get().give)(owner as HWND);
     }
 }
 

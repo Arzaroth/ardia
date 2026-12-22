@@ -21,6 +21,7 @@ use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
 
 pub use model::{SiteAnswer, SitePage, SitePanel};
+pub use prompts::{PromptKeyHost, TabFromPage};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SiteMsg {

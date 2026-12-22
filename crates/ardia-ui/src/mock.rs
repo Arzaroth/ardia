@@ -398,7 +398,7 @@ struct Recorded {
     devtools_sizes: Vec<[f32; 2]>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_focus_asks: Vec<TabId>,
-    keyboard: keyboard::KeyboardHolder,
+    keyboard: keyboard::Keyboard,
     pages_to_refocus: Vec<(WindowId, TabId)>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
     page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
@@ -2036,7 +2036,7 @@ impl UiHost for MockUiHost {
     }
 
     fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
-        self.recorded.lock().keyboard = keyboard::KeyboardHolder::Ardia;
+        self.recorded.lock().keyboard.holder = keyboard::KeyboardHolder::Ardia;
         self.record(HostCall::TakeKeyboardFromPage(window.window_id()));
     }
 
@@ -2044,7 +2044,7 @@ impl UiHost for MockUiHost {
         let (page, refused) = {
             let mut recorded = self.recorded.lock();
             recorded.page_focus_asks.push(tab_id.clone());
-            recorded.keyboard = keyboard::KeyboardHolder::Page;
+            recorded.keyboard.holder = keyboard::KeyboardHolder::Page;
             let (page, _) = *recorded.views.get(&tab_id)?;
             (page, recorded.page_focus_refused.contains(&tab_id))
         };
