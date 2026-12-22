@@ -251,6 +251,7 @@ impl ExtensionList {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtensionPopupView {
     pub extension_id: String,
+    pub anchor: Option<crate::window::layout::Rect>,
     pub name: String,
     pub view: Option<NativeViewHandle>,
     pub size: (f32, f32),
@@ -605,6 +606,10 @@ pub struct ImportBrowser {
 impl ImportBrowser {
     pub fn by_spaces(&self) -> bool {
         self.sidebar != ImportSidebar::None
+    }
+
+    pub fn picks_spaces(&self) -> bool {
+        self.sidebar == ImportSidebar::Zen || (self.by_spaces() && !self.spaces().is_empty())
     }
 
     pub fn spaces(&self) -> Vec<(&ImportBrowserProfile, &ImportSpace)> {

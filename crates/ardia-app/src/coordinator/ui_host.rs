@@ -9,7 +9,8 @@ use ardia_theme::IconTheme;
 use ardia_ui::host_data::{
     CastPanel, ExtensionList, ExtensionPopupView, HostSignal, ImportProgress, SyncStatus,
 };
-use ardia_ui::{HostCommand, HostTabView, UiHost, UtilityWindowKind};
+use ardia_ui::{Confirmation, HostCommand, HostTabView, UiHost, UtilityWindowKind};
+use futures::channel::oneshot::Receiver;
 use gpui::AnyWindowHandle;
 
 use super::{AppCoordinator, PAGE_DRAW_STATE_SCRIPT, ShellEffect, platform, top_app};
@@ -30,7 +31,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn dispatch(&self, action: Action) {
-        super::new_tab::dispatch(self, action);
+        super::new_tab::dispatch_from_ui(self, action);
     }
 
     fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
@@ -818,12 +819,12 @@ impl UiHost for AppCoordinator {
         self.export_bookmarks_of(&window_id, &profile_id);
     }
 
-    fn confirm_in_window(
-        &self,
-        window_id: WindowId,
-        question: ardia_ui::Confirmation,
-    ) -> futures::channel::oneshot::Receiver<bool> {
+    fn confirm_in_window(&self, window_id: WindowId, question: Confirmation) -> Receiver<bool> {
         self.ask_in_window(&window_id, question)
+    }
+
+    fn profile_data_stays(&self, profile: &ProfileId) -> Receiver<bool> {
+        self.profile_data_stays(profile)
     }
 
     fn confirm_attached(

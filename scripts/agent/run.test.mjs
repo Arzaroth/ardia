@@ -51,8 +51,16 @@ writeFileSync(
   `#!/bin/bash
 echo "$*" >> "${ghLog}"
 case "$*" in
-  "auth status") [ -n "$FAKE_GH_SIGNED_IN" ] ;;
-  *dispatches*) echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
+  "auth status") echo "API rate limit exceeded for user ID 1." >&2; exit 1 ;;
+  "auth token") [ -n "$FAKE_GH_SIGNED_IN" ] ;;
+  *dispatches*)
+    [ -z "$FAKE_GH_STARTS" ] || date +%s >> "$FAKE_GH_STARTS"
+    if [ -s "$FAKE_GH_LIMITS" ]; then
+      printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}\\n' "$(head -n 1 "$FAKE_GH_LIMITS")"
+      sed -i.old 1d "$FAKE_GH_LIMITS"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1
+    fi
+    printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: 4102444800\\r\\n\\r\\n'
+    echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
   "api graphql"*) [ -z "$FAKE_GH_NO_CACHE" ] && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
   *"actions/runs?per_page=50") [ -z "$FAKE_GH_NO_CACHE" ] || exit 1; echo '{"workflow_runs":[{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}]}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
@@ -166,9 +174,45 @@ test("on battery the command goes to CI: a snapshot of the working tree is pushe
   assert.equal(execFileSync("git", ["-C", repo, "show", `${sha}:to-big`], { encoding: "utf8" }), "big.bin");
   assert.equal(git("rev-parse", "HEAD"), head, "HEAD and the index are untouched");
   assert.equal(execFileSync("git", ["-C", origin, "branch", "--list", "agent-check/*"], { encoding: "utf8" }).trim(), "", "the scratch branch is deleted");
-  const record = readFileSync(join(git("rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci"), "utf8");
-  assert.match(record, new RegExp(`^run 5150 base ${git("merge-base", "origin/main", "HEAD")}$`, "m"));
   assert.doesNotMatch(readFileSync(ghLog, "utf8"), /actions\/runs\/5150 --jq \.status/, "the wait read the shared CI status cache, not GitHub");
+});
+
+test("a spent rate limit delays the CI run until it resets, and never past --timeout", () => {
+  const [limits, starts, now, clockBin] = ["gh-limits", "gh-starts", "fake-now", "clock-bin"].map((name) => join(scratch, name));
+  const began = 1_800_000_000;
+  mkdirSync(clockBin);
+  writeFileSync(join(clockBin, "date"), `#!/bin/bash\n[ "$*" = "+%s" ] && exec cat "${now}"\nexec /bin/date "$@"\n`);
+  writeFileSync(join(clockBin, "sleep"), `#!/bin/bash\necho $(($(cat "${now}") + $1)) > "${now}"\n`);
+  for (const name of ["date", "sleep"]) chmodSync(join(clockBin, name), 0o755);
+  const start = (resets, ...options) => {
+    writeFileSync(limits, resets.map((reset) => `${began + reset}\n`).join(""));
+    writeFileSync(starts, "");
+    writeFileSync(now, `${began}\n`);
+    const result = spawnSync(runScript, ["--ci", ...options, "--", "true"], {
+      cwd: repo,
+      env: env({ PATH: `${clockBin}:${bin}:${process.env.PATH}`, FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_LIMITS: limits, FAKE_GH_STARTS: starts }),
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    return { ...result, triedAt: readFileSync(starts, "utf8").trim().split("\n").map((at) => Number(at) - began) };
+  };
+  const waited = start([20, -3600]);
+  assert.equal(waited.status, 0, waited.stderr);
+  assert.deepEqual(waited.triedAt, [0, 21, 24], "each try comes after the reset, or after the growing pause when the reset is already past");
+  assert.match(waited.stderr, /GitHub's rate limit is used up until \d\d:\d\d; the CI run starts then/);
+  const outlasted = start([7200], "--timeout", "60");
+  assert.equal(outlasted.status, 75, outlasted.stderr);
+  assert.deepEqual(outlasted.triedAt, [0]);
+  assert.match(outlasted.stderr, /didn't start: \{"message":"API rate limit exceeded"\}/);
+  assert.doesNotMatch(outlasted.stderr, /X-Ratelimit/i);
+  const stuck = start(Array(20).fill(-3600), "--timeout", "60");
+  assert.equal(stuck.status, 75, stuck.stderr);
+  assert.deepEqual(stuck.triedAt, [0, 2, 5, 10, 19, 36], "a reset that stays in the past ends inside --timeout");
+});
+
+test("no script asks GitHub whether gh is signed in, since a spent rate limit answers no", () => {
+  const { status, stdout } = spawnSync("git", ["-C", join(here, "..", ".."), "grep", "-l", ["gh", "auth", "status"].join(" "), "--", "scripts", "infra", "engine", "packages", ".agents/skills"], { encoding: "utf8" });
+  assert.deepEqual([status, stdout], [1, ""], "use gh auth token, which answers from this machine");
 });
 
 test("a failed CI run fails the command", { skip: !canLock && "needs lockf or flock" }, () => {
@@ -520,7 +564,7 @@ test("when the other Mac's cargo slots stay busy too it goes to CI, and cleans u
   }
 });
 
-test("a Linux run and the push guard's gpui-checks runs never go to another Mac", { skip: !canLock && "needs lockf or flock" }, () => {
+test("a Linux run never goes to another Mac, and the guards' opt-in doesn't keep a gpui-checks run here", { skip: !canLock && "needs lockf or flock" }, () => {
   const pickBefore = logSize(pickLog);
   const sshBefore = logSize(sshLog);
   const linux = spawnSync(runScript, ["--runner", "ubuntu", "--", "true"], {
@@ -530,28 +574,15 @@ test("a Linux run and the push guard's gpui-checks runs never go to another Mac"
     timeout: 60_000,
   });
   assert.equal(linux.status, 0, linux.stderr);
-  git("config", "ardia.agentGuards", "true");
-  try {
-    const checks = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
-      cwd: repo,
-      env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9" }),
-      encoding: "utf8",
-      timeout: 60_000,
-    });
-    assert.equal(checks.status, 0, checks.stderr);
-    assert.match(checks.stderr, /this Mac is on battery; sending it to CI/);
-  } finally {
-    git("config", "--unset", "ardia.agentGuards");
-  }
-  const viaEnv = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
+  assert.equal(logTail(pickLog, pickBefore), "");
+  assert.equal(logTail(sshLog, sshBefore), "");
+  const checks = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
     cwd: repo,
     env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9", ARDIA_AGENT_GUARDS: "1" }),
     encoding: "utf8",
     timeout: 60_000,
   });
-  assert.equal(viaEnv.status, 0, viaEnv.stderr);
-  assert.equal(logTail(pickLog, pickBefore), "");
-  assert.equal(logTail(sshLog, sshBefore), "");
+  assert.notEqual(logTail(pickLog, pickBefore), "", checks.stderr);
 });
 
 function runWithPushWrapper(failCount, errorText) {
@@ -855,23 +886,6 @@ for (const runner of ["windows", "windows-arm"]) {
     assert.equal(dispatch, undefined);
   });
 }
-
-test("a passing Windows gpui-checks run isn't recorded for the push guard; a macos one still is", () => {
-  const record = join(git("rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci");
-  const recorded = () => (existsSync(record) ? readFileSync(record, "utf8") : "");
-  for (const runner of ["windows", "windows-arm"]) {
-    const before = recorded();
-    const { result, dispatch } = dispatchOf(["--runner", runner, "--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(dispatch, new RegExp(`inputs\\[runner\\]=${runner} `));
-    assert.match(result.stderr, new RegExp(`a --runner ${runner} run isn't recorded for the push guard`));
-    assert.equal(recorded(), before, `${runner} adds nothing to gpui-checks-ci`);
-  }
-  const before = recorded();
-  const mac = dispatchOf(["--ci", "--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"]);
-  assert.equal(mac.result.status, 0, mac.result.stderr);
-  assert.match(recorded().slice(before.length), /^run 5150/m);
-});
 
 test("--runner keeps macos as the default and ubuntu as a choice", () => {
   const byDefault = dispatchOf(["--ci", "--", "true"]);
