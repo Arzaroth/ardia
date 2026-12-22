@@ -32,6 +32,7 @@ chromium-linux-extension-keybindings.patch
 chromium-webstore-direct.patch
 chromium-extension-updates.patch
 chromium-component-updater-security-only.patch
+chromium-linux-widevine-component.patch
 chromium-no-clear-data-on-exit-flag.patch
 chromium-captive-portal.patch
 chromium-extension-omaha-attributes.patch
@@ -144,6 +145,7 @@ chromium-win-hosted-no-browser-shortcuts.patch
 chromium-win-relaunch-to-app.patch
 chromium-win-reauth-app-window.patch
 chromium-win-hosted-popups-and-menus.patch
+chromium-win-fluent-menus.patch
 chromium-win-strict-login-list.patch
 chromium-win-keep-every-login.patch
 chromium-win-devtools-other-clients.patch

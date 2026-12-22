@@ -370,7 +370,7 @@ a Windows build needs.
 | `chromium-webstore-direct.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-extension-updates.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-component-updater-security-only.patch` | applies | OS-neutral | Shared; nothing more |
-| `chromium-linux-widevine-component.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-widevine-component.patch` | applies | OS-neutral | Shared with Linux: the component updater fetches Google's Widevine CDM. There is no VMP signing, so a site that asks for it may still refuse |
 | `chromium-no-clear-data-on-exit-flag.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-captive-portal.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-extension-omaha-attributes.patch` | applies | OS-neutral | Shared; nothing more |
