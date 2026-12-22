@@ -279,6 +279,7 @@ test("cargo slots: under a machine cap every slot together stays within it, what
   assert.deepEqual(lanes(env), want);
   assert.deepEqual(lanes({ ...env, AC_CARGO_BUILD_SLOTS: "6", AC_CARGO_CHECK_SLOTS: "4" }), want, "more slots than the cap allows are not made");
   assert.deepEqual(lanes({ ...env, AC_CARGO_BUILD_SLOTS: "1" }), { "cargo-build-1": 3, "cargo-check-1": 2 }, "a caller that sees fewer slots gets no bigger share, since others may use the rest");
+  assert.deepEqual(lanes({ ...env, AC_CARGO_BUILD_SLOTS: "01", AC_CARGO_CHECK_SLOTS: "00" }), { "cargo-build-1": 3 }, "leading zeros don't make a number bigger");
   for (const [cap, slots] of [["cores 4", 2], ["cores 5\ncheck-slots 0", 2], ["cores 7\nbuild-slots 3\ncheck-slots 2", 3], ["cores 8\nbuild-slots 2\ncheck-slots 4", 6], ["cores 3", 2]]) {
     const jobs = Object.values(lanes({ ...cappedEnv(t, cap).env, AC_CARGO_BUILD_SLOTS: "9", AC_CARGO_CHECK_SLOTS: "9" }));
     const total = jobs.reduce((sum, count) => sum + count, 0);

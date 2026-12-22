@@ -337,7 +337,9 @@ read_cap() {
 }
 
 at_most() {
-  if ((${#1} < ${#2})) || { ((${#1} == ${#2})) && (($1 < $2)); }; then echo "$1"; else echo "$2"; fi
+  local asked=$1
+  while [[ "$asked" == 0[0-9]* ]]; do asked=${asked#0}; done
+  if ((${#asked} < ${#2})) || { ((${#asked} == ${#2})) && ((asked < $2)); }; then echo "$asked"; else echo "$2"; fi
 }
 
 lower_limit() {
