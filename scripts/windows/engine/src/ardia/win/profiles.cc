@@ -179,6 +179,13 @@ ardia::desktop::ProfileDirectoryFn ProfileDirectoryMapping() {
   return base::BindRepeating(&ProfileDirectory);
 }
 
+std::optional<std::string> DirectoryOfAppFolder(std::string_view folder) {
+  constexpr std::string_view kAppPrefix = "Profile ";
+  return folder.starts_with(kAppPrefix)
+             ? ProfileDirectory(folder.substr(kAppPrefix.size()))
+             : std::nullopt;
+}
+
 ardia::desktop::ProfileDisplayNameFn ProfileDisplayNames() {
   return base::BindRepeating(&DecodedProfileDirectory);
 }
