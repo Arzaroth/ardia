@@ -123,6 +123,8 @@ fn message_sends(a: &mut Audit) {
     class!(a, c"NSObject", "respondsToSelector:", (Sel) -> Bool);
     inst!(a, c"NSObject", "respondsToSelector:", (Sel) -> Bool);
     inst!(a, ?c"WKNavigationAction", "_isUserInitiated", () -> Bool);
+    inst!(a, ?c"WKNavigationAction", "mainFrameNavigation", () -> MaybeGot);
+    inst!(a, ?c"WKNavigationAction", "_mainFrameNavigation", () -> MaybeGot);
     inst!(a, c"NSString", "stringByStandardizingPath", () -> *mut NSString);
     class!(a, c"NSBundle", "bundleWithPath:", (&NSString) -> MaybeGot);
     inst!(a, c"NSBundle", "infoDictionary", () -> MaybeGot);

@@ -429,7 +429,7 @@ impl PageDelegate {
             }
         }
         if main {
-            if let Some(policy) = restricted_port_policy(self, _web, &text) {
+            if let Some(policy) = restricted_port_policy(self, _web, action, &text) {
                 return policy;
             }
             let exempt = crate::content_rules::configure(preferences, &text);
