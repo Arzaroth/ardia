@@ -517,6 +517,7 @@ impl Tx<'_> {
             let found = same
                 .iter()
                 .find(|m| m.page.has_page())
+                .or_else(|| same.iter().find(|m| m.id == src.id))
                 .or_else(|| same.iter().find(|m| m.url == src.url))
                 .or_else(|| same.first())
                 .map(|m| Arc::clone(m));
@@ -770,12 +771,16 @@ impl Tx<'_> {
                 .copied()
                 .filter(|i| {
                     let id = &sections[*i].0;
-                    deduplicated.contains(&(profile.clone(), id.clone()))
+                    deduplicated.changed(profile, id)
                         || signature(&list_section(prev, &prev.windows[id], profile)) != sigs[*i]
                 })
                 .collect();
+            let joined = !turned_on
+                && (0..sections.len())
+                    .filter(|i| !before.contains(i))
+                    .any(|i| dedupe::takes_in(prev, profile, &sections[i].0, &sections[i].1));
             let source = match changed[..] {
-                [only] => Some(only),
+                [only] if !joined => Some(only),
                 _ => None,
             };
             let spec = match source {
@@ -793,7 +798,7 @@ impl Tx<'_> {
                         all.sort_by_key(rank);
                         all
                     } else {
-                        before.clone()
+                        deduplicated.receivers_first(prev, profile, &sections, before.clone())
                     };
                     if !turned_on {
                         ordered.extend((0..sections.len()).filter(|i| !before.contains(i)));
