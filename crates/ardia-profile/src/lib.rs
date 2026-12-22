@@ -925,7 +925,10 @@ pub(crate) mod tests {
         assert_eq!(report::last_freeze_text(), None);
         let clock = record::freeze_clock(60_000_000_000);
         record::note_stall(now_ns(), 300_000, "session.save");
-        assert!(report::last_freeze_text().is_some_and(|text| text.contains("300 ms")));
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some("No freeze since Ardia started. The longest pause was 300 ms.")
+        );
         record::note_stall(now_ns(), 900_000, "sync.cycle");
         clock.advance(ms(5_000));
         record::note_stall(now_ns(), 300_000, "session.save");
@@ -936,6 +939,13 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(text.contains("\"activity\": \"sync_cycle\""), "{text}");
+        for _ in 0..record::MAX_HANGS {
+            record::note_stall(now_ns(), 300_000, "session.save");
+        }
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some("No freeze among the latest pauses. The longest since Ardia started was 900 ms.")
+        );
     }
 
     #[test]

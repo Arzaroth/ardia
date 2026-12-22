@@ -290,6 +290,7 @@ fn every_command_reaches_a_handler_and_app_commands_never_bounce_to_the_window()
 
 #[test]
 fn a_command_this_platform_refuses_says_why_on_every_route() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let app = routed_app();
     let listed = crate::control_tabs::commands_listing();
     let listed: Vec<&str> = listed
@@ -326,6 +327,7 @@ fn a_command_this_platform_refuses_says_why_on_every_route() {
 
 #[test]
 fn copy_last_freeze_copies_what_was_recorded() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let app = routed_app();
     app.take_effects();
     assert_eq!(
@@ -342,8 +344,7 @@ fn copy_last_freeze_copies_what_was_recorded() {
         .expect("copied text");
     assert!(copied.starts_with("Ardia "), "{copied}");
     assert!(
-        copied.contains(crate::app_commands::NO_FREEZES)
-            || copied.contains("The main thread froze for"),
+        copied.contains("No freeze") || copied.contains("The main thread froze for"),
         "{copied}"
     );
 }

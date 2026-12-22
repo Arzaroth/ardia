@@ -16,7 +16,7 @@ use crate::freeze::{self, Stack};
 use crate::trace;
 
 pub const STALL_FLOOR_US: u64 = 250_000;
-const MAX_HANGS: usize = 8;
+pub(crate) const MAX_HANGS: usize = 8;
 pub const MAX_HANG_EVENTS: usize = 5;
 pub const STALL_LIMITS_US: [u64; 5] = [500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000];
 pub const STALL_NAMES: [&str; 6] = ["250_500ms", "500ms_1s", "1_2s", "2_5s", "5_10s", "over_10s"];
