@@ -256,6 +256,16 @@ http.createServer((q, r) => {
         $limit = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $limit) { try { Invoke-WebRequest http://127.0.0.1:8123/ready -TimeoutSec 2 -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Milliseconds 300 } }
       }
+      "leftover" {
+        $hits = @(); $read = 0
+        foreach ($file in Get-ChildItem -LiteralPath $script:dataDir -Recurse -File -Force -ErrorAction SilentlyContinue) {
+          try {
+            $stream = [IO.File]::Open($file.FullName, "Open", "Read", "ReadWrite, Delete"); $bytes = New-Object byte[] $stream.Length; [void]$stream.Read($bytes, 0, $bytes.Length); $stream.Dispose(); $read++
+            if ([Text.Encoding]::Latin1.GetString($bytes).Contains("one-time-page") -or [Text.Encoding]::Unicode.GetString($bytes).Contains("one-time-page")) { $hits += $file.Name }
+          } catch {}
+        }
+        Say "$rest  ->  $read files read, the address is in: $(if ($hits) { $hits -join ', ' } else { 'none' })"
+      }
       "requests" { Say "$rest  ->  $(@(Get-Content C:\ardia-links\log.txt -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch 'favicon|ready' } | ForEach-Object { ($_ -split ' ', 2)[1] }) -join ' | ')" }
       "tabs" { Say "$rest  ->  $(@((Ask "tabs.list" @{}).result | ForEach-Object { $_.url }) -join ' ')" }
       "end" {
