@@ -326,6 +326,19 @@ test("blind spot: a shared helper that blocks through other code counts where it
   assert.deepEqual(findings.map((finding) => finding.entry).sort(), [`${app}/other.rs::slow from ${app}/state_files.rs::save read_to_string`, `${app}/view.rs::on_click from main save`]);
 });
 
+test("blind spot: main-thread code inside a shared helper's file is reported there", () => {
+  const { findings } = finds({ [`${app}/state_files.rs`]: `fn on_click(cx: &mut App) { ${reads} }\npub fn save() { ${reads} }\n` }, ["on_click"]);
+  assert.equal(findings[0].entry, `${app}/state_files.rs::on_click from main read_to_string`);
+});
+
+test("guard: a main-thread function a worker also posts has both entries, whichever is declared first", () => {
+  const drawn = `fn render() { ${reads} }\n`;
+  const worker = "fn runs_on_a_worker(app: Weak<Reader>) { app.post(|_| render()); }\n";
+  for (const source of [drawn + worker, worker + drawn]) {
+    assert.deepEqual(finds({ [`${app}/draw.rs`]: source }, ["render"]).findings.map((finding) => finding.caller).sort(), ["main", "runs_on_a_worker"]);
+  }
+});
+
 test("blind spot: methods of two types with one name are two callers", () => {
   const method = (type) => `pub struct ${type};\nimpl ${type} { fn on_click(&self, cx: &mut App) { flush() } }\n`;
   const accepted = `${app}/two.rs::flush from First::on_click read_to_string a test entry\n`;
@@ -341,6 +354,12 @@ test("a skipped method call is counted when a method of that name can block", ()
   };
   assert.equal(finds(files, []).skipped, 1);
   assert.equal(finds({ ...files, [`${app}/view.rs`]: "fn runs_on_a_worker(app: Weak<Reader>) {\n    unknown.load();\n    app.post(|_| unknown.load());\n}\n" }, []).skipped, 1);
+  const reachedFrom = (system) => finds({
+    [`${app}/stores/macos.rs`]: `pub struct Store;\nimpl Store { pub fn load(&self) { ${reads} } }\n`,
+    [`${app}/shared.rs`]: "pub fn look() { unknown.load(); }\n",
+    [`${app}/view/${system}.rs`]: "fn on_click(cx: &mut App) { crate::shared::look(); }\n",
+  }, []).skipped;
+  assert.deepEqual([reachedFrom("macos"), reachedFrom("linux")], [1, 0]);
   assert.equal(finds({ ...files, [`${app}/view.rs`]: "fn on_click(cx: &mut App, known: &crate::stores::Store) { known.load(); }\n" }, ["load"]).skipped, 0);
 });
 

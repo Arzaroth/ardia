@@ -830,8 +830,8 @@ function blockingSites(workspace, reached, { direct, blocksOn, posted, insideHel
   };
   for (const steps of reached.values()) {
     const fn = steps[0]?.fn;
-    if (!fn || (!insideHelpers && sharedHelpers.test(fn.file))) continue;
-    for (const [name, caller] of callers.get(fn.key)) report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, caller.platform)], name, caller);
+    const callersOnly = !insideHelpers && fn && sharedHelpers.test(fn.file);
+    for (const [name, caller] of fn ? callers.get(fn.key) : []) if (!callersOnly || name === "main") report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, caller.platform)], name, caller);
   }
   for (const fn of new Set(posted.map((post) => post.fn))) {
     report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, fn.entry.platform)].filter(({ call }) => call.posted), "main", null);
@@ -853,7 +853,10 @@ function reach(workspace, { depth: limit, from }) {
     for (const fn of entry.functions) {
       const starts = from ? fn.name === from : isMainThread(fn) || (fn.owners[0] === mainThreadType && !workspace.onlyInBackground(fn));
       if (starts) visit(frontier, fn, everyPlatform, null, 0);
-      if (from) continue;
+    }
+  }
+  for (const entry of from ? [] : workspace.entries) {
+    for (const fn of entry.functions) {
       for (const call of fn.calls) {
         if (call.posted) for (const target of workspace.targets(call)) visit(frontier, target, fn.entry.platform, { fn, platform: fn.entry.platform, via: null, line: fn.line }, call.line);
       }
@@ -868,8 +871,11 @@ function reach(workspace, { depth: limit, from }) {
 }
 
 function skippedCalls(reached, blocksOn, posted) {
-  const calls = [...[...reached.values()].flatMap((steps) => steps[0]?.fn.calls ?? []), ...posted.map((post) => post.call)];
-  return calls.filter((call) => !call.background && call.unknown?.some((target) => (blocksOn.get(target) ?? 0) & call.entry.platform)).length;
+  const calls = [
+    ...[...reached.values()].flatMap((steps) => (steps[0]?.fn.calls ?? []).map((call) => ({ call, platform: steps.reduce((sum, step) => sum | step.platform, 0) }))),
+    ...posted.map(({ call }) => ({ call, platform: call.entry.platform })),
+  ];
+  return calls.filter(({ call, platform }) => !call.background && call.unknown?.some((target) => (blocksOn.get(target) ?? 0) & platform)).length;
 }
 
 function tally(names) {
