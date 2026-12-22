@@ -18,7 +18,7 @@ const RUN_BY_NO_JOB_YET = [
 ];
 
 export function skippedTests(output) {
-  return [...output.matchAll(/^\s*﹣ (.+) \([\d.]+ms\) # (.*)$/gm)].map(([, name, reason]) => ({ name, reason }));
+  return [...output.matchAll(/^\s*﹣ (.+?) \([\d.]+ms\) # (.*)$/gm)].map(([, name, reason]) => ({ name, reason }));
 }
 
 export function skipExpected(reason, platform = process.platform) {

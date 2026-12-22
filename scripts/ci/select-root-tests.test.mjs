@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty } from "./select-root-tests.mjs";
-import { skipExpected } from "./test-skips.mjs";
+import { skipExpected, skippedTests } from "./test-skips.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 
 const YAML = requirePackage("yaml");
@@ -377,6 +377,8 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.match(inCi.error, /file=a\.test\.mjs::"held back" didn't run in CI: no browser/);
   assert.equal(run(true, { CI: "true" }).status, 1, "a skip without a reason fails too");
   assert.equal(run("no v* tags in this clone", { CI: "true" }).status, 0);
+  assert.deepEqual(skippedTests("  ﹣ held back (0.1ms) # download failed (1ms) # needs lld-link\n"), [{ name: "held back", reason: "download failed (1ms) # needs lld-link" }]);
+  assert.equal(skipExpected("download failed (1ms) # needs lld-link", "linux"), false, "a listed reason inside another one doesn't count");
   assert.equal(skipExpected("needs codesign", "linux"), true);
   assert.equal(skipExpected("needs codesign", "darwin"), false, "a Mac has it");
 });
