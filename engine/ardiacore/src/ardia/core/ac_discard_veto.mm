@@ -46,6 +46,26 @@ class PostedDocument : public content::DocumentUserData<PostedDocument> {
 
 DOCUMENT_USER_DATA_KEY_IMPL(PostedDocument);
 
+class AgentUsedDocument : public content::DocumentUserData<AgentUsedDocument> {
+ private:
+  explicit AgentUsedDocument(content::RenderFrameHost* frame)
+      : content::DocumentUserData<AgentUsedDocument>(frame) {}
+  friend class content::DocumentUserData<AgentUsedDocument>;
+  DOCUMENT_USER_DATA_KEY_DECL();
+};
+
+DOCUMENT_USER_DATA_KEY_IMPL(AgentUsedDocument);
+
+void NoteAgentUsed(content::WebContents* contents) {
+  AgentUsedDocument::GetOrCreateForCurrentDocument(
+      contents->GetPrimaryMainFrame());
+}
+
+bool AgentUsed(content::WebContents* contents) {
+  return AgentUsedDocument::GetForCurrentDocument(
+      contents->GetPrimaryMainFrame());
+}
+
 class CliHeldTab : public content::WebContentsUserData<CliHeldTab> {
  public:
   base::TimeTicks until;
@@ -161,7 +181,8 @@ std::optional<bool> PageHadUserActivation(content::WebContents* contents) {
 
 bool BeforeUnloadKeepsPage(content::WebContents* contents) {
   return HasBeforeUnloadHandler(contents) &&
-         PageHadUserActivation(contents).value_or(true);
+         (AgentUsed(contents) ||
+          PageHadUserActivation(contents).value_or(true));
 }
 
 bool UsesLiveWebRTC(content::WebContents* contents) {
@@ -245,6 +266,9 @@ std::vector<bool> SetCliHeldTabs(const std::vector<CliHold>& held) {
   for (const base::WeakPtr<content::WebContents>& contents : marked) {
     if (contents && std::ranges::find(kept, contents.get(), &Kept::contents) ==
                         kept.end()) {
+      if (!contents->IsBeingDestroyed()) {
+        NoteAgentUsed(contents.get());
+      }
       contents->RemoveUserData(CliHeldTab::UserDataKey());
     }
   }
@@ -258,6 +282,7 @@ std::vector<bool> SetCliHeldTabs(const std::vector<CliHold>& held) {
     }
     mark->until = now + hold.lasts;
     mark->KeepLive(hold.live, hold.lasts);
+    NoteAgentUsed(hold.contents);
     marked.push_back(hold.contents->GetWeakPtr());
   }
   return placed;

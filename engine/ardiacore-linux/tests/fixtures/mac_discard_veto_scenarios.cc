@@ -76,6 +76,7 @@ struct Tab {
   void HoldForCli() {
     ardiacore::SetCliHeldTabs({{&contents, base::Time::Now() + base::Seconds(60), false}});
   }
+  void LeavePage() { contents.main_frame.document_data.clear(); }
 };
 
 void APageWithNoHandlerIsNeverKeptByTheHandlerVeto() {
@@ -160,16 +161,90 @@ void TheOtherKeepsDoNotDependOnUserActivation() {
   tab.StartDownload();
   CHECK((tab.Keeps() == Vetoes{DiscardVeto::kPostedDocument, DiscardVeto::kDownload}));
   tab.HoldForCli();
-  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kPostedDocument, DiscardVeto::kDownload, DiscardVeto::kCliHold}));
+  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kPostedDocument, DiscardVeto::kBeforeUnload, DiscardVeto::kDownload,
+                                DiscardVeto::kCliHold}));
   tab.page.uses_web_rtc = true;
-  CHECK((tab.Keeps() ==
-         Vetoes{DiscardVeto::kPostedDocument, DiscardVeto::kDownload, DiscardVeto::kCliHold, DiscardVeto::kLiveWebRTC}));
+  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kPostedDocument, DiscardVeto::kBeforeUnload, DiscardVeto::kDownload,
+                                DiscardVeto::kCliHold, DiscardVeto::kLiveWebRTC}));
   CHECK(tab.AskedByChrome());
   CHECK(tab.AskedByMemorySaver());
 
   tab.main.had_user_activation = true;
   CHECK((tab.Keeps() == Vetoes{DiscardVeto::kPostedDocument, DiscardVeto::kBeforeUnload, DiscardVeto::kDownload,
                                 DiscardVeto::kCliHold, DiscardVeto::kLiveWebRTC}));
+}
+
+void PassSeconds(int64_t seconds) {
+  base::g_clock_microseconds += base::Seconds(seconds).microseconds();
+}
+
+void APageTheCliHeldCountsAsUsedAfterTheHoldRanOut() {
+  current_case = "a handler on a page the CLI held keeps it after the hold ran out, untouched or not";
+  Tab tab;
+  tab.contents.main_frame.before_unload = true;
+  tab.HoldForCli();
+  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kBeforeUnload, DiscardVeto::kCliHold}));
+  PassSeconds(61);
+  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
+  CHECK(tab.AskedByChrome());
+  CHECK(tab.AskedByMemorySaver());
+}
+
+void APageTheCliReleasedCountsAsUsed() {
+  current_case = "a handler on a page the CLI released keeps it";
+  Tab tab;
+  tab.contents.main_frame.before_unload = true;
+  tab.HoldForCli();
+  ardiacore::SetCliHeldTabs({});
+  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
+}
+
+void APageTheHeldTabWentToCountsAsUsedOnceTheHoldEnds() {
+  current_case = "the page a held tab went to counts as used, though no hold was renewed on it";
+  Tab tab;
+  tab.HoldForCli();
+  tab.LeavePage();
+  tab.contents.main_frame.before_unload = true;
+  ardiacore::SetCliHeldTabs({});
+  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
+}
+
+void ThePageAfterTheOneTheCliHeldStartsAfresh() {
+  current_case = "leaving or reloading a page the CLI held forgets that it was used";
+  Tab tab;
+  tab.contents.main_frame.before_unload = true;
+  tab.HoldForCli();
+  ardiacore::SetCliHeldTabs({});
+  tab.LeavePage();
+  CHECK(tab.Keeps().empty());
+  CHECK(!tab.AskedByChrome());
+}
+
+void APageWithoutAHandlerTheCliHeldMaySleepAfterTheHold() {
+  current_case = "a page without a handler is kept by the hold only";
+  Tab tab;
+  tab.HoldForCli();
+  CHECK((tab.Keeps() == Vetoes{DiscardVeto::kCliHold}));
+  PassSeconds(61);
+  CHECK(tab.Keeps().empty());
+}
+
+void AHoldOnOneTabMarksNoOther() {
+  current_case = "a hold on one tab leaves another tab's untouched page alone";
+  Tab held;
+  held.HoldForCli();
+  Tab other;
+  other.contents.main_frame.before_unload = true;
+  CHECK(other.Keeps().empty());
+}
+
+void ATabThatIsGoneIsNotMarked() {
+  current_case = "a tab that is being destroyed is neither held nor marked";
+  Tab tab;
+  tab.contents.main_frame.before_unload = true;
+  tab.contents.being_destroyed = true;
+  tab.HoldForCli();
+  CHECK(tab.contents.main_frame.document_data.empty());
 }
 
 void ADownloadThatEndedOrBelongsToAnotherTabKeepsNothing() {
@@ -195,6 +270,13 @@ int main() {
   AHandlerInAFrameThatIsNotLiveKeepsNothing();
   APageWhoseActivationCannotBeReadStaysKept();
   TheOtherKeepsDoNotDependOnUserActivation();
+  APageTheCliHeldCountsAsUsedAfterTheHoldRanOut();
+  APageTheCliReleasedCountsAsUsed();
+  APageTheHeldTabWentToCountsAsUsedOnceTheHoldEnds();
+  ThePageAfterTheOneTheCliHeldStartsAfresh();
+  APageWithoutAHandlerTheCliHeldMaySleepAfterTheHold();
+  AHoldOnOneTabMarksNoOther();
+  ATabThatIsGoneIsNotMarked();
   ADownloadThatEndedOrBelongsToAnotherTabKeepsNothing();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
