@@ -212,6 +212,7 @@ impl Tx<'_> {
         persisted.parked_pins.shift_remove(id);
         persisted.pin_choices.shift_remove(id.as_str());
         persisted.pin_sync.shift_remove(id.as_str());
+        persisted.cleaned_keys.shift_remove(id);
         if engine_left && !persisted.orphaned_profile_data.contains(&engine) {
             persisted.orphaned_profile_data.push(engine.clone());
         }

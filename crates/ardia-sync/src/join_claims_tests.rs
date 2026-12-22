@@ -188,6 +188,144 @@ fn a_computer_joining_one_that_syncs_open_tabs_keeps_one_of_each_tab_both_had() 
     assert_eq!(open_tabs(&a.store.snapshot()), expected);
 }
 
+fn open_tab_ids(m: &Mac) -> Vec<ardia_state::TabId> {
+    let s = m.store.snapshot();
+    let open = |t: &&std::sync::Arc<ardia_state::tabs::Tab>| {
+        t.pin.is_none() && t.url.starts_with("https://open.")
+    };
+    s.tabs.values().filter(open).map(|t| t.id.clone()).collect()
+}
+
+fn swap(a: &Mac, b: &Mac) {
+    for _ in 0..4 {
+        a.cycles(1);
+        b.cycles(1);
+    }
+}
+
+fn close_as_the_app_does(m: &Mac, act: Action) {
+    let before = m.store.snapshot();
+    m.store.dispatch(act).unwrap();
+    let after = m.store.snapshot();
+    let closes = crate::adapters::pinned::open_tabs::closed_open_tabs(&before, &after, false);
+    m.engine.record_open_tab_closes(&closes);
+}
+
+fn clean_up(m: &Mac, tabs: &[ardia_state::TabId]) {
+    let act = Action::CleanUpTabs {
+        tabs: tabs.to_vec(),
+    };
+    close_as_the_app_does(m, act);
+}
+
+fn relaunch_after_eight_days(m: &Mac) {
+    use ardia_state::persistence::session::{LoadOptions, session_from_doc};
+    let serde_json::Value::Object(saved) = m.store.snapshot().to_session_value() else {
+        panic!("a session is an object");
+    };
+    let (data, _) = session_from_doc(saved, LoadOptions::default());
+    let later = ardia_state::store::now_ms() + 8 * 24 * 60 * 60 * 1000;
+    m.store.replace(BrowserState::from_session(data, later));
+}
+
+fn pair_with_synced_tabs(count: usize) -> (tempfile::TempDir, Mac, Mac, Vec<ardia_state::TabId>) {
+    use ardia_state::actions::ProfilePatch;
+    let (folder, a, b) = (tmp(), mac("pc-a"), mac("pc-b"));
+    let urls: Vec<String> = (0..count)
+        .map(|i| format!("https://open.example/{i}"))
+        .collect();
+    open_win(&a.store, &profile(), Some("https://home.example/"));
+    for url in &urls {
+        open_in(&a, url);
+    }
+    open_win(&b.store, &profile(), Some("https://home.example/"));
+    let path = pstr(folder.path());
+    a.engine.turn_on(&path).unwrap();
+    a.cycles(1);
+    let patch = ProfilePatch {
+        sync_tabs: Some(true),
+        ..ProfilePatch::default()
+    };
+    let act = Action::UpdateProfile {
+        profile: profile(),
+        patch,
+    };
+    a.store.dispatch(act).unwrap();
+    assert!(a.engine.set_open_tabs_synced(&profile(), true));
+    a.cycles(2);
+    b.engine.enter_phrase(&path, &a.words()).unwrap();
+    swap(&b, &a);
+    let ids = open_tab_ids(&b);
+    assert_eq!(ids.len(), urls.len(), "B opened every synced tab");
+    (folder, a, b, ids)
+}
+
+#[test]
+fn tabs_cleaned_up_here_stay_closed_past_the_recently_cleaned_limit() {
+    use ardia_state::actions::PageUpdate;
+    let (_folder, a, b, ids) = pair_with_synced_tabs(101);
+
+    clean_up(&b, &ids[..100]);
+    swap(&b, &a);
+    clean_up(&b, &ids[100..]);
+    swap(&b, &a);
+    assert_eq!(open_tab_ids(&b).len(), 0, "tabs B cleaned up reopened");
+    assert_eq!(open_tab_ids(&a).len(), ids.len(), "A keeps its tabs");
+
+    relaunch_after_eight_days(&b);
+    assert!(b.store.snapshot().closed.cleaned_tabs.is_empty());
+    let tab = open_tab_ids(&a)[0].clone();
+    let update = PageUpdate {
+        title: Some("edited on A".into()),
+        ..PageUpdate::default()
+    };
+    a.store
+        .dispatch(Action::UpdatePage { tab, update })
+        .unwrap();
+    swap(&a, &b);
+    assert_eq!(open_tab_ids(&b).len(), 0, "tabs B cleaned up reopened");
+    assert_eq!(open_tab_ids(&a).len(), ids.len(), "A keeps its tabs");
+
+    open_in(&b, "https://open.example/1");
+    swap(&b, &a);
+    let new_here = open_tab_ids(&b);
+    assert_eq!(new_here.len(), 1);
+    let close = Action::CloseTabs {
+        tabs: new_here,
+        last_closes_window: false,
+    };
+    close_as_the_app_does(&b, close);
+    swap(&b, &a);
+    assert_eq!(open_tab_ids(&b).len(), 0);
+    assert_eq!(open_tab_ids(&a).len(), ids.len(), "A keeps its own copy");
+}
+
+#[test]
+fn a_cleaned_up_tab_restored_here_returns_once_and_can_be_cleaned_up_again() {
+    let (_folder, a, b, ids) = pair_with_synced_tabs(3);
+    clean_up(&b, &ids);
+    swap(&b, &a);
+    let entry = b.store.snapshot().closed.cleaned_tabs[0].id.clone();
+    let act = Action::RestoreClosed {
+        id: entry,
+        window: None,
+    };
+    b.store.dispatch(act).unwrap();
+    swap(&b, &a);
+    let restored = open_tab_ids(&b);
+    assert_eq!(restored.len(), 1);
+    assert_eq!(open_tab_ids(&a).len(), ids.len(), "A has no second copy");
+
+    let s = b.store.snapshot();
+    let home = s.tabs.values().find(|t| t.url == "https://home.example/");
+    let tab = home.unwrap().id.clone();
+    b.store.dispatch(Action::ActivateTab { tab }).unwrap();
+    clean_up(&b, &restored);
+    swap(&b, &a);
+    assert_eq!(open_tab_ids(&b).len(), 0);
+    assert_eq!(open_tab_ids(&a).len(), ids.len());
+}
+
 #[test]
 fn every_profile_adapter_keyed_by_this_computers_ids_waits_until_the_scope_joins() {
     use super::adapters::pinned::open_tabs::OPEN_TABS;

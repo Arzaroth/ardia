@@ -19,6 +19,11 @@ use super::{home_window, main_windows, new_group_id, new_tab_id, pinned_members}
 use crate::adapters::{CycleContext, PROFILE_OPEN_TABS};
 use crate::profile_scope;
 
+mod cleaned;
+
+pub use cleaned::cleaned_up_here;
+use cleaned::{not_adoptable, without_returned_keys};
+
 pub const OPEN_TABS: &str = "otab:";
 pub const OPEN_TAB: &str = "otab:t:";
 pub const OPEN_GROUP: &str = "otab:g:";
@@ -320,21 +325,6 @@ fn switched_later(state: &ScopeState, on: bool, flag: Option<&str>) -> bool {
     })
 }
 
-pub fn cleaned_up_here(s: &BrowserState, profile: &ProfileId) -> HashSet<String> {
-    s.closed
-        .cleaned_tabs
-        .iter()
-        .filter(|c| c.tab.profile_id == *profile)
-        .filter_map(cleaned_key)
-        .collect()
-}
-
-fn cleaned_key(c: &ardia_state::closed::ClosedTab) -> Option<String> {
-    c.pin_key
-        .clone()
-        .or_else(|| c.tab_id.as_ref().map(|id| id.as_str().to_owned()))
-}
-
 fn orphans(
     s: &BrowserState,
     profile: &ProfileId,
@@ -446,6 +436,8 @@ pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
             if switched_later(state, false, flag.as_deref()) {
                 return;
             }
+            cx.host
+                .update_state(|s| (without_returned_keys(s, profile, state), ()));
             let s = cx.host.state();
             let held = local_open_tabs(&s, profile).held;
             let mut done = Vec::new();
@@ -467,7 +459,8 @@ pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
                 return;
             }
             let closed: HashSet<String> = closes(cx, profile).into_iter().collect();
-            let missing = orphans(&s, profile, state, &closed);
+            let excluded = not_adoptable(&s, profile, closed.clone());
+            let missing = orphans(&s, profile, state, &excluded);
             if missing.is_empty() {
                 return;
             }
@@ -1276,7 +1269,7 @@ fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<(Profil
         .cleaned_tabs
         .iter()
         .filter(|c| !before.contains(c.id.as_str()))
-        .filter_map(|c| Some((c.tab.profile_id.clone(), cleaned_key(c)?)))
+        .filter_map(|c| Some((c.tab.profile_id.clone(), c.sync_key()?.to_owned())))
         .collect()
 }
 

@@ -543,11 +543,14 @@ It covers profiles that share another's data (tabs are each profile's own).
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
   key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
   goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. This Mac
-  doesn't reopen a tab whose key is in its Recently Cleaned list, even when another Mac edits it: the list is the
-  memory, saved with the session in the same change as the sweep. Bringing one back from Recently Cleaned restores it
+  doesn't reopen a tab it cleaned up, even when another Mac edits it. In a profile that syncs all open tabs, the sweep
+  records each tab's key (`cleanedKeys` in the session, saved in the same change), because Recently Cleaned is only a
+  list to reopen from: it keeps 100 entries, or a whole larger sweep, and drops entries older than a week. A key is
+  forgotten when a tab or parked pin here holds it again, its record is deleted, or its profile is removed, never by
+  count or age, and not while the record isn't loaded (tested). Bringing a tab back from Recently Cleaned restores it
   under its old key when no tab or parked pin holds that key, so the other Mac's tab isn't doubled, whatever page
-  either Mac is on. Once the entry leaves Recently Cleaned (it keeps 100 entries, or a whole larger sweep, and drops
-  entries older than a week), a tab still open on another Mac comes back unloaded (tested). A
+  either Mac is on. A new tab at the same page takes the key only while the entry is still listed; after that it is a
+  tab of its own, so closing it never closes the other Mac's tab. A
   deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,

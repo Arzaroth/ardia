@@ -19,7 +19,7 @@ use crate::splits::{MAX_SPLIT_PANES, SplitView};
 use crate::tabs::Tab;
 use crate::windows::{BrowserWindow, WindowKind};
 use ardia_theme::{LookSource, PageFrame, Theme};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -57,6 +57,7 @@ pub struct Persisted {
     pub pin_choices: Fields,
     pub pin_sync: Fields,
     pub top_apps_merged: String,
+    pub cleaned_keys: IndexMap<ProfileId, IndexSet<String>>,
     pub extra: Fields,
     pub row_tables: bool,
 }
@@ -293,7 +294,7 @@ impl BrowserState {
         Self::hydrate(data, now).0
     }
 
-    pub fn hydrate(data: SessionData, now: Millis) -> (BrowserState, usize) {
+    pub fn hydrate(mut data: SessionData, now: Millis) -> (BrowserState, usize) {
         let mut discarded = 0;
         let mut profiles: ProfileMap = data
             .profiles
@@ -426,11 +427,6 @@ impl BrowserState {
                 .collect(),
             None => Vec::new(),
         };
-        let mut closed = data.closed;
-        closed.purge_week_old(now);
-        closed
-            .cleaned_tabs
-            .retain(|c| !c.tab.profile_id.is_incognito());
         let keep_profile = |p: &str| profiles.contains_key(p);
         let unknown = data
             .parked_pins
@@ -440,7 +436,7 @@ impl BrowserState {
             + data.pin_choices.keys().filter(|p| !keep_profile(p)).count()
             + data.pin_sync.keys().filter(|p| !keep_profile(p)).count();
         discarded += unknown;
-        let persisted = Persisted {
+        let mut persisted = Persisted {
             orphaned_profile_data: data.orphaned_profile_data,
             parked_pins: data
                 .parked_pins
@@ -459,9 +455,11 @@ impl BrowserState {
                 .filter(|(p, _)| keep_profile(p))
                 .collect(),
             top_apps_merged: data.top_apps_merged,
+            cleaned_keys: data.cleaned_keys,
             extra: data.extra,
             row_tables: data.row_tables,
         };
+        persisted.load_cleaned(&profiles, &mut data.closed, now);
         let state = BrowserState {
             last_profile_id: data.last_profile_id.filter(|p| profiles.contains_key(p)),
             profiles: Arc::new(profiles),
@@ -472,7 +470,7 @@ impl BrowserState {
             tabs: Arc::new(tabs),
             groups: Arc::new(groups),
             splits: Arc::new(splits),
-            closed: Arc::new(closed),
+            closed: Arc::new(data.closed),
             settings: Arc::new(settings),
             settings_meta: Arc::new(data.settings_meta),
             persisted: Arc::new(persisted),
@@ -1358,6 +1356,7 @@ impl BrowserState {
             "topAppsMerged".into(),
             Value::from(self.persisted.top_apps_merged.as_str()),
         );
+        self.persisted.save_cleaned_keys(&mut out);
         out.insert(
             "closedGroups".into(),
             Value::Array(

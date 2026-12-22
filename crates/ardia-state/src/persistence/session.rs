@@ -10,9 +10,10 @@ use crate::persistence::{DataDir, JsonProblem, Limits, PersistError, guard, vers
 use crate::profiles::Profile;
 use crate::settings::{Settings, SettingsMeta, with_retired_defaults};
 use crate::splits::SplitView;
+use crate::state::Persisted;
 use crate::tabs::Tab;
 use crate::windows::{BrowserWindow, LEGACY_WINDOW_KEYS};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -28,7 +29,7 @@ pub const DAILY_BACKUPS_KEPT: usize = 7;
 pub const MIGRATION_BACKUPS_KEPT: usize = 3;
 pub const BACKUP_EVERY_MS: Millis = 24 * 60 * 60 * 1000;
 const TRANSIENT_KEYS: [&str; 3] = ["launchTab", "launchBackdrop", "linkProfile"];
-const KNOWN_KEYS: [&str; 23] = [
+const KNOWN_KEYS: [&str; 24] = [
     "profiles",
     "profileOrder",
     "orphanedProfileData",
@@ -50,6 +51,7 @@ const KNOWN_KEYS: [&str; 23] = [
     "closedGroups",
     "deletedGroups",
     "cleanedTabs",
+    "cleanedKeys",
     "version",
     "launchTab",
 ];
@@ -77,6 +79,7 @@ pub struct SessionData {
     pub pin_choices: Fields,
     pub pin_sync: Fields,
     pub top_apps_merged: String,
+    pub cleaned_keys: IndexMap<ProfileId, IndexSet<String>>,
     pub extra: Fields,
     pub row_tables: bool,
     pub windows_against_auto_hide_tabs: usize,
@@ -426,6 +429,7 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
             .shift_remove("topAppsMerged")
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default(),
+        cleaned_keys: Persisted::cleaned_keys_from(object(&mut doc, "cleanedKeys")),
         row_tables: shape.tables,
         windows_against_auto_hide_tabs,
         extra: doc

@@ -42,6 +42,9 @@ impl Serialize for Session<'_> {
         macro_rules! fields {
             ($($name:literal => $value:expr),+ $(,)?) => {{
                 $(out.serialize_entry($name, &$value)?;)+
+                if !persisted.cleaned_keys.is_empty() {
+                    out.serialize_entry("cleanedKeys", &Table(persisted.cleaned_keys.iter(), true))?;
+                }
                 for (key, value) in &persisted.extra {
                     if !matches!(key.as_str(), $($name)|+) {
                         out.serialize_entry(key, value)?;
@@ -96,6 +99,7 @@ impl BrowserState {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use crate::closed::PURGED_AFTER_MS;
 
     #[test]
     fn streamed_session_matches_saved_rows_and_preserves_unknown_fields() {
@@ -132,5 +136,75 @@ mod tests {
             let saved: Value = serde_json::from_str(&state.session_json()).unwrap();
             assert_eq!(saved, state.to_session_value());
         }
+    }
+
+    #[test]
+    fn an_older_sessions_cleaned_keys_are_remembered_before_their_entries_leave_the_list() {
+        use crate::actions::Action;
+        use crate::persistence::session::{LoadOptions, session_from_doc};
+        use serde_json::json;
+        let entry = |id: &str, profile: &str, url: &str| {
+            json!({"id": format!("c-{id}"), "tabId": id, "windowId": "w1", "index": 0,
+                "closedAt": 1, "tab": {"profileId": profile, "url": url, "title": ""}})
+        };
+        let doc = json!({
+            "version": WRITTEN_SESSION_VERSION,
+            "profiles": {
+                "work": {"id": "work", "name": "Work", "syncTabs": true},
+                "home": {"id": "home", "name": "Home"},
+            },
+            "profileOrder": ["home", "work"],
+            "cleanedTabs": [
+                entry("t1", "work", "https://a.test/"),
+                entry("t2", "work", "ardia://settings"),
+                entry("t3", "home", "https://b.test/"),
+            ],
+            "cleanedKeys": {"work": ["t0"], "gone": ["t4"]},
+        });
+        let Value::Object(doc) = doc else {
+            unreachable!()
+        };
+        let load = |now| {
+            let (data, _) = session_from_doc(doc.clone(), LoadOptions::default());
+            BrowserState::from_session(data, now)
+        };
+        let saved = |state: &BrowserState| {
+            let saved: Value = serde_json::from_str(&state.session_json()).unwrap();
+            assert_eq!(saved, state.to_session_value());
+            saved["cleanedKeys"].clone()
+        };
+        let purged = load(PURGED_AFTER_MS + 2);
+        assert!(purged.closed.cleaned_tabs.is_empty());
+        assert_eq!(saved(&purged), json!({"work": ["t0", "t1"]}));
+
+        let state = load(2);
+        assert_eq!(saved(&state), json!({"work": ["t0"]}));
+        let ids = crate::ids::IdGen::with_launch("test");
+        let work = ProfileId::new("work");
+        let open = Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: Some(work.clone()),
+            url: Some("https://c.test/".into()),
+            frame: None,
+        };
+        let (state, opened) = state.reduce(open, 2, &ids).unwrap();
+        let window = opened.window.unwrap();
+        let tab = state.windows[&window].tab_ids[0].clone();
+        let other = Action::NewTab {
+            window,
+            tab: crate::actions::NewTab::default(),
+        };
+        let state = state.reduce(other, 2, &ids).unwrap().0;
+        let sweep = Action::CleanUpTabs {
+            tabs: vec![tab.clone()],
+        };
+        let state = state.reduce(sweep, 3, &ids).unwrap().0;
+        assert_eq!(saved(&state), json!({"work": ["t0", "t1", tab]}));
+
+        let delete = Action::DeleteProfile {
+            profile: work.clone(),
+        };
+        let state = state.reduce(delete, 4, &ids).unwrap().0;
+        assert!(!state.persisted.cleaned_keys.contains_key(&work));
     }
 }

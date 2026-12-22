@@ -2,6 +2,8 @@ use ardia_browsing_core::tab_lifecycle::{CloseSide, LifecyclePolicy, after_close
 
 use super::*;
 
+mod cleaned_keys;
+
 #[cfg(test)]
 mod successor_tests;
 
@@ -883,10 +885,8 @@ impl Tx<'_> {
             }
         }
         self.remove_tabs(&ids, false);
-        let now = self.now;
         for (private_window, entries) in lists {
-            self.closed_mut()
-                .push_cleaned_batch(private_window.as_ref(), entries, now);
+            self.push_cleaned(private_window.as_ref(), entries);
         }
     }
 
