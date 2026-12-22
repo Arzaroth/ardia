@@ -476,6 +476,10 @@ impl TestAppContext {
             .simulate_system_notification_response(response);
     }
 
+    pub fn serve_scheduled_frame(&self, window_handle: AnyWindowHandle) -> bool {
+        self.test_window(window_handle).simulate_scheduled_frame()
+    }
+
     /// Simulates the user resizing the window to the new size.
     pub fn simulate_window_resize(&self, window_handle: AnyWindowHandle, size: Size<Pixels>) {
         self.test_window(window_handle).simulate_resize(size);

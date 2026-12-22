@@ -26,6 +26,7 @@ mod command_bar_footer;
 mod command_bar_soak;
 mod command_bar_theme;
 mod command_find_motion;
+mod command_redraw;
 mod command_routes;
 mod config_matrix;
 mod container_menus;
