@@ -151,7 +151,7 @@ nonisolated enum CoreMapping {
     case .iconsUnlisted: .iconsUnlisted
     case .bookmarksChanged: .bookmarksChanged
     case .downloadsChanged: .downloadsChanged
-    case .spacesChanged: .tabsChanged(revision: 0)
+    case .spacesChanged: .spacesChanged
     case .settingsChanged: .settingsChanged
     case .outboxIngested(let count): .outboxIngested(count: count)
     case .outboxWaiting(let count): .outboxWaiting(count: count)
