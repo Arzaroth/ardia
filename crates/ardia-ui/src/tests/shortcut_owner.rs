@@ -59,6 +59,7 @@ fn every_run_of_three(symbols: usize) -> Vec<usize> {
 struct Walked {
     browser: Browser,
     profiles: [ProfileId; 2],
+    unreached: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 impl Walked {
@@ -79,6 +80,7 @@ impl Walked {
         let walked = Self {
             browser,
             profiles: [first, second],
+            unreached: Default::default(),
         };
         for profile in walked.profiles.clone() {
             walked.browser.switch_profile(cx, &profile);
@@ -87,6 +89,46 @@ impl Walked {
         }
         frames(&walked.browser, cx, 2);
         walked
+    }
+
+    fn reached(&self, step: &str, reached: bool) {
+        if !reached {
+            self.unreached.borrow_mut().insert(step.to_owned());
+        }
+    }
+
+    fn tab_into_the_sidebar(&self, cx: &mut TestAppContext) -> Option<gpui::FocusHandle> {
+        let browser = &self.browser;
+        browser.update(cx, |view, window, cx| {
+            let root = view.focus.clone();
+            window.focus(&root, cx);
+        });
+        let sidebar = browser.drawn(cx, "sidebar");
+        let mut rings = Vec::new();
+        for _ in 0..40 {
+            browser.keys(cx, "tab");
+            let ring = browser.bounds(cx, "focus-ring").map(|ring| ring.center());
+            if ring.is_some_and(|at| sidebar.contains(&at)) {
+                return browser.update(cx, |_, window, cx| window.focused(cx));
+            }
+            rings.push(ring);
+        }
+        self.reached(
+            &format!("Tab reaches no button inside {sidebar:?}: {rings:?}"),
+            false,
+        );
+        None
+    }
+
+    fn hide_sidebar_from_its_button(&self, cx: &mut TestAppContext) {
+        let button = self.tab_into_the_sidebar(cx);
+        self.browser.toggle_sidebar(cx);
+        crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(1));
+        frames(&self.browser, cx, 3);
+        let gone = self.browser.update(cx, |_, window, _| {
+            button.is_none_or(|button| !button.is_rendered(window))
+        });
+        self.reached("hiding the sidebar takes its focused button away", gone);
     }
 
     fn other_tab(&self) -> TabId {
@@ -104,34 +146,16 @@ impl Walked {
             Msg::Rename(Some(RenameTarget::Tab(tab.clone()))),
         );
         frames(&self.browser, cx, 2);
-        assert!(
-            self.browser.update(cx, |view, window, cx| {
-                view.rename_input.focus_handle(cx).is_focused(window)
-            }),
-            "the rename field takes the keyboard"
-        );
+        let taken = self.browser.update(cx, |view, window, cx| {
+            view.rename_input.focus_handle(cx).is_focused(window)
+        });
+        self.reached("the rename field takes the keyboard", taken);
     }
 
     fn happen(&self, cx: &mut TestAppContext, leaves: Leaves) {
         let browser = &self.browser;
         match leaves {
-            Leaves::TabbedButtonHides => {
-                browser.update(cx, |view, window, cx| {
-                    let root = view.focus.clone();
-                    window.focus(&root, cx);
-                });
-                assert!(
-                    browser.tab_to_app_menu(cx, "tab"),
-                    "Tab reaches the menu button"
-                );
-                browser.toggle_sidebar(cx);
-                crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(1));
-                frames(browser, cx, 3);
-                assert!(
-                    browser.bounds(cx, "app-menu").is_none(),
-                    "hiding the sidebar takes the button away"
-                );
-            }
+            Leaves::TabbedButtonHides => self.hide_sidebar_from_its_button(cx),
             Leaves::RenamedTabCloses => {
                 let spare = browser.dispatch_new_tab("https://spare.example/");
                 frames(browser, cx, 1);
@@ -153,36 +177,30 @@ impl Walked {
                         profile: next.clone(),
                     }),
                 );
-                assert_eq!(browser.profile(), next);
-                assert!(browser.view(cx, |view| view.ui().rename.is_none()));
+                let ended = browser.view(cx, |view| view.ui().rename.is_none());
+                self.reached("the profile switches", browser.profile() == next);
+                self.reached("the profile switch ends the rename", ended);
             }
             Leaves::SearchTabsCloses => {
                 browser.run(cx, "searchTabs");
-                assert!(crate::sidebar::search_tabs::is_open(
-                    browser.window.as_str()
-                ));
+                let open = || crate::sidebar::search_tabs::is_open(browser.window.as_str());
+                self.reached("Search Tabs opens", open());
                 browser.keys(cx, "escape");
-                assert!(!crate::sidebar::search_tabs::is_open(
-                    browser.window.as_str()
-                ));
+                self.reached("Search Tabs closes", !open());
             }
             Leaves::FindCloses => {
                 send(browser, cx, Msg::Find(FindMsg::Open));
                 frames(browser, cx, 2);
-                assert!(
-                    browser.update(cx, |view, window, cx| {
-                        view.find_input.focus_handle(cx).is_focused(window)
-                    }),
-                    "find takes the keyboard"
-                );
+                let taken = browser.update(cx, |view, window, cx| {
+                    view.find_input.focus_handle(cx).is_focused(window)
+                });
+                self.reached("find takes the keyboard", taken);
                 browser.keys(cx, "escape");
             }
             Leaves::AddressBarCloses => {
                 send(browser, cx, Msg::command("focusCommandBar"));
-                assert!(
-                    super::support::bar_open(browser, cx),
-                    "the address bar opens"
-                );
+                let open = super::support::bar_open(browser, cx);
+                self.reached("the address bar opens", open);
                 browser.keys(cx, "escape");
                 browser.keys(cx, "escape");
             }
@@ -195,9 +213,11 @@ impl Walked {
                         point(px(60.), px(80.)),
                     ))),
                 );
-                assert!(browser.view(cx, |view| view.ui().menu.is_some()));
+                let open = browser.view(cx, |view| view.ui().menu.is_some());
+                self.reached("the menu opens", open);
                 browser.keys(cx, "escape");
-                assert!(browser.view(cx, |view| view.ui().menu.is_none()));
+                let closed = browser.view(cx, |view| view.ui().menu.is_none());
+                self.reached("the menu closes", closed);
             }
             Leaves::FocusIsDropped => browser.update(cx, |_, window, cx| {
                 window.blur(cx);
@@ -291,9 +311,10 @@ fn every_run_of_three_ways_to_lose_focus_leaves_shortcuts_running(cx: &mut TestA
         walked.tidy(cx, leaves);
     }
     eprintln!("focus ended on nothing after: {on_nothing:?}");
+    let unreached = walked.unreached.borrow().clone();
     assert!(
-        failures.is_empty(),
-        "shortcuts died: {failures:#?}\nfocus ended on nothing after: {on_nothing:?}"
+        failures.is_empty() && unreached.is_empty(),
+        "shortcuts died: {failures:#?}\nnever got there: {unreached:#?}\nfocus ended on nothing after: {on_nothing:?}"
     );
 }
 
@@ -366,6 +387,7 @@ const SETTINGS_LEAVES: [SettingsLeaves; 6] = [
 ];
 
 struct WalkedSettings {
+    host: std::sync::Arc<crate::MockUiHost>,
     handle: WindowHandle<SettingsWindowView>,
     profile: ProfileId,
 }
@@ -458,17 +480,36 @@ impl WalkedSettings {
         cx.run_until_parked();
     }
 
-    fn reaches_search(&self, cx: &mut TestAppContext, keys: &str) -> bool {
-        cx.simulate_keystrokes(self.handle.into(), &chord(keys));
-        cx.run_until_parked();
+    fn focus_root(&self, cx: &mut TestAppContext) {
         self.handle
             .update(cx, |view, window, cx| {
-                let reached = view.search.focus_handle(cx).is_focused(window);
                 let root = view.focus.clone();
                 window.focus(&root, cx);
-                reached
             })
-            .expect("open")
+            .expect("open");
+    }
+
+    fn ordinary_shortcut_runs(&self, cx: &mut TestAppContext) -> bool {
+        cx.simulate_keystrokes(self.handle.into(), &chord("cmd-f"));
+        cx.run_until_parked();
+        let searching = self
+            .handle
+            .update(cx, |view, window, cx| {
+                view.search.focus_handle(cx).is_focused(window)
+            })
+            .expect("open");
+        self.focus_root(cx);
+        searching
+    }
+
+    fn reserved_shortcut_runs(&self, cx: &mut TestAppContext) -> bool {
+        use crate::UiHost;
+        let windows = || self.host.store().snapshot().windows.len();
+        let before = windows();
+        cx.simulate_keystrokes(self.handle.into(), &chord("cmd-n"));
+        cx.run_until_parked();
+        self.focus_root(cx);
+        windows() > before
     }
 }
 
@@ -479,15 +520,26 @@ fn every_pair_of_ways_to_lose_focus_in_settings_leaves_shortcuts_running(cx: &mu
         use crate::UiHost;
         host.store().snapshot().profile_order[0].clone()
     };
-    let walked = WalkedSettings { handle, profile };
+    let walked = WalkedSettings {
+        host,
+        handle,
+        profile,
+    };
+    assert!(walked.ordinary_shortcut_runs(cx), "before anything");
+    assert!(walked.reserved_shortcut_runs(cx), "before anything");
     let mut dead = Vec::new();
     for first in SETTINGS_LEAVES {
         for second in SETTINGS_LEAVES {
-            for (kind, keys) in [("ordinary Ctrl+F", "cmd-f"), ("reserved Ctrl+L", "cmd-l")] {
+            for reserved in [false, true] {
                 walked.happen(cx, first);
                 walked.happen(cx, second);
-                if !walked.reaches_search(cx, keys) {
-                    dead.push(format!("{kind} after {first:?}, {second:?}"));
+                let (key, runs) = if reserved {
+                    ("reserved Ctrl+N", walked.reserved_shortcut_runs(cx))
+                } else {
+                    ("ordinary Ctrl+F", walked.ordinary_shortcut_runs(cx))
+                };
+                if !runs {
+                    dead.push(format!("{key} after {first:?}, {second:?}"));
                 }
             }
         }
