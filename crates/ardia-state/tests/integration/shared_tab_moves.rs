@@ -825,6 +825,42 @@ fn a_tab_opened_from_a_moved_split_pane_keeps_its_opener_in_its_own_window() {
 }
 
 #[test]
+fn a_link_group_of_a_moved_split_pane_stays_with_the_pane_left_in_its_window() {
+    for both in [false, true] {
+        let (mut w, ids) = pinned_split();
+        w.set_setting("cmdClickCreatesTabGroup", true);
+        let page = tab_at(&w, &ids[0], PANES[0]);
+        if both {
+            let copy = tab_at(&w, &ids[1], PANES[0]);
+            load(&mut w, &copy);
+        }
+        let group_of = |w: &World, t: &TabId| w.state.group_of(t.as_str()).map(|g| g.id.clone());
+        let child = w.open_child(&ids[0], &page, "child.com", true);
+        let group = group_of(&w, &child).expect("a link group");
+        w.act(Action::MoveTabs {
+            tabs: vec![page.clone()],
+            window: ids[1].clone(),
+            before: None,
+        });
+        assert_eq!(w.state.tabs[&page].window_id, ids[1], "both live {both}");
+        let left = tab_at(&w, &ids[0], PANES[0]);
+        assert_eq!(
+            w.state.groups[&group].pinned_opener_id.as_ref(),
+            Some(&left)
+        );
+        let joined = w.open_child(&ids[0], &left, "joined.com", true);
+        let apart = w.open_child(&ids[1], &page, "apart.com", true);
+        assert_eq!(
+            group_of(&w, &joined),
+            Some(group.clone()),
+            "both live {both}"
+        );
+        assert_ne!(group_of(&w, &apart), Some(group), "both live {both}");
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
 fn merging_a_window_with_a_pinned_split_brings_its_pages() {
     for (source, both) in [(0, false), (1, false), (0, true), (1, true)] {
         let (mut w, ids) = pinned_split();
