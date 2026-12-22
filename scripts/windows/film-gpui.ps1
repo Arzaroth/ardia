@@ -67,10 +67,12 @@ public static class FilmInput {
     foreach (var h in Every(pid)) SendMessageTimeoutW(h, 0x16, IntPtr.Zero, logoff, 2, 5000, out r);
     return yes + " windows said yes, the slowest after " + longest + " ms; then the sign-out was cancelled";
   }
-  public static string EndSession(uint pid, bool browserFirst) {
+  public static string EndSession(uint pid, bool browserFirst, bool engineFirst) {
     var windows = Every(pid); var text = windows.Count + " windows"; IntPtr r; var logoff = new IntPtr(unchecked((int)0x80000000));
+    if (engineFirst) { var engine = windows.FindAll(h => Name(h).StartsWith("Chrome_WidgetWin")); windows.RemoveAll(h => engine.Contains(h)); windows.InsertRange(0, engine); }
     if (browserFirst) windows.Sort((a, b) => Name(b).Contains("Gpui").CompareTo(Name(a).Contains("Gpui")));
     foreach (var h in windows) { var name = Name(h); if (SendMessageTimeoutW(h, 0x11, IntPtr.Zero, logoff, 2, 5000, out r) == IntPtr.Zero) text += "\n      no answer to the question from " + name + " (" + Marshal.GetLastWin32Error() + ")"; else if (r == IntPtr.Zero) text += "\n      REFUSED by " + name; }
+    text += "\n      order: " + string.Join(", ", windows.ConvertAll(h => Name(h).Split(' ')[0]).ToArray(), 0, Math.Min(6, windows.Count));
     var watch = System.Diagnostics.Stopwatch.StartNew();
     foreach (var h in windows) { var name = Name(h); var at = watch.ElapsedMilliseconds; bool ok = SendMessageTimeoutW(h, 0x16, new IntPtr(1), logoff, 2, 5000, out r) != IntPtr.Zero; if (!ok || watch.ElapsedMilliseconds - at > 20) text += "\n      " + name + (ok ? " answered" : " did not answer (" + Marshal.GetLastWin32Error() + ")") + " after " + (watch.ElapsedMilliseconds - at) + " ms"; }
     return text + "\n      all told in " + watch.ElapsedMilliseconds + " ms";
@@ -242,8 +244,9 @@ try {
         $process = [uint32]$script:proc.Id; $began = Get-Date
         $told = switch ($rest) {
           "taskkill" { & taskkill.exe /PID $process 2>&1; $script:proc.WaitForExit(12000) }
-          "signout" { [FilmInput]::EndSession($process, $false); if (-not $script:proc.HasExited) { "still there when everyone had been told, so it is ended now"; $script:proc.Kill($true) } else { "it had ended by itself" } }
-          "signout-browser-first" { [FilmInput]::EndSession($process, $true); if (-not $script:proc.HasExited) { "still there when everyone had been told, so it is ended now"; $script:proc.Kill($true) } else { "it had ended by itself" } }
+          "signout" { [FilmInput]::EndSession($process, $false, $false); if (-not $script:proc.HasExited) { "still there when everyone had been told, so it is ended now"; $script:proc.Kill($true) } else { "it had ended by itself" } }
+          "signout-browser-first" { [FilmInput]::EndSession($process, $true, $false); if (-not $script:proc.HasExited) { "still there when everyone had been told, so it is ended now"; $script:proc.Kill($true) } else { "it had ended by itself" } }
+          "signout-engine-first" { [FilmInput]::EndSession($process, $false, $true); if (-not $script:proc.HasExited) { "still there when everyone had been told, so it is ended now"; $script:proc.Kill($true) } else { "it had ended by itself" } }
           "restart-manager" { [FilmInput]::RestartManager($process, $script:proc.StartTime.ToFileTime()); $script:proc.WaitForExit(12000) }
           "kill" { $script:proc.Kill($true) }
           "close" { [FilmInput]::Close($process, "New Tab"); $script:proc.WaitForExit(12000) }
@@ -251,10 +254,22 @@ try {
         Say "END $rest  ->  $($told -join "`n      ")`n      $(State), $([int]((Get-Date) - $began).TotalMilliseconds) ms$(if (-not $script:proc.HasExited) { [FilmInput]::List($process) })"
       }
       "guard" {
-        $found = Get-ChildItem -LiteralPath $dataDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in "launch-starts.txt", "launch-guard.json" } | ForEach-Object { "$($_.Name): $((Get-Content -LiteralPath $_.FullName -Raw).Trim())" }
-        $recovery = @(Get-ChildItem -LiteralPath $dataDir -Recurse -Directory -Filter Recovery -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName }).Count
+        $files = Get-ChildItem -LiteralPath $dataDir -Recurse -File -ErrorAction SilentlyContinue
+        $found = $files | Where-Object { $_.Name -in "launch-starts.txt", "launch-guard.json", "launch-rescue.json" } | ForEach-Object { "$($_.Name): $("$(Get-Content -LiteralPath $_.FullName -Raw)".Trim())" }
+        $recovery = $files | Where-Object { $_.FullName -like "*\Recovery\*" } | ForEach-Object { $_.FullName.Substring($_.FullName.IndexOf("Recovery")) }
         $from = Select-String -LiteralPath (Join-Path $outRoot "stderr-$script:launch.log") -Pattern "session from \w+" -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Value }
-        Say "$rest  ->  $($found -join '; '); set aside: $recovery; $from"
+        $status = if ($script:proc.HasExited) { "ended" } else { $now = (Ask "status" @{}).result; "tabs $($now.tabs), loaded $($now.liveTabs)" }
+        Say "GUARD $rest  ->  $($found -join '; ')`n      Recovery: $(if ($recovery) { $recovery -join ', ' } else { 'none' }); $from; $status; start $script:launch"
+      }
+      "fresh" {
+        if (-not $script:proc.HasExited) { $script:proc.Kill($true) }
+        if ($script:pipe) { $script:pipe.Dispose() }
+        Rest 1500
+        $script:dataDir = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-film-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $script:dataDir | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $script:dataDir "session.json"), ($seed | ConvertTo-Json -Depth 12), $utf8)
+        $env:ARDIA_DATA_DIR = $script:dataDir
+        Start-Ardia
       }
       "asksession" { Say "$([FilmInput]::AskAndCancel([uint32]$script:proc.Id))  ->  $(State)" }
       "start" {
