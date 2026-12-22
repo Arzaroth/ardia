@@ -9,7 +9,7 @@
 // Draws sidebar, toolbar, command bar, New Tab and Settings offscreen through crates/ardia-ui/tests/shots/golden.rs and
 // compares them with crates/ardia-ui/tests/shots/goldens/<os>. Each changed image gets a before, an after and a diff
 // PNG in the output folder (default target/ui-goldens) and a row in its index.html. References are per OS because text
-// and blending differ between Metal and Vulkan; use accept for an OS you can't run.
+// and blending differ between Metal, Vulkan and Direct3D; use accept for an OS you can't run.
 import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, join, resolve } from "node:path";

@@ -119,6 +119,7 @@ WINDOWS_HARNESSES = (
     WINDOWS_ATTACHED,
     ("ardia-app", "refusal_dialog_attached"),
     ("ardia-app-host", "fake_engine"),
+    ("ardia-ui", "shots"),
 )
 WINDOWS_FOCUSED_ATTACHED = ("ardia-test-features", "focused_attached_windows")
 WINDOWS_PLATFORM_HARNESSES = (WINDOWS_ATTACHED,)
@@ -258,6 +259,7 @@ WINDOWS_HARNESS_WEIGHTS = {
     ("gpui_platform", "attached_windows"): 720,
     ("ardia-app", "refusal_dialog_attached"): 120,
     ("ardia-app-host", "fake_engine"): 120,
+    ("ardia-ui", "shots"): 480,
 }
 WINDOWS_CHECKS_WEIGHT = 360
 WINDOWS_TWO_SHARD_TESTS_PER_SECOND = 12
@@ -265,6 +267,7 @@ WINDOWS_TWO_SHARD_HARNESS_SECONDS = {
     ("gpui_platform", "attached_windows"): 50,
     ("ardia-app", "refusal_dialog_attached"): 5,
     ("ardia-app-host", "fake_engine"): 5,
+    ("ardia-ui", "shots"): 40,
 }
 WINDOWS_TWO_SHARD_CHECKS_SECONDS = 3
 LIBTEST_SECRET_SERVICE_WEIGHT = 8

@@ -47,15 +47,21 @@ use ardia_ui::{OpenWindowTarget, UiHost, bind_global_keybindings, open_browser_w
 
 fn headless() -> HeadlessAppContext {
     ardia_ui::sidebar::motion_clock::step_by_hand();
-    let platform = gpui_platform::current_platform(true);
     let mut cx = HeadlessAppContext::with_platform(
-        platform.text_system(),
+        gpui_platform::current_headless_text_system().expect("a text system"),
         Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
     cx.text_system()
         .add_fonts(golden::fonts())
         .expect("the bundled fonts load");
+    assert!(
+        cx.text_system()
+            .all_font_names()
+            .iter()
+            .any(|family| family == "IBM Plex Sans"),
+        "this build has no text system, so the pictures would have no text"
+    );
     cx.update(bind_global_keybindings);
     cx
 }

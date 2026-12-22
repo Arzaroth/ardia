@@ -48,7 +48,7 @@ pub(crate) use wrapper::*;
 
 pub use events::key_down_keystroke;
 #[cfg(any(test, feature = "test-support"))]
-pub use fast::headless::DirectXHeadlessRenderer;
+pub use fast::headless::{DirectXHeadlessRenderer, headless_text_system};
 pub use platform::{WindowsPlatform, pre_translate_message};
 pub use taskbar_icon::use_taskbar_icon_file;
 pub use windows::Win32::UI::WindowsAndMessaging::MSG;

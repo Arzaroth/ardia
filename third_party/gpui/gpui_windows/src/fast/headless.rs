@@ -3,10 +3,11 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    DevicePixels, PlatformAtlas, PlatformHeadlessRenderer, Scene, Size, WindowBackgroundAppearance,
+    DevicePixels, PlatformAtlas, PlatformHeadlessRenderer, PlatformTextSystem, Scene, Size,
+    WindowBackgroundAppearance,
 };
 
-use crate::{DirectXDevices, DirectXRenderer, FontInfo};
+use crate::{DirectWriteTextSystem, DirectXDevices, DirectXRenderer, FontInfo};
 
 const WINDOWS_DEFAULT_GAMMA: f32 = 1.8;
 const WINDOWS_DEFAULT_GRAYSCALE_CONTRAST: f32 = 1.0;
@@ -30,6 +31,10 @@ fn with_pinned_text_settings<R>(draw: impl FnOnce() -> R) -> R {
     let outer = PINS_TEXT_SETTINGS.replace(true);
     let _restore = gpui_util::defer(move || PINS_TEXT_SETTINGS.set(outer));
     draw()
+}
+
+pub fn headless_text_system() -> Result<Arc<dyn PlatformTextSystem>> {
+    Ok(Arc::new(DirectWriteTextSystem::new()?))
 }
 
 pub struct DirectXHeadlessRenderer(DirectXRenderer);
@@ -88,7 +93,6 @@ mod tests {
     use image::{Rgba, RgbaImage};
 
     use super::*;
-    use crate::DirectWriteTextSystem;
 
     const SOLID: Rgba<u8> = Rgba([0x20, 0x50, 0xc0, 0xff]);
     const ROUNDED: Rgba<u8> = Rgba([0xc0, 0x20, 0x20, 0xff]);
@@ -125,11 +129,10 @@ mod tests {
     }
 
     fn picture() -> Result<RgbaImage> {
-        let mut cx = HeadlessAppContext::with_platform(
-            Arc::new(DirectWriteTextSystem::new()?),
-            Arc::new(()),
-            || Ok(Some(Box::new(DirectXHeadlessRenderer::new()?))),
-        );
+        let mut cx =
+            HeadlessAppContext::with_platform(headless_text_system()?, Arc::new(()), || {
+                Ok(Some(Box::new(DirectXHeadlessRenderer::new()?)))
+            });
         cx.text_system().add_fonts(vec![
             include_bytes!("../../../gpui/resources/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf")
                 .as_slice()

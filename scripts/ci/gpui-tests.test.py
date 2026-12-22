@@ -1659,7 +1659,8 @@ class RunnerTest(unittest.TestCase):
         self.assertLessEqual(max(weights) - min(weights), 12)
         self.assertEqual(gpui.shard_libtest_jobs(jobs, 1, 1), jobs)
         initial = gpui.windows_shard_initial_loads(gpui.WINDOWS_HARNESSES, ["ardia-app", "gpui_windows"], 5)
-        self.assertEqual(initial, [720, 360, 120, 120, 0])
+        self.assertEqual(initial, [720, 360, 120, 120, 480])
+        lightest = initial.index(min(initial))
         control_job = gpui.LibtestJob(
             "ardia-app",
             "ardia_app",
@@ -1681,8 +1682,8 @@ class RunnerTest(unittest.TestCase):
             gpui.shard_libtest_jobs([control_job, adopt_job, *jobs], index, 5, initial_loads=initial)
             for index in range(1, 6)
         ]
-        self.assertIn(control_job, weighted[4])
-        self.assertNotIn(adopt_job, weighted[4])
+        self.assertIn(control_job, weighted[lightest])
+        self.assertNotIn(adopt_job, weighted[lightest])
         self.assertEqual(sum(len(shard) for shard in weighted), len(jobs) + 2)
 
     def test_windows_reserves_capacity_for_the_long_control_write_exploration(self):
@@ -1693,8 +1694,10 @@ class RunnerTest(unittest.TestCase):
             jobs, expected, _ = gpui.windows_libtest_jobs(standard, ["ardia-app"])
         initial = gpui.windows_shard_initial_loads(gpui.WINDOWS_HARNESSES, ["ardia-app", "gpui_windows"], 5)
         shards = [gpui.shard_libtest_jobs(jobs, i, 5, initial_loads=initial) for i in range(1, 6)]
-        self.assertEqual([job.names for job in shards[4] if job.race], [[gpui.CONTROL_WRITE_ORDERINGS]])
-        self.assertLess(len(shards[4]), min(map(len, shards[:4])) / 2)
+        reserved = shards.pop(initial.index(min(initial)))
+        self.assertEqual([job.names for job in reserved if job.race], [[gpui.CONTROL_WRITE_ORDERINGS]])
+        self.assertLess(len(reserved), min(map(len, shards)) / 2)
+        shards.append(reserved)
         self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
 
     def test_libtest_jobs_run_everything_before_reporting_every_failure(self):
@@ -2471,12 +2474,11 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual((sum(len(job.names) for job in jobs), len(jobs)), (386, 102))
         harnesses = gpui.windows_harnesses("focused", sizes)
         loads = gpui.windows_shard_initial_loads(harnesses, sizes, 2)
-        self.assertEqual(loads, [50 * gpui.WINDOWS_TWO_SHARD_TESTS_PER_SECOND, 13 * gpui.WINDOWS_TWO_SHARD_TESTS_PER_SECOND])
+        self.assertEqual(loads, [50 * gpui.WINDOWS_TWO_SHARD_TESTS_PER_SECOND, 53 * gpui.WINDOWS_TWO_SHARD_TESTS_PER_SECOND])
         shards = [gpui.shard_libtest_jobs(jobs, i, 2, initial_loads=loads) for i in (1, 2)]
         self.assertCountEqual(shards[0] + shards[1], jobs)
-        attached, other = [sum(len(job.names) for job in shard) for shard in shards]
-        self.assertEqual(attached, 0)
-        self.assertEqual(other, 386)
+        totals = [load + sum(job.weight for job in shard) for load, shard in zip(loads, shards)]
+        self.assertLessEqual(abs(totals[0] - totals[1]), gpui.LIBTEST_CHUNK_TESTS)
 
     def test_windows_shards_split_every_chunk_exactly_once_and_share_one_build(self):
         jobs = [
@@ -2499,28 +2501,29 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(sum(map(len, passed)), len(every_test))
         self.assertEqual([report["doctests"] for report in reports], [7, 0, 0])
         self.assertEqual([report["ignored"] for report in reports], [["ardia-app/ardia_app/skipped"], [], []])
-        self.assertEqual([len(report["harnesses"]) for report in reports], [1, 1, 1])
+        self.assertEqual([len(report["harnesses"]) for report in reports], [2, 1, 1])
         self.assertEqual([e for e in self.events if e[0] == "doctests"], [("doctests", (1, 3))])
-        self.assertEqual(
+        self.assertCountEqual(
             [e[2] for e in self.events if e[0] == "harness"],
             [target for _, target in gpui.WINDOWS_HARNESSES],
         )
-        self.assertEqual([e[1] for e in self.events if e[0] == "harness"], [(1, 3), (2, 3), (3, 3)])
+        self.assertEqual([e[1] for e in self.events if e[0] == "harness"], [(1, 3), (1, 3), (2, 3), (3, 3)])
+        attached, refusal, engine, shots = gpui.WINDOWS_HARNESSES
         self.assertEqual(
             [gpui.windows_shard_harnesses(gpui.WINDOWS_HARNESSES, i, 4) for i in range(1, 5)],
-            [[gpui.WINDOWS_HARNESSES[0]], [], [gpui.WINDOWS_HARNESSES[1]], [gpui.WINDOWS_HARNESSES[2]]],
+            [[harness] for harness in (attached, shots, refusal, engine)],
         )
         self.assertEqual(
             [gpui.windows_shard_harnesses(gpui.WINDOWS_HARNESSES, i, 5) for i in range(1, 6)],
-            [[gpui.WINDOWS_HARNESSES[0]], [], [gpui.WINDOWS_HARNESSES[1]], [gpui.WINDOWS_HARNESSES[2]], []],
+            [[attached], [], [refusal], [engine], [shots]],
         )
         self.assertEqual(
             [gpui.windows_shard_harnesses(gpui.WINDOWS_HARNESSES, i, 8) for i in range(1, 9)],
-            [[gpui.WINDOWS_HARNESSES[0]], [], [gpui.WINDOWS_HARNESSES[1]], [gpui.WINDOWS_HARNESSES[2]], [], [], [], []],
+            [[attached], [], [refusal], [engine], [shots], [], [], []],
         )
         self.assertEqual(
             [gpui.windows_shard_harnesses(gpui.WINDOWS_HARNESSES, i, 16) for i in range(1, 17)],
-            [[gpui.WINDOWS_HARNESSES[0]], [], [gpui.WINDOWS_HARNESSES[1]], [gpui.WINDOWS_HARNESSES[2]], *([] for _ in range(12))],
+            [[attached], [], [refusal], [engine], [shots], *([] for _ in range(11))],
         )
         self.assertTrue(all(report["listed"] == sorted(every_test) for report in reports))
         paths = sorted(self.scratch.glob("windows-*.json"))
@@ -5178,7 +5181,7 @@ class WindowsArchiveTest(unittest.TestCase):
         ))
         self.assertEqual(batches, [(set(packages) | {"ardia-test-features"}, [
             "--lib", "--test", "fake_engine", "--test", "focused_attached_windows", "--test", "integration",
-            "--test", "refusal_dialog_attached",
+            "--test", "refusal_dialog_attached", "--test", "shots",
         ], list(gpui.WINDOWS_HARNESSES))])
         sources = [
             Path(target["src_path"]).resolve()
