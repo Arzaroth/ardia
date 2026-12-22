@@ -10431,12 +10431,14 @@ impl Window {
         let owed = self.owed_present();
         let now = cx.background_executor().now();
         let threshold = crate::fast::misc::frame_stall::threshold(self.refresh_interval(cx));
-        if !self.frame_stall.recovery_due(owed, now, threshold) {
+        if self.frame_stall.decide(owed, now, threshold)
+            != crate::fast::misc::frame_stall::Decision::Restart
+        {
             return;
         }
-        self.frame_stall.attempted(now);
-        if self.platform_window.recover_frame_source() {
-            self.frame_stall.recovered(now);
+        let restarted = self.platform_window.recover_frame_source();
+        self.frame_stall.restarted(restarted, now);
+        if restarted {
             self.refresh();
             self.invalidator.wake_platform();
         }
