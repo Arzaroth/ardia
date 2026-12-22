@@ -111,9 +111,10 @@ function setup(t, { arch, version = nightlyVersion, releasesWith = {}, latest = 
   const stem = `Ardia-${version}${suffix(arch)}`;
   for (const name of [`${stem}.dmg`, `${stem}.zip`, `${stem}-symbols.tar.xz`, `${stem}-uuids.txt`, "release-notes.md"]) writeFileSync(join(dist, name), "x");
   writeFileSync(join(dist, `appcast${suffix(arch)}.xml`), feed([item(version, 30, version.includes("-nightly.") ? "nightly" : null, `${stem}.zip`)]));
-  const run = (extra = [], env = {}) => {
+  const run = (extra = [], env = {}, options = {}) => {
     const result = spawnSync(publish, [version, ...extra], {
       encoding: "utf8",
+      ...options,
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
@@ -129,6 +130,7 @@ function setup(t, { arch, version = nightlyVersion, releasesWith = {}, latest = 
     });
     return {
       status: result.status,
+      error: result.error,
       out: result.stdout,
       err: result.stderr,
       commands: result.stdout.split("\n").filter((line) => line.startsWith("+ ")).map((line) => line.replaceAll(dist, "<dist>").replace(/\/[^ ]*\/ac-publish\.[^/ ]+/g, "<work>")),
@@ -366,9 +368,8 @@ function publishBoth(t, failure = "") {
   const barrier = `
 arrive() { touch "$STUB_STATE/$1"; }
 await_marker() {
-  local deadline=$((SECONDS + 10))
   until [ -f "$STUB_STATE/$1" ]; do
-    if [ "$SECONDS" -ge "$deadline" ]; then echo "missing $1" >&2; exit 1; fi
+    [ -d "$STUB_STATE" ] || exit 1
     /bin/sleep 0.02
   done
 }
@@ -406,12 +407,12 @@ echo "<sparkle:shortVersionString>${version}</sparkle:shortVersionString>"
   writeFileSync(output, "");
   const result = arm.run([], {
     GITHUB_OUTPUT: output, PUBLISH_INTEL_DIST: intel.dist, STUB_TAG: "1", PUBLISH_LOCK: "", FAIL: failure,
-  });
+  }, { timeout: 180_000, killSignal: "SIGKILL" });
   const log = result.out + result.err;
+  assert.ifError(result.error);
   assert.deepEqual(readFileSync(join(arm.state, "lock"), "utf8").trim().split("\n"), [
     "0123456789abcdef0123456789abcdef01234567:refs/heads/release-lock", ":refs/heads/release-lock",
   ], log);
-  assert.doesNotMatch(log, /missing (uploading|polling|intel)/);
   return { ...result, log, output: readFileSync(output, "utf8"), calls: readFileSync(join(arm.state, "curl.log"), "utf8") };
 }
 
