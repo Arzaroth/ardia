@@ -173,14 +173,17 @@ mod linux_host {
         sidebar: f32,
         page: NativeView,
         chrome: FocusHandle,
+        field: FocusHandle,
     }
 
     impl Render for PageSlot {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
                 .flex()
                 .flex_row()
+                .on_key_down(cx.listener(|slot, _, window, cx| window.focus(&slot.field, cx)))
+                .child(div().track_focus(&self.field))
                 .child(
                     div()
                         .track_focus(&self.chrome)
@@ -236,10 +239,12 @@ mod linux_host {
                     let page = unsafe { NativeView::new(raw, window, cx) }
                         .expect("X11 shows a child window as a native view");
                     let chrome = cx.focus_handle();
+                    let field = cx.focus_handle();
                     cx.new(|_| PageSlot {
                         sidebar: 200.,
                         page,
                         chrome,
+                        field,
                     })
                 },
             )
@@ -329,6 +334,28 @@ mod linux_host {
             parent_of(&engine, focus),
             xid,
             "and keys go back to GPUI's own key window"
+        );
+
+        click_at(&engine, xid, inside[0] as i16, inside[1] as i16);
+        press_key(&engine);
+        let field_focused = || {
+            handle.update(|cx| {
+                window
+                    .update(cx, |slot, window, _| slot.field.is_focused(window))
+                    .expect("the window is open")
+            })
+        };
+        host.pump_until(field_focused, "a key pressed right after a page click");
+        host.pump_for(Duration::from_millis(100));
+        assert!(
+            field_focused(),
+            "the page's late focus event doesn't undo the key's focus move"
+        );
+        let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
+        assert_eq!(
+            parent_of(&engine, focus),
+            xid,
+            "and the keys stay with GPUI"
         );
 
         handle.update(|cx| {
@@ -1034,6 +1061,29 @@ mod linux_host {
                 .unwrap();
             engine.sync().unwrap();
         };
+        let grab_presses = |target: xproto::Window| {
+            engine
+                .grab_button(
+                    false,
+                    target,
+                    xproto::EventMask::BUTTON_PRESS,
+                    xproto::GrabMode::SYNC,
+                    xproto::GrabMode::ASYNC,
+                    x11rb::NONE,
+                    x11rb::NONE,
+                    xproto::ButtonIndex::M1,
+                    xproto::ModMask::ANY,
+                )
+                .unwrap()
+                .check()
+        };
+        let ungrab_presses = |target: xproto::Window| {
+            engine
+                .ungrab_button(xproto::ButtonIndex::M1, target, xproto::ModMask::ANY)
+                .unwrap();
+            engine.sync().unwrap();
+        };
+        let container = parent_of(engine, page);
         focused.borrow_mut().clear();
 
         key_reaches_page(false, "GPUI's focus takes a key typed over the page");
@@ -1047,6 +1097,8 @@ mod linux_host {
         );
         window.set_focused_native_view(Some(page_id));
         key_reaches_page(true, "a focused page takes its keys");
+        grab_presses(container).expect("GPUI doesn't hold up clicks on a focused page");
+        ungrab_presses(container);
         window_manager_focuses(root);
         host.pump_for(Duration::from_millis(20));
         window.set_focused_native_view(None);
@@ -1056,6 +1108,21 @@ mod linux_host {
         key_reaches_page(
             true,
             "a click that also focuses the window gives the page its keys",
+        );
+        window_manager_focuses(root);
+        window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(20));
+        grab_presses(xid).unwrap();
+        click_at(engine, xid, inside[0] as i16, inside[1] as i16);
+        window_manager_focuses(xid);
+        host.pump_for(Duration::from_millis(50));
+        engine
+            .allow_events(xproto::Allow::REPLAY_POINTER, x11rb::CURRENT_TIME)
+            .unwrap();
+        ungrab_presses(xid);
+        key_reaches_page(
+            true,
+            "a click a window manager replays gives the page its keys",
         );
         window.set_focused_native_view(Some(page_id));
         window_manager_focuses(xid);

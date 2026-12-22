@@ -1332,7 +1332,6 @@ impl X11NativeViews {
             self.xcb
                 .set_input_focus(xproto::InputFocus::PARENT, view, x11rb::CURRENT_TIME)
                 .log_err();
-            self.note_view_with_keys(Some(id));
         }
         target.is_some()
     }
@@ -1370,6 +1369,7 @@ impl X11NativeViews {
         for attached in self.views.borrow_mut().iter_mut() {
             self.apply_click_catch(attached);
         }
+        self.xcb.flush().log_err();
     }
 
     fn focus_key_window(&self) {
@@ -1466,6 +1466,16 @@ impl X11NativeViews {
                         .is_some_and(|placement| attached.applied_shape.keeps(placement, pixel))
             })
         })
+    }
+
+    pub(crate) fn view_focused(&self, id: NativeViewId) {
+        let still_focused = self
+            .container_of(id)
+            .is_some_and(|container| self.input_focus_ancestors().contains(&container));
+        if still_focused {
+            self.note_view_with_keys(Some(id));
+            self.notify_focused(id);
+        }
     }
 
     pub(crate) fn notify_focused(&self, id: NativeViewId) {
