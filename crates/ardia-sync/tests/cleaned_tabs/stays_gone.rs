@@ -292,7 +292,7 @@ fn a_tab_deleted_for_a_day_and_brought_back_elsewhere_opens_here_again() {
 #[test]
 fn a_list_with_no_record_behind_it_survives_syncs_and_a_reload() {
     let mut pair = Pair::new();
-    let list = serde_json::json!({ "default": ["not-loaded-yet"] });
+    let list = serde_json::json!({ "default": { "not-loaded-yet": START } });
     pair.here.doc.lock().extra.insert(LIST.into(), list.clone());
     pair.settle();
     let written = pair.here.doc.lock().to_value();
@@ -323,7 +323,7 @@ fn still_listed_after(deleted_ago: i64, switch: Option<(bool, i64)>) -> bool {
         }
         None => here.scope.drop_record(OPEN_TABS_ON),
     }
-    let list = serde_json::json!({ "default": ["deleted"] });
+    let list = serde_json::json!({ "default": { "deleted": START } });
     here.doc.lock().extra.insert(LIST.into(), list);
     here.sync(&pair.folder);
     let doc = pair.here.doc.lock();
@@ -406,7 +406,7 @@ fn one_computer_closing_what_another_still_uses_opens_nothing_here() {
 }
 
 #[test]
-fn opening_a_cleaned_page_again_joins_the_other_computers_tab() {
+fn within_a_week_opening_the_page_again_joins_the_other_computers_tab() {
     let mut pair = Pair::new();
     let cleaned = pair.open_and_clean("page", 1);
     pair.settle();
@@ -425,4 +425,155 @@ fn opening_a_cleaned_page_again_joins_the_other_computers_tab() {
     pair.settle();
     pair.here.assert_gone(&cleaned, "closed by hand");
     pair.there.assert_gone(&cleaned, "closed by hand");
+}
+
+const PAGE: &str = "https://daily.example/";
+
+fn on_page(device: &Device) -> Keys {
+    let state = device.state();
+    let tabs = state.tabs.values().filter(|t| t.url == PAGE);
+    let keys: Vec<String> = tabs.map(|t| t.pin_key().to_owned()).collect();
+    let distinct: Keys = keys.iter().cloned().collect();
+    assert_eq!(keys.len(), distinct.len(), "one tab per key");
+    distinct
+}
+
+fn open_and_clean_page(pair: &mut Pair) -> Keys {
+    let window = pair.here.window();
+    let page = pair.here.open(&window, PAGE);
+    pair.settle();
+    assert_eq!(on_page(&pair.here).len(), 1);
+    let cleaned = pair.here.clean(vec![page]);
+    pair.settle();
+    cleaned
+}
+
+#[test]
+fn a_daily_page_never_piles_up_on_the_other_computer() {
+    for (days, others) in [(5, 0), (3, 150)] {
+        let mut pair = Pair::new();
+        for day in 1..=days {
+            open_and_clean_page(&mut pair);
+            if others > 0 {
+                let window = pair.here.window();
+                let rest = pair.here.open_many(&window, &format!("day{day}-"), others);
+                pair.settle();
+                pair.here.clean(rest);
+                assert_eq!(pair.here.listed_as_cleaned(), others);
+            }
+            pair.settle();
+            let there = on_page(&pair.there).len();
+            assert_eq!(there, 1, "day {day}, {others} other tabs a day");
+            assert!(on_page(&pair.here).is_empty());
+            pair.pass(DAY);
+        }
+    }
+}
+
+#[test]
+fn after_a_week_opening_the_page_again_gives_each_computer_its_own_tab() {
+    let mut pair = Pair::new();
+    let theirs = open_and_clean_page(&mut pair);
+    pair.pass(8 * DAY);
+    pair.settle();
+    let again = pair.here.open(&pair.here.window(), PAGE);
+    pair.settle();
+    let mine = on_page(&pair.here);
+    assert_eq!(mine, Keys::from([again.as_str().to_owned()]));
+    assert!(mine.is_disjoint(&theirs));
+    let both: Keys = mine.union(&theirs).cloned().collect();
+    assert_eq!(on_page(&pair.there), both);
+    pair.here.act(Action::CloseTabs {
+        tabs: vec![again],
+        last_closes_window: false,
+    });
+    pair.settle();
+    assert!(on_page(&pair.here).is_empty());
+    assert_eq!(on_page(&pair.there), theirs, "their own tab stays");
+}
+
+fn close_the_window(pair: &mut Pair) {
+    let window = pair.here.window();
+    pair.here.act(Action::CloseWindow { window });
+    pair.settle();
+}
+
+#[test]
+fn a_page_never_cleaned_here_still_joins_the_waiting_tab() {
+    let mut pair = Pair::new();
+    pair.here.open(&pair.here.window(), PAGE);
+    pair.settle();
+    let theirs = on_page(&pair.there);
+    close_the_window(&mut pair);
+    let window = pair.here.open_window();
+    pair.here.open(&window, PAGE);
+    pair.settle();
+    assert_eq!(on_page(&pair.here), theirs);
+    assert_eq!(on_page(&pair.there), theirs);
+}
+
+#[test]
+fn of_two_waiting_tabs_the_one_cleaned_long_ago_is_not_joined() {
+    let mut pair = Pair::new();
+    let long_ago = open_and_clean_page(&mut pair);
+    pair.pass(8 * DAY);
+    pair.settle();
+    close_the_window(&mut pair);
+    let other = pair.there.open(&pair.there.window(), PAGE);
+    pair.settle();
+    let window = pair.here.open_window();
+    pair.here.open(&window, PAGE);
+    pair.settle();
+    let other = Keys::from([other.as_str().to_owned()]);
+    assert_eq!(on_page(&pair.here), other);
+    assert_eq!(
+        on_page(&pair.there),
+        long_ago.union(&other).cloned().collect()
+    );
+}
+
+fn joins_when_cleaned_at(time: impl Fn(i64) -> Value) -> bool {
+    let mut pair = Pair::new();
+    let theirs = open_and_clean_page(&mut pair);
+    pair.drop_recently_cleaned();
+    let key = theirs.first().unwrap();
+    let mut times = serde_json::json!({ "default": {} });
+    times["default"][key] = time(pair.here.now());
+    pair.here.doc.lock().extra.insert(LIST.into(), times);
+    pair.settle();
+    pair.here.assert_gone(&theirs, "whatever its time says");
+    pair.here.open(&pair.here.window(), PAGE);
+    pair.settle();
+    let here = on_page(&pair.here);
+    assert_eq!(here.len(), 1);
+    here == theirs
+}
+
+#[test]
+fn only_a_known_time_within_the_last_week_lets_a_page_join() {
+    use serde_json::json;
+    assert!(joins_when_cleaned_at(|now| json!(now)));
+    assert!(joins_when_cleaned_at(|now| json!(now - 7 * DAY + HOUR)));
+    assert!(!joins_when_cleaned_at(|now| json!(now - 8 * DAY)));
+    assert!(
+        joins_when_cleaned_at(|now| json!(now + HOUR)),
+        "a clock set back"
+    );
+    assert!(!joins_when_cleaned_at(|now| json!(now + 3 * DAY)));
+    assert!(!joins_when_cleaned_at(|_| json!("yesterday")));
+    assert!(!joins_when_cleaned_at(|_| json!(null)));
+    assert!(!joins_when_cleaned_at(|_| json!(-5)));
+}
+
+#[test]
+fn syncs_without_changes_leave_the_times_alone() {
+    let mut pair = Pair::new();
+    open_and_clean_page(&mut pair);
+    let before = pair.here.doc.lock().extra.get(LIST).cloned();
+    assert!(before.is_some());
+    for _ in 0..3 {
+        pair.pass(HOUR);
+        pair.settle();
+    }
+    assert_eq!(pair.here.doc.lock().extra.get(LIST).cloned(), before);
 }

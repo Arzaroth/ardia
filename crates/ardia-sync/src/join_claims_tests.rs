@@ -9,6 +9,8 @@ use super::tests::{Mac, mac, open_win, pstr, tmp};
 
 #[path = "cleaned_list_tests.rs"]
 mod cleaned_list_tests;
+#[path = "older_version_tests.rs"]
+mod older_version_tests;
 
 const TILES: [&str; 2] = ["https://mail.example/", "https://chat.example/channels/@me"];
 const GROUP: &str = "Work";

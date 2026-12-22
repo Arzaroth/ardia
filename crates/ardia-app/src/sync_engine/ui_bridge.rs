@@ -772,6 +772,66 @@ mod deferred_choice_tests {
     }
 
     #[test]
+    fn the_store_watcher_hears_an_undo_while_sync_is_off() {
+        use ardia_state::{Action, NewTab};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let ids = IdGen::with_launch("undo-off");
+        let store = Arc::new(crate::test_fixtures::fresh_store(ids));
+        let engine = SyncEngine::with_parts(
+            data.path(),
+            true,
+            store.clone(),
+            None,
+            Box::new(FileKeyStore::new(data.path())),
+            Arc::new(ardia_sync::vault::PlainFolders),
+            "undo-off".into(),
+            Default::default(),
+        );
+        engine.prepare();
+        let app = AppCoordinator::new(
+            store.clone(),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig::default(),
+        );
+        watch_store(&app, &engine);
+        let open = Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: Some("https://home.test/".into()),
+            frame: None,
+        };
+        let window = store.dispatch(open).unwrap().window.unwrap();
+        let tab = NewTab {
+            url: Some("https://cleaned.test/".into()),
+            background: true,
+            ..NewTab::default()
+        };
+        let opened = store.dispatch(Action::NewTab { window, tab }).unwrap();
+        let tab = opened.tab.unwrap();
+        let profile = store.snapshot().tabs[&tab].profile_id.to_string();
+        let tabs = vec![tab.clone()];
+        store.dispatch(Action::CleanUpTabs { tabs }).unwrap();
+        let list = serde_json::json!({ profile: { tab.as_str(): 7 } });
+        engine.edit_doc(|doc, _| {
+            doc.extra.insert("tabsCleaned".into(), list);
+            true
+        });
+        assert!(!engine.enabled());
+        let id = store.snapshot().closed.cleaned_tabs[0].id.clone();
+        let restore = Action::RestoreClosed { id, window: None };
+        store.dispatch(restore).unwrap();
+        let mut listed = true;
+        engine.edit_doc(|doc, _| {
+            let list = doc.extra["tabsCleaned"].to_string();
+            listed = list.contains(&format!("\"{tab}\""));
+            false
+        });
+        assert!(!listed, "Undo counts while sync is off");
+    }
+
+    #[test]
     fn store_watcher_releases_cleared_history() {
         use ardia_state::Action;
 

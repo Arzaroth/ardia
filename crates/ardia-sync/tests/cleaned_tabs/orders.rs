@@ -13,6 +13,7 @@ enum Step {
     Undo,
     CloseElsewhere,
     ReopenElsewhere,
+    BringBackElsewhere,
     EditElsewhere,
     SyncHere,
     SyncThere,
@@ -21,20 +22,22 @@ enum Step {
 
 use Step::*;
 
-const WITHIN_A_WEEK: [Step; 7] = [
+const WITHIN_A_WEEK: [Step; 8] = [
     CleanUp,
     Undo,
     CloseElsewhere,
     ReopenElsewhere,
+    BringBackElsewhere,
     EditElsewhere,
     SyncHere,
     SyncThere,
 ];
-const OVER_WEEKS: [Step; 7] = [
+const OVER_WEEKS: [Step; 8] = [
     CleanUp,
     Undo,
     CloseElsewhere,
     ReopenElsewhere,
+    BringBackElsewhere,
     SyncHere,
     SyncThere,
     WeekPasses,
@@ -46,6 +49,9 @@ struct Run {
     closed_there: Keys,
     undone: Option<String>,
     there_has: Keys,
+    may_open: Keys,
+    weeks: usize,
+    closed_in_week: usize,
 }
 
 fn on_page(device: &Device) -> Vec<(TabId, String)> {
@@ -68,6 +74,9 @@ impl Run {
             closed_there: Keys::new(),
             undone: None,
             there_has,
+            may_open: Keys::new(),
+            weeks: 0,
+            closed_in_week: 0,
         }
     }
 
@@ -81,6 +90,7 @@ impl Run {
                 self.pair.here.show_home();
                 let cleaned = self.pair.here.clean(tabs);
                 self.undone = self.undone.take().filter(|k| !cleaned.contains(k));
+                self.may_open.retain(|k| !cleaned.contains(k));
                 self.cleaned.extend(cleaned);
             }
             Undo => {
@@ -96,19 +106,19 @@ impl Run {
                 let after = on_page(&self.pair.here);
                 let back = after.into_iter().find(|t| !before.contains(t)).unwrap().1;
                 self.cleaned.remove(&back);
+                self.may_open.remove(&back);
                 self.undone = Some(back).filter(|k| !self.closed_there.contains(k));
             }
             CloseElsewhere => {
-                let (tabs, keys): (Vec<TabId>, Keys) =
-                    on_page(&self.pair.there).into_iter().unzip();
-                if tabs.is_empty() {
+                let keys: Keys = on_page(&self.pair.there).into_iter().map(|t| t.1).collect();
+                if keys.is_empty() {
                     return false;
                 }
                 self.pair.there.show_home();
-                self.pair.there.act(Action::CloseTabs {
-                    tabs,
-                    last_closes_window: false,
-                });
+                let window = self.pair.there.window();
+                self.pair.there.act(Action::ClearUnpinned { window });
+                assert!(on_page(&self.pair.there).is_empty());
+                self.closed_in_week = self.weeks;
                 self.undone = self.undone.take().filter(|k| !keys.contains(k));
                 self.there_has.retain(|k| !keys.contains(k));
                 self.closed_there.extend(keys);
@@ -127,6 +137,22 @@ impl Run {
                 let after = on_page(&self.pair.there);
                 let opened = after.into_iter().filter(|t| !before.contains(t));
                 self.there_has.extend(opened.map(|t| t.1));
+            }
+            BringBackElsewhere => {
+                let before = on_page(&self.pair.there);
+                let window = self.pair.there.window();
+                let undo = Action::UndoClear { window };
+                if self.pair.there.store.dispatch(undo).is_err() {
+                    return false;
+                }
+                let after = on_page(&self.pair.there);
+                for (_, key) in after.into_iter().filter(|t| !before.contains(t)) {
+                    self.closed_there.remove(&key);
+                    if self.weeks > self.closed_in_week && self.cleaned.remove(&key) {
+                        self.may_open.insert(key.clone());
+                    }
+                    self.there_has.insert(key);
+                }
             }
             EditElsewhere => {
                 let there = &self.pair.there;
@@ -147,6 +173,7 @@ impl Run {
             SyncHere => self.pair.here.sync(&self.pair.folder),
             SyncThere => self.pair.there.sync(&self.pair.folder),
             WeekPasses => {
+                self.weeks += 1;
                 self.pair.pass(8 * DAY);
                 self.pair.here.relaunch();
             }
@@ -179,6 +206,11 @@ impl Run {
         }
         if self.there_has.iter().any(|k| !holds(&self.pair.there, k)) {
             return Some("a tab closed on the other device, though nobody closed it there".into());
+        }
+        let expected = self.there_has.iter().filter(|k| !self.cleaned.contains(*k));
+        let mut expected = expected.filter(|k| !self.may_open.contains(*k));
+        if expected.any(|k| !holds(&self.pair.here, k)) {
+            return Some("a tab open elsewhere never arrived here".into());
         }
         let writes = self.pair.folder.writes();
         self.pair.settle();
