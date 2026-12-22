@@ -19,6 +19,7 @@ internal class AddressText(start: String) {
 
     val typed get() = field.text.removePrefix(scopeKeyword)
     val entered get() = typed + completion
+    val typedSelection get() = field.selection.let { TextRange((it.start - scopeKeyword.length).coerceAtLeast(0), (it.end - scopeKeyword.length).coerceAtLeast(0)) }
 
     fun edit(next: TextFieldValue) {
         if (completion.isNotEmpty() && next.text == field.text.dropLast(1)) {

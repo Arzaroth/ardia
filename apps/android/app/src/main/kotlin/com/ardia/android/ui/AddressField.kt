@@ -10,7 +10,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.textSelectionRange
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,6 +50,10 @@ internal fun AddressField(address: AddressText, onEdit: (TextFieldValue) -> Unit
         visualTransformation = AddressLook(address.scopeKeyword.length, address.completion, LocalTextSelectionColors.current.backgroundColor),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onGo = { onGo() }),
-        modifier = modifier.semantics { contentDescription = "Address" },
+        modifier = modifier.semantics {
+            contentDescription = if (address.completion.isEmpty()) "Address" else "Address, suggested: ${address.entered}"
+            editableText = AnnotatedString(address.typed)
+            textSelectionRange = address.typedSelection
+        },
     )
 }

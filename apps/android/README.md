@@ -69,6 +69,12 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
 
+## Address field
+
+The app never writes into the address field while someone types: text the keyboard didn't send restarts its connection,
+which drops letters on their way. A completion is drawn after the text, a keyword that opened its search stays in the
+field, hidden, and screen readers get only what was typed (#13688).
+
 ## System entry points
 
 The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.

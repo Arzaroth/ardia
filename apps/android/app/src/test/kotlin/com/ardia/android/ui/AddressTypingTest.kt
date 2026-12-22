@@ -3,6 +3,7 @@ package com.ardia.android.ui
 import android.app.Application
 import android.os.Looper
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -13,6 +14,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -46,13 +50,14 @@ class KeyboardConnection : ShadowInputMethodManager() {
 @Config(sdk = [34], application = Application::class, shadows = [KeyboardConnection::class])
 class AddressTypingTest {
     private val address = AddressText("")
+    private lateinit var activity: ComponentActivity
 
     private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
 
     private fun openField() {
         KeyboardConnection.restarts = 0
         KeyboardConnection.current = null
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContent {
             val focus = remember { FocusRequester() }
             AddressField(
@@ -69,6 +74,15 @@ class AddressTypingTest {
         }
         assertNotNull("the field took the keyboard", KeyboardConnection.current)
         KeyboardConnection.restarts = 0
+    }
+
+    private fun asScreenReadersGetIt(): AccessibilityNodeInfo {
+        settle()
+        val field = checkNotNull(activity.window.decorView.findFocus())
+        fun find(node: SemanticsNode): SemanticsNode? =
+            if (SemanticsProperties.EditableText in node.config) node else node.children.firstNotNullOfOrNull(::find)
+        val node = checkNotNull(find((field as RootForTest).semanticsOwner.unmergedRootSemanticsNode))
+        return checkNotNull(field.accessibilityNodeProvider.createAccessibilityNodeInfo(node.id))
     }
 
     private fun type(text: String, whileOnItsWay: () -> Unit) {
@@ -90,6 +104,30 @@ class AddressTypingTest {
         }
         assertEquals("example.org", address.typed)
         assertEquals("keyboard restarts", 0, KeyboardConnection.restarts)
+    }
+
+    @Test
+    fun aScreenReaderGetsWhatWasTypedAndTheCompletionOnlyAsASuggestion() {
+        openField()
+        type("ex") {}
+        assertTrue(address.complete("ex", "ample.com"))
+        val completed = asScreenReadersGetIt()
+        assertEquals("ex", completed.text.toString())
+        assertEquals(listOf(2, 2), listOf(completed.textSelectionStart, completed.textSelectionEnd))
+        assertEquals("Address, suggested: example.com", completed.contentDescription.toString())
+        type("it") {}
+        val typed = asScreenReadersGetIt()
+        assertEquals("exit", typed.text.toString())
+        assertEquals("Address", typed.contentDescription.toString())
+    }
+
+    @Test
+    fun aScreenReaderGetsASiteSearchWithoutItsHiddenKeyword() {
+        openField()
+        type("yt cats") {}
+        val scoped = asScreenReadersGetIt()
+        assertEquals("cats", scoped.text.toString())
+        assertEquals(listOf(4, 4), listOf(scoped.textSelectionStart, scoped.textSelectionEnd))
     }
 
     @Test
