@@ -5706,7 +5706,7 @@ test("a restored PDD Kit cache starts without a reinstall and a partial one rein
     'case "$*" in',
     '  --version) echo test ;;',
     '  "tool verus ready") [ -f "$HOME/.pdd-kit/tools/verus" ] ;;',
-    '  "tool verus install") mkdir -p "$HOME/.pdd-kit/tools" && touch "$HOME/.pdd-kit/tools/verus" ;;',
+    '  "tool verus install") echo verus >>"$DOWNLOADS"; mkdir -p "$HOME/.pdd-kit/tools" && touch "$HOME/.pdd-kit/tools/verus" ;;',
     '  *) exit 64 ;;',
     'esac',
     'APP',
