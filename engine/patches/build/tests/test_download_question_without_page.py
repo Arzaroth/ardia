@@ -21,7 +21,7 @@ LOST_UPSTREAM = ('page gone, window of its profile', 'page gone, only a hidden w
                  'page gone, only another profile', 'page gone, only a closing window', 'page gone, no window left',
                  'page without a view', 'page gone, then cancelled by the person')
 SAME_AS_UPSTREAM = ('page still there', 'page still there, then cancelled by the person', 'page keeps full screen',
-                    'no dialog on this system')
+                    'no dialog on this system', 'download destroyed while the page leaves full screen')
 EXTENSION = ('extension without a page, another profile was used last',)
 
 STUBS = r'''
@@ -114,8 +114,10 @@ struct RenderFrameHost {
 struct WebContents {
   gfx::NativeView view = nullptr;
   bool leaves_full_screen = true;
+  std::function<void()> on_leaving_full_screen;
   gfx::NativeView GetNativeView() const { return view; }
   std::optional<base::ScopedClosureRunner> ForSecurityDropFullscreen(long long) {
+    if (on_leaving_full_screen) on_leaving_full_screen();
     if (!leaves_full_screen) return std::nullopt;
     return base::ScopedClosureRunner{true};
   }
@@ -135,7 +137,8 @@ struct DownloadItem {
   content::WebContents* page = nullptr;
   Profile* profile = nullptr;
   DownloadSource source = DownloadSource::NAVIGATION;
-  void AddObserver(Observer*) {}
+  Observer* observer = nullptr;
+  void AddObserver(Observer* watching) { observer = watching; }
   void RemoveObserver(Observer*) {}
   DownloadSource GetDownloadSource() const { return source; }
   GURL GetURL() const { return {}; }
@@ -251,6 +254,7 @@ int main(int, char** argv) {
   download::DownloadItem item;
   item.profile = &mine;
   item.page = has("page gone") || has("without a page") ? nullptr : &page;
+  if (has("download destroyed")) page.on_leaving_full_screen = [&] { item.observer->OnDownloadDestroyed(&item); };
   if (has("extension")) item.source = download::DownloadSource::EXTENSION_API;
 
   int answers = 0;
@@ -273,7 +277,7 @@ int main(int, char** argv) {
 def expected(scenario):
     where = 'no window' if re.search(r'only a|no window left', scenario) else 'mine' if re.search(
         r'page gone|without a', scenario) else 'page'
-    if scenario in ('page keeps full screen', 'no dialog on this system'):
+    if scenario in ('page keeps full screen', 'no dialog on this system', 'download destroyed while the page leaves full screen'):
         return '0 question(s) on no window, 1 answer(s): cancelled'
     answer = 'cancelled' if 'cancelled' in scenario else 'saved /chosen/file.bin'
     return f'1 question(s) on {where}, 1 answer(s): {answer}'
