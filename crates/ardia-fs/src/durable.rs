@@ -287,10 +287,12 @@ fn create_folders(target: &Path, folder: &Path) -> io::Result<()> {
     synced
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Strictness {
-    UnchangedOnError,
+#[derive(Debug)]
+#[must_use]
+pub enum ReplaceOutcome {
     Durable,
+    PublishedUnsynced(io::Error),
+    Unchanged(io::Error),
 }
 
 fn execute(
@@ -298,8 +300,7 @@ fn execute(
     bytes: &[u8],
     options: Options,
     steps: usize,
-    strictness: Strictness,
-) -> io::Result<()> {
+) -> io::Result<io::Result<()>> {
     #[cfg(any(test, feature = "test-hooks"))]
     refused(target, Refused::Writes)?;
     let folder = folder_of(target);
@@ -344,31 +345,33 @@ fn execute(
             break;
         }
     }
-    if steps < options.plan().len() && outcome.is_ok() {
-        return outcome;
-    }
     drop(staged);
-    if outcome.is_err() && !published {
-        let _ = std::fs::remove_file(&new_temp);
-    }
     match outcome {
-        Err(_) if published && strictness == Strictness::UnchangedOnError => Ok(()),
-        other => other,
+        Err(error) if !published => {
+            let _ = std::fs::remove_file(&new_temp);
+            Err(error)
+        }
+        settled => Ok(settled),
+    }
+}
+
+pub fn replace_reporting(target: &Path, bytes: &[u8], options: Options) -> ReplaceOutcome {
+    match execute(target, bytes, options, usize::MAX) {
+        Ok(Ok(())) => ReplaceOutcome::Durable,
+        Ok(Err(error)) => ReplaceOutcome::PublishedUnsynced(error),
+        Err(error) => ReplaceOutcome::Unchanged(error),
     }
 }
 
 pub fn replace(target: &Path, bytes: &[u8], options: Options) -> io::Result<()> {
-    execute(
-        target,
-        bytes,
-        options,
-        usize::MAX,
-        Strictness::UnchangedOnError,
-    )
+    match replace_reporting(target, bytes, options) {
+        ReplaceOutcome::Durable | ReplaceOutcome::PublishedUnsynced(_) => Ok(()),
+        ReplaceOutcome::Unchanged(error) => Err(error),
+    }
 }
 
 pub fn replace_durably(target: &Path, bytes: &[u8], options: Options) -> io::Result<()> {
-    execute(target, bytes, options, usize::MAX, Strictness::Durable)
+    execute(target, bytes, options, usize::MAX).flatten()
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -378,7 +381,7 @@ pub fn replace_then_stop_after(
     options: Options,
     steps: usize,
 ) -> io::Result<()> {
-    execute(target, bytes, options, steps, Strictness::Durable)
+    execute(target, bytes, options, steps).flatten()
 }
 
 fn health(read: &io::Result<Option<Vec<u8>>>, valid: Validate) -> plan::Health {

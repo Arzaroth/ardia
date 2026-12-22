@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use ardia_fs::durable::{self, Options, ReplaceOutcome};
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, ProfileId};
 use parking_lot::Mutex;
@@ -813,29 +814,30 @@ fn run_disk_op(
             for_purge,
         } => {
             writer.reset();
-            let mut succeeded = false;
-            if let Some(parent) = path.parent()
-                && std::fs::create_dir_all(parent).is_ok()
-            {
+            let outcome = path.parent().and_then(|parent| {
+                std::fs::create_dir_all(parent).ok()?;
                 set_private_dir(parent);
                 let mut text = String::new();
                 for line in lines {
                     text.push_str(&line);
                     text.push('\n');
                 }
-                succeeded = ardia_fs::durable::replace(
+                Some(durable::replace_reporting(
                     &path,
                     text.as_bytes(),
-                    ardia_fs::durable::Options::PLAIN.private(),
-                )
-                .is_ok();
-            }
-            if succeeded {
-                rewrite_dirty.store(false, Ordering::Release);
-            } else {
-                rewrite_dirty.store(true, Ordering::Release);
-                if for_purge {
-                    let _ = std::fs::remove_file(&path);
+                    Options::PLAIN.private(),
+                ))
+            });
+            match outcome {
+                Some(ReplaceOutcome::Durable) => rewrite_dirty.store(false, Ordering::Release),
+                Some(ReplaceOutcome::PublishedUnsynced(_)) => {
+                    rewrite_dirty.store(true, Ordering::Release)
+                }
+                Some(ReplaceOutcome::Unchanged(_)) | None => {
+                    rewrite_dirty.store(true, Ordering::Release);
+                    if for_purge {
+                        let _ = std::fs::remove_file(&path);
+                    }
                 }
             }
         }
@@ -951,6 +953,61 @@ mod tests {
                 .iter()
                 .any(|event| event["type"] == json!("historyDeleted")),
             "deletion event stays recorded: {events:?}"
+        );
+    }
+
+    #[test]
+    fn cleared_journal_stays_pending_until_its_folder_syncs() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path(), true);
+        let journal_path = journal.inner.lock().path.clone().unwrap();
+        let profile = ProfileId::new("p1");
+        let store = profile_store("journal-sync", &profile);
+        journal.prime(&store.snapshot());
+        let url = "https://secret.example/";
+        journal.record(
+            "navigation",
+            json!({ "profileId": profile.as_str(), "url": url }),
+        );
+        journal.flush();
+        let before = std::fs::read_to_string(&journal_path).unwrap();
+        assert!(before.contains(url));
+
+        let refusal = durable::refuse_folder_sync_after_writing(&journal_path);
+        let cleared = store
+            .dispatch(ardia_state::Action::ClearHistory {
+                profile: profile.clone(),
+                since: None,
+                until: i64::MAX,
+            })
+            .unwrap();
+        journal.observe_update(&store.snapshot(), &cleared.changes.history_deleted_profiles);
+        journal.flush();
+        assert!(journal.rewrite_dirty.load(Ordering::Acquire));
+        let disk = std::fs::read_to_string(&journal_path).unwrap();
+        assert!(!disk.contains(url));
+        assert!(disk.contains("historyDeleted"));
+
+        let window = open_window(&store, WindowKind::Main, Some(profile));
+        journal.observe(&store.snapshot());
+        journal.flush();
+        assert!(journal.rewrite_dirty.load(Ordering::Acquire));
+        let retry = std::fs::read_to_string(&journal_path).unwrap();
+        assert!(retry.contains(window.as_str()));
+
+        drop(refusal);
+        let next = journal.record("changed", json!({ "topics": ["bookmarks"] }));
+        journal.flush();
+        assert!(!journal.rewrite_dirty.load(Ordering::Acquire));
+        let reopened = EventJournal::open(dir.path(), true);
+        let all = reopened.since(0, 50, None);
+        let events = all["events"].as_array().unwrap();
+        assert!(events.iter().all(|event| event["payload"]["url"] != url));
+        assert!(events.iter().any(|event| event["type"] == "historyDeleted"));
+        assert!(
+            events
+                .iter()
+                .any(|event| event["seq"] == next && event["type"] == "changed")
         );
     }
 

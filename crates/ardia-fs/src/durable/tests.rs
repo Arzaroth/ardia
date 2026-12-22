@@ -469,12 +469,20 @@ fn renames_reach_paths_past_the_old_windows_limit() {
 fn a_replace_that_published_before_its_folder_sync_failed_reports_the_new_bytes_in_place() {
     let dir = tempfile::tempdir().expect("dir");
     let target = dir.path().join("state.json");
-    replace(&target, b"{1}", Options::PLAIN).expect("first");
+    assert!(matches!(
+        replace_reporting(&target, b"{1}", Options::PLAIN),
+        ReplaceOutcome::Durable
+    ));
     let refusal = refuse_folder_sync_after_writing(&target);
     replace(&target, b"{2}", Options::PLAIN).expect("published, so the caller keeps the new state");
     assert_eq!(read(&target), b"{2}");
     assert!(replace_durably(&target, b"{3}", Options::PLAIN).is_err());
     assert_eq!(read(&target), b"{3}");
+    assert!(matches!(
+        replace_reporting(&target, b"{4}", Options::PLAIN),
+        ReplaceOutcome::PublishedUnsynced(_)
+    ));
+    assert_eq!(read(&target), b"{4}");
     drop(refusal);
     assert!(replace(&dir.path().join("x").join("y"), b"x", Options::PLAIN).is_ok());
 }
@@ -486,6 +494,10 @@ fn a_replace_that_fails_before_publishing_leaves_the_old_bytes() {
     replace(&target, b"{1}", Options::PLAIN).expect("first");
     let _refusal = refuse_writes_to(&target);
     assert!(replace(&target, b"{2}", Options::PLAIN).is_err());
+    assert!(matches!(
+        replace_reporting(&target, b"{3}", Options::PLAIN),
+        ReplaceOutcome::Unchanged(_)
+    ));
     assert_eq!(read(&target), b"{1}");
 }
 
