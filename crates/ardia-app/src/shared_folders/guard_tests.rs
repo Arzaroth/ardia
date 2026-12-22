@@ -182,6 +182,28 @@ fn removing_a_shared_group_while_sync_gets_ready_waits_and_then_asks() {
 }
 
 #[test]
+fn shared_folders_run_and_can_be_removed_without_the_sync_engine() {
+    script(true);
+    let (mac, release) = mac("guard-alone", true);
+    let folders = SharedFolders::new(
+        mac._data.path(),
+        true,
+        mac.app.store.clone(),
+        mac.app.weak(),
+    );
+    crate::sync_engine::ui_bridge::start_shared_folders(&mac.app, folders);
+    assert!(mac.bound());
+    let _ = mac.app.dispatch_action(Action::DeleteGroup {
+        group: mac.group.clone(),
+    });
+    mac.pump_until(|_| asked() == 1);
+    mac.pump_until(|mac| !mac.has_group() && !mac.bound());
+    assert!(crate::sync_engine::ui_bridge::running(&mac.app).is_none());
+    drop(release);
+    mac.app.begin_shutdown();
+}
+
+#[test]
 fn a_confirmed_removal_waiting_on_a_page_keeps_the_folder_until_the_group_goes() {
     script(true);
     let (mac, _) = mac("guard-leave", false);
