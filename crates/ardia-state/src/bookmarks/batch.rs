@@ -1,4 +1,5 @@
 use super::*;
+use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
 impl BookmarkTree {
@@ -20,7 +21,6 @@ impl BookmarkTree {
             return 0;
         }
         let mut restored = 0;
-        self.invalidate_url_index();
         let nodes = std::sync::Arc::make_mut(&mut self.nodes);
         let by_id: HashMap<_, _> = removed
             .nodes
@@ -44,7 +44,7 @@ impl BookmarkTree {
                 next.push(place.id.clone());
             }
             next.extend(staying[kept..].iter().cloned());
-            if let Some(BookmarkNode::Folder { children, .. }) = nodes.get_mut(&parent) {
+            if let Some(children) = nodes.children_mut(&parent) {
                 *children = next;
             }
             let mut stack: Vec<BookmarkId> = list.iter().map(|p| p.id.clone()).collect();
@@ -58,8 +58,8 @@ impl BookmarkTree {
                 if let BookmarkNode::Folder { children, .. } = node {
                     stack.extend(children.iter().cloned());
                 }
-                nodes.insert(id.clone(), node.clone());
-                self.pending_engine.insert(id);
+                nodes.insert(node.clone());
+                std::sync::Arc::make_mut(&mut self.pending_engine).insert(id);
                 restored += 1;
             }
         }
@@ -108,16 +108,14 @@ impl BookmarkTree {
             .collect();
         let nodes = self.nodes_mut();
         for source in sources {
-            if let Some(BookmarkNode::Folder { children, .. }) = nodes.get_mut(&source) {
+            if let Some(children) = nodes.children_mut(&source) {
                 children.retain(|id| !moving_set.contains(id));
             }
         }
         for id in &moving {
-            if let Some(node) = nodes.get_mut(id) {
-                node.set_parent(parent.clone());
-            }
+            nodes.set_parent(id.as_str(), Some(parent.clone()));
         }
-        if let Some(BookmarkNode::Folder { children, .. }) = nodes.get_mut(parent) {
+        if let Some(children) = nodes.children_mut(parent) {
             let at = index.unwrap_or(children.len()).min(children.len());
             children.splice(at..at, moving.iter().cloned());
         }

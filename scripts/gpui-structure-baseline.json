@@ -96,7 +96,7 @@
     "crates/ardia-state/src/actions/tab_ops.rs": 1350,
     "crates/ardia-state/src/actions/window_ops.rs": 1396,
     "crates/ardia-state/src/automation_rules.rs": 861,
-    "crates/ardia-state/src/bookmarks.rs": 751,
+    "crates/ardia-state/src/bookmarks.rs": 688,
     "crates/ardia-state/src/closed.rs": 852,
     "crates/ardia-state/src/commands.rs": 861,
     "crates/ardia-state/src/groups.rs": 879,
