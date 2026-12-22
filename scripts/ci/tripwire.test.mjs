@@ -210,7 +210,7 @@ test("the event loop's own function never names a wait that a view asked for", (
 test("only waits that depend on timing are left out, and each says why", () => {
   const wait = (kind, name) => ({ kind, target: "", count: 1, stack: frames(name) });
   const guard = "ardiacore::linux_hand_off::GuardProfile(int)";
-  for (const one of [wait("lock", "ardia_app::a"), wait("sleep", guard), wait("pipe", "base::MessagePumpGlib::ScheduleWork()"), wait("file", "ardia_profile::platform::freeze::platform::reading")]) {
+  for (const one of [wait("lock", "ardia_app::a"), wait("sleep", guard), wait("pipe", "base::MessagePumpGlib::ScheduleWork()"), wait("file", "ardia_profile::platform::freeze::platform::reading"), wait("file", "ardia_profile::platform::freeze::platform::head::<256: usize, ardia_profile::platform::freeze::platform::reading::{closure#0}>")]) {
     assert.ok(whyLeftOut(one));
     assert.equal(listOf([one]).size, 0);
   }

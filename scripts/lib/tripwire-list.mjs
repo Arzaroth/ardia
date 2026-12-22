@@ -39,7 +39,7 @@ export function siteOf(stack) {
 
 const leftOut = [
   { kind: "lock", in: /./, why: "a lock is noted only when another thread happened to hold it" },
-  { kind: "file", in: /^ardia_profile::platform::freeze::platform::reading$/, why: "the freeze watcher reads /proc/stat only after a turn that was slow" },
+  { kind: "file", in: /^ardia_profile::platform::freeze::platform::(reading$|head::<.*::reading::\{closure#\d+\}>$)/, why: "the freeze watcher reads /proc/stat only after a turn that was slow" },
   { kind: "sleep", in: /^ardiacore::linux_hand_off::GuardProfile\(/, why: "a second launch retries only while the first one hasn't answered yet" },
   { kind: "file", in: /./, on: /^\/memfd:/, why: "a file that exists only in memory never waits for a disk" },
   { kind: "file", in: /./, on: /^\/sys\/(dev\/char|class\/drm|devices\/system\/cpu)\//, why: "which processor and graphics card files are read depends on the machine, and they never wait for a disk" },
