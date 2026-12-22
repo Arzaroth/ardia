@@ -1,0 +1,7 @@
+set -uo pipefail
+mkdir -p target/hold-win
+powershell -NoProfile -ExecutionPolicy Bypass -File hold-kit/windows.ps1
+printf "\r\n127.0.0.1 ib.adnxs.com static.criteo.net cdn.taboola.com plain.example.com\r\n" >> /c/Windows/System32/drivers/etc/hosts
+w=$(cygpath -m "$USERPROFILE/pe")
+sed "s#@#$w#g; s#ADD##g" hold-kit/both.json > target/hold-win/plan.json
+node hold-kit/measure.mjs target/hold-win/plan.json target/hold-win

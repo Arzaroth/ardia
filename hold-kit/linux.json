@@ -1,0 +1,9 @@
+{ "budget": 330, "rounds": 3, "apps": { "52": "@/52", "7": "@/7", "keepcompiled": "@/keepcompiled", "keepall": "@/keepall" },
+  "bases": [ { "id": "52", "app": "52" } ],
+  "runs": [
+    { "id": "update-52-7-saved", "app": "7", "base": "52", "use": true, "limit": 90, "rounds": 1 },
+    { "id": "keepcompiled", "app": "keepcompiled", "base": "52" }, { "id": "keepcompiled", "app": "keepcompiled", "base": "52", "slow": 4 },
+    { "id": "keepall", "app": "keepall", "base": "52" }, { "id": "keepall", "app": "keepall", "base": "52", "slow": 4 },
+    { "id": "update-52-7", "app": "7", "base": "52", "slow": 4 },
+    { "id": "eight-tabs-update-52-7", "app": "7", "base": "52", "many": 7, "rounds": 1 },
+    { "id": "keepcompiled-saved", "app": "keepcompiled", "base": "52", "use": true, "limit": 90, "rounds": 1 } ] }

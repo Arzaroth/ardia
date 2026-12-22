@@ -1,0 +1,9 @@
+{ "budget": 1300, "rounds": 3,
+  "apps": { "52": "@/52ADD", "5": "@/5ADD", "7": "@/7ADD" },
+  "bases": [ { "id": "52", "app": "52" }, { "id": "5", "app": "5" }, { "id": "7", "app": "7" } ],
+  "runs": [
+    { "id": "update-52-7", "app": "7", "base": "52" }, { "id": "same-7-7", "app": "7", "base": "7" },
+    { "id": "update-52-7", "app": "7", "base": "52", "slow": 4 }, { "id": "same-7-7", "app": "7", "base": "7", "slow": 4 },
+    { "id": "update-5-7", "app": "7", "base": "5" }, { "id": "update-5-7", "app": "7", "base": "5", "slow": 4 },
+    { "id": "new-german", "app": "7", "languages": "de,en-US,en" }, { "id": "new-english", "app": "7", "languages": "en-US,en" },
+    { "id": "new-german", "app": "7", "languages": "de,en-US,en", "slow": 4 }, { "id": "new-english", "app": "7", "languages": "en-US,en", "slow": 4 } ] }
