@@ -106,7 +106,7 @@ fn hold_sync_doc(dir: &Path) -> std::sync::mpsc::Sender<()> {
     );
     let (release, released) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        let _ = released.recv_timeout(Duration::from_secs(5));
+        let _ = released.recv();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline
             && std::fs::symlink_metadata(&doc).is_ok_and(|m| m.file_type().is_fifo())
