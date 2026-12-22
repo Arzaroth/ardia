@@ -238,6 +238,26 @@ test("a Windows draw that renders or presents no frame never reports it as shown
   assert.doesNotMatch(withoutComments(read(composition)), /\.map\(\|\(\)\| true\)/, `${composition}: a composed draw passes the base draw's result through`);
 });
 
+test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
+  const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
+  const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
+  const poolCheck = "own_window_fades_a_material_and_its_content_as_one_layer";
+  for (const path of files) {
+    const fns = rustFns(withoutComments(read(path))).filter((fn) => fn.name !== poolCheck);
+    assert.doesNotMatch(
+      fns.map((fn) => fn.body).join("\n"),
+      /assert!\(\s*[a-z_]+\.draw\(/,
+      `${path}: assert a draw through drawn(), which waits for its drawable first; a draw that finds the fetch still out is skipped`,
+    );
+  }
+  const text = withoutComments(read(attached));
+  const until = text.match(/fn run_main_queue_until\([^)]*\)[^{]*\{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(until, /HANG_GUARD/, `${attached}: run_main_queue_until waits for its event behind a hang guard`);
+  assert.doesNotMatch(until, /for _ in 0\.\./, `${attached}: run_main_queue_until has no fixed number of turns`);
+  const drawn = text.match(/fn drawn\([^)]*\)[^{]*\{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(drawn, /wait_for_drawable\(window\)[\s\S]*window\.draw\(scene\)/, `${attached}: drawn() waits for the drawable, then draws`);
+});
+
 test("sliding snapshots key PiP badges by tab instead of disabling reuse globally", () => {
   for (const path of rust("crates")) {
     const text = read(path);

@@ -4723,6 +4723,45 @@ fn test_window_state(window: &dyn PlatformWindow) -> Result<Rc<Mutex<MacWindowSt
 }
 
 #[cfg(feature = "test-support")]
+pub struct DrawableFetchHold(frame_drawable::FetchGate);
+
+#[cfg(feature = "test-support")]
+impl Drop for DrawableFetchHold {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn hold_drawable_fetches(window: &dyn PlatformWindow) -> Result<DrawableFetchHold> {
+    Ok(DrawableFetchHold(
+        test_window_state(window)?
+            .lock()
+            .drawable_acquisition
+            .hold_fetches(),
+    ))
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn wait_for_drawable(window: &dyn PlatformWindow) -> Result<()> {
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+    let state = test_window_state(window)?;
+    let state = state.lock();
+    let frame_drawable::Fetch::Layer(layer) = frame_drawable::layer_to_fetch(&state) else {
+        return Ok(());
+    };
+    let layer = layer.retain();
+    match state
+        .drawable_acquisition
+        .wait_for_fetch(&layer, std::time::Instant::now() + HANG_GUARD)
+    {
+        Some(true) => Ok(()),
+        Some(false) => anyhow::bail!("the layer gave no drawable"),
+        None => anyhow::bail!("the drawable fetch never finished"),
+    }
+}
+
+#[cfg(feature = "test-support")]
 pub(crate) fn stall_gpu_queue(window: &dyn PlatformWindow) -> Result<renderer::GpuQueueStall> {
     test_window_state(window)?.lock().renderer.stall_gpu_queue()
 }
