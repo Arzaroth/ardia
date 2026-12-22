@@ -14,14 +14,10 @@ static SLEPT_BEFORE_TURN_NS: AtomicU64 = AtomicU64::new(u64::MAX);
 static TEST_SLEPT_NS: AtomicU64 = AtomicU64::new(0);
 
 fn slept_ns() -> u64 {
+    let slept = platform::slept_ns();
     #[cfg(test)]
-    {
-        let injected = TEST_SLEPT_NS.load(Relaxed);
-        if injected != 0 {
-            return injected;
-        }
-    }
-    platform::slept_ns()
+    let slept = slept + TEST_SLEPT_NS.load(Relaxed);
+    slept
 }
 
 pub(super) fn turn_began() {
@@ -63,6 +59,11 @@ fn check_sleep_inside(awake_ns: u64, slept_ns: u64, noise_ns: u64) {
 #[kani::proof]
 fn a_sleep_inside_a_stretch_never_adds_to_it() {
     check_sleep_inside(kani::any(), kani::any(), kani::any());
+}
+
+#[cfg(test)]
+pub(crate) fn slept_for_tests(ns: u64) {
+    TEST_SLEPT_NS.fetch_add(ns, Relaxed);
 }
 
 #[cfg(test)]

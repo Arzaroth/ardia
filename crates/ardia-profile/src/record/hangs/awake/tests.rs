@@ -35,7 +35,6 @@ impl Machine {
         reset_for_tests();
         mark_main_thread();
         self.work(SECOND_NS);
-        TEST_SLEPT_NS.store(HOUR_NS, Relaxed);
     }
 
     fn work(&self, ns: u64) {
@@ -44,7 +43,7 @@ impl Machine {
 
     fn sleep(&self, ns: u64) {
         if self.clock_counts_sleep {
-            TEST_SLEPT_NS.fetch_add(ns, Relaxed);
+            slept_for_tests(ns);
             self.work(ns);
         }
     }
@@ -153,6 +152,20 @@ fn a_span_drops_the_sleep_inside_it_and_keeps_its_length_after_one() {
         });
         assert_eq!(short, []);
     });
+}
+
+#[test]
+fn a_noted_freeze_that_shrinks_below_the_floor_leaves_no_note_behind() {
+    let machine = Machine::new(true);
+    main_busy_began(now_ns());
+    let since = now_ns();
+    machine.work(2 * SECOND_NS);
+    record::main_stuck(since, now_ns(), freeze::take(since));
+    assert!(record::stuck().is_some());
+    slept_for_tests(2 * SECOND_NS);
+    main_busy_ended(now_ns());
+    assert_eq!(recent_hangs(), []);
+    assert_eq!(record::stuck(), None);
 }
 
 #[test]

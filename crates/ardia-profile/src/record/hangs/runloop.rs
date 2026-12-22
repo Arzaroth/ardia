@@ -107,6 +107,11 @@ pub(crate) fn main_busy_ended(at_ns: u64) {
         LONGEST_PAUSE_US.fetch_max(us, Relaxed);
     }
     if us < STALL_FLOOR_US || since < REPORTED_UNTIL_NS.load(Relaxed) {
+        if slept_ns != 0
+            && let Ok(mut hangs) = HANGS.lock()
+        {
+            hangs.stuck = None;
+        }
         if CULPRIT_US.load(Relaxed) != 0 {
             take_culprit();
         }
