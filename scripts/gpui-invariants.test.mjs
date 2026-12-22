@@ -5664,7 +5664,7 @@ test("a save dialog whose window closes asks again, and no popover covers a dial
   assert.match(panels, /if \(!Answered\(panel, window, &response\)\)\s*return kept_panels::Begin\(panel, window, handler, PanelDesk\(\),/);
   assert.equal(panels.match(/\boriginal\(panel, sheet,/g)?.length, 1, "AppKit's sheet call runs only inside kept_panels::Begin");
   const kept = withoutComments(read("crates/ardia-engine/src/macos/sheets/kept_panels.mm"));
-  assert.match(kept, /endSheet:panel returnCode:NSModalResponseCancel[\s\S]*AskAgain\(panel, parent, finish, desk\)[\s\S]*watch\(NSWindowWillCloseNotification, recover\);[\s\S]*watch\(NSWindowDidEndSheetNotification[\s\S]*recover\(\)/);
+  assert.match(kept, /Dismiss\(panel\);[\s\S]*AskAgain\(question, panel, parent, desk\)[\s\S]*watch\(NSWindowWillCloseNotification, recover\);[\s\S]*watch\(NSWindowDidEndSheetNotification[\s\S]*recover\(\)/);
   const popovers = withoutComments(read("crates/ardia-app/swift/popovers/Popovers.swift"));
   assert.match(popovers, /anchorWindow\.sheetParent == nil, anchorWindow\.attachedSheet == nil,[\s\S]*?else \{\s*Self\.send\("closed"/);
 });

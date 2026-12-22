@@ -1,7 +1,10 @@
 #import "../src/macos/sheets/kept_panels.mm"
 
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 #define CHECK(condition)                                                      \
   do {                                                                        \
@@ -100,6 +103,53 @@ static void ASavePanelAsksAgainWhenItsWindowIsOrderedOut() {
   [popup close];
 }
 
+static void ALateAnswerFromTheLostPanelWins() {
+  for (NSModalResponse late : {NSModalResponseOK, NSModalResponseCancel}) {
+    for (int when = 0; when < 3; ++when) {
+      NSWindow *home = Window(@"home"), *popup = Window(@"popup");
+      NSMutableArray<NSNumber *> *answers = [NSMutableArray array];
+      __block kept_panels::Finish slow = nil;
+      NSSavePanel *panel = [NSSavePanel savePanel];
+      panel.directoryURL = [NSURL fileURLWithPath:gFolder isDirectory:YES];
+      panel.nameFieldStringValue = @"first.bin";
+      kept_panels::Desk desk = {^{ return gQuitting; }, ^(NSWindow *) { return gHosts; }};
+      kept_panels::Begin(panel, popup, ^(NSModalResponse response) { [answers addObject:@(response)]; }, desk, ^(kept_panels::Finish finish) {
+        slow = finish;
+        [panel beginSheetModalForWindow:popup completionHandler:^(NSModalResponse) {}];
+      });
+      CHECK(Until(^{ return popup.attachedSheet == panel; }));
+      if (when == 0) {
+        [popup close];
+        slow(late);
+      } else {
+        [popup orderOut:nil];
+        NSSavePanel *fresh = Replaced(home);
+        fresh.nameFieldStringValue = @"second.bin";
+        if (when == 1) {
+          slow(late);
+        } else {
+          [home endSheet:fresh returnCode:NSModalResponseOK];
+          CHECK(Until(^{ return answers.count == 1; }));
+          slow(late);
+        }
+      }
+      const bool wins = late == NSModalResponseOK && when < 2;
+      if (wins) {
+        CHECK([panel.URL.lastPathComponent isEqual:@"first.bin"]);
+      } else if (when < 2) {
+        CHECK(answers.count == 0);
+        [home endSheet:Replaced(home) returnCode:NSModalResponseOK];
+      }
+      CHECK(Until(^{ return answers.count == 1; }));
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+      CHECK([answers isEqual:@[ @(NSModalResponseOK) ]]);
+      CHECK(!home.attachedSheet);
+      [home close];
+      [popup close];
+    }
+  }
+}
+
 static void ASavePanelBehindOtherSheetsShowsInItsTurn() {
   NSWindow *home = Window(@"home"), *popup = Window(@"popup");
   NSWindow *first = Window(@"first"), *second = Window(@"second");
@@ -167,6 +217,43 @@ static void AnOpenPanelIsCancelledWithItsPage() {
   [home close];
 }
 
+@interface FormatChoice : NSObject
+@property(nonatomic, weak) NSSavePanel *panel;
+@end
+
+@implementation FormatChoice
+- (void)choose:(NSPopUpButton *)menu {
+  self.panel.allowedContentTypes = @[ menu.indexOfSelectedItem ? UTTypePlainText : UTTypeHTML ];
+}
+@end
+
+static void TheFormatMenuStillWorksAfterThePanelMoves() {
+  NSWindow *home = Window(@"home"), *popup = Window(@"popup");
+  NSSavePanel *panel = [NSSavePanel savePanel];
+  NSPopUpButton *formats = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 200, 30) pullsDown:NO];
+  [formats addItemsWithTitles:@[ @"Web page", @"Text" ]];
+  FormatChoice *choice = [FormatChoice new];
+  choice.panel = panel;
+  formats.target = choice;
+  formats.action = @selector(choose:);
+  NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 30)];
+  [accessory addSubview:formats];
+  panel.accessoryView = accessory;
+  panel.allowedContentTypes = @[ UTTypeHTML ];
+  Asked asked = Ask(panel, popup);
+  [popup close];
+  NSSavePanel *moved = Replaced(home);
+  CHECK(moved.accessoryView == accessory);
+  CHECK([moved.allowedContentTypes isEqual:@[ UTTypeHTML ]]);
+  [formats.menu performActionForItemAtIndex:1];
+  CHECK([moved.allowedContentTypes isEqual:@[ UTTypePlainText ]]);
+  [home endSheet:moved returnCode:NSModalResponseOK];
+  CHECK(Until(^{ return asked.answers.count == 1; }));
+  CHECK(asked.panel.accessoryView == accessory);
+  CHECK(formats.indexOfSelectedItem == 1);
+  [home close];
+}
+
 static void NothingAsksAgainWhileQuitting() {
   NSWindow *home = Window(@"home"), *popup = Window(@"popup");
   Asked asked = Ask([NSSavePanel savePanel], popup);
@@ -174,6 +261,14 @@ static void NothingAsksAgainWhileQuitting() {
   [popup close];
   [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
   CHECK(!home.attachedSheet);
+  gQuitting = false;
+  NSWindow *late = Window(@"late");
+  Asked askedLate = Ask([NSSavePanel savePanel], late);
+  [late close];
+  gQuitting = true;
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+  CHECK(!home.attachedSheet);
+  CHECK(askedLate.answers.count == 0);
   gQuitting = false;
   [home close];
 }
@@ -187,10 +282,12 @@ int main() {
     AnAnswerPassesThroughOnce();
     ASavePanelAsksAgainWhenItsWindowCloses();
     ASavePanelAsksAgainWhenItsWindowIsOrderedOut();
+    ALateAnswerFromTheLostPanelWins();
     ASavePanelBehindOtherSheetsShowsInItsTurn();
     AMinimisedWindowKeepsItsSavePanel();
     ASavePanelStandsAloneWithoutAWindow();
     AnOpenPanelIsCancelledWithItsPage();
+    TheFormatMenuStillWorksAfterThePanelMoves();
     NothingAsksAgainWhileQuitting();
     [NSFileManager.defaultManager removeItemAtPath:gFolder error:nil];
     fprintf(stderr, "every save panel got its answer\n");

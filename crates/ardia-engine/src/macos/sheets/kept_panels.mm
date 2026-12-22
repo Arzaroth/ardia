@@ -4,6 +4,17 @@
 
 #include <initializer_list>
 
+@interface ACPanelQuestion : NSObject
+@property(nonatomic, strong) NSSavePanel *asked;
+@property(nonatomic, strong) NSSavePanel *shown;
+@property(nonatomic, copy) kept_panels::Finish finish;
+@property(nonatomic, strong) id formatWatch;
+@property(nonatomic) BOOL answered;
+@end
+
+@implementation ACPanelQuestion
+@end
+
 namespace kept_panels {
 namespace {
 
@@ -47,49 +58,75 @@ NSSavePanel *Replacement(NSSavePanel *lost) {
   return fresh;
 }
 
-void AskAgain(NSSavePanel *lost, NSWindow *asked, Finish finish, Desk desk) {
-  if ([lost isKindOfClass:NSOpenPanel.class]) return finish(NSModalResponseCancel);
-  NSSavePanel *fresh = Replacement(lost);
-  Finish answer = ^(NSModalResponse response) {
-    if (response == NSModalResponseOK && fresh.URL) {
-      ReturnPicks(lost, @[ fresh.URL ]);
-      lost.tagNames = fresh.tagNames;
-    }
-    lost.accessoryView = fresh.accessoryView;
-    finish(response);
-  };
+NSPopUpButton *FormatMenu(NSView *view) {
+  if ([view isKindOfClass:NSPopUpButton.class]) return (NSPopUpButton *)view;
+  for (NSView *child in view.subviews)
+    if (NSPopUpButton *found = FormatMenu(child)) return found;
+  return nil;
+}
+
+void FollowFormat(ACPanelQuestion *question) {
+  NSMenu *menu = FormatMenu(question.shown.accessoryView).menu;
+  if (!menu || question.formatWatch) return;
+  __weak ACPanelQuestion *asking = question;
+  question.formatWatch = [NSNotificationCenter.defaultCenter addObserverForName:NSMenuDidSendActionNotification
+                                                                         object:menu
+                                                                          queue:nil
+                                                                     usingBlock:^(NSNotification *) {
+                                                                       asking.shown.allowedContentTypes = asking.asked.allowedContentTypes;
+                                                                     }];
+}
+
+void Dismiss(NSSavePanel *panel) {
+  if (NSWindow *holder = panel.sheetParent) [holder endSheet:panel returnCode:NSModalResponseCancel];
+  else if (panel.visible) [panel cancel:nil];
+  [panel orderOut:nil];
+}
+
+void Answer(ACPanelQuestion *question, NSSavePanel *panel, NSModalResponse response) {
+  NSSavePanel *shown = question.shown, *asked = question.asked;
+  if (question.answered || (panel != shown && response != NSModalResponseOK)) return;
+  question.answered = YES;
+  if (question.formatWatch) [NSNotificationCenter.defaultCenter removeObserver:question.formatWatch];
+  question.shown = nil;
+  if (response == NSModalResponseOK && panel != asked && panel.URL) {
+    ReturnPicks(asked, @[ panel.URL ]);
+    asked.tagNames = panel.tagNames;
+  }
+  if (shown && shown != asked) {
+    NSView *accessory = shown.accessoryView;
+    shown.accessoryView = nil;
+    asked.accessoryView = accessory;
+  }
+  if (shown && shown != panel) Dismiss(shown);
+  question.finish(response);
+}
+
+void Watch(ACPanelQuestion *question, NSSavePanel *panel, NSWindow *parent, Desk desk, void (^begin)(Finish finish));
+
+void AskAgain(ACPanelQuestion *question, NSSavePanel *lost, NSWindow *parent, Desk desk) {
+  if (question.answered || desk.quitting()) return;
+  if ([lost isKindOfClass:NSOpenPanel.class]) {
+    question.shown = lost;
+    return Answer(question, lost, NSModalResponseCancel);
+  }
   NSLog(@"[ardia-engine] a save panel was lost before anyone answered, so it asks again");
-  if (NSWindow *host = Host(asked, desk)) {
-    Begin(fresh, host, answer, desk, ^(Finish finished) {
-      [fresh beginSheetModalForWindow:host completionHandler:finished];
+  NSSavePanel *fresh = Replacement(lost);
+  question.shown = fresh;
+  FollowFormat(question);
+  if (NSWindow *host = Host(parent, desk)) {
+    Watch(question, fresh, host, desk, ^(Finish finish) {
+      [fresh beginSheetModalForWindow:host completionHandler:finish];
     });
   } else {
     fresh.level = NSModalPanelWindowLevel;
-    [fresh beginWithCompletionHandler:answer];
+    [fresh beginWithCompletionHandler:^(NSModalResponse response) {
+      Answer(question, fresh, response);
+    }];
   }
 }
 
-}
-
-void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks) {
-  objc_setAssociatedObject(panel, kPicksKey, picks, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-  static NSMutableSet<NSValue *> *patched = [NSMutableSet set];
-  for (SEL selector : {@selector(URLs), @selector(URL)}) {
-    Method method = class_getInstanceMethod(object_getClass(panel), selector);
-    if (!method || [patched containsObject:[NSValue valueWithPointer:method]]) continue;
-    [patched addObject:[NSValue valueWithPointer:method]];
-    auto original = (id (*)(id, SEL))method_getImplementation(method);
-    const bool many = selector == @selector(URLs);
-    method_setImplementation(method, imp_implementationWithBlock(^id(id self_) {
-      NSArray<NSURL *> *urls = objc_getAssociatedObject(self_, kPicksKey);
-      if (urls) return many ? urls : urls.firstObject;
-      return original(self_, selector);
-    }));
-  }
-}
-
-void Begin(NSSavePanel *panel, NSWindow *parent, Finish finish, Desk desk, void (^begin)(Finish finish)) {
-  if (!parent || !finish || objc_getAssociatedObject(panel, kKeptKey)) return begin(finish);
+void Watch(ACPanelQuestion *question, NSSavePanel *panel, NSWindow *parent, Desk desk, void (^begin)(Finish finish)) {
   objc_setAssociatedObject(panel, kKeptKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   __block bool settled = false;
   __block bool attached = false;
@@ -103,10 +140,10 @@ void Begin(NSSavePanel *panel, NSWindow *parent, Finish finish, Desk desk, void 
   void (^recover)() = ^{
     if (settled || desk.quitting()) return;
     settle();
-    if (NSWindow *holder = panel.sheetParent) [holder endSheet:panel returnCode:NSModalResponseCancel];
-    [panel orderOut:nil];
+    question.shown = nil;
+    Dismiss(panel);
     dispatch_async(dispatch_get_main_queue(), ^{
-      AskAgain(panel, parent, finish, desk);
+      AskAgain(question, panel, parent, desk);
     });
   };
   void (^watch)(NSNotificationName, void (^)()) = ^(NSNotificationName name, void (^act)()) {
@@ -131,11 +168,38 @@ void Begin(NSSavePanel *panel, NSWindow *parent, Finish finish, Desk desk, void 
     });
   });
   begin(^(NSModalResponse response) {
-    if (settled) return;
-    settle();
-    finish(response);
+    if (!settled) settle();
+    Answer(question, panel, response);
   });
   noteAttached();
+}
+
+}
+
+void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks) {
+  objc_setAssociatedObject(panel, kPicksKey, picks, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  static NSMutableSet<NSValue *> *patched = [NSMutableSet set];
+  for (SEL selector : {@selector(URLs), @selector(URL)}) {
+    Method method = class_getInstanceMethod(object_getClass(panel), selector);
+    if (!method || [patched containsObject:[NSValue valueWithPointer:method]]) continue;
+    [patched addObject:[NSValue valueWithPointer:method]];
+    auto original = (id (*)(id, SEL))method_getImplementation(method);
+    const bool many = selector == @selector(URLs);
+    method_setImplementation(method, imp_implementationWithBlock(^id(id self_) {
+      NSArray<NSURL *> *urls = objc_getAssociatedObject(self_, kPicksKey);
+      if (urls) return many ? urls : urls.firstObject;
+      return original(self_, selector);
+    }));
+  }
+}
+
+void Begin(NSSavePanel *panel, NSWindow *parent, Finish finish, Desk desk, void (^begin)(Finish finish)) {
+  if (!parent || !finish || objc_getAssociatedObject(panel, kKeptKey)) return begin(finish);
+  ACPanelQuestion *question = [ACPanelQuestion new];
+  question.asked = panel;
+  question.shown = panel;
+  question.finish = finish;
+  Watch(question, panel, parent, desk, begin);
 }
 
 }
