@@ -538,15 +538,17 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "tracked:#11986",
-      "android": "tracked:#11986"
+      "iphone": "shared",
+      "android": "tracked:#11986",
+      "mobileKey": "search.customSearchEngines"
     },
     "customSearchUrl": {
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#11986",
-      "android": "tracked:#11986"
+      "iphone": "shared",
+      "android": "tracked:#11986",
+      "mobileBasis": "synced-from-the-mac"
     },
     "customSiteSearches": {
       "macos": "shared",
