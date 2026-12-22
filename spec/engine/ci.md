@@ -172,7 +172,8 @@ checkout's macOS engine key.
     finished uploading, and the final `<archive>.published.json` records the archive digest. The verified row goes
     straight to `tables`. An incomplete upload may still be in progress during planning, so the locked check
     decides whether to stop for inspection. Scheduled keepalive mounts still cover every live disk.
-  - On a fresh publish, the macOS and Linux publishers package once. Windows uploads the ZIP from `tree.sh package`.
+  - On a fresh publish, the macOS and Linux publishers package once. Windows uploads the ZIP and the
+    symbols archive from `tree.sh package`.
     The Mac framework uses xz preset 6 for releases and 1 for dry runs. `ARDIA_ENGINE_XZ_LEVEL` accepts 0 through 9.
 
 ## One-time setup

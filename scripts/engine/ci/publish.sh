@@ -12,8 +12,8 @@
 #                prebuilt-engines-linux.tsv row
 #   linux-arm64  scripts/linux/publish-engine.sh --upload --cpu arm64: its ArdiaCore-<key:12>-linux-arm64.* assets and
 #                the prebuilt-engines-linux-arm64.tsv row
-#   win-x64    the windows-engine-<key:12> prerelease with ardia-chromium-win-x64.zip and its SHA-256
-#   win-arm64  the same prerelease's ardia-chromium-win-arm64.zip; commit-tables.sh pins prebuilt.json once both are
+#   win-x64    the windows-engine-<key:12> prerelease with ardia-chromium-win-x64.zip, its symbols and their SHA-256
+#   win-arm64  the same prerelease's ardia-chromium-win-arm64.zip and its symbols; commit-tables.sh pins prebuilt.json once both are
 #              there
 #
 # A key whose row is already in its table publishes nothing and prints no row. A key whose release already holds its
@@ -151,7 +151,8 @@ case "$platform" in
     key=$("$repo/engine/engine-key.sh" --platform win)
     [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["key"])' "$repo/scripts/windows/engine/prebuilt.json")" != "$key" ] || exit 0
     tag="windows-engine-${key:0:12}" asset=ardia-chromium-win-$cpu.zip
-    companions=("$asset.sha256")
+    symbols=ardia-chromium-win-$cpu-symbols.tar.xz
+    companions=("$asset.sha256" "$symbols" "$symbols.sha256")
     ;;
   *) echo "publish: unknown platform $platform" >&2; exit 64 ;;
 esac
@@ -173,7 +174,9 @@ case "$platform" in
     ;;
   win-x64 | win-arm64)
     zip=$dest/$asset
-    [ -f "$zip" ] || { echo "publish: no $zip (tree.sh package first)" >&2; exit 1; }
+    for file in "$zip" "$dest/$symbols" "$dest/$symbols.sha256"; do
+      [ -f "$file" ] || { echo "publish: no $file (tree.sh package first)" >&2; exit 1; }
+    done
     sha=$(shasum -a 256 "$zip" | awk '{ print $1 }')
     echo "$sha  $asset" >"$zip.sha256"
     gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 ||
@@ -182,7 +185,7 @@ case "$platform" in
         --notes "Windows x64 and arm64 engines for engine key $key (engine/engine-key.sh --platform win), built by Engine CI from $(git -C "$repo" rev-parse HEAD). scripts/windows/engine/prebuilt.json pins both once both are here. Not an app release." >&2 ||
       gh release view "$tag" -R "$gh_repo" >/dev/null
     tag_has_key "$tag" "$key"
-    gh release upload "$tag" -R "$gh_repo" "$zip" "$zip.sha256" >&2
+    gh release upload "$tag" -R "$gh_repo" "$zip" "$zip.sha256" "$dest/$symbols" "$dest/$symbols.sha256" >&2
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     ;;
 esac

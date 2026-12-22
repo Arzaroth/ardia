@@ -1528,7 +1528,10 @@ esac
             stem = f"ArdiaCore-{key[:12]}{suffix}"
             archive = f"ardia-chromium-{platform}.zip" if kind == "win" else f"{stem}.tar.xz"
             names.extend([archive, archive + ".sha256", archive + ".published.json"])
-            if kind != "win":
+            if kind == "win":
+                symbols = archive.removesuffix(".zip") + "-symbols.tar.xz"
+                names.extend([symbols, symbols + ".sha256"])
+            else:
                 names.append(stem + "-symbols.tar.xz")
                 if kind == "linux":
                     names.append(stem + "-symbols.tar.xz.sha256")
@@ -1551,6 +1554,12 @@ esac
         out = run(*locked, env=env).stdout
         self.assertIn("row-win-arm64=", out)
         self.assertIn("needed=false", out)
+        without = [asset for asset in assets if asset["name"] != "ardia-chromium-win-arm64-symbols.tar.xz"]
+        write(self.tmp / "release", "HTTP/2 200 OK\r\n\r\n" + json.dumps({"prerelease": True, "draft": False, "assets": without}))
+        unfinished = run(*locked, env=env, check=False)
+        self.assertNotEqual(unfinished.returncode, 0)
+        self.assertNotIn("row-", unfinished.stdout)
+        write(self.tmp / "release", "HTTP/2 200 OK\r\n\r\n" + release)
         write(self.tmp / "marker", '{"sha256":"wrong"}')
         bad = run(*locked, env=env, check=False)
         self.assertNotEqual(bad.returncode, 0)
@@ -2008,6 +2017,13 @@ echo work > "$AC_CHROMIUM_BUILD/package/$WIN_CPU/tmp.txt"
 echo zip > "$PACKAGE_DIR/ardia-chromium-win-$WIN_CPU.zip"
 echo sha > "$PACKAGE_DIR/SHA256SUMS"
 """, 0o755)
+        write(repo / "scripts/engine/ci/win_symbols.py", """import pathlib, sys
+asked = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+zipped = pathlib.Path(asked["--zip"])
+assert zipped.is_file(), zipped
+assert asked["--out"].endswith("/chromium/src/out/Release_GN_win_x64"), asked["--out"]
+(pathlib.Path(asked["--dest"]) / (zipped.stem + "-symbols.tar.xz")).write_text("symbols")
+""")
 
         root_resumed = self.fake_root("win-resumed")
         write(root_resumed / ".ardia-ci-seed/sync", "")
@@ -2048,6 +2064,7 @@ echo sha > "$PACKAGE_DIR/SHA256SUMS"
         self.assertFalse((root_resumed / "package").exists())
         self.assertFalse((root_resumed / "package").is_symlink())
         self.assertTrue((dest / "ardia-chromium-win-x64.zip").is_file())
+        self.assertTrue((dest / "ardia-chromium-win-x64-symbols.tar.xz").is_file())
 
         mac_root = self.fake_root("mac-build")
         log.write_text("")

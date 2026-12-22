@@ -277,7 +277,8 @@ case "$cmd" in
           PACKAGE_DIR=$dest/publish locked "$repo/scripts/windows/engine/06-package.sh" --apply </dev/null
         )
         find "$dest/publish" -maxdepth 1 -type f \( -name '*.zip' -o -name SHA256SUMS \) -exec mv {} "$dest/" \;
-        rm -rf "$dest/publish" ;;
+        rm -rf "$dest/publish"
+        python3 -I "$repo/scripts/engine/ci/win_symbols.py" --zip "$dest/ardia-chromium-win-$WIN_CPU.zip" --out "$CHROMIUM_SRC/$out" --dest "$dest" ;;
     esac
     ;;
   release)
