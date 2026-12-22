@@ -62,12 +62,14 @@ pub enum CoreEvent {
 }
 
 impl CoreEvent {
-    pub(crate) fn unlists_icons(event: &StoreEvent) -> bool {
-        matches!(
-            event,
+    pub(crate) fn announced(event: StoreEvent) -> impl Iterator<Item = Self> {
+        let unlists_icons = matches!(
+            &event,
             StoreEvent::HistoryChanged { change }
                 if !matches!(change, HistoryChange::Added { .. } | HistoryChange::Amended { .. })
-        )
+        );
+        let icons = unlists_icons.then_some(Self::IconsUnlisted);
+        std::iter::once(Self::from_store(event)).chain(icons)
     }
 
     pub(crate) fn from_store(event: StoreEvent) -> Self {

@@ -190,9 +190,9 @@ fn listener(hub: &Arc<EventHub>, omnibox: &Arc<OmniboxState>) -> ardia_mobile_st
         if let StoreEvent::Problem { .. } = &event {
             log(LogLevel::Error, "store.problem", None);
         }
-        let icons = CoreEvent::unlists_icons(&event).then_some(CoreEvent::IconsUnlisted);
-        hub.send(CoreEvent::from_store(event));
-        icons.into_iter().for_each(|event| hub.send(event));
+        for event in CoreEvent::announced(event) {
+            hub.send(event);
+        }
     })
 }
 
