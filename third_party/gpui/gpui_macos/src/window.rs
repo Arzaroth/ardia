@@ -82,6 +82,8 @@ use external_drag_source::ExternalDragSource;
 mod drawable_budget;
 mod external_drop;
 mod first_frame;
+mod fetch_landing;
+mod fetch_service;
 mod frame_drawable;
 #[cfg(test)]
 mod frame_sequences;
@@ -92,6 +94,8 @@ pub(crate) mod key_appearance;
 pub(crate) mod layout_writes;
 use layout_writes::Writer;
 mod debug_stall;
+#[cfg(test)]
+mod first_frame_liveness;
 #[cfg(test)]
 mod frame_liveness;
 pub mod glass_controls;
@@ -766,6 +770,8 @@ pub(crate) struct MacWindowState {
     commit_request: commit_request::CommitRequest,
     input_latency_callback: Option<Box<dyn FnMut(InputLatencySample)>>,
     input_latency_delivery: Option<InputLatencyDelivery>,
+    fetch_service: fetch_service::FetchService,
+    fetch_landed: Option<fetch_landing::FetchLanded>,
     pub(crate) event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
     idle_park_callback: Option<Box<dyn FnMut()>>,
@@ -1960,6 +1966,8 @@ impl MacWindow {
                 commit_request: commit_request::CommitRequest::default(),
                 input_latency_callback: None,
                 input_latency_delivery: None,
+                fetch_service: fetch_service::FetchService::default(),
+                fetch_landed: None,
                 event_callback: None,
                 activate_callback: None,
                 idle_park_callback: None,
@@ -2055,6 +2063,12 @@ impl MacWindow {
                 cached_is_active: Cell::new(None),
             }));
             state.lock().state_handle = Rc::downgrade(&state);
+            {
+                let landed = fetch_landing::FetchLanded::new(Rc::downgrade(&state));
+                let mut lock = state.lock();
+                lock.drawable_acquisition.notify_landings(landed.notifier());
+                lock.fetch_landed = Some(landed);
+            }
             let mut window = Self(state, marker);
             {
                 let delivery =
@@ -2549,6 +2563,7 @@ impl MacWindow {
         };
         if drew {
             this.debug_stall.presented();
+            this.fetch_service.presented();
             this.commit_frame_drew |= this.in_commit_frame;
             this.pending_drawable_size = None;
             crate::fast::anchored_popup::drawn(&this);
@@ -2710,6 +2725,7 @@ impl Drop for MacWindow {
         this.renderer.set_display_link_attached(false);
         this.renderer.destroy();
         drop(this.input_latency_delivery.take());
+        drop(this.fetch_landed.take());
         this.input_latency_callback = None;
         this.stop_deferred_presents();
         let detached = this.host.as_mut().and_then(hosted::Host::detach);
@@ -3635,6 +3651,9 @@ impl PlatformWindow for MacWindow {
             lock.frame_demand.request();
         }
         lock.start_display_link(&self.0);
+        if !drew {
+            fetch_landing::arm_without_link(&mut lock);
+        }
         drew
     }
 
@@ -5542,6 +5561,7 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
             request_unparked_frame(&window_state);
         }
         window_state.lock().start_display_link(&window_state);
+        fetch_landing::shown_without_link(&window_state);
     } else {
         lock.exit_gesture_mode();
         lock.stop_display_link();
@@ -5828,6 +5848,7 @@ extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObje
         lock.start_display_link(&window_state);
     }
     drop(lock);
+    fetch_landing::shown_without_link(&window_state);
     update_window_scale_factor(
         &window_state,
         layout_writes::in_layout_or_display_callback(),
@@ -6138,6 +6159,9 @@ fn present_commit_frame(window_state: &Rc<Mutex<MacWindowState>>) {
             .after_discrete_frame(wants_more, std::time::Instant::now());
         if route == present_mode::FrameRoute::DisplayLink {
             lock.start_display_link(window_state);
+        }
+        if wants_more {
+            fetch_landing::arm_without_link(&mut lock);
         }
         drop(lock);
         native_views::check_pointer_after_frame(window_state);
