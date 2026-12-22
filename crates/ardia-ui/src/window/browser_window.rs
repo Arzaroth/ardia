@@ -418,7 +418,6 @@ impl BrowserWindowView {
                     this.return_focus_to_page(window, cx)
                 })
             }),
-            Self::keep_shortcuts_when_focus_empties(&focus, window, cx),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.subscribe_in(&find_input, window, Self::on_find_input),
