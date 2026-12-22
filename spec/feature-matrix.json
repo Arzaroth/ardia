@@ -5,7 +5,7 @@
     "shared": "Implemented in shared Rust core and wired on this platform",
     "implemented": "Implemented natively on this platform",
     "tracked:#N": "Missing, partial or a silent no-op on this platform; tracked by an open GitHub issue #N",
-    "not-applicable:<reason>": "macos, windows and linux only: the OS can't offer it, for an allowlisted reason",
+    "not-applicable:<reason>": "The OS can't offer it, for a reason allowlisted for that OS",
     "desktop-only:<reason>": "iphone and android only: intentionally desktop-only with explicit justification",
     "needs": "Engine ops (op:<scope.op>) and Rust adapters (stub:<module>#<symbol>) the item can't work without; an OS that refuses or stubs one can't claim it"
   },
@@ -194,7 +194,7 @@
       "windows": "tracked:#8567",
       "linux": "tracked:#8567",
       "iphone": "implemented",
-      "android": "tracked:#11988"
+      "android": "not-applicable:android-floats-the-whole-app-not-one-tab"
     },
     "plugin-host-contract": {
       "title": "Platform-agnostic plugin host capabilities and command contract",
@@ -359,7 +359,7 @@
       "windows": "tracked:#8567",
       "linux": "tracked:#8567",
       "iphone": "implemented",
-      "android": "tracked:#11988",
+      "android": "implemented",
       "mobileKey": "media.autoPictureInPicture"
     },
     "balancedTopApps": {

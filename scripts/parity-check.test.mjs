@@ -165,6 +165,11 @@ test("every desktop OS needs its own honest status", () => {
   }
   assert.ok(checkSetting(osEntry({ macos: "not-applicable:webkit-engine-is-macos-only" })).some((e) => e.includes("Invalid macos status")));
   assert.ok(checkSetting(osEntry({ iphone: "not-applicable:webkit-engine-is-macos-only" })).some((e) => e.includes("Invalid iphone status")));
+  const wholeApp = "not-applicable:android-floats-the-whole-app-not-one-tab";
+  assert.deepEqual(checkSetting(osEntry({ android: wholeApp })), []);
+  for (const other of ["iphone", "linux"]) {
+    assert.ok(checkSetting(osEntry({ [other]: wholeApp })).some((e) => e.includes(`Invalid ${other} status`)), other);
+  }
   assert.ok(checkSetting(osEntry({ desktop: "implemented" })).some((e) => e.includes('still uses "desktop"')));
   assert.ok(checkSetting(osEntry({ desktopGaps: {} })).some((e) => e.includes('still uses "desktopGaps"')));
 });
