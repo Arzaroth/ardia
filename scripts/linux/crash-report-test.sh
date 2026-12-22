@@ -379,7 +379,7 @@ class App:
 class Lab:
     def __init__(self, name, number):
         self.home = os.path.join(options.home, f"{name}-{number}")
-        self.receiver, self.children, self.problems, self.installs, self.notes = Receiver(), [], [], [], {}
+        self.receiver, self.children, self.problems, self.installs, self.notes, self.choices = Receiver(), [], [], [], {}, {}
         for part in ("", "run", "config", "data", "cache"):
             self.make(os.path.join(self.home, part))
         read, write = os.pipe()
@@ -413,10 +413,11 @@ class Lab:
         self.make(path)
         now = int(time.time() * 1000)
         self.installs.append(str(uuid.uuid4()))
-        self.write(f"{path}/telemetry.json", {
+        self.choices[path] = {
             "version": 2, "sharing": sharing, "installId": self.installs[-1], "epoch": str(uuid.uuid4()) if sharing else None,
             "decidedAt": now - 60000, "askDoneAt": now - 60000, "crashCursor": now - 60000,
-        })
+        }
+        self.write(f"{path}/telemetry.json", self.choices[path])
         window = {"id": "w1", "profileId": "default", "incognito": False, "sidebarOpen": True, "frame": [80, 80, 1080, 720],
                   "createdAt": 1, "tabIds": [], "activeTabIds": {}}
         empty = ("tabs", "groups", "splits", "closedTabs", "closedWindows", "closedGroups", "cleanedTabs")
@@ -429,10 +430,8 @@ class Lab:
         return path
 
     def share_from_now(self, path):
-        with open(f"{path}/telemetry.json") as file:
-            saved = json.load(file)
-        saved.update(sharing=True, epoch=str(uuid.uuid4()), crashCursor=int(time.time() * 1000))
-        self.write(f"{path}/telemetry.json", saved)
+        self.choices[path].update(sharing=True, epoch=str(uuid.uuid4()), crashCursor=int(time.time() * 1000))
+        self.write(f"{path}/telemetry.json", self.choices[path])
 
     def dumps(self, path):
         return sum(name.endswith(".dmp") for _, _, names in os.walk(f"{path}/Chromium") for name in names)

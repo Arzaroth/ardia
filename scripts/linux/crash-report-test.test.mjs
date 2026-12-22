@@ -151,6 +151,10 @@ test("the help and the refusals work anywhere", () => {
   }
 });
 
+test("root never reads the settings a tested build can replace", () => {
+  assert.doesNotMatch(readFileSync(script, "utf8"), /open\(f"\{(?:path|self\.home|lab\.home)\}[^"]*\.json"\)/);
+});
+
 describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
   test("an app that reports each crash once passes every case", async (t) => {
     const { status, text, results } = await runFake(t, "none", "on,abort,page,off,later,other");
