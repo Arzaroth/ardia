@@ -1431,6 +1431,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     FrameRect place;
     bool app_owned_placement = false;
     bool page_compositor_paused = false;
+    bool shown_for_cli_hold = false;
     bool shaped = false;
     uint64_t placement_window = 0;
     std::optional<PagePlacement> placement;
@@ -2073,12 +2074,26 @@ class LinuxAppHost : public BrowserCollectionObserver,
       if (PageAttachedToApp(browser)) {
         return;
       }
+      if (IsRunningOnWayland()) {
+        if (ui::BaseWindow* window = browser->GetWindow();
+            window && !window->IsVisible()) {
+          hosted.shown_for_cli_hold = true;
+          window->ShowInactive();
+        }
+      }
       if (auto* compositor = PageCompositor(browser)) {
         if (std::exchange(hosted.page_compositor_paused, false) ||
             !compositor->IsVisible()) {
           compositor->SetVisible(true);
           compositor->ScheduleFullRedraw();
         }
+      }
+      return;
+    }
+    if (std::exchange(hosted.shown_for_cli_hold, false)) {
+      if (ui::BaseWindow* window = browser->GetWindow();
+          window && window->IsVisible()) {
+        window->Hide();
       }
       return;
     }
@@ -2456,6 +2471,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     hosted.shown = key;
+    hosted.shown_for_cli_hold = false;
     performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
     NoteTabInShownSlot(contents);
     const bool was_left = ShownByHost(contents) == false;
