@@ -342,8 +342,7 @@ internal fun SearchEnginePane(browser: Browser) {
     SettingsGroup {
         engines.forEach { engine ->
             item {
-                val site = if (engine.fromMac) "From your Mac · ${engine.host}" else engine.host
-                SettingsCheckRow(engine.name, engine.id == current, detail = site.takeIf { engine.custom }) {
+                SettingsCheckRow(engine.name, engine.id == current, detail = engine.host.takeIf { engine.custom }) {
                     browser.store.setText(SettingKey.SEARCH_ENGINE, engine.id)
                     browser.store.configureSearch()
                 }

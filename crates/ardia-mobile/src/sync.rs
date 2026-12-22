@@ -138,7 +138,6 @@ impl SyncSession {
         inner.desk.attach(&engine);
         if let CachedSnapshot::Read(snapshot) = &cached {
             inner.spaces.learn(&snapshot.view, &inner.hub);
-            inner.learn_engines(snapshot.view.search.as_ref());
         }
         let lane = Lane::new("ardia-sync")?;
         let session = Arc::new(Self {
@@ -210,15 +209,11 @@ impl SyncSession {
         checked_text(&local.device_name, "device name")?;
         let deadline = cycle_deadline(deadline_ms);
         let desk = self.inner.desk.clone();
-        let inner = Arc::clone(&self.inner);
         let outcome = self
             .with_engine(move |engine| {
                 desk.drain_quietly(engine, now_ms());
                 let outcome = engine.cycle_since(ticket, &local, retiring, Some(deadline));
                 desk.drain_quietly(engine, now_ms());
-                if let Some(snapshot) = outcome.as_ref().ok().and_then(|o| o.snapshot.as_ref()) {
-                    inner.learn_engines(snapshot.view.search.as_ref());
-                }
                 Ok(outcome)
             })
             .await?;
@@ -391,21 +386,14 @@ impl SyncSession {
     pub async fn stop(&self, local: LocalBrowsing) -> CoreResult<bool> {
         self.cancel.cancel();
         let deadline = cycle_deadline(None);
-        let inner = Arc::clone(&self.inner);
-        self.with_engine(move |engine| {
-            let stopped = engine.stop(&local, Some(deadline));
-            inner.learn_engines(None);
-            Ok(stopped?)
-        })
-        .await
+        self.with_engine(move |engine| Ok(engine.stop(&local, Some(deadline))?))
+            .await
     }
 
     pub async fn forget(&self) -> CoreResult<()> {
         self.cancel.cancel();
-        let inner = Arc::clone(&self.inner);
-        self.with_engine(move |engine| {
+        self.with_engine(|engine| {
             engine.forget();
-            inner.learn_engines(None);
             Ok(())
         })
         .await
@@ -423,10 +411,8 @@ impl SyncSession {
 
     pub async fn retire(&self) -> CoreResult<()> {
         self.cancel.cancel();
-        let inner = Arc::clone(&self.inner);
-        self.with_engine(move |engine| {
+        self.with_engine(|engine| {
             engine.retire();
-            inner.learn_engines(None);
             Ok(())
         })
         .await

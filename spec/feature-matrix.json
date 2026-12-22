@@ -546,9 +546,8 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "shared",
-      "android": "shared",
-      "mobileBasis": "synced-from-the-mac"
+      "iphone": "desktop-only:desktop-older-single-search-address",
+      "android": "desktop-only:desktop-older-single-search-address"
     },
     "customSiteSearches": {
       "macos": "shared",

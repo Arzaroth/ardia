@@ -263,8 +263,6 @@ struct AdapterTests {
     #expect(omnibox.resolve("rust core") == "https://docs.example/?q=rust%20core")
     #expect(omnibox.remoteRequest("rust core") == nil)
     #expect(LiveSettings.row(client.omnibox.currentEngine()).detail == "docs.example")
-    let mac = EngineInfo(id: "m", name: "Google", keyword: "g", host: "mac.example", custom: true, fromMac: true, brandColor: nil)
-    #expect(LiveSettings.row(mac).detail == "From Your Mac · mac.example")
     #expect(try #require(client.omnibox.engines().first.map(LiveSettings.row)).detail == nil)
     #expect(try omnibox.removeSiteSearch(.engine, id: engine.id))
     #expect(omnibox.currentEngine().id == "google")

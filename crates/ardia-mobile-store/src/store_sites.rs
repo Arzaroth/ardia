@@ -133,25 +133,11 @@ impl Store {
         })
     }
 
-    #[must_use]
-    pub fn kept_search_engine(&self) -> Option<CustomSearchEngine> {
-        let raw = self.setting(SettingKey::KeptSearchEngine);
-        settings::stored_search_engines(text_of(&raw)).0.pop()
-    }
-
     pub fn unchoose_search_engine(&self, id: &str) -> StoreResult<()> {
         self.update_setting(SettingKey::SearchEngine, |settings| {
             let chosen = text_of(&settings.get(SettingKey::SearchEngine)) == id;
             Ok((chosen.then_some(SettingValue::Unset), ()))
         })
-    }
-
-    pub fn keep_search_engine(&self, engine: Option<&CustomSearchEngine>) -> StoreResult<()> {
-        let value = engine.map_or(Ok(SettingValue::Unset), |engine| {
-            serde_json::to_string(&[engine]).map(SettingValue::Text)
-        });
-        let value = value.map_err(|_| StoreError::Invalid("search engine"))?;
-        self.set_setting(SettingKey::KeptSearchEngine, &value)
     }
 
     pub fn add_to_reading_list(

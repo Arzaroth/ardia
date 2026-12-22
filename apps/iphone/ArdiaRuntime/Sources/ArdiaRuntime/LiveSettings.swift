@@ -288,8 +288,7 @@ public final class LiveSettings: SettingsServices {
   }
 
   nonisolated static func row(_ engine: EngineInfo) -> SearchEngineRow {
-    let fromMac = String(localized: "From Your Mac · \(engine.host)")
-    return SearchEngineRow(id: engine.id, name: engine.name, detail: engine.custom ? (engine.fromMac ? fromMac : engine.host) : nil)
+    SearchEngineRow(id: engine.id, name: engine.name, detail: engine.custom ? engine.host : nil)
   }
 
   public var currentEngineID: String {
