@@ -24,7 +24,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
   3. Connects to <data_dir>/ArdiaControl.sock and verifies:
      - hello (protocol 4, app Ardia, optional --expected-version)
      - status (started=true, windows>=1)
-     - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false)
+     - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false), and with
+       --require-ubo that this first page waited until uBlock Origin was ready
      - the page painted: at least 40000 pixels of its rgb(255,0,255) background on the X screen (without --wayland)
        (scripts/linux/screen_color.py reads the root window Ardia runs on)
      - on X11, a right-click on the sidebar opens its context menu over the page and a click on the page closes it
@@ -1722,6 +1723,12 @@ export function recordingSlot(results, graceMs = RECORDER_STOP_MS) {
   };
 }
 
+export function firstPageHoldVerdict(output) {
+  const cutShort = /navigation hold for \S+ ended before it was ready \([^\n]*/.exec(output);
+  if (cutShort) throw new Error(`a page went ahead before uBlock Origin was ready: ${cutShort[0]}`);
+  return "PASS  no page went ahead before uBlock Origin was ready";
+}
+
 export function crashedBeforeSocket(exitInfo) {
   return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
 }
@@ -2681,6 +2688,7 @@ export async function runSmoke(options) {
       results,
     };
     results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
+    if (options.requireUbo) results.push(firstPageHoldVerdict(`${stdoutText}\n${stderrText}`));
 
     if (sway) {
       const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs, stageTimeoutMs: options.stageTimeoutMs, grainTimeoutMs: options.grainTimeoutMs, clock: options.stageClock };
