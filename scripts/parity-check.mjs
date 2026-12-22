@@ -42,7 +42,6 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
 ]);
 
 export const NOT_APPLICABLE_REASONS = new Map([
-  ["android-floats-the-whole-app-not-one-tab", ["android"]],
   ["app-hiding-is-a-macos-concept", ["windows", "linux"]],
   ["apple-events-exist-only-on-macos", ["windows", "linux"]],
   ["chromium-always-autoscrolls-on-windows", ["windows"]],
@@ -475,12 +474,9 @@ export function isValidStatus(status, platform, forbiddenTrackedIssue = null) {
     }
     return true;
   }
-  const notApplicable = status.match(NOT_APPLICABLE_PATTERN)?.[1];
-  if (NOT_APPLICABLE_REASONS.get(notApplicable)?.includes(platform)) {
-    return true;
-  }
   if (DESKTOP_OSES.includes(platform)) {
-    return false;
+    const reason = status.match(NOT_APPLICABLE_PATTERN)?.[1];
+    return NOT_APPLICABLE_REASONS.get(reason)?.includes(platform) ?? false;
   }
   const desktopOnly = status.match(DESKTOP_ONLY_PATTERN);
   if (desktopOnly && ALLOWED_DESKTOP_ONLY_REASONS.has(desktopOnly[1])) {
