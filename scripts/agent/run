@@ -662,11 +662,12 @@ shortest=1
 while :; do
   dispatch=$(start_run)
   until_s=$(limited_until "$dispatch")
-  [[ "$until_s" =~ ^[0-9]+$ ]] && ((until_s < limit_deadline)) || break
-  say "GitHub's rate limit is used up until $(clock "$until_s"); the CI run starts then"
+  [[ "$until_s" =~ ^[0-9]+$ ]] || break
   soonest=$(($(date +%s) + shortest))
   shortest=$((shortest * 2))
   ((until_s >= soonest)) || until_s=$soonest
+  ((until_s < limit_deadline)) || break
+  say "GitHub's rate limit is used up until $(clock "$until_s"); the CI run starts then"
   while (($(date +%s) <= until_s)); do sleep 1; done
 done
 dispatch=$(printf '%s\n' "$dispatch" | tr -d '\r' | awk '/^HTTP\// { head = 1 } !head { print } /^$/ { head = 0 }')
