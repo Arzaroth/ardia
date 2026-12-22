@@ -18,6 +18,7 @@ use crate::host::{HostCommand, UiHost};
 use crate::keybindings::{RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
+use crate::omnibox::enter_keys::own_ctrl_enter_command;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg, PanelRequest};
 use crate::primitives::icons::Icon;
 use crate::primitives::text_input::{InputEvent, SubmitKind, TextInput};
@@ -317,14 +318,7 @@ impl LittleArdiaWindowView {
             return;
         };
         self.sync_find(&little, cx);
-        if let Some((crate::msg::MenuTarget::UrlBar(tab, _), _)) = &self.menu
-            && self
-                .state
-                .tab(tab.as_str())
-                .is_none_or(|tab| tab.window_id != self.window_id)
-        {
-            self.menu = None;
-        }
+        self.drop_menu_without_target();
         self.schedule_toasts(cx);
         let full_page = self
             .state
@@ -472,9 +466,9 @@ impl LittleArdiaWindowView {
         }
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, kind: SubmitKind, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.state.default_search_engine();
-        let outcome = self.panel.submit(Disposition::Current, &engine, cx);
+        let outcome = self.panel.submit_in_place(kind, &engine, cx);
         self.run_panel_outcome(outcome, window, cx);
     }
 
@@ -598,8 +592,13 @@ impl LittleArdiaWindowView {
                 self.request_providers(window, cx);
                 cx.notify();
             }
-            InputEvent::Submit(SubmitKind::Plain | SubmitKind::Alternate | SubmitKind::Shift) => {
-                self.submit(window, cx)
+            InputEvent::Submit(kind) => {
+                let platform = crate::platform::current(cx);
+                let own = own_ctrl_enter_command(*kind, &self.state, platform);
+                match own.filter(|id| handles_command_on(platform, id)) {
+                    Some(id) => self.run_command(&id, window, cx),
+                    None => self.submit(*kind, window, cx),
+                }
             }
             InputEvent::Cancel => {
                 let state = Arc::clone(&self.state);
@@ -726,7 +725,7 @@ impl LittleArdiaWindowView {
         };
         match msg {
             Msg::OpenCommandPanel { .. } => self.open_panel(window, cx),
-            Msg::SubmitPanel { .. } => self.submit(window, cx),
+            Msg::SubmitPanel { .. } => self.submit(SubmitKind::Plain, window, cx),
             Msg::PickSuggestion(index) => {
                 let engine = self.state.default_search_engine();
                 let outcome = self
@@ -1109,12 +1108,24 @@ impl LittleArdiaWindowView {
         cx.notify();
     }
 
+    fn drop_menu_without_target(&mut self) -> bool {
+        crate::popovers::menu_target::drop_menu_outside_window(
+            self.host.as_ref(),
+            &self.state,
+            &self.window_id,
+            &mut self.menu,
+        )
+    }
+
     fn on_host_data(
         &mut self,
         topics: crate::host_data::HostTopics,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.drop_menu_without_target() {
+            cx.notify();
+        }
         if topics.contains(crate::host_data::HostTopics::MENU_CLOSED) && self.page_focus_parked {
             cx.notify();
         }

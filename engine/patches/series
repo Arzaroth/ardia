@@ -140,6 +140,7 @@ chromium chromium-mac-passkey-configured-cached.patch mac
 chromium chromium-mac-token-watcher-shared.patch mac
 chromium chromium-mac-secure-enclave-token-watcher.patch mac
 chromium chromium-mac-window-restoration.patch mac
+chromium chromium-zombie-dealloc-tagged-pointers.patch mac
 chromium chromium-ardia-layer.patch mac
 chromium chromium-session-ending-hook.patch mac
 chromium chromium-ardia-linux-layer.patch linux
@@ -170,6 +171,7 @@ chromium chromium-linux-floating-windows.patch linux
 chromium chromium-linux-hosted-browser-windows.patch linux
 chromium chromium-linux-wayland-hosted-pages.patch linux
 chromium chromium-linux-wayland-tab-drag.patch linux
+chromium chromium-linux-accessibility-check-never-blocks.patch linux
 
 chromium chromium-blink-page-snapshot.patch
 chromium chromium-agent-tab-interceptors.patch
