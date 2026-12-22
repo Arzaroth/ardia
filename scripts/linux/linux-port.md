@@ -510,6 +510,12 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
 `InitializeLinuxLaunchConfig` (`ac_launch_switches_linux.cc`) is the one place Linux reads the environment.
 Command-line switches win over it.
 
+For a child process it does one thing: `ac_linux_core_dump_policy.h` takes the process's memory out of the system's core
+dumps (`/proc/self/coredump_filter`). A page reserves over 1 TB of address space, so with `systemd-coredump` a crashed one
+kept running for minutes and filled the disk (#14134). Each process sets this for itself, so one that starts late or again
+is covered too (#14222). The main process is never changed here. `ARDIA_CORE_DUMPS=full` turns it off, a setting that asks
+for more than the kernel's default stays, and a setting that can't be read or written is left as it is.
+
 | Variable | Effect |
 | --- | --- |
 | `ARDIA_BACKGROUND=1` | Becomes the background switch. Background instances never take focus, refuse print, save and DevTools and answer file choosers without a dialog. They never ask polkit. |
