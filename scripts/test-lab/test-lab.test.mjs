@@ -402,7 +402,7 @@ test("lab host aliases come from the caller, never from the repo", () => {
   }
 });
 
-test("Linux VM pins regenerated clone keys, quotes spaced paths, and keeps status read-only", async () => {
+function stubLinuxVm() {
   const root = mkdtempSync(join(scratch, "vm space-"));
   const bin = join(root, "bin");
   const home = join(root, "home");
@@ -416,6 +416,65 @@ test("Linux VM pins regenerated clone keys, quotes spaced paths, and keeps statu
   chmodSync(vmScript, 0o755);
   const vmRun = (args, env) => spawnSync(vmScript, args, { encoding: "utf8", env: { ...process.env, ...env } });
   const env = { HOME: home, PATH: `${bin}:${process.env.PATH}`, ARDIA_TEST_TOOL_PATH: bin, ARDIA_LAB_ROOT: root, ARDIA_LAB_VM_KEY: join(root, "key space"), ARDIA_LAB_LINUX_VM: "lab" };
+  return { root, bin, home, pins, calls, vmScript, vmRun, env };
+}
+
+test("Linux VM up restores a missing key through Tart on a keys-only guest", () => {
+  const { root, bin, pins, calls, vmRun, env } = stubLinuxVm();
+  const ssh = join(root, "guest/lab-user/.ssh");
+  const keys = join(ssh, "authorized_keys");
+  const oldKey = "ssh-ed25519 OLD another-mac";
+  mkdirSync(ssh, { recursive: true });
+  writeFileSync(keys, oldKey);
+  chmodSync(ssh, 0o755);
+  chmodSync(keys, 0o644);
+  writeFileSync(join(pins, "lab"), "lab ssh-ed25519 HOST\n");
+  const stub = (name, body) => writeFileSync(join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
+  stub("sleep", "exit 0");
+  stub("id", "echo admin");
+  stub("sudo", `
+[ "$1 $2 $3 $4" = "-n -H -u lab-user" ]
+shift 4
+HOME="$lab_root/guest/lab-user" exec "$@"`);
+  stub("tart", `
+case "$1 $2" in
+  "list --quiet") echo lab ;;
+  "list --format") echo '[{"Name":"lab","State":"running"}]' ;;
+  "ip lab") echo 127.0.0.1 ;;
+  "exec lab")
+    echo install >>"$lab_root/calls"
+    shift 2
+    HOME="$lab_root/guest/admin" exec "$@" ;;
+  *) exit 1 ;;
+esac`);
+  stub("ssh", `
+if [ -e "$lab_root/reject-once" ]; then
+  rm "$lab_root/reject-once"
+  exit 255
+fi
+grep -Fxq -- "$(ssh-keygen -y -f "$linux_vm_key")" "$lab_root/guest/$linux_vm_user/.ssh/authorized_keys" || exit 255`);
+  const up = (user) => {
+    const result = vmRun(["up"], { ...env, ARDIA_LAB_VM_USER: user });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  up("lab-user");
+  const publicKey = readFileSync(`${env.ARDIA_LAB_VM_KEY}.pub`, "utf8");
+  const expected = `${oldKey}\n${publicKey}`;
+  assert.equal(readFileSync(keys, "utf8"), expected);
+  assert.equal(statSync(ssh).mode & 0o777, 0o700);
+  assert.equal(statSync(keys).mode & 0o777, 0o600);
+  writeFileSync(join(root, "reject-once"), "");
+  up("lab-user");
+  up("lab-user");
+  assert.equal(readFileSync(keys, "utf8"), expected);
+  assert.equal(readFileSync(calls, "utf8"), "install\ninstall\n");
+  rmSync(`${env.ARDIA_LAB_VM_KEY}.pub`);
+  up("admin");
+  assert.equal(readFileSync(join(root, "guest/admin/.ssh/authorized_keys"), "utf8"), publicKey);
+});
+
+test("Linux VM pins regenerated clone keys, quotes spaced paths, and keeps status read-only", async () => {
+  const { root, bin, home, pins, calls, vmScript, vmRun, env } = stubLinuxVm();
   const guest = join(root, "guest");
   mkdirSync(join(guest, "etc/ssh"), { recursive: true });
   const seed = join(root, "seed");

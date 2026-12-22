@@ -24,7 +24,6 @@ vm_log="$lab_root/logs/$linux_vm.run.log"
 known_hosts="$lab_root/known_hosts/$linux_vm"
 host_opts=(-o "HostKeyAlias=$linux_vm" -o "UserKnownHostsFile=\"$known_hosts\"" -o StrictHostKeyChecking=yes)
 ssh_opts=(-i "$linux_vm_key" "${host_opts[@]}" -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30)
-pass_opts=("${host_opts[@]}" -o LogLevel=ERROR -o ConnectTimeout=5 -o PreferredAuthentications=password -o PubkeyAuthentication=no)
 
 pin_host_key() {
   [ -s "$known_hosts" ] && return 0
@@ -70,19 +69,47 @@ guest() { local addr; addr="$(guest_ip)" && pin_host_key && echo "$addr"; }
 gssh() { local addr; addr="$(guest)" || exit 1; ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" "$@"; }
 
 install_key() {
-  local addr="$1" attempt bootstrap=1
-  [ -f "$linux_vm_key" ] || ssh-keygen -q -t ed25519 -N "" -C ardia-test-lab-vm -f "$linux_vm_key"
-  command -v sshpass >/dev/null || bootstrap=0
+  local addr="$1" attempt public_key="" script
+  if [ ! -f "$linux_vm_key" ]; then
+    mkdir -p "$(dirname "$linux_vm_key")"
+    ssh-keygen -q -t ed25519 -N "" -C ardia-test-lab-vm -f "$linux_vm_key"
+  fi
+  script="$(cat <<'GUEST'
+set -eu
+as_user=()
+if [ "$(id -un)" != "$1" ]; then
+  as_user=(sudo -n -H -u "$1")
+fi
+${as_user[@]+"${as_user[@]}"} bash -se -- "$2" <<'INSTALL'
+umask 077
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+keys="$HOME/.ssh/authorized_keys"
+touch "$keys"
+chmod 600 "$keys"
+if [ -s "$keys" ] && [ -n "$(tail -c 1 "$keys")" ]; then
+  printf '\n' >>"$keys"
+fi
+grep -Fxq -- "$1" "$keys" || printf '%s\n' "$1" >>"$keys"
+INSTALL
+GUEST
+)"
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
     key_works "$addr" && return 0
-    if [ "$bootstrap" = 1 ]; then
-      SSHPASS="${ARDIA_LAB_VM_PASSWORD:-admin}" sshpass -e ssh-copy-id -f -i "$linux_vm_key.pub" "${pass_opts[@]}" "$linux_vm_user@$addr" >/dev/null 2>&1 && key_works "$addr" && return 0
+    if [ -z "$public_key" ]; then
+      if [ -s "$linux_vm_key.pub" ]; then
+        public_key="$(<"$linux_vm_key.pub")"
+        public_key="${public_key%$'\r'}"
+      else
+        public_key="$(ssh-keygen -y -f "$linux_vm_key")"
+      fi
+      [[ -n "$public_key" && "$public_key" != *$'\n'* ]] || die "expected one public key in $linux_vm_key.pub"
     fi
-    note "waiting for the guest's sshd (attempt $attempt)"
+    tart exec "$linux_vm" bash -c "$script" lab-install-key "$linux_vm_user" "$public_key" && key_works "$addr" && return 0
+    note "waiting for the Tart guest agent and sshd (attempt $attempt)"
     sleep 3
   done
-  [ "$bootstrap" = 1 ] || die "$linux_vm never took $linux_vm_key; a guest without it needs sshpass to bootstrap it (brew install hudochenkov/sshpass/sshpass)"
-  die "couldn't install $linux_vm_key.pub in $linux_vm"
+  die "couldn't log in to $linux_vm as $linux_vm_user with $linux_vm_key after trying to install its public key through tart exec"
 }
 
 keys_only() {

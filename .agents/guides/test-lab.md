@@ -27,7 +27,7 @@ Every remote command takes its paths as shell-quoted arguments (`remote_sh` in `
 scripts/test-lab/status.sh <mac-mini-host> <other-mac-host>   # or ARDIA_LAB_HOSTS="a b" scripts/test-lab/status.sh
 ```
 
-One JSON line per Mac: macOS and arch, free disk, load, Rosetta 2 (`can_test.x86_64`), the tools the lab uses (`ffmpeg jq node python3 gh git tart sshpass qemu-system-aarch64 swtpm shellcheck`), the `~/test-lab` layout, the Linux VM (`linux-vm.sh status`) and the Windows VM (`win11-vm.sh status`).
+One JSON line per Mac: macOS and arch, free disk, load, Rosetta 2 (`can_test.x86_64`), the tools the lab uses (`ffmpeg jq node python3 gh git tart qemu-system-aarch64 swtpm shellcheck`), the `~/test-lab` layout, the Linux VM (`linux-vm.sh status`) and the Windows VM (`win11-vm.sh status`).
 
 ## macOS
 
@@ -46,7 +46,7 @@ scripts/test-lab/run-macos.sh --app apps/browser/build-gpui/Ardia.app           
 
 ## Linux (Tart Ubuntu VM, X11 and Wayland)
 
-One-time setup on a lab Mac (Tart from https://github.com/cirruslabs/tart/releases, checksum-verified, plus `brew install hudochenkov/sshpass/sshpass` for the first key install):
+One-time setup on a lab Mac (Tart from https://github.com/cirruslabs/tart/releases, checksum-verified):
 
 ```sh
 scripts/test-lab/linux-vm.sh up          # clone ghcr.io/cirruslabs/ubuntu:latest into ardia-linux-test, boot headless with --rosetta, install the ssh key
@@ -68,7 +68,7 @@ It boots the VM, provisions it when a tool is missing, copies the package and `s
 - The data folder's parent must not be writable by others, or the control socket stays off (`Others can write to ..., which holds the data folder`); use a `chmod 700` dir under the guest's home, never straight under `/tmp`.
 - A fresh profile without a seeded `session.json` opens onboarding, and a URL on the command line doesn't open a tab; drive tabs through the control socket.
 - `up` pins the guest's ssh host key in `~/test-lab/known_hosts/<vm>` (read only through the Tart guest agent with `tart exec`, each lookup bounded by the remaining time on one 120 s wall-clock deadline; `up` fails rather than trust a key it only saw over the network); every later connection, and the `ssh-config` alias, uses `StrictHostKeyChecking yes` with `HostKeyAlias <vm>`, so a changed key fails. Cloning a VM drops its old pin and regenerates its SSH host keys through the guest agent before pinning. `status` reports `ssh: false` without trying to create a missing pin. The generated SSH alias block is prepended to the config so earlier wildcard defaults cannot override its host-key settings; key and known-hosts paths are quoted for roots containing spaces.
-- The default `admin`/`admin` login of the Cirrus Labs image is used once to install the key. `linux-vm.sh up` then turns off ssh password and keyboard-interactive logins in the guest, replaces the password with a random one, and checks `sshd -T`, so the guest takes the lab key only.
+- `linux-vm.sh up` installs this Mac's missing public key through the Tart guest agent (`tart exec`). It needs no password, even after a key rotation or a move to another Mac. Once key authentication works, `up` disables SSH password and keyboard-interactive logins, replaces the guest user's password with a random one, and verifies the settings with `sshd -T`.
 
 ## Windows 11 ARM64 (QEMU + HVF)
 
