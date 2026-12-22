@@ -75,7 +75,7 @@ fn ask_for_extension_link(
         title: "Add Extension from a Link".into(),
         message: "Paste a Chrome Web Store link or extension ID.".into(),
         value: String::new(),
-        placeholder: "chromewebstore.google.com/detail/…".into(),
+        placeholder: "https://chromewebstore.google.com/detail/…".into(),
         confirm: "Add".into(),
     };
     let own = WindowId::new(SETTINGS_PEOPLE_WINDOW);
