@@ -93,7 +93,13 @@ mod macos {
         }
         if std::env::args().any(|arg| arg == "--cv-display-link") {
             cv_display_link_fallback_renders_and_handles_occlusion();
+            a_window_the_system_wrongly_calls_hidden_draws_again_once_it_is_used();
             a_frame_moves_the_traffic_lights_as_it_presents(113);
+            return;
+        }
+        if std::env::args().any(|arg| arg == "--wrongly-hidden") {
+            a_window_the_system_wrongly_calls_hidden_draws_again_once_it_is_used();
+            println!("attached_macos: a wrongly hidden window draws again");
             return;
         }
         if std::env::args().any(|arg| arg == "--display-link-close") {
@@ -195,6 +201,7 @@ mod macos {
         a_full_screen_page_moved_to_another_window_moves_its_placeholder_registration();
         hosted_window_can_be_replaced_at_once();
         hosted_window_will_close_stops_display_link_immediately();
+        a_window_the_system_wrongly_calls_hidden_draws_again_once_it_is_used();
         let fallback = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--cv-display-link")
             .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
@@ -2605,11 +2612,15 @@ mod macos {
 
     thread_local! {
         static HOST_VISIBLE: Cell<bool> = const { Cell::new(false) };
+        static WINDOW_ON_TOP: Cell<isize> = const { Cell::new(0) };
     }
 
     fn display_link_host() -> Retained<AnyObject> {
         extern "C" fn occlusion_state(_: &AnyObject, _: Sel) -> usize {
             usize::from(HOST_VISIBLE.get()) << 1
+        }
+        extern "C" fn window_on_top(_: &AnyClass, _: Sel, _: Point, _: isize) -> isize {
+            WINDOW_ON_TOP.get()
         }
         static CLASS: OnceLock<&AnyClass> = OnceLock::new();
         host_window(CLASS.get_or_init(|| {
@@ -2618,6 +2629,10 @@ mod macos {
                 builder.add_method(
                     sel!(occlusionState),
                     occlusion_state as extern "C" fn(_, Sel) -> usize,
+                );
+                builder.add_class_method(
+                    sel!(windowNumberAtPoint:belowWindowWithWindowNumber:),
+                    window_on_top as extern "C" fn(_, Sel, _, _) -> isize,
                 );
             }
             builder.register()
@@ -2701,6 +2716,100 @@ mod macos {
             assert!(run_main_queue_until(|| draws.get() >= before + 2));
             set_host_visible(&host, false);
             assert_eq!(window.debug_state()["frame_source"]["attached"], false);
+        }
+    }
+
+    fn a_window_the_system_wrongly_calls_hidden_draws_again_once_it_is_used() {
+        let platform = MacPlatform::new_attached();
+        let host = display_link_host();
+        let (window, _) = open_hosted(&platform, 118, &host, None);
+        let window: Rc<dyn PlatformWindow> = window.into();
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(scaled(0., 0., 200., 200.), gpui::red()));
+        scene.finish();
+        let (draws, mut drew) = counter();
+        let weak = Rc::downgrade(&window);
+        window.on_request_frame(Box::new(move |_| {
+            if let Some(window) = weak.upgrade()
+                && window.draw(&scene)
+            {
+                drew();
+            }
+        }));
+        let own: isize = unsafe {
+            let _: () = msg_send![&*host, orderFront: ptr::null::<AnyObject>()];
+            msg_send![&*host, windowNumber]
+        };
+        let presses: [(&str, Box<dyn Fn()>); 3] = [
+            (
+                "a click",
+                Box::new(|| press(&host, &mouse_down(&host, 400., 300.))),
+            ),
+            (
+                "a key",
+                Box::new(|| press(&host, &key_event(&host, c"a", 0, false))),
+            ),
+            ("a Space change", Box::new(announce_a_space_change)),
+        ];
+        for (sign, give) in presses {
+            set_host_visible(&host, true);
+            window.schedule_frame();
+            let shown = draws.get();
+            assert!(
+                run_main_queue_until(|| draws.get() > shown),
+                "{sign}: a window that can be seen draws: {}",
+                window.debug_state()
+            );
+            set_host_visible(&host, false);
+            run_main_queue(0.1);
+
+            WINDOW_ON_TOP.set(own + 1);
+            let hidden = draws.get();
+            window.schedule_frame();
+            give();
+            run_main_queue(0.3);
+            assert_eq!(draws.get(), hidden, "{sign}: a covered window stays quiet");
+            assert_eq!(window.debug_state()["seen_on_screen"], false, "{sign}");
+
+            WINDOW_ON_TOP.set(own);
+            give();
+            assert!(
+                run_main_queue_until(|| draws.get() > hidden),
+                "{sign}: a window on top draws again although the system calls it hidden: {}",
+                window.debug_state()
+            );
+            let again = draws.get();
+            window.schedule_frame();
+            assert!(
+                run_main_queue_until(|| draws.get() > again),
+                "{sign}: and keeps drawing without another sign: {}",
+                window.debug_state()
+            );
+
+            WINDOW_ON_TOP.set(own + 1);
+            assert!(
+                run_main_queue_until(|| window.debug_state()["seen_on_screen"] == false),
+                "{sign}: covered later, it goes quiet by itself"
+            );
+            let quiet = draws.get();
+            window.schedule_frame();
+            run_main_queue(0.3);
+            assert_eq!(draws.get(), quiet, "{sign}: and stays quiet");
+        }
+        drop(window);
+        drain_window_teardown(platform.as_ref());
+    }
+
+    fn press(window: &AnyObject, event: &AnyObject) {
+        let _: () = unsafe { msg_send![window, sendEvent: event] };
+    }
+
+    fn announce_a_space_change() {
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let center: *mut AnyObject = msg_send![workspace, notificationCenter];
+            let name = ns_string(c"NSWorkspaceActiveSpaceDidChangeNotification");
+            let _: () = msg_send![center, postNotificationName: &*name, object: workspace];
         }
     }
 

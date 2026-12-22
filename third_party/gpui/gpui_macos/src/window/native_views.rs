@@ -14,6 +14,7 @@ use super::{
     gesture_forwarding::GestureMonitor,
     layout_writes::{self, Writer},
     liquid_glass::{GlassLayout, new_layer, set_layer_color, with_disabled_actions},
+    seen_on_screen,
     traffic_lights::TrafficLightRequest,
     underlay::Underlay,
     visual_effect::EffectLayout,
@@ -3280,6 +3281,9 @@ pub(super) unsafe fn route_send_event(
         let Some(window_state) = window_state else {
             return call_super();
         };
+        if seen_on_screen::is_press(msg_send![event, type]) {
+            seen_on_screen::note_sign(&window_state);
+        }
         reclaim_root_input_before_key_down(&window_state, this, event);
         if let Some(key_down) = key_down_for_native_view(&window_state, this, event) {
             let key_code: u16 = msg_send![event, keyCode];
@@ -3762,6 +3766,7 @@ pub(super) unsafe fn route_perform_key_equivalent(
         let Some(window_state) = window_state else {
             return call_super();
         };
+        seen_on_screen::note_sign(&window_state);
         let Some(key_down) = key_down_for_native_view(&window_state, this, event) else {
             return call_super();
         };

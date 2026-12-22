@@ -99,6 +99,7 @@ mod liquid_glass;
 pub(crate) mod native_views;
 mod present_mode;
 mod renderer_health;
+mod seen_on_screen;
 mod snapshot;
 mod traffic_lights;
 mod underlay;
@@ -843,6 +844,7 @@ pub(crate) struct MacWindowState {
     traffic_light_watch: Option<traffic_lights::TrafficLightWatch>,
     state_handle: Weak<Mutex<MacWindowState>>,
     films_while_hidden: bool,
+    seen_on_screen: seen_on_screen::SeenOnScreen,
     unpresented_frames: u32,
     unavailable_drawables: u64,
     layouts_held_for_present: u64,
@@ -1438,6 +1440,10 @@ impl MacWindowState {
     }
 
     fn is_occlusion_visible(&self) -> bool {
+        self.system_says_visible() || self.seen_on_screen.trusted()
+    }
+
+    fn system_says_visible(&self) -> bool {
         counts_as_occlusion_visible(
             self.native_window()
                 .occlusionState()
@@ -1910,6 +1916,7 @@ impl MacWindow {
             let native_view: *mut AnyObject = msg_send![native_view, initWithFrame: content_bounds];
             assert!(!native_view.is_null());
 
+            seen_on_screen::watch_the_screen();
             let films_while_hidden = gpui::frame_tap::films_hidden_windows();
             let metal_frames =
                 paces_with_metal_frames(MetalFrameSource::is_available(), films_while_hidden)
@@ -2034,6 +2041,7 @@ impl MacWindow {
                 traffic_light_watch: None,
                 state_handle: Weak::new(),
                 films_while_hidden,
+                seen_on_screen: seen_on_screen::SeenOnScreen::default(),
                 unpresented_frames: 0,
                 unavailable_drawables: 0,
                 layouts_held_for_present: 0,
@@ -2616,42 +2624,24 @@ impl MacWindow {
     }
 
     pub fn trim_memory_all() {
-        unsafe {
-            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            if app.is_null() {
-                return;
+        for window_state in all_window_states() {
+            let Some(mut lock) = window_state.try_lock() else {
+                continue;
+            };
+            if lock.closed.load(Ordering::Acquire)
+                || lock.in_frame_callback
+                || lock.in_commit_frame
+                || lock.in_link_step
+            {
+                continue;
             }
-            let windows: *mut AnyObject = msg_send![app, windows];
-            if windows.is_null() {
-                return;
+            let hidden = !lock.is_occlusion_visible()
+                || lock.native_window().isMiniaturized()
+                || !lock.native_window().isVisible();
+            if hidden {
+                lock.park_drawables();
             }
-            let count: NSUInteger = msg_send![windows, count];
-            let mut states = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let window: *mut AnyObject = msg_send![windows, objectAtIndex:i];
-                if let Some(window_state) = normal_window_state(window) {
-                    states.push(window_state);
-                }
-            }
-            for window_state in states {
-                let Some(mut lock) = window_state.try_lock() else {
-                    continue;
-                };
-                if lock.closed.load(Ordering::Acquire)
-                    || lock.in_frame_callback
-                    || lock.in_commit_frame
-                    || lock.in_link_step
-                {
-                    continue;
-                }
-                let hidden = !lock.is_occlusion_visible()
-                    || lock.native_window().isMiniaturized()
-                    || !lock.native_window().isVisible();
-                if hidden {
-                    lock.park_drawables();
-                }
-                lock.renderer.trim_unused_memory();
-            }
+            lock.renderer.trim_unused_memory();
         }
     }
 
@@ -3947,6 +3937,7 @@ impl PlatformWindow for MacWindow {
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible),
             "films_while_hidden": state.films_while_hidden,
+            "seen_on_screen": state.seen_on_screen.trusted(),
             "is_visible": window.isVisible(),
             "is_key_window": window.isKeyWindow(),
             "is_main_window": window.isMainWindow(),
@@ -4707,6 +4698,26 @@ unsafe fn normal_window_state(window: *mut AnyObject) -> Option<Rc<Mutex<MacWind
         } else {
             hosted::window_state(window)
         }
+    }
+}
+
+fn all_window_states() -> Vec<Rc<Mutex<MacWindowState>>> {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return Vec::new();
+        }
+        let windows: *mut AnyObject = msg_send![app, windows];
+        if windows.is_null() {
+            return Vec::new();
+        }
+        let count: NSUInteger = msg_send![windows, count];
+        (0..count)
+            .filter_map(|index| {
+                let window: *mut AnyObject = msg_send![windows, objectAtIndex: index];
+                normal_window_state(window)
+            })
+            .collect()
     }
 }
 
@@ -5531,24 +5542,29 @@ fn schedule_traffic_light_layout(window_state: &Rc<Mutex<MacWindowState>>) {
 
 extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let window_state = unsafe { get_window_state(this) };
+    window_state.lock().seen_on_screen.system_answered();
+    follow_visibility(&window_state);
+}
+
+fn follow_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
     let mut lock = window_state.lock();
     if lock.is_occlusion_visible() {
         lock.last_frame_at = std::time::Instant::now();
         let was_occlusion_parked = lock.drawable_parking.is_occlusion_parked();
         let unparked = lock.unpark_drawables() && was_occlusion_parked;
         drop(lock);
-        schedule_traffic_light_layout(&window_state);
+        schedule_traffic_light_layout(window_state);
         if unparked {
-            request_unparked_frame(&window_state);
+            request_unparked_frame(window_state);
         }
-        window_state.lock().start_display_link(&window_state);
+        window_state.lock().start_display_link(window_state);
     } else {
         lock.exit_gesture_mode();
         lock.stop_display_link();
         lock.park_drawables();
         drop(lock);
     }
-    report_visibility(&window_state);
+    report_visibility(window_state);
 }
 
 fn request_unparked_frame(window_state: &Rc<Mutex<MacWindowState>>) {
@@ -5897,6 +5913,7 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
     queue_a11y_focus_update(&window_state, is_focused);
 
     if selector == sel!(windowDidBecomeKey:) && is_active {
+        seen_on_screen::note_sign(&window_state);
         native_views::report_held_modifiers_later(window_state.clone());
         native_views::reconcile_first_responder(&window_state);
         let mut lock = window_state.lock();
