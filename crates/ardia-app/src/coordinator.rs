@@ -207,6 +207,12 @@ pub struct AppCoordinator {
     pub(crate) signal: HostSignal,
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
     pub(crate) plugins_v3: Mutex<Option<Arc<crate::plugins::v3::Manager>>>,
+    journal_mark: Mutex<
+        Option<(
+            Arc<crate::plugins::v3::journal_mark::JournalMark>,
+            ardia_state::Subscription,
+        )>,
+    >,
     theme_bell: Arc<crate::plugins::v3::ThemeBell>,
     pub(crate) plugin_ui: Arc<crate::plugins::v3::ui::ChannelSink>,
     pub(crate) user_scripts: Mutex<Option<Arc<crate::user_scripts::UserScripts>>>,
@@ -334,6 +340,7 @@ impl AppCoordinator {
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
             plugins_v3: Mutex::new(None),
+            journal_mark: Mutex::new(None),
             theme_bell: Arc::default(),
             plugin_ui: Arc::default(),
             user_scripts: Mutex::new(None),

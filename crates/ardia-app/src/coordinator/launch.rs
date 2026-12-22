@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use super::{AppCoordinator, PLUGIN_START_MS, ShellEffect, platform};
 use crate::launch_open::LaunchWindow;
 use crate::plugins::v3::Launch;
+use crate::plugins::v3::journal_mark::JournalMark;
 
 impl AppCoordinator {
     pub fn start_user_scripts(self: &Arc<Self>, data_dir: &std::path::Path) {
@@ -85,6 +86,35 @@ impl AppCoordinator {
         {
             manager.recheck_officials();
         }
+    }
+
+    pub(crate) fn mark_deletions_for_plugins(
+        &self,
+        data_dir: &std::path::Path,
+    ) -> Arc<JournalMark> {
+        let mut watched = self.journal_mark.lock();
+        let (mark, _) = watched.get_or_insert_with(|| JournalMark::watch(self.store(), data_dir));
+        Arc::clone(mark)
+    }
+
+    pub(crate) fn deletion_marked_within(
+        &self,
+        wait: std::time::Duration,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        let store = Arc::clone(self.store());
+        let mark = self
+            .journal_mark
+            .lock()
+            .as_ref()
+            .map(|(mark, _)| Arc::clone(mark));
+        crate::counted::prepare_in_background(None, "ardia-deletion-mark", move || {
+            let deadline = std::time::Instant::now() + wait;
+            store.delivered_within(wait)
+                && mark.is_none_or(|mark| {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    mark.saved_within(left)
+                })
+        })
     }
 
     pub(crate) fn retire_plugins_v3(&self) {

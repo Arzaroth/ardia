@@ -20,6 +20,7 @@ impl ManagerConfig {
             config_dir: config.as_ref().to_path_buf(),
             isolated: true,
             persist_grants,
+            mark: None,
         }
     }
 }

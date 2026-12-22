@@ -13,6 +13,7 @@ use super::discovery::{self, Source};
 use super::env::V3Env;
 use super::grants::{self, GrantBook};
 use super::host::{self, CtxParts, PluginCtx, ThemeInfo};
+use super::journal_mark::JournalMark;
 use super::manifest::ManifestV3;
 use super::pillars::{self, Pillars};
 use super::ui::{UiOp, UiSink};
@@ -59,6 +60,7 @@ pub struct ManagerConfig {
     pub config_dir: PathBuf,
     pub isolated: bool,
     pub persist_grants: bool,
+    pub mark: Option<Arc<JournalMark>>,
 }
 
 struct Running {
@@ -165,9 +167,11 @@ impl Manager {
             config.isolated,
         ));
         let official_transport = updates::transport(config.isolated);
-        let journal = Arc::new(super::event_journal::EventJournal::open(
+        let journal = Arc::new(super::event_journal::EventJournal::open_at_launch(
             &config.data_dir,
             config.persist_grants,
+            config.mark.clone(),
+            env.state().as_deref(),
         ));
         let (shown, asked) = shown::Shown::new(super::official::read_receipts(&config.data_dir));
         #[cfg(test)]
@@ -331,6 +335,7 @@ impl Manager {
                 }
                 journal.enqueue_wipe_profile(data_dir.clone(), profile);
             }
+            journal.settle_mark();
         }));
         let mut slot = self.journal_watch.lock();
         if self.closing() || slot.is_some() {

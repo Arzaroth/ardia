@@ -189,12 +189,13 @@ crates/ardia-app/src/plugins/v3/discovery.rs::read_manifest_text from broken rea
 crates/ardia-app/src/plugins/v3/discovery.rs::read_manifest_text from crates/ardia-app/src/plugins/v3/manager_catalog.rs::user_removal_identity_with read_regular_capped the plugin manifest, read when the person asks to remove it (#13501)
 crates/ardia-app/src/plugins/v3/discovery.rs::read_manifest_text from load read_regular_capped the plugin's own files, read when the person changes its access (#13501)
 crates/ardia-app/src/plugins/v3/event_journal.rs::flush_until from crates/ardia-app/src/plugins/v3/manager_ops.rs::shutdown recv_timeout at quit, waits for plugins within a 4 s budget
-crates/ardia-app/src/plugins/v3/event_journal.rs::open from crates/ardia-app/src/plugins/v3/manager.rs::prepare metadata+open plugin files read at launch, or behind the loader thread launch waits for (#13501)
+crates/ardia-app/src/plugins/v3/event_journal.rs::open_marked from crates/ardia-app/src/plugins/v3/event_journal/disk.rs::open_at_launch metadata+open plugin files read at launch, or behind the loader thread launch waits for (#13501)
 crates/ardia-app/src/plugins/v3/extension_access.rs::permissions from load metadata+open+read_to_end the plugin's own files, read when the person changes its access (#13501)
 crates/ardia-app/src/plugins/v3/grants.rs::load from crates/ardia-app/src/plugins/v3/manager.rs::prepare read_regular_capped plugin files read at launch, or behind the loader thread launch waits for (#13501)
 crates/ardia-app/src/plugins/v3/image_loader/file.rs::load_bounded_file_bytes from crates/ardia-app/src/plugins/v3/image_loader.rs::load metadata+open+read_to_end runs inside the future Asset::load returns, which GPUI polls on its background executor
 crates/ardia-app/src/plugins/v3/inspector/proc_stats/linux.rs::sample from crates/ardia-app/src/plugins/v3/inspector/proc_stats/mod.rs::sample read_lossy*2 /proc answers from memory, not from a disk
 crates/ardia-app/src/plugins/v3/journal.rs::load from crates/ardia-app/src/plugins/v3/pillars_shared.rs::new read_regular_capped user script records read at launch (#13501)
+crates/ardia-app/src/plugins/v3/journal_mark.rs::read from crates/ardia-app/src/plugins/v3/event_journal/disk.rs::open_at_launch read_dir+read_regular_capped plugin files read at launch, or behind the loader thread launch waits for (#13501)
 crates/ardia-app/src/plugins/v3/manager_delivery.rs::uninstall_official_locked from remove_confirmed_official clear*2+remove_dir_all removing a plugin, after the person confirms it (#13501)
 crates/ardia-app/src/plugins/v3/manager_ops.rs::shutdown from crates/ardia-app/src/coordinator/launch.rs::retire_plugins_v3 recv_timeout at quit, waits for plugins within a 4 s budget
 crates/ardia-app/src/plugins/v3/manager_ops.rs::shutdown from crates/ardia-app/src/coordinator/launch.rs::start_plugins_v3 recv_timeout at quit, waits for plugins within a 4 s budget

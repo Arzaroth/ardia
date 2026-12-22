@@ -149,6 +149,7 @@ fn stage_backup(target: &Path, temp: &Path, valid: Validate) -> io::Result<Optio
 enum Refused {
     Writes,
     FolderSync,
+    FolderSyncUnsupported,
     ParentSync,
     SettleAfterPublishing,
 }
@@ -207,6 +208,11 @@ pub fn refuse_folder_sync_after_writing(target: &Path) -> Refusal {
     refuse(target, Refused::FolderSync)
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn leave_folder_sync_unsupported_for(target: &Path) -> Refusal {
+    refuse(target, Refused::FolderSyncUnsupported)
+}
+
 #[cfg(test)]
 fn refuse_parent_sync_for(target: &Path) -> Refusal {
     refuse(target, Refused::ParentSync)
@@ -235,7 +241,21 @@ fn sync_folder(folder: &Path) -> io::Result<()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(folder.to_path_buf());
-    platform::sync_folder(folder)
+    done_or_unsupported(platform::sync_folder(folder))
+}
+
+fn done_or_unsupported(synced: io::Result<()>) -> io::Result<()> {
+    match synced {
+        Err(problem)
+            if matches!(
+                problem.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 fn publish(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<()>> {
@@ -253,7 +273,12 @@ fn publish(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<()>> {
 
 fn sync_folder_of(target: &Path, folder: &Path) -> io::Result<()> {
     #[cfg(any(test, feature = "test-hooks"))]
-    refused(target, Refused::FolderSync)?;
+    {
+        refused(target, Refused::FolderSync)?;
+        if refused(target, Refused::FolderSyncUnsupported).is_err() {
+            return done_or_unsupported(Err(io::ErrorKind::Unsupported.into()));
+        }
+    }
     #[cfg(not(any(test, feature = "test-hooks")))]
     let _ = target;
     sync_folder(folder)

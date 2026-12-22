@@ -19,6 +19,7 @@ pub mod hot_reload;
 pub mod image_loader;
 pub mod inspector;
 pub mod journal;
+pub mod journal_mark;
 pub mod lane;
 pub mod manager;
 pub mod manifest;
@@ -194,6 +195,7 @@ impl Launch {
         let isolated = scratch || coordinator.config().background;
         let env = Arc::new(env::CoordinatorV3Env::new(Arc::downgrade(coordinator)));
         let ui = coordinator.plugin_ui.clone();
+        let mark = coordinator.mark_deletions_for_plugins(&data_dir);
         move || {
             let config_dir = super::folders::config_dir_for(&data_dir, scratch);
             let manager = Manager::prepare(
@@ -202,6 +204,7 @@ impl Launch {
                     config_dir,
                     isolated,
                     persist_grants: true,
+                    mark: Some(mark),
                 },
                 env,
                 ui,

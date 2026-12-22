@@ -759,3 +759,38 @@ fn a_flush_that_fails_after_the_rename_still_counts_as_published() {
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
+
+#[test]
+fn a_disk_that_cannot_sync_folders_still_saves_but_a_failed_sync_does_not() {
+    use std::io::{Error, ErrorKind};
+    let dir = tempfile::tempdir().expect("dir");
+    let target = dir.path().join("state.json");
+    let unsupported = super::leave_folder_sync_unsupported_for(&target);
+    replace_durably(&target, b"{1}", Options::PLAIN).expect("saved as well as this disk can");
+    assert_eq!(read(&target), b"{1}");
+    drop(unsupported);
+    let _failed = refuse_folder_sync_after_writing(&target);
+    assert!(replace_durably(&target, b"{2}", Options::PLAIN).is_err());
+    let sync = |kind: ErrorKind| super::done_or_unsupported(Err(Error::from(kind)));
+    for kind in [ErrorKind::InvalidInput, ErrorKind::Unsupported] {
+        assert!(sync(kind).is_ok(), "{kind}");
+    }
+    for kind in [
+        ErrorKind::StorageFull,
+        ErrorKind::PermissionDenied,
+        ErrorKind::ReadOnlyFilesystem,
+        ErrorKind::NotFound,
+        ErrorKind::Other,
+    ] {
+        assert!(sync(kind).is_err(), "{kind}");
+    }
+    #[cfg(unix)]
+    for (code, saved) in [
+        (libc::EINVAL, true),
+        (libc::ENOTSUP, true),
+        (libc::EIO, false),
+    ] {
+        let synced = super::done_or_unsupported(Err(Error::from_raw_os_error(code)));
+        assert_eq!(synced.is_ok(), saved, "errno {code}");
+    }
+}

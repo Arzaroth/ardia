@@ -6,6 +6,8 @@ use futures::channel::oneshot;
 
 use crate::coordinator::AppCoordinator;
 
+const DELETION_MARK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub fn browsing_data_kinds(request: &ClearBrowsingData) -> Vec<BrowsingDataKind> {
     let mut kinds = Vec::new();
     if request.history {
@@ -95,6 +97,7 @@ impl AppCoordinator {
         let carry_profile = self.store().snapshot().engine_profile(&profile);
         let change = self.begin_site_change();
         let holds_carries = request.site_data || request.history;
+        let reaches_plugins = request.history && !profile.is_incognito();
         let carries_settled =
             holds_carries.then(|| crate::webkit::site_data::begin_site_data_clear(&carry_profile));
         let data_dir = self.config().data_dir.clone();
@@ -195,7 +198,15 @@ impl AppCoordinator {
                 Some(cleared) => cleared.await.unwrap_or(false),
                 None => false,
             };
-            let complete = engine_cleared != Some(false) && !held_back && icons_cleared;
+            let marked = me
+                .upgrade()
+                .filter(|_| reaches_plugins && engine_cleared != Some(false))
+                .map(|me| me.deletion_marked_within(DELETION_MARK_WAIT));
+            let marked = match marked {
+                Some(marked) => marked.await.unwrap_or(false),
+                None => true,
+            };
+            let complete = engine_cleared != Some(false) && !held_back && icons_cleared && marked;
             if engine_cleared.is_some() {
                 ardia_telemetry::counts::add_for(
                     consent.as_ref(),
