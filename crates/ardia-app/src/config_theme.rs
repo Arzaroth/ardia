@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
+use crate::folder_watch::FolderWatcher;
 
 pub const MAX_FILE: usize = 1 << 20;
 pub const CONFIG_FILE: &str = "config.json";
@@ -93,6 +94,14 @@ pub fn read_regular(path: &Path) -> Read {
 }
 
 #[derive(Default)]
+enum Watch {
+    #[default]
+    Idle,
+    Live(Arc<FolderWatcher>),
+    Stopped,
+}
+
+#[derive(Default)]
 struct Shown {
     choice: Option<(ThemeName, PathBuf)>,
     last_good: HashMap<PathBuf, ThemeRoles>,
@@ -105,8 +114,7 @@ pub struct ConfigTheme {
     on_change: Box<dyn Fn() + Send + Sync>,
     shown: Mutex<Shown>,
     reconciling: Mutex<()>,
-    stopped: std::sync::atomic::AtomicBool,
-    watcher: Mutex<Option<crate::folder_watch::FolderWatcher>>,
+    watch: Mutex<Watch>,
     watched: Mutex<Vec<String>>,
     problems_hook: Mutex<Option<ProblemsHook>>,
     width_hook: Mutex<Option<WidthHook>>,
@@ -130,8 +138,7 @@ impl ConfigTheme {
             on_change: Box::new(on_change),
             shown: Mutex::new(Shown::default()),
             reconciling: Mutex::new(()),
-            stopped: std::sync::atomic::AtomicBool::new(false),
-            watcher: Mutex::new(None),
+            watch: Mutex::new(Watch::default()),
             watched: Mutex::new(Vec::new()),
             problems_hook: Mutex::new(None),
             width_hook: Mutex::new(None),
@@ -298,7 +305,7 @@ impl ConfigTheme {
     }
 
     fn reconcile_held(&self) -> bool {
-        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.stopped() {
             return false;
         }
         let mut problems = Vec::new();
@@ -335,7 +342,7 @@ impl ConfigTheme {
             shown.problems = problems.clone();
         }
         drop(shown);
-        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.stopped() {
             return false;
         }
         self.tell_problems(&problems);
@@ -418,7 +425,7 @@ impl ConfigTheme {
         if *watched == paths {
             return;
         }
-        if let Some(watcher) = self.watcher.lock().as_ref() {
+        if let Some(watcher) = self.live_watcher() {
             watcher.watch(paths.clone());
             *watched = paths;
         }
@@ -426,31 +433,45 @@ impl ConfigTheme {
 
     pub fn watch(self: &Arc<Self>) {
         let _one_at_a_time = self.reconciling.lock();
-        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.stopped() {
             return;
         }
         let me = Arc::downgrade(self);
-        let watcher = crate::folder_watch::FolderWatcher::new(Box::new(move |_| {
+        let watcher = Arc::new(FolderWatcher::new(Box::new(move |_| {
             if let Some(me) = me.upgrade() {
                 me.reconcile();
                 me.tell_folder_changed();
             }
-        }));
+        })));
         let paths = self.watch_paths(&self.shown_name().unwrap_or(ThemeName::Own));
         watcher.watch(paths.clone());
         *self.watched.lock() = paths;
-        *self.watcher.lock() = Some(watcher);
+        let replaced = {
+            let mut watch = self.watch.lock();
+            if matches!(*watch, Watch::Stopped) {
+                Watch::Live(watcher)
+            } else {
+                std::mem::replace(&mut *watch, Watch::Live(watcher))
+            }
+        };
+        drop(replaced);
+    }
+
+    fn stopped(&self) -> bool {
+        matches!(*self.watch.lock(), Watch::Stopped)
+    }
+
+    fn live_watcher(&self) -> Option<Arc<FolderWatcher>> {
+        match &*self.watch.lock() {
+            Watch::Live(watcher) => Some(Arc::clone(watcher)),
+            Watch::Idle | Watch::Stopped => None,
+        }
     }
 
     pub fn stop(&self) {
-        {
-            let _one_at_a_time = self.reconciling.lock();
-            self.stopped
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        let watcher = self.watcher.lock().take();
-        if let Some(watcher) = watcher {
-            watcher.stop();
+        let watch = std::mem::replace(&mut *self.watch.lock(), Watch::Stopped);
+        if let Watch::Live(watcher) = watch {
+            watcher.stop_by(std::time::Instant::now());
         }
     }
 }
@@ -486,7 +507,7 @@ static CURRENT: Mutex<Option<Arc<ConfigTheme>>> = Mutex::new(None);
 pub fn start(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) {
     let theme = wired(coordinator, config_dir);
     let old = CURRENT.lock().replace(Arc::clone(&theme));
-    if let Some(old) = old {
+    if let Some(old) = &old {
         old.stop();
     }
     let carried = crate::counted::carried();
@@ -496,6 +517,9 @@ pub fn start(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) {
         .spawn(move || {
             let _counting = carried.enter();
             ardia_platform::scheduling::ThreadRole::Utility.apply();
+            if let Some(old) = old {
+                drop(old.reconciling.lock());
+            }
             read_at_launch(&theme, &reader);
             theme.watch();
             theme.reconcile();
@@ -686,6 +710,50 @@ mod tests {
         assert_eq!(
             font_weights(Some(&look)),
             [None, Some(gpui::FontWeight(600.0)), None, None]
+        );
+    }
+
+    #[test]
+    fn stopping_returns_while_a_folder_change_is_still_being_read() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = std::fs::canonicalize(dir.path()).unwrap();
+        let theme = Arc::new(ConfigTheme::new(config.clone(), || {}));
+        let reading = Arc::new(AtomicBool::new(false));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let inside = Arc::clone(&reading);
+        theme.on_settings(move |_| {
+            inside.store(true, Ordering::SeqCst);
+            let _ = held.lock().recv_timeout(Duration::from_secs(5));
+            inside.store(false, Ordering::SeqCst);
+            Vec::new()
+        });
+        theme.watch();
+        crate::folder_watch::write_until_seen(
+            |touch| {
+                std::fs::write(
+                    config.join(CONFIG_FILE),
+                    json!({ "touch": touch }).to_string(),
+                )
+                .unwrap();
+            },
+            || reading.load(Ordering::SeqCst),
+            "the config folder's change being read",
+        );
+        theme.stop();
+        assert!(
+            reading.load(Ordering::SeqCst),
+            "stopping waited for the folder's reader"
+        );
+        let _ = release.send(());
+        drop(theme.reconciling.lock());
+        theme.watch();
+        assert!(
+            theme.live_watcher().is_none(),
+            "a stopped theme watches nothing"
         );
     }
 
