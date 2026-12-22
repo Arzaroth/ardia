@@ -25,6 +25,8 @@ struct PermissionPromptHost {
 
 void InstallPermissionPrompts(PermissionPromptHost host);
 
+bool PermissionPromptWaits(content::WebContents* contents);
+
 void ResolvePermissionPrompt(const std::string& id,
                              const std::string& result,
                              bool remember);

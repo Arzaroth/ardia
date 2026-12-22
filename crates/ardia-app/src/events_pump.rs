@@ -1286,6 +1286,7 @@ impl AppCoordinator {
             }
             EngineEvent::WindowCloseCancelled { window } => self.on_close_cancelled(window),
             EngineEvent::WindowCanTakeTabs { .. } => self.mark_dirty(),
+            EngineEvent::TabLeavesPage { tab, back } => self.tab_left_page(tab, back),
             EngineEvent::ShowRequested { window, active } => {
                 let Some(window) = self.state_window(window) else {
                     return;

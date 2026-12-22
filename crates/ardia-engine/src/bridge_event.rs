@@ -196,6 +196,10 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             tab,
             panel: object(event, "panel"),
         },
+        "tabLeavesPage" => EngineEvent::TabLeavesPage {
+            tab: tab?,
+            back: flag(event, "back"),
+        },
         "extensionActionPopup" => EngineEvent::ExtensionActionPopup {
             tab,
             popup: object(event, "popup"),
@@ -674,6 +678,17 @@ mod tests {
                 title: "a.com/x".into()
             })
         );
+    }
+
+    #[test]
+    fn tab_leaving_a_page_names_its_tab_and_direction() {
+        for back in [true, false] {
+            assert_eq!(
+                decoded(json!({"event": "tabLeavesPage", "tab": 5, "back": back})),
+                Some(EngineEvent::TabLeavesPage { tab: tab(5), back })
+            );
+        }
+        assert_eq!(decoded(json!({"event": "tabLeavesPage"})), None);
     }
 
     #[test]

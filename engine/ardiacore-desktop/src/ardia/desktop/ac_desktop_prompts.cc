@@ -6,6 +6,7 @@
 
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/functional/bind.h"
+#include "base/no_destructor.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_autofill_prompts.h"
 #include "chrome/browser/ardia/ac_device_choosers.h"
@@ -21,6 +22,9 @@ extern AutofillBubbleHandler* (*g_ardia_linux_autofill_bubble_handler)(
 
 extern void (*g_ardia_linux_password_bubble_hidden)(
     content::WebContents* web_contents);
+
+extern bool (*g_ardia_linux_tab_leaves_page)(content::WebContents* source,
+                                             bool reverse);
 
 namespace ardia::desktop {
 
@@ -115,9 +119,31 @@ void InstallAutofill(const DesktopBridgeEventEmitter& emit) {
   autofill::g_ardia_linux_autofill_bubble_handler = &AutofillBubblesFor;
 }
 
+DesktopBridgeEventEmitter& TabEmitter() {
+  static base::NoDestructor<DesktopBridgeEventEmitter> emitter;
+  return *emitter;
+}
+
+bool TabLeavesPage(content::WebContents* contents, bool reverse) {
+  std::string key = contents ? KeyOf(contents) : std::string();
+  if (key.empty() ||
+      !(PermissionPromptWaits(contents) || DevicePromptWaits(contents) ||
+        PasswordPromptWaits(contents) || OpenAutofillPrompt(contents))) {
+    return false;
+  }
+  base::DictValue event;
+  event.Set("event", "tabLeavesPage");
+  event.Set("key", std::move(key));
+  event.Set("back", reverse);
+  TabEmitter().Run(std::move(event));
+  return true;
+}
+
 }
 
 void InstallDesktopPrompts(DesktopBridgeEventEmitter emit) {
+  TabEmitter() = emit;
+  g_ardia_linux_tab_leaves_page = &TabLeavesPage;
   InstallPermissions(emit);
   InstallDevices(emit);
   InstallPasswords(emit);

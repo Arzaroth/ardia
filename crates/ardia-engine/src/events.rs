@@ -36,6 +36,10 @@ pub enum EngineEvent {
         tab: Option<EngineTabId>,
         panel: Value,
     },
+    TabLeavesPage {
+        tab: EngineTabId,
+        back: bool,
+    },
     ExtensionActionPopup {
         tab: Option<EngineTabId>,
         popup: Value,
@@ -327,6 +331,7 @@ pub enum EngineEvent {
 
 mod coalesce;
 mod loss;
+mod prompts;
 
 use coalesce::CoalesceKey;
 
@@ -350,6 +355,7 @@ impl EngineEvent {
             | FullscreenChanged { tab, .. }
             | PasswordPrompt { tab, .. }
             | AutofillPrompt { tab, .. }
+            | TabLeavesPage { tab, .. }
             | TitleChanged { tab, .. }
             | ShownTitleChanged { tab, .. }
             | UrlChanged { tab, .. }
@@ -527,27 +533,6 @@ impl EngineEvent {
             frame_id: message.frame_id.clone(),
             id: asked.id,
         })
-    }
-
-    fn touches_prompts(&self) -> bool {
-        use EngineEvent::*;
-        matches!(
-            self,
-            PermissionRequested { .. }
-                | PermissionDismissed { .. }
-                | ExtensionInstallPrompt { .. }
-                | ExtensionInstallDismissed { .. }
-                | ExternalAppRequest { .. }
-                | DeviceChooser { .. }
-                | CastDialog { .. }
-                | ConfirmCloseWithDownloads { .. }
-                | TabOffered { .. }
-                | DocumentCommitted { .. }
-                | TabWillClose { .. }
-                | WindowClosed { .. }
-                | QuitCancelled
-                | WillShutDown
-        ) || matches!(self, MenuCommand { command, .. } if TERMINATE_COMMANDS.contains(&command.as_str()))
     }
 
     fn merge_into(self, older: EngineEvent) -> EngineEvent {

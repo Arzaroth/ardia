@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::counted::Counted;
+use ardia_ui::site::TabFromPage;
 
 use ardia_engine::{
     AutofillPrompt, BlockedPopup, EngineEvent, EngineTabId, PasswordPrompt, PermissionRequest,
@@ -109,6 +110,7 @@ pub fn autofill_kind(kind: &str) -> AutofillKind {
 #[derive(Clone, Debug, Default)]
 pub struct PromptBook {
     by_tab: HashMap<TabId, Vec<PromptEntry>>,
+    from_page: HashMap<TabId, TabFromPage>,
     requests: HashMap<String, (TabId, RequestKind)>,
     popups: HashMap<TabId, ardia_engine::recent::Recent<String, BlockedPopup, 20>>,
     others: Vec<(PromptKey, Counted<EngineEvent>)>,
@@ -270,6 +272,16 @@ impl PromptBook {
         changed
     }
 
+    pub fn note_tab_from_page(&mut self, tab: &TabId, back: bool) {
+        let count = self.tab_from_page(tab).map_or(1, |last| last.count + 1);
+        self.from_page
+            .insert(tab.clone(), TabFromPage { count, back });
+    }
+
+    pub fn tab_from_page(&self, tab: &TabId) -> Option<TabFromPage> {
+        self.from_page.get(tab).copied()
+    }
+
     pub fn clear_password(&mut self, tab: &TabId) -> bool {
         self.remove_where(tab, |entry| matches!(entry, PromptEntry::Password { .. }))
     }
@@ -387,6 +399,7 @@ impl PromptBook {
 
     pub fn forget_tab(&mut self, tab: &TabId) -> bool {
         self.popups.remove(tab);
+        self.from_page.remove(tab);
         self.requests.retain(|_, (owner, _)| owner != tab);
         self.by_tab.remove(tab).is_some()
     }
@@ -537,6 +550,21 @@ mod tests {
         assert_eq!(book.settle_request("p1"), Some(tab()));
         assert!(book.site_prompts(&tab()).is_empty());
         assert_eq!(book.settle_request("p1"), None);
+    }
+
+    #[test]
+    fn each_tab_from_the_page_counts_until_its_tab_is_forgotten() {
+        let mut book = PromptBook::default();
+        assert_eq!(book.tab_from_page(&tab()), None);
+        for (count, back) in [(1, false), (2, false), (3, true)] {
+            book.note_tab_from_page(&tab(), back);
+            assert_eq!(
+                book.tab_from_page(&tab()),
+                Some(TabFromPage { count, back })
+            );
+        }
+        book.forget_tab(&tab());
+        assert_eq!(book.tab_from_page(&tab()), None);
     }
 
     #[test]

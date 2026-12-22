@@ -1,0 +1,19 @@
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -957,9 +957,15 @@
+   chrome::ExecuteCommand(&*browser_, zoom_in ? IDC_ZOOM_PLUS : IDC_ZOOM_MINUS);
+ }
+ 
++extern bool (*g_ardia_linux_tab_leaves_page)(content::WebContents* source,
++                                             bool reverse);
++bool (*g_ardia_linux_tab_leaves_page)(content::WebContents* source,
++                                      bool reverse) = nullptr;
++
+ bool BrowserWebContentsDelegate::TakeFocus(content::WebContents* source,
+                                            bool reverse) {
+-  return false;
++  return g_ardia_linux_tab_leaves_page &&
++         g_ardia_linux_tab_leaves_page(source, reverse);
+ }
+ 
+ bool BrowserWebContentsDelegate::DidAddMessageToConsole(

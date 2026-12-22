@@ -1,5 +1,6 @@
 #include "chrome/browser/ardia/ac_password_prompts.h"
 
+#include <set>
 #include <utility>
 
 #include "ardia/core/ac_hooks.h"
@@ -50,6 +51,11 @@ const char* NameOf(State state) {
   }
 }
 
+std::set<const content::WebContents*>& Asking() {
+  static base::NoDestructor<std::set<const content::WebContents*>> asking;
+  return *asking;
+}
+
 bool Accepts(State state, std::string_view action) {
   if (action == "save" || action == "update") {
     return state == State::PENDING_PASSWORD_STATE ||
@@ -74,6 +80,11 @@ bool HandlePasswordBubble(content::WebContents* contents) {
   }
   base::WeakPtr<PasswordsModelDelegate> model = ModelFor(contents);
   model->OnBubbleShown();
+  if (Confirms(model->GetState())) {
+    Asking().erase(contents);
+  } else {
+    Asking().insert(contents);
+  }
   Host().tell.Run(contents, std::move(*prompt));
   if (model && Confirms(model->GetState())) {
     model->OnBubbleHidden();
@@ -94,12 +105,23 @@ void InstallPasswordPrompts(PasswordPromptHost host) {
   g_ardia_password_bubble = &HandlePasswordBubble;
 }
 
+bool PasswordPromptWaits(content::WebContents* contents) {
+  base::WeakPtr<PasswordsModelDelegate> model = ModelFor(contents);
+  return model && Asking().contains(contents) &&
+         (model->GetState() == State::PENDING_PASSWORD_STATE ||
+          model->GetState() == State::PENDING_PASSWORD_UPDATE_STATE);
+}
+
 void WithdrawPasswordPrompt(content::WebContents* contents) {
+  if (contents && contents->IsBeingDestroyed()) {
+    Asking().erase(contents);
+  }
   if (!contents || contents->IsBeingDestroyed() ||
       contents->GetVisibility() == content::Visibility::HIDDEN ||
       !Host().shows || !Host().shows.Run(contents)) {
     return;
   }
+  Asking().erase(contents);
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(
                      [](base::WeakPtr<PasswordsModelDelegate> model) {
@@ -160,6 +182,7 @@ void ResolvePasswordPrompt(content::WebContents* contents,
   if (!model || !Accepts(model->GetState(), action)) {
     return;
   }
+  Asking().erase(contents);
   if (action == "save" || action == "update") {
     const password_manager::PasswordForm& pending = model->GetPendingPassword();
     model->SavePassword(

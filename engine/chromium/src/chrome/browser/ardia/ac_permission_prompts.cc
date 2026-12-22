@@ -171,7 +171,9 @@ bool AnySystemPromptLeft(const std::vector<ContentSettingsType>& types) {
 class HostedPermissionPrompt : public permissions::PermissionPrompt {
  public:
   HostedPermissionPrompt(content::WebContents* contents, Delegate* delegate)
-      : delegate_(delegate), step_(StepOf(delegate)) {
+      : contents_(contents->GetWeakPtr()),
+        delegate_(delegate),
+        step_(StepOf(delegate)) {
     static int last_id = 0;
     id_ = "p" + base::NumberToString(++last_id);
     Prompts()[id_] = weak_factory_.GetWeakPtr();
@@ -194,6 +196,10 @@ class HostedPermissionPrompt : public permissions::PermissionPrompt {
     if (asked_host_ && !answered_) {
       Post(base::BindOnce(&TellDismissed, id_));
     }
+  }
+
+  bool WaitsFor(const content::WebContents* contents) const {
+    return asked_host_ && !answered_ && contents_.get() == contents;
   }
 
   void Resolve(const std::string& result, bool remember) {
@@ -325,6 +331,7 @@ class HostedPermissionPrompt : public permissions::PermissionPrompt {
     }
   }
 
+  const base::WeakPtr<content::WebContents> contents_;
   const raw_ptr<Delegate> delegate_;
   const Step step_;
   std::string id_;
@@ -467,6 +474,12 @@ void InstallPermissionPrompts(PermissionPromptHost host) {
   Host() = std::move(host);
   g_ardia_create_permission_prompt = &CreatePrompt;
   g_ardia_file_system_restore_prompt = &AskHostToRestoreFiles;
+}
+
+bool PermissionPromptWaits(content::WebContents* contents) {
+  return contents && std::ranges::any_of(Prompts(), [&](const auto& prompt) {
+           return prompt.second && prompt.second->WaitsFor(contents);
+         });
 }
 
 void ResolvePermissionPrompt(const std::string& id,

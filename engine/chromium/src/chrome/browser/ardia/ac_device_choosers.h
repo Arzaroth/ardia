@@ -28,6 +28,8 @@ void InstallDeviceChoosers(DeviceChooserHost host);
 
 void SelectDevice(int chooser_id, int option_id);
 
+bool DevicePromptWaits(content::WebContents* contents);
+
 void ActOnDeviceChooser(int chooser_id, std::string_view action);
 
 }

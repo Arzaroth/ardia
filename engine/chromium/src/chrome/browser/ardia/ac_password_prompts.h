@@ -28,6 +28,8 @@ void InstallPasswordPrompts(PasswordPromptHost host);
 
 void WithdrawPasswordPrompt(content::WebContents* contents);
 
+bool PasswordPromptWaits(content::WebContents* contents);
+
 std::optional<base::DictValue> OpenPasswordPrompt(
     content::WebContents* contents);
 

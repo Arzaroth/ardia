@@ -101,6 +101,10 @@ class HostedDeviceChooser : public Controller::View {
     }
   }
 
+  bool WaitsFor(const content::WebContents* contents) const {
+    return open_ && contents_.get() == contents;
+  }
+
   bool OffersHelp() const {
     return Host().offers_help && open_ && controller_->ShouldShowHelpButton();
   }
@@ -282,6 +286,12 @@ void SelectDevice(int chooser_id, int option_id) {
   if (HostedDeviceChooser* chooser = Find(chooser_id)) {
     chooser->Select(option_id);
   }
+}
+
+bool DevicePromptWaits(content::WebContents* contents) {
+  return contents && std::ranges::any_of(Live(), [&](const auto& chooser) {
+           return chooser.second->WaitsFor(contents);
+         });
 }
 
 void ActOnDeviceChooser(int chooser_id, std::string_view action) {

@@ -753,6 +753,7 @@ Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and `MAC_ONLY
 |---|---|---|
 | Lifecycle | `willShutDown`, `quitCancelled` (`started` is the app's own on desktop) | `WillShutDown`, `QuitCancelled` |
 | Permissions | `permissionRequest`, `permissionDismissed`, `mediaAccess` | `PermissionRequested`, `PermissionDismissed`, `MediaAccessChanged` |
+| Keyboard | `tabLeavesPage` (`back` for Shift+Tab; Linux and Windows, only while a permission, device, password or card prompt waits on the page) | `TabLeavesPage` |
 | Extensions | `extensionSidePanel`, `extensionActionPopup`, `extensionActionShortcut`, `extensionInstallPrompt`, `extensionInstallFailed` | the same names in `EngineEvent` |
 | Devices and cast | `deviceChooser`, `castDialog`, `castRoutes` | `DeviceChooser`, `CastDialog`, `CastRoutes` |
 | Prompts | `passwordPrompt`, `autofillPrompt`, `autofillSuggestions`, `externalApp`, `confirmCloseWithDownloads` | `PasswordPrompt…`, `AutofillPrompt…`, `AutofillSuggestionsShown`, `ExternalAppRequest`, `ConfirmCloseWithDownloads` |

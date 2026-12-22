@@ -482,6 +482,7 @@ a Windows build needs.
 | `chromium-linux-open-urls.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-thin-scroll-bars.patch` | applies (`linux,win`) | OS-neutral | `NativeTheme::SetArdiaLinuxThinScrollBars`, off unless the host calls it |
 | `chromium-linux-unhandled-key.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_linux_unhandled_key`, null until the host sets it |
+| `chromium-linux-tab-leaves-page.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_linux_tab_leaves_page`, null until the host sets it |
 | `chromium-linux-window-minimum-size.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_linux_minimum_size`, null until the host sets it |
 | `chromium-linux-frameless-utility-windows.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-window-state.patch` | left out (`linux`) | OS-neutral | Linux only |
