@@ -1,4 +1,4 @@
-use ardia_engine::{EXTENSION_ACTIVATION, EngineTabId, EngineWindowId};
+use ardia_engine::{EXTENSION_ACTIVATION, EngineTabId, EngineWindowId, QUESTION_ACTIVATION};
 use ardia_state::actions::Action;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, WindowId};
@@ -136,12 +136,15 @@ impl AppCoordinator {
         if reason == EXTENSION_ACTIVATION {
             ardia_telemetry::counts::count("extension_tab_activations");
         } else if let Some(window) = window {
-            if !self.store.read(|state| focused_already(state, &window)) {
+            let in_front = self.store.read(|state| focused_already(state, &window));
+            if !in_front {
                 self.dispatch_quietly(Action::FocusWindow {
                     window: window.clone(),
                 });
             }
-            self.effect(ShellEffect::FocusWindow { window });
+            if !in_front || reason != QUESTION_ACTIVATION {
+                self.effect(ShellEffect::FocusWindow { window });
+            }
         }
     }
 }

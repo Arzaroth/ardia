@@ -388,6 +388,24 @@ uint32_t FocusedX11Window() {
 #endif
 }
 
+bool X11WindowIsOnScreen(uint32_t window_xid) {
+  if (window_xid == 0) {
+    return false;
+  }
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
+  x11::Connection* connection = ActiveX11Connection();
+  if (!connection) {
+    return false;
+  }
+  auto attrs =
+      connection->GetWindowAttributes({static_cast<x11::Window>(window_xid)})
+          .Sync();
+  return attrs && attrs->map_state == x11::MapState::Viewable;
+#else
+  return false;
+#endif
+}
+
 std::optional<WindowGeometry> X11WindowGeometry(uint32_t window_xid) {
   if (window_xid == 0) {
     return std::nullopt;

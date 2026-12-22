@@ -442,7 +442,7 @@ Log("stop_fn_(now)", 'x', 1'000);
         flat = re.sub(r'\s+', ' ', emit[:emit.index(';')])
         self.assertIn('.Set("event", "activation")', flat)
         self.assertIn('.Set("key", observer->key())', flat)
-        self.assertIn('.Set("reason", pip ? "pictureInPicture" : "page")', flat)
+        self.assertIn('.Set("reason", pip ? "pictureInPicture" : AsksOnScreen(browser, active) ? "leave" : "page")', flat)
         self.assertNotIn('->Show(', present)
         self.assertNotIn('->Activate(', present)
         self.assertNotIn('hosted.shown', present)
@@ -779,6 +779,10 @@ int main() {
         self.assertLess(give.index('X11WindowIsDescendantOf(focused, parent)'), give.index('FocusX11PageWindow('))
         self.assertIn('BackgroundInstance()', give)
         self.assertIn('PageQuestionKeyboard page_question_keyboard_;', source)
+        asks = source[source.index('bool AsksOnScreen('):]
+        self.assertIn('X11WindowIsOnScreen(X11WindowOf(browser))', asks[:asks.index('\n  }\n')])
+        presents = source[source.index('bool PresentsHostedPage('):]
+        self.assertIn('? "leave"', presents[:presents.index('\n  }\n')])
 
     def test_closing_a_tab_runs_unload_handlers_without_prompt_and_wires_deadline_delete(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()

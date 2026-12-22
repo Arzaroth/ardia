@@ -136,6 +136,7 @@
 #include "components/find_in_page/find_types.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/prefs/pref_service.h"
@@ -299,6 +300,7 @@ using linux_app::X11WindowExists;
 using linux_app::X11WindowGeometry;
 using linux_app::X11WindowIsChildOf;
 using linux_app::X11WindowIsDescendantOf;
+using linux_app::X11WindowIsOnScreen;
 using linux_app::X11WindowOf;
 using linux_app::X11WindowOfNative;
 
@@ -1198,6 +1200,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return false;
   }
 
+  bool AsksOnScreen(Browser* browser, content::WebContents* contents) const {
+    javascript_dialogs::AppModalDialogController* question =
+        javascript_dialogs::AppModalDialogQueue::GetInstance()->active_dialog();
+    return question && question->web_contents() == contents &&
+           IsRunningOnX11() && X11WindowIsOnScreen(X11WindowOf(browser));
+  }
+
   bool PresentsHostedPage(BrowserWindowInterface* window, bool activate) {
     if (!activate || !window) {
       return false;
@@ -1217,7 +1226,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
         Emit("bridge", base::DictValue()
                            .Set("event", "activation")
                            .Set("key", observer->key())
-                           .Set("reason", pip ? "pictureInPicture" : "page"));
+                           .Set("reason", pip ? "pictureInPicture"
+                                          : AsksOnScreen(browser, active)
+                                              ? "leave"
+                                              : "page"));
       }
       return true;
     }

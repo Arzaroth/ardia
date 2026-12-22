@@ -28,7 +28,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-pub use bridge_event::LinkActivation;
+pub use bridge_event::{LinkActivation, QUESTION_ACTIVATION};
 pub use capture::{CaptureArea, CaptureFrame, CapturedImage};
 pub use commands::{
     EngineQuery, GlobalCommand, ProfileCommand, TabAction, TabCommand, WindowCommand,
