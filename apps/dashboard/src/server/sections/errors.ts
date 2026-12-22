@@ -3,7 +3,8 @@ import { UTC } from "../../lib/zone";
 import { num, query, str } from "../clickhouse";
 import { buildVersions } from "../build-versions";
 import { frameNames } from "../frame-symbols";
-import { frameName, imageUuids } from "../../lib/native-frames";
+import { versionThatRan } from "../../lib/crash-version";
+import { frameName } from "../../lib/native-frames";
 import { frameLines, framesOf } from "./error-frames";
 import { memoryCauses } from "./memory-causes";
 import { classifyNoise } from "../noise";
@@ -62,7 +63,6 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
 
   const historyByKey = new Map(history.map((r) => [`${str(r[0])}|${str(r[1])}|${str(r[2])}`, { total: num(r[3]), firstSeen: num(r[4]), lastSeen: num(r[5]) }]));
   type Row = { id: string; at: number; where: Where; person: string; type: string; message: string; version: string; reported: string; list: string; ua: string; url: string; platform: string; level: string; crashSignal: string; images: string };
-  const ranVersion = (images: string) => builds.get(imageUuids(images).get("Ardia") ?? "");
   const rows: Row[] = recent.map((r) => ({
     id: str(r[0]),
     at: num(r[1]),
@@ -70,8 +70,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
     person: str(r[3]),
     type: str(r[4]),
     message: str(r[5]),
-    version: ranVersion(str(r[13])) ?? str(r[6]),
-    reported: str(r[6]),
+    ...versionThatRan(builds, str(r[13]), str(r[6])),
     list: str(r[7]),
     ua: str(r[8]),
     url: str(r[9]),
@@ -117,7 +116,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
       firstSeen: past?.firstSeen ?? Math.min(...list.map((r) => r.at)),
       lastSeen: past?.lastSeen ?? head.at,
       versions: [...versions].map(([version, count]) => ({ version, count })).sort((a, b) => b.count - a.count),
-      recent: list.slice(0, 8).map((r) => ({ id: r.id, at: r.at, person: r.person, version: r.version, reported: r.reported === r.version ? "" : r.reported, url: r.url, platform: r.platform, level: r.level, crashSignal: r.crashSignal, stack: stacks.get(r.id) ?? framesOf(r.list, r.images) })),
+      recent: list.slice(0, 8).map((r) => ({ id: r.id, at: r.at, person: r.person, version: r.version, reported: r.reported, url: r.url, platform: r.platform, level: r.level, crashSignal: r.crashSignal, stack: stacks.get(r.id) ?? framesOf(r.list, r.images) })),
     };
   });
   const names = await frameNames(out.flatMap((g) => g.recent.flatMap((o) => o.stack.flatMap((f) => (f.native ? [f.native] : [])))), signal);

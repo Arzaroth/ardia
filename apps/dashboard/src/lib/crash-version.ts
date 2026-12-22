@@ -1,3 +1,5 @@
+import { imageUuids } from "./native-frames.ts";
+
 export const UNKNOWN_VERSION = "unknown";
 
 export const CRASHED_VERSION_SQL = `multiIf(LogAttributes['crashed_version'] != '', LogAttributes['crashed_version'], LogAttributes['source'] = 'native_crash', '${UNKNOWN_VERSION}', toString(AppVersion))`;
@@ -17,4 +19,9 @@ export function crashedVersionSql(builds: BuildVersions): string {
   if (!builds.size) return CRASHED_VERSION_SQL;
   const list = (values: Iterable<string>) => `[${[...values].map((value) => `'${value}'`).join(", ")}]`;
   return `transform(${appBuildSql("crash_images")}, ${list(builds.keys())}, ${list(builds.values())}, ${CRASHED_VERSION_SQL})`;
+}
+
+export function versionThatRan(builds: BuildVersions, imagesJson: string, label: string): { version: string; reported: string } {
+  const version = builds.get(imageUuids(imagesJson).get("Ardia") ?? "") ?? label;
+  return { version, reported: version === label ? "" : label };
 }

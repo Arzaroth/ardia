@@ -147,6 +147,15 @@ test("a crash belongs to the version that crashed, and rates count everyone seen
   assert.ok(crashed.includes(`SELECT ${version} AS build`) && crashed.includes(`WHERE ${rows}`), "whoever counts as crashed on a build is one of its people");
 });
 
+test("crashes and the people who had them are both picked and named by build ID", () => {
+  const builds = new Map([["a12873d9-0b4f-311a-8f79-151809b3966a", "0.2.53-nightly.2"]]);
+  for (const sql of [crashesSql, peopleSql]) {
+    const byBuild = sql(["0.2.53-nightly.3"], 24, builds);
+    assert.equal(byBuild.split("transform(").length, 3, "named and picked");
+    assert.match(byBuild, /AND transform\(.*\) IN \('0\.2\.53-nightly\.3'\)/);
+  }
+});
+
 test("a crash whose report names a newer version counts for the build that ran, and says so", async () => {
   const [now, was, id] = ["0.2.53-nightly.3", "0.2.53-nightly.2", "a12873d9-0b4f-311a-8f79-151809b3966a"];
   const asked = [];
