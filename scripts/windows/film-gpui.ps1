@@ -60,6 +60,27 @@ public static class FilmInput {
   public static string List(uint pid) { var text = ""; foreach (var h in Tops(pid)) { uint p; uint thread = GetWindowThreadProcessId(h, out p); IntPtr r; bool answers = SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 2000, out r) != IntPtr.Zero; text += "\n      " + h.ToInt64().ToString("X") + " " + Name(h) + (IsWindowEnabled(h) ? "" : " DISABLED") + (answers ? "" : " DOES NOT ANSWER") + (IsHungAppWindow(h) ? " HUNG" : "") + " thread " + thread + " owner " + GetWindow(h, 4).ToInt64().ToString("X"); } return text; }
   public static string Close(uint pid, string title) { foreach (var h in Tops(pid)) if (Name(h).Contains(title)) { PostMessageW(h, 0x10, IntPtr.Zero, IntPtr.Zero); return "WM_CLOSE to " + Name(h); } return "no window called " + title; }
   public static string Focus() { var info = new GUI(); info.size = Marshal.SizeOf(typeof(GUI)); GetGUIThreadInfo(0, ref info); return "front " + Name(GetForegroundWindow()) + ", active " + Name(info.active) + ", keyboard " + Name(info.focus) + ", menu mode " + ((info.flags & 4) != 0); }
+  static System.Collections.Generic.List<IntPtr> Every(uint wanted) { var all = new System.Collections.Generic.List<IntPtr>(); EnumWindows((h, l) => { uint owner; GetWindowThreadProcessId(h, out owner); if (owner == wanted) all.Add(h); return true; }, IntPtr.Zero); return all; }
+  public static string EndSession(uint pid, bool browserFirst) {
+    var windows = Every(pid); var text = windows.Count + " windows"; IntPtr r; var logoff = new IntPtr(unchecked((int)0x80000000));
+    if (browserFirst) windows.Sort((a, b) => Name(b).Contains("Gpui").CompareTo(Name(a).Contains("Gpui")));
+    foreach (var h in windows) { var name = Name(h); if (SendMessageTimeoutW(h, 0x11, IntPtr.Zero, logoff, 2, 5000, out r) == IntPtr.Zero) text += "\n      no answer to the question from " + name + " (" + Marshal.GetLastWin32Error() + ")"; else if (r == IntPtr.Zero) text += "\n      REFUSED by " + name; }
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    foreach (var h in windows) { var name = Name(h); var at = watch.ElapsedMilliseconds; bool ok = SendMessageTimeoutW(h, 0x16, new IntPtr(1), logoff, 2, 5000, out r) != IntPtr.Zero; if (!ok || watch.ElapsedMilliseconds - at > 20) text += "\n      " + name + (ok ? " answered" : " did not answer (" + Marshal.GetLastWin32Error() + ")") + " after " + (watch.ElapsedMilliseconds - at) + " ms"; }
+    return text + "\n      all told in " + watch.ElapsedMilliseconds + " ms";
+  }
+  [StructLayout(LayoutKind.Sequential)] struct RMPROCESS { public uint pid; public System.Runtime.InteropServices.ComTypes.FILETIME start; }
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint session, int flags, StringBuilder key);
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint session, uint files, string[] names, uint processes, RMPROCESS[] list, uint services, string[] serviceNames);
+  [DllImport("rstrtmgr.dll")] static extern int RmShutdown(uint session, uint flags, IntPtr progress);
+  [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
+  public static string RestartManager(uint pid, long started) {
+    uint session; var key = new StringBuilder(64); int code = RmStartSession(out session, 0, key); if (code != 0) return "no restart session: " + code;
+    var one = new RMPROCESS { pid = pid }; one.start.dwLowDateTime = (int)(started & 0xffffffff); one.start.dwHighDateTime = (int)(started >> 32);
+    int added = RmRegisterResources(session, 0, null, 1, new[] { one }, 0, null); var watch = System.Diagnostics.Stopwatch.StartNew();
+    int ended = RmShutdown(session, 0, IntPtr.Zero); RmEndSession(session);
+    return "Restart Manager: register " + added + ", shutdown " + ended + " after " + watch.ElapsedMilliseconds + " ms";
+  }
   public static void Front(IntPtr hwnd) { SetForegroundWindow(hwnd); }
   static void Send(INPUT input) { if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput was refused: " + Marshal.GetLastWin32Error()); Thread.Sleep(30); }
   static void Vk(ushort vk, bool up) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wVk = vk, dwFlags = up ? 2u : 0u }; Send(i); }
@@ -166,11 +187,10 @@ function Shot([string]$name) {
   $bitmap.Save((Join-Path $outRoot "$name.png")); $bitmap.Dispose()
 }
 
-$recorder = $null
-$failure = $null
-try {
-  $env:ARDIA_DATA_DIR = $dataDir; $env:RUST_LOG = "info"; $env:RUST_BACKTRACE = "1"
-  $script:proc = Start-Process $exe -ArgumentList "--no-onboarding" -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput (Join-Path $outRoot "stdout.log") -RedirectStandardError (Join-Path $outRoot "stderr.log") -PassThru
+$script:launch = 0
+function Start-Ardia {
+  $script:launch += 1
+  $script:proc = Start-Process $exe -ArgumentList "--no-onboarding" -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput (Join-Path $outRoot "stdout-$script:launch.log") -RedirectStandardError (Join-Path $outRoot "stderr-$script:launch.log") -PassThru
   $null = $script:proc.Handle
   Say "starting"
   Connect-Control
@@ -178,10 +198,16 @@ try {
   $deadline = (Get-Date).AddSeconds(40)
   do { $status = (Ask "status" @{}).result; Rest 250 } while (-not ($status.started -and $status.windows -ge 1) -and (Get-Date) -lt $deadline)
   $rect = New-Object FilmInput+RECT
-  $window = [FilmInput]::Window($script:proc.Id, [ref]$rect)
-  if ($window -eq [IntPtr]::Zero) { throw "Ardia shows no window on this desktop" }
-  [FilmInput]::Front($window)
-  Say "window $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom) on a $($screen.Width)x$($screen.Height) desktop, in front: $([FilmInput]::GetForegroundWindow() -eq $window)"
+  $script:window = [FilmInput]::Window($script:proc.Id, [ref]$rect)
+  if ($script:window -eq [IntPtr]::Zero) { throw "Ardia shows no window on this desktop" }
+  [FilmInput]::Front($script:window)
+  Say "window $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom) on a $($screen.Width)x$($screen.Height) desktop, in front: $([FilmInput]::GetForegroundWindow() -eq $script:window)"
+}
+$recorder = $null
+$failure = $null
+try {
+  $env:ARDIA_DATA_DIR = $dataDir; $env:RUST_LOG = "info"; $env:RUST_BACKTRACE = "1"
+  Start-Ardia
   Rest 2500
   $start = New-Object System.Diagnostics.ProcessStartInfo "ffmpeg", "-hide_banner -loglevel warning -y -f gdigrab -framerate 30 -draw_mouse 1 -i desktop -c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p `"$(Join-Path $outRoot "$Side.mp4")`""
   $start.UseShellExecute = $false; $start.RedirectStandardInput = $true
@@ -205,7 +231,27 @@ try {
         New-Item -ItemType Directory -Force C:\ardia-pages | Out-Null
         foreach ($name in "First", "Second", "Third") { Set-Content "C:\ardia-pages\$($name.ToLower()).html" "<title>$name file</title><h1>$name file</h1><p>Opened from this computer.</p>" }
       }
-      "editor" { Start-Process notepad.exe; Rest 3000; [FilmInput]::Front($window); Rest 1500 }
+      "tabs" { Say "$rest  ->  $(@((Ask "tabs.list" @{}).result | ForEach-Object { $_.url }) -join ' ')" }
+      "end" {
+        $process = [uint32]$script:proc.Id; $began = Get-Date
+        $told = switch ($rest) {
+          "taskkill" { & taskkill.exe /PID $process 2>&1; $script:proc.WaitForExit(12000) }
+          "signout" { [FilmInput]::EndSession($process, $false); if (-not $script:proc.HasExited) { "still there when everyone had been told, so it is ended now"; $script:proc.Kill($true) } else { "it had ended by itself" } }
+          "signout-browser-first" { [FilmInput]::EndSession($process, $true); if (-not $script:proc.HasExited) { "still there when everyone had been told, so it is ended now"; $script:proc.Kill($true) } else { "it had ended by itself" } }
+          "restart-manager" { [FilmInput]::RestartManager($process, $script:proc.StartTime.ToFileTime()); $script:proc.WaitForExit(12000) }
+          "kill" { $script:proc.Kill($true) }
+          "close" { [FilmInput]::Close($process, "New Tab"); $script:proc.WaitForExit(12000) }
+        }
+        Say "END $rest  ->  $($told -join "`n      ")`n      $(State), $([int]((Get-Date) - $began).TotalMilliseconds) ms$(if (-not $script:proc.HasExited) { [FilmInput]::List($process) })"
+      }
+      "start" {
+        if (-not $script:proc.HasExited) { Say "had to end it by force"; $script:proc.Kill($true) }
+        if ($script:pipe) { $script:pipe.Dispose() }
+        Get-Process Ardia*, chrome* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Rest 1500
+        Start-Ardia
+      }
+      "editor" { Start-Process notepad.exe; Rest 3000; [FilmInput]::Front($script:window); Rest 1500 }
       "hold" { $chord, $seconds = $rest -split "\s+", 2; [FilmInput]::Hold((Keys $chord), [int]([double]$seconds * 1000)); Rest 150 }
       "click" { $at, $button = $rest -split "\s+", 2; $x, $y = $at -split ","; [FilmInput]::Click([int]$x, [int]$y, $button); Rest 150 }
       "control" { $method, $json = $rest -split "\s+", 2; $reply = Ask $method ($json | ConvertFrom-Json -AsHashtable); Say "$method $json  ->  $(if ($reply.error) { "$($reply.error.code): $($reply.error.message)" } else { $reply.result | ConvertTo-Json -Depth 4 -Compress })" }
