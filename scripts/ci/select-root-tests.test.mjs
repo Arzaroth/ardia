@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty } from "./select-root-tests.mjs";
-import { skipExpected, skippedTests } from "./test-skips.mjs";
+import { skipExpected } from "./test-skips.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 
 const YAML = requirePackage("yaml");
@@ -364,8 +364,8 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   const cwd = mkdtempSync(join(tmpdir(), "checks-skips-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  const run = (skip, env = {}) => {
-    writeFileSync(join(cwd, "a.test.mjs"), `import { describe, test } from "node:test"; test("ran", () => {}); describe("group", () => { test("held back", { skip: ${JSON.stringify(skip)} }, () => {}); });`);
+  const run = (skip, env = {}, name = "held back") => {
+    writeFileSync(join(cwd, "a.test.mjs"), `import { describe, test } from "node:test"; test("ran", () => {}); describe("group", () => { test(${JSON.stringify(name)}, { skip: ${JSON.stringify(skip)} }, () => {}); });`);
     const { status, stdout, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ...env }, encoding: "utf8" });
     return { status, printed: stdout.match(/^  SKIP .*$/m)?.[0], error: stderr.match(/^::error .*$/m)?.[0] ?? "" };
   };
@@ -375,8 +375,11 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.match(inCi.error, /file=a\.test\.mjs::"held back" didn't run in CI: no browser/);
   assert.equal(run(true, { CI: "true" }).status, 1, "a skip without a reason fails too");
   assert.equal(run("no v* tags in this clone", { CI: "true" }).status, 0);
-  assert.deepEqual(skippedTests("  ﹣ held back (0.1ms) # download failed (1ms) # needs lld-link\n"), [{ name: "held back", reason: "download failed (1ms) # needs lld-link" }]);
-  assert.equal(skipExpected("download failed (1ms) # needs lld-link", "linux"), false, "a listed reason inside another one doesn't count");
+  for (const [name, reason] of [["held back", "download failed (1ms) # needs lld-link"], ["case (1ms) # needs codesign", "download failed"]]) {
+    const { status, printed } = run(reason, { CI: "true" }, name);
+    assert.deepEqual({ status, printed }, { status: 1, printed: `  SKIP ${name}: ${reason}` });
+  }
+  assert.equal(skipExpected("needs a browser. Download failed (the Linux workflow installs them)", "linux"), false);
   assert.equal(skipExpected("needs codesign", "linux"), true);
   assert.equal(skipExpected("needs codesign", "darwin"), false, "a Mac has it");
 });
