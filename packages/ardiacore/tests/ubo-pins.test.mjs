@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { OfflineError, patchedUblock } from "../../../scripts/lib/ublock-pinned.mjs";
+import { OfflineError, patchedUblock, verifiedZip } from "../../../scripts/lib/ublock-pinned.mjs";
 
 const SCRIPTS = {
   ardiacore: fileURLToPath(new URL("../scripts/ubo.sh", import.meta.url)),
