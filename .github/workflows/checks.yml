@@ -127,6 +127,7 @@ jobs:
           sparse-checkout: |
             /package.json
             /scripts/ci/select-root-tests.mjs
+            /scripts/ci/test-skips.mjs
             /scripts/lint-pipefail-readers.mjs
             /extras/raycast-ardia/src/scripts.test.ts
             /scripts/**/*.test.mjs
