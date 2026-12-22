@@ -51,6 +51,14 @@ public static class FilmInput {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder text, int max);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder text, int max);
   static string Name(IntPtr h) { var c = new StringBuilder(200); var t = new StringBuilder(200); GetClassNameW(h, c, 200); GetWindowTextW(h, t, 200); return h == IntPtr.Zero ? "none" : c + " \"" + t + "\""; }
+  [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint what);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint message, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint message, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+  static System.Collections.Generic.List<IntPtr> Tops(uint wanted) { var all = new System.Collections.Generic.List<IntPtr>(); EnumWindows((h, l) => { uint owner; GetWindowThreadProcessId(h, out owner); if (owner == wanted && IsWindowVisible(h)) all.Add(h); return true; }, IntPtr.Zero); return all; }
+  public static string List(uint pid) { var text = ""; foreach (var h in Tops(pid)) { uint p; uint thread = GetWindowThreadProcessId(h, out p); IntPtr r; bool answers = SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 2000, out r) != IntPtr.Zero; text += "\n      " + h.ToInt64().ToString("X") + " " + Name(h) + (IsWindowEnabled(h) ? "" : " DISABLED") + (answers ? "" : " DOES NOT ANSWER") + (IsHungAppWindow(h) ? " HUNG" : "") + " thread " + thread + " owner " + GetWindow(h, 4).ToInt64().ToString("X"); } return text; }
+  public static string Close(uint pid, string title) { foreach (var h in Tops(pid)) if (Name(h).Contains(title)) { PostMessageW(h, 0x10, IntPtr.Zero, IntPtr.Zero); return "WM_CLOSE to " + Name(h); } return "no window called " + title; }
   public static string Focus() { var info = new GUI(); info.size = Marshal.SizeOf(typeof(GUI)); GetGUIThreadInfo(0, ref info); return "front " + Name(GetForegroundWindow()) + ", active " + Name(info.active) + ", keyboard " + Name(info.focus) + ", menu mode " + ((info.flags & 4) != 0); }
   public static void Front(IntPtr hwnd) { SetForegroundWindow(hwnd); }
   static void Send(INPUT input) { if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput was refused: " + Marshal.GetLastWin32Error()); Thread.Sleep(30); }
@@ -90,6 +98,21 @@ $note.Show()
 function Say([string]$text) {
   $label.Text = "  $($Side.ToUpper()) $($build.sha.Substring(0, 10))   $text"
   $log.Add($text); Write-Host "[$Side] $text"; Rest 50
+}
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Press([string]$name) {
+  $mine = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ProcessIdProperty), $script:proc.Id
+  $button = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty), ([System.Windows.Automation.ControlType]::Button)
+  $names = @()
+  foreach ($top in [System.Windows.Automation.AutomationElement]::RootElement.FindAll("Children", $mine)) {
+    foreach ($item in $top.FindAll("Descendants", $button)) {
+      if ($item.Current.Name -like $name) {
+        try { $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return "pressed '$($item.Current.Name)' in '$($top.Current.Name)'" } catch { return "found '$($item.Current.Name)' but: $_" }
+      }
+      $names += $item.Current.Name
+    }
+  }
+  "no button like that; there are: $(($names | Select-Object -Unique) -join ' | ')"
 }
 function State { if ($script:proc.HasExited) { "Ardia closed by itself (exit code 0x{0:X8})" -f $script:proc.ExitCode } else { "Ardia is still running" } }
 
@@ -173,6 +196,10 @@ try {
       "open" { $reply = Ask "new_tab" @{ url = $rest }; if ($reply.error) { throw $reply.error.message } }
       "key" { [FilmInput]::Chord((Keys $rest)); Rest 150 }
       "type" { [FilmInput]::Text($rest); Rest 150 }
+      "windows" { Say "$rest  ->  $(State)$([FilmInput]::List([uint32]$script:proc.Id))" }
+      "closewindow" { Say ([FilmInput]::Close([uint32]$script:proc.Id, $rest)) }
+      "endtask" { Say "taskkill  ->  $(& taskkill.exe /PID $script:proc.Id 2>&1)" }
+      "press" { Say "press $rest  ->  $(Press $rest)" }
       "focus" { Say "$rest  ->  $([FilmInput]::Focus())" }
       "editor" { Start-Process notepad.exe; Rest 3000; [FilmInput]::Front($window); Rest 1500 }
       "hold" { $chord, $seconds = $rest -split "\s+", 2; [FilmInput]::Hold((Keys $chord), [int]([double]$seconds * 1000)); Rest 150 }
