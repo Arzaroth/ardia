@@ -180,6 +180,25 @@ pub(super) fn shoot_the_open_links_in_apps_row_in_settings() {
 }
 
 pub(super) fn shoot_the_import_window_for_a_browser_without_data() {
+    shoot_the_import_window("import-missing-data", Vec::new());
+}
+
+pub(super) fn shoot_the_import_window_for_a_browser_that_does_not_answer() {
+    use ardia_ui::host_data::UnreadReason;
+    for (name, reason) in [
+        ("import-no-answer", UnreadReason::NoAnswer),
+        ("import-could-not-read", UnreadReason::Failed),
+    ] {
+        let unread = ardia_ui::host_data::UnreadBrowser {
+            id: "helium".into(),
+            name: "Helium".into(),
+            reason,
+        };
+        shoot_the_import_window(name, vec![unread]);
+    }
+}
+
+fn shoot_the_import_window(name: &str, unread: Vec<ardia_ui::host_data::UnreadBrowser>) {
     let listed = |id: &str, name: &str| ardia_ui::host_data::ImportBrowser {
         id: id.into(),
         name: name.into(),
@@ -210,6 +229,7 @@ pub(super) fn shoot_the_import_window_for_a_browser_without_data() {
             listed("arc", "Arc"),
             listed("firefox", "Firefox"),
         ]));
+        host.set_unread_browsers(unread.clone());
         let shared: Arc<dyn UiHost> = host.clone();
         let handle = cx
             .update(|cx| {
@@ -224,15 +244,8 @@ pub(super) fn shoot_the_import_window_for_a_browser_without_data() {
             handle,
         };
         shot.settle();
-        shot.save(
-            if dark {
-                "import-missing-data-dark"
-            } else {
-                "import-missing-data-light"
-            },
-            0,
-            600,
-        );
+        let look = if dark { "dark" } else { "light" };
+        shot.save(&format!("{name}-{look}"), 0, 600);
     }
 }
 

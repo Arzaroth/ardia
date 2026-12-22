@@ -207,3 +207,16 @@ fn a_linked_folder_never_lists_the_same_profile_twice() {
     .unwrap();
     assert_eq!(found(home.path()), only("zen", "a.default"));
 }
+
+#[cfg(unix)]
+#[test]
+fn two_browsers_that_share_one_folder_list_its_profiles_once() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let zen = home.path().join(".config/zen");
+    used(&zen, "a.default", 100);
+    let firefox = home.path().join(".mozilla/firefox");
+    std::fs::create_dir_all(firefox.parent().unwrap()).unwrap();
+    symlink(&zen, &firefox).unwrap();
+    assert_eq!(found(home.path()), only("firefox", "a.default"));
+}

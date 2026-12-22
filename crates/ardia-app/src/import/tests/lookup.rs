@@ -3,7 +3,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ardia_ui::UiHost as _;
-use ardia_ui::host_data::{HostTopics, ImportBrowser, UnreadReason};
+use ardia_ui::host_data::{HostTopics, ImportBrowser, ImportBrowserProfile, UnreadReason};
 use parking_lot::Mutex;
 
 use super::super::lookup::{Heard, Look, Waits, refresh_with};
@@ -109,6 +109,44 @@ fn browsers_that_answer_quickly_are_listed_together_and_in_order() {
     assert_eq!(ids(&app).unwrap(), ["chrome", "arc", "zen"]);
     assert!(unread(&app).is_empty());
     assert_eq!(times.load(Ordering::SeqCst), 1, "the window draws once");
+}
+
+#[test]
+fn a_profile_that_two_browsers_name_is_listed_once_in_the_fixed_order() {
+    let app = crate::import_run::cases::coordinator(|_| {});
+    let home = tempfile::tempdir().unwrap();
+    let folder = |name: &str| {
+        let folder = home.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.to_string_lossy().into_owned()
+    };
+    let (shared, own) = (folder("shared"), folder("own"));
+    let profile = |path: &str, kind: &str| ImportBrowserProfile {
+        id: path.to_owned(),
+        path: path.to_owned(),
+        kinds: vec![kind.to_owned()],
+        ..ImportBrowserProfile::default()
+    };
+    let look = Look::StandIn(Arc::new(move |browser: &BrowserDefinition| {
+        let profiles = match browser.id {
+            "firefox" => vec![profile(&shared, "history")],
+            "zen" => vec![profile(&shared, "history"), profile(&own, "bookmarks")],
+            _ => return None,
+        };
+        Some(ImportBrowser {
+            profiles,
+            kinds: vec!["history".to_owned(), "bookmarks".to_owned()],
+            ..listed(browser)
+        })
+    }));
+    refresh_with(&app, &look, &HandClock::default().waits());
+    until(&app, "the list", || ids(&app).is_some());
+    let browsers = app.import_browsers().unwrap();
+    assert_eq!(ids(&app).unwrap(), ["firefox", "zen"]);
+    assert!(browsers[0].profiles[0].path.ends_with("shared"));
+    assert_eq!(browsers[1].profiles.len(), 1);
+    assert!(browsers[1].profiles[0].path.ends_with("own"));
+    assert_eq!(browsers[1].kinds, ["bookmarks"]);
 }
 
 #[test]

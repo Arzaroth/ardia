@@ -406,10 +406,66 @@ pub(super) fn detect_browsers_at(
     places: &Places,
     installed: &dyn Fn(&[&str]) -> bool,
 ) -> Vec<ImportBrowser> {
-    BROWSERS
-        .iter()
-        .filter_map(|definition| detect_browser(definition, places, installed))
+    each_profile_once(BROWSERS.iter().filter_map(|definition| {
+        detect_browser(definition, places, installed).map(|browser| Listed::of(definition, browser))
+    }))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Listed {
+    browser: ImportBrowser,
+    real_folders: Vec<Option<PathBuf>>,
+}
+
+impl Listed {
+    pub(super) fn of(definition: &BrowserDefinition, browser: ImportBrowser) -> Self {
+        let real_folders = browser
+            .profiles
+            .iter()
+            .map(|profile| {
+                (definition.family == Family::Firefox)
+                    .then(|| Path::new(&profile.path).canonicalize().ok())
+                    .flatten()
+            })
+            .collect();
+        Listed {
+            browser,
+            real_folders,
+        }
+    }
+}
+
+pub(super) fn each_profile_once(listed: impl Iterator<Item = Listed>) -> Vec<ImportBrowser> {
+    let mut seen = std::collections::HashSet::new();
+    listed
+        .filter_map(|listed| {
+            let Listed {
+                mut browser,
+                real_folders,
+            } = listed;
+            let before = browser.profiles.len();
+            let mut folders = real_folders.into_iter();
+            browser.profiles.retain(|_| {
+                folders
+                    .next()
+                    .flatten()
+                    .is_none_or(|folder| seen.insert(folder))
+            });
+            if browser.profiles.len() == before {
+                return Some(browser);
+            }
+            browser.kinds = kinds_of(&browser.profiles);
+            (!browser.profiles.is_empty()).then_some(browser)
+        })
         .collect()
+}
+
+fn kinds_of(profiles: &[ImportBrowserProfile]) -> Vec<String> {
+    let mut kinds: Vec<String> = Vec::new();
+    for kind in profiles.iter().flat_map(|profile| &profile.kinds) {
+        add_kind(&mut kinds, kind);
+    }
+    kinds
 }
 
 pub(super) fn detect_browser(
@@ -425,17 +481,7 @@ pub(super) fn detect_browser(
             }
             Vec::new()
         }
-        Family::Firefox => {
-            let mut listed = std::collections::HashSet::new();
-            let mut found = firefox_profiles(definition, &definition.data_dir_in(places)?);
-            found.retain(|profile| {
-                Path::new(&profile.path)
-                    .canonicalize()
-                    .ok()
-                    .is_none_or(|real| listed.insert(real))
-            });
-            found
-        }
+        Family::Firefox => firefox_profiles(definition, &definition.data_dir_in(places)?),
         Family::Chromium | Family::Arc => {
             let root = definition.data_dir_in(places)?;
             let mut found = chromium_profiles(definition, &root);
@@ -480,13 +526,7 @@ pub(super) fn detect_browser(
     let kinds = if definition.family == Family::Safari {
         SAFARI_KINDS.iter().map(|k| (*k).to_owned()).collect()
     } else {
-        let mut kinds: Vec<String> = Vec::new();
-        for profile in &profiles {
-            for kind in &profile.kinds {
-                add_kind(&mut kinds, kind);
-            }
-        }
-        kinds
+        kinds_of(&profiles)
     };
     Some(ImportBrowser {
         id: definition.id.to_owned(),

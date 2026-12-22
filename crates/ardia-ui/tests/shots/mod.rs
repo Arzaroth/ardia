@@ -544,6 +544,10 @@ pub fn main() {
             settings::shoot_the_import_window_for_a_browser_without_data,
         ),
         (
+            "import-no-answer",
+            settings::shoot_the_import_window_for_a_browser_that_does_not_answer,
+        ),
+        (
             "on-launch-settings",
             settings::shoot_the_on_launch_choices_in_settings,
         ),

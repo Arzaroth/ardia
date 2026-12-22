@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use ardia_ui::host_data::{HostTopics, ImportBrowser, UnreadBrowser, UnreadReason};
 
-use super::{BROWSERS, BrowserDefinition, Places, detect_browser, is_installed, user_home};
+use super::discovery::{Listed, detect_browser, each_profile_once, is_installed};
+use super::{BROWSERS, BrowserDefinition, Places, user_home};
 use crate::coordinator::AppCoordinator;
 
 #[cfg(test)]
@@ -25,14 +26,15 @@ pub(super) enum Look {
 }
 
 impl Look {
-    fn at(&self, browser: &BrowserDefinition) -> Option<ImportBrowser> {
-        match self {
+    fn at(&self, browser: &BrowserDefinition) -> Option<Listed> {
+        let found = match self {
             Look::Home(home) => {
                 detect_browser(browser, &Places::current(home.as_deref()?), &is_installed)
             }
             #[cfg(test)]
             Look::StandIn(look) => look(browser),
-        }
+        };
+        found.map(|found| Listed::of(browser, found))
     }
 }
 
@@ -83,7 +85,7 @@ pub(super) enum Answer {
     #[default]
     Unknown,
     NothingThere,
-    Found(Box<ImportBrowser>),
+    Found(Box<Listed>),
     Failed,
 }
 
@@ -153,13 +155,14 @@ impl Lookups {
 
     pub fn found(&self) -> Option<Vec<ImportBrowser>> {
         self.shown.then(|| {
-            self.each
-                .values()
-                .filter_map(|lookup| match &lookup.answer {
-                    Answer::Found(browser) => Some((**browser).clone()),
-                    Answer::Unknown | Answer::NothingThere | Answer::Failed => None,
-                })
-                .collect()
+            each_profile_once(
+                self.each
+                    .values()
+                    .filter_map(|lookup| match &lookup.answer {
+                        Answer::Found(listed) => Some((**listed).clone()),
+                        Answer::Unknown | Answer::NothingThere | Answer::Failed => None,
+                    }),
+            )
         })
     }
 
