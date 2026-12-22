@@ -5845,6 +5845,71 @@ mod tests {
     }
 
     #[test]
+    fn mac_page_option_shortcut_waits_for_the_fullscreen_pane_to_decline_the_key() {
+        use ardia_engine::{HostPolicy, KeyEvent, Modifiers};
+        use ardia_state::shortcuts::Shortcut;
+        use ardia_state::splits::SplitSide;
+
+        let _scope = ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Mac, false);
+        let window = h.app.engine_window(&h.window).unwrap();
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        let event = KeyEvent {
+            key_code: 15,
+            characters: "®".into(),
+            characters_ignoring_modifiers: "r".into(),
+            modifiers: Modifiers::OPTION,
+            ..KeyEvent::default()
+        };
+        h.app
+            .dispatch_action(Action::SetShortcut {
+                id: "reload".into(),
+                shortcut: Shortcut::parse_glyphs("⌥R"),
+            })
+            .unwrap();
+        h.app
+            .dispatch_action(Action::OpenSplitPane {
+                window: h.window.clone(),
+                side: SplitSide::Right,
+                url: Some("https://other.test/".into()),
+            })
+            .unwrap();
+        h.app
+            .dispatch_action(Action::UpdatePage {
+                tab: h.tab.clone(),
+                update: PageUpdate {
+                    fullscreen: Some(true),
+                    ..PageUpdate::default()
+                },
+            })
+            .unwrap();
+        h.pump_all();
+        h.app.take_effects();
+        let state = h.app.store().snapshot();
+        assert_ne!(state.shown_page(h.window.as_str()).unwrap().id, h.tab);
+        assert_eq!(state.fullscreen_tab(h.window.as_str()).unwrap().id, h.tab);
+        h.app.test_page_editing_text.insert(h.tab.clone(), false);
+        assert!(!policy.pre_handle_key(window, &event));
+        assert!(h.app.take_effects().is_empty());
+        assert!(policy.handle_key(window, &event));
+        assert!(matches!(h.app.take_effects().as_slice(),
+            [ShellEffect::RunCommand { command, .. }] if command == "reload"
+        ));
+        assert!(!policy.handle_key(
+            window,
+            &KeyEvent {
+                characters: "r".into(),
+                modifiers: Modifiers::COMMAND,
+                ..event.clone()
+            }
+        ));
+        h.app.test_page_editing_text.insert(h.tab.clone(), true);
+        assert_eq!(h.app.page_editing_text(&h.tab), Some(true));
+        assert!(!policy.handle_key(window, &event));
+        assert!(h.app.take_effects().is_empty());
+    }
+
+    #[test]
     fn mac_page_key_preflight_returns_only_away_pins_before_a_link_can_open() {
         use ardia_engine::{KeyEvent, Modifiers};
         use ardia_state::actions::{NewTab, PageUpdate};

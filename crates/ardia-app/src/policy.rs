@@ -323,7 +323,9 @@ impl AppCoordinator {
         let Some(kind) = state.window(window.as_str()).map(|w| w.kind) else {
             return false;
         };
-        if !kind.has_tabs() || state.fullscreen_tab(window.as_str()).is_some() {
+        if !kind.has_tabs()
+            || (reach == PageKeyReach::Reserved && state.fullscreen_tab(window.as_str()).is_some())
+        {
             return false;
         }
         let Some(command) =

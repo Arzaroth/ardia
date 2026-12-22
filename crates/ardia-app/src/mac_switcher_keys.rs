@@ -98,7 +98,9 @@ pub(crate) fn mac_page_command(
         return None;
     }
     if option_character || command == "returnToPinnedUrl" {
-        let tab = state.shown_page(window.as_str())?;
+        let tab = state
+            .fullscreen_tab(window.as_str())
+            .or_else(|| state.shown_page(window.as_str()))?;
         if command == "returnToPinnedUrl"
             && (!ardia_state::actions::left_home(tab)
                 || (reach == PageKeyReach::Reserved

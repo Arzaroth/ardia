@@ -986,6 +986,10 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
+        #[cfg(test)]
+        if let Some(editing) = self.test_page_editing_text.get(tab_id) {
+            return Some(editing);
+        }
         let engine_tab = self.engine_tabs.left(tab_id)?;
         let engine = self.engine()?;
         self.forget_gone_views();
