@@ -144,7 +144,50 @@ void ClearPartition(content::StoragePartition* partition,
   }
 }
 
+void ClearNetworkData(content::StoragePartition* partition,
+                      base::OnceCallback<void(bool)> done) {
+  constexpr size_t kCalls = 9;
+  base::RepeatingCallback<void(bool)> barrier = base::BarrierCallback<bool>(
+      kCalls, base::BindOnce(&ReportAllSucceeded, std::move(done)));
+  const auto answer = [&barrier] {
+    return mojo::WrapCallbackWithDropHandler(base::BindOnce(barrier, true),
+                                             base::BindOnce(barrier, false));
+  };
+  network::mojom::NetworkContext* network = partition->GetNetworkContext();
+  network->CloseAllConnections(answer());
+  network->ClearHttpAuthCache(base::Time(), base::Time::Max(), nullptr,
+                              answer());
+  network->ClearCorsPreflightCache(nullptr, answer());
+  network->ClearReportingCacheReports(nullptr, answer());
+  network->ClearReportingCacheClients(nullptr, answer());
+  network->ClearNetworkErrorLogging(nullptr, answer());
+  network->ClearTrustTokenData(nullptr, answer());
+  network->ClearSharedDictionaryCache(base::Time(), base::Time::Max(), nullptr,
+                                      answer());
+  network->ClearNetworkingHistoryBetween(base::Time(), base::Time::Max(),
+                                         answer());
+}
+
 using OutcomesCallback = base::OnceCallback<void(std::vector<bool>)>;
+
+void AddOutcome(OutcomesCallback done, std::vector<bool> outcomes, bool added) {
+  outcomes.push_back(added);
+  std::move(done).Run(std::move(outcomes));
+}
+
+void ClearNetworkDataOfLoaded(base::WeakPtr<Profile> profile,
+                              content::StoragePartitionConfig config,
+                              OutcomesCallback done,
+                              std::vector<bool> outcomes) {
+  content::StoragePartition* loaded =
+      profile ? profile->GetStoragePartition(config, false) : nullptr;
+  if (!loaded) {
+    AddOutcome(std::move(done), std::move(outcomes), false);
+    return;
+  }
+  ClearNetworkData(loaded, base::BindOnce(&AddOutcome, std::move(done),
+                                          std::move(outcomes)));
+}
 
 void NoteDeletionOfLoaded(base::WeakPtr<Profile> profile,
                           std::string domain,
@@ -451,6 +494,10 @@ void DeleteContainerPartition(Profile* profile,
     finish = base::BindOnce(&NoteDeletionOfLoaded, profile->GetWeakPtr(),
                             config->partition_domain(), deletion.id,
                             std::move(finish));
+  }
+  if (loaded) {
+    finish = base::BindOnce(&ClearNetworkDataOfLoaded, profile->GetWeakPtr(),
+                            *config, std::move(finish));
   }
   base::RepeatingCallback<void(bool)> finished =
       base::BarrierCallback<bool>(2, std::move(finish));

@@ -52,6 +52,34 @@ inline bool& NetworkServiceDropsReplies() {
   return drops;
 }
 
+struct NetworkOutage {
+  int answered_before = 0;
+  bool comes_back = false;
+};
+
+inline std::optional<NetworkOutage>& NextNetworkOutage() {
+  static std::optional<NetworkOutage> outage;
+  return outage;
+}
+
+inline bool NetworkServiceAnswers() {
+  if (NetworkServiceDropsReplies()) {
+    return false;
+  }
+  std::optional<NetworkOutage>& outage = NextNetworkOutage();
+  if (!outage) {
+    return true;
+  }
+  if (outage->answered_before > 0) {
+    --outage->answered_before;
+    return true;
+  }
+  if (outage->comes_back) {
+    outage.reset();
+  }
+  return false;
+}
+
 }
 
 class GURL {
@@ -232,6 +260,7 @@ class Time {
   }
   Time() = default;
   bool operator>(const Time& other) const { return ms_ > other.ms_; }
+  bool operator==(const Time& other) const { return ms_ == other.ms_; }
 
  private:
   explicit Time(int64_t ms) : ms_(ms) {}
@@ -370,13 +399,87 @@ using ClearDataFilterPtr = std::unique_ptr<ClearDataFilter>;
 
 class NetworkContext {
  public:
+  void FillWithData() {
+    held = {"networking history", "HTTP sign-ins",   "preflight answers",
+            "reports",            "report clients",  "error logging",
+            "trust tokens",       "shared dictionaries"};
+    has_open_connections = true;
+  }
   void ClearHttpCache(base::Time,
                       base::Time,
                       ClearDataFilterPtr,
                       base::OnceClosure done) {
-    if (fake::NetworkServiceDropsReplies()) {
+    AnswerAfter([] {}, std::move(done));
+  }
+  void CloseAllConnections(base::OnceClosure done) {
+    AnswerAfter(
+        [this] {
+          if (has_open_connections) {
+            held.insert("networking history");
+          }
+          has_open_connections = false;
+        },
+        std::move(done));
+  }
+  void ClearHttpAuthCache(base::Time begin,
+                          base::Time end,
+                          ClearDataFilterPtr filter,
+                          base::OnceClosure done) {
+    Clear("HTTP sign-ins", IsAllTime(begin, end) && !filter, std::move(done));
+  }
+  void ClearCorsPreflightCache(ClearDataFilterPtr filter,
+                               base::OnceClosure done) {
+    Clear("preflight answers", !filter, std::move(done));
+  }
+  void ClearReportingCacheReports(ClearDataFilterPtr filter,
+                                  base::OnceClosure done) {
+    Clear("reports", !filter, std::move(done));
+  }
+  void ClearReportingCacheClients(ClearDataFilterPtr filter,
+                                  base::OnceClosure done) {
+    Clear("report clients", !filter, std::move(done));
+  }
+  void ClearNetworkErrorLogging(ClearDataFilterPtr filter,
+                                base::OnceClosure done) {
+    Clear("error logging", !filter, std::move(done));
+  }
+  void ClearTrustTokenData(ClearDataFilterPtr filter, base::OnceClosure done) {
+    Clear("trust tokens", !filter, std::move(done));
+  }
+  void ClearSharedDictionaryCache(base::Time begin,
+                                  base::Time end,
+                                  ClearDataFilterPtr filter,
+                                  base::OnceClosure done) {
+    Clear("shared dictionaries", IsAllTime(begin, end) && !filter,
+          std::move(done));
+  }
+  void ClearNetworkingHistoryBetween(base::Time begin,
+                                     base::Time end,
+                                     base::OnceClosure done) {
+    Clear("networking history", IsAllTime(begin, end), std::move(done));
+  }
+
+  std::set<std::string> held;
+  bool has_open_connections = false;
+
+ private:
+  static bool IsAllTime(base::Time begin, base::Time end) {
+    return begin == base::Time() && end == base::Time::Max();
+  }
+  void Clear(const std::string& kind, bool everything, base::OnceClosure done) {
+    AnswerAfter(
+        [this, kind, everything] {
+          if (everything) {
+            held.erase(kind);
+          }
+        },
+        std::move(done));
+  }
+  void AnswerAfter(const std::function<void()>& work, base::OnceClosure done) {
+    if (!fake::NetworkServiceAnswers()) {
       return;
     }
+    work();
     std::move(done).Run();
   }
 };

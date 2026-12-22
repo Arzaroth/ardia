@@ -469,6 +469,114 @@ void ALinkInPlaceOfAFolderIsLeftAlone() {
   Expect(fake::ContainerFoldersOnDisk().contains(ardia::ContainerPartitionDomain("work")), scenario, "the link stays");
 }
 
+network::mojom::NetworkContext& NetworkOf(Profile& profile,
+                                          std::string_view container) {
+  return *profile
+              .GetStoragePartition(
+                  container.empty()
+                      ? content::StoragePartitionConfig::CreateDefault(&profile)
+                      : *ardia::ContainerPartitionConfig(&profile, container))
+              ->GetNetworkContext();
+}
+
+void DeletingALoadedContainerClearsOnlyItsOwnNetworkData() {
+  const std::string scenario = "deleting a loaded container";
+  StartWithoutNotes();
+  Profile profile;
+  for (const std::string_view container : {"work", "home", ""}) {
+    NetworkOf(profile, container).FillWithData();
+  }
+  const std::set<std::string> everything = NetworkOf(profile, "home").held;
+  int answers = 0;
+  bool deleted = false;
+  ardia::DeleteContainerPartition(&profile, "work", [&](bool ok) {
+    ++answers;
+    deleted = ok;
+  });
+  Expect(answers == 0, scenario, "the answer waits for the folder clean-up");
+  NetworkOf(profile, "work").FillWithData();
+  profile.RunQueuedFolderDeletes();
+  Expect(answers == 1 && deleted, scenario, "the deletion succeeds once");
+  for (const std::string& left : NetworkOf(profile, "work").held) {
+    Expect(false, scenario, "this is cleared too: " + left);
+  }
+  Expect(!NetworkOf(profile, "work").has_open_connections, scenario,
+         "no connection is left to write network data back");
+  for (const std::string_view kept : {"home", ""}) {
+    const std::string whose = kept.empty() ? "the profile" : "another container";
+    Expect(NetworkOf(profile, kept).held == everything, scenario,
+           whose + " keeps all of its network data");
+    Expect(NetworkOf(profile, kept).has_open_connections, scenario,
+           whose + " keeps its connections");
+  }
+}
+
+void DeletingAnUnloadedContainerNeverLoadsIt() {
+  const std::string scenario = "deleting a container that isn't loaded";
+  StartWithoutNotes();
+  fake::ContainerFoldersOnDisk() = {ardia::ContainerPartitionDomain("work")};
+  Profile profile;
+  NetworkOf(profile, "home").FillWithData();
+  const std::set<std::string> everything = NetworkOf(profile, "home").held;
+  std::optional<bool> deleted;
+  ardia::DeleteContainerPartition(&profile, "work",
+                                  [&deleted](bool ok) { deleted = ok; });
+  profile.RunQueuedFolderDeletes();
+  Expect(deleted == true, scenario, "the deletion succeeds");
+  Expect(!IsLoaded(profile, "work"), scenario, "it stays unloaded");
+  Expect(!fake::ContainerFoldersOnDisk().contains(
+             ardia::ContainerPartitionDomain("work")),
+         scenario, "its folder is gone");
+  Expect(NetworkOf(profile, "home").held == everything, scenario,
+         "another container keeps all of its network data");
+}
+
+void ADeletionAlwaysAnswersWhenTheNetworkServiceGoesAway() {
+  constexpr int kNetworkCalls = 10;
+  for (const bool comes_back : {false, true}) {
+    for (int answered = 0; answered <= kNetworkCalls; ++answered) {
+      const std::string scenario =
+          "a network service that " +
+          std::string(comes_back ? "restarts" : "goes away") + " after " +
+          std::to_string(answered) + " answers";
+      StartWithoutNotes();
+      Profile profile;
+      NetworkOf(profile, "work").FillWithData();
+      fake::NextNetworkOutage() = fake::NetworkOutage{answered, comes_back};
+      int answers = 0;
+      bool deleted = false;
+      ardia::DeleteContainerPartition(&profile, "work", [&](bool ok) {
+        ++answers;
+        deleted = ok;
+      });
+      profile.RunQueuedFolderDeletes();
+      fake::NextNetworkOutage().reset();
+      Expect(answers == 1, scenario, "the deletion answers exactly once");
+      Expect(deleted == (answered == kNetworkCalls), scenario,
+             "it reports success only when every call was answered");
+      Expect(IsNoted("work") == deleted, scenario,
+             "it is noted only when every call was answered");
+    }
+  }
+}
+
+void ADeletionAnswersWhenItsProfileClosesFirst() {
+  const std::string scenario = "a profile that closes during a deletion";
+  StartWithoutNotes();
+  Profile profile;
+  NetworkOf(profile, "work").FillWithData();
+  int answers = 0;
+  bool deleted = true;
+  ardia::DeleteContainerPartition(&profile, "work", [&](bool ok) {
+    ++answers;
+    deleted = ok;
+  });
+  profile.Close();
+  profile.RunQueuedFolderDeletes();
+  Expect(answers == 1 && !deleted, scenario,
+         "the deletion answers once and reports that it didn't finish");
+}
+
 }
 
 int main() {
@@ -488,6 +596,10 @@ int main() {
   ClearDataSkipsNotedContainersThatArentLoaded();
   AnOldNoteThatStaysLeavesOnlyTheDataToClear();
   ALinkInPlaceOfAFolderIsLeftAlone();
+  DeletingALoadedContainerClearsOnlyItsOwnNetworkData();
+  DeletingAnUnloadedContainerNeverLoadsIt();
+  ADeletionAlwaysAnswersWhenTheNetworkServiceGoesAway();
+  ADeletionAnswersWhenItsProfileClosesFirst();
   if (failures) {
     std::printf("%d container partition scenario(s) failed\n", failures);
     return EXIT_FAILURE;
