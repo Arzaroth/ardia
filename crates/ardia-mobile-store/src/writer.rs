@@ -216,3 +216,7 @@ impl Drop for Writer {
         let _ = self.close();
     }
 }
+
+#[cfg(test)]
+#[path = "writer_tests.rs"]
+mod tests;
