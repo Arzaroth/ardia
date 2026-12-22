@@ -7,11 +7,10 @@ tests() {
 }
 echo "::: the new engine"
 new=none
-packed=$(find "${AGENT_DOWNLOADS:-/nonexistent}/51031002188" -name '*.tar.xz' 2>/dev/null | grep -iE 'engine|core|framework' | head -1)
+packed=$(find "${AGENT_DOWNLOADS:-/nonexistent}/51031002188" -name '*.tar.xz' 2>/dev/null | grep -vE -- '-(symbols|source)\.' | head -1)
 if [ -n "$packed" ]; then
   engine=$(mktemp -d)
-  (cd "$(dirname "$packed")" && shasum -a 256 -c "$(basename "$packed").sha256")
-  tar -xJf "$packed" -C "$engine"
+  (cd "$(dirname "$packed")" && cat ./*.sha256 SHA256SUMS 2>/dev/null | grep -F "$(basename "$packed")" | shasum -a 256 -c) && tar -xJf "$packed" -C "$engine"
   new=$(find "$engine" -name 'Chromium Framework.framework' -type d -prune | head -1)
 fi
 echo "new engine: ${new:=none}"
