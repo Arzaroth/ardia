@@ -108,6 +108,10 @@ pub fn build_configured_peek() -> bool {
     configured_from(platform::info_string_peek)
 }
 
+pub fn running_build() -> Option<String> {
+    platform::info_string_peek("CFBundleVersion")
+}
+
 fn configured_from(info: impl Fn(&str) -> Option<String>) -> bool {
     let feed = Updater::feed_override()
         .or_else(|| info("SUFeedURL"))
@@ -269,8 +273,8 @@ pub fn remember_install_failure(build: u64) {
     platform::remember_install_failure(build);
 }
 
-pub fn flush_settings(wait_at_most: Duration) {
-    platform::flush_settings(wait_at_most);
+pub fn flush_settings(wait_at_most: Duration) -> bool {
+    platform::flush_settings(wait_at_most)
 }
 
 pub fn current_channel() -> UpdateChannel {
@@ -355,9 +359,11 @@ impl Updater {
     }
 
     fn remember_channel(&self) {
-        if platform::default_string(CHANNEL_DEFAULTS_KEY).is_none() {
-            platform::set_default_string(CHANNEL_DEFAULTS_KEY, channel_name(Self::build_channel()));
-        }
+        remember_build_channel(
+            Self::build_channel(),
+            platform::default_string,
+            platform::set_default_string,
+        );
     }
 
     fn can_offer_restart(&self) -> bool {

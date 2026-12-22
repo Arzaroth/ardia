@@ -1488,6 +1488,9 @@ longer reached from the GPUI app.
     falls back to a window manager frame and Ardia suppresses its own buttons. `WindowFrame` in
     `crates/ardia-ui/src/window/caption_buttons.rs` keeps layout and drawing in agreement. Resize edges and corner
     radii always follow the actual decorations. A decoration configure fires GPUI's appearance callback to redraw.
+    On a tiling desktop (`XDG_CURRENT_DESKTOP`, the list in `client_frame.rs`) the outer corners stay square even in
+    Ardia's own frame: niri grants the client frame Ardia asks for and then doesn't report the window as tiled. The
+    desktop's own border radius then clips the window.
   - **Resize edges.** A window that draws its own frame, isn't maximized or full screen and can be resized gets
     resize edges: 5 pt along each side and 10 pt squares at the corners, inside the window, skipping any edge the
     compositor reports as tiled (`resize_edges`). A press starts the compositor's own resize
@@ -2141,8 +2144,9 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     `ardia-default-search-engine`: Chrome resolves the default engine's searches by keyword, so Ardia's own shortcut
     could otherwise send them to another engine that shares it, an extension's say.
   - GPUI sends the user's choice. Chromium preserves policy and extension overrides in each affected profile
-    without copying them into other profiles. The request is checked first (name up to 256
-    characters, keyword up to 256, an http or https URL up to 2048 with `%s`, no control characters).
+    without copying them into other profiles. The desktop service accepts saved names, shortcuts and full
+    HTTP(S) templates with `%s`, and rejects control characters. Only the legacy shell's `search.setEngineName`
+    caps the name and keyword at 256 Unicode code points each and the template at 2048 bytes.
 - **Suggestions from extension engines.** A provider's `suggest_url` gets suggestions, as on macOS. Besides the
   built-in engines' endpoints, `CanFetchSuggestions` (`ac_linux_suggest.cc`) accepts the suggestions endpoint (https
   origin and path, then `?`) of an engine an extension controls in a loaded regular profile's TemplateURLService.
@@ -2632,8 +2636,10 @@ Mac leaves `source` out too when it doesn't know.
   as on the Mac.
 - **`--incognito` and `--new-window` (GPUI app).** The app library adds `--no-startup-window`, so Chromium opens no
   window of its own for either switch. At launch the app reads them from its launch arguments (`take_launch` in
-  `crates/ardia-app/src/launch_open.rs`): once the restored windows are up, `--incognito` opens an Ardia private window
-  holding all the launch's links, which never reach a regular window or Little Ardia, and `--new-window` with links
+  `crates/ardia-app/src/launch_open.rs`): a cold `--incognito` launch shows only an Ardia private window
+  holding all the launch's links, which never reach a regular window or Little Ardia. The session loads, saves and syncs
+  as usual, but its regular windows are held (`crates/ardia-app/src/held_windows.rs`): no native window, no page and no
+  auto clean-up until something asks for a regular window. `--new-window` with links
   opens them all in a new window after `tab.opening` decides its first link, as for a link from another app. A second
   launch with either switch reaches a running Ardia through Chromium's singleton. `ShellWindowFor`
   (`ac_linux_open_urls.cc`) turns it into a window request with `private` set for `--incognito` and the launch's links
@@ -3085,10 +3091,10 @@ A background instance rejects without fetching.
 - **Choosers.** File and folder choosers go through `ui::SelectFileDialog`: the XDG portal, GTK or KDE, as Chromium
   picks. Each window has one chooser; a stale one is replaced and answered as cancelled. Background instances answer
   from `<user data>/file-chooser.txt` or cancel.
-- **Show in Folder.** It tries, in order:
-  1. the portal's `OpenDirectory`;
-  2. `org.freedesktop.FileManager1.ShowItems`;
-  3. `xdg-open` on the folder.
+- **Show in Files.** For a regular file, the GPUI app asks the desktop portal to select it with
+  `OpenDirectory`. Cancellation stops the request. If the portal is unavailable or fails, the app tries
+  `org.freedesktop.FileManager1.ShowItems` directly. When neither can select the file, it tries
+  `gio open` and then `xdg-open` on the containing folder. Neither command receives the downloaded file.
 - **Trash.** Move to Trash follows the freedesktop spec per volume (`$topdir/.Trash/$uid`, else `.Trash-$uid`). It
   opens through handles and refuses symlinks.
 - **Private downloads.** These always ask where to save, as Chrome's incognito does. They reach only their own window

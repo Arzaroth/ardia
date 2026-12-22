@@ -38,7 +38,7 @@ mod profile_waits;
 use crate::platform::coordinator_platform as platform;
 mod pump;
 mod queued_records;
-mod quit;
+pub(crate) mod quit;
 mod spare_renderer;
 mod top_app;
 mod ui_host;
@@ -79,6 +79,7 @@ pub struct CoordinatorConfig {
     pub app_version: Option<String>,
     pub safe_mode: bool,
     pub relaunch_flags: crate::relaunch::RelaunchFlags,
+    pub launch_window: Option<crate::launch_open::LaunchWindow>,
 }
 
 impl Default for CoordinatorConfig {
@@ -103,6 +104,7 @@ impl Default for CoordinatorConfig {
             app_version: None,
             safe_mode: false,
             relaunch_flags: Default::default(),
+            launch_window: None,
         }
     }
 }
@@ -173,6 +175,8 @@ pub struct AppCoordinator {
     menu_revision: AtomicU64,
     pub(crate) reconcile_runs: AtomicU64,
     pub(crate) windows_waiting_to_show: AtomicBool,
+    pub(crate) held_windows: crate::held_windows::HeldWindows,
+    pub(crate) closed_window_owed: AtomicBool,
     launch_tail: Mutex<Vec<crate::counted::Counted<Job>>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) first_window_tabs_shown: AtomicBool,
@@ -195,6 +199,7 @@ pub struct AppCoordinator {
     next_link_batch: std::sync::atomic::AtomicU64,
     pub(crate) gone_views: MainThread<RefCell<Vec<ardia_engine::NativeViewHandle>>>,
     platform_focus: Mutex<Option<WindowId>>,
+    pub(crate) front_windows: Mutex<crate::front_window::FrontWindows<gpui::WindowId>>,
     platform_focus_waiters: Mutex<Vec<futures::channel::oneshot::Sender<()>>>,
     pub(crate) key_utility: Mutex<Option<UtilityWindowKind>>,
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
@@ -255,6 +260,11 @@ impl AppCoordinator {
                 })
             }),
             me: me.clone(),
+            held_windows: crate::held_windows::at_launch(config.launch_window, &store.snapshot()),
+            closed_window_owed: AtomicBool::new(
+                config.launch_window == Some(crate::launch_open::LaunchWindow::Private)
+                    && crate::last_window::closed_window_waits(&store.snapshot()),
+            ),
             retiring_owner: crate::webkit::retiring::next_owner(),
             suggest_pacer: Arc::default(),
             store,
@@ -316,6 +326,7 @@ impl AppCoordinator {
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
             gone_views: MainThread::new(RefCell::default()),
             platform_focus: Mutex::new(None),
+            front_windows: Mutex::default(),
             platform_focus_waiters: Mutex::new(Vec::new()),
             key_utility: Mutex::new(None),
             store_subscription: Mutex::new(None),
