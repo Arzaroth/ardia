@@ -1931,6 +1931,64 @@ function webkitFallbackPage(href) {
   return { reports, listeners, touch, mutate, replace };
 }
 
+function pageWithIcons(icons, initial = true) {
+  const reports = [];
+  let changed;
+  const window = {
+    addEventListener() {},
+    setTimeout(fn) { fn(); },
+    MutationObserver: class {
+      constructor(callback) { changed = callback; }
+      observe() {}
+    },
+  };
+  window.top = window;
+  const links = icons.map(([name, sizes, media]) => ({
+    nodeName: "LINK", rel: "icon", href: `https://ball.example/${name}`, sizes, media,
+    getAttribute(key) { return this[key] ?? null; },
+  }));
+  const location = { protocol: "https:", origin: "https://ball.example" };
+  const document = { head: { querySelectorAll: () => links }, readyState: "complete" };
+  runInNewContext(read(faviconLinks), { window, document, location })((url) => reports.push(url), initial);
+  const swap = (at, name) => {
+    const target = links[at];
+    const oldValue = target.href;
+    target.href = `https://ball.example/${name}`;
+    changed([{ type: "attributes", target, attributeName: "href", oldValue }]);
+  };
+  const names = () => reports.splice(0).map((url) => url.replace("https://ball.example/", ""));
+  return { names, swap };
+}
+
+test("a WebKit tab doesn't take a page's smallest icon because it is listed last", () => {
+  const listed = [["favicon.ico"], ["32.png", "32x32"], ["16.png", "16x16"]];
+  for (const [icons, expected] of [
+    [listed, "32.png"],
+    [[["16.png", "16x16"], ["32.png", "32x32"]], "32.png"],
+    [[["512.png", "512x512"], ["48.png", "48x48"], ["16.png", "16x16"]], "48.png"],
+    [[["24.png", "24x24"], ["16.png", "16x16"]], "24.png"],
+    [[["many.ico", "16x16 32x32 48x48"], ["16.png", "16x16"]], "many.ico"],
+    [[["32.png", "32x32"], ["512.png", "512x512"]], "512.png"],
+    [[["32.png", "32x32"], ["plain.ico"]], "plain.ico"],
+    [[["any.svg", "any"], ["16.png", "16x16"]], "16.png"],
+    [[["dark.png", "32x32", "(prefers-color-scheme: dark)"], ["16.png", "16x16"]], "16.png"],
+  ]) assert.deepEqual(pageWithIcons(icons).names(), [expected], JSON.stringify(icons));
+});
+
+test("an icon the page swaps in later still shows, and Chromium tabs keep reporting the last link", () => {
+  const listed = [["32.png", "32x32"], ["16.png", "16x16"]];
+  const page = pageWithIcons(listed);
+  assert.deepEqual(page.names(), ["32.png"]);
+  page.swap(1, "unread.png");
+  assert.deepEqual(page.names(), ["unread.png"]);
+  page.swap(1, "16.png");
+  assert.deepEqual(page.names(), ["32.png"]);
+  const chromium = pageWithIcons(listed, false);
+  assert.deepEqual(chromium.names(), []);
+  chromium.swap(0, "32-new.png");
+  assert.deepEqual(chromium.names(), ["16.png"]);
+});
+
 for (const touch of [null, "https://chat.example/touch.png"]) {
   test(`WebKit restores the ${touch ? "apple-touch-icon" : "/favicon.ico"} fallback on persisted pageshow`, () => {
     const { reports, listeners } = webkitFallbackPage(touch);

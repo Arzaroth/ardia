@@ -5,6 +5,22 @@
   const iconRel = (rel) => /(^|\s)icon(\s|$)/i.test(rel || "");
   const touchRel = (rel) => /(^|\s)apple-touch-icon(\s|$)/i.test(rel || "");
   const usable = (link) => link.getAttribute("href")?.trim() && /^(https?:\/\/|data:image\/)/i.test(link.href);
+  const sharpSide = 32;
+  const side = (link) => Math.max(0, ...Array.from((link.getAttribute("sizes") || "").matchAll(/(\d+)x\d+/gi), (size) => Number(size[1])));
+  const fit = (link) => side(link) < sharpSide ? side(link) : 1 / side(link) + sharpSide;
+  const media = (link) => link.getAttribute("media") || "";
+  let ordinary;
+  const sharpest = (links, at) => {
+    const last = links[at];
+    ordinary ??= last.href;
+    if (!initial || last.href !== ordinary || !side(last) || side(last) >= sharpSide) return last;
+    let best = last;
+    for (let i = at - 1; i >= 0; i--) {
+      const link = links[i];
+      if (iconRel(link.getAttribute("rel")) && usable(link) && media(link) === media(last) && fit(link) > fit(best)) best = link;
+    }
+    return best;
+  };
   const start = () => {
     const head = document.head;
     if (!head) return;
@@ -14,7 +30,7 @@
       for (let i = links.length - 1; i >= 0; i--) {
         const link = links[i];
         const rel = link.getAttribute("rel");
-        if (iconRel(rel) && usable(link)) return { url: link.href, fallback: false };
+        if (iconRel(rel) && usable(link)) return { url: sharpest(links, i).href, fallback: false };
         if (allowFallback && touchRel(rel) && usable(link)) touch = link.href;
       }
       if (!allowFallback) return { url: "", fallback: false };
