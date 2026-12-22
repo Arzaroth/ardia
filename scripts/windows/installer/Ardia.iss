@@ -110,6 +110,8 @@ function CloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 function SetFileInformationByHandle(Handle: Cardinal; InformationClass: Integer; var DeleteOnClose: Byte; Size: Cardinal): Boolean;
   external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function CreateHardLink(NewName, ExistingName: String; Security: Cardinal): Boolean;
+  external 'CreateHardLinkW@kernel32.dll stdcall';
 
 function RelaunchAsked: Boolean;
 begin
@@ -128,15 +130,19 @@ end;
 function ReplaceableWhileOpen(Path: String): Boolean;
 var
   Handle: Cardinal;
-  Mark, Unmark: Byte;
+  SecondName: String;
+  Mark: Byte;
 begin
   Result := False;
   Handle := CreateFile(Path, $00010000, 7, 0, 3, $80, 0);
   if Handle = $FFFFFFFF then Exit;
+  CloseHandle(Handle);
+  SecondName := ExpandConstant('{tmp}\update-check-') + ExtractFileName(Path);
+  if not FileExists(SecondName) and not CreateHardLink(SecondName, Path, 0) then Exit;
+  Handle := CreateFile(SecondName, $00010000, 7, 0, 3, $80, 0);
+  if Handle = $FFFFFFFF then Exit;
   Mark := 1;
-  Unmark := 0;
-  if SetFileInformationByHandle(Handle, 4, Mark, 1) then
-    Result := SetFileInformationByHandle(Handle, 4, Unmark, 1);
+  Result := SetFileInformationByHandle(Handle, 4, Mark, 1);
   CloseHandle(Handle);
 end;
 
@@ -175,7 +181,11 @@ end;
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID <> wpPreparing) or not RelaunchAsked then Exit;
-  if FolderBlocksUpdate(ExpandConstant('{app}')) then Exit;
+  if FolderBlocksUpdate(ExpandConstant('{app}')) then
+  begin
+    WizardForm.PreparingYesRadio.Checked := True;
+    Exit;
+  end;
   Log('The programs using Ardia''s files allow replacing them, so none of them is closed');
   WizardForm.PreparingNoRadio.Checked := True;
 end;

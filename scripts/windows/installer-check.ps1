@@ -95,9 +95,9 @@ $load = Add-Type -PassThru -Name Load -Namespace InstallerCheck -MemberDefinitio
 if ($load::LoadLibraryExW($env:ARDIA_CHECK_LAUNCHER, [IntPtr]::Zero, 1) -eq [IntPtr]::Zero) { exit 3 }
 '@
   $cases = @(
-    @{ Who = "a scanner reads Ardia.exe"; Installs = $true; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read, Delete")' }
-    @{ Who = "a program keeps Ardia.exe from being replaced"; Installs = $false; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read")' }
-    @{ Who = "Ardia.exe runs"; Installs = $false; Hold = $load }
+    @{ Who = "a scanner reads Ardia.exe"; Installs = $true; Code = 0; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read, Delete")' }
+    @{ Who = "a program keeps Ardia.exe from being replaced"; Installs = $false; Code = 7; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read")' }
+    @{ Who = "Ardia.exe runs"; Installs = $false; Code = 7; Hold = $load }
   )
   foreach ($case in $cases) {
     $ready = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-installer-check-$([guid]::NewGuid().ToString('N')).ready"
@@ -112,7 +112,7 @@ if ($load::LoadLibraryExW($env:ARDIA_CHECK_LAUNCHER, [IntPtr]::Zero, 1) -eq [Int
       if (-not (Test-Path -LiteralPath $ready)) { throw "the test couldn't set up '$($case.Who)'" }
       $code = Invoke-Update $installer
       $replaced = [System.IO.File]::GetLastWriteTimeUtc($launcher) -ne $stamp
-      if (($code -eq 0) -ne $case.Installs -or $replaced -ne $case.Installs) { throw "while $($case.Who), the update exited with $code and replaced Ardia.exe: $replaced" }
+      if ($code -ne $case.Code -or $replaced -ne $case.Installs) { throw "while $($case.Who), the update exited with $code and replaced Ardia.exe: $replaced" }
       if ($holder.HasExited) { throw "while $($case.Who), the update closed that program" }
       Write-Host "installer-check: while $($case.Who), the update exits with $code, replaced: $replaced, and leaves that program running"
     } finally {

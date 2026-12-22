@@ -69,9 +69,10 @@ quit. An installer Windows refuses to start leaves a note in the update settings
 toast. It never starts while
 Windows is ending the session (`SM_SHUTTINGDOWN`). `Ardia.iss` waits up to 30 s for Ardia to exit, stops without changing
 anything when it is still running or another program keeps its files from being replaced, and otherwise installs and
-starts it again. A program that only reads them and allows a replacement, such as a virus scanner, doesn't stop it: a file
-somebody has open is marked for deletion and unmarked at once, which Windows refuses for a running program (#11298).
-Setup closes programs that use its files only when one of them blocks a file, so it never closes that scanner. The automatic toggle, the channel and
+starts it again. A program that only reads them and allows a replacement, such as a virus scanner, doesn't stop it: for a file
+somebody has open, it checks that Windows opens it for replacing and would delete a temporary second name for it, which
+Windows refuses for a running program, and it never marks the real file (#11298). Setup closes programs that use its files
+only when one of them blocks a program file. The automatic toggle, the channel and
 the check times live in `<data dir>\update-settings.json`, written in order by a writer thread through a uniquely named
 staging file and flushed when Ardia stops. Builds before this one have no updater, so they need one manual install. The installers carry no
 Authenticode signature yet (#7402, #2109): they are trusted through the pinned Ed25519 key and SHA-256 only. The Release
