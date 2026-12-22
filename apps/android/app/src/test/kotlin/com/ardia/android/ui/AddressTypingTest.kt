@@ -136,11 +136,11 @@ class AddressTypingTest {
         assertEquals(Triple("cats", TextRange(4), "Address"), asScreenReadersGetIt())
     }
 
-    private fun complete() {
+    private fun complete(found: String = "ample.com") {
         address.replace("")
         settle()
         type("ex") {}
-        assertTrue(address.complete("ex", "ample.com"))
+        assertTrue(address.complete("ex", found))
         settle()
     }
 
@@ -154,20 +154,13 @@ class AddressTypingTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun aTapOnTheCompletionAcceptsItAndTypingGoesOnThere() {
         openField()
+        val long = "ample.com/" + "a-long-path/".repeat(20)
+        complete(long)
+        tapLetter(6)
+        assertEquals("ex$long", address.field.text)
+        assertTrue("cursor ${address.field.selection}", address.field.selection.collapsed && address.field.selection.start in 6..7)
         complete()
-        val field = checkNotNull(activity.window.decorView.findFocus())
-        val node = editableNode(field)
-        val layouts = mutableListOf<TextLayoutResult>()
-        checkNotNull(node.config[SemanticsActions.GetTextLayoutResult].action).invoke(layouts)
-        val at = IntArray(2).also(field::getLocationInWindow)
-        val spot = layouts.single().getBoundingBox(6).center + node.positionInRoot + Offset(at[0].toFloat(), at[1].toFloat())
-        val down = SystemClock.uptimeMillis()
-        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, spot.x, spot.y, 0)
-            activity.dispatchTouchEvent(touch)
-            touch.recycle()
-            settle()
-        }
+        tapLetter(6)
         assertEquals("", address.completion)
         assertEquals("example.com", address.field.text)
         assertTrue("cursor ${address.field.selection}", address.field.selection.collapsed && address.field.selection.start in 6..7)
@@ -175,6 +168,22 @@ class AddressTypingTest {
         settle()
         type(".au") {}
         assertEquals("example.com.au", address.entered)
+    }
+
+    private fun tapLetter(index: Int) {
+        val field = checkNotNull(activity.window.decorView.findFocus())
+        val node = editableNode(field)
+        val layouts = mutableListOf<TextLayoutResult>()
+        checkNotNull(node.config[SemanticsActions.GetTextLayoutResult].action).invoke(layouts)
+        val at = IntArray(2).also(field::getLocationInWindow)
+        val spot = layouts.single().getBoundingBox(index).center + node.positionInRoot + Offset(at[0].toFloat(), at[1].toFloat())
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, spot.x, spot.y, 0)
+            activity.dispatchTouchEvent(touch)
+            touch.recycle()
+            settle()
+        }
     }
 
     @Test

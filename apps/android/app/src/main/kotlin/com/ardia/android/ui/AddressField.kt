@@ -81,7 +81,8 @@ private suspend fun PointerInputScope.tapsUseTheCompletion(address: AddressText,
     val held = up.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
     val moved = (up.position - down.position).getDistance() > viewConfiguration.touchSlop
     if (address.completion.isEmpty() || held || moved) return@awaitEachGesture
-    address.useCompletion(TextRange(if (shown.size.width > size.width) address.entered.length else shown.getOffsetForPosition(up.position)))
+    val scrolled = shown.getCursorRect(address.typed.length).right > size.width
+    address.useCompletion(TextRange(if (scrolled) address.entered.length else shown.getOffsetForPosition(up.position)))
     up.consume()
 }
 
