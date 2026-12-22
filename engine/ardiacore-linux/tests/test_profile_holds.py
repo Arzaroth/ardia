@@ -5,14 +5,23 @@ from support import LINUX, ROOT, compile_and_run, inline_body
 HOST = (LINUX / 'ac_linux_app_host.cc').read_text()
 
 
-def between(body, start, end):
-    begin = body.index(start)
-    return body[begin:body.index(end, begin)]
-
-
 class ProfileHoldTests(unittest.TestCase):
     def needs(self, body, needle, why):
         self.assertTrue(needle in body, f'{why}: expected {needle!r}')
+
+    def body(self, signature):
+        self.needs(HOST, signature, 'the host lacks a function the hold needs')
+        return inline_body(HOST, signature)
+
+    def between(self, text, start, end):
+        self.needs(text, start, 'the host code the hold hooks into moved')
+        begin = text.index(start)
+        self.needs(text[begin:], end, 'the host code the hold hooks into moved')
+        return text[begin:text.index(end, begin)]
+
+    def at(self, text, needle):
+        self.needs(text, needle, 'the host code lacks a step the hold needs')
+        return text.index(needle)
 
     def test_a_profile_stays_loaded_while_a_window_that_shows_it_holds_it(self):
         output = compile_and_run(self, 'profile-holds', [
@@ -21,25 +30,25 @@ class ProfileHoldTests(unittest.TestCase):
         self.assertEqual(output, 'ok\n')
 
     def test_a_page_made_for_a_window_holds_the_profile_before_its_last_tab_can_close(self):
-        new_page = inline_body(HOST, '  Browser* NewPage(uint64_t parent, Profile* profile) {')
+        new_page = self.body('  Browser* NewPage(uint64_t parent, Profile* profile) {')
         taken = 'hosted.took_hold = HoldProfileForWindow(parent, profile);'
         self.needs(new_page, taken, 'NewPage does not hold the window\'s profile')
-        self.assertLess(new_page.index('core_.CreateHostedBrowser(profile, this)'), new_page.index(taken))
-        self.assertLess(new_page.index(taken), new_page.index('hosted_[browser] = hosted;'))
+        self.assertLess(self.at(new_page, 'core_.CreateHostedBrowser(profile, this)'), self.at(new_page, taken))
+        self.assertLess(self.at(new_page, taken), self.at(new_page, 'hosted_[browser] = hosted;'))
 
     def test_a_tab_moved_whole_into_a_window_and_a_tab_shown_there_hold_the_profile_too(self):
-        place = inline_body(HOST, '  bool PlaceTabInParent(content::WebContents* contents,')
-        reparent = between(place, 'if (owns_browser && from->GetTabStripModel()->count() == 1) {', 'return true;')
+        place = self.body('  bool PlaceTabInParent(content::WebContents* contents,')
+        reparent = self.between(place, 'if (owns_browser && from->GetTabStripModel()->count() == 1) {', 'return true;')
         self.needs(reparent, 'current->second.parent = parent;', 'the reparent branch moved')
         self.needs(reparent, 'HoldProfileForWindow(parent, profile);', 'a tab moved whole into a window does not hold its profile')
-        self.assertLess(reparent.index('current->second.parent = parent;'),
-                        reparent.index('HoldProfileForWindow(parent, profile);'))
-        show = between(HOST, 'base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {',
+        self.assertLess(self.at(reparent, 'current->second.parent = parent;'),
+                        self.at(reparent, 'HoldProfileForWindow(parent, profile);'))
+        show = self.between(HOST, 'base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {',
                        'base::DictValue CloseTab(')
         self.needs(show, 'hosted.parent = parent;', 'ShowTab moved')
         self.needs(show, 'HoldProfileForWindow(parent, browser->GetProfile());', 'a tab shown in a window does not hold its profile')
-        self.assertLess(show.index('hosted.parent = parent;'),
-                        show.index('HoldProfileForWindow(parent, browser->GetProfile());'))
+        self.assertLess(self.at(show, 'hosted.parent = parent;'),
+                        self.at(show, 'HoldProfileForWindow(parent, browser->GetProfile());'))
 
     def test_the_hold_is_a_browser_window_keep_alive_for_regular_profiles_of_a_live_window(self):
         for include in (
@@ -50,7 +59,7 @@ class ProfileHoldTests(unittest.TestCase):
             self.needs(HOST, include, 'the host does not include what the hold needs')
         self.needs(HOST, 'linux_app::ProfileHolds<Profile, ScopedProfileKeepAlive> profile_holds_;',
                    'the host keeps no holds')
-        hold = inline_body(HOST, '  bool HoldProfileForWindow(uint64_t window, Profile* profile) {')
+        hold = self.body('  bool HoldProfileForWindow(uint64_t window, Profile* profile) {')
         for condition in (
             'library_stopped_',
             'quit_committed_',
@@ -66,41 +75,41 @@ class ProfileHoldTests(unittest.TestCase):
             self.needs(hold, condition, 'the hold is not limited to a regular profile of a live window')
 
     def test_a_window_closing_a_profile_being_closed_and_quitting_release_the_holds(self):
-        detach = inline_body(HOST, '  void DetachWindow(uint64_t window_handle) {')
+        detach = self.body('  void DetachWindow(uint64_t window_handle) {')
         self.needs(detach, 'profile_holds_.ReleaseWindow(window_handle);', 'DetachWindow keeps the window\'s holds')
-        self.assertLess(detach.index('profile_holds_.ReleaseWindow(window_handle);'),
-                        detach.index('attached_windows_.Detach(window_handle);'))
-        detach_all = inline_body(HOST, '  void DetachAllWindows() {')
+        self.assertLess(self.at(detach, 'profile_holds_.ReleaseWindow(window_handle);'),
+                        self.at(detach, 'attached_windows_.Detach(window_handle);'))
+        detach_all = self.body('  void DetachAllWindows() {')
         self.needs(detach_all, 'profile_holds_.ReleaseAll();', 'DetachAllWindows keeps holds')
-        stop = inline_body(HOST, '  void StopLibrary() {')
-        self.assertLess(stop.index('DetachAllWindows();'), stop.index('keep_alive_.reset();'))
-        fail = inline_body(HOST, '  void FailStart(const std::string& reason) {')
+        stop = self.body('  void StopLibrary() {')
+        self.assertLess(self.at(stop, 'DetachAllWindows();'), self.at(stop, 'keep_alive_.reset();'))
+        fail = self.body('  void FailStart(const std::string& reason) {')
         self.needs(fail, 'DetachAllWindows();', 'a failed start keeps holds')
-        close = inline_body(HOST, '  void CloseBrowsersOfProfile(Profile* profile) {')
+        close = self.body('  void CloseBrowsersOfProfile(Profile* profile) {')
         self.needs(close, 'profile_holds_.ReleaseProfile(profile);', 'closing a profile\'s browsers keeps its holds')
-        self.assertLess(close.index('profile_holds_.ReleaseProfile(profile);'),
-                        close.index('core_.CloseBrowsersOfProfile('))
+        self.assertLess(self.at(close, 'profile_holds_.ReleaseProfile(profile);'),
+                        self.at(close, 'core_.CloseBrowsersOfProfile('))
 
     def test_a_page_that_fails_to_open_gives_back_only_the_hold_it_took(self):
-        hold = inline_body(HOST, '  bool HoldProfileForWindow(uint64_t window, Profile* profile) {')
+        hold = self.body('  bool HoldProfileForWindow(uint64_t window, Profile* profile) {')
         self.needs(hold, 'profile_holds_.Holds(window, profile)', 'a hold that already exists is reported as newly taken')
-        self.assertLess(hold.index('profile_holds_.Holds(window, profile)'), hold.index('profile_holds_.Take(window, profile,'))
+        self.assertLess(self.at(hold, 'profile_holds_.Holds(window, profile)'), self.at(hold, 'profile_holds_.Take(window, profile,'))
         self.needs(HOST, '    bool took_hold = false;', 'a hosted page does not remember that it took the hold')
-        shows = inline_body(HOST, '  bool ShowsProfile(uint64_t window, const Profile* profile) const {')
+        shows = self.body('  bool ShowsProfile(uint64_t window, const Profile* profile) const {')
         self.needs(shows, 'entry.second.parent == window', 'ShowsProfile ignores the window')
         self.needs(shows, 'entry.second.profile.get() == profile', 'ShowsProfile ignores the profile')
-        close = inline_body(HOST, '  void CloseNewPage(Browser* browser) {')
+        close = self.body('  void CloseNewPage(Browser* browser) {')
         self.needs(close, 'const bool took_hold = found->second.took_hold;', 'CloseNewPage does not read took_hold')
         self.needs(close, 'if (took_hold && !ShowsProfile(parent, profile)) {', 'CloseNewPage releases a hold it did not take or another page needs')
         self.needs(close, 'profile_holds_.Release(parent, profile);', 'CloseNewPage keeps the hold of a page that never opened')
-        self.assertLess(close.index('hosted_.erase(found);'), close.index('ShowsProfile(parent, profile)'))
-        self.assertLess(close.index('profile_holds_.Release(parent, profile);'), close.index('browser->GetWindow()->Close();'))
-        place = inline_body(HOST, '  bool PlaceTabInParent(content::WebContents* contents,')
-        failed_move = between(place, 'if (!MoveTab(contents, from, target)) {', 'return false;')
+        self.assertLess(self.at(close, 'hosted_.erase(found);'), self.at(close, 'ShowsProfile(parent, profile)'))
+        self.assertLess(self.at(close, 'profile_holds_.Release(parent, profile);'), self.at(close, 'browser->GetWindow()->Close();'))
+        place = self.body('  bool PlaceTabInParent(content::WebContents* contents,')
+        failed_move = self.between(place, 'if (!MoveTab(contents, from, target)) {', 'return false;')
         self.needs(failed_move, 'CloseNewPage(target);', 'a tab that could not move leaves the new page\'s hold behind')
         self.assertNotIn('hosted_.erase(target);', failed_move)
-        finish = inline_body(HOST, '  void FinishCreateTab(std::string key,')
-        self.assertLess(finish.index('if (!contents) {'), finish.index('CloseNewPage(browser);'))
+        finish = self.body('  void FinishCreateTab(std::string key,')
+        self.assertLess(self.at(finish, 'if (!contents) {'), self.at(finish, 'CloseNewPage(browser);'))
 
     def test_the_build_compiles_the_holds_against_the_keep_alive_target(self):
         build = (LINUX / 'BUILD.gn').read_text()
