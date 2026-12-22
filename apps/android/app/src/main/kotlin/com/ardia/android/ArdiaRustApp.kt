@@ -63,6 +63,7 @@ class ArdiaRustApp : Application(), SyncOwner {
         super.onCreate()
         com.ardia.logins.NativeLogins.install(this)
         FaviconCache.install(this)
+        com.ardia.browser.SystemTrust.watch(this)
         warmUpWebViewEarly()
         open()
     }
