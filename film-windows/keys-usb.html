@@ -16,6 +16,9 @@
   document.querySelector("#ask").addEventListener("click", (event) => {
     event.target.blur();
     state.textContent = "waiting";
-    navigator.usb.requestDevice({ filters: [] }).then(() => { state.textContent = "got a device"; }, (error) => { state.textContent = error.name; });
+    const ask = () => {
+      navigator.usb.requestDevice({ filters: [] }).then(() => { state.textContent = "got a device"; }, (error) => { state.textContent = error.name; });
+    };
+    location.search === "?later" ? setTimeout(ask, 800) : ask();
   });
 </script>

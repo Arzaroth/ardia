@@ -49,6 +49,7 @@ public static class FilmInput {
   static void Send(INPUT input) { if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput was refused: " + Marshal.GetLastWin32Error()); Thread.Sleep(30); }
   static void Vk(ushort vk, bool up) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wVk = vk, dwFlags = up ? 2u : 0u }; Send(i); }
   public static void Chord(ushort[] keys) { foreach (var k in keys) Vk(k, false); for (int n = keys.Length - 1; n >= 0; n--) Vk(keys[n], true); }
+  public static void Hold(ushort[] keys, int ms) { var until = DateTime.UtcNow.AddMilliseconds(ms); while (DateTime.UtcNow < until) { foreach (var k in keys) Vk(k, false); Thread.Sleep(40); } for (int n = keys.Length - 1; n >= 0; n--) Vk(keys[n], true); }
   public static void Text(string text) { foreach (var c in text) foreach (var up in new[] { 4u, 6u }) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wScan = c, dwFlags = up }; Send(i); } }
   public static void Click(int x, int y, string button) {
     if (button == "shift") { Vk(0x10, false); try { Click(x, y, "left"); } finally { Vk(0x10, true); } return; }
@@ -165,6 +166,7 @@ try {
       "open" { $reply = Ask "new_tab" @{ url = $rest }; if ($reply.error) { throw $reply.error.message } }
       "key" { [FilmInput]::Chord((Keys $rest)); Rest 150 }
       "type" { [FilmInput]::Text($rest); Rest 150 }
+      "hold" { $chord, $seconds = $rest -split "\s+", 2; [FilmInput]::Hold((Keys $chord), [int]([double]$seconds * 1000)); Rest 150 }
       "click" { $at, $button = $rest -split "\s+", 2; $x, $y = $at -split ","; [FilmInput]::Click([int]$x, [int]$y, $button); Rest 150 }
       "control" { $method, $json = $rest -split "\s+", 2; $reply = Ask $method ($json | ConvertFrom-Json -AsHashtable); Say "$method $json  ->  $(if ($reply.error) { "$($reply.error.code): $($reply.error.message)" } else { $reply.result | ConvertTo-Json -Depth 4 -Compress })" }
       "state" { Say "$rest  ->  $(State)" }

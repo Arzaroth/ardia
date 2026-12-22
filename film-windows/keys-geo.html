@@ -16,6 +16,9 @@
   document.querySelector("#ask").addEventListener("click", (event) => {
     event.target.blur();
     state.textContent = "waiting";
-    navigator.geolocation.getCurrentPosition(() => { state.textContent = "allowed"; }, (error) => { state.textContent = error.code === 1 ? "not allowed" : "allowed, no location on this machine"; });
+    const ask = () => {
+      navigator.geolocation.getCurrentPosition(() => { state.textContent = "allowed"; }, (error) => { state.textContent = error.code === 1 ? "not allowed" : "allowed, no location on this machine"; });
+    };
+    location.search === "?later" ? setTimeout(ask, 800) : ask();
   });
 </script>
