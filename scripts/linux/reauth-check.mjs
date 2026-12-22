@@ -29,7 +29,6 @@ export const OWNER_CHECK = /\[sync\] device owner check[^\n]*/g;
 export const ENGINE_ANSWER = /the engine answered (\w+)/;
 export const LOST_ANSWER = /\[sync\] device owner check refused by the engine on Linux: ac_sync_owner_confirm: no reply$/;
 export const FIX_MARKER = "Ardia reauth: couldn't hold the profile";
-export const DEVTOOLS_PORT = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//;
 export const HOLD_MS = 20_000;
 export const STEPS = ["cancel", "wrong-password", "login-password"];
 export const GAP_ISSUE = "https://github.com/ardia-browser/ardia/issues/13236";
@@ -109,12 +108,6 @@ export function engineHasFix(runtime, chunk = 1 << 24) {
 
 export function gapAllowed({ allowLostAnswer }, runtime) {
   return allowLostAnswer && !engineHasFix(runtime);
-}
-
-export async function openPages(log, get = (url) => fetch(url, { signal: AbortSignal.timeout(2_000) }).then((reply) => reply.json())) {
-  const port = DEVTOOLS_PORT.exec(log)?.[1];
-  const targets = port ? await get(`http://127.0.0.1:${port}/json/list`).catch(() => null) : null;
-  return Array.isArray(targets) ? targets.filter(({ type }) => type === "page").length : null;
 }
 
 export function gapLine(error, allowed) {
@@ -338,13 +331,12 @@ export async function runCheck(options, env = process.env) {
       const outlivePages = async (answered, label, window) => {
         if (!outlivesPages) return "";
         const started = Date.now();
-        await until(started + HOLD_MS, async () => answers().length > answered || (await openPages(output)) === 0, alive);
-        await sleep(1000);
+        await until(started + HOLD_MS, () => answers().length > answered, alive);
         const held = Math.round((Date.now() - started) / 1000);
         if (answers().length > answered) throw new Error(`${label}: nobody answered the open question, but after ${held} s the engine answered ${answers()[answered]}`);
         if (dialog()?.id !== window.id) throw new Error(`${label}: the open question closed by itself within ${held} s`);
         clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
-        return `; the question stayed open for ${held} s, with ${(await openPages(output)) ?? "an unknown number of"} engine pages left`;
+        return `; the question stayed open and unanswered for ${held} s first`;
       };
       return { display, alive, call, capture, dialog, answers, type, ask, settle, failIfDropped, outlivePages };
     };
@@ -357,6 +349,7 @@ export async function runCheck(options, env = process.env) {
         results.push(gap);
         return;
       }
+      if (options.record) await sleep(2000);
       await call("quit");
     };
 

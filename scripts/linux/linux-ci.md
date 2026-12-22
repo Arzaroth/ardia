@@ -348,9 +348,9 @@ a wrong password makes the dialog ask again, so a question dropped after Cancel 
 no `GAP` whatever CI passes: the check looks for `FIX_MARKER`, a string the fix adds, in the packaged engine. Every step needs a
 result line, or the run fails as incomplete.
 
-With a fixed engine, the second dialog after a wrong password and the one for the right password must also stay open until the
-engine's last page has closed (uBlock Origin's, 10 s after its last use; read from `/json/list` on the DevTools port, waiting 20 s
-at most) and still take an answer.
+With a fixed engine, the second dialog after a wrong password and the one for the right password must also stay open
+for 20 s and still take an answer. The engine's last page, uBlock Origin's, closes 10 s after its last use, and engines without
+the fix dropped the question 12.6 to 16.2 s after launch.
 
 A Show Code that opens no window fails, saying whether the owner check answered without asking (the app asking
 polkit alone, or an engine that can't show the dialog: #10233) or never ran (the click missed because the Settings
