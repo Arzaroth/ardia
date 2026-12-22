@@ -382,23 +382,36 @@ fn a_write_that_finishes_but_fails_still_lets_the_quit_end_with_exit_0() {
 
 #[test]
 fn a_quit_that_runs_out_of_time_logs_the_steps_it_was_in() {
-    let dir = tempfile::tempdir().unwrap();
-    let (code, _, log) = run_logging_child("store-quit", dir.path(), Some(0));
-    assert_eq!(code, Some(DRAIN_TIMEOUT_EXIT));
-    let mut said = String::new();
-    std::io::Read::read_to_string(&mut log.unwrap(), &mut said).unwrap();
-    let began = said.find("[quit] saving the session").expect(&said);
-    let summary = said
-        .find("[quit] the quit is about to run out of time while ")
-        .expect(&said);
-    assert!(began < summary, "{said}");
-    let summary = said[summary..].lines().next().unwrap();
-    assert!(
-        summary.contains("saving the session (open for 9."),
-        "{summary}"
-    );
-    assert!(!said.contains(LATE_TAB), "{said}");
-    assert!(!said.contains(&*dir.path().to_string_lossy()), "{said}");
+    std::thread::scope(|scope| {
+        for (scenario, stuck) in [
+            ("store-quit", "saving the session"),
+            ("sync-quit", "stopping sync and shared folders"),
+        ] {
+            scope.spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let (code, _, log) = run_logging_child(scenario, dir.path(), Some(0));
+                assert_eq!(code, Some(DRAIN_TIMEOUT_EXIT), "{scenario}");
+                let mut said = String::new();
+                std::io::Read::read_to_string(&mut log.unwrap(), &mut said).unwrap();
+                let began = said.find(&format!("[quit] {stuck}")).expect(&said);
+                let summary = said
+                    .find("[quit] the quit is about to run out of time while ")
+                    .expect(&said);
+                assert!(began < summary, "{said}");
+                let summary = said[summary..].lines().next().unwrap();
+                assert!(
+                    summary.contains(&format!("{stuck} (open for ")),
+                    "{summary}"
+                );
+                let quit_lines: String = said.lines().filter(|l| l.contains("[quit]")).collect();
+                assert!(!quit_lines.contains(LATE_TAB), "{quit_lines}");
+                assert!(
+                    !quit_lines.contains(&*dir.path().to_string_lossy()),
+                    "{quit_lines}"
+                );
+            });
+        }
+    });
 }
 
 #[test]

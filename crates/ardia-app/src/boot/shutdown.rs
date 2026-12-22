@@ -185,7 +185,9 @@ fn persist_and_stop_by(
     let services = during(Step::Sync, || {
         crate::sync_engine::ui_bridge::stop_before_returned_choices_by(coordinator, deadline)
     });
-    let history = crate::webkit::page::history_saved_by(deadline);
+    let history = during(Step::History, || {
+        crate::webkit::page::history_saved_by(deadline)
+    });
     let app_icon = during(Step::AppIcon, || crate::app_icon_choice::saved_by(deadline));
     let stored = if store_saving {
         stored_rx.recv_timeout(left()).unwrap_or(Settled::RUNNING)
