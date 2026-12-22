@@ -241,6 +241,20 @@ try {
         New-Item -ItemType Directory -Force C:\ardia-pages | Out-Null
         foreach ($name in "First", "Second", "Third") { Set-Content "C:\ardia-pages\$($name.ToLower()).html" "<title>$name file</title><h1>$name file</h1><p>Opened from this computer.</p>" }
       }
+      "links" {
+        New-Item -ItemType Directory -Force C:\ardia-links | Out-Null
+        Set-Content C:\ardia-links\serve.js @'
+const http = require("http"), fs = require("fs");
+http.createServer((q, r) => {
+  fs.appendFileSync("C:/ardia-links/log.txt", Date.now() + " " + q.url + " " + ((q.headers.cookie || "").includes("seen=1") ? "with-cookie" : "no-cookie") + "\n");
+  r.setHeader("Content-Type", "text/html"); r.setHeader("Cache-Control", "no-store");
+  if (q.url.startsWith("/start")) { r.setHeader("Set-Cookie", "seen=1"); r.end("<title>Start</title><a id=a style='position:fixed;inset:0;font-size:90px'>The link</a><script>a.href='/'+['one','time','page'].join('-')</script>"); }
+  else r.end("<title>Opened page</title><h1>Opened once</h1>");
+}).listen(8123, "127.0.0.1");
+'@
+        Start-Process node -ArgumentList "C:\ardia-links\serve.js" -WindowStyle Hidden; Start-Sleep 2
+      }
+      "requests" { Say "$rest  ->  $(@(Get-Content C:\ardia-links\log.txt -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch 'favicon' } | ForEach-Object { ($_ -split ' ', 2)[1] }) -join ' | ')" }
       "tabs" { Say "$rest  ->  $(@((Ask "tabs.list" @{}).result | ForEach-Object { $_.url }) -join ' ')" }
       "end" {
         $process = [uint32]$script:proc.Id; $began = Get-Date; $gone = $script:proc.HasExited
