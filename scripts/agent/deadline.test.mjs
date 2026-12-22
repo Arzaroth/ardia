@@ -102,7 +102,8 @@ for (const step of ["leader=$!", "watcher=$!"]) {
 
 test("a command that exits on its own keeps its status and its helpers are stopped too", () => {
   const pidFile = join(scratch, "exit.pid");
-  const run = spawnSync(deadline, ["--", "bash", "-c", helperScript(pidFile)], { encoding: "utf8", env: { ...process.env, EXIT_AFTER: "exit 3" } });
+  const run = spawnSync(deadline, ["--", "bash", "-c", helperScript(pidFile)], { stdio: "ignore", env: { ...process.env, EXIT_AFTER: "exit 3" }, timeout: 25000 });
+  assert.ifError(run.error);
   assert.equal(run.status, 3);
   assert.ok(stopped(Number(readFileSync(pidFile, "utf8"))));
 });
