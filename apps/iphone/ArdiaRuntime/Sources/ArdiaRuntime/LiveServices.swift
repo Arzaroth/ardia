@@ -76,8 +76,8 @@ public final class LiveServices {
       actions: LibraryActions(
         cancelDownload: { [weak web] id in web?.downloads.cancel(activityID: id) },
         retryDownload: { [weak model] url in
-          guard let model, let validated = try? model.core.validateExternalUrl(url.absoluteString, source: .typed) else { return }
-          model.openPage(validated)
+          guard let model else { return false }
+          return LiveLibrarySource.retryDownload(url, model: model)
         },
         retryPrivateDownload: { [weak web, weak model] id in
           guard let model, let downloads = web?.downloads else { return false }

@@ -108,6 +108,10 @@ public final class DownloadCenter: NSObject {
     return url
   }
 
+  nonisolated static func isRepeatable(_ request: URLRequest?) -> Bool {
+    (request?.httpMethod ?? "GET").uppercased() == "GET"
+  }
+
   public func retryURL(for id: String) -> URL? {
     guard let uuid = UUID(uuidString: id),
       let item = items.first(where: { $0.id == uuid && $0.isPrivate }),
@@ -169,7 +173,8 @@ public final class DownloadCenter: NSObject {
     let id = UUID()
     download.delegate = self
     downloads[ObjectIdentifier(download)] = (id, download, isPrivate)
-    let sourceURL = Self.retryableURL(download.originalRequest?.url)
+    let request = download.originalRequest
+    let sourceURL = Self.isRepeatable(request) ? Self.retryableURL(request?.url) : nil
     items.append(Item(id: id, name: DownloadName.fallback, isPrivate: isPrivate, startedAt: now(), site: site, sourceURL: sourceURL))
     let progress = download.progress
     let throttle = Mutex(DownloadProgressThrottle())
@@ -289,7 +294,7 @@ extension DownloadCenter: WKDownloadDelegate {
     if let index = items.firstIndex(where: { $0.id == id }) {
       items[index].name = name
       if response.expectedContentLength > 0 { items[index].expected = response.expectedContentLength }
-      if let source = Self.retryableURL(response.url) { items[index].sourceURL = source }
+      if Self.isRepeatable(download.originalRequest), let source = Self.retryableURL(response.url) { items[index].sourceURL = source }
     }
     guard let url = destination(for: name, isPrivate: isPrivate) else {
       finish(id, phase: .failed(.cannotWrite))
