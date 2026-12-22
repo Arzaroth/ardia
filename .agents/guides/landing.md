@@ -43,7 +43,8 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    - One job writes every verdict (the `land-gate` concurrency group), so two reads can't race and leave an old green.
      It judges the head its event names, then every PR labelled `land` and every PR updated since its last pass, once a
      minute while one of them waits and for up to 50 minutes. An event GitHub cancels because a newer one replaced it
-     loses nothing: the run that replaced it reads the same PRs. A cancelled `Land / evaluate` on a head means only that.
+     loses nothing: the run that replaced it reads the same PRs.
+     A pass that hangs for 5 minutes ends its run, and the next run starts over. A cancelled `Land / evaluate` on a head means only that.
 3. Nothing merges by itself: auto-merge and the "land on green" ruleset are off. Once the gate is green, the PR's agent
    merges it with `gh pr merge <pr> --squash`.
 4. `scripts/agent/land --watch <pr> --deadline 3600`, run with `run_in_background`, reads the PR board and exits:

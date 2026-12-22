@@ -687,6 +687,21 @@ test("a hold added between passes turns a green head red, and a stale read never
   assert.deepEqual(written(github), ["1:failure"]);
 });
 
+test("a request that hangs ends the whole run, so a late answer can't write after the next run has started", async () => {
+  const armed = [];
+  const clock = { ...serveClock(), watchdog: (ms) => { const timer = { ms, on: true }; armed.push(timer); return () => { timer.on = false; }; } };
+  await gate.serve({ github: fakeGithub({ sweepPages: [{ nodes: [] }, { nodes: [] }] }), context: finishedElsewhere, core: null, ...clock });
+  assert.deepEqual(armed, Array.from({ length: 3 }, () => ({ ms: gate.PASS_DEADLINE_MS, on: false })));
+  const script = `const gate = require(${JSON.stringify(path.join(__dirname, "gate.cjs"))});
+    const keepAlive = setInterval(() => {}, 1000);
+    const { setTimeout: real } = globalThis;
+    globalThis.setTimeout = (run, ms) => real(run, ms / 10_000);
+    gate.serve({ github: { graphql: () => new Promise(() => {}) }, context: { repo: { owner: "o", repo: "r" }, eventName: "schedule", payload: {} }, core: null });`;
+  const hung = require("node:child_process").spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(hung.status, 1);
+  assert.match(hung.stdout, /::error::A Land gate pass took over 5 minutes/);
+});
+
 test("a run stops at its limit while a PR still waits, and a pass that failed is tried again", async () => {
   const clock = serveClock();
   const stuck = graphNode({ number: 1, contexts: [conventionsNode, runningNode, waitingGate()] });
