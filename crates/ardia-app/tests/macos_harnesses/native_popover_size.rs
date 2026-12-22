@@ -1,5 +1,5 @@
 mod mac {
-    use ardia_app::native_popover::{downloads_open_work, downloads_panel_size};
+    use ardia_app::native_popover::{downloads_open_work, downloads_panel_size, prepare};
 
     fn downloading(id: &str) -> serde_json::Value {
         serde_json::json!({
@@ -86,10 +86,15 @@ mod mac {
     }
 
     pub fn main() {
+        assert!(
+            !prepare(),
+            "the first popover loaded its library on the main thread"
+        );
         let Some(empty) = downloads_panel_size(&panel(Vec::new())) else {
             eprintln!("native_popover_size: built without the native popovers, nothing to measure");
             return;
         };
+        assert!(prepare(), "the library is ready once the worker loaded it");
         let one = downloads_panel_size(&panel(vec![downloading("first")])).expect("one row");
         let two = downloads_panel_size(&panel(vec![downloading("first"), downloading("second")]))
             .expect("two rows");

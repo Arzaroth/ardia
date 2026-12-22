@@ -87,6 +87,7 @@ const REOPEN_GUARD: Duration = Duration::from_millis(400);
 #[derive(Default)]
 pub struct NativePopovers {
     shown: Option<Shown>,
+    built_in: Option<Popover>,
     generation: u64,
     dismissed: Option<(Popover, Option<TabId>, Instant)>,
 }
@@ -94,6 +95,13 @@ pub struct NativePopovers {
 impl NativePopovers {
     pub fn is_open(&self) -> bool {
         self.shown.is_some()
+    }
+
+    fn stays_built_in(&mut self, popover: &Popover, ready: impl FnOnce() -> bool) -> bool {
+        if self.built_in.as_ref() != Some(popover) && !ready() {
+            self.built_in = Some(popover.clone());
+        }
+        self.built_in.is_some()
     }
 
     pub fn closed_by_user(&mut self, generation: u64, now: Instant) -> bool {
@@ -326,8 +334,13 @@ pub(crate) fn present<'a>(
         .shown
         .as_ref()
         .is_some_and(|shown| Some(&shown.popover) == popover);
+    if state.built_in.as_ref() != popover {
+        state.built_in = None;
+    }
     let native = popover.filter(|kind| {
-        c.host.native_popovers() && fits(kind, c, window, cx) && c.host.prepare_native_popovers()
+        c.host.native_popovers()
+            && fits(kind, c, window, cx)
+            && !state.stays_built_in(kind, || c.host.prepare_native_popovers())
     });
     let wait_for_owner =
         matches!(native, Some(Popover::Downloads)) && !was_native && !window.is_window_active();

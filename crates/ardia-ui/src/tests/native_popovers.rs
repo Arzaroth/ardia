@@ -191,6 +191,41 @@ fn each_open_popover_has_one_renderer_across_every_host_transition(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_popover_opened_while_the_library_loads_keeps_its_built_in_panel_until_it_closes(
+    cx: &mut TestAppContext,
+) {
+    let _clock = SteppedClock::start();
+    for (kind, selector) in [
+        (Popover::Downloads, "downloads-popover"),
+        (Popover::SiteControls, "site-controls"),
+    ] {
+        let browser = Browser::open(cx);
+        browser.new_tab(cx, "https://example.com/");
+        browser.host.set_native_popovers_loading(true);
+        browser.set_popover(cx, Some(kind.clone()));
+        for loading in [true, false, false] {
+            browser.host.set_native_popovers_loading(loading);
+            crate::sidebar::motion_clock::advance(super::support::CLICK_REACH);
+            browser.redraw(cx);
+            assert!(shown(&browser).is_empty(), "{kind:?}, loading: {loading}");
+            assert!(browser.bounds(cx, selector).is_some(), "{kind:?}");
+        }
+        browser.set_popover(cx, None);
+        browser.redraw(cx);
+        crate::sidebar::motion_clock::advance(super::support::CLICK_REACH);
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, selector).is_none(), "{kind:?}");
+        browser.set_popover(cx, Some(kind.clone()));
+        browser.redraw(cx);
+        assert_eq!(
+            shown(&browser).len(),
+            1,
+            "{kind:?} opens natively next time"
+        );
+    }
+}
+
+#[gpui::test]
 fn downloads_wait_for_their_owner_while_little_ardia_is_key(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.host.set_native_popovers(true);
