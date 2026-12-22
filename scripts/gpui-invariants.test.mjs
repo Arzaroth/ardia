@@ -169,6 +169,31 @@ test("every way input reaches a GPUI window runs the frame-stall recovery once i
   }
 });
 
+test("a release build never reads ARDIA_GPUI_DEBUG_STALL, so an inherited variable can't freeze a shipped window", () => {
+  const stall = "third_party/gpui/gpui_macos/src/window/debug_stall.rs";
+  const text = withoutComments(read(stall));
+  assert.match(text, /#\[cfg\(debug_assertions\)\]\s*const DEBUG_STALL_ENV\b/, `${stall}: the variable name exists only in debug builds`);
+  assert.match(
+    text,
+    /#\[cfg\(debug_assertions\)\]\s*pub\(super\) fn from_env\(\) -> Self \{[^}]*std::env::var\(DEBUG_STALL_ENV\)/,
+    `${stall}: only the debug-build from_env reads the environment`,
+  );
+  assert.match(
+    text,
+    /#\[cfg\(not\(debug_assertions\)\)\]\s*pub\(super\) fn from_env\(\) -> Self \{\s*Self::default\(\)\s*\}/,
+    `${stall}: a release build starts with the stall off`,
+  );
+  assert.equal((text.match(/std::env::var/g) ?? []).length, 1, `${stall}: one environment read, under cfg(debug_assertions)`);
+  for (const path of rust("third_party/gpui").filter((path) => path !== stall)) {
+    assert.doesNotMatch(read(path), /ARDIA_GPUI_DEBUG_STALL/, `${path}: read the debug stall only through debug_stall.rs`);
+  }
+  for (const [profile, body] of read("Cargo.toml").split(/^\[profile\./m).slice(1).map((part) => [part.split("]")[0], part])) {
+    if (profile === "release" || profile === "ci-package") {
+      assert.doesNotMatch(body, /debug-assertions\s*=\s*true/, `Cargo.toml [profile.${profile}] keeps debug assertions off`);
+    }
+  }
+});
+
 test("sliding snapshots key PiP badges by tab instead of disabling reuse globally", () => {
   for (const path of rust("crates")) {
     const text = read(path);

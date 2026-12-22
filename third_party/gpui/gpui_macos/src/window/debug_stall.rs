@@ -1,3 +1,4 @@
+#[cfg(debug_assertions)]
 const DEBUG_STALL_ENV: &str = "ARDIA_GPUI_DEBUG_STALL";
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -9,10 +10,17 @@ pub(super) struct DebugStall {
 }
 
 impl DebugStall {
+    #[cfg(debug_assertions)]
     pub(super) fn from_env() -> Self {
         Self::parse(std::env::var(DEBUG_STALL_ENV).ok().as_deref())
     }
 
+    #[cfg(not(debug_assertions))]
+    pub(super) fn from_env() -> Self {
+        Self::default()
+    }
+
+    #[cfg(any(debug_assertions, test))]
     fn parse(value: Option<&str>) -> Self {
         let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
             return Self::default();
