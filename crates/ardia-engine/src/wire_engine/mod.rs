@@ -39,19 +39,6 @@ pub(crate) trait WireTransport {
     ) -> EngineResult<R> {
         typed(self.wire_sync(target, request)?, op, Self::DESKTOP_WIRE)
     }
-
-    fn wire_async_field<R: DeserializeOwned + Send + 'static>(
-        &self,
-        target: WireTarget,
-        op: &'static str,
-        key: &'static str,
-        request: Value,
-    ) -> Reply<R> {
-        let desktop = Self::DESKTOP_WIRE;
-        self.wire_async(target, request, move |answer| {
-            field(&answer, key, op, desktop)
-        })
-    }
 }
 
 pub(crate) fn typed<T: DeserializeOwned>(
