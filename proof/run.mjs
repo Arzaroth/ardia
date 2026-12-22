@@ -181,7 +181,7 @@ async function picture(session, seconds) {
     wait((seconds + 15) * 1000).then(() => ({ error: { message: "no answer at all" } })),
   ]);
   const made = reply.result?.result?.data ?? reply.result?.data;
-  return { seconds: Number(((Date.now() - began) / 1000).toFixed(1)), picture: Boolean(made), error: reply.error?.message ?? null };
+  return { seconds: Number(((Date.now() - began) / 1000).toFixed(1)), picture: Boolean(made), offscreen: reply.result?.offscreen ?? reply.result?.result?.offscreen ?? null, error: reply.error?.message ?? null };
 }
 function processes(kind) {
   const listed = windows
@@ -201,12 +201,14 @@ function hold(pids, stopped) {
 
 async function screenshots() {
   const still = await openTab({ url: `${site}/still` });
-  await ask("open_url", { url: `${site}/front` });
+  await ask("new_tab", { url: `${site}/front` });
   await until(async () => (await ask("list_tabs")).some((tab) => tab.url.endsWith("/front") && !tab.loading), 45, "the front tab");
   await wait(3000);
   say(`tabs: ${JSON.stringify((await ask("list_tabs")).map((tab) => [tab.id, tab.url, tab.active ?? null]))}`);
   const session = await attach(still.id);
-  note("screenshot of the background tab", await picture(session, 30));
+  const usual = await picture(session, 30);
+  note("screenshot of the background tab", usual);
+  if (!usual.offscreen) throw new Error("the engine doesn't treat this tab as off screen, so this would prove nothing");
   for (const [kind, what] of [["renderer", "the page's process paused"], ["gpu-process", "the graphics process paused"]]) {
     const pids = processes(kind);
     say(`pausing ${kind}: ${pids.join(" ")}`);
@@ -222,26 +224,37 @@ async function screenshots() {
   shot("screenshots-end");
 }
 
-async function container() {
-  const blank = await openTab({ url: "about:blank", container: "Work" });
-  say(`the blank container tab: ${JSON.stringify(blank)}`);
+async function visit(label, params, order) {
+  const blank = await openTab({ url: "about:blank", ...params });
   const session = await attach(blank.id);
-  const where = await cdp(session, "Runtime.evaluate", { expression: "location.href", returnByValue: true });
-  say(`its page: ${JSON.stringify(where)}`);
-  await cdp(session, "Runtime.evaluate", { expression: "setInterval(() => document.documentElement.appendChild(document.createElement('iframe')), 50); 1" });
-  await wait(500);
-  shot("container-before");
-  say("going to a page that takes 2.5 s to answer");
-  send("devtools.send", { session, method: "Page.navigate", params: { url: `${site}/slow` }, timeoutMs: 20000 });
-  const ended = Date.now() + 15_000;
-  while (Date.now() < ended && alive()) await wait(100);
-  const lives = alive();
-  note("browser after the container tab's first page", { running: lives, exitCode: app.exitCode, signal: app.signalCode });
-  if (lives) {
-    const tab = (await ask("list_tabs")).find((one) => one.id === blank.id);
-    note("the container tab afterwards", tab ? { url: tab.url, title: tab.title } : null);
+  const script = "(() => { for (let n = 0; n < 3; n += 1) document.documentElement.appendChild(document.createElement('iframe')); return `${location.href} has ${frames.length} frames`; })()";
+  const began = Date.now();
+  const at = () => Number(((Date.now() - began) / 1000).toFixed(2));
+  const seen = { script: null, scriptAfter: null, pageAfter: null };
+  const evaluate = () => send("devtools.send", { session, method: "Runtime.evaluate", params: { expression: script, returnByValue: true }, timeoutMs: 20000 }).then((reply) => {
+    seen.script = reply.error?.message ?? JSON.stringify(reply.result).slice(0, 200);
+    seen.scriptAfter = at();
+  });
+  const navigate = () => { send("devtools.send", { session, method: "Page.navigate", params: { url: `${site}/slow` }, timeoutMs: 20000 }); };
+  if (order === "script first") { evaluate(); await wait(30); navigate(); } else { navigate(); await wait(600); evaluate(); }
+  const ended = Date.now() + 12_000;
+  while (Date.now() < ended && alive()) {
+    if (seen.pageAfter === null) {
+      const tab = (await Promise.race([send("list_tabs"), wait(1000).then(() => ({}))])).result?.find((one) => one.id === blank.id);
+      if (tab?.title === "Made-up slow") seen.pageAfter = at();
+    }
+    await wait(100);
   }
-  shot("container-after");
+  note(`${label}, ${order}`, { browserRunning: alive(), exitCode: app.exitCode, signal: app.signalCode, ...seen });
+  shot(`${label.replaceAll(" ", "-")}-${order.replaceAll(" ", "-")}`);
+  return alive();
+}
+
+async function container() {
+  for (const order of ["script first", "navigation first"]) {
+    if (!(await visit("plain blank tab", {}, order))) return;
+    if (!(await visit("blank container tab", { container: "Work" }, order))) return;
+  }
 }
 
 const ran = [];
