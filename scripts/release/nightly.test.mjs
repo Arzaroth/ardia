@@ -27,7 +27,7 @@ function world(changes = {}) {
   const w = {
     main: MAIN, head: MAIN, mainVersion: V5, mainBuild: 171, published: [V4], pulls: [], runs: [], gpui: { id: 5, status: "completed", sha: MAIN },
     keys: "published", artifacts: [{ id: 900, expired: false }], jobs: [{ name: "build", conclusion: "success" }], plan: [{ status: 0, stdout: "", stderr: "" }],
-    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", notesBody: "", onMain: "", items: {}, queued: 3, issue: "open", feeds: {}, arch: [{ id: 95, status: "completed", conclusion: "success" }],
+    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", notesBody: "", onMain: "", items: {}, queued: 3, issue: "open", shallow: "false", hidden: [], deploys: [{ id: 70, status: "completed", conclusion: "success", sha: MAIN }], siteJob: "success", feeds: {}, arch: [{ id: 95, status: "completed", conclusion: "success" }],
     assets: { [V4]: filesOf(V4), [V5]: filesOf(V5) }, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, ...changes,
     files: { "version.env": versionEnv(V5, 171), [NOTES]: "---\ndate: 2026-12-22\nheadline: Fine.\n---\n\n## Fixed\n\n- **It works.**\n", ...changes.files },
   };
@@ -47,7 +47,11 @@ function world(changes = {}) {
     if (line.includes("/pulls/12 ")) return lines([{ body: w.bumpBody }]);
     if (line.includes("/pulls/13 ")) return lines([{ body: w.notesBody }]);
     if (/\/issues\/\d+ --jq \{state\}$/.test(line)) return lines([{ state: w.issue }]);
-    if (line.includes("runs?status=queued")) return lines([w.queued]);
+    if (line.includes("/actions/runs?status=queued")) return lines([w.queued]);
+    if (line.includes("workflows/deploy.yml/runs")) return lines(w.deploys);
+    if (line.includes("site / deploy")) return lines(w.siteJob ? [{ conclusion: w.siteJob }] : []);
+    const status = /release\.yml\/runs\?status=(\w+)/.exec(line)?.[1];
+    if (status) return lines([...w.runs, ...w.hidden].filter((run) => run.status === status));
     if (line.includes("workflows/arch.yml/runs")) return lines(w.arch);
     const item = /\/issues\/(\d+) /.exec(line)?.[1];
     if (item) return w.items[item] ? lines([{ title: "A fix", state: "open", pull: true, merged: false, ...w.items[item] }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
@@ -65,7 +69,8 @@ function world(changes = {}) {
         writes.push(line);
         w.onWrite?.(line, w);
         const status = w.exits[argv[0]] ?? 0;
-        if (line.includes("release.yml/dispatches") && (w.starts ?? status === 0)) w.runs = [dryRun({ id: 200, status: "queued", conclusion: null }), ...w.runs];
+        const title = line.includes("inputs[dry_run]=true") ? "macOS release dry run" : `Publish macOS release ${V5}`;
+        if (line.includes("release.yml/dispatches") && (w.starts ?? status === 0)) w.runs = [dryRun({ id: 200, title, status: "queued", conclusion: null, ...w.starts }), ...w.runs];
         return { status, stdout: "", stderr: "" };
       }
       reads.push(line);
@@ -73,6 +78,9 @@ function world(changes = {}) {
       if (reply) return reply;
       if (line === `git cat-file -e ${w.main}^{commit}`) return ok();
       if (line === "git rev-parse HEAD") return ok(w.head);
+      if (line === "git rev-parse --is-shallow-repository") return ok(w.shallow);
+      if (line === `git log -1 --format=%H ${MAIN} -- ${PINS.join(" ")}`) return ok(MAIN);
+      if (line.startsWith(`git merge-base --is-ancestor ${MAIN} `)) return { status: line.endsWith(MAIN) ? 0 : 1, stdout: "", stderr: "" };
       if (argv[0] === "ssh") return w.bench ? ok(`${Object.values(w.bench).join("\n")}\n`) : { status: 255, stdout: "", stderr: "timed out" };
       if (line === `git show ${MAIN}:${NOTES}`) return ok(w.files[NOTES]);
       if (line === `git log --format=%s ${MAIN} -- ${NOTES}`) return ok(`Final notes (#13)\nNightly ${V5} (#12)`);
@@ -156,6 +164,13 @@ const STATES = {
   "it is being published": [{ runs: [publishRun({ status: "in_progress", conclusion: null }), dryRun()] }, 75, /waiting +publish +run 88 is publishing/],
   "the publish run failed": [{ published: [V4, V5], runs: [publishRun({ conclusion: "failure" })], jobs: [{ name: "publish", conclusion: "failure" }] }, 1, /blocked +publish +run 88 ended failure: publish \(failure\)/],
   "the queue is long": [{ queued: 93 }, 0, /next +dry run .*93 runs are queued in CI/],
+  "a live run older than the newest 50": [{ hidden: [publishRun({ id: 12, title: "Publish macOS release 0.2.52", status: "waiting", conclusion: null })] }, 75, /waiting +dry run +Release run 12 /],
+  "the checkout has uncommitted changes": [{ dirty: " M version.env" }, 1, /blocked +main's checks .*uncommitted changes/],
+  "the checkout is shallow": [{ shallow: "true" }, 1, /blocked +main's checks .*shallow[\s\S]*Run: git fetch --unshallow origin/],
+  "the site deploy is going": [{ ...out, deploys: [{ id: 71, status: "in_progress", conclusion: null, sha: MAIN }] }, 75, /waiting +site deploy +run 71/],
+  "the site deploy failed": [{ ...out, siteJob: "failure" }, 1, /blocked +site deploy +no deploy of the site has succeeded/],
+  "only an older site deploy succeeded": [{ ...out, deploys: [{ id: 69, status: "completed", conclusion: "success", sha: OLD }] }, 1, /blocked +site deploy/],
+  "a deploy ran without the site": [{ ...out, siteJob: null }, 1, /blocked +site deploy/],
   "the site PR came from another branch": [{ ...out, pins: V4, pulls: [{ number: 15, ref: "side", title: `Site: desktop downloads ${V5}` }] }, 75, /waiting +site downloads +PR #15/],
   "a later PR finished the notes and names a fix that isn't on main": [{ notesBody: "Adds #41.", items: { 41: {} } }, 1, /blocked +notes .*#41/],
   "the Arch run is going": [{ ...out, arch: [{ id: 95, status: "in_progress", conclusion: null }] }, 75, /waiting +Arch packages +run 95/],
@@ -170,7 +185,7 @@ const STATES = {
   "the feed lacks it": [{ published: [V4, V5], runs: [publishRun()], feed: V4 }, 1, /blocked +live feeds .*doesn't list/],
   "the notes page isn't up": [{ published: [V4, V5], runs: [publishRun()], page: 404 }, 75, /waiting +live feeds .*answers 404/],
   "GitHub is unreachable": [{ github: () => ({ status: 1, stdout: "", stderr: "error connecting to api.github.com" }) }, 1, /^Stopped: no answer after 3 tries.*error connecting/],
-  "everything is done": [{ published: [V4, V5], runs: [publishRun()] }, 0, /done +release files +all 3 there[\s\S]*done +site downloads[\s\S]*published and checked\. 0\.2\.53-nightly\.6 needs the owner's word/],
+  "everything is done": [{ published: [V4, V5], runs: [publishRun()] }, 0, /done +release files +all 3 there[\s\S]*done +site downloads[\s\S]*done +site deploy +run 70[\s\S]*published and checked\. 0\.2\.53-nightly\.6 needs the owner's word/],
 };
 
 for (const [name, [changes, code, text, args = []]] of Object.entries(STATES)) {
@@ -188,10 +203,13 @@ for (const [name, [changes, code, text, args = []]] of Object.entries(STATES)) {
   test(`--go and --publish write nothing while waiting or stopped, and never take each other's step: ${name}`, async () => {
     for (const flag of ["--go", "--publish"]) {
       const { run, writes } = world(changes);
-      const publishing = name === "the nightly can be published";
-      if (code === 0 && name !== "everything is done" && publishing === (flag === "--publish")) continue;
-      const result = await run(...args, flag);
+      const [publishing, finished] = [name === "the nightly can be published", name === "everything is done"];
+      if (code === 0 && !finished && publishing === (flag === "--publish")) continue;
+      const result = await run(V5, flag);
       assert.deepEqual(writes, [], `${flag}: ${result.text}`);
+      if (code === 0 && !finished) assert.match(result.text, /Nothing was done: the next step is .*, which needs --/, flag);
+      else assert.match(result.text, text, flag);
+      assert.equal(result.code, code === 0 && !finished ? 1 : code, result.text);
     }
   });
 }
@@ -259,7 +277,10 @@ test("the dry run is dispatched once, printed first, and only while no Release r
 test("a dispatch counts only once its run is listed, and a refusal that started one isn't repeated", async () => {
   for (const [changes, code, text] of [
     [{ exits: { gh: 1 } }, 1, /refused it and no run started/],
-    [{ exits: { gh: 1 }, starts: true }, 0, /Release run 200 started/],
+    [{ exits: { gh: 1 }, starts: {} }, 0, /Release run 200 started/],
+    [{ exits: { gh: 1 }, starts: { title: "Publish macOS release 0.2.52" } }, 1, /uncertain whether this started a run: 200 \(Publish macOS release 0\.2\.52\) is new/],
+    [{ starts: { sha: OLD } }, 1, /uncertain/],
+    [{ starts: { branch: "side" } }, 1, /uncertain/],
     [{ starts: false }, 1, /lists no new run after 40 s/],
   ]) {
     const { run, writes } = world(changes);
@@ -369,6 +390,8 @@ test("release.yml still names its runs the way this command finds them", () => {
   const name = /^run-name: (.*)$/m.exec(repoFile(".github/workflows/release.yml"))[1];
   assert.ok(name.includes("inputs.dry_run && 'macOS release dry run'"), name);
   assert.ok(name.includes("format('Publish macOS release {0}', inputs.version)"), name);
+  assert.match(repoFile(".github/workflows/deploy.yml"), /\n  site:\n[\s\S]*?uses: \.\/\.github\/workflows\/deploy-site\.yml/);
+  assert.match(repoFile(".github/workflows/deploy-site.yml"), /\n  deploy:\n/);
 });
 
 test("release.yml's plan step is read whole, still parses, and still says the words this command sorts by", () => {

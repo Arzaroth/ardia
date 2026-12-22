@@ -30,7 +30,7 @@ const ENGINES = {
 const PLACEHOLDER = "REPLACE ME";
 const BENCH = "mini";
 const BENCH_STATE = `stat -f %Su /dev/console; ps -Axo comm | grep -cE '/(cargo|rustc|clang|swift-frontend)$'; df -g /System/Volumes/Data | awk 'NR == 2 { print $4 }'; sysctl -n vm.loadavg | awk '{ print $2 }'; echo $(( ($(date +%s) - $(sysctl -n kern.boottime | sed 's/^{ sec = \\([0-9]*\\).*/\\1/')) / 60 ))`;
-const STEPS = ["bench Mac", "engines", "notes and bump", "bump PR", "notes", "main's checks", "dry run", "speed gate", "publish", "live feeds", "Homebrew tap", "Arch packages", "release files", "site downloads"];
+const STEPS = ["bench Mac", "engines", "notes and bump", "bump PR", "notes", "main's checks", "dry run", "speed gate", "publish", "live feeds", "Homebrew tap", "Arch packages", "release files", "site downloads", "site deploy"];
 
 class Stop extends Error {}
 
@@ -85,7 +85,13 @@ async function survey(io, wanted, issue) {
   });
   const versionIn = (text) => versionSettings(text, "ARDIA_VERSION").distinct[0];
   const newestMain = async () => (await github(`${API}/commits/main`, "{sha}"))[0].sha;
-  const releaseRuns = () => github(`${API}/actions/workflows/release.yml/runs?per_page=50`, ".workflow_runs[] | {id, status, conclusion, title: .display_title, sha: .head_sha, branch: .head_branch}");
+  const listRuns = (query) => github(`${API}/actions/workflows/release.yml/runs?${query}`, ".workflow_runs[] | {id, status, conclusion, title: .display_title, sha: .head_sha, branch: .head_branch}");
+  const newestRuns = () => listRuns("per_page=50");
+  const releaseRuns = async () => {
+    const runs = await newestRuns();
+    for (const status of ["in_progress", "queued", "waiting", "requested", "pending"]) runs.push(...(await listRuns(`status=${status}&per_page=20`)));
+    return [...new Map(runs.map((run) => [run.id, run])).values()];
+  };
   const live = (run) => run.status !== "completed";
   const queued = async () => {
     const [count] = await github(`${API}/actions/runs?status=queued&per_page=1`, ".total_count");
@@ -122,7 +128,7 @@ async function survey(io, wanted, issue) {
     const [{ state }] = await github(`${API}/issues/${issue}`, "{state}");
     if (state === "closed") change(["gh", "api", "-X", "PATCH", `${API}/issues/${issue}`, "-f", "state=open"]);
   };
-  const dispatch = (inputs) => ({
+  const dispatch = (title, inputs) => ({
     run: ["gh", "api", "-X", "POST", `${API}/actions/workflows/release.yml/dispatches`, "-f", "ref=main", ...Object.entries({ version, windows: true, linux: true, ...inputs }).flatMap(([name, value]) => ["-f", `inputs[${name}]=${value}`])],
     async act() {
       const before = await releaseRuns();
@@ -131,11 +137,14 @@ async function survey(io, wanted, issue) {
       if ((await newestMain()) !== main) throw new Stop("main moved during the checks: nothing was dispatched, run this again");
       io.say(`$ ${this.run.join(" ")}`);
       const accepted = io.exec(this.run, { write: true }).status === 0;
+      let others = [];
       for (let turn = 0; turn < 8; turn++) {
         await io.sleep(5000);
-        const started = (await releaseRuns()).find(({ id }) => !before.some((run) => run.id === id));
+        others = (await newestRuns()).filter(({ id }) => !before.some((run) => run.id === id));
+        const started = others.find((run) => run.title === title && run.branch === "main" && run.sha === main);
         if (started) return io.say(`Release run ${started.id} started`);
       }
+      if (others.length) throw new Stop(`it is uncertain whether this started a run: ${others.map(({ id, title: name }) => `${id} (${name})`).join(", ")} is new, but isn't the one asked for. Look at the Actions page before trying again`);
       throw new Stop(accepted ? "GitHub took it but lists no new run after 40 s: look at the Actions page before trying again, or two may run" : "GitHub refused it and no run started, often because of its burst limit: wait a minute and run this again");
     },
   });
@@ -188,6 +197,8 @@ async function survey(io, wanted, issue) {
 
   async function refused(name, from = "") {
     if (local("git", "rev-parse", "HEAD") !== main) return end(name, "blocked", "the checks read this checkout, which isn't at main's newest commit", { run: ["git", "checkout", "--detach", main] });
+    if (local("git", "status", "--porcelain", "--untracked-files=no")) return end(name, "blocked", "the checks read this checkout, which has uncommitted changes: use a clean one");
+    if (local("git", "rev-parse", "--is-shallow-repository") === "true") return end(name, "blocked", "the checks need the whole history, and this checkout is shallow", { run: ["git", "fetch", "--unshallow", "origin"] });
     const [gpui] = from ? [] : await github(`${API}/actions/workflows/gpui.yml/runs?branch=main&event=push&per_page=1`, ".workflow_runs[] | {id, status, sha: .head_sha}");
     if (gpui && live(gpui)) return end(name, "waiting", `main's GPUI run for ${gpui.sha.slice(0, 10)} hasn't finished. A merge that changes the app starts this wait again, so hold merges`, watch(gpui));
     const script = planScript(io.readFile(".github/workflows/release.yml"));
@@ -244,7 +255,7 @@ async function survey(io, wanted, issue) {
       benchProblems();
       if (enginesMissing() || (await notesAhead()) || (await refused("main's checks"))) return;
       if (other) return busy("dry run");
-      return end("dry run", "next", `builds the candidate from ${main.slice(0, 10)}${failed ? `; run ${dry.id} failed on an older commit` : ""}${await queued()}`, dispatch({ dry_run: true }));
+      return end("dry run", "next", `builds the candidate from ${main.slice(0, 10)}${failed ? `; run ${dry.id} failed on an older commit` : ""}${await queued()}`, dispatch("macOS release dry run", { dry_run: true }));
     }
     const artifacts = await github(`${API}/actions/runs/${dry.id}/artifacts?name=release-dmg&per_page=100`, ".artifacts[] | {id, expired}");
     const artifact = Math.max(...artifacts.filter(({ expired }) => !expired).map(({ id }) => id));
@@ -272,7 +283,7 @@ async function survey(io, wanted, issue) {
     done("speed gate", `passed for run ${dry.id}`);
     if (other) return busy("publish");
     if (await refused("publish", dry.id)) return;
-    return end("publish", "next", `ships run ${dry.id}'s files to everyone on Nightly${await queued()}`, { ...dispatch({ dry_run: false, from_run: dry.id }), flag: "--publish" });
+    return end("publish", "next", `ships run ${dry.id}'s files to everyone on Nightly${await queued()}`, { ...dispatch(`Publish macOS release ${version}`, { dry_run: false, from_run: dry.id }), flag: "--publish" });
   }
 
   async function aftercare() {
@@ -321,7 +332,16 @@ async function survey(io, wanted, issue) {
         },
       });
     }
-    return done("site downloads", `Linux, Windows and Nix are at ${version}`);
+    done("site downloads", `Linux, Windows and Nix are at ${version} on main`);
+    const merged = local("git", "log", "-1", "--format=%H", main, "--", ...PINS);
+    const deploys = (await github(`${API}/actions/workflows/deploy.yml/runs?branch=main&per_page=30`, ".workflow_runs[] | {id, status, conclusion, sha: .head_sha}")).filter(({ sha }) => io.exec(["git", "merge-base", "--is-ancestor", merged, sha]).status === 0);
+    for (const run of deploys.filter((candidate) => !live(candidate)).slice(0, 5)) {
+      const [job] = await github(`${API}/actions/runs/${run.id}/jobs?per_page=100`, '.jobs[] | select(.name == "site / deploy") | {conclusion}');
+      if (job?.conclusion === "success") return done("site deploy", `run ${run.id} put them live`);
+    }
+    const going = deploys.find(live);
+    if (going) return end("site deploy", "waiting", `run ${going.id} hasn't finished`, watch(going));
+    return end("site deploy", "blocked", `no deploy of the site has succeeded since ${merged.slice(0, 10)} put them on main: read the Deploy workflow's logs`, { run: ["gh", "api", "-X", "POST", `${API}/actions/workflows/deploy.yml/dispatches`, "-f", "ref=main", "-f", "inputs[service]=site"] });
   }
 
   const main = await newestMain();

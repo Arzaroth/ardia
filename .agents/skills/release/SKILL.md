@@ -49,8 +49,13 @@ For each fix:
    scripts/release/nightly.mjs <version> --publish  # promotes the dry run whose speed gate passed
    ```
    It goes engines → bump and notes → bump PR → main's checks (release.yml's own preflight, before anything is
-   dispatched) → dry run → speed gate → publish → live feeds → Homebrew tap → Arch → release files → site downloads PR. It never
-   merges, labels, reruns or cancels; it names the failed jobs and prints the command. What it leaves to you:
+   dispatched) → dry run → speed gate → publish → live feeds → Homebrew tap → Arch → release files → site downloads PR → site deploy. It never
+   merges, labels, reruns or cancels; it names the failed jobs and prints the command.
+
+   **Publish only after the owner's go-ahead that names this version.** A general request for a nightly covers the steps
+   up to the speed gate. The command can't check for the go-ahead.
+
+   What it leaves to you:
    - Notes: it creates the file; write it (`apps/site/src/content/release-notes/README.md` › Nightlies) from
      `git log $(git describe --tags --abbrev=0 --match 'v*')..HEAD -- apps/browser crates packages engine`.
    - Name every PR the notes describe (`#123`) in the text of the PR that adds or changes them. Before the dry run the command stops if one isn't on
