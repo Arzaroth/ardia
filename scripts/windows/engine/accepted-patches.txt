@@ -134,6 +134,7 @@ chromium-viz-compositor-hang-watchdog.patch
 chromium-regexp-interpreter-fallback.patch
 chromium-viz-keep-undrawn-frames.patch
 chromium-download-question-without-page.patch
+chromium-console-flood-limit.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch

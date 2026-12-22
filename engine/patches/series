@@ -202,6 +202,7 @@ chromium chromium-viz-compositor-hang-watchdog.patch
 chromium chromium-regexp-interpreter-fallback.patch
 chromium chromium-viz-keep-undrawn-frames.patch
 chromium chromium-download-question-without-page.patch
+chromium chromium-console-flood-limit.patch
 
 layer engine/chromium
 layer engine/ardiacore mac
