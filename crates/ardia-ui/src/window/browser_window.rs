@@ -1719,6 +1719,7 @@ impl BrowserWindowView {
             Msg::NativePopoverClosed(generation) => {
                 self.native_popover_closed(generation, window, cx)
             }
+            Msg::NativePopoverWaited(generation) => self.native_popover_waited(generation, cx),
             Msg::EditPinnedUrl(tab) => {
                 let state = Arc::clone(&self.state);
                 crate::popovers::pin_prompts::edit_pinned_url(
@@ -5978,8 +5979,8 @@ impl BrowserWindowView {
         };
         let floating_resize = layout.resize.filter(|_| layout.peek.is_some());
         let docked_resize = layout.resize.filter(|_| layout.peek.is_none());
-        let downloads_press_away =
-            downloads_open && !command_bar_open && !catcher_occludes && !self.confirm_close;
+        let press_away = !command_bar_open && !catcher_occludes && !self.confirm_close;
+        let downloads_press_away = downloads_open && press_away;
         let catcher_emit = self.emit.clone();
         let catcher_closes_popover = self.ui.menu.is_none()
             && !self.overlays.history_open()
@@ -6560,6 +6561,7 @@ impl BrowserWindowView {
                         .with_priority(2),
                 )
             })
+            .children(presentation.press_away(&chrome, press_away))
             .children(gpui::hot_call!(
                 crate::popovers::downloads::flight,
                 &chrome,
