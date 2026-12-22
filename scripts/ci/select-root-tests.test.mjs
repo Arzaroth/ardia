@@ -4,7 +4,7 @@ import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
+import { INSTALLED_FOR, chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 
 const YAML = requirePackage("yaml");
@@ -373,14 +373,40 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.equal(inCi.status, 1);
   assert.match(inCi.error, /file=a\.test\.mjs::"held back" didn't run in CI: no browser/);
   assert.equal(run(true, { CI: "true" }).status, 1, "a skip without a reason fails too");
-  assert.equal(run("no v* tags in this clone", { CI: "true" }).status, 0);
-  for (const [name, reason] of [["held back", "download failed (1ms) # needs lld-link"], ["case (1ms) # needs codesign", "download failed"]]) {
+  assert.equal(run("runs only as root", { CI: "true" }).status, 0);
+  for (const [name, reason] of [["held back", "download failed (1ms) # needs codesign"], ["case (1ms) # needs codesign", "download failed"]]) {
     const { status, printed } = run(reason, { CI: "true" }, name);
     assert.deepEqual({ status, printed }, { status: 1, printed: `  SKIP ${name}: ${reason}` });
   }
   assert.equal(skipExpected("needs a browser. Download failed (the Linux workflow installs them)", "linux"), false);
   assert.equal(skipExpected("needs codesign", "linux"), true);
   assert.equal(skipExpected("needs codesign", "darwin"), false, "a Mac has it");
+});
+
+test("a test that needs something installed is still a root test, and skipping it in CI fails", () => {
+  const tests = rootTests();
+  for (const file of Object.keys(INSTALLED_FOR)) assert.ok(tests.includes(file), `${file} moved: update INSTALLED_FOR`);
+  for (const reason of ["no v* tags in this clone", "needs cargo and this workspace's dependencies already fetched", "pnpm isn't installed", "needs lld-link"]) {
+    assert.equal(skipExpected(reason, "linux"), false, reason);
+  }
+});
+
+test("in CI the runner installs what a listed test needs first, and a failed install fails the run", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-installs-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const folder of ["scripts/linux", "scripts/windows"]) mkdirSync(join(cwd, folder), { recursive: true });
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "scripts/windows/*.test.mjs"' } }));
+  writeFileSync(join(cwd, "scripts/windows/app-symbols.test.mjs"), 'import { existsSync } from "node:fs"; import { test } from "node:test"; test("installed", { skip: !existsSync("lld") && "needs lld-link" }, () => {});');
+  const run = (install) => {
+    writeFileSync(join(cwd, "scripts/linux/apt-install.sh"), `#!/bin/sh\n${install}\n`, { mode: 0o755 });
+    return spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, CI: "true" }, encoding: "utf8" });
+  };
+  const failed = run("exit 3");
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /couldn't install what a test needs/);
+  const installed = run('touch "$1"');
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.doesNotMatch(installed.stdout, /SKIP/);
 });
 
 test("a change to the Linux ELF checks official-plugins.py imports runs the official plugins tests", () => {

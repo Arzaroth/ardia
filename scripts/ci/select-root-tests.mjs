@@ -19,12 +19,12 @@ const RUN_BY_ANOTHER_WORKFLOW = [
   /^needs lsof and (?:flock|lockf|a user who can be refused)$/,
   /^needs origin\/main$/,
 ];
-const RUN_BY_NO_JOB_YET = [
-  /^no v\* tags in this clone$/,
-  /^needs cargo and this workspace's dependencies already fetched$/,
-  /^pnpm isn't installed$/,
-  /^needs lld-link$/,
-];
+export const INSTALLED_FOR = {
+  "scripts/release/official-plugins.test.mjs": "git fetch --quiet --depth 1 --filter=blob:none origin 'refs/tags/v*:refs/tags/v*'",
+  "scripts/gpui-checks.test.mjs": "cargo fetch --quiet --locked",
+  "scripts/lib/worktree-deps.test.mjs": `npm install --global --silent "$(node -p 'require("./package.json").packageManager')"`,
+  "scripts/windows/app-symbols.test.mjs": "scripts/linux/apt-install.sh lld",
+};
 const FULL_RUN_SHARDS = [1, 2, 3, 4];
 const SMALL_SUBSET_FILE_LIMIT = 20;
 const HEAVY_WEIGHT_THRESHOLD = 150;
@@ -387,7 +387,18 @@ export function partitionFiles(files, totalShards, penalty = 0) {
 }
 
 export function skipExpected(reason, platform = process.platform) {
-  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
+  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || RUN_BY_ANOTHER_WORKFLOW.some((known) => known.test(reason));
+}
+
+async function installFor(files) {
+  const commands = files.map((file) => INSTALLED_FOR[file]).filter(Boolean);
+  await Promise.all(commands.map((command) => new Promise((resolve, reject) => {
+    const started = Date.now();
+    spawn("bash", ["-c", command], { stdio: ["ignore", "inherit", "inherit"] }).on("error", reject).on("close", (code) => {
+      console.log(`Installed in ${((Date.now() - started) / 1000).toFixed(1)}s (exit=${code}): ${command}`);
+      code === 0 ? resolve() : reject(new Error(`couldn't install what a test needs: ${command}`));
+    });
+  })));
 }
 
 function runTestFile(file) {
@@ -486,6 +497,7 @@ async function runTests() {
     console.log("No test files assigned to this shard.");
     return;
   }
+  if (process.env.CI) await installFor(assigned);
   const started = Date.now();
   const outcomes = await runPool(assigned, concurrency);
   const failed = outcomes.filter((outcome) => outcome.code !== 0);
