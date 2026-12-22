@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { SCRATCH_GIT_CONFIG } from "../lib/scratch-git.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const updateTap = join(root, ".claude/skills/release/scripts/update-tap.sh");
@@ -113,7 +114,7 @@ const hermeticGit = (work) => ({
 });
 
 function git(cwd, ...args) {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...gitIdentity, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...gitIdentity, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, GIT_CONFIG_NOSYSTEM: "1" } });
   assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
   return result.stdout.trim();
 }
