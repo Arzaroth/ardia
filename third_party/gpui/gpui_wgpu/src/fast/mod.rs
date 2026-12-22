@@ -19,6 +19,7 @@ pub(crate) mod globals;
 pub(crate) mod layers;
 pub(crate) mod limits;
 pub(crate) mod pass_state;
+pub(crate) mod pipelines;
 pub(crate) mod rounded_clip;
 pub(crate) mod surface_config;
 pub(crate) mod surface_format;
