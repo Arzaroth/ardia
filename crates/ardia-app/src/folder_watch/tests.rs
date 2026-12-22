@@ -243,7 +243,7 @@ fn a_stop_with_no_time_left_returns_while_a_change_is_still_being_handled() {
     let held = parking_lot::Mutex::new(held);
     let watcher = Arc::new(FolderWatcher::new(Box::new(move |_| {
         inside.store(true, Ordering::SeqCst);
-        let _ = held.lock().recv_timeout(Duration::from_secs(5));
+        let _ = held.lock().recv_timeout(Duration::from_secs(60));
         inside.store(false, Ordering::SeqCst);
     })));
     watcher.watch(vec![folder.to_str().unwrap().to_owned()]);
