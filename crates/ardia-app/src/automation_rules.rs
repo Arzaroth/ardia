@@ -147,6 +147,9 @@ fn read_snapshot<R>(
 fn refresh_detached(slot: &Mutex<Option<Loaded>>, config_dir: &Path, data_dir: &Path) {
     let copy = slot.lock().clone().unwrap_or_default();
     commit_refresh(slot, reread(copy, config_dir, data_dir));
+    if let Some(loaded) = slot.lock().as_mut() {
+        save_approval_changes(loaded, &data_dir.join(APPROVALS_DOC));
+    }
 }
 
 fn reread(mut copy: Loaded, config_dir: &Path, data_dir: &Path) -> (Loaded, u64, bool) {
@@ -771,6 +774,39 @@ pub(crate) mod tests {
         drop(unread);
         refresh(&mut loaded, dir.path(), dir.path());
         assert!(loaded.approvals.is_approved(&rule.key));
+    }
+
+    #[test]
+    fn a_background_refresh_saves_the_changes_made_while_the_file_could_not_be_read() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("dir");
+        let kept = launch_action_approval("duplicateTab").expect("rule");
+        let added = launch_action_approval("toggleSidebar").expect("rule");
+        let path = dir.path().join(APPROVALS_DOC);
+        let mut saved = Approvals::default();
+        saved.approve(kept.clone(), 1.0);
+        std::fs::write(&path, saved.to_value().to_string()).expect("approvals");
+        let slot = Mutex::new(None);
+        let unread = ardia_fs::durable::refuse_reads_of(&path);
+        refresh_detached(&slot, dir.path(), dir.path());
+        if let Some(loaded) = slot.lock().as_mut() {
+            let change = ApprovalChange::Approve(added.clone(), 2.0);
+            change.apply(&mut loaded.approvals);
+            loaded.unsaved_approvals.push(change);
+        }
+        drop(unread);
+        refresh_detached(&slot, dir.path(), dir.path());
+        assert!(ardia_fs::durable::flush_path(
+            &path,
+            Duration::from_secs(10)
+        ));
+        let on_disk = read_approvals(&path).expect("read");
+        assert!(on_disk.is_approved(&kept.key) && on_disk.is_approved(&added.key));
+        assert!(
+            slot.lock()
+                .as_ref()
+                .is_some_and(|loaded| loaded.unsaved_approvals.is_empty())
+        );
     }
 
     #[test]
