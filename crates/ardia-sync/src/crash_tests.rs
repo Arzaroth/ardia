@@ -191,47 +191,91 @@ impl KeyStore for LockableKeys {
     }
 }
 
+struct BehindAKeyring {
+    folder: TempDir,
+    dir: TempDir,
+    locked: Arc<AtomicBool>,
+}
+
+impl BehindAKeyring {
+    fn new() -> Self {
+        let locked = Arc::new(AtomicBool::new(false));
+        let (folder, dir) = (tmp(), tmp());
+        Self {
+            folder,
+            dir,
+            locked,
+        }
+    }
+
+    fn open(&self, tag: &str) -> Arc<SyncEngine> {
+        let keys = Box::new(LockableKeys {
+            keys: FileKeyStore::new(self.dir.path()),
+            locked: self.locked.clone(),
+            says_nothing: false,
+            prompts: Arc::default(),
+        });
+        engine_on(
+            self.dir.path(),
+            fresh_store(tag),
+            Arc::new(RealFs),
+            keys,
+            "Mac A",
+        )
+    }
+
+    fn synced(&self) -> (Arc<SyncEngine>, PathBuf, PathBuf) {
+        let engine = self.open("locked-1");
+        engine.turn_on(&pstr(self.folder.path())).unwrap();
+        cycles(&engine, 2);
+        let key = key_path(self.dir.path(), &engine);
+        let keys = engine.keys.keys().unwrap();
+        let vault = super::vault::Vault::new(self.folder.path(), keys, Arc::new(PlainFolders));
+        let chain = vault.chain_path();
+        assert!(key.exists() && chain.exists());
+        (engine, key, chain)
+    }
+
+    fn lock(&self, locked: bool) {
+        self.locked.store(locked, Ordering::Release);
+    }
+}
+
 #[test]
 fn removing_sync_waits_for_a_locked_keyring() {
-    for delete_data in [false, true] {
-        let (folder, dir) = (tmp(), tmp());
-        let locked = Arc::new(AtomicBool::new(false));
-        let open = |tag: &str| {
-            let keys = Box::new(LockableKeys {
-                keys: FileKeyStore::new(dir.path()),
-                locked: locked.clone(),
-                says_nothing: false,
-                prompts: Arc::default(),
-            });
-            engine_on(
-                dir.path(),
-                fresh_store(tag),
-                Arc::new(RealFs),
-                keys,
-                "Mac A",
-            )
-        };
-        let engine = open("locked-1");
-        engine.turn_on(&pstr(folder.path())).unwrap();
-        cycles(&engine, 2);
-        let key = key_path(dir.path(), &engine);
-        let keys = engine.keys.keys().unwrap();
-        let chain =
-            super::vault::Vault::new(folder.path(), keys, Arc::new(PlainFolders)).chain_path();
-        assert!(key.exists() && chain.exists());
+    let rig = BehindAKeyring::new();
+    let (engine, key, chain) = rig.synced();
+    rig.lock(true);
+    engine.stop(false);
+    assert!(!engine.enabled() && key.exists() && chain.exists());
+    engine.shutdown();
+    let still_locked = rig.open("locked-2");
+    assert!(!still_locked.enabled() && key.exists() && chain.exists());
+    still_locked.shutdown();
 
-        locked.store(true, Ordering::Release);
-        engine.stop(delete_data);
-        assert!(!engine.enabled() && key.exists() && chain.exists());
-        engine.shutdown();
-        let still_locked = open("locked-2");
-        assert!(!still_locked.enabled() && key.exists() && chain.exists());
-        still_locked.shutdown();
+    rig.lock(false);
+    assert!(!rig.open("locked-3").enabled());
+    assert!(!key.exists(), "the key goes once the keyring opens");
+    assert!(chain.exists());
+}
 
-        locked.store(false, Ordering::Release);
-        assert!(!open("locked-3").enabled());
-        assert!(!key.exists(), "the key goes once the keyring opens");
-        assert_eq!(chain.exists(), !delete_data);
+#[test]
+fn deleting_the_data_behind_a_locked_keyring_changes_nothing_until_it_opens() {
+    for restarts in [false, true] {
+        let rig = BehindAKeyring::new();
+        let (mut engine, key, chain) = rig.synced();
+        rig.lock(true);
+        if restarts {
+            engine.shutdown();
+            engine = rig.open("locked-2");
+        }
+        assert!(engine.stop_checked(true).is_err());
+        assert!(engine.enabled() && key.exists() && chain.exists());
+
+        rig.lock(false);
+        assert_eq!(engine.stop_checked(true), Ok(()));
+        assert!(!engine.enabled());
+        assert!(!key.exists() && !chain.exists(), "restarts: {restarts}");
     }
 }
 
