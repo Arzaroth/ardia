@@ -54,6 +54,7 @@
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
+#include "chrome/browser/ardia/ac_save_question.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/chrome_elf/chrome_elf_main.h"
 #include "chrome/install_static/user_data_dir.h"
@@ -852,6 +853,7 @@ void RelaunchIntoWebUIProfile() {
 
 void InstallWinAgentHooks() {
   ardia::InstallCliTabInterceptors();
+  ardia::InstallSaveQuestion();
   ardia::InstallCliVisibleTabs();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
