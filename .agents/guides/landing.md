@@ -49,7 +49,8 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      because a run skipped for a text edit would hide a failed one. It doesn't compile Rust, and `main` can still move
      before you merge. A PR that edits `scripts/agent/merge-check.mjs` or this workflow is judged by its own version, so
      whoever adds `land` must read those files. A PR that had `land` before this check existed waits forever: remove
-     `land` and add it again, or push;
+     `land` and add it again, or push. A stacked PR whose base is older than this check can't start it either way: merge
+     `main` into the stack first, or wait until its base has landed and the PR targets `main`, then do the same;
    - When several open PRs share a head, they share the strictest verdict.
    - One job writes every verdict (the `land-gate` concurrency group), so two reads can't race and leave an old green.
      It judges the head its event names, then every PR labelled `land` and every PR updated since its last pass, once a
