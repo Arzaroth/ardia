@@ -519,6 +519,7 @@ a Windows build needs.
 | `chromium-viz-compositor-hang-watchdog.patch` | applies | OS-neutral | Shared; the Windows GPU process runs the same viz compositor thread and `GpuWatchdog`, so it crashes and restarts on a compositor hang as on macOS and Linux, and skips the crash while a debugger is attached as `GpuWatchdog` does (#11744) |
 | `chromium-regexp-interpreter-fallback.patch` | applies | OS-neutral | Shared; the same V8 regexp code runs on Windows x64 and arm64, so a full code area sends new regular expressions to the interpreter there too (#13719) |
 | `chromium-viz-keep-undrawn-frames.patch` | applies | OS-neutral | Shared; Windows holds the tabs `ardia browse` drives through the same `KeepTabVisible`, and its viz has the same undrawn-frame limit (#13510) |
+| `chromium-download-question-without-page.patch` | applies | OS-neutral | Shared; a download whose page closed while it waited its turn asks on the last used visible window of its own profile, or on no window, instead of being cancelled with its finished file deleted (#14060) |
 
 The plan (`series_win.py`) applies the shared patches marked "applies" in series order, followed by the
 [Windows-only patches](#windows-only-patches) in `series-win`. `test_patch_docs.py` fails when a
