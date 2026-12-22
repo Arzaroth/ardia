@@ -90,7 +90,10 @@ pub use control_click::ControlClick;
 pub use liquid_glass::{PaintGlassSurface, PaintLiquidGlass};
 pub use native_view::NativeViewInputStep;
 use native_view::NativeViewState;
-pub use native_view::{ForeignWindowShade, NativeView, NativeViewDevicePlacement, NativeViewId};
+pub use native_view::{
+    ForeignWindowShade, MAX_NATIVE_VIEW_WARP_GRID, NativeView, NativeViewDevicePlacement,
+    NativeViewId, NativeViewUnderlay, NativeViewWarp,
+};
 pub use visual_effect::PaintVisualEffect;
 
 use self::a11y::A11y;
@@ -4945,6 +4948,26 @@ impl Window {
     #[allow(missing_docs)]
     pub fn shades_foreign_windows(&self) -> bool {
         self.platform_window.shades_foreign_windows()
+    }
+
+    #[allow(missing_docs)]
+    pub fn supports_native_view_warp(&self) -> bool {
+        self.platform_window.supports_native_view_warp()
+    }
+
+    #[allow(missing_docs)]
+    pub fn render_scene_snapshot_to_image(
+        &self,
+        snapshot: &crate::SceneSnapshot,
+        crop: Bounds<Pixels>,
+    ) -> anyhow::Result<image::RgbaImage> {
+        let scale = self.scale_factor();
+        let window = Bounds::new(Point::default(), self.viewport_size()).scale(scale);
+        let mut scene = Scene::default();
+        scene.replay_snapshot_translated(snapshot, Point::default(), window);
+        scene.finish();
+        let full = self.platform_window.render_to_image(&scene, 1.)?;
+        native_view::padded_crop(&full, crop.scale(scale))
     }
 
     #[allow(missing_docs)]
@@ -17197,6 +17220,114 @@ mod tests {
         // the hover.
         let widen = |root: &mut Root, _: &mut Window, _: &mut Context<Root>| root.width = px(300.);
         assert_eq!(update_and_draw(window, &child, cx, widen).0, 1.);
+    }
+
+    #[gpui::test]
+    fn notifying_a_shared_view_refreshes_every_cached_copy(cx: &mut TestAppContext) {
+        struct SharedChild {
+            renders: usize,
+        }
+
+        impl Render for SharedChild {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div().size_full().bg(crate::rgb(0x00ff00))
+            }
+        }
+
+        struct SharedParent {
+            child: crate::Entity<SharedChild>,
+        }
+
+        impl Render for SharedParent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.child.clone())
+            }
+        }
+
+        struct IdleSibling {
+            renders: usize,
+        }
+
+        impl Render for IdleSibling {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div().size_full().bg(crate::rgb(0x0000ff))
+            }
+        }
+
+        struct SharedViewRoot {
+            first: crate::Entity<SharedParent>,
+            second: crate::Entity<SharedParent>,
+            sibling: crate::Entity<IdleSibling>,
+        }
+
+        impl Render for SharedViewRoot {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        self.first
+                            .clone()
+                            .cached(crate::StyleRefinement::default().size(px(100.))),
+                    )
+                    .child(
+                        self.second
+                            .clone()
+                            .cached(crate::StyleRefinement::default().size(px(100.))),
+                    )
+                    .child(
+                        self.sibling
+                            .clone()
+                            .cached(crate::StyleRefinement::default().size(px(100.))),
+                    )
+            }
+        }
+
+        let child = cx.new(|_| SharedChild { renders: 0 });
+        let sibling = cx.new(|_| IdleSibling { renders: 0 });
+        let window = cx.add_window(|_, cx| SharedViewRoot {
+            first: cx.new(|_| SharedParent {
+                child: child.clone(),
+            }),
+            second: cx.new(|_| SharedParent {
+                child: child.clone(),
+            }),
+            sibling: sibling.clone(),
+        });
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(child.read(cx).renders, 2, "both copies render once");
+            assert_eq!(sibling.read(cx).renders, 1);
+        })
+        .unwrap();
+
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(child.read(cx).renders, 2, "root notify replays both caches");
+            assert_eq!(sibling.read(cx).renders, 1);
+        })
+        .unwrap();
+
+        cx.update(|cx| child.update(cx, |_, cx| cx.notify()));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                child.read(cx).renders,
+                4,
+                "notifying the shared view must refresh every copy"
+            );
+            assert_eq!(
+                sibling.read(cx).renders,
+                1,
+                "the unrelated sibling must stay cached"
+            );
+        })
+        .unwrap();
     }
 
     #[gpui::test]

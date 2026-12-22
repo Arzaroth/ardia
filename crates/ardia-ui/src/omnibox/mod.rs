@@ -1,4 +1,5 @@
 pub mod chosen;
+pub mod enter_keys;
 pub mod frame;
 pub mod hero;
 mod index;
@@ -11,6 +12,8 @@ pub mod provider_queries;
 pub mod pulse;
 mod selection;
 mod start_rows;
+#[cfg(test)]
+mod switch_to_tab_tests;
 pub mod view;
 
 use std::collections::HashMap;
@@ -19,13 +22,11 @@ use std::sync::{Arc, OnceLock, Weak};
 use ardia_state::bookmarks::BookmarkTree;
 use ardia_state::commands::{COMMANDS, Command};
 use ardia_state::history::History;
-use ardia_state::omnibox::Bangs;
 use ardia_state::omnibox::bar_keywords::keyword_strings;
 use ardia_state::omnibox::engines::SearchEngine;
 use ardia_state::omnibox::providers::{
     ExtensionCandidate, ExtensionOpen, PluginProvider, ProviderConfig, ProviderRow,
-    ProviderSection, QUERY_SLOT, ROWS_PER_PROVIDER, fill_provider_template, match_provider_rows,
-    provider_configs, remote_request_allowed,
+    ProviderSection, QUERY_SLOT, ROWS_PER_PROVIDER, match_provider_rows, provider_configs,
 };
 use ardia_state::omnibox::site_search::{
     KeyModifiers, KeywordProvider, ScopeKey, ScopeSources, SearchScope, SiteSearchKey,
@@ -38,6 +39,7 @@ use ardia_state::omnibox::suggest::{
 };
 use ardia_state::omnibox::typed_redirects::TypedRedirects;
 use ardia_state::omnibox::url::{preserve_chrome_scheme, resolve_input};
+use ardia_state::omnibox::{Bangs, SuggestRequest};
 use ardia_state::settings::{NewTabCommandBar, Settings};
 use ardia_state::windows::{CommandBarPlacementState, NewTabTarget};
 use ardia_state::{BrowserState, TabId, WindowId};
@@ -223,6 +225,12 @@ struct HostsCache {
     hosts: Arc<std::collections::HashSet<String>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandTOrigin {
+    pub opened: TabId,
+    pub from: TabId,
+}
+
 pub struct CommandPanel {
     pub input: Entity<TextInput>,
     pub result: SuggestionResult,
@@ -235,6 +243,7 @@ pub struct CommandPanel {
     pub offered: Option<SearchScope>,
     pub add_menu: Option<Point<Pixels>>,
     pub hero_tab: Option<TabId>,
+    pub came_from: Option<CommandTOrigin>,
     pub incognito: bool,
     pub extensions: Vec<ExtensionCandidate>,
     pub providers: Vec<ActiveProvider>,
@@ -355,11 +364,11 @@ fn needs_a_window(command: Command) -> bool {
     )
 }
 
-fn base_actions(incognito: bool) -> Vec<CommandAction> {
+fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<CommandAction> {
     COMMANDS
         .iter()
         .filter(|spec| !spec.command.id().starts_with("std:"))
-        .filter(|spec| !needs_a_window(spec.command))
+        .filter(|spec| spec.offered_on(platform) && !needs_a_window(spec.command))
         .filter(|spec| !incognito || spec.command != Command::ToggleAdaptiveDarkModeForSite)
         .filter(|spec| spec.variants.is_empty() || spec.chooses.is_some())
         .flat_map(|spec| {
@@ -408,7 +417,7 @@ impl CommandPanel {
                     .as_ref()
                     .is_none_or(|(seen, private, _)| *seen != key || *private != self.incognito)
                 {
-                    let actions = base_actions(self.incognito)
+                    let actions = base_actions(platform, self.incognito)
                         .into_iter()
                         .map(prepare)
                         .collect();
@@ -495,6 +504,7 @@ impl CommandPanel {
             offered: None,
             add_menu: None,
             hero_tab: None,
+            came_from: None,
             incognito: false,
             extensions: Vec::new(),
             providers: Vec::new(),
@@ -1049,17 +1059,17 @@ impl CommandPanel {
         let bangs = Bangs::bundled_for(&self.typed)
             .map(|bangs| bangs.with_custom(&state.settings.custom_search_engines));
         let active = state.shown_page(window.as_str());
-        let current_tab: Option<&TabId> = active.map(|t| &t.id).filter(|_| self.new_tab.is_none());
+        let current_page = active.filter(|_| self.new_tab.is_none());
         let mut options = SuggestOptions::new(&default_engine, now);
         options.limit = SUGGESTION_LIMIT;
         options.prepared_actions = &self.actions;
         let groups = organize::groups::actions(state, window.as_str(), &self.typed);
         groups.apply_to(&mut options);
-        options.current_tab = current_tab;
-        options.current_url = current_tab.and(active.map(|t| t.url.as_str()));
+        options.current_tab = Self::switch_exempt(&self.came_from, state, window);
+        options.current_url = current_page.map(|t| t.url.as_str());
         options.prevent_inline = prevent_inline;
         options.bangs = bangs.as_ref();
-        options.switch_to_open_tab = true;
+        options.switch_to_open_tab = state.settings.command_bar_switch_to_tab;
         options.scope = self.scope.as_ref();
         let sections = self.provider_sections();
         options.providers = &sections;
@@ -1425,12 +1435,7 @@ impl CommandPanel {
             };
         }
         if ctrl && let Some(url) = www_guess(&text) {
-            let disposition = if shift {
-                Disposition::NewWindow
-            } else {
-                Disposition::Current
-            };
-            return self.go(url, disposition);
+            return self.go(url, Disposition::of(false, false, shift));
         }
         self.submit(Disposition::of(meta, alt, shift), engine, cx)
     }
@@ -1536,17 +1541,15 @@ impl CommandPanel {
                     if query.is_empty() || (config.global && looks_like_address(query)) {
                         return None;
                     }
-                    let url = fill_provider_template(config.suggest.as_deref()?, query)?;
-                    remote_request_allowed(&url).then(|| {
-                        (
-                            p.id.clone(),
-                            query.to_owned(),
-                            ProviderQuery::Remote {
-                                url,
-                                template: config.url.clone(),
-                            },
-                        )
-                    })
+                    let request = config.suggest_request(query)?;
+                    Some((
+                        p.id.clone(),
+                        query.to_owned(),
+                        ProviderQuery::Remote {
+                            request,
+                            template: config.url.clone(),
+                        },
+                    ))
                 }
                 ProviderSource::Config { .. } => None,
             })
@@ -1650,7 +1653,7 @@ impl CommandPanel {
         &self,
         state: &BrowserState,
         window: &WindowId,
-    ) -> Option<(ardia_state::ProfileId, String, String)> {
+    ) -> Option<(ardia_state::ProfileId, SuggestRequest, String)> {
         let query = self.typed.trim();
         let profile = Self::profile_of(state, window);
         let blocked_scope = matches!(
@@ -1684,16 +1687,16 @@ impl CommandPanel {
             .and_then(|s| s.engine_id.as_ref())
             .and_then(|id| state.search_engines().into_iter().find(|e| &e.id == id))
             .unwrap_or_else(|| state.default_search_engine());
-        let url = engine.suggest_request(query)?;
-        Some((profile, url, self.remote_key()))
+        let request = engine.suggest_request(query)?;
+        Some((profile, request, self.remote_key()))
     }
 
     pub fn begin_remote(&mut self, state: &BrowserState, window: &WindowId) -> Option<RemoteAsk> {
         self.remote_round = self.remote_round.wrapping_add(1);
-        let (profile, url, key) = self.remote_request(state, window)?;
+        let (profile, request, key) = self.remote_request(state, window)?;
         Some(RemoteAsk {
             profile,
-            url,
+            request,
             key,
             round: self.remote_round,
         })
@@ -1774,7 +1777,7 @@ impl CommandPanel {
 
 pub struct RemoteAsk {
     pub profile: ardia_state::ProfileId,
-    pub url: String,
+    pub request: SuggestRequest,
     pub key: String,
     pub round: u64,
 }
@@ -1818,7 +1821,7 @@ struct ProviderEnter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderQuery {
     Remote {
-        url: String,
+        request: SuggestRequest,
         template: Option<String>,
     },
     Plugin,
@@ -1969,6 +1972,7 @@ pub fn other_open_tabs(state: &BrowserState, window: &WindowId) -> Vec<(TabId, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Platform;
     use ardia_state::omnibox::built_in_engines;
     use ardia_state::persistence::session::{LoadOptions, SessionData};
 
@@ -2193,12 +2197,39 @@ mod tests {
         assert!(!actions.iter().any(|a| a.id == "selectTab"));
         let site_command = Command::ToggleAdaptiveDarkModeForSite.id();
         assert!(actions.iter().any(|a| a.id == site_command));
-        assert!(!base_actions(true).iter().any(|a| a.id == site_command));
+        assert!(
+            !base_actions(Platform::current(), true)
+                .iter()
+                .any(|a| a.id == site_command)
+        );
+    }
+
+    #[test]
+    fn the_command_bar_offers_only_what_each_platform_can_run() {
+        for platform in Platform::ALL {
+            let actions = base_actions(platform, false);
+            for command in Command::ALL {
+                let listed = actions.iter().any(|a| {
+                    a.id == command.id() || a.id.starts_with(&format!("{}:", command.id()))
+                });
+                if command.refusal_on(platform).is_some() {
+                    assert!(!listed, "{platform:?} offers {}", command.id());
+                }
+            }
+            for id in ["togglePageEngine", "toggleJavaScriptFromAppleEvents"] {
+                assert_eq!(
+                    actions.iter().any(|a| a.id == id),
+                    platform.is_mac(),
+                    "{platform:?} {id}"
+                );
+            }
+            assert!(actions.iter().any(|a| a.id == "copyLastFreeze"));
+        }
     }
 
     #[test]
     fn the_command_bar_finds_commands_by_the_old_bars_keywords() {
-        let actions = base_actions(false);
+        let actions = base_actions(Platform::current(), false);
         for query in ["hide sidebar", "focus mode", "hotkeys", "dark mode"] {
             let found = ardia_state::omnibox::suggest::match_actions(query, &actions, 3);
             let ids: Vec<&str> = found.iter().map(|(a, _, _)| a.id.as_str()).collect();

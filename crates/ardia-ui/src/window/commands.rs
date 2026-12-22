@@ -4,7 +4,7 @@ use ardia_state::omnibox::url::clean_url;
 use ardia_state::settings::{AddressBar, BookmarksBar, NewTabOpens, SettingsPatch};
 use ardia_state::splits::{PaneDirection, SplitSide};
 use ardia_state::tabs::Tab;
-use ardia_state::windows::{NewTabTarget, Popover, WindowKind};
+use ardia_state::windows::{NewTabTarget, Popover, ToastKind, WindowKind};
 use ardia_state::{Action, NewTab, ProfileId, ProfilePatch, TabId};
 use gpui::{Context, Window};
 use std::sync::Arc;
@@ -134,9 +134,16 @@ impl BrowserWindowView {
             .snapshot()
             .active_tab(self.window_id.as_str())
             .map(|t| t.id.clone());
+        self.panel.came_from = opened
+            .clone()
+            .zip(before)
+            .filter(|(opened, before)| opened != before)
+            .map(|(opened, from)| crate::omnibox::CommandTOrigin { opened, from });
+        let state = std::sync::Arc::clone(&self.state);
+        self.panel.warm_index(&state, &self.window_id, cx);
         if home.waits
             && let Some(tab) = opened
-            && Some(&tab) != before.as_ref()
+            && self.panel.came_from.is_some()
         {
             self.host.settle_new_tab_home(&self.window_id, &tab);
         }
@@ -796,6 +803,12 @@ impl BrowserWindowView {
                 self.close_switcher_row(window, cx);
             }
             cx.notify();
+            return;
+        }
+        if let Some(reason) = command.refusal_on(crate::platform::current(cx)) {
+            let (reason, now) = (crate::i18n::t(reason), motion_clock::now_ms());
+            let refusal = crate::popovers::toast::toast(reason, ToastKind::Info, None, now);
+            self.push_toast(refusal, window, cx);
             return;
         }
         let _span = ardia_profile::command(command.id());

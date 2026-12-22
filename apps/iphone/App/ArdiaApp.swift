@@ -71,14 +71,7 @@ struct ArdiaApp: App {
     }
     model.canSearchByVoice = { VoiceAvailability.isAvailable }
     model.airTraffic = AirTrafficStore(matcher: LiveAirTrafficMatcher())
-    model.moveTabToSpace = { tabID, spaceID in
-      deck.deck.refresh()
-      guard let space = deck.deck.snapshot.spaces.first(where: { $0.id == spaceID }) else { return false }
-      let moved = deck.source.perform(.moveToSpace(id: tabID, spaceId: spaceID))
-      deck.deck.selectSpace(space)
-      deck.deck.refresh()
-      return moved
-    }
+    deck.installSpaceRouting()
     live?.start()
     model.apply(launch)
     let integration = SystemIntegration.install(model: model, signer: signer, indexesSpotlight: !launch.demo) { ArdiaShortcuts.refresh() }
@@ -90,6 +83,7 @@ struct ArdiaApp: App {
     integration.summarizePage = { id in await WebSession.shared.existingTab(id)?.summaryForIntent() ?? .notLoaded }
     integration.findOnPage = { id, phrase in await WebSession.shared.find(phrase, inTab: id) }
     if let live {
+      live.forgetIndexedTabs = { await integration.forgetTabs() }
       integration.saveBookmark = { url, title in await live.pageMenu.addBookmark(url: url, title: title) }
       integration.clearHistory = { timeFrame in await live.settings.run(.clearData(ClearChoice(), ClearRange(timeFrame))) }
     }

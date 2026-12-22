@@ -95,6 +95,7 @@ pub mod glass_controls;
 mod liquid_glass;
 pub(crate) mod native_views;
 mod present_mode;
+mod renderer_health;
 mod snapshot;
 mod traffic_lights;
 mod underlay;
@@ -3270,6 +3271,7 @@ impl PlatformWindow for MacWindow {
             pending_presents: state
                 .unpresented_frames
                 .saturating_add(u32::try_from(state.deferred_presents.len()).unwrap_or(u32::MAX)),
+            renderer: Some(renderer_health::of(&state)),
         }
     }
 
@@ -3749,6 +3751,14 @@ impl PlatformWindow for MacWindow {
         native_views::set_corner_radius(&self.0, id, radii);
     }
 
+    fn supports_native_view_warp(&self) -> bool {
+        native_views::warp_available()
+    }
+
+    fn set_native_view_warp(&self, id: gpui::NativeViewId, warp: Option<gpui::NativeViewWarp>) {
+        native_views::set_warp(&self.0, id, warp);
+    }
+
     fn wake_native_view_behind(&self, id: gpui::NativeViewId, behind: gpui::NativeViewId) -> bool {
         let woken = native_views::wake_behind(&self.0, id, behind);
         if woken {
@@ -3918,7 +3928,7 @@ impl PlatformWindow for MacWindow {
                     "attached": false,
                 }),
             },
-            "renderer": {
+            "renderer": renderer_health::with_health(serde_json::json!({
                 "display_link_attached": state.renderer.is_display_link_attached(),
                 "presents_with_transaction": state.renderer.presents_with_transaction(),
                 "material_change_presents": state.material_change_presents,
@@ -3935,7 +3945,7 @@ impl PlatformWindow for MacWindow {
                 "traffic_light_pending": state.traffic_light_requests.pending().is_some(),
                 "traffic_light_stale_dropped": state.traffic_light_requests.stale_dropped(),
                 "layer": layer,
-            },
+            }), &renderer_health::of(&state)),
             "composited_groups": {
                 "frames": state.renderer.composited_frames(),
                 "shown": state.composited_groups.shown(),

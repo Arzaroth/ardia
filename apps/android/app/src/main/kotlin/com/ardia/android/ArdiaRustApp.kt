@@ -62,6 +62,8 @@ class ArdiaRustApp : Application(), SyncOwner {
     override fun onCreate() {
         super.onCreate()
         com.ardia.logins.NativeLogins.install(this)
+        FaviconCache.install(this)
+        com.ardia.browser.SystemTrust.watch(this)
         warmUpWebViewEarly()
         open()
     }
@@ -86,7 +88,9 @@ class ArdiaRustApp : Application(), SyncOwner {
                 val engine = DevelopmentWebViewEngine(this@ArdiaRustApp, AppLinkPreferences(store))
                 val downloads = DownloadCenter(this@ArdiaRustApp, store, { engine }, scope)
                 val browser = Browser(this@ArdiaRustApp, store, engine, downloads, pictures, scope)
+                browser.blocking.startPreparing()
                 engine.warmUp()
+                browser.clearLeftFromLastSession()
                 browser.start()
                 browser
             } catch (error: Throwable) {
@@ -123,7 +127,6 @@ class ArdiaRustApp : Application(), SyncOwner {
     private suspend fun settle(browser: Browser) {
         val store = browser.store
         NativeTelemetry.start(this, store, scope)
-        com.ardia.android.ui.FaviconCache.install(this)
         browser.blocking.startBackgroundWork()
         browser.reading.warmUp(this)
         if (store.expoUpgrade.expoDataLeftBehind) {

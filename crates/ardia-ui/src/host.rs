@@ -1,4 +1,4 @@
-use crate::window::swipe_overlay::{PageSwipe, SwipeHaptic, SwipeList};
+use crate::window::swipe_overlay::{DetentWeight, PageSwipe, SwipeHaptic, SwipeList};
 use std::sync::Arc;
 
 use ardia_engine::{
@@ -113,6 +113,7 @@ pub enum ExtensionCommand {
         pinned: bool,
     },
     ClosePopup(WindowId),
+    FocusExtensionView(WindowId, ardia_engine::ViewToken),
     Remove {
         window: WindowId,
         extension_id: String,
@@ -686,9 +687,9 @@ pub trait UiHost: Send + Sync + 'static {
     fn search_suggestions(
         &self,
         profile_id: ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
-        let _ = (profile_id, url);
+        let _ = (profile_id, request);
         let (answer, reply) = futures::channel::oneshot::channel();
         let _ = answer.send(None);
         reply
@@ -971,6 +972,8 @@ pub trait UiHost: Send + Sync + 'static {
     }
 
     fn swipe_haptic(&self, _haptic: SwipeHaptic) {}
+
+    fn detent_haptic(&self, _fallback: SwipeHaptic, _weight: DetentWeight) {}
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<Image>> {
         None

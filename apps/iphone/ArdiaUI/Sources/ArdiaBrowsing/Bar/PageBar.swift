@@ -57,7 +57,7 @@ struct PageBar: View {
   private var showsForward: Bool { page.canGoForward }
 
   var body: some View {
-    PullGlassContainer(gap: geometry.gap) {
+    GlassEffectContainer(spacing: GlassTokens.barMergeSpacing) {
       ZStack {
         if presentation == .expanded {
           row
@@ -314,7 +314,7 @@ struct PageBar: View {
         .padding(.trailing, BarLabel.spacing)
         .accessibilityHidden(true)
     } else if !incognito {
-      Favicon(image: nil, pageURL: page.url?.absoluteString, size: size)
+      Favicon(image: nil, pageURL: page.url?.absoluteString, isPrivate: incognito, size: size)
         .frame(width: size * siteIcon, alignment: .leading)
         .opacity(siteIcon)
         .padding(.trailing, BarLabel.spacing * siteIcon)
@@ -364,19 +364,6 @@ struct PageBar: View {
     .fixedSize()
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillWidth = $0 }
     .foregroundStyle(.primary)
-  }
-}
-
-private struct PullGlassContainer<Content: View>: View {
-  let gap: CGFloat
-  @ViewBuilder let content: Content
-  @Environment(\.deckTransition) private var deckTransition
-
-  var body: some View {
-    let ghosts = deckTransition?.bar?.ghosts ?? 0
-    GlassEffectContainer(spacing: GlassTokens.barMergeSpacing + (min(gap, GlassTokens.barMergeSpacing) - GlassTokens.barMergeSpacing) * ghosts) {
-      content
-    }
   }
 }
 

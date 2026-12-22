@@ -12,7 +12,7 @@ use ardia_omnibox::suggest::{
     Suggestion as InnerSuggestion, build_suggestions,
 };
 use ardia_omnibox::url::{InputKind as InnerKind, classify, resolve_input};
-use ardia_omnibox::{Millis, TabId};
+use ardia_omnibox::{Millis, SuggestRequest, TabId};
 use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::cancel::CancelToken;
@@ -371,7 +371,9 @@ fn patched<'a>(inner: &'a Inner, urls: &[String]) -> CoreResult<IndexSlot<'a>> {
     {
         return Ok(slot);
     }
+    let partial = slot.take();
     drop(slot);
+    drop(partial);
     Ok(installed(inner, build_index(inner)?))
 }
 
@@ -498,6 +500,7 @@ impl Omnibox {
             .read()
             .engine
             .suggest_request(&query)
+            .map(SuggestRequest::into_url)
     }
 
     #[must_use]
@@ -641,3 +644,7 @@ fn suggest_with_index(
         completion: result.completion,
     }
 }
+
+#[cfg(test)]
+#[path = "omnibox_tests.rs"]
+mod tests;

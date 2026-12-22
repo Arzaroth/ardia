@@ -1801,6 +1801,16 @@ impl MetalRenderer {
     }
 
     #[allow(missing_docs)]
+    pub fn presents_in_transaction(&self) -> bool {
+        self.transaction_enabled()
+    }
+
+    #[allow(missing_docs)]
+    pub fn chrome_surfaces_bound(&self) -> bool {
+        self.chrome_surfaces.is_bound()
+    }
+
+    #[allow(missing_docs)]
     pub fn uses_chrome_surfaces(&self) -> bool {
         (self.chrome_transaction || self.chrome_surfaces.is_bound())
             && self.deferred_present_ready.is_some()
@@ -4403,12 +4413,12 @@ mod tests {
     use super::*;
     use gpui::Point;
     use objc2::{AnyThread, DefinedClass};
-    use objc2_core_foundation::{CFDictionary, CFType};
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFType};
     use objc2_core_video::{
         CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
         CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
         CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
-        kCVPixelFormatType_32BGRA,
+        kCVPixelBufferMetalCompatibilityKey, kCVPixelFormatType_32BGRA,
     };
     use objc2_foundation::{NSObject, NSObjectProtocol};
 
@@ -6374,10 +6384,18 @@ mod tests {
     }
 
     fn nv12_surface(luma: u8, chroma: u8) -> CFRetained<CVPixelBuffer> {
-        let surface_properties_key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
-        let attributes = CFDictionary::from_slices(
-            &[surface_properties_key],
-            &[&*CFDictionary::<CFType, CFType>::empty()],
+        let keys = unsafe {
+            [
+                kCVPixelBufferIOSurfacePropertiesKey,
+                kCVPixelBufferMetalCompatibilityKey,
+            ]
+        };
+        let attributes = CFDictionary::<_, CFType>::from_slices(
+            &keys,
+            &[
+                &CFDictionary::<CFType, CFType>::empty(),
+                CFBoolean::new(true),
+            ],
         );
         let mut image_buffer = ptr::null_mut();
         assert_eq!(
