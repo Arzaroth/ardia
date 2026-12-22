@@ -432,16 +432,16 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         &self,
         profile: EngineProfileId,
         command: ProfileCommand,
-    ) -> EngineResult<()> {
+    ) -> EngineResult<Value> {
         let shared_op = matches!(
             command,
             ProfileCommand::SetFlag { .. } | ProfileCommand::WarmSpareRenderer
         );
         let target = self.profile_target(profile, payload_of(&command)?);
         if shared_op && self.supports_shared_profile_ops() {
-            self.now_on_any_engine("profile.op", target).map(|_| ())
+            self.now_on_any_engine("profile.op", target)
         } else {
-            self.now("profile.op", target).map(|_| ())
+            self.now("profile.op", target)
         }
     }
 

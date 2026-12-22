@@ -17,6 +17,7 @@ pub struct MockRequest {
 pub(super) struct MockNavigations {
     holds: BTreeSet<EngineProfileId>,
     requests: Vec<MockRequest>,
+    cannot_renew: bool,
 }
 
 impl MockState {
@@ -45,6 +46,21 @@ impl MockState {
         self.note_hold(profile, &ProfileCommand::Release);
     }
 
+    pub(super) fn answer_hold(
+        &mut self,
+        profile: EngineProfileId,
+        command: &ProfileCommand,
+    ) -> Option<bool> {
+        let ProfileCommand::HoldNavigationsUntilRulesetsOf { renew, .. } = command else {
+            self.note_hold(profile, command);
+            return None;
+        };
+        if !renew || self.navigations.cannot_renew {
+            self.note_hold(profile, command);
+        }
+        (!self.navigations.cannot_renew).then(|| self.navigations.holds.contains(&profile))
+    }
+
     pub(super) fn note_hold(&mut self, profile: EngineProfileId, command: &ProfileCommand) {
         match command {
             ProfileCommand::HoldNavigationsUntilRulesetsOf { .. } => {
@@ -67,6 +83,14 @@ impl MockBrowserEngine {
 
     pub fn holds_navigations(&self, profile: EngineProfileId) -> bool {
         self.state.lock().navigations.holds.contains(&profile)
+    }
+
+    pub fn hold_navigations_like_an_older_engine(&self) {
+        self.state.lock().navigations.cannot_renew = true;
+    }
+
+    pub fn let_held_navigations_go(&self, profile: EngineProfileId) {
+        self.state.lock().navigations.holds.remove(&profile);
     }
 
     pub fn set_pending_page(&self, tab: EngineTabId, url: &str, loading: bool) -> EngineResult<()> {
@@ -134,7 +158,61 @@ mod tests {
     fn hold() -> ProfileCommand {
         ProfileCommand::HoldNavigationsUntilRulesetsOf {
             extension_id: "blocker".into(),
+            renew: false,
         }
+    }
+
+    #[test]
+    fn a_repeat_keeps_a_hold_but_never_starts_one_and_an_older_engine_says_nothing() {
+        let renew = ProfileCommand::HoldNavigationsUntilRulesetsOf {
+            extension_id: "blocker".into(),
+            renew: true,
+        };
+        let engine = MockBrowserEngine::started();
+        let profile = block_on(engine.load_profile("Profile 1")).unwrap();
+        assert_eq!(
+            engine.profile_command(profile, renew.clone()),
+            Ok(Some(false))
+        );
+        assert_eq!(engine.profile_command(profile, hold()), Ok(Some(true)));
+        assert_eq!(
+            engine.profile_command(profile, renew.clone()),
+            Ok(Some(true))
+        );
+        engine.let_held_navigations_go(profile);
+        assert_eq!(
+            engine.profile_command(profile, renew.clone()),
+            Ok(Some(false))
+        );
+        assert!(!engine.holds_navigations(profile));
+
+        engine.hold_navigations_like_an_older_engine();
+        assert_eq!(engine.profile_command(profile, renew), Ok(None));
+        assert!(engine.holds_navigations(profile));
+    }
+
+    #[test]
+    fn only_a_repeat_carries_renew_and_only_a_newer_engine_answers_held() {
+        let renew = ProfileCommand::HoldNavigationsUntilRulesetsOf {
+            extension_id: "blocker".into(),
+            renew: true,
+        };
+        assert_eq!(
+            serde_json::to_value(hold()).unwrap(),
+            serde_json::json!({ "op": "holdNavigationsUntilRulesetsOf", "extensionId": "blocker" })
+        );
+        assert_eq!(
+            serde_json::to_value(renew).unwrap(),
+            serde_json::json!({ "op": "holdNavigationsUntilRulesetsOf", "extensionId": "blocker", "renew": true })
+        );
+        let held = crate::commands::still_held;
+        assert_eq!(
+            held(serde_json::json!({ "ok": true, "held": true })),
+            Some(true)
+        );
+        assert_eq!(held(serde_json::json!({ "held": false })), Some(false));
+        assert_eq!(held(serde_json::json!({ "ok": true })), None);
+        assert_eq!(held(serde_json::Value::Null), None);
     }
 
     #[test]

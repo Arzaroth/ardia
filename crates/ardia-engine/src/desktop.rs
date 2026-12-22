@@ -2851,7 +2851,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         &self,
         profile: EngineProfileId,
         command: ProfileCommand,
-    ) -> EngineResult<()> {
+    ) -> EngineResult<Option<bool>> {
         let name = self.shared.state.lock().profile(profile)?.to_owned();
         match command {
             ProfileCommand::Release => {
@@ -2862,7 +2862,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 {
                     Ok(()) => {
                         self.shared.state.lock().profiles.remove(&profile);
-                        Ok(())
+                        Ok(None)
                     }
                     Err(error) if is_missing_profile_error(&error) => {
                         self.shared.state.lock().profiles.remove(&profile);
@@ -2871,7 +2871,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                     Err(error) => Err(error),
                 }
             }
-            command => self.profile_command_op(profile, command),
+            command => self.profile_command_op(profile, command).map(still_held),
         }
     }
 

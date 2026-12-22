@@ -320,12 +320,25 @@ impl ExtensionWindowRequest {
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ProfileCommand {
     Release,
-    SetFlag { flag: ProfileFlag, on: bool },
+    SetFlag {
+        flag: ProfileFlag,
+        on: bool,
+    },
     WarmSpareRenderer,
-    HoldNavigationsUntilRulesetsOf { extension_id: String },
-    ReleaseNavigationHold { reason: String },
+    HoldNavigationsUntilRulesetsOf {
+        extension_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        renew: bool,
+    },
+    ReleaseNavigationHold {
+        reason: String,
+    },
     ReleaseNavigationHoldReady,
     WatchCastRoutes,
+}
+
+pub(crate) fn still_held(answer: serde_json::Value) -> Option<bool> {
+    answer.get("held")?.as_bool()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

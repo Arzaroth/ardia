@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
     #[default]
@@ -38,6 +40,23 @@ fn settle_phase(phase: &mut Phase) -> bool {
 
 fn ends(slot: u64, timer: Option<u64>) -> bool {
     timer.is_none_or(|generation| generation == slot)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Turn {
+    Repeat,
+    GiveUp,
+    LetGo,
+    Stop,
+}
+
+pub(crate) fn turn(current: bool, time_is_up: bool, timer_cancelled: bool) -> Turn {
+    match (current, time_is_up, timer_cancelled) {
+        (false, _, _) => Turn::Stop,
+        (true, true, _) => Turn::GiveUp,
+        (true, false, true) => Turn::LetGo,
+        (true, false, false) => Turn::Repeat,
+    }
 }
 
 #[derive(Debug)]
@@ -83,9 +102,17 @@ impl<P: Copy + Eq> Launch<P> {
 }
 
 #[derive(Debug)]
+struct Held<P> {
+    profile: P,
+    generation: u64,
+    ends: Instant,
+}
+
+#[derive(Debug)]
 pub(crate) struct Holds<P> {
-    held: Vec<(P, u64)>,
+    held: Vec<Held<P>>,
     minted: u64,
+    switched_off: bool,
 }
 
 impl<P> Default for Holds<P> {
@@ -93,17 +120,22 @@ impl<P> Default for Holds<P> {
         Holds {
             held: Vec::new(),
             minted: 0,
+            switched_off: false,
         }
     }
 }
 
 impl<P: Copy + Eq> Holds<P> {
-    pub(crate) fn hold(&mut self, profile: P) -> Option<u64> {
-        if self.is_held(profile) {
+    pub(crate) fn hold(&mut self, profile: P, ends: Instant) -> Option<u64> {
+        if self.switched_off || self.is_held(profile) {
             return None;
         }
         self.minted += 1;
-        self.held.push((profile, self.minted));
+        self.held.push(Held {
+            profile,
+            generation: self.minted,
+            ends,
+        });
         Some(self.minted)
     }
 
@@ -120,9 +152,22 @@ impl<P: Copy + Eq> Holds<P> {
     }
 
     pub(crate) fn generation(&self, profile: P) -> Option<u64> {
+        self.current(profile).map(|(generation, _)| generation)
+    }
+
+    pub(crate) fn current(&self, profile: P) -> Option<(u64, Instant)> {
         self.held
             .iter()
-            .find_map(|(held, generation)| (*held == profile).then_some(*generation))
+            .find(|held| held.profile == profile)
+            .map(|held| (held.generation, held.ends))
+    }
+
+    pub(crate) fn switch_off(&mut self, off: bool) {
+        self.switched_off = off;
+    }
+
+    pub(crate) fn profiles(&self) -> Vec<P> {
+        self.held.iter().map(|held| held.profile).collect()
     }
 
     pub(crate) fn any(&self) -> bool {
@@ -132,13 +177,16 @@ impl<P: Copy + Eq> Holds<P> {
     fn take(&mut self, profile: P, timer: Option<u64>) -> bool {
         let before = self.held.len();
         self.held
-            .retain(|(held, slot)| *held != profile || !ends(*slot, timer));
+            .retain(|held| held.profile != profile || !ends(held.generation, timer));
         self.held.len() != before
     }
 }
 
 #[cfg(any(test, kani))]
 const DEFAULT: usize = 0;
+
+#[cfg(any(test, kani))]
+const EVENTS: u8 = 13;
 
 #[cfg(any(test, kani))]
 #[derive(Default)]
@@ -153,6 +201,10 @@ impl Pending {
     fn start(&mut self, generation: Option<u64>) {
         self.started[self.count] = generation;
         self.count += 1;
+    }
+
+    fn first(&self) -> Option<u64> {
+        self.started[self.done]
     }
 
     fn next(&mut self) -> Option<Option<u64>> {
@@ -181,6 +233,8 @@ struct Model {
     timers: [(usize, u64); 6],
     armed: usize,
     fired: usize,
+    gave_up: [bool; 2],
+    switched_off: bool,
     minted: u64,
     released: u64,
     ended: [bool; 2],
@@ -209,7 +263,11 @@ impl Model {
     }
 
     fn hold(&mut self, profile: usize) {
-        if self.slots[profile].is_none() {
+        let waits = !self.gave_up[profile] && !self.switched_off;
+        if self.slots[profile].is_none() && !waits {
+            self.ended[profile] = true;
+            self.cut_short[profile] = true;
+        } else if self.slots[profile].is_none() {
             self.minted += 1;
             self.slots[profile] = Some(self.minted);
             self.timers[self.armed] = (profile, self.minted);
@@ -252,31 +310,75 @@ impl Model {
         }
     }
 
+    fn tried_again(&self, profile: usize, generation: Option<u64>) -> bool {
+        generation.is_some() && generation == self.slots[profile]
+    }
+
     fn warmed(&mut self, ok: bool) {
-        let Some(generation) = self.warms.next() else {
+        if !self.warms.any() {
             return;
-        };
+        }
+        let generation = self.warms.first();
+        if ok || !self.tried_again(DEFAULT, generation) {
+            self.warms.next();
+        }
         self.ready[DEFAULT] |= ok;
-        self.finish(DEFAULT, generation, ok);
+        self.gave_up[DEFAULT] &= !ok;
+        if ok {
+            self.finish(DEFAULT, generation, true);
+        }
         self.settle();
     }
 
     fn inherited(&mut self, ok: bool) {
-        let Some(generation) = self.inherits.next() else {
+        if !self.inherits.any() {
             return;
-        };
-        let current = generation.is_some() && generation == self.slots[1];
+        }
+        let generation = self.inherits.first();
+        let current = self.tried_again(1, generation);
+        if ok || !current {
+            self.inherits.next();
+        }
         self.ready[1] |= ok && current;
-        self.finish(1, generation, ok);
+        self.gave_up[1] &= !ok;
+        if ok {
+            self.finish(1, generation, true);
+        }
     }
 
-    fn expire(&mut self) {
+    fn wake(&mut self, time_is_up: bool, timer_cancelled: bool) {
         if self.fired == self.armed {
             return;
         }
         let (profile, generation) = self.timers[self.fired];
+        let current = self.slots[profile] == Some(generation);
+        let released = self.released;
+        let other = (self.slots[1 - profile], self.gave_up[1 - profile]);
+        match turn(current, time_is_up, timer_cancelled) {
+            Turn::Repeat => {
+                assert!(current && !time_is_up && !timer_cancelled);
+                return;
+            }
+            Turn::GiveUp => {
+                self.take(profile, Some(generation), false);
+                self.gave_up[profile] = true;
+            }
+            Turn::LetGo => self.take(profile, Some(generation), false),
+            Turn::Stop => {}
+        }
         self.fired += 1;
-        self.take(profile, Some(generation), false);
+        assert!(self.released == released + u64::from(current));
+        assert!(self.slots[profile] != Some(generation));
+        assert!(other == (self.slots[1 - profile], self.gave_up[1 - profile]));
+    }
+
+    fn switch(&mut self) {
+        self.switched_off = !self.switched_off;
+        for profile in 0..2 {
+            if self.switched_off {
+                self.take(profile, None, false);
+            }
+        }
     }
 
     fn close(&mut self) {
@@ -295,7 +397,10 @@ impl Model {
             5 => self.warmed(false),
             6 => self.inherited(true),
             7 => self.inherited(false),
-            8 => self.expire(),
+            8 => self.wake(true, false),
+            9 => self.wake(false, false),
+            10 => self.wake(false, true),
+            11 => self.switch(),
             _ => self.close(),
         }
         for profile in 0..2 {
@@ -328,7 +433,7 @@ fn check(events: &[u8]) {
         assert!(!model.loaded[profile] || model.ready[profile] || model.cut_short[profile]);
     }
     while model.fired < model.armed {
-        model.expire();
+        model.wake(true, false);
     }
     assert!(model.released == model.minted);
 }
@@ -338,8 +443,18 @@ fn check(events: &[u8]) {
 #[kani::unwind(6)]
 fn every_hold_ends_and_the_launch_settles() {
     let events: [u8; 3] = kani::any();
-    kani::assume(events.iter().all(|event| *event < 10));
+    kani::assume(events.iter().all(|event| *event < EVENTS));
     check(&events);
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn a_wait_repeats_only_while_its_hold_is_current_and_ends_when_its_time_is_up() {
+    let (current, time_is_up, timer_cancelled) = (kani::any(), kani::any(), kani::any());
+    let turn = turn(current, time_is_up, timer_cancelled);
+    assert!((turn == Turn::Repeat) == (current && !time_is_up && !timer_cancelled));
+    assert!((turn == Turn::GiveUp) == (current && time_is_up));
+    assert!((turn == Turn::Stop) == !current);
 }
 
 #[cfg(test)]
@@ -348,10 +463,10 @@ mod tests {
 
     #[test]
     fn every_five_step_launch_sequence_releases_each_hold_once_and_settles() {
-        for mut code in 0..10usize.pow(5) {
+        for mut code in 0..usize::from(EVENTS).pow(5) {
             let events: [u8; 5] = std::array::from_fn(|_| {
-                let event = (code % 10) as u8;
-                code /= 10;
+                let event = (code % usize::from(EVENTS)) as u8;
+                code /= usize::from(EVENTS);
                 event
             });
             check(&events);
@@ -374,10 +489,12 @@ mod tests {
     #[test]
     fn a_hold_expires_only_for_its_own_generation() {
         let mut holds = Holds::default();
-        let first = holds.hold(7u8).expect("a fresh hold");
-        assert_eq!(holds.hold(7u8), None);
+        let ends = Instant::now();
+        let first = holds.hold(7u8, ends).expect("a fresh hold");
+        assert_eq!(holds.hold(7u8, ends), None);
+        assert_eq!(holds.current(7u8), Some((first, ends)));
         assert!(holds.release(7u8));
-        let second = holds.hold(7u8).expect("held again after reopening");
+        let second = holds.hold(7u8, ends).expect("held again after reopening");
         assert!(!holds.expire(7u8, first));
         assert!(holds.is_held(7u8));
         assert!(holds.expire(7u8, second));

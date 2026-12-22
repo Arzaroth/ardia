@@ -100,7 +100,7 @@ pub trait BrowserEngine {
         &self,
         profile: EngineProfileId,
         command: ProfileCommand,
-    ) -> EngineResult<()>;
+    ) -> EngineResult<Option<bool>>;
     fn load_component_extension(
         &self,
         profile: EngineProfileId,
@@ -456,6 +456,7 @@ pub trait BrowserEngine {
 
     fn release_profile(&self, profile: EngineProfileId) -> EngineResult<()> {
         self.profile_command(profile, ProfileCommand::Release)
+            .map(|_| ())
     }
 
     fn set_profile_flag(
@@ -465,6 +466,7 @@ pub trait BrowserEngine {
         on: bool,
     ) -> EngineResult<()> {
         self.profile_command(profile, ProfileCommand::SetFlag { flag, on })
+            .map(|_| ())
     }
 
     fn set_active_profile(

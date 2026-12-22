@@ -1174,8 +1174,8 @@ impl BrowserEngine for MacEngine {
         &self,
         profile: EngineProfileId,
         command: ProfileCommand,
-    ) -> EngineResult<()> {
-        self.profile_call(profile, &command).map(|_| ())
+    ) -> EngineResult<Option<bool>> {
+        self.profile_call(profile, &command).map(still_held)
     }
 
     fn load_component_extension(

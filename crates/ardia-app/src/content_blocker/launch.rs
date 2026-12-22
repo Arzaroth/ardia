@@ -15,9 +15,20 @@ pub fn slow_start_wait(retry: u32) -> Duration {
     Duration::from_secs(1 << retry.min(3)).min(LAUNCH_READ_LONGEST_WAIT)
 }
 
-pub(super) fn call_deadline(now: Instant, launch_deadline: Option<Instant>) -> Instant {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Until {
+    Usual,
+    LaunchEnds(Instant),
+    HoldEnds(Instant),
+}
+
+pub(super) fn call_deadline(now: Instant, until: Until) -> Instant {
     let op_deadline = now + OP_SECONDS;
-    launch_deadline.map_or(op_deadline, |end| end.min(op_deadline))
+    match until {
+        Until::Usual => op_deadline,
+        Until::LaunchEnds(end) => end.min(op_deadline),
+        Until::HoldEnds(end) => end,
+    }
 }
 
 struct LaunchReading(Weak<AppCoordinator>);
@@ -132,19 +143,24 @@ impl AppCoordinator {
 
 #[cfg(test)]
 mod tests {
+    use super::super::NAVIGATION_HOLD_FOR;
     use super::*;
 
     #[test]
     fn call_deadline_caps_long_launch_windows_at_op_seconds() {
         let now = Instant::now();
-        assert_eq!(call_deadline(now, None), now + OP_SECONDS);
+        assert_eq!(call_deadline(now, Until::Usual), now + OP_SECONDS);
         assert_eq!(
-            call_deadline(now, Some(now + Duration::from_secs(180))),
+            call_deadline(now, Until::LaunchEnds(now + Duration::from_secs(180))),
             now + OP_SECONDS
         );
         assert_eq!(
-            call_deadline(now, Some(now + Duration::from_secs(16))),
+            call_deadline(now, Until::LaunchEnds(now + Duration::from_secs(16))),
             now + Duration::from_secs(16)
+        );
+        assert_eq!(
+            call_deadline(now, Until::HoldEnds(now + NAVIGATION_HOLD_FOR)),
+            now + NAVIGATION_HOLD_FOR
         );
     }
 

@@ -2536,6 +2536,16 @@ typedef id (^ProfileOp)(ArdiaCoreEngine *engine, ArdiaCoreProfile *profile, NSDi
 typedef id (^WindowOp)(ArdiaCoreWindow *window, NSDictionary *args);
 typedef id (^TabOp)(ArdiaCoreTab *tab, NSDictionary *args);
 
+NSDictionary *HoldNavigations(ArdiaCoreProfile *profile, NSString *extension, BOOL renew) {
+  SEL renewable = NSSelectorFromString(@"holdNavigationsUntilRulesetsOf:renew:");
+  if ([profile respondsToSelector:renewable])
+    return @{
+      @"held" : ((BOOL (*)(id, SEL, NSString *, BOOL))objc_msgSend)(profile, renewable, extension, renew) ? @YES : @NO
+    };
+  if (!renew) [profile holdNavigationsUntilRulesetsOf:extension];
+  return @{};
+}
+
 NSArray<NSNumber *> *SleepIfUnused(ArdiaCoreTab *tab, NSTimeInterval seconds) {
   if (!tab || tab.closed || tab.discarded) return @[ @-1 ];
   SEL unused = NSSelectorFromString(@"sleepIfUnusedFor:");
@@ -2748,7 +2758,9 @@ NSDictionary<NSString *, ProfileOp> *ProfileOps() {
         return [profile loadComponentExtension:Str(a, @"path")];
       },
       @"warmSpareRenderer" : PROFILE_VOID([profile warmSpareRenderer]),
-      @"holdNavigationsUntilRulesetsOf" : PROFILE_VOID([profile holdNavigationsUntilRulesetsOf:Str(a, @"extensionId")]),
+      @"holdNavigationsUntilRulesetsOf" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *a) {
+        return HoldNavigations(profile, Str(a, @"extensionId"), Flag(a, @"renew"));
+      },
       @"releaseNavigationHold" : PROFILE_VOID([profile releaseNavigationHold:Str(a, @"reason")]),
       @"releaseNavigationHoldReady" : PROFILE_VOID([profile releaseNavigationHoldReady]),
       @"watchCastRoutes" : PROFILE_VOID([profile watchCastRoutes]),

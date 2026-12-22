@@ -34,16 +34,21 @@ pub fn script_with(format: &str, args: &[Value]) -> String {
     out
 }
 
+pub const BLOCKING_ASKED_FOR_MS: u64 = 3000;
+
 const PRELUDE: &str = r#"let failing = %FAILING%;
 const offDirective = %OFF%;
 const extensionOrigin = %ORIGIN%;
+const waitsForBlocking = %BLOCKING%;
 const deadline = Date.now() + %LEFT%;
 const left = () => Math.max(0, deadline - Date.now());
 let expired = false;
+let over = false;
 const withDeadline = (promise, what) => new Promise((resolve, reject) => {
-  const timer = setTimeout(() => { expired = true; reject(new Error(`${what}: timed out`)); }, left());
+  const timer = setTimeout(() => { over = true; expired = !waitsForBlocking; reject(new Error(`${what}: timed out`)); }, left());
   promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
 });
+const blocks = (ublock) => (ublock?.supportStats?.allReadyAfter ?? '?') !== '?';
 const ready = () => new Promise((resolve, reject) => {
   let settled = false;
   let watched = null;
@@ -53,10 +58,13 @@ const ready = () => new Promise((resolve, reject) => {
   const look = () => {
     if (settled) return;
     const ublock = chrome.extension.getBackgroundPage()?.µBlock;
-    if (ublock?.readyToFilter) return done();
+    if (waitsForBlocking) {
+      if (blocks(ublock)) return done();
+    } else if (ublock?.readyToFilter) return done();
     if (ublock?.isReadyPromise && ublock.isReadyPromise !== watched) {
       watched = ublock.isReadyPromise;
-      watched.then(done, (e) => ublock.readyToFilter ? done() : fail(e));
+      watched.then(() => { if (!waitsForBlocking || blocks(ublock)) done(); },
+        (e) => (waitsForBlocking ? blocks(ublock) : ublock.readyToFilter) ? done() : fail(e));
     }
     if (left() === 0) return fail(new Error('uBlock Origin never started'));
     setTimeout(look, 10);
@@ -113,7 +121,7 @@ const local = {get: (k) => storageCall('get', k), set: (v) => storageCall('set',
 const pendingReload = () => local.get('ardiaReloadPending').then((b) => b.ardiaReloadPending);
 const reloadLists = () => pendingReload().then((asked) => send({what: 'reloadAllFilters'})
   .then(pendingReload)
-  .then((now) => now === asked ? local.remove('ardiaReloadPending') : reloadLists()));
+  .then((now) => now === asked ? local.remove('ardiaReloadPending') : now ? reloadLists() : null));
 const reloadWait = (ms = %RELOAD%) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, Math.max(0, left() - 1000))));
 const askReload = () => local.set({ardiaReloadPending: `${Date.now()}-${Math.random()}`});
 const applySelection = (details, waitMs) => askReload()
@@ -121,28 +129,40 @@ const applySelection = (details, waitMs) => askReload()
   .then(askReload)
   .then(() => Promise.race([reloadLists(), reloadWait(waitMs)]));
 const applyLists = (toSelect) => applySelection({toSelect});
-const resumePendingReload = () => { pendingReload().then((asked) => asked ? reloadLists() : null).catch(() => {}); };
+const resumePendingReload = () => {
+  if (self.ardiaReload) return;
+  const reload = pendingReload().then((asked) => asked ? reloadLists() : null).catch(() => {})
+    .then(() => { if (self.ardiaReload === reload) self.ardiaReload = null; });
+  self.ardiaReload = reload;
+};
 Promise.resolve().then(() => { if (location.origin !== extensionOrigin) throw new Error(`not the extension page: ${location.href}`); })
-.then(() => withDeadline(ready(), 'uBlock Origin'))
-.then(() => { resumePendingReload(); return withDeadline(Promise.resolve().then(() => (%EXPRESSION%)), 'the call'); })
+.then(() => withDeadline(Promise.all([ready(), waitsForBlocking ? pendingReload() : true]), 'uBlock Origin'))
+.then(([, asked]) => { if (!asked) return null; resumePendingReload(); return withDeadline(Promise.resolve().then(() => (%EXPRESSION%)), 'the call'); })
 .then((v) => post('result', JSON.stringify({value: v === undefined ? null : v})),
-(e) => post('result', JSON.stringify({error: String(e && e.message || e)})))"#;
+(e) => post('result', JSON.stringify(waitsForBlocking && left() === 0 ? {value: chrome.extension.getBackgroundPage()?.µBlock?.readyToFilter === true} : {error: String(e && e.message || e)})))"#;
 
 pub fn prelude(failing: bool, extension_id: &str, left_ms: u64, expression: &str) -> String {
     let json = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
     let origin = format!("chrome-extension://{extension_id}");
+    let blocking = expression == LISTS_SETTLED;
+    let left_ms = if blocking {
+        left_ms.min(BLOCKING_ASKED_FOR_MS)
+    } else {
+        left_ms
+    };
     PRELUDE
         .replace("%FAILING%", if failing { "true" } else { "false" })
         .replace("%OFF%", &json(OFF_DIRECTIVE))
         .replace("%ORIGIN%", &json(&origin))
         .replace("%LEFT%", &left_ms.to_string())
+        .replace("%BLOCKING%", if blocking { "true" } else { "false" })
         .replace("%RELOAD%", &RELOAD_WAIT_MS.to_string())
         .replace("%EXPRESSION%", expression)
 }
 
 pub const READ: &str = "Promise.all([lists(), trusted()]).then(([l, t]) => ({lists: selected(l).sort(), imported: imported(l), whitelist: [...t.whitelist].sort(), autoUpdate: l.autoUpdate !== false}))";
 
-pub const LISTS_SETTLED: &str = "(function listsSettled() { return pendingReload().then((asked) => asked && !expired ? new Promise((done) => setTimeout(done, 100)).then(listsSettled) : null); })()";
+pub const LISTS_SETTLED: &str = "(function listsSettled() { return pendingReload().then((asked) => asked && !over ? new Promise((done) => setTimeout(done, 100)).then(listsSettled) : null); })()";
 
 pub const FOLLOW: &str = r#"Promise.all([lists(), trusted()]).then(([l, t]) => {
   const want = %@;
@@ -501,6 +521,19 @@ mod tests {
         assert!(wrapped.contains("self.vAPI.messaging.shuttingDown"));
         assert!(wrapped.contains("if (ublock?.readyToFilter) return done();"));
         assert!(!wrapped.contains('%'));
+        assert!(wrapped.contains("const waitsForBlocking = false;"));
+        assert!(
+            prelude(false, EXTENSION_ID, 1500, READ).contains("const waitsForBlocking = false;")
+        );
+        assert!(
+            prelude(false, EXTENSION_ID, 1500, LISTS_SETTLED)
+                .contains("const waitsForBlocking = true;")
+        );
+        assert!(
+            prelude(false, EXTENSION_ID, 45_000, LISTS_SETTLED)
+                .contains(&format!("Date.now() + {BLOCKING_ASKED_FOR_MS};"))
+        );
+        assert!(prelude(false, EXTENSION_ID, 45_000, READ).contains("Date.now() + 45000;"));
         assert!(with_hiding_rules(READ_HIDDEN).starts_with("(() => { const hidingRule"));
     }
 

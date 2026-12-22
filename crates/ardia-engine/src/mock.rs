@@ -1374,7 +1374,7 @@ impl BrowserEngine for MockBrowserEngine {
         &self,
         profile: EngineProfileId,
         command: ProfileCommand,
-    ) -> EngineResult<()> {
+    ) -> EngineResult<Option<bool>> {
         let mut state = self.state.lock();
         state.profile(profile)?;
         let entry = state.profiles.get_mut(&profile).expect("checked above");
@@ -1388,9 +1388,9 @@ impl BrowserEngine for MockBrowserEngine {
             },
             _ => {}
         }
-        state.note_hold(profile, &command);
+        let held = state.answer_hold(profile, &command);
         state.calls.push(MockCall::Profile(profile, command));
-        Ok(())
+        Ok(held)
     }
 
     fn load_component_extension(

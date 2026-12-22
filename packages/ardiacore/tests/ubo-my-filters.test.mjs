@@ -24,6 +24,7 @@ function preludeHelpers(reloadMs) {
     .replace("%OFF%", '""')
     .replace("%ORIGIN%", '""')
     .replace("%LEFT%", "20000")
+    .replace("%BLOCKING%", "false")
     .replace("%RELOAD%", String(reloadMs));
 }
 

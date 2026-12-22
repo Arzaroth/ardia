@@ -36,6 +36,7 @@ pub use migration::migrate_legacy_storage;
 pub use scripts::{is_blocked_page, opens_behind};
 
 use crate::coordinator::AppCoordinator;
+use launch::Until;
 use scripts::{PickerKeys, PickerOp};
 
 pub const OP_SECONDS: Duration = Duration::from_secs(20);
@@ -45,7 +46,9 @@ pub const PAGE_IDLE: Duration = Duration::from_secs(10);
 pub const SETTLE_AFTER_LAUNCH: Duration = Duration::from_millis(1500);
 pub const INHERIT_FOR: Duration = Duration::from_secs(180);
 pub const PAGE_LOAD_LIMIT: Duration = Duration::from_secs(10);
-pub const NAVIGATION_HOLD_FOR: Duration = Duration::from_secs(10);
+pub const NAVIGATION_HOLD_FOR: Duration = Duration::from_secs(45);
+pub const NAVIGATION_HOLD_REPEATED_EVERY: Duration = Duration::from_secs(2);
+const NOT_LOADED: &str = "not loaded";
 
 type ProfileLock = Arc<futures::lock::Mutex<()>>;
 
@@ -86,6 +89,7 @@ pub struct BlockerBook {
     launch_reading: bool,
     launch_read_due: Option<Instant>,
     inheriting: HashMap<EngineProfileId, Option<Instant>>,
+    gave_up: HashSet<String>,
 }
 
 impl BlockerBook {
@@ -354,7 +358,7 @@ impl AppCoordinator {
             return BlockerLoad::Done(Ok(id.clone()));
         }
         let Some(path) = self.blocker_extension() else {
-            return BlockerLoad::Done(Err("not loaded".into()));
+            return BlockerLoad::Done(Err(NOT_LOADED.into()));
         };
         let Some(engine) = self.engine() else {
             return BlockerLoad::Done(Err("unavailable".into()));
@@ -385,7 +389,7 @@ impl AppCoordinator {
             }
             other => {
                 log::warn!("[blocker] component load failed ({other:?})");
-                Err("not loaded".into())
+                Err(NOT_LOADED.into())
             }
         }
     }
@@ -547,7 +551,7 @@ impl AppCoordinator {
         expression: String,
         loads_profile: bool,
     ) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
-        self.blocker_call_with_submission(profile, expression, loads_profile, None, None)
+        self.blocker_call_with_submission(profile, expression, loads_profile, None, Until::Usual)
     }
 
     fn blocker_call_with_submission(
@@ -556,8 +560,8 @@ impl AppCoordinator {
         expression: String,
         loads_profile: bool,
         submitted: Option<Arc<AtomicBool>>,
-        launch_deadline: Option<Instant>,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
+        until: Until,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + 'static + use<> {
         let me = self.weak();
         let lock = self.bridge.lock().blocker.lock_for(profile);
         let ticket = submitted
@@ -565,7 +569,7 @@ impl AppCoordinator {
             .and_then(|_| crate::request_ticket::current());
         async move {
             let _turn = lock.lock().await;
-            let deadline = launch::call_deadline(upgrade(&me)?.clock_now(), launch_deadline);
+            let deadline = launch::call_deadline(upgrade(&me)?.clock_now(), until);
             let mut attempts = ATTEMPTS;
             let mut held: Option<crate::hidden_windows::HiddenReservation> = None;
             let outcome = loop {
@@ -656,7 +660,7 @@ impl AppCoordinator {
                     }
                 };
                 drop(coordinator);
-                let page_deadline = launch_deadline.map(|_| deadline);
+                let page_deadline = (until != Until::Usual).then_some(deadline);
                 let attempt = match page_loaded(&me, tab, &origin, page_deadline).await {
                     Ok(()) => {
                         let coordinator = upgrade(&me)?;
@@ -855,20 +859,11 @@ impl AppCoordinator {
                 let Some(coordinator) = me.upgrade() else {
                     return;
                 };
-                coordinator.finish_blocker_hold(
-                    profile,
-                    generation,
-                    error.clone().map_or(Ok(()), Err),
-                );
+                let loaded =
+                    coordinator.note_settings_copied(profile, generation, error.as_deref());
                 let Some(error) = error else {
                     return;
                 };
-                let loaded = coordinator
-                    .bridge
-                    .lock()
-                    .blocker
-                    .loaded
-                    .contains_key(&profile);
                 if !loaded {
                     return;
                 }
@@ -1008,7 +1003,8 @@ impl AppCoordinator {
         } else {
             scripts::STATE.into()
         };
-        let read = self.blocker_call_with_submission(default, state, true, None, deadline);
+        let until = deadline.map_or(Until::Usual, Until::LaunchEnds);
+        let read = self.blocker_call_with_submission(default, state, true, None, until);
         let me = self.weak();
         Some(async move {
             let mut view = match read.await {
@@ -1025,6 +1021,7 @@ impl AppCoordinator {
                 Err(error) => unavailable(String::new(), error),
             };
             let mut answered = view.stats.error.is_none();
+            let read_off = answered.then_some(!view.enabled);
             let user_filters = if let Some(me) = me.upgrade() {
                 let source_now = me.bridge.lock().blocker.default_profile;
                 if bridge_read::read_end(default, source_now, answered)
@@ -1044,6 +1041,7 @@ impl AppCoordinator {
                     answered |= superseded;
                     !superseded && current.replace(view.clone()) != Some(view)
                 };
+                me.note_blocker_answer(default, read_off);
                 if changed {
                     me.signal.emit(HostTopics::SITE);
                 }
@@ -1109,13 +1107,14 @@ impl AppCoordinator {
             let _ = answer.send(Err("unavailable".into()));
             return reply;
         };
+        let switches = self.note_switching(&command);
         let submitted = Arc::new(AtomicBool::new(false));
         let call = self.blocker_call_with_submission(
             default,
             expression,
             true,
             Some(submitted.clone()),
-            None,
+            Until::Usual,
         );
         let adds_list = matches!(command, ContentBlockerCommand::AddList(_));
         let removes_list = matches!(command, ContentBlockerCommand::RemoveList(_));
@@ -1123,6 +1122,9 @@ impl AppCoordinator {
         self.spawn(async move {
             let result = call.await;
             note_blocker_write(adds_list, removes_list, &result);
+            if let Some(me) = me.upgrade().filter(|_| switches && result.is_err()) {
+                me.note_switched_off(false);
+            }
             let submitted = submitted.load(Ordering::Acquire);
             if let Some(me) = me.upgrade()
                 && (submitted || crate::request_ticket::live())
@@ -2288,6 +2290,324 @@ mod tests {
     }
 
     #[test]
+    fn a_first_failed_copy_of_the_settings_keeps_the_profiles_pages_waiting() {
+        let launch = SlowDefault::wakes_after(Some(Duration::from_secs(5)));
+        let holds = || {
+            let bridge = launch.app.bridge.lock();
+            bridge.blocker.holds.is_held(launch.other)
+        };
+        let Some(Some(due)) = launch.next_retry() else {
+            panic!("the first inherit should fail and wait");
+        };
+        assert!(holds(), "the first failed copy let the pages go");
+        assert!(due < launch.started + NAVIGATION_HOLD_FOR);
+        let timeline = launch.run();
+        assert!(timeline.last().is_some_and(|(_, inherited)| *inherited));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while holds() {
+            assert!(
+                Instant::now() < deadline,
+                "the copied settings never let the pages go"
+            );
+            launch.app.pump();
+            launch.app.poll_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_default_profile_that_gives_up_leaves_the_others_their_own_end_and_the_copy_still_follows()
+    {
+        let head_start = Duration::from_secs(1);
+        let launch = SlowDefault::wakes_after(Some(NAVIGATION_HOLD_FOR + Duration::from_secs(15)));
+        let default = launch
+            .app
+            .blocker_default_profile()
+            .expect("the default profile");
+        *launch.now.lock() = launch.started - head_start;
+        launch.app.hold_blocker_navigations(default);
+        *launch.now.lock() = launch.started;
+        let held = |profile| {
+            let bridge = launch.app.bridge.lock();
+            bridge.blocker.holds.is_held(profile)
+        };
+        let ends_at = |at: Duration, profile| {
+            assert!(held(profile));
+            *launch.now.lock() = launch.started + at;
+            launch.app.clock().moved();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while held(profile) {
+                assert!(Instant::now() < deadline, "still waiting after {at:?}");
+                launch.app.pump();
+                launch.app.poll_parked();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        ends_at(NAVIGATION_HOLD_FOR - head_start, default);
+        assert!(launch.app.gave_up_waiting(default));
+        assert!(held(launch.other), "the default profile ended another wait");
+        ends_at(NAVIGATION_HOLD_FOR, launch.other);
+        assert!(launch.app.gave_up_waiting(launch.other));
+        assert_eq!(launch.follows(), 0, "nothing was copied yet");
+
+        let timeline = launch.run();
+        assert!(timeline.last().is_some_and(|(_, inherited)| *inherited));
+        assert_eq!(launch.follows(), 1);
+        assert!(!held(launch.other), "the late copy started a new wait");
+    }
+
+    #[test]
+    fn a_profile_reopened_after_a_full_wait_is_not_held_again_until_the_blocker_answers() {
+        let launch = SlowDefault::wakes_after(None);
+        let work = ProfileId::from("work");
+        let generation = {
+            let bridge = launch.app.bridge.lock();
+            bridge.blocker.holds.generation(launch.other)
+        }
+        .expect("the profile waits at launch");
+        *launch.now.lock() = launch.started + NAVIGATION_HOLD_FOR;
+        launch.app.clock().moved();
+        let held = || {
+            let bridge = launch.app.bridge.lock();
+            bridge.blocker.holds.generation(launch.other)
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while held().is_some() {
+            assert!(Instant::now() < deadline, "the full wait never ended");
+            launch.app.pump();
+            launch.app.poll_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        launch.app.close_blocker_for_profile(launch.other);
+        launch
+            .app
+            .content_blocker_profile_loaded(&work, launch.other);
+        assert_eq!(held(), None, "a second full wait in the same start");
+        let folder = launch
+            .app
+            .engine()
+            .and_then(|engine| engine.profile_info(launch.other).ok())
+            .map(|info| info.path)
+            .expect("the profile's folder");
+        assert!(!folder.is_empty());
+        assert!(
+            launch.app.bridge.lock().blocker.gave_up.contains(&folder),
+            "the mark must outlive the engine's number for the profile"
+        );
+
+        launch.app.note_gave_up_waiting(launch.other, false);
+        launch.app.close_blocker_for_profile(launch.other);
+        launch
+            .app
+            .content_blocker_profile_loaded(&work, launch.other);
+        assert!(held().is_some_and(|again| again > generation));
+    }
+
+    struct TwoWaiting {
+        app: Arc<AppCoordinator>,
+        engine: Arc<ardia_engine::MockBrowserEngine>,
+        now: Arc<parking_lot::Mutex<Instant>>,
+        started: Instant,
+        first: EngineProfileId,
+        second: EngineProfileId,
+    }
+
+    impl TwoWaiting {
+        const APART: Duration = Duration::from_secs(1);
+
+        fn start() -> TwoWaiting {
+            use ardia_engine::{BrowserEngine, MockBrowserEngine};
+            use ardia_state::{BrowserState, BrowserStore, ids::IdGen};
+            let engine = Arc::new(MockBrowserEngine::started());
+            engine.set_evaluator(|_, _| {
+                Ok(Some(json!({"error": "uBlock Origin: getLists: failed"})))
+            });
+            let store = Arc::new(BrowserStore::in_memory(
+                BrowserState::default(),
+                IdGen::new(1),
+            ));
+            let app =
+                AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
+            let started = Instant::now();
+            let now = Arc::new(parking_lot::Mutex::new(started));
+            let reading = Arc::clone(&now);
+            app.set_clock(move || *reading.lock());
+            app.set_content_blocker_extension(Some("blocker-fixture".into()));
+            app.start();
+            app.pump();
+            let first = futures::executor::block_on(engine.load_profile("Profile 1")).unwrap();
+            let second = futures::executor::block_on(engine.load_profile("Profile 2")).unwrap();
+            let two = TwoWaiting {
+                app,
+                engine,
+                now,
+                started,
+                first,
+                second,
+            };
+            two.app
+                .content_blocker_profile_loaded(&ProfileId::from("one"), first);
+            two.advance(Self::APART);
+            two.app
+                .content_blocker_profile_loaded(&ProfileId::from("two"), second);
+            two
+        }
+
+        fn advance(&self, to: Duration) {
+            *self.now.lock() = self.started + to;
+            self.app.clock().moved();
+            for _ in 0..20 {
+                self.app.pump();
+                self.app.poll_parked();
+            }
+        }
+
+        fn current(&self, profile: EngineProfileId) -> Option<(u64, Instant)> {
+            self.app.bridge.lock().blocker.holds.current(profile)
+        }
+
+        fn sent(&self, profile: EngineProfileId) -> (usize, usize) {
+            use ardia_engine::ProfileCommand;
+            use ardia_engine::mock::MockCall;
+            let (mut asks, mut releases) = (0, 0);
+            for call in self.engine.calls() {
+                match call {
+                    MockCall::Profile(id, _) if id != profile => {}
+                    MockCall::Profile(_, ProfileCommand::HoldNavigationsUntilRulesetsOf { .. }) => {
+                        asks += 1;
+                    }
+                    MockCall::Profile(
+                        _,
+                        ProfileCommand::ReleaseNavigationHold { .. }
+                        | ProfileCommand::ReleaseNavigationHoldReady,
+                    ) => releases += 1,
+                    _ => {}
+                }
+            }
+            (asks, releases)
+        }
+    }
+
+    #[test]
+    fn two_profiles_wait_side_by_side_each_with_its_own_repeats_end_and_release() {
+        let two = TwoWaiting::start();
+        let last = NAVIGATION_HOLD_FOR.as_secs();
+        for second in 2..last {
+            two.advance(Duration::from_secs(second));
+            for profile in [two.first, two.second] {
+                assert!(two.engine.holds_navigations(profile), "{second} s");
+            }
+        }
+        for profile in [two.first, two.second] {
+            let (asks, releases) = two.sent(profile);
+            assert!(asks as u64 >= last / 3, "{asks} asks in {last} s");
+            assert_eq!(releases, 0);
+        }
+        two.advance(NAVIGATION_HOLD_FOR);
+        assert!(!two.engine.holds_navigations(two.first));
+        assert!(two.engine.holds_navigations(two.second));
+        assert!(two.app.gave_up_waiting(two.first));
+        assert!(!two.app.gave_up_waiting(two.second));
+        two.advance(NAVIGATION_HOLD_FOR + TwoWaiting::APART);
+        assert!(!two.engine.holds_navigations(two.second));
+        let ended = [two.sent(two.first), two.sent(two.second)];
+        assert_eq!(ended.map(|(_, releases)| releases), [1, 1]);
+        two.advance(NAVIGATION_HOLD_FOR * 2);
+        assert_eq!([two.sent(two.first), two.sent(two.second)], ended);
+    }
+
+    #[test]
+    fn a_profile_that_gets_ready_or_closes_leaves_the_other_ones_wait_as_it_is() {
+        for ready in [true, false] {
+            for first_ends in [true, false] {
+                let two = TwoWaiting::start();
+                let (ends, stays) = if first_ends {
+                    (two.first, two.second)
+                } else {
+                    (two.second, two.first)
+                };
+                two.advance(Duration::from_secs(5));
+                let waiting = two.current(stays).expect("both wait");
+                let (generation, _) = two.current(ends).expect("both wait");
+                if ready {
+                    two.app.finish_blocker_hold(ends, Some(generation), Ok(()));
+                } else {
+                    two.app.close_blocker_for_profile(ends);
+                }
+                assert!(!two.engine.holds_navigations(ends));
+                assert_eq!(two.sent(ends).1, 1);
+                let asked = two.sent(stays).0;
+                two.advance(Duration::from_secs(8));
+                assert_eq!(two.current(stays), Some(waiting));
+                assert!(two.engine.holds_navigations(stays));
+                let (asks, releases) = two.sent(stays);
+                assert!(asks > asked, "the other profile's repeats stopped");
+                assert_eq!(releases, 0);
+                two.advance(waiting.1 - two.started);
+                assert!(!two.engine.holds_navigations(stays));
+                assert_eq!(two.sent(stays).1, 1);
+                assert_eq!(two.sent(ends).1, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn pages_wait_again_after_switching_blocking_off_failed() {
+        let two = TwoWaiting::start();
+        let mut answer = two
+            .app
+            .content_blocker_command(ContentBlockerCommand::SetEnabled(false));
+        assert!(!two.engine.holds_navigations(two.first));
+        assert!(!two.engine.holds_navigations(two.second));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let result = loop {
+            if let Some(result) = answer.try_recv().expect("an answer") {
+                break result;
+            }
+            assert!(Instant::now() < deadline, "the switch never answered");
+            two.app.pump();
+            two.app.poll_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(result.is_err(), "{result:?}");
+        two.app.close_blocker_for_profile(two.second);
+        two.app
+            .content_blocker_profile_loaded(&ProfileId::from("two"), two.second);
+        assert!(two.engine.holds_navigations(two.second));
+    }
+
+    #[test]
+    fn a_late_first_turn_repeats_at_once_instead_of_waiting_another_interval() {
+        let two = TwoWaiting::start();
+        let asked = two.sent(two.first).0;
+        two.advance(Duration::from_secs(7));
+        assert_eq!(two.sent(two.first).0, asked + 1);
+        two.advance(Duration::from_secs(9));
+        assert_eq!(two.sent(two.first).0, asked + 2);
+    }
+
+    #[test]
+    fn blocking_switched_off_ends_every_wait_and_starts_none_until_it_is_on_again() {
+        let two = TwoWaiting::start();
+        two.app.note_switched_off(true);
+        for profile in [two.first, two.second] {
+            assert!(!two.engine.holds_navigations(profile));
+            assert_eq!(two.sent(profile).1, 1);
+            two.app.close_blocker_for_profile(profile);
+        }
+        let one = ProfileId::from("one");
+        two.app.content_blocker_profile_loaded(&one, two.first);
+        assert!(!two.engine.holds_navigations(two.first));
+
+        let _answer = two
+            .app
+            .content_blocker_command(ContentBlockerCommand::SetEnabled(true));
+        two.app
+            .content_blocker_profile_loaded(&ProfileId::from("two"), two.second);
+        assert!(two.engine.holds_navigations(two.second));
+    }
+
+    #[test]
     fn an_inherit_waiting_to_retry_stops_once_its_profile_reopens_under_a_new_hold() {
         let launch = SlowDefault::wakes_after(None);
         let Some(Some(due)) = launch.next_retry() else {
@@ -2301,7 +2621,9 @@ mod tests {
                 .blocker
                 .loaded
                 .insert(launch.other, "blocker-id".into());
-            assert!(bridge.blocker.holds.hold(launch.other).is_some());
+            bridge.blocker.holds.release(launch.other);
+            let ends = due + NAVIGATION_HOLD_FOR;
+            assert!(bridge.blocker.holds.hold(launch.other, ends).is_some());
         }
         *launch.now.lock() = due;
         launch.app.clock().moved();
