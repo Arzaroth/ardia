@@ -85,7 +85,9 @@ mod tests {
                 HostTopics::PEOPLE,
                 window,
                 cx,
-                |view, topics, _, _| view.heard.push((topics, thread::current().id())),
+                |view: &mut Listening, topics, _, _| {
+                    view.heard.push((topics, thread::current().id()))
+                },
             ),
             heard: Vec::new(),
         });
@@ -98,7 +100,7 @@ mod tests {
         thread::scope(|scope| {
             scope.spawn(|| signal.emit(HostTopics::PEOPLE));
         });
-        assert_eq!(heard(cx), vec![], "nothing runs on the sender's thread");
+        assert!(heard(cx).is_empty(), "nothing runs on the sender's thread");
         cx.run_until_parked();
         let here = thread::current().id();
         assert_eq!(heard(cx), vec![(HostTopics::PEOPLE, here)]);
