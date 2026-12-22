@@ -147,6 +147,7 @@ pub(crate) struct TabRuntime {
     pub action_states: Option<Arc<crate::extensions::TabActions>>,
     pub media_access: Option<ardia_engine::MediaAccess>,
     pub replace_note: Option<ardia_ui::host::ReplaceNote>,
+    pub find_field: crate::find_replace::FindField,
     link_peek: Option<std::time::Instant>,
 }
 
@@ -333,6 +334,7 @@ pub struct Bridge {
     pub(crate) history_loaded: HashMap<ProfileId, crate::history_sync::HistoryLoadState>,
     pub downloads_watched: HashSet<String>,
     pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
+    pub(crate) downloads_shown: HashSet<(String, bool)>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,

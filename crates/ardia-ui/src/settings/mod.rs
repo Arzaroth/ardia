@@ -1,3 +1,4 @@
+pub mod add_extension;
 pub mod automations;
 mod confirmations;
 pub mod containers;
@@ -1762,6 +1763,7 @@ impl SettingsWindowView {
             return;
         }
         self.recording = None;
+        window.focus(&self.focus, cx);
         self.key_searching = true;
         let own = window.window_handle().window_id();
         let view = cx.weak_entity();
