@@ -862,7 +862,8 @@ impl CommandPanel {
         if !self.remote_fits_typed() || self.remote_request(state, window).is_none() {
             self.forget_remote();
         }
-        let prevent = edit.deleting || selection::inserted_many(&before, &self.typed, edit.inserted);
+        let prevent =
+            edit.deleting || selection::inserted_many(&before, &self.typed, edit.inserted);
         self.rebuild(state, window, prevent, now, cx);
     }
 
