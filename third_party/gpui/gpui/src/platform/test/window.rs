@@ -452,6 +452,10 @@ impl TestWindow {
         self.0.lock().attached_native_views.get()
     }
 
+    pub(crate) fn set_keys_elsewhere(&self, elsewhere: bool) {
+        self.0.lock().keys_elsewhere = elsewhere;
+    }
+
     #[allow(missing_docs)]
     pub fn leaves_keys_to_pointer(&self) -> bool {
         self.0.lock().leaves_keys_to_pointer
@@ -505,7 +509,6 @@ impl TestWindow {
 
     pub(crate) fn simulate_active_status_change(&self, active: bool) {
         let mut lock = self.0.lock();
-        lock.keys_elsewhere = !active;
         let Some(mut callback) = lock.active_status_change_callback.take() else {
             return;
         };

@@ -29,10 +29,31 @@ fn page_with_the_keys(cx: &mut TestAppContext) -> (Browser, TabId) {
     (browser, tab)
 }
 
-fn leave(browser: &Browser, cx: &mut TestAppContext) {
+fn another_window_has_the_keys(browser: &Browser, cx: &mut TestAppContext, elsewhere: bool) {
+    cx.set_keys_elsewhere(browser.handle.into(), elsewhere);
+}
+
+fn go_inactive(browser: &Browser, cx: &mut TestAppContext) {
     browser.visual(cx).deactivate_window();
     cx.run_until_parked();
     assert!(!browser.update(cx, |_, window, _| window.is_window_active()));
+}
+
+fn leave(browser: &Browser, cx: &mut TestAppContext) {
+    another_window_has_the_keys(browser, cx, true);
+    go_inactive(browser, cx);
+}
+
+fn come_back(browser: &Browser, cx: &mut TestAppContext) {
+    another_window_has_the_keys(browser, cx, false);
+    activate(cx, browser.handle.into());
+}
+
+fn open_shown_page(browser: &Browser, cx: &mut TestAppContext) -> TabId {
+    let tab = browser.new_tab(cx, "https://second.example/");
+    attach_page(browser, cx, &tab, 0x2000);
+    frames(browser, cx, 12);
+    tab
 }
 
 fn asks_while(
@@ -51,7 +72,7 @@ fn a_window_that_stays_active_hands_its_page_the_keys(cx: &mut TestAppContext) {
     let (browser, tab) = page_with_the_keys(cx);
     leave(&browser, cx);
     let asks = asks_while(&browser, cx, |browser, cx| {
-        activate(cx, browser.handle.into());
+        come_back(browser, cx);
     });
     assert_eq!(asks, vec![tab]);
 }
@@ -62,7 +83,7 @@ fn a_dialog_that_opens_as_the_window_returns_keeps_the_keys(cx: &mut TestAppCont
     for frames_active in 0..FRAMES_BEFORE_THE_ENGINE_IS_ASKED {
         leave(&browser, cx);
         let asks = asks_while(&browser, cx, |browser, cx| {
-            activate(cx, browser.handle.into());
+            come_back(browser, cx);
             frames(browser, cx, frames_active);
             leave(browser, cx);
         });
@@ -72,7 +93,7 @@ fn a_dialog_that_opens_as_the_window_returns_keeps_the_keys(cx: &mut TestAppCont
         );
         assert!(page_holds_focus(&browser, cx, &tab));
         let asks = asks_while(&browser, cx, |browser, cx| {
-            activate(cx, browser.handle.into());
+            come_back(browser, cx);
         });
         assert_eq!(asks, vec![tab.clone()], "the page gets the keys back later");
     }
@@ -84,16 +105,13 @@ fn a_tab_opened_while_away_waits_for_the_window_to_return(cx: &mut TestAppContex
     leave(&browser, cx);
     let mut opened = None;
     let asks = asks_while(&browser, cx, |browser, cx| {
-        let tab = browser.new_tab(cx, "https://second.example/");
-        attach_page(browser, cx, &tab, 0x2000);
-        frames(browser, cx, 12);
-        opened = Some(tab);
+        opened = Some(open_shown_page(browser, cx));
     });
     let opened = opened.expect("a second tab");
     assert!(page_holds_focus(&browser, cx, &opened));
     assert!(asks.is_empty(), "another app has the keys: {asks:?}");
     let asks = asks_while(&browser, cx, |browser, cx| {
-        activate(cx, browser.handle.into());
+        come_back(browser, cx);
     });
     assert_eq!(asks, vec![opened]);
 }
@@ -101,6 +119,7 @@ fn a_tab_opened_while_away_waits_for_the_window_to_return(cx: &mut TestAppContex
 #[gpui::test]
 fn a_peek_shown_while_away_gets_the_keys_when_the_window_returns(cx: &mut TestAppContext) {
     let (browser, tab) = page_with_the_keys(cx);
+    leave(&browser, cx);
     let peek = browser
         .host
         .store()
@@ -117,9 +136,30 @@ fn a_peek_shown_while_away_gets_the_keys_when_the_window_returns(cx: &mut TestAp
     attach_page(&browser, cx, &peek, 0x3000);
     assert!(browser.update(cx, |view, window, cx| view.natives.focus(&peek, window, cx)));
     frames(&browser, cx, 4);
-    leave(&browser, cx);
     let asks = asks_while(&browser, cx, |browser, cx| {
-        activate(cx, browser.handle.into());
+        come_back(browser, cx);
     });
     assert_eq!(asks, vec![peek]);
+}
+
+#[gpui::test]
+fn an_inactive_window_gives_its_page_keys_nobody_else_has(cx: &mut TestAppContext) {
+    let (browser, _) = page_with_the_keys(cx);
+    go_inactive(&browser, cx);
+    let mut opened = None;
+    let asks = asks_while(&browser, cx, |browser, cx| {
+        opened = Some(open_shown_page(browser, cx));
+    });
+    assert_eq!(asks.last(), opened.as_ref(), "nobody else has the keys");
+}
+
+#[gpui::test]
+fn an_active_window_leaves_the_keys_another_window_has(cx: &mut TestAppContext) {
+    let (browser, _) = page_with_the_keys(cx);
+    another_window_has_the_keys(&browser, cx, true);
+    let asks = asks_while(&browser, cx, |browser, cx| {
+        open_shown_page(browser, cx);
+    });
+    assert!(browser.update(cx, |_, window, _| window.is_window_active()));
+    assert!(asks.is_empty(), "another window has the keys: {asks:?}");
 }
