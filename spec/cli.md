@@ -56,8 +56,10 @@ If the engine fails to start or stops listening, control goes off for the rest o
 Off separately; only a missed start deadline is tried again at once, three times. The next launch restores that automatic
 Off when the approved Command Line starts, and so do installing it, updating an approved copy (automatically or in
 Settings) and migrating a legacy approval that included control. At launch and after an automatic update Ardia asks the
-engine first and saves On only if an administrator doesn't refuse it, so control never opens on a managed computer. It
-restores nothing while remote debugging is on in `chrome://inspect`, which shares the engine's one debugging server.
+engine first, with control still off. Where the administrator's policy refuses it, control stays closed. When the engine
+has answered, Ardia checks again that the installed plugin still matches the approval, and only then saves On. It skips
+the restore when it can see that remote debugging is on in `chrome://inspect`, which shares the engine's one debugging
+server. It can't see that for some Linux profiles from the old web version, whose engine files are elsewhere.
 Once per install, the first launch of a build that turns plugins on after a
 browser update turns an installed Command Line and its control on even when either was off; a later Off is kept.
 Ardia counts the cause in `usage_counts.cli_control_self_stop_<cause>` (`policy`, `listen`, `deadline`, `stopped`, `other`).

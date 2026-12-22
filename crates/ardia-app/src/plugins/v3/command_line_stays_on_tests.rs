@@ -252,6 +252,19 @@ impl Machine {
         }
     }
 
+    fn change_while_the_engine_answers(&mut self, change: impl FnOnce(&Machine)) {
+        self.quit();
+        self.launch_without_plugins();
+        let engine = self.run().engine.clone();
+        engine.gate().hold_services(&["ac_cli_control"]);
+        self.plugins_arrive();
+        change(self);
+        self.pump();
+        engine.gate().stop_holding();
+        engine.gate().release_all();
+        self.pump();
+    }
+
     fn person_turns_it_on(&self) {
         let host: &dyn ardia_ui::UiHost = self.run().app.as_ref();
         let reviewed = host.plugin_detail(CONTROL_PLUGIN).unwrap().access_hash;

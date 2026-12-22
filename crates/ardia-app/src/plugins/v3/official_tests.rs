@@ -424,6 +424,7 @@ fn command_line_updates_restore_an_automatic_off_but_respect_stop() {
             version
         );
         assert!(bench.manager.is_running("cli"));
+        settle(&bench.manager);
         assert_eq!(app.program_control_on(), !stopped);
     }
     app.retire_plugins_v3();

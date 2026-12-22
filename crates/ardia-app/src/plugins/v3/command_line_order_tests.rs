@@ -20,9 +20,11 @@ enum Step {
     PersonTurnsItOff,
     PersonPressesStop,
     PersonRemovesAndReinstalls,
+    PersonStopsItWhileRestoring,
+    PluginStopsWhileRestoring,
 }
 
-const STEPS: [Step; 14] = [
+const STEPS: [Step; 16] = [
     Step::Restart,
     Step::Crash,
     Step::AppUpdate,
@@ -37,6 +39,8 @@ const STEPS: [Step; 14] = [
     Step::PersonTurnsItOff,
     Step::PersonPressesStop,
     Step::PersonRemovesAndReinstalls,
+    Step::PersonStopsItWhileRestoring,
+    Step::PluginStopsWhileRestoring,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,6 +137,17 @@ impl Machine {
                 self.pump();
             }
             Step::PersonRemovesAndReinstalls => self.remove_and_reinstall(),
+            Step::PersonStopsItWhileRestoring | Step::PluginStopsWhileRestoring => {
+                self.engine_says("off", 0, Some(PUBLISH));
+                self.change_while_the_engine_answers(|machine| match step {
+                    Step::PersonStopsItWhileRestoring => {
+                        machine.run().app.stop_program_control_now()
+                    }
+                    _ => {
+                        machine.bench.manager.disable(CONTROL_PLUGIN);
+                    }
+                });
+            }
         }
     }
 
@@ -180,9 +195,10 @@ impl Machine {
 fn wants_after(step: Step, wanted: bool) -> bool {
     match step {
         Step::PersonTurnsItOn => true,
-        Step::PersonTurnsItOff | Step::PersonPressesStop | Step::PersonRemovesAndReinstalls => {
-            false
-        }
+        Step::PersonTurnsItOff
+        | Step::PersonPressesStop
+        | Step::PersonRemovesAndReinstalls
+        | Step::PersonStopsItWhileRestoring => false,
         _ => wanted,
     }
 }
@@ -190,7 +206,10 @@ fn wants_after(step: Step, wanted: bool) -> bool {
 fn may_be_off_until_the_next_launch(step: Step) -> bool {
     matches!(
         step,
-        Step::FailsWhileRunning | Step::StopsWhileRunning | Step::FailsAtLaunch
+        Step::FailsWhileRunning
+            | Step::StopsWhileRunning
+            | Step::FailsAtLaunch
+            | Step::PluginStopsWhileRestoring
     )
 }
 

@@ -2,6 +2,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::*;
 use crate::plugins::v3::grants::{GRANTS_FILE, GRANTS_FOLDER};
+use crate::plugins::v3::safe_mode::SafeModeReason;
 
 fn off_by_a_failed_launch(name: &'static str) -> Machine {
     let mut machine = Machine::with_command_line_on(name);
@@ -185,4 +186,121 @@ fn a_build_ardia_never_pinned_never_restores_control() {
     machine.quit();
     std::fs::remove_file(receipts).unwrap();
     assert_not_restored(&mut machine, "the copy has no receipt from Ardia");
+}
+
+fn switch_remote_debugging_on(machine: &Machine) {
+    let engine = machine.bench.data.join("Chromium");
+    std::fs::create_dir_all(&engine).unwrap();
+    let state = json!({ "devtools": { "remote_debugging": { "user-enabled": true } } });
+    std::fs::write(engine.join("Local State"), state.to_string()).unwrap();
+}
+
+fn assert_stays_off_after(what: &'static str, change: impl FnOnce(&Machine)) {
+    let mut machine = off_by_a_failed_launch(what);
+    machine.change_while_the_engine_answers(|machine| {
+        assert_eq!(asked(machine), [true], "{what}: the engine is still asked");
+        change(machine);
+    });
+    let line = machine.trace("the engine answered after the change");
+    assert!(!machine.setting_on(), "control was switched on. {line}");
+    assert_eq!(
+        asked(&machine),
+        [true, false],
+        "the engine's server was left running. {line}"
+    );
+}
+
+#[test]
+fn a_plugin_changed_while_the_engine_answers_never_gets_control() {
+    assert_stays_off_after("changed while the engine answers", |machine| {
+        let folder = machine.bench.manager.official_root().join(CONTROL_PLUGIN);
+        std::fs::write(folder.join("bin/ardia"), "#!/bin/sh\necho changed\n").unwrap();
+    });
+}
+
+#[test]
+fn a_plugin_removed_while_the_engine_answers_never_gets_control() {
+    assert_stays_off_after("removed while the engine answers", |machine| {
+        machine
+            .bench
+            .manager
+            .uninstall_official(CONTROL_PLUGIN)
+            .unwrap();
+    });
+}
+
+#[test]
+fn an_approval_withdrawn_while_the_engine_answers_never_gets_control() {
+    assert_stays_off_after("approval withdrawn while the engine answers", |machine| {
+        let enabled = ardia_ui::plugins::disclosure::AccessToggle::Enabled;
+        machine
+            .bench
+            .manager
+            .set_grant(CONTROL_PLUGIN, enabled, false)
+            .unwrap();
+    });
+}
+
+#[test]
+fn safe_mode_entered_while_the_engine_answers_keeps_control_off() {
+    assert_stays_off_after("safe mode while the engine answers", |machine| {
+        machine
+            .bench
+            .manager
+            .enter_safe_mode(SafeModeReason::Inspector);
+    });
+}
+
+#[test]
+fn remote_debugging_switched_on_while_the_engine_answers_is_left_alone() {
+    assert_stays_off_after(
+        "remote debugging while the engine answers",
+        switch_remote_debugging_on,
+    );
+}
+
+#[test]
+fn a_server_taken_or_refused_before_control_is_saved_keeps_it_off() {
+    for reason in [STOPPED, POLICY] {
+        assert_stays_off_after(reason, |machine| {
+            machine.engine_says("off", 0, Some(reason))
+        });
+    }
+}
+
+#[test]
+fn a_server_taken_while_it_starts_is_not_taken_back() {
+    let mut machine = off_by_a_failed_launch("server taken while it starts");
+    machine.quit();
+    *machine.answer.lock() = Answer::Refuses(STOPPED);
+    machine.launch();
+    let line = machine.trace("the engine said its server stopped");
+    assert!(!machine.setting_on(), "{line}");
+    assert_eq!(asked(&machine), [true], "{line}");
+}
+
+#[test]
+fn a_person_turning_it_on_while_the_engine_answers_keeps_it_on() {
+    let mut machine = off_by_a_failed_launch("turned on while the engine answers");
+    machine.change_while_the_engine_answers(Machine::person_turns_it_on);
+    machine.assert_on("the person turned it on during the wait");
+    assert!(
+        machine
+            .run()
+            .app
+            .store()
+            .snapshot()
+            .settings_meta
+            .chosen_here("cliControl")
+    );
+}
+
+#[test]
+fn quitting_while_the_engine_answers_restores_control_at_the_next_launch() {
+    let mut machine = off_by_a_failed_launch("quitting while the engine answers");
+    machine.change_while_the_engine_answers(|machine| machine.run().app.hold_for_quit());
+    machine.trace("the engine answered while Ardia was quitting");
+    machine.quit();
+    machine.launch();
+    machine.assert_on("launched after quitting during the wait");
 }

@@ -5,7 +5,9 @@ use ardia_engine::{BrowserEngine, EngineError};
 use ardia_telemetry::Consent;
 use serde_json::{Value, json};
 
-use super::{CONTROL_KEY, ControlStopKind, ControlWrites, ProgramControlBook, Queued};
+use super::{
+    CONTROL_KEY, ControlFailure, ControlStopKind, ControlWrites, ProgramControlBook, Queued,
+};
 use crate::coordinator::AppCoordinator;
 
 const ENGINE_FOLDERS: [&str; 2] = ["Chromium", "User Data"];
@@ -15,6 +17,7 @@ const MAX_ENGINE_STATE_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) struct Restore {
     wanted: bool,
     off_since_launch: bool,
+    statuses_before: u64,
 }
 
 impl Restore {
@@ -24,7 +27,10 @@ impl Restore {
 }
 
 impl ControlWrites {
-    fn ask_to_stop(&mut self, consent: Option<Consent>) {
+    fn ask_to_stop_unless_on(&mut self, consent: Option<Consent>) {
+        if self.applied_on == Some(true) {
+            return;
+        }
         self.latest_request += 1;
         self.queue.push_back(Queued {
             request: self.latest_request,
@@ -43,7 +49,18 @@ impl ProgramControlBook {
     }
 
     fn take_restore(&mut self) -> bool {
-        std::mem::take(&mut self.writes.lock().restore.wanted)
+        let statuses_before = self.statuses_applied();
+        let restore = &mut self.writes.lock().restore;
+        restore.statuses_before = statuses_before;
+        std::mem::take(&mut restore.wanted)
+    }
+
+    fn server_taken_since_asking(&self) -> bool {
+        self.statuses_applied() > self.writes.lock().restore.statuses_before
+            && matches!(
+                self.failure(),
+                Some(ControlFailure::Policy | ControlFailure::Stopped)
+            )
     }
 }
 
@@ -57,11 +74,16 @@ pub(crate) fn remote_debugging_on(data_dir: &Path) -> bool {
     })
 }
 
-fn refused_by_policy(status: &Value) -> bool {
+fn refused_or_taken(status: &Value) -> bool {
     status
         .get("reason")
         .and_then(Value::as_str)
-        .is_some_and(|reason| ControlStopKind::of(reason) == ControlStopKind::Policy)
+        .is_some_and(|reason| {
+            matches!(
+                ControlStopKind::of(reason),
+                ControlStopKind::Policy | ControlStopKind::Stopped
+            )
+        })
 }
 
 impl AppCoordinator {
@@ -117,24 +139,39 @@ impl AppCoordinator {
             };
             match answer {
                 Err(EngineError::Cancelled) => {}
-                Ok(status) if refused_by_policy(&status) => {
-                    log::info!("control: stays off, an administrator turned it off");
+                Ok(status) if refused_or_taken(&status) => {
+                    log::info!("control: stays off, the engine refused it or gave its server away");
                 }
-                _ => coordinator.restore_or_stop_server(),
+                _ => coordinator.check_again_before_restoring(),
             }
         });
     }
 
-    fn restore_or_stop_server(&self) {
-        if let Err(problem) = self.restore_migrated_control() {
-            log::warn!("Command Line: couldn't restore control: {problem}");
+    fn check_again_before_restoring(&self) {
+        let checking = self
+            .plugins_v3()
+            .is_some_and(|manager| manager.finish_control_restore_in_background());
+        if !checking {
+            self.finish_control_restore(false);
         }
-        if self.program_control_on() {
-            return;
+    }
+
+    pub(crate) fn finish_control_restore(&self, approved: bool) {
+        let taken = self
+            .bridge
+            .lock()
+            .program_control
+            .server_taken_since_asking();
+        if !approved || taken {
+            log::info!(
+                "Command Line: control stays off, something changed while the engine answered"
+            );
+        } else if let Err(problem) = self.restore_migrated_control() {
+            log::warn!("Command Line: couldn't restore control: {problem}");
         }
         let consent = ardia_telemetry::counts::consent_in_scope();
         let writes = self.bridge.lock().program_control.writes();
-        writes.lock().ask_to_stop(consent);
+        writes.lock().ask_to_stop_unless_on(consent);
         self.sync_control_server();
     }
 }

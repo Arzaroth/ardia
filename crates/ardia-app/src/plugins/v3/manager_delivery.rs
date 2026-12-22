@@ -12,6 +12,9 @@ use super::updates::CHANGED_WHILE_UPDATING;
 use crate::plugins::folders::PinEntry;
 use crate::plugins::official::{CANCELLED, Download, Limits};
 
+#[path = "manager_restore.rs"]
+mod restore;
+
 impl Manager {
     fn package<'a>(
         &'a self,
@@ -290,28 +293,11 @@ impl Manager {
             return;
         }
         let after_failure = state.settings_meta.inferred.iter().any(|name| name == key);
-        let approved = self.book.lock().get(&manifest.id).is_some_and(|grant| {
-            grant.is_enabled()
-                && !grant.is_pending_control()
-                && grant.approved == manifest.capability_hash()
-        });
-        if !approved {
-            return;
-        }
-        let legacy = migrate::legacy_approval(
-            &self.config.data_dir,
-            &self.official_catalog(),
-            &manifest.id,
-            manifest,
-        );
-        if !matches!(
-            legacy,
-            migrate::LegacyApproval::ApprovedWithControl | migrate::LegacyApproval::NotApproved
-        ) {
+        if !self.approves_control(manifest) {
             return;
         }
         if after_failure {
-            if !crate::program_control::remote_debugging_on(&self.config.data_dir) {
+            if !self.remote_debugging_on() {
                 self.env.restore_control_after_failure(updated);
             }
         } else if let Err(problem) = self.env.restore_migrated_control() {
