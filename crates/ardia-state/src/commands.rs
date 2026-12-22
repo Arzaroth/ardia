@@ -837,6 +837,7 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("tabSwitcher:forward", &["⌘⇥"]),
     ("tabSwitcher:backward", &["⇧⌘⇥"]),
     ("std:quit:", &["⇧⌘Q"]),
+    ("taskManager", &["⇧⎋"]),
     ("std:toggleFullScreen:", &["F11"]),
     ("std:performMiniaturize:", &[]),
     ("std:miniaturizeAll:", &[]),
