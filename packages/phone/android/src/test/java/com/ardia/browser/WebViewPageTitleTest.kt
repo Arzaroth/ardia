@@ -49,6 +49,11 @@ class WebViewPageTitleTest {
             step("next page starts") { page.pageStarted(web, untitled) }
             step("next page is stopped") { page.stop() }
             assertEquals("$article/2", page.state.value.url)
+            step("title changes while the next page is loading") {
+                web.shownUrl = untitled
+                page.titleReceived(web, "Article (1)")
+            }
+            step("that load is stopped") { page.stop() }
             page.pageStarted(web, untitled)
             step("untitled page finishes") {
                 commit(untitled, untitled)
@@ -67,6 +72,8 @@ class WebViewPageTitleTest {
             "page moves itself to another address" to "Article",
             "next page starts" to "",
             "next page is stopped" to "Article",
+            "title changes while the next page is loading" to "Article (1)",
+            "that load is stopped" to "Article (1)",
             "untitled page finishes" to "",
             "load fails" to "down.example",
             "error page starts" to "down.example",

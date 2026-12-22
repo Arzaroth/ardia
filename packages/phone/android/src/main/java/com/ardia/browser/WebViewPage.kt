@@ -1273,9 +1273,10 @@ internal class WebViewPage(
 
     internal fun titleReceived(web: WebView, title: String?) {
         if (web !== webView || !ErrorPages.takesFromPage(failedUrl)) return
-        val clean = cleanTitle(title, web.url)
+        val address = lastCommittedUrl ?: web.url
+        val clean = cleanTitle(title, address)
         if (clean.isEmpty()) return
-        pageTitle = PageTitle(clean, web.url)
+        pageTitle = PageTitle(clean, address)
         update { it }
     }
 

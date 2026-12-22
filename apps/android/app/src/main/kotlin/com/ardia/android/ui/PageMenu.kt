@@ -124,7 +124,7 @@ fun PageMenuSheet(browser: Browser, tab: Tab, page: Page?) {
     var pane by remember { mutableStateOf(PageMenuPane.Main) }
     var askingTranslate by remember { mutableStateOf(false) }
     val isWeb = com.ardia.browser.BrowserUrl.isWeb(url)
-    val readingList = rememberReadingList(browser, url, state.title, tab.isPrivate)
+    val readingList = rememberReadingList(browser, url, tab.isPrivate)
     val (hiddenHost, hiddenCount) = rememberHiddenCount(browser, url)
     val translate = { dismiss { TranslationConsent.translate(context, page, url, tab.isPrivate) } }
     ModalBottomSheet(
@@ -229,7 +229,7 @@ fun PageMenuSheet(browser: Browser, tab: Tab, page: Page?) {
                                 ArdiaSymbols.eyeglasses,
                                 if (readingList.saved == true) PageMenuWords.REMOVE_READING else PageMenuWords.ADD_READING,
                                 enabled = readingList.saved != null,
-                            ) { readingList.toggle { feedback = it } }
+                            ) { readingList.toggle(state.title) { feedback = it } }
                         }
                     }
                     if (page != null && hiddenHost != null) {
