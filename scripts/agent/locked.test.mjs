@@ -255,13 +255,17 @@ test("cargo slots: the owner's working Mac gets half the jobs", { skip: !canLock
   assert.match(who.stdout, /the owner's working Mac: slots use half of them/);
 });
 
-const cores = canLock ? Number(spawnSync("bash", ["-c", "sysctl -n hw.ncpu 2>/dev/null || nproc"], { encoding: "utf8" }).stdout.trim()) : 0;
+const cores = 12;
 
 function cappedEnv(t, cap) {
   const lock = lockRoot(t);
+  const bin = join(lock.root, "twelve-cores");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "nproc"), `#!/bin/sh\necho ${cores}\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "sysctl"), `#!/bin/sh\n[ "$*" = "-n hw.ncpu" ] && echo ${cores} || exec /usr/sbin/sysctl "$@"\n`, { mode: 0o755 });
   const file = join(lock.root, "cargo-cap");
   writeFileSync(file, cap);
-  lock.env = { ...cargoEnv(lock.env), AC_CARGO_CAP_FILE: file };
+  lock.env = { ...cargoEnv(lock.env), AC_CARGO_CAP_FILE: file, PATH: `${bin}:${lock.env.PATH}` };
   delete lock.env.RUST_TEST_THREADS;
   delete lock.env.NEXTEST_TEST_THREADS;
   return lock;
@@ -273,7 +277,7 @@ function lanes(env) {
   return Object.fromEntries([...who.stdout.matchAll(/^(cargo-\S+)\s+(\d+) jobs/gm)].map(([, slot, jobs]) => [slot, Number(jobs)]));
 }
 
-test("cargo slots: under a machine cap every slot together stays within it, whatever the environment asks for", { skip: (!canLock && "needs lockf or flock") || (cores < 8 && "needs 8 cores") }, (t) => {
+test("cargo slots: under a machine cap every slot together stays within it, whatever the environment asks for", { skip: !canLock && "needs lockf or flock" }, (t) => {
   const { env } = cappedEnv(t, "cores 8\nbuild-slots 2\ncheck-slots 1");
   const want = { "cargo-build-1": 3, "cargo-build-2": 3, "cargo-check-1": 2 };
   assert.deepEqual(lanes(env), want);
@@ -306,7 +310,7 @@ test("cargo slots: a caller can't raise the cap with any setting", { skip: !canL
 
 test("cargo slots: a one-slot cap leaves one slot for builds and checks alike", { skip: !canLock && "needs lockf or flock" }, async (t) => {
   const lock = cappedEnv(t, "cores 2\nbuild-slots 1\ncheck-slots 0\n");
-  assert.deepEqual(lanes(lock.env), { "cargo-build-1": Math.min(2, cores) });
+  assert.deepEqual(lanes(lock.env), { "cargo-build-1": 2 });
   const held = await holdCargoSlot(lock, "only");
   for (const args of [[], ["--check"]]) {
     const second = spawnSync(locked, ["cargo", ...args, "--wait", "1", "--", "echo", "RAN"], { env: lock.env, encoding: "utf8", timeout: 20_000 });
@@ -317,7 +321,7 @@ test("cargo slots: a one-slot cap leaves one slot for builds and checks alike", 
 
 test("cargo slots: a capped slot limits test threads to its share, and keeps a caller's lower limit", { skip: !canLock && "needs lockf or flock" }, (t) => {
   const { env } = cappedEnv(t, "cores 2\nbuild-slots 1\ncheck-slots 0\n");
-  const share = String(Math.min(2, cores));
+  const share = "2";
   const threads = (extra) => {
     const run = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", 'echo "$CARGO_BUILD_JOBS ${RUST_TEST_THREADS-unset} ${NEXTEST_TEST_THREADS-unset}"'], { env: { ...env, ...extra }, encoding: "utf8", timeout: 20_000 });
     assert.equal(run.status, 0, run.stderr);
@@ -330,7 +334,7 @@ test("cargo slots: a capped slot limits test threads to its share, and keeps a c
   assert.match(threads({ AC_CARGO_CAP_FILE: `${env.AC_CARGO_CAP_FILE}-absent` }), /^\d+ unset unset$/, "a Mac without a cap is left alone");
 });
 
-test("cargo slots: a capped check that falls back to a build slot gets that slot's thread limit", { skip: (!canLock && "needs lockf or flock") || (cores < 8 && "needs 8 cores") }, async (t) => {
+test("cargo slots: a capped check that falls back to a build slot gets that slot's thread limit", { skip: !canLock && "needs lockf or flock" }, async (t) => {
   const lock = cappedEnv(t, "cores 8");
   const held = await holdCargoSlot(lock, "checker", ["--check"]);
   assert.equal(held.slot, "2 cargo-check-1");
