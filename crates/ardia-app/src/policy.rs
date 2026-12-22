@@ -153,6 +153,10 @@ impl HostPolicy for AppPolicy {
             })
     }
 
+    fn dialog_parent(&self) -> Option<u64> {
+        self.coordinator.upgrade()?.front_windows.lock().front()
+    }
+
     fn holds_terminate(&self) -> bool {
         self.coordinator
             .upgrade()
@@ -590,6 +594,7 @@ impl AppCoordinator {
             .map(|entry| entry.live.find.clone())
             .unwrap_or_default();
         ardia_ui::host::UiHost::send(self, ardia_ui::HostCommand::StopFinding(tab.clone()));
+        self.forget_find_field(&tab);
         self.dispatch_quietly(ardia_state::Action::SetFind {
             tab,
             find: ardia_state::tabs::FindState {
@@ -668,7 +673,7 @@ impl AppCoordinator {
     }
 
     pub fn command_enabled(&self, command: &str, arg: Option<&str>) -> bool {
-        let state = self.store().snapshot();
+        let state = self.shown_state();
         let window = self.command_window(&state);
         let marks = self.menu_marks(&state);
         self.command_enabled_in(&state, window.as_ref(), &marks, command, arg)
