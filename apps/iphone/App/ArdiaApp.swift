@@ -62,8 +62,7 @@ struct ArdiaApp: App {
     if let live {
       settings = live.settings
       model.isSyncEnabled = { [weak sync = live.sync] in sync?.isEnabled ?? false }
-      model.fetchArchivedTab = { [weak source = live.deckSource] id in await source?.fetchClosed(id: id) ?? false }
-      model.restoreArchivedTab = { [weak source = live.deckSource] id, selecting in source?.restoreClosed(id: id, selecting: selecting) ?? false }
+      model.restoreArchivedTab = { [weak source = live.deckSource] id in source?.restoreClosed(id: id) ?? false }
     } else {
       let demo = DemoSettingsServices.forLaunch()
       demo.setBool(.deckGrid, deck.deck.layout == .grid)

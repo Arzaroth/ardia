@@ -318,12 +318,9 @@ public final class LiveDeckSource: DeckSource {
     return closed.filter { !$0.isPrivate }.map { Self.tab($0, host: hosts[$0.url] ?? Self.host(of: $0.url)) }
   }
 
-  public func fetchClosed(id: String) async -> Bool {
-    (try? await runtime.fetchArchived(id)) != nil
-  }
-
-  public func restoreClosed(id: String, selecting: Bool) -> Bool {
-    finish(run(.restoreArchived(id: id, selecting: selecting)))
+  public func restoreClosed(id: String) -> Bool {
+    guard (try? runtime.client?.tabs.fetchArchivedWaiting(id: id)) != nil else { return false }
+    return finish(run(.restoreArchived(id: id, selecting: true)))
   }
 
   @discardableResult

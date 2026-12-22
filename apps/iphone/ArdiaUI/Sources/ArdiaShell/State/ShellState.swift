@@ -41,15 +41,6 @@ nonisolated public struct ShellState: Hashable, Sendable {
 
   public var isPresenting: Bool { sheet != nil || cover != nil }
 
-  func hasOpened(since earlier: ShellState) -> Bool {
-    let before = earlier.presentations
-    return !presentations.isSubset(of: before) || (search != nil && search != earlier.search) || (surface == .deck && earlier.surface != .deck)
-  }
-
-  private var presentations: Set<Presentation> {
-    Set([sheet.map(Presentation.sheet), cover.map(Presentation.cover), pending].compactMap(\.self))
-  }
-
   public mutating func handle(_ event: ShellEvent) {
     switch event {
     case .tabsChanged(let selectedHasPage):
