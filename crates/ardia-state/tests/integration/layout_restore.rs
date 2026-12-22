@@ -1269,6 +1269,176 @@ fn a_split_of_a_loose_tab_and_a_tab_from_the_middle_of_a_group_keeps_the_group_w
 }
 
 #[test]
+fn a_split_whose_tabs_sit_in_two_groups_keeps_both_groups_whole() {
+    type Tab = (&'static str, Option<usize>);
+    type Case = (
+        Vec<Tab>,
+        Vec<Option<usize>>,
+        Vec<Vec<usize>>,
+        Vec<&'static str>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            vec![
+                ("t0", Some(0)),
+                ("t1", Some(0)),
+                ("t2", Some(1)),
+                ("t3", Some(1)),
+            ],
+            vec![None, None],
+            vec![vec![0, 3]],
+            vec!["own", "t1", "t0", "t3", "t2"],
+        ),
+        (
+            vec![
+                ("a", None),
+                ("b", None),
+                ("z", Some(0)),
+                ("c", Some(1)),
+                ("d", Some(1)),
+            ],
+            vec![None, Some(0)],
+            vec![vec![0, 2, 3]],
+            vec!["own", "b", "a", "z", "c", "d"],
+        ),
+        (
+            vec![
+                ("x", Some(0)),
+                ("p", Some(0)),
+                ("y", Some(0)),
+                ("u", Some(1)),
+                ("q", Some(1)),
+                ("v", Some(1)),
+            ],
+            vec![None, None],
+            vec![vec![1, 4]],
+            vec!["own", "x", "y", "p", "q", "u", "v"],
+        ),
+        (
+            vec![
+                ("t0", Some(0)),
+                ("t1", Some(0)),
+                ("l", None),
+                ("t2", Some(1)),
+                ("t3", Some(1)),
+            ],
+            vec![None, None],
+            vec![vec![0, 4]],
+            vec!["own", "t1", "t0", "t3", "t2", "l"],
+        ),
+        (
+            vec![
+                ("t0", Some(0)),
+                ("t1", Some(0)),
+                ("t2", Some(1)),
+                ("t3", Some(1)),
+                ("t4", Some(2)),
+                ("t5", Some(2)),
+            ],
+            vec![None, None, None],
+            vec![vec![0, 5]],
+            vec!["own", "t1", "t0", "t5", "t4", "t2", "t3"],
+        ),
+        (
+            vec![
+                ("p", Some(0)),
+                ("q", Some(0)),
+                ("r", Some(1)),
+                ("s", Some(1)),
+                ("m", Some(2)),
+                ("n", Some(2)),
+            ],
+            vec![None, None, Some(1)],
+            vec![vec![0, 4]],
+            vec!["own", "q", "p", "m", "n", "r", "s"],
+        ),
+    ];
+    for (tabs, parents, splits, expected) in cases {
+        let mut w = World::new();
+        let win = w.open();
+        let own = w.order(&win);
+        let names: Vec<&str> = tabs.iter().map(|&(name, _)| name).collect();
+        let layout = SavedLayout {
+            tabs: tabs
+                .iter()
+                .map(|&(name, group)| {
+                    let site = format!("{name}.example");
+                    group.map_or_else(|| page(&site), |group| grouped(&site, group))
+                })
+                .collect(),
+            groups: parents
+                .iter()
+                .map(|&parent| LayoutGroup {
+                    parent,
+                    ..LayoutGroup::default()
+                })
+                .collect(),
+            splits: splits
+                .iter()
+                .map(|panes| LayoutSplit {
+                    id: None,
+                    orientation: Orientation::Horizontal,
+                    slots: panes
+                        .iter()
+                        .map(|&tab| LayoutSlot::Pane {
+                            size: 1.0 / panes.len() as f64,
+                            tab,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            ..SavedLayout::default()
+        };
+        let made = restore(&mut w, &win, layout, false)
+            .layout
+            .expect("restored");
+        check_invariants(&w.state);
+        let order: Vec<&str> = w
+            .order(&win)
+            .iter()
+            .map(|id| {
+                if own.contains(id) {
+                    "own"
+                } else {
+                    names[made.tabs.iter().position(|t| t == id).expect("tab")]
+                }
+            })
+            .collect();
+        let strip = w.order(&win);
+        for group in w.state.groups.values() {
+            let mut spots: Vec<usize> = group
+                .tab_ids
+                .iter()
+                .filter_map(|id| strip.iter().position(|o| o == id))
+                .collect();
+            spots.sort_unstable();
+            assert!(
+                spots.windows(2).all(|pair| pair[1] == pair[0] + 1),
+                "group {} is cut: {order:?}",
+                group.id
+            );
+        }
+        for panes in &splits {
+            let mut spots: Vec<usize> = panes
+                .iter()
+                .map(|&i| {
+                    strip
+                        .iter()
+                        .position(|id| id == &made.tabs[i])
+                        .expect("pane")
+                })
+                .collect();
+            spots.sort_unstable();
+            assert!(
+                spots.windows(2).all(|pair| pair[1] == pair[0] + 1),
+                "split {panes:?} is apart: {order:?}"
+            );
+        }
+        assert_eq!(order, expected, "{names:?} split {splits:?}");
+    }
+}
+
+#[test]
 fn reordering_again_leaves_splits_on_two_groups_where_they_are() {
     let mut w = World::new();
     let win = w.open();

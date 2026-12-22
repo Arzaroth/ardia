@@ -1,5 +1,7 @@
 use super::*;
 
+mod blocks;
+
 impl Tx<'_> {
     pub(super) fn reorder_window(&mut self, window: &WindowId) {
         let Some(w) = self.s.windows.get(window) else {
@@ -156,6 +158,14 @@ impl Tx<'_> {
                 } else {
                     None
                 };
+                let placement = placement.or_else(|| {
+                    (!contiguous && inside_group.is_some())
+                        .then(|| {
+                            blocks::gather_block(&tab_ids, &block, &self.s.groups, &index.innermost)
+                        })
+                        .flatten()
+                        .filter(|order| self.splits_stay_together(&pos, order, index))
+                });
                 if let Some(order) = placement
                     .or_else(|| (!contiguous).then(|| groups::place_block(&tab_ids, &block)))
                 {
