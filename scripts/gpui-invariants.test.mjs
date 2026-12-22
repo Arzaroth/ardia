@@ -3421,7 +3421,7 @@ test("every pub item in crates is named somewhere besides its own definition", (
   assert.deepEqual(unnamedPublicItems(sources, corpus), [], "delete each unused item, or use it");
 });
 
-const testGatedItem = /^([ \t]*)#\[cfg\((?:any\()?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*pub(?:\([^)]*\))? (?:(?:const(?! fn)|static|type|use)\b[^;]*;|[^{]*\{(?:[^\n]*\}$|[\s\S]*?\n\1\}))/gm;
+const testGatedItem = /^([ \t]*)#\[cfg\((?:any\()?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*pub(?:\([^)]*\))? (?:(?:const(?! fn)|static|type|use)\b[\s\S]*?;$|[^{]*\{(?:[^\n]*\}$|[\s\S]*?\n\1\}))/gm;
 const shippedCode = (text) => production(text).replace(testGatedItem, "");
 
 function testOnlyItems(sources, corpus) {
@@ -3453,9 +3453,9 @@ test("the dead code rules reject the leftovers they target", () => {
   assert.ok(!wholesaleDeadCode("#![cfg_attr(not(test), forbid(unsafe_code))]\n#[allow(dead_code)]\nfn f() {}"));
   const source = "pub fn used() {}\npub(crate) struct Unused;\n#[cfg(test)]\nmod tests {\n    pub fn helper() {}\n}\n";
   assert.deepEqual(unnamedPublicItems([["a.rs", source]], [source, "used();"]), ["a.rs Unused"]);
-  const lib = "mod suite_tests;\npub fn shipped() {}\npub fn probed() {}\npub fn leftover() {}\npub fn hidden() {}\n#[cfg(test)]\npub fn helper() {\n    hidden();\n}\nfn main() { shipped(); }\n#[cfg(test)]\nmod tests {\n    fn t() { leftover(); helper(); }\n}\n";
-  assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", lib], ["crates/a/src/suite_tests.rs", "fn t() { super::probed(); }"]], []), ["crates/a/src/lib.rs probed", "crates/a/src/lib.rs leftover", "crates/a/src/lib.rs hidden"]);
-  assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", lib]], ["probed(); leftover(); hidden();"]), []);
+  const lib = "mod suite_tests;\npub fn shipped() {}\npub fn probed() {}\npub fn leftover() {}\npub fn hidden() {}\n#[cfg(test)]\npub fn helper() {\n    hidden();\n}\npub fn listed() {}\n#[cfg(test)]\npub const DATA: [u8; 1] = [listed()];\nfn main() { shipped(); }\n#[cfg(test)]\nmod tests {\n    fn t() { leftover(); helper(); }\n}\n";
+  assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", lib], ["crates/a/src/suite_tests.rs", "fn t() { super::probed(); }"]], []), ["crates/a/src/lib.rs probed", "crates/a/src/lib.rs leftover", "crates/a/src/lib.rs hidden", "crates/a/src/lib.rs listed"]);
+  assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", lib]], ["probed(); leftover(); hidden(); listed();"]), []);
 });
 
 const minMacos = () => block(read("version.env"), /^ARDIA_MIN_MACOS=["']?([\d.]+)/m, "ARDIA_MIN_MACOS in version.env");

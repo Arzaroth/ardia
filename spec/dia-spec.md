@@ -948,7 +948,7 @@ the layout's inputs, which say what it does: `TabStrip.TabStripLayout` takes a `
 `TabStripClippingView` and a `fadeWidth` sit next to it. So: the selected tab has its own minimum, narrow tabs drop ×,
 the strip scrolls inside a clipped, faded view. Ardia (2026-11-15, `tabstrip/tokens.ts`): an even share of the room
 down to each tab's own minimum, then scrolling: 32 pt for a tab with its own favicon (favicon only below 52 pt), 96 pt
-(64 pt until 2026-11-19) for a tab whose favicon is shared or missing, 128 pt for the selected tab, 173 pt at most; × on hover only, and not
+(64 pt until 2026-11-19; 80 pt when that lets every tab keep its title) for a tab whose favicon is shared or missing, 128 pt for the selected tab, 173 pt at most; × on hover only, and not
 below 84 pt; an 88 pt fade (to 0.25 opacity) at an edge that hides tabs; widths spring on a selection change at Dia's
 group spring (0.30 s, 0.82); drag auto-scroll within 48 pt of an edge, up to 14 pt a frame; a mouse wheel 40 pt a line.
 
