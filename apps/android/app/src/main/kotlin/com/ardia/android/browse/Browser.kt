@@ -266,8 +266,12 @@ class Browser(
     }
 
     fun runAutoArchive() {
-        store.apply(TabAction.RunAutoArchive(archiveInterval()))
+        val interval = archiveInterval()
+        if (interval == AutoArchiveInterval.NEVER) return
+        store.apply(TabAction.RunAutoArchive(interval, tabsInUse()))?.endedPageIds?.forEach(::forgetPage)
     }
+
+    fun tabsInUse(): List<String> = (nowPlaying.shelf.value.filterValues { it.playing }.keys + engine.inUse.ids).toList()
 
     fun archiveInterval(): AutoArchiveInterval = when (store.text(SettingKey.AUTO_ARCHIVE_INTERVAL)) {
         "oneHour" -> AutoArchiveInterval.ONE_HOUR
@@ -514,10 +518,15 @@ class Browser(
         return true
     }
 
-    fun closeTab(id: String) {
+    fun layoutChanged() {
+        frozenSwipeState.value = null
+    }
+
+    fun closeTab(id: String, next: String? = null) {
         if (peekState.value?.sourceTabId == id) endPeek(lingers = false)
         val wasSelected = store.snapshot.value.selectedId == id
         val tab = tab(id)
+        if (wasSelected && next != null) store.apply(TabAction.Select(next))
         store.apply(TabAction.Close(id))
         forgetPage(id)
         pictures.forget(id)
