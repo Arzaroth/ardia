@@ -21,7 +21,7 @@ const SHARED_HOSTS: [SharedHost; 2] = [
         ],
     },
     SharedHost {
-        host: "www.google.com",
+        host: "google.com",
         app_at_the_root: OTHER_PAGES,
         apps: &["maps", "travel"],
     },
@@ -53,6 +53,15 @@ mod tests {
     use super::*;
 
     const DOCS: &str = "https://docs.google.com";
+
+    #[test]
+    fn every_listed_host_is_written_the_way_addresses_are_matched() {
+        for shared in &SHARED_HOSTS {
+            let address = format!("https://{}/", shared.host);
+            assert_eq!(host_of(&address), shared.host);
+            assert_eq!(app_on_shared_host(&address), Some(shared.app_at_the_root));
+        }
+    }
 
     #[test]
     fn an_app_on_a_shared_host_is_found_in_every_address_shape() {
