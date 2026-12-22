@@ -113,7 +113,7 @@ fn watch_closes(store: &BrowserStore, doc: &Arc<Mutex<SyncDoc>>) -> Subscription
         let prev = std::mem::replace(&mut *before.lock(), next);
         let closes = closed_open_tabs(&prev, &update.state, false);
         record_open_tab_closes(&mut doc.lock(), &closes);
-        tab_lists::note(&mut doc.lock(), &prev, &update.state);
+        tab_lists::note(&doc, &prev, &update.state);
     })
 }
 
@@ -356,7 +356,7 @@ impl Device {
             removed_device_keys: Default::default(),
             keys: None,
         };
-        pinned::prepare_scope(&cx, &profile(), &mut self.scope);
+        pinned::prepare_scope(&cx, &profile(), &mut self.scope, self.now());
         let mut adapters = pinned::adapters(&cx, &profile(), true);
         let wall = Arc::clone(&self.now);
         let now = move || wall.load(Ordering::SeqCst);

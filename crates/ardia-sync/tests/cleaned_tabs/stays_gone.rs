@@ -252,22 +252,39 @@ fn undo_then_closing_by_hand_closes_the_tab_everywhere() {
         .assert_gone(&cleaned, "closed by hand after Undo");
 }
 
-#[test]
-fn a_tab_deleted_and_brought_back_elsewhere_opens_here_again() {
+fn clear_and_undo_elsewhere_after(wait: i64) -> (Pair, Keys) {
     let mut pair = Pair::new();
     let cleaned = pair.open_and_clean("page", 1);
     pair.settle();
+    pair.drop_recently_cleaned();
     let window = pair.there.window();
     pair.there.act(Action::ClearUnpinned {
         window: window.clone(),
     });
     pair.settle();
     pair.there.assert_gone(&cleaned, "after Clear");
-    pair.drop_recently_cleaned();
+    pair.pass(wait);
     pair.settle();
     pair.there.act(Action::UndoClear { window });
     pair.settle();
     pair.there.assert_open_once(&cleaned, "after Undo of Clear");
+    (pair, cleaned)
+}
+
+#[test]
+fn clear_and_undo_on_another_computer_does_not_open_a_tab_cleaned_here() {
+    let (mut pair, cleaned) = clear_and_undo_elsewhere_after(0);
+    pair.here.assert_gone(&cleaned, "Clear and Undo elsewhere");
+    pair.pass(2 * DAY);
+    pair.here.relaunch();
+    pair.settle();
+    pair.here.assert_gone(&cleaned, "two days later");
+    pair.assert_still_open_there(&cleaned);
+}
+
+#[test]
+fn a_tab_deleted_for_a_day_and_brought_back_elsewhere_opens_here_again() {
+    let (pair, cleaned) = clear_and_undo_elsewhere_after(DAY);
     pair.here
         .assert_open_once(&cleaned, "deleted, then brought back elsewhere");
 }
@@ -286,8 +303,7 @@ fn a_list_with_no_record_behind_it_survives_syncs_and_a_reload() {
     assert_eq!(pair.here.doc.lock().extra.get(LIST), Some(&list));
 }
 
-fn still_listed_after(marker: Option<(bool, i64)>) -> bool {
-    const DELETED_AT: i64 = START;
+fn still_listed_after(deleted_ago: i64, switch: Option<(bool, i64)>) -> bool {
     let mut pair = Pair::new();
     pair.settle();
     let record = |at: i64, v: Value| SyncRecord {
@@ -297,11 +313,13 @@ fn still_listed_after(marker: Option<(bool, i64)>) -> bool {
     };
     let key = format!("{OPEN_TAB}deleted");
     let here = &mut pair.here;
-    here.scope.put_record(&key, record(DELETED_AT, Value::Null));
-    match marker {
-        Some((on, at)) => {
+    let deleted_at = here.now() + SYNC_EVERY - deleted_ago;
+    here.scope.put_record(&key, record(deleted_at, Value::Null));
+    match switch {
+        Some((on, later)) => {
             let value = serde_json::json!({ "on": on });
-            here.scope.put_record(OPEN_TABS_ON, record(at, value));
+            let switched = record(deleted_at + later, value);
+            here.scope.put_record(OPEN_TABS_ON, switched);
         }
         None => here.scope.drop_record(OPEN_TABS_ON),
     }
@@ -314,14 +332,22 @@ fn still_listed_after(marker: Option<(bool, i64)>) -> bool {
 }
 
 #[test]
-fn only_a_deletion_newer_than_the_switch_being_on_takes_a_tab_off_the_list() {
-    let older = START - 1;
-    let newer = START + 1;
-    assert!(still_listed_after(None), "no switch record");
-    assert!(still_listed_after(Some((false, older))), "switched off");
-    assert!(still_listed_after(Some((true, START))), "equal stamps");
-    assert!(still_listed_after(Some((true, newer))), "on again later");
-    assert!(!still_listed_after(Some((true, older))), "a real close");
+fn only_an_old_deletion_newer_than_the_switch_being_on_takes_a_tab_off_the_list() {
+    let old = 2 * DAY;
+    assert!(still_listed_after(old, None), "no switch record");
+    assert!(still_listed_after(old, Some((false, -1))), "switched off");
+    assert!(still_listed_after(old, Some((true, 0))), "equal stamps");
+    assert!(still_listed_after(old, Some((true, 1))), "on again later");
+    assert!(!still_listed_after(old, Some((true, -1))), "a real close");
+}
+
+#[test]
+fn a_deletion_counts_only_after_a_day_and_never_from_a_clock_ahead() {
+    let on = Some((true, -1));
+    assert!(still_listed_after(0, on), "just deleted");
+    assert!(still_listed_after(DAY - 1, on), "almost a day");
+    assert!(!still_listed_after(DAY, on), "a day");
+    assert!(still_listed_after(-3 * DAY, on), "a clock three days ahead");
 }
 
 #[test]
@@ -355,7 +381,7 @@ fn undo_counts_even_if_the_window_closes_before_the_next_sync() {
 }
 
 #[test]
-fn a_late_deletion_never_closes_the_tab_on_the_other_computer() {
+fn one_computer_closing_what_another_still_uses_opens_nothing_here() {
     let mut pair = Pair::new();
     let cleaned = pair.open_and_clean("page", 1);
     pair.settle();
@@ -374,7 +400,29 @@ fn a_late_deletion_never_closes_the_tab_on_the_other_computer() {
     Arc::make_mut(tab).title = "Still in use".into();
     pair.there.store.replace(next);
     pair.settle();
-    pair.there.assert_open_once(&cleaned, "a late deletion");
-    let here = pair.here.keys().iter().filter(|k| *k == key).count();
-    assert!(here <= 1, "open {here} times here");
+    pair.there
+        .assert_open_once(&cleaned, "the later write wins");
+    pair.here.assert_gone(&cleaned, "the later write wins");
+}
+
+#[test]
+fn opening_a_cleaned_page_again_joins_the_other_computers_tab() {
+    let mut pair = Pair::new();
+    let cleaned = pair.open_and_clean("page", 1);
+    pair.settle();
+    pair.drop_recently_cleaned();
+    let again = pair
+        .here
+        .open(&pair.here.window(), "https://page0.example/");
+    pair.settle();
+    assert_eq!(pair.here.keys().len(), 1);
+    pair.here.assert_open_once(&cleaned, "the same page again");
+    pair.assert_still_open_there(&cleaned);
+    pair.here.act(Action::CloseTabs {
+        tabs: vec![again],
+        last_closes_window: false,
+    });
+    pair.settle();
+    pair.here.assert_gone(&cleaned, "closed by hand");
+    pair.there.assert_gone(&cleaned, "closed by hand");
 }

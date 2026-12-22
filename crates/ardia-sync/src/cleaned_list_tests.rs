@@ -10,10 +10,13 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::adapters::pinned::open_tabs::closed_open_tabs;
+use crate::choices::{SyncChoice, write_choices_on};
+use crate::crash_tests::stored_doc;
+use crate::keys::FileKeyStore;
 use crate::rebase_tests::{create_profile, default_profile, del_profile};
 use crate::store::{RealFs, migrate};
 use crate::tab_lists;
-use crate::tests::{Mac, mac, open_engine, open_win, pstr, tmp};
+use crate::tests::{Mac, fresh_store, mac, open_engine, open_win, pstr, tmp};
 
 const LIST: &str = "tabsCleaned";
 const PAGE: &str = "https://cleaned.example/";
@@ -301,7 +304,7 @@ fn a_profile_off_and_on_keeps_a_cleaned_tab_away() {
 }
 
 #[test]
-fn a_tab_deleted_elsewhere_leaves_the_list() {
+fn a_tab_deleted_elsewhere_stays_listed_for_now() {
     let pair = Pair::new();
     let tab = pair.open_everywhere();
     clean(&pair.here.store, &tab);
@@ -316,7 +319,7 @@ fn a_tab_deleted_elsewhere_leaves_the_list() {
     assert!(!holds(&pair.there, &tab) && !holds(&pair.here, &tab));
     empty_recently_cleaned(&pair.here.store);
     pair.settle();
-    assert!(!listed(&pair.here, &tab), "nothing is left to keep away");
+    assert!(listed(&pair.here, &tab), "Undo there could bring it back");
 }
 
 #[test]
@@ -389,7 +392,7 @@ fn both_lists_survive_the_move_out_of_the_old_file() {
 }
 
 #[test]
-fn a_store_change_that_closes_nothing_never_waits_for_a_running_sync() {
+fn opening_and_closing_a_tab_never_waits_for_a_running_sync() {
     let m = mac("not-waiting");
     let window = open_win(&m.store, &default_profile(), None);
     let before = m.store.read(BrowserState::tab_diff_snapshot);
@@ -397,18 +400,65 @@ fn a_store_change_that_closes_nothing_never_waits_for_a_running_sync() {
         url: Some(PAGE.into()),
         ..NewTab::default()
     };
-    m.store.dispatch(Action::NewTab { window, tab }).unwrap();
-    let after = m.store.snapshot();
+    let tab = m
+        .store
+        .dispatch(Action::NewTab { window, tab })
+        .unwrap()
+        .tab;
+    let opened = m.store.read(BrowserState::tab_diff_snapshot);
+    let close = Action::CloseTabs {
+        tabs: vec![tab.unwrap()],
+        last_closes_window: false,
+    };
+    m.store.dispatch(close).unwrap();
+    let closed = m.store.read(BrowserState::tab_diff_snapshot);
+    assert_eq!(closed.closed.tabs.len(), 1, "a close by hand is listed");
     let engine = m.engine.clone();
     let (done, finished) = std::sync::mpsc::channel();
     let running_sync = m.engine.doc.lock();
     let watcher = std::thread::spawn(move || {
-        engine.record_open_tab_closes(&closed_open_tabs(&before, &after, false));
-        engine.note_cleaned_tabs(&before, &after);
+        for (prev, next) in [(&before, &opened), (&opened, &closed)] {
+            engine.record_open_tab_closes(&closed_open_tabs(prev, next, false));
+            engine.note_cleaned_tabs(prev, next);
+        }
         done.send(()).unwrap();
     });
     let in_time = finished.recv_timeout(Duration::from_secs(5)).is_ok();
     drop(running_sync);
     watcher.join().unwrap();
     assert!(in_time, "the store watcher waited for the sync document");
+}
+
+#[test]
+fn switching_sync_off_before_the_old_file_has_moved_keeps_the_list() {
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/store/fixtures/with-device"
+    );
+    let dir = tmp();
+    for file in std::fs::read_dir(fixtures).unwrap().map(Result::unwrap) {
+        std::fs::copy(file.path(), dir.path().join(file.file_name())).unwrap();
+    }
+    let old = dir.path().join(migrate::LEGACY_DOC);
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&old).unwrap()).unwrap();
+    let list = json!({ "default": ["cleaned"] });
+    doc[LIST] = list.clone();
+    std::fs::write(&old, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(migrate::deferred(&RealFs, dir.path()), "waiting to move");
+    let keys = Arc::new(FileKeyStore::new(dir.path()));
+    let stop = [SyncChoice::Stop];
+    let browser = fresh_store("stopping");
+    let fs = Arc::new(RealFs);
+    assert!(write_choices_on(
+        &browser,
+        keys,
+        fs,
+        dir.path(),
+        &stop,
+        false
+    ));
+    let saved = stored_doc(dir.path());
+    assert_eq!(saved["enabled"], json!(false));
+    assert_eq!(saved[LIST], list);
 }
