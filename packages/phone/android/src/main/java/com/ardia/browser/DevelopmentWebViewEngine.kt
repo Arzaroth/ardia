@@ -280,8 +280,8 @@ class DevelopmentWebViewEngine(
 
     internal val mediaSettings = PageMediaSettingsStore(appContext)
     internal fun mediaKeepsPlaying(): Boolean = mediaSettings.current.keepsPlaying
-    val capturing = CapturingPages()
-    internal fun mediaDocumentStarted(pageId: String) = mediaAway.forgot(pageId).also { capturing.ended(pageId) }
+    val inUse = PagesInUse { sound.soundingPages() }
+    internal fun mediaDocumentStarted(pageId: String) = mediaAway.forgot(pageId).also { inUse.captureEnded(pageId) }
 
     private val mediaAwayCheck: Runnable = Runnable { mediaAway.fire() }
 

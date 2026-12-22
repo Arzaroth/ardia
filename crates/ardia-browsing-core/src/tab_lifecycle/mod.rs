@@ -468,7 +468,7 @@ mod tests {
             },
             _ => TabCommand::AutoArchive {
                 interval: AutoArchiveInterval::Day,
-                in_use: lc.open.iter().take(1).map(|t| t.id.clone()).collect(),
+                in_use: Vec::new(),
                 now: now + 100_000_000,
             },
         }

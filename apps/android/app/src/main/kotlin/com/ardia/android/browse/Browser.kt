@@ -44,6 +44,7 @@ import com.ardia.phone.NativePictureInPicture
 import java.lang.ref.WeakReference
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -58,6 +59,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class Surface { Start, Browsing, Deck }
 
@@ -266,10 +268,13 @@ class Browser(
     }
 
     fun runAutoArchive() {
-        store.apply(TabAction.RunAutoArchive(archiveInterval(), tabsInUse()))
+        scope.launch {
+            val action = TabAction.RunAutoArchive(archiveInterval(), tabsInUse())
+            withContext(Dispatchers.IO) { store.apply(action) }?.endedPageIds?.forEach(::forgetPage)
+        }
     }
 
-    fun tabsInUse(): List<String> = (nowPlaying.shelf.value.filterValues { it.playing }.keys + engine.capturing.ids).toList()
+    fun tabsInUse(): List<String> = (nowPlaying.shelf.value.filterValues { it.playing }.keys + engine.inUse.ids).toList()
 
     fun archiveInterval(): AutoArchiveInterval = when (store.text(SettingKey.AUTO_ARCHIVE_INTERVAL)) {
         "oneHour" -> AutoArchiveInterval.ONE_HOUR

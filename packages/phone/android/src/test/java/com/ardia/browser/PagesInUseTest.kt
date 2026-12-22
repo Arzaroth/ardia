@@ -12,7 +12,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
-class CapturingPagesTest {
+class PagesInUseTest {
     private class MicrophoneRequest : PermissionRequest() {
         override fun getOrigin(): Uri = Uri.parse("https://call.example")
         override fun getResources(): Array<String> = arrayOf(RESOURCE_AUDIO_CAPTURE)
@@ -25,12 +25,21 @@ class CapturingPagesTest {
         val context = RuntimeEnvironment.getApplication()
         val engine = DevelopmentWebViewEngine(context)
         val page = WebViewPage("call", false, engine, PageSetup.fresh("https://call.example/", VisitKind.Typed), null)
-        WebViewPage::class.java.getDeclaredField("webView").apply { isAccessible = true }.set(page, WebView(context))
-        WebViewPageChromeClient(page).onPermissionRequest(MicrophoneRequest())
-        assertEquals(emptySet<String>(), engine.capturing.ids)
+        val web = WebView(context)
+        WebViewPage::class.java.getDeclaredField("webView").apply { isAccessible = true }.set(page, web)
+        val chrome = WebViewPageChromeClient(page)
+        val client = WebViewPageClient(page)
+        chrome.onPermissionRequest(MicrophoneRequest())
+        assertEquals(emptySet<String>(), engine.inUse.ids)
         page.request.value?.answer(PageRequest.Answer.Accepted)
-        assertEquals(setOf("call"), engine.capturing.ids)
+        assertEquals(setOf("call"), engine.inUse.ids)
+        client.doUpdateVisitedHistory(web, "https://call.example/room", false)
+        assertEquals(setOf("call"), engine.inUse.ids)
+        client.onPageStarted(web, "https://call.example/ended", null)
+        assertEquals(emptySet<String>(), engine.inUse.ids)
+        chrome.onPermissionRequest(MicrophoneRequest())
+        assertEquals(setOf("call"), engine.inUse.ids)
         page.discard()
-        assertEquals(emptySet<String>(), engine.capturing.ids)
+        assertEquals(emptySet<String>(), engine.inUse.ids)
     }
 }

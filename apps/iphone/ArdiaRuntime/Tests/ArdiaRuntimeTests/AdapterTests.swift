@@ -130,6 +130,29 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test("Close Duplicates keeps the copy in use and closes the others")
+  func closeDuplicatesKeepsTheCopyInUse() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let model = AppModel(core: runtime)
+    var inUse: Set<String> = []
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { inUse })
+    let open = { (url: String, now: Int64) throws -> String in
+      let request = OpenRequest(
+        url: url, title: nil, origin: .typed, isPrivate: false, after: nil, selecting: true, spaceId: nil, received: nil, pinnedKey: nil)
+      return try #require(try runtime.applyMobile(.open(request: request), nowMs: now).opened?.id)
+    }
+    let playing = try open("https://same.example/", 1)
+    let idle = try open("https://same.example/", 2)
+    _ = try open("https://other.example/", 3)
+    #expect(source.duplicateTabIDs() == [playing])
+    inUse = [playing]
+    #expect(source.duplicateTabIDs() == [idle])
+    #expect(source.closeDuplicates() == [idle])
+    await runtime.close()
+  }
+
   @Test("Moving a tab to a Space succeeds only when the tab lands there")
   func moveToSpaceReportsTheStoredOutcome() async throws {
     let scratch = try Scratch()
