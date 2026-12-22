@@ -5,9 +5,22 @@ mkdir -p "$out"
 tests() {
   cargo test --locked -p ardia-ui --lib native_popovers 2>&1 | grep -E "^error|^test |panicked|test result" | cut -c1-240
 }
-echo "::: virtual display, nightly.5"
-tools/f6-display-both.sh none visible "$out/display"
+echo "::: the new engine"
+new=none
+packed=$(find "${AGENT_DOWNLOADS:-/nonexistent}/51031002188" -name '*.tar.xz' 2>/dev/null | grep -iE 'engine|core|framework' | head -1)
+if [ -n "$packed" ]; then
+  engine=$(mktemp -d)
+  (cd "$(dirname "$packed")" && shasum -a 256 -c "$(basename "$packed").sha256")
+  tar -xJf "$packed" -C "$engine"
+  new=$(find "$engine" -name 'Chromium Framework.framework' -type d -prune | head -1)
+fi
+echo "new engine: ${new:=none}"
+echo "::: virtual display, nightly.5 with the old and the new engine"
+tools/f6-display-both.sh "$new" visible "$out/display"
 echo "display exit=$?"
+echo "::: screenshots, nightly.5 with the old and the new engine"
+tools/f6-screens-both.sh "$new"
+echo "screenshots exit=$?"
 echo "::: tests with the fixes"
 cargo test --locked -p ardia-ui --lib native_popovers > "$out/ui.txt" 2>&1; echo "ui exit=$?"
 grep -E "^error|^test |panicked|test result" "$out/ui.txt" | cut -c1-240; grep -A12 "^error" "$out/ui.txt" | head -60
