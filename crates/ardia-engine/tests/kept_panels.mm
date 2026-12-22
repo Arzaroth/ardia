@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 
 #define CHECK(condition)                                                      \
@@ -15,8 +16,14 @@
   } while (0)
 
 static bool gQuitting = false;
-static bool gHosts = true;
+static NSMapTable<NSWindow *, NSNumber *> *gPrivate = nil;
 static NSString *gFolder = nil;
+
+static kept_panels::Session (^const Owner)(NSWindow *) = ^(NSWindow *window) {
+  if ([window.title isEqual:@"unknown"]) return kept_panels::Session{};
+  const uint64_t session = [gPrivate objectForKey:window].unsignedLongLongValue;
+  return session ? kept_panels::Session{session, true} : kept_panels::Session{1, false};
+};
 
 static bool Until(bool (^ready)()) {
   NSDate *end = [NSDate dateWithTimeIntervalSinceNow:20];
@@ -44,7 +51,7 @@ struct Asked {
 static Asked Ask(NSSavePanel *panel, NSWindow *parent) {
   NSMutableArray<NSNumber *> *answers = [NSMutableArray array];
   panel.directoryURL = [NSURL fileURLWithPath:gFolder isDirectory:YES];
-  kept_panels::Desk desk = {^{ return gQuitting; }, ^(NSWindow *) { return gHosts; }};
+  kept_panels::Desk desk = {^{ return gQuitting; }, Owner};
   kept_panels::Begin(panel, parent, ^(NSModalResponse response) { [answers addObject:@(response)]; }, desk, ^(kept_panels::Finish finish) {
     [panel beginSheetModalForWindow:parent completionHandler:finish];
   });
@@ -112,7 +119,7 @@ static void ALateAnswerFromTheLostPanelWins() {
       NSSavePanel *panel = [NSSavePanel savePanel];
       panel.directoryURL = [NSURL fileURLWithPath:gFolder isDirectory:YES];
       panel.nameFieldStringValue = @"first.bin";
-      kept_panels::Desk desk = {^{ return gQuitting; }, ^(NSWindow *) { return gHosts; }};
+      kept_panels::Desk desk = {^{ return gQuitting; }, Owner};
       kept_panels::Begin(panel, popup, ^(NSModalResponse response) { [answers addObject:@(response)]; }, desk, ^(kept_panels::Finish finish) {
         slow = finish;
         [panel beginSheetModalForWindow:popup completionHandler:^(NSModalResponse) {}];
@@ -157,7 +164,7 @@ static void ASavePanelBehindOtherSheetsShowsInItsTurn() {
   [popup beginSheet:second completionHandler:nil];
   NSSavePanel *panel = [NSSavePanel savePanel];
   NSMutableArray<NSNumber *> *answers = [NSMutableArray array];
-  kept_panels::Desk desk = {^{ return gQuitting; }, ^(NSWindow *) { return gHosts; }};
+  kept_panels::Desk desk = {^{ return gQuitting; }, Owner};
   kept_panels::Begin(panel, popup, ^(NSModalResponse response) { [answers addObject:@(response)]; }, desk, ^(kept_panels::Finish finish) {
     [panel beginSheetModalForWindow:popup completionHandler:finish];
   });
@@ -183,28 +190,99 @@ static void AMinimisedWindowKeepsItsSavePanel() {
   CHECK(!home.attachedSheet);
   CHECK(popup.attachedSheet == asked.panel);
   [popup deminiaturize:nil];
+  CHECK(Until(^{ return popup.visible && !popup.miniaturized; }));
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.8]];
   [popup endSheet:asked.panel returnCode:NSModalResponseCancel];
   CHECK(Until(^{ return asked.answers.count == 1; }));
   [home close];
   [popup close];
 }
 
+static NSSavePanel *Alone(NSSavePanel *lost) {
+  for (NSWindow *window in NSApp.windows)
+    if (window != lost && window.visible && !window.sheetParent && [window isKindOfClass:NSSavePanel.class]) return (NSSavePanel *)window;
+  return nil;
+}
+
 static void ASavePanelStandsAloneWithoutAWindow() {
-  gHosts = false;
   NSWindow *popup = Window(@"popup");
   Asked asked = Ask([NSSavePanel savePanel], popup);
   [popup close];
-  __block NSSavePanel *alone = nil;
-  CHECK(Until(^{
-    for (NSWindow *window in NSApp.windows)
-      if (window != asked.panel && window.visible && [window isKindOfClass:NSSavePanel.class]) alone = (NSSavePanel *)window;
-    return alone != nil;
-  }));
-  CHECK(!alone.sheetParent);
-  [alone cancel:nil];
+  CHECK(Until(^{ return Alone(asked.panel) != nil; }));
+  [Alone(asked.panel) cancel:nil];
   CHECK(Until(^{ return asked.answers.count == 1; }));
   CHECK([asked.answers isEqual:@[ @(NSModalResponseCancel) ]]);
-  gHosts = true;
+}
+
+static NSWindow *PrivateWindow(NSString *title, int session) {
+  NSWindow *window = Window(title);
+  [gPrivate setObject:@(session) forKey:window];
+  return window;
+}
+
+static void NothingReopened(Asked asked, NSArray<NSWindow *> *windows) {
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.6]];
+  for (NSWindow *window in windows) CHECK(!window.attachedSheet);
+  CHECK(!Alone(asked.panel));
+  CHECK(asked.answers.count == 0);
+}
+
+static void APrivatePanelReopensInItsOwnSession() {
+  NSWindow *sibling = PrivateWindow(@"private two", 7), *other = PrivateWindow(@"other private", 8), *asking = PrivateWindow(@"private one", 7);
+  NSWindow *normal = Window(@"normal");
+  Asked asked = Ask([NSSavePanel savePanel], asking);
+  [other orderFront:nil];
+  [normal orderFront:nil];
+  [asking close];
+  NSSavePanel *moved = Replaced(sibling);
+  CHECK(!normal.attachedSheet && !other.attachedSheet);
+  [sibling endSheet:moved returnCode:NSModalResponseOK];
+  CHECK(Until(^{ return asked.answers.count == 1; }));
+  for (NSWindow *window in @[ sibling, other, normal ]) [window close];
+}
+
+static void APrivatePanelEndsWithItsLastWindow() {
+  NSWindow *normal = Window(@"normal"), *other = PrivateWindow(@"other private", 8), *asking = PrivateWindow(@"private one", 7);
+  Asked asked = Ask([NSSavePanel savePanel], asking);
+  [asking close];
+  NothingReopened(asked, @[ normal, other ]);
+  [normal close];
+  [other close];
+}
+
+static void APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow() {
+  NSWindow *normal = Window(@"normal"), *busy = PrivateWindow(@"private two", 7), *sheet = Window(@"sheet"), *asking = PrivateWindow(@"private one", 7);
+  [busy beginSheet:sheet completionHandler:nil];
+  Asked asked = Ask([NSSavePanel savePanel], asking);
+  [asking close];
+  CHECK(Until(^{ return Alone(asked.panel) != nil; }));
+  CHECK(!normal.attachedSheet);
+  [Alone(asked.panel) cancel:nil];
+  CHECK(Until(^{ return asked.answers.count == 1; }));
+  [busy endSheet:sheet];
+  [busy close];
+  [normal close];
+}
+
+static void ANormalPanelNeverReopensOnAPrivateWindow() {
+  NSWindow *normal = Window(@"normal"), *asking = Window(@"asking"), *secret = PrivateWindow(@"private one", 7);
+  Asked asked = Ask([NSSavePanel savePanel], asking);
+  [secret orderFront:nil];
+  [asking close];
+  NSSavePanel *moved = Replaced(normal);
+  CHECK(!secret.attachedSheet);
+  [normal endSheet:moved returnCode:NSModalResponseOK];
+  CHECK(Until(^{ return asked.answers.count == 1; }));
+  [normal close];
+  [secret close];
+}
+
+static void APanelOfAnUnknownSessionDoesNotReopen() {
+  NSWindow *normal = Window(@"normal"), *asking = Window(@"unknown");
+  Asked asked = Ask([NSSavePanel savePanel], asking);
+  [asking close];
+  NothingReopened(asked, @[ normal ]);
+  [normal close];
 }
 
 static void AnOpenPanelIsCancelledWithItsPage() {
@@ -273,22 +351,40 @@ static void NothingAsksAgainWhileQuitting() {
   [home close];
 }
 
-int main() {
+int main(int argc, char **argv) {
   @autoreleasepool {
     gFolder = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([NSFileManager.defaultManager createDirectoryAtPath:gFolder withIntermediateDirectories:YES attributes:nil error:nil]);
+    gPrivate = [NSMapTable strongToStrongObjectsMapTable];
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    AnAnswerPassesThroughOnce();
-    ASavePanelAsksAgainWhenItsWindowCloses();
-    ASavePanelAsksAgainWhenItsWindowIsOrderedOut();
-    ALateAnswerFromTheLostPanelWins();
-    ASavePanelBehindOtherSheetsShowsInItsTurn();
-    AMinimisedWindowKeepsItsSavePanel();
-    ASavePanelStandsAloneWithoutAWindow();
-    AnOpenPanelIsCancelledWithItsPage();
-    TheFormatMenuStillWorksAfterThePanelMoves();
-    NothingAsksAgainWhileQuitting();
+    struct Case {
+      const char *name;
+      void (*run)();
+    };
+    const Case cases[] = {
+        {"answered-once", AnAnswerPassesThroughOnce},
+        {"window-closes", ASavePanelAsksAgainWhenItsWindowCloses},
+        {"window-ordered-out", ASavePanelAsksAgainWhenItsWindowIsOrderedOut},
+        {"late-answer", ALateAnswerFromTheLostPanelWins},
+        {"behind-other-sheets", ASavePanelBehindOtherSheetsShowsInItsTurn},
+        {"minimised", AMinimisedWindowKeepsItsSavePanel},
+        {"alone", ASavePanelStandsAloneWithoutAWindow},
+        {"private-same-session", APrivatePanelReopensInItsOwnSession},
+        {"private-last-window", APrivatePanelEndsWithItsLastWindow},
+        {"private-alone", APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow},
+        {"normal-not-on-private", ANormalPanelNeverReopensOnAPrivateWindow},
+        {"unknown-session", APanelOfAnUnknownSessionDoesNotReopen},
+        {"open-panel", AnOpenPanelIsCancelledWithItsPage},
+        {"format-menu", TheFormatMenuStillWorksAfterThePanelMoves},
+        {"quitting", NothingAsksAgainWhileQuitting},
+    };
+    for (const Case &one : cases) {
+      if (argc > 1 && strcmp(argv[1], one.name)) continue;
+      one.run();
+      for (NSWindow *window in NSApp.windows) [window orderOut:nil];
+      fprintf(stderr, "ok %s\n", one.name);
+    }
     [NSFileManager.defaultManager removeItemAtPath:gFolder error:nil];
     fprintf(stderr, "every save panel got its answer\n");
   }

@@ -10,6 +10,7 @@
 @property(nonatomic, copy) kept_panels::Finish finish;
 @property(nonatomic, strong) id formatWatch;
 @property(nonatomic) BOOL answered;
+@property(nonatomic) kept_panels::Session session;
 @end
 
 @implementation ACPanelQuestion
@@ -22,15 +23,29 @@ const void *const kPicksKey = &kPicksKey;
 const void *const kKeptKey = &kKeptKey;
 constexpr int64_t kDetachedGrace = NSEC_PER_SEC;
 
-bool CanHost(NSWindow *window, const Desk &desk) {
-  return window.visible && !window.miniaturized && window.onActiveSpace && !window.attachedSheet && !window.sheetParent &&
-         (window.styleMask & NSWindowStyleMaskTitled) && window.level == NSNormalWindowLevel && desk.hosts(window);
+bool Shares(Session asking, NSWindow *window, const Desk &desk) {
+  const Session session = desk.sessionOf(window);
+  if (!asking.profile || !session.profile) return false;
+  return asking.isPrivate ? session.isPrivate && session.profile == asking.profile : !session.isPrivate;
 }
 
-NSWindow *Host(NSWindow *asked, const Desk &desk) {
-  if (CanHost(asked, desk)) return asked;
+bool MayAskAgain(Session asking, const Desk &desk) {
+  if (desk.quitting() || !asking.profile) return false;
+  if (!asking.isPrivate) return true;
+  for (NSWindow *window in NSApp.windows)
+    if ((window.visible || window.miniaturized) && Shares(asking, window, desk)) return true;
+  return false;
+}
+
+bool CanHost(NSWindow *window, Session asking, const Desk &desk) {
+  return window.visible && !window.miniaturized && window.onActiveSpace && !window.attachedSheet && !window.sheetParent &&
+         (window.styleMask & NSWindowStyleMaskTitled) && window.level == NSNormalWindowLevel && Shares(asking, window, desk);
+}
+
+NSWindow *Host(NSWindow *asked, Session asking, const Desk &desk) {
+  if (CanHost(asked, asking, desk)) return asked;
   for (NSWindow *window in NSApp.orderedWindows)
-    if (CanHost(window, desk)) return window;
+    if (CanHost(window, asking, desk)) return window;
   return nil;
 }
 
@@ -110,11 +125,12 @@ void AskAgain(ACPanelQuestion *question, NSSavePanel *lost, NSWindow *parent, De
     question.shown = lost;
     return Answer(question, lost, NSModalResponseCancel);
   }
+  if (!MayAskAgain(question.session, desk)) return;
   NSLog(@"[ardia-engine] a save panel was lost before anyone answered, so it asks again");
   NSSavePanel *fresh = Replacement(lost);
   question.shown = fresh;
   FollowFormat(question);
-  if (NSWindow *host = Host(parent, desk)) {
+  if (NSWindow *host = Host(parent, question.session, desk)) {
     Watch(question, fresh, host, desk, ^(Finish finish) {
       [fresh beginSheetModalForWindow:host completionHandler:finish];
     });
@@ -199,6 +215,7 @@ void Begin(NSSavePanel *panel, NSWindow *parent, Finish finish, Desk desk, void 
   question.asked = panel;
   question.shown = panel;
   question.finish = finish;
+  question.session = desk.sessionOf(parent);
   Watch(question, panel, parent, desk, begin);
 }
 

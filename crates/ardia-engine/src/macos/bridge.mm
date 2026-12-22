@@ -3605,8 +3605,9 @@ kept_panels::Desk PanelDesk() {
       ^{ return bool([SharedEngine().keepAliveState containsString:@"trying_to_quit=1"]); },
       ^(NSWindow *window) {
         for (ArdiaCoreWindow *core in [Windows() liveObjects])
-          if (core.window == window) return !core.internal;
-        return false;
+          if (core.window == window && !core.internal && core.activeProfile)
+            return kept_panels::Session{ProfileIdent(core.activeProfile), bool(core.activeProfile.offTheRecord)};
+        return kept_panels::Session{};
       },
   };
 }

@@ -2,13 +2,20 @@
 
 #import <AppKit/AppKit.h>
 
+#include <cstdint>
+
 namespace kept_panels {
 
 using Finish = void (^)(NSModalResponse);
 
+struct Session {
+  uint64_t profile = 0;
+  bool isPrivate = false;
+};
+
 struct Desk {
   bool (^quitting)();
-  bool (^hosts)(NSWindow *window);
+  Session (^sessionOf)(NSWindow *window);
 };
 
 void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks);
