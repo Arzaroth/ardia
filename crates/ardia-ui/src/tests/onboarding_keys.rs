@@ -1,9 +1,7 @@
 use gpui::TestAppContext;
 
 use super::a11y_scenes_onboarding::{onboarding_window, spoken_on};
-use super::support::OpenWindow;
 use crate::onboarding::flow::QuestionId;
-use crate::primitives::theme_bridge::hsla;
 
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
@@ -52,27 +50,4 @@ fn onboarding_keeps_mac_glyphs_on_the_mac(cx: &mut TestAppContext) {
         labels.iter().any(|label| label == "⌘Z reopens closed tabs"),
         "{labels:?}"
     );
-}
-
-#[gpui::test]
-fn an_open_onboarding_follows_a_theme_file_change(cx: &mut TestAppContext) {
-    const INK: &str = "#FF8800";
-    let themed = hsla(ardia_theme::RgbaColor::parse(INK).expect("a colour"));
-    let (host, handle) = onboarding_window(cx);
-    let before = handle.read_view(cx, |view, _| view.look.p.command_text);
-    assert_ne!(before, themed, "the stock ink is not the theme's");
-
-    let text = serde_json::json!({
-        "dark": {"textPrimary": INK},
-        "light": {"textPrimary": INK},
-    })
-    .to_string();
-    let parsed = ardia_theme::theme_file::parse_theme_file("custom.json", &text);
-    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
-    let _theme = ardia_theme::theme_file::base_theme_here(parsed.roles);
-    host.set_official_plugins(None, None);
-    cx.run_until_parked();
-
-    let after = handle.read_view(cx, |view, _| view.look.p.command_text);
-    assert_eq!(after, themed, "the open window shows the theme's ink");
 }

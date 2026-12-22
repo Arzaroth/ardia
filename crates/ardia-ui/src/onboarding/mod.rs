@@ -3,6 +3,7 @@ pub mod copy;
 mod entry;
 pub mod flow;
 pub mod intro_window;
+mod look_refresh;
 pub mod mock;
 pub mod overlay_motion;
 pub mod parts;
@@ -347,18 +348,8 @@ impl OnboardingWindowView {
         self.refresh_state();
         crate::scale::sync(&self.state, cx);
         self.sync_app_appearance(cx);
-        self.refresh_look(window);
+        self.refresh_look(window, cx);
         cx.notify();
-    }
-
-    fn refresh_look(&mut self, window: &Window) {
-        if self.look.refresh(&self.state, "", window.appearance()) {
-            self.backdrop.aim(
-                self.look.backdrop(crate::window::looks_active(window)),
-                true,
-                crate::sidebar::motion_clock::now(),
-            );
-        }
     }
 
     pub(crate) fn refresh_state(&mut self) {
@@ -848,7 +839,7 @@ impl OnboardingWindowView {
     ) {
         if topics.contains(crate::host_data::HostTopics::PLUGINS) {
             self.official_plugins = self.host.official_plugins();
-            self.refresh_look(window);
+            self.refresh_look(window, cx);
         }
         let refresh = crate::platform::capabilities(cx).async_import_refresh();
         if refresh && topics.contains(crate::host_data::HostTopics::IMPORT) {

@@ -13,6 +13,7 @@ use super::screens::{
 
 mod pins;
 mod system_probe;
+mod theme_file;
 
 fn cx() -> Context {
     let state = BrowserState::default();

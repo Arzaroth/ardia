@@ -816,7 +816,7 @@ pub struct MockWindow {
     preset: Option<RgbaColor>,
     fade_from: Option<(MockLook, Instant)>,
     layers: Vec<SceneLayer>,
-    looks: Vec<(bool, RgbaColor, MockLook)>,
+    looks: Vec<((u64, bool, RgbaColor), MockLook)>,
 }
 
 impl Default for MockWindow {
@@ -844,19 +844,16 @@ impl MockWindow {
             .with_custom(inputs.custom.as_deref())
     }
 
-    fn preset_look(&mut self, dark: bool, accent: RgbaColor) -> MockLook {
-        if let Some((_, _, look)) = self
-            .looks
-            .iter()
-            .find(|(d, a, _)| *d == dark && *a == accent)
-        {
+    pub(super) fn preset_look(&mut self, dark: bool, accent: RgbaColor) -> MockLook {
+        let key = (ardia_theme::theme_file::revision(), dark, accent);
+        if let Some((_, look)) = self.looks.iter().find(|(cached, _)| *cached == key) {
             return look.clone();
         }
         let look = MockLook::new(dark, accent);
         if self.looks.len() > 8 {
             self.looks.remove(0);
         }
-        self.looks.push((dark, accent, look.clone()));
+        self.looks.push((key, look.clone()));
         look
     }
 

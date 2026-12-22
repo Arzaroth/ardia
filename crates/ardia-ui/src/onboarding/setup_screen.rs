@@ -34,20 +34,11 @@ pub enum SetupCode {
 
 impl OnboardingWindowView {
     pub(crate) fn open_setup_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ink = self.ink();
+        let style = self.setup_code_style();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(format!("{}…", setup_code::SETUP_CODE_PREFIX), cx);
             input.set_label("Setup code");
-            input.set_style(
-                InputStyle {
-                    text: ink.title,
-                    placeholder: ink.steps,
-                    caret: ink.title,
-                    selection: ink.p.selection,
-                    ..InputStyle::default()
-                },
-                cx,
-            );
+            input.set_style(style, cx);
             input
         });
         let subscription = cx.subscribe_in(
@@ -73,6 +64,24 @@ impl OnboardingWindowView {
             _subscription: subscription,
         });
         cx.notify();
+    }
+
+    fn setup_code_style(&self) -> InputStyle {
+        let ink = self.ink();
+        InputStyle {
+            text: ink.title,
+            placeholder: ink.steps,
+            caret: ink.title,
+            selection: ink.p.selection,
+            ..InputStyle::default()
+        }
+    }
+
+    pub(super) fn restyle_setup_code(&self, cx: &mut Context<Self>) {
+        if let Some(SetupCode::Entering { input, .. }) = &self.setup_code {
+            let style = self.setup_code_style();
+            input.update(cx, |input, cx| input.set_style(style, cx));
+        }
     }
 
     pub(crate) fn close_setup_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
