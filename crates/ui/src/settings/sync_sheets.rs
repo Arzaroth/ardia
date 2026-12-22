@@ -26,8 +26,8 @@ use crate::primitives::tokens::{SheetSize, line_height, radius, space, type_size
 use crate::settings::SettingsWindowView;
 use crate::sync_api::{
     FolderInfo, PhraseText, RemoteProfile, SyncAction, SyncAnswer, SyncState, SyncedDevice, WORDS,
-    device_detail, joined_message, looking_for_profiles, phrase_problem_text, phrase_word_count,
-    remote_profile_description,
+    device_detail, is_remote_location, joined_message, looking_for_profiles, phrase_problem_text,
+    phrase_word_count, remote_profile_description,
 };
 
 pub use crate::platform_copy::{COMPUTER, COMPUTER_TITLE, FILE_MANAGER, SECRET_STORE};
@@ -107,6 +107,7 @@ pub enum SyncSheet {
         understood: bool,
         busy: bool,
     },
+    S3(storage::S3Sheet),
 }
 
 impl SyncSheet {
@@ -126,6 +127,7 @@ impl SyncSheet {
             SyncSheet::Connect { .. } => "connect",
             SyncSheet::Stop => "stop",
             SyncSheet::DeleteData { .. } => "deleteData",
+            SyncSheet::S3(_) => "s3",
         }
     }
 }
@@ -144,6 +146,7 @@ pub struct SyncUi {
     seen: Option<(bool, SyncState, Option<String>)>,
     tick: Option<gpui::Task<()>>,
     phrase_watch: Option<gpui::Subscription>,
+    pub s3: storage::S3Ui,
 }
 
 impl SyncUi {
@@ -362,6 +365,7 @@ fn show_menu(
 mod copy_words;
 mod in_window_menus;
 mod menus;
+mod storage;
 
 pub use in_window_menus::close_menu;
 use in_window_menus::{
@@ -639,6 +643,8 @@ pub fn run(
                 );
             }
         }
+        "menu:useS3" => storage::open(view, window, cx),
+        "s3Connect" => storage::connect(view, cx),
         "menu:kit" | "kit" => open(view, SyncSheet::recovery_kit(), window, cx),
         "menu:now" => ask(view, SyncAction::SyncNow, cx, |_, _, _| {}),
         "menu:reveal" => {
@@ -1040,11 +1046,10 @@ pub fn label_of(info: &FolderInfo) -> String {
 }
 
 pub fn label_of_on(profile: PlatformProfile, info: &FolderInfo) -> String {
-    if crate::sync_api::google_drive_account(&info.path).is_some() {
-        "Google Drive".into()
-    } else {
-        folder_label_on(profile.platform, &info.path, home().as_deref())
-    }
+    storage::remote_label(&info.path).map_or_else(
+        || folder_label_on(profile.platform, &info.path, home().as_deref()),
+        str::to_owned,
+    )
 }
 
 pub fn saved_label(path: &str) -> String {
@@ -1653,11 +1658,7 @@ fn delete_sheet(view: &SettingsWindowView, understood: bool, busy: bool) -> AnyE
         .on_dismiss(view.emit.dismiss(command("close")))
         .child(sheet_title(
             "Delete Sync Data?",
-            Some(if view.sync_status.folder.as_deref().and_then(crate::sync_api::google_drive_account).is_some() {
-                "Remove the shared sync from Google Drive? This stops sync on all devices. Uploads that were already in progress can leave encrypted files in Drive. Your data on each device stays.".into()
-            } else {
-                platform_copy::current_sync_delete_subtitle().into()
-            }),
+            Some(storage::delete_subtitle(view.sync_status.folder.as_deref()).into()),
             None,
             &p,
         ))
@@ -1722,6 +1723,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
         } => connect_sheet(view, qr, words, feedback),
         SyncSheet::Stop => stop_sheet(view),
         SyncSheet::DeleteData { understood, busy } => delete_sheet(view, understood, busy),
+        SyncSheet::S3(state) => storage::sheet(view, state, cx),
     })
 }
 
@@ -1942,58 +1944,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                 primary,
             ],
         )];
-        if crate::sync_api::google_drive_offered() {
-            let choosing = view.sync.choosing_google_drive;
-            rows.push(row(
-                &p,
-                None,
-                Some("Sync location".into()),
-                info.as_ref().map(label_of),
-                vec![
-                    button(
-                        view,
-                        "sync-choose-folder",
-                        "Choose Folder…",
-                        ButtonKind::Plain,
-                        choosing,
-                        cmd("chooseFolder"),
-                    ),
-                    button(
-                        view,
-                        "sync-choose-drive",
-                        if choosing {
-                            "Signing In…"
-                        } else {
-                            "Use Google Drive…"
-                        },
-                        ButtonKind::Plain,
-                        choosing || busy,
-                        cmd("chooseGoogleDrive"),
-                    ),
-                ],
-            ));
-        }
-        if crate::sync_api::google_drive_offered()
-            && info.as_ref().is_some_and(|info| info.drive_cleanup_pending)
-        {
-            let choosing = view.sync.choosing_google_drive;
-            rows.push(row(
-                &p,
-                None,
-                Some("Google Drive cleanup".into()),
-                Some(format!(
-                    "Your {COMPUTER} still has a cleanup request for your Google Drive sync."
-                )),
-                vec![button(
-                    view,
-                    "sync-finish-drive-cleanup",
-                    "Retry…",
-                    ButtonKind::Plain,
-                    choosing,
-                    cmd("finishDriveCleanup"),
-                )],
-            ));
-        }
+        rows.extend(storage::drive_rows(view, &p, info.as_ref(), busy));
         if no_icloud {
             let copy = cloud_drive_off_copy();
             rows.push(row(
@@ -2070,8 +2021,9 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
     let uses_drive = info
         .as_ref()
         .is_some_and(|i| crate::sync_api::google_drive_account(&i.path).is_some());
+    let uses_remote = info.as_ref().is_some_and(|i| is_remote_location(&i.path));
     let folder_missing =
-        !uses_drive && offline && info.as_ref().is_some_and(|i| !i.exists) && !cloud_drive_off;
+        !uses_remote && offline && info.as_ref().is_some_and(|i| !i.exists) && !cloud_drive_off;
     let first = if locked {
         button(
             view,
@@ -2310,7 +2262,7 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(ids, ["folder", "-", "new!", "phrase"]);
+        assert_eq!(ids, ["folder", "useS3", "-", "new!", "phrase"]);
         let adv_ids = |platform| -> Vec<String> {
             advanced_menu_items_on(platform, true, false)
                 .into_iter()

@@ -20,7 +20,7 @@ pub(super) fn more_items(info: Option<&FolderInfo>) -> Vec<NativeMenuItem> {
 pub(super) fn advanced_items(locked: bool, info: Option<&FolderInfo>) -> Vec<NativeMenuItem> {
     advanced_menu_items(
         locked,
-        info.is_some_and(|i| i.exists && crate::sync_api::google_drive_account(&i.path).is_none()),
+        info.is_some_and(|i| i.exists && !crate::sync_api::is_remote_location(&i.path)),
     )
 }
 

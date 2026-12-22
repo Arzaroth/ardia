@@ -52,6 +52,12 @@ pub fn s3_location(id: &str) -> String {
 #[derive(Clone)]
 pub struct S3Secret(pub zeroize::Zeroizing<String>);
 
+impl S3Secret {
+    pub fn new(text: String) -> Self {
+        Self(zeroize::Zeroizing::new(text))
+    }
+}
+
 impl std::fmt::Debug for S3Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("S3Secret(..)")
