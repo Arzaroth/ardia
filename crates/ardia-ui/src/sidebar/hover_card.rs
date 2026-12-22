@@ -1170,12 +1170,8 @@ pub(crate) fn action_face(
 }
 
 fn chrome_action_face(c: &Chrome, key: &'static str, label: &'static str) -> ActionTile {
-    let face = action_face(key, c.p, label);
-    if row_look::quiet(c) {
-        face
-    } else {
-        face.glass(c.look)
-    }
+    let look = super::peek_backdrop::hover_card_look(c.look);
+    action_face(key, &look.p, label).when(!row_look::quiet(c), |face| face.glass(look))
 }
 
 pub(crate) fn action_row(actions: Vec<AnyElement>) -> gpui::Div {
@@ -1331,7 +1327,7 @@ pub fn tab_card(c: &Chrome, tab: &Tab) -> AnyElement {
         c.favicon(tab),
         c.look.icon_points(16.),
         c.state.settings.show_full_url_in_tab_hover_menu,
-        c.p,
+        &super::peek_backdrop::hover_card_look(c.look).p,
     )
     .body()
     .child(action_row(actions(c, tab)))

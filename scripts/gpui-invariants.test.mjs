@@ -4326,7 +4326,16 @@ function occludingHoverCardBodies(source) {
   return [...code.matchAll(/\b(?:glass_panel|popover|(?:popover|command|control|sheet|solid)_panel)\s*\(|\.\s*occlude\s*\(/g)].map((m) => m[0].replace(/\s+/g, ""));
 }
 
-test("hover card bodies never occlude the hover_card shell that dismisses them on leave", () => {
+test("hover card bodies match their backdrop and never occlude the shell that dismisses them on leave", () => {
+  for (const path of rust(ui)) {
+    const source = production(read(path));
+    if (!source.includes("TabHoverCard::")) continue;
+    for (const { name, body } of fnBodies(maskLiterals(source))) {
+      if (/\bTabHoverCard::(?:new|of_page)\s*\(/.test(body)) {
+        assert.match(body, /\bhover_card_look\s*\(/, `${path}#${name} must resolve tab text against the card backdrop (#11576)`);
+      }
+    }
+  }
   const groupPanel = read(`${ui}/sidebar/group_list/panel.rs`);
   assert.deepEqual(
     occludingHoverCardBodies(groupPanel),

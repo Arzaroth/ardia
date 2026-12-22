@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use ardia_state::actions::ProfilePatch;
 use ardia_state::settings::SettingsPatch;
@@ -6,22 +7,22 @@ use ardia_state::windows::WindowKind;
 use ardia_state::{Action, ProfileId};
 use gpui::{
     Bounds, Hsla, Modifiers, MouseButton, Pixels, Quad, TestAppContext, VisualTestContext,
-    WindowHandle,
+    WindowHandle, point, px,
 };
 
-use super::support::{Browser, FRAME, InWindow, OpenWindow};
+use super::support::{Browser, FRAME, InWindow, MacGlass, OpenWindow, SteppedClock, tab_selector};
 use crate::mock::MockUiHost;
 use crate::settings::SettingsWindowView;
 use crate::{UiHost, bind_global_keybindings, open_settings_window};
 
-fn reported_theme(mode: &str) -> Arc<ardia_theme::ProfileTheme> {
-    let green = serde_json::json!({"a": 1, "r": 0.239, "g": 0.741, "b": 0.471});
+fn reported_theme(mode: &str, [r, g, b]: [f64; 3]) -> Arc<ardia_theme::ProfileTheme> {
+    let color = serde_json::json!({"a": 1, "r": r, "g": g, "b": b});
     Arc::new(
         serde_json::from_value(serde_json::json!({
             "angle": 135, "grain": 0, "intensity": 1, "mode": mode, "texture": "grain", "translucency": 0,
             "stops": [
-                {"color": green, "x": 0.3, "y": 0.3},
-                {"color": green, "x": 0.7, "y": 0.7}
+                {"color": color, "x": 0.3, "y": 0.3},
+                {"color": color, "x": 0.7, "y": 0.7}
             ]
         }))
         .expect("a profile theme"),
@@ -29,6 +30,10 @@ fn reported_theme(mode: &str) -> Arc<ardia_theme::ProfileTheme> {
 }
 
 fn seed(host: &MockUiHost, appearance: &str, mode: &str) {
+    seed_color(host, appearance, mode, [0.239, 0.741, 0.471]);
+}
+
+fn seed_color(host: &MockUiHost, appearance: &str, mode: &str, color: [f64; 3]) {
     host.dispatch(Action::UpdateSettings {
         patch: SettingsPatch::new()
             .set("appearance", appearance)
@@ -41,7 +46,7 @@ fn seed(host: &MockUiHost, appearance: &str, mode: &str) {
         host.dispatch(Action::UpdateProfile {
             profile,
             patch: ProfilePatch {
-                theme: Some(Some(reported_theme(mode))),
+                theme: Some(Some(reported_theme(mode, color))),
                 ..Default::default()
             },
         });
@@ -244,6 +249,63 @@ fn painted_text_colors(
         .filter(|(label_bounds, _)| label_bounds.intersects(&bounds))
         .map(|(_, color)| color)
         .collect()
+}
+
+#[gpui::test]
+fn tab_hover_card_titles_follow_the_card_backdrop(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for (layout, target, card, style) in [
+        ("sidebar", "tab-row", "tab-hover-card", "glass"),
+        ("top", "strip-tab", "strip-hover-card", "glass"),
+        ("sidebar", "tab-row", "tab-hover-card", "classic"),
+        ("top", "strip-tab", "strip-hover-card", "classic"),
+    ] {
+        let browser = Browser::open_with(cx, |host| {
+            seed_color(host, "light", "light", [0.38, 0.40, 0.42]);
+        });
+        browser.visual(cx).composite_mac_glass(true);
+        crate::look::note_liquid_glass_available(true);
+        browser.patch(
+            cx,
+            SettingsPatch::new()
+                .set("interfaceStyle", style)
+                .set("adaptTextToColor", true)
+                .set("tabLayout", layout),
+        );
+        let tab = browser.active();
+        browser.new_tab(cx, "https://example.org/");
+        browser.settle_rows(cx);
+        browser.settle_strip(cx);
+        browser.view(cx, |view| {
+            let look = view.look();
+            assert_eq!(look.glass, style == "glass");
+            assert!(look.ink().p.text.l > 0.5 && look.p.text.l < 0.5);
+        });
+        let center = browser.drawn(cx, tab_selector(target, &tab)).center();
+        let mut visual = browser.visual(cx);
+        for dx in [0., 2.] {
+            visual.simulate_mouse_move(center + point(px(dx), px(0.)), None, Modifiers::none());
+            visual.run_until_parked();
+        }
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+        crate::sidebar::motion_clock::advance(Duration::from_millis(
+            ardia_theme::motion::HOVER_CARD_FADE_MS,
+        ));
+        let colors = painted_text_colors(&browser, cx, card);
+        assert!(
+            !colors.is_empty()
+                && colors.iter().all(|color| {
+                    if style == "glass" {
+                        color.l < 0.5
+                    } else {
+                        color.l > 0.5
+                    }
+                }),
+            "{card} on {style} painted {colors:?}"
+        );
+        browser.remove_window(cx);
+    }
 }
 
 #[gpui::test]
