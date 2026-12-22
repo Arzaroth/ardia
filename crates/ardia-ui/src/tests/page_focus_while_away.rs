@@ -136,10 +136,8 @@ fn a_peek_shown_while_away_gets_the_keys_when_the_window_returns(cx: &mut TestAp
         cx.run_until_parked();
         browser.open_peek_fully(cx);
         attach_page(browser, cx, &peek, 0x3000);
-        assert!(browser.update(cx, |view, window, cx| {
-            view.refocus_page(window, cx);
-            view.natives.holds_focus(window, cx)
-        }));
+        browser.update(cx, |view, window, cx| view.refocus_page(window, cx));
+        assert!(page_holds_focus(browser, cx, &peek));
         opened = Some(peek);
     });
     assert!(asks.is_empty(), "another window has the keys: {asks:?}");
