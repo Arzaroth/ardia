@@ -271,11 +271,13 @@ mod tests {
         let note = |profile: &str, data: &str| json!({ "profile": profile, "data": data, "name": "", "containers": ["bank"] });
         let store = with_notes(json!([
             note("work@example", ""),
+            note("mail@home", "mail@home"),
             note("incognito:w-1@work", "work"),
             note("private", "incognito:w-1@work"),
             note("constructor", "work"),
         ]));
-        assert_eq!(noted(&store), json!([note("work@example", "")]));
+        let kept = json!([note("work@example", ""), note("mail@home", "mail@home")]);
+        assert_eq!(noted(&store), kept);
 
         let store = with_notes(json!([]));
         let id = ProfileId::new("work@example");

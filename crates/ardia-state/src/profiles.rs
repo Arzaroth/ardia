@@ -173,7 +173,7 @@ impl ProfileDataToDelete {
         let usable = |left: &Self| {
             crate::ids::is_own_id(left.profile.as_str())
                 && !left.profile.is_incognito()
-                && !left.data.contains('@')
+                && !ProfileId::new(&left.data).is_incognito()
         };
         rows.into_iter()
             .filter_map(|row| serde_json::from_value(row).ok())

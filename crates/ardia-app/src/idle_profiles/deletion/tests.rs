@@ -388,6 +388,53 @@ fn a_new_profile_with_a_noted_folder_keeps_its_data_and_containers_at_the_next_l
 }
 
 #[test]
+fn a_noted_folder_with_an_at_sign_is_asked_for_by_its_whole_name() {
+    let _scope = ControlScope::isolated();
+    let (mail, home) = (ProfileId::new("mail@home"), ProfileId::new("home"));
+    for with_home in [false, true] {
+        let computer = Computer::new(false);
+        let store = computer.open();
+        for id in [&mail, &home].into_iter().take(1 + usize::from(with_home)) {
+            store
+                .dispatch(Action::CreateProfileAs {
+                    id: id.clone(),
+                    name: id.to_string(),
+                    color: None,
+                    icon: None,
+                })
+                .unwrap();
+        }
+        store
+            .dispatch(Action::DeleteProfile {
+                profile: mail.clone(),
+            })
+            .unwrap();
+        assert!(store.flush(WAIT));
+        drop(store);
+
+        let engine = Arc::new(MockBrowserEngine::started());
+        let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        engine.set_service_handler(DELETE_PROFILE_DATA, move |_, args| {
+            seen.lock().push(args.clone());
+            Ok(json!({ "deleted": true }))
+        });
+        let store = computer.open();
+        assert_eq!(store.snapshot().persisted.data_to_delete.len(), 1);
+        let app = AppCoordinator::new(store, engine.clone(), CoordinatorConfig::default());
+        app.start();
+        let run = Run { app, engine };
+        run.pump();
+        assert_eq!(*asked.lock(), [json!({ "folder": "Profile mail@home" })]);
+        assert_eq!(run.toasts(), Vec::<String>::new());
+        let state = run.app.store().snapshot();
+        assert_eq!(state.profiles.contains_key(&home), with_home);
+        assert!(state.persisted.data_to_delete.is_empty());
+        run.die();
+    }
+}
+
+#[test]
 fn a_note_kept_for_a_newer_builds_part_asks_nothing_and_says_nothing_at_the_next_launch() {
     let _scope = ControlScope::isolated();
     let computer = Computer::new(false);
