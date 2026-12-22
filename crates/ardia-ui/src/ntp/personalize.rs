@@ -22,10 +22,10 @@ pub const INSET: f32 = ardia_theme::tokens::space::XL;
 pub const BUTTON: f32 = icon_button::TOOLBAR.box_size;
 pub const GLYPH: f32 = bar_button::ICON_GLYPH;
 pub const GLYPH_DROP: f32 = 1.5;
-pub const PANEL_WIDTH: f32 = 432.0;
 pub const PANEL_PRIORITY: usize = 3;
 pub const PANEL_GAP_ABOVE_BUTTON: f32 = space::M;
 pub const PANEL_PAD: f32 = ardia_theme::tokens::space::XL;
+pub const PANEL_WIDTH: f32 = crate::theme_editor::PAD + PANEL_PAD * 2.;
 pub const LAYOUT_PREVIEW: f32 = 64.0;
 pub const SIDE: &str = "Sidebar on the";
 
@@ -88,14 +88,12 @@ impl PersonalizeCorner {
 
 fn mini_window(kind: TabLayout, side: SidebarSide, p: &Palette) -> AnyElement {
     let bar_height = 4.;
-    let page_margin = 4.;
     let frame_border = 1.;
     let bars = [1.0_f32, 0.8, 0.9];
     let rail = div()
         .flex_none()
-        .w(px(30.))
+        .w(px(22.))
         .h_full()
-        .p(px(space::XS))
         .flex()
         .flex_col()
         .gap(px(space::XS))
@@ -108,11 +106,8 @@ fn mini_window(kind: TabLayout, side: SidebarSide, p: &Palette) -> AnyElement {
         }));
     let strip = div()
         .flex_none()
-        .h(px(12.))
         .w_full()
-        .px(px(space::XS))
         .flex()
-        .items_center()
         .gap(px(space::XS))
         .children(bars.map(|share| {
             div()
@@ -123,20 +118,15 @@ fn mini_window(kind: TabLayout, side: SidebarSide, p: &Palette) -> AnyElement {
         }));
     let page = div()
         .flex_1()
-        .m(px(page_margin))
-        .rounded(px(concentric(
-            radius::control(),
-            page_margin + frame_border,
-        )))
+        .rounded(px(concentric(radius::control(), space::XS + frame_border)))
         .border(px(0.5))
         .border_color(p.hairline)
         .bg(p.group_fill);
+    let body = div().size_full().p(px(space::XS)).flex().gap(px(space::XS));
     let body = match (kind, side) {
-        (TabLayout::Top, _) => div().size_full().flex().flex_col().child(strip).child(page),
-        (TabLayout::Sidebar, SidebarSide::Right) => {
-            div().size_full().flex().child(page).child(rail)
-        }
-        (TabLayout::Sidebar, _) => div().size_full().flex().child(rail).child(page),
+        (TabLayout::Top, _) => body.flex_col().child(strip).child(page),
+        (TabLayout::Sidebar, SidebarSide::Right) => body.child(page).child(rail),
+        (TabLayout::Sidebar, _) => body.child(rail).child(page),
     };
     div()
         .h(px(LAYOUT_PREVIEW))
@@ -165,6 +155,7 @@ fn layout_card(
     crate::primitives::controls::PushButton::card_tile(id, title, selected, p)
         .debug_selector(move || id.into())
         .flex_1()
+        .min_w_0()
         .gap(px(space::ML))
         .flex()
         .flex_col()
@@ -184,26 +175,26 @@ fn layout_card(
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(px(space::M))
-                .child(radio(selected, RadioLook::Form, p))
+                .flex_col()
+                .gap(px(space::XXS))
                 .child(
                     div()
-                        .flex_1()
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .gap(px(space::M))
+                        .child(radio(selected, RadioLook::Form, p))
                         .child(
                             TextRole::SupportingEmphasis
                                 .apply(div())
                                 .text_color(p.text)
                                 .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                                .text_color(p.text_secondary)
-                                .child(subtitle),
                         ),
+                )
+                .child(
+                    div()
+                        .text_size(px(crate::primitives::tokens::type_size::caption()))
+                        .text_color(p.text_secondary)
+                        .child(subtitle),
                 ),
         )
         .into_any_element()

@@ -441,4 +441,15 @@ fn personalize_side_row_shares_the_panel_content_edges(cx: &mut TestAppContext) 
         top_card.right()
     );
     assert!(sidebar_card.left() <= side.left());
+    let pad = visual.debug_bounds("theme-pad").expect("the color pad");
+    let pad_inset = crate::theme_editor::KNOB * 1.5;
+    for inset in [
+        pad.left() - sidebar_card.left(),
+        top_card.right() - pad.right(),
+    ] {
+        assert!(
+            (f32::from(inset) - pad_inset).abs() < 0.5,
+            "the color pad is as wide as the layout cards ({inset:?})"
+        );
+    }
 }
