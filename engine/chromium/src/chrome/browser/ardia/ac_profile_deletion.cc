@@ -144,7 +144,7 @@ bool RemoveFolders(const base::FilePath& path, bool last) {
   const bool folder_removed = base::DeletePathRecursively(path);
   const bool removed =
       base::DeletePathRecursively(CacheOf(path)) && folder_removed;
-  return removed && (was_gone || last);
+  return removed && (was_gone || (last && IsGone(path)));
 }
 
 void RemoveUntilGone(base::FilePath path, int round, bool was_gone);

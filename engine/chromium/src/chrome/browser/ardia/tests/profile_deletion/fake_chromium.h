@@ -147,6 +147,10 @@ inline bool DeletePathRecursively(const FilePath& path) {
     _exit(9);
   }
   std::filesystem::remove_all(path.value());
+  if (path.BaseName().value() == fake::Setting("FAKE_WRITTEN_BACK")) {
+    std::filesystem::create_directories(path.value());
+    std::ofstream(path.value() + "/Cookies") << "late";
+  }
   return true;
 }
 

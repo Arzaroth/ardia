@@ -154,6 +154,12 @@ class ProfileDeletionTests(unittest.TestCase):
                          ["gone", "after kept shut"])
         self.assert_only_work_is_gone()
 
+    def test_a_folder_written_back_after_the_last_attempt_does_not_count_as_gone(self):
+        self.assertEqual(self.run_app("delete", "Profile work", FAKE_WRITTEN_BACK="Profile work"), ["left", "after kept shut"])
+        self.assertTrue((self.data / "Profile work/Cookies").exists())
+        self.run_app("launch")
+        self.assert_only_work_is_gone()
+
 
 class ProfileDeletionWiringTests(unittest.TestCase):
     def setUp(self):
