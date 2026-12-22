@@ -217,20 +217,6 @@ impl AppCoordinator {
             .ok_or_else(|| "the page isn't open".into())
     }
 
-    pub(crate) fn show_paste_trouble(&self, message: &str) {
-        let Some(window) = self.command_window(&self.store.snapshot()) else {
-            return;
-        };
-        let toast = ardia_ui::popovers::toast::toast(
-            message.to_owned(),
-            ToastKind::Error,
-            None,
-            ardia_state::store::now_ms(),
-        );
-        self.dispatch_quietly(Action::PushToast { window, toast });
-        self.mark_dirty();
-    }
-
     fn show_page_command_toast(&self, tab: &TabId, message: &str, kind: ToastKind) {
         let state = self.store.snapshot();
         let Some(window) = state

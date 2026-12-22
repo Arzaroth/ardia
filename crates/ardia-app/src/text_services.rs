@@ -46,18 +46,9 @@ pub fn utf8_to_utf16(text: &str, offset: usize) -> usize {
         .map_or(0, |head| head.chars().map(char::len_utf16).sum())
 }
 
-pub(crate) fn install_paste_trouble(
-    cx: &mut App,
-    coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>,
-) {
-    let coordinator = std::sync::Arc::downgrade(coordinator);
+pub(crate) fn count_failed_pastes(cx: &mut App) {
     cx.set_global(ardia_ui::primitives::text_input::PasteTrouble(
-        std::rc::Rc::new(move |problem, _| {
-            ardia_telemetry::counts::count("field_pastes_failed");
-            if let Some(coordinator) = coordinator.upgrade() {
-                coordinator.post(move |c| c.show_paste_trouble(problem.message()));
-            }
-        }),
+        std::rc::Rc::new(|_, _| ardia_telemetry::counts::count("field_pastes_failed")),
     ));
 }
 

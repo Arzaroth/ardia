@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
@@ -13,10 +13,10 @@ use super::{
 
 mod queue;
 
+#[cfg(test)]
+pub(super) use queue::PASTE_GIVES_UP_AFTER;
 use queue::selection_after;
 pub(super) use queue::{PasteQueue, Seen};
-
-pub(super) const PASTE_GIVES_UP_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasteProblem {
@@ -25,18 +25,6 @@ pub enum PasteProblem {
     TooManyWaiting,
     NoReader,
     FieldGone,
-}
-
-impl PasteProblem {
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::NoAnswer => "Couldn't paste. The app you copied from didn't answer.",
-            Self::ClipboardChanged => "Couldn't paste. Something else was copied first.",
-            Self::TooManyWaiting => "Couldn't paste. Earlier pastes are still waiting.",
-            Self::NoReader => "Couldn't paste. Try again.",
-            Self::FieldGone => "Couldn't paste. The text field closed or changed first.",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +96,8 @@ impl TextInput {
             return;
         }
         let place = self.selection.clone();
-        let Some(id) = self.pasting.queue.ask(&self.text, place) else {
+        let now = cx.background_executor().now();
+        let Some(id) = self.pasting.queue.ask(&self.text, place, now) else {
             tell(PasteProblem::TooManyWaiting, cx);
             return;
         };
@@ -128,19 +117,26 @@ impl TextInput {
         }
     }
 
-    fn next_reading(&mut self) -> Option<(u64, Reading)> {
+    fn next_reading(&mut self, now: Instant) -> Option<(u64, Reading, Duration)> {
         let next = self.pasting.readings.pop_front();
         self.pasting.reading = next.is_some();
-        next
+        next.map(|(id, reading)| (id, reading, self.pasting.queue.time_left(id, now)))
     }
 
     fn read_waiting_pastes(&mut self, window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |input, cx| {
-            while let Ok(Some((id, reading))) = input.update(cx, |input, _| input.next_reading()) {
-                let gave_up = cx.background_executor().timer(PASTE_GIVES_UP_AFTER);
-                let answer = match select(reading, gave_up).await {
-                    Either::Left((answer, _)) => answer,
-                    Either::Right(_) => Some(PasteRead::Failed(PasteProblem::NoAnswer)),
+            while let Ok(Some((id, reading, left))) = input.update(cx, |input, cx| {
+                input.next_reading(cx.background_executor().now())
+            }) {
+                let unanswered = Some(PasteRead::Failed(PasteProblem::NoAnswer));
+                let answer = if left.is_zero() {
+                    unanswered
+                } else {
+                    let gave_up = cx.background_executor().timer(left);
+                    match select(reading, gave_up).await {
+                        Either::Left((answer, _)) => answer,
+                        Either::Right(_) => unanswered,
+                    }
                 };
                 let settled = input.update_in(cx, |input, window, cx| {
                     let shown = window.is_action_available_in(&Paste, &input.focus, cx);

@@ -14,9 +14,10 @@ enum Event {
     SlowReadAnswers,
     ReadFails,
     NothingToPaste,
+    HalfTheLimitPasses,
 }
 
-const EVENTS: [Event; 12] = [
+const EVENTS: [Event; 13] = [
     Event::Paste,
     Event::Return,
     Event::Type,
@@ -29,6 +30,7 @@ const EVENTS: [Event; 12] = [
     Event::SlowReadAnswers,
     Event::ReadFails,
     Event::NothingToPaste,
+    Event::HalfTheLimitPasses,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,7 @@ struct Press {
     after: String,
     earlier: Vec<(usize, bool)>,
     text_came_back: bool,
+    asked_at: Duration,
     ended: Ended,
 }
 
@@ -70,6 +73,8 @@ struct Field {
     gone: String,
     pressed: Option<Pressed>,
     submitted: u32,
+    opened: Instant,
+    now: Duration,
 }
 
 impl Field {
@@ -85,6 +90,28 @@ impl Field {
             gone: String::new(),
             pressed: None,
             submitted: 0,
+            opened: Instant::now(),
+            now: Duration::ZERO,
+        }
+    }
+
+    fn clock(&self) -> Instant {
+        self.opened + self.now
+    }
+
+    fn give_up_on_late_pastes(&mut self) {
+        while let Some(press) = self.reads.front() {
+            let id = self.presses[*press].id;
+            if self.queue.has(id) && !self.queue.time_left(id, self.clock()).is_zero() {
+                break;
+            }
+            self.answer(Ended::Told);
+        }
+        for press in &self.presses {
+            assert!(
+                press.ended != Ended::Waiting || self.now < press.asked_at + PASTE_GIVES_UP_AFTER,
+                "no paste waits past its own limit"
+            );
         }
     }
 
@@ -111,10 +138,9 @@ impl Field {
     }
 
     fn select(&mut self, selection: Range<usize>) {
-        if self.selection != selection {
-            self.selection = selection;
-            self.disturb();
-        }
+        self.selection = selection;
+        self.queue.person_moved();
+        self.disturb();
     }
 
     fn note_removed(&mut self, old: &str) {
@@ -186,6 +212,10 @@ impl Field {
             Event::SlowReadAnswers => self.answer(Ended::Landed),
             Event::ReadFails => self.answer(Ended::Told),
             Event::NothingToPaste => self.answer(Ended::Nothing),
+            Event::HalfTheLimitPasses => {
+                self.now += PASTE_GIVES_UP_AFTER / 2;
+                self.give_up_on_late_pastes();
+            }
         }
         for place in self.places() {
             assert!(place.start <= place.end && place.end <= self.text.len());
@@ -212,7 +242,7 @@ impl Field {
             .collect();
         let id = self
             .queue
-            .ask(&self.text, place.clone())
+            .ask(&self.text, place.clone(), self.clock())
             .expect("there is room");
         self.disturb();
         self.reads.push_back(self.presses.len());
@@ -222,6 +252,7 @@ impl Field {
             after: self.text[place.end..].to_owned(),
             earlier,
             text_came_back: false,
+            asked_at: self.now,
             ended: Ended::Waiting,
         });
     }
@@ -326,6 +357,10 @@ impl Field {
     fn submit(&mut self) {
         let pressed = self.pressed.take().expect("a Return was pressed");
         assert!(!pressed.failed, "a failed paste drops the Return");
+        assert!(
+            !pressed.disturbed,
+            "a Return never outlives an edit, a caret move, a blur or a newer paste"
+        );
         assert!(self.queue.waiting.is_empty());
         let later: String = (0..self.presses.len())
             .skip(pressed.pastes)
@@ -376,7 +411,10 @@ fn explore(field: &Field, left: usize, path: &mut History, ends: &mut u64) {
     for event in EVENTS {
         let answers = matches!(
             event,
-            Event::SlowReadAnswers | Event::ReadFails | Event::NothingToPaste
+            Event::SlowReadAnswers
+                | Event::ReadFails
+                | Event::NothingToPaste
+                | Event::HalfTheLimitPasses
         );
         if answers && field.reads.is_empty() || event == Event::Undo && field.undo.is_empty() {
             continue;
@@ -445,11 +483,45 @@ fn a_newer_paste_takes_the_return_away_and_both_pastes_land_in_order() {
 
 #[test]
 fn only_so_many_pastes_wait_in_one_field() {
+    let now = Instant::now();
     let mut queue = PasteQueue::<()>::default();
     for _ in 0..MOST_WAITING {
-        assert!(queue.ask("", 0..0).is_some());
+        assert!(queue.ask("", 0..0, now).is_some());
     }
-    assert!(queue.ask("", 0..0).is_none());
+    assert!(queue.ask("", 0..0, now).is_none());
     queue.take(1).unwrap();
-    assert!(queue.ask("", 0..0).is_some());
+    assert!(queue.ask("", 0..0, now).is_some());
+}
+
+#[test]
+fn a_return_is_dropped_when_the_caret_leaves_and_comes_back() {
+    let mut field = Field::new(3..3);
+    for event in [
+        Event::Paste,
+        Event::Return,
+        Event::Left,
+        Event::End,
+        Event::SlowReadAnswers,
+    ] {
+        field.apply(event);
+    }
+    assert_eq!((field.text.as_str(), field.submitted), ("abcAB", 0));
+}
+
+#[test]
+fn queued_pastes_give_up_together_when_their_own_time_is_over() {
+    let mut field = Field::new(3..3);
+    for event in [
+        Event::Paste,
+        Event::Paste,
+        Event::Return,
+        Event::HalfTheLimitPasses,
+        Event::Paste,
+        Event::HalfTheLimitPasses,
+    ] {
+        field.apply(event);
+    }
+    let ended: Vec<Ended> = field.presses.iter().map(|press| press.ended).collect();
+    assert_eq!(ended, [Ended::Told, Ended::Told, Ended::Waiting]);
+    assert_eq!(field.submitted, 0);
 }

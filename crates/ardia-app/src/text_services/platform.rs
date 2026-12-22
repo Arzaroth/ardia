@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 pub fn install(cx: &mut App, coordinator: Arc<AppCoordinator>) {
     crate::text_services::install_commands(cx);
-    crate::text_services::install_paste_trouble(cx, &coordinator);
+    crate::text_services::count_failed_pastes(cx);
     if coordinator.backend() == ardia_engine::EngineBackend::Linux {
         cx.set_global(ardia_ui::primitives::text_input::EngineClipboard(
             std::rc::Rc::new(move || {

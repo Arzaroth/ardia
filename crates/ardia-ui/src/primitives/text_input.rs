@@ -1069,6 +1069,7 @@ impl TextInput {
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        self.pasting.queue.person_moved();
         cx.emit(InputEvent::Cancel);
     }
 
@@ -1242,7 +1243,8 @@ impl TextInput {
         coalesced
     }
 
-    fn break_history_typing(&mut self) {
+    fn person_moved(&mut self) {
+        self.pasting.queue.person_moved();
         self.history.break_typing();
         self.undo_open_run = None;
     }
@@ -1595,6 +1597,7 @@ impl TextInput {
         if !self.has_completion() {
             return false;
         }
+        self.pasting.queue.person_moved();
         self.inline = InlineText::None;
         self.selection = self.text.len()..self.text.len();
         cx.notify();
@@ -1602,7 +1605,7 @@ impl TextInput {
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
-        self.break_history_typing();
+        self.person_moved();
         self.inline.dismiss_completion();
         self.selection = 0..self.text.len();
         self.reversed = false;
@@ -1923,7 +1926,7 @@ impl TextInput {
                     services
                         .update_spelling_panel(self.text.get(range.clone()).unwrap_or_default());
                 }
-                self.break_history_typing();
+                self.person_moved();
                 self.selection = range;
                 self.reversed = false;
                 self.inline.dismiss_completion();
@@ -2110,7 +2113,7 @@ impl TextInput {
     }
 
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
-        self.break_history_typing();
+        self.person_moved();
         self.granularity = Step::Character;
         self.inline.dismiss_completion();
         self.viewport.goal_x = None;
@@ -2306,6 +2309,7 @@ impl TextInput {
     }
 
     fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.pasting.queue.person_moved();
         if self.wraps() {
             self.vertical(-1, false, cx);
             return;
@@ -2314,6 +2318,7 @@ impl TextInput {
     }
 
     fn move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.pasting.queue.person_moved();
         if self.wraps() {
             self.vertical(1, false, cx);
             return;
@@ -2437,7 +2442,7 @@ impl TextInput {
             2 if self.options.secure => self.select_all_text(cx),
             2 => {
                 let word = self.word_around(self.character_at(event.position));
-                self.break_history_typing();
+                self.person_moved();
                 self.pointer.drag = PointerDrag::Selecting {
                     word_anchor: Some(word.clone()),
                     position: None,
@@ -2527,7 +2532,7 @@ impl TextInput {
         self.pasting.queue.edited(insert_at..insert_at, piece.len());
         self.bump_text_revision();
         self.selection = insert_at..insert_at + piece.len();
-        self.break_history_typing();
+        self.person_moved();
         self.finish_edit(false, cx);
     }
 
@@ -2578,7 +2583,7 @@ impl TextInput {
             } else {
                 self.word_around(self.character_at(event.position))
             };
-            self.break_history_typing();
+            self.person_moved();
             self.selection = word;
             self.reversed = false;
             self.inline.dismiss_completion();
@@ -3096,7 +3101,7 @@ impl EntityInputHandler for TextInput {
         self.selection = self.range_from_utf16(&range_utf16);
         self.reversed = false;
         self.inline.dismiss_completion();
-        self.break_history_typing();
+        self.person_moved();
         cx.notify();
     }
 
@@ -5016,7 +5021,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_paste_that_cannot_land_tells_the_person_and_drops_the_return(cx: &mut TestAppContext) {
+    fn a_paste_that_cannot_land_is_reported_once_and_drops_the_return(cx: &mut TestAppContext) {
         let board = Pasteboard::install(cx);
         let (input, cx) = field(cx, false);
         let submitted = submissions(&input, cx);
@@ -5056,6 +5061,90 @@ mod tests {
             "nothing to paste is not a failure"
         );
         assert!(board.told().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_held_return_never_outlives_a_deliberate_move_even_back_to_the_same_place(
+        cx: &mut TestAppContext,
+    ) {
+        type Move = fn(&mut TextInput, &mut Window, &mut Context<TextInput>);
+        let moves: [(&str, Move); 9] = [
+            ("left and right", |i, window, cx| {
+                i.left(&Left, window, cx);
+                i.right(&Right, window, cx);
+            }),
+            ("start and end", |i, window, cx| {
+                i.home(&Home, window, cx);
+                i.end(&End, window, cx);
+            }),
+            ("select back and forth", |i, window, cx| {
+                i.select_left(&SelectLeft, window, cx);
+                i.select_right(&SelectRight, window, cx);
+            }),
+            ("select all and end", |i, window, cx| {
+                i.select_all(&SelectAll, window, cx);
+                i.end(&End, window, cx);
+            }),
+            ("end, already there", |i, window, cx| {
+                i.end(&End, window, cx);
+            }),
+            ("an input method picks the same place", |i, window, cx| {
+                i.set_selected_text_range(2..2, window, cx);
+            }),
+            ("up", |i, window, cx| i.move_up(&MoveUp, window, cx)),
+            ("down", |i, window, cx| i.move_down(&MoveDown, window, cx)),
+            ("escape", |i, window, cx| i.cancel(&Cancel, window, cx)),
+        ];
+        let board = Pasteboard::install(cx);
+        let (input, cx) = field(cx, false);
+        let submitted = submissions(&input, cx);
+        for (name, make) in moves {
+            input.update(cx, |i, cx| i.reset_text("ab", cx));
+            input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+            input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+            input.update_in(cx, |i, window, cx| make(i, window, cx));
+            board.answer(PasteRead::Text("cd".into()), cx);
+            assert_eq!(text_of(&input, cx), "abcd", "{name}");
+            assert!(
+                submitted.borrow().is_empty(),
+                "{name} takes the Return back"
+            );
+        }
+        input.update(cx, |i, cx| i.reset_text("ab", cx));
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+        board.answer(PasteRead::Text("cd".into()), cx);
+        assert_eq!(*submitted.borrow(), ["abcd"], "an untouched Return submits");
+    }
+
+    #[gpui::test]
+    fn pastes_behind_a_silent_app_give_up_ten_seconds_after_they_were_asked_for(
+        cx: &mut TestAppContext,
+    ) {
+        let board = Pasteboard::install(cx);
+        let (input, cx) = field(cx, false);
+        let submitted = submissions(&input, cx);
+        let paste = |cx: &mut VisualTestContext| {
+            input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+            cx.run_until_parked();
+        };
+        paste(cx);
+        paste(cx);
+        cx.executor().advance_clock(PASTE_GIVES_UP_AFTER / 2);
+        paste(cx);
+        input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+        cx.executor().advance_clock(PASTE_GIVES_UP_AFTER / 2);
+        cx.run_until_parked();
+        assert_eq!(
+            board.told(),
+            [PasteProblem::NoAnswer, PasteProblem::NoAnswer],
+            "both asked for first give up together"
+        );
+        cx.executor().advance_clock(PASTE_GIVES_UP_AFTER / 2);
+        cx.run_until_parked();
+        assert_eq!(board.told(), [PasteProblem::NoAnswer]);
+        assert_eq!(text_of(&input, cx), "");
+        assert!(submitted.borrow().is_empty());
     }
 
     #[gpui::test]

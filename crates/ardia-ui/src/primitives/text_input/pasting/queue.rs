@@ -1,8 +1,11 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 const MOST_WAITING: usize = 8;
+pub(in crate::primitives::text_input) const PASTE_GIVES_UP_AFTER: Duration =
+    Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::primitives::text_input) struct Seen {
@@ -21,6 +24,7 @@ struct Waiting {
     id: u64,
     place: Range<usize>,
     asked: Asked,
+    gives_up_at: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -129,7 +133,7 @@ impl<K: Copy> PasteQueue<K> {
         self.waiting.iter().any(|waiting| waiting.id == id)
     }
 
-    pub fn ask(&mut self, text: &str, place: Range<usize>) -> Option<u64> {
+    pub fn ask(&mut self, text: &str, place: Range<usize>, now: Instant) -> Option<u64> {
         self.held = None;
         if self.waiting.len() >= MOST_WAITING {
             return None;
@@ -151,8 +155,24 @@ impl<K: Copy> PasteQueue<K> {
                 text: text.into(),
                 place,
             },
+            gives_up_at: now + PASTE_GIVES_UP_AFTER,
         });
         Some(self.asked)
+    }
+
+    pub fn time_left(&self, id: u64, now: Instant) -> Duration {
+        self.waiting
+            .iter()
+            .find(|waiting| waiting.id == id)
+            .map_or(Duration::ZERO, |waiting| {
+                waiting.gives_up_at.saturating_duration_since(now)
+            })
+    }
+
+    pub fn person_moved(&mut self) {
+        if self.landing.is_none() {
+            self.held = None;
+        }
     }
 
     pub fn edited(&mut self, edit: Range<usize>, inserted: usize) {
