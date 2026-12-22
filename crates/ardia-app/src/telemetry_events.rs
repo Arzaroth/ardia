@@ -516,6 +516,7 @@ fn send_top_apps_at_launch(coordinator: &AppCoordinator) {
 }
 
 pub fn session_ending() {
+    note_still_running();
     if MARKS.lock().first_window.is_some() {
         try_send_launch(crate::counted::token().as_ref(), false);
     }

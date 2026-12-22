@@ -298,7 +298,6 @@ pub fn session_ending_captures() {
 }
 
 pub fn quit() {
-    crate::telemetry_events::note_still_running();
     crate::telemetry_snapshot::session_ending();
     crate::telemetry_events::session_ending();
     ardia_telemetry::session_ending();

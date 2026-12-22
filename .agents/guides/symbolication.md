@@ -48,8 +48,8 @@ because the other choice is sending a crash twice or sending one that belongs to
 
 - **Ardia crashes again while it reports.** Scan progress and the queued crash are saved one after the other by the same
   worker. Another save already waiting can write the progress first, so a crash within that moment loses the report.
-- **Windows, the first launch with an engine that keeps dumps apart.** Dumps count from when that launch started its
-  telemetry, so a crash before then is never read.
+- **Windows, the first launch with an engine that keeps dumps apart.** Dumps count from a moment noted
+  as telemetry starts, so a crash before then, or before the note reaches the disk, is never read.
 - **macOS, a helper that started after the last mark of a run that then died.** Nothing proves the process ID was still
   ours, so it isn't claimed.
 

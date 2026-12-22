@@ -1189,7 +1189,7 @@ fn sharing_with_no_recorded_start_counts_from_now_and_sends_no_older_crash() {
 
 #[test]
 fn on_a_mac_no_copy_sends_the_crash_of_another_copy_of_the_same_app() {
-    use ardia_telemetry::native_crash::{Owner, note_run, report_new};
+    use ardia_telemetry::native_crash::{Owner, note_run, note_still_running, report_new};
 
     let _serial = SERIAL.lock();
     let dir = tempfile::tempdir().unwrap();
@@ -1206,8 +1206,11 @@ fn on_a_mac_no_copy_sends_the_crash_of_another_copy_of_the_same_app() {
         ..Owner::default()
     };
     let started = 1_797_900_468_876;
-    note_run(&everyday, 41_140, started);
-    note_run(&second, 35_557, started);
+    let last_seen = std::time::UNIX_EPOCH + Duration::from_millis(started as u64 + 60_000);
+    for (folder, pid) in [(&everyday, 41_140), (&second, 35_557)] {
+        note_run(folder, pid, started);
+        note_still_running(folder, pid, started, last_seen);
+    }
     let page = "/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework/Versions/1/Helpers/Ardia Helper (Renderer).app/Contents/MacOS/Ardia Helper (Renderer)";
     let crash = |name: &str, path: &str, pid: u32, parent: u32| {
         let body = json!({
