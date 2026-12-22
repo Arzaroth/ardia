@@ -19,6 +19,9 @@ address, so nothing can reach the real collector. It gets a local receiver inste
 Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page process), off (sharing off gives
 none, and nothing but the anonymous daily count), later (sharing turned on after the crash gives none for it), other (another data folder never sends it).
 
+What leaves the app is judged by what the receiver gets, never by the log the app keeps: an unreadable upload, or one to
+another path, fails the case. A stand-in name server lists every host the app looks up, with sharing off and in the other cases.
+
 Prints a table and writes results.json with the checked fields only. Crash dumps, the user and the working folder are
 deleted at the end; installed packages stay. Exits 0 when all pass, 1 when one fails, 3 when a case could not be run.'
 
@@ -105,7 +108,11 @@ main() {
   driver >"$work/driver.py"
   echo "Running the cases…"
   local status=0
-  unshare --net -- bash -c 'ip link set lo up && exec "$@"' bash \
+  echo "nameserver 127.0.0.53" >"$work/resolv.conf"
+  { grep -v '^hosts:' /etc/nsswitch.conf || true; echo "hosts: files dns"; } >"$work/nsswitch.conf"
+  # shellcheck disable=SC2016
+  unshare --net --mount -- bash -ec 'mount --bind "$1" /etc/resolv.conf; mount --bind "$2" /etc/nsswitch.conf; shift 2; ip link set lo up; exec "$@"' \
+    bash "$work/resolv.conf" "$work/nsswitch.conf" \
     python3 "$work/driver.py" --launcher "$launcher" --home "$work/home" --account "$account" --version "$version" \
     --out "$out" "${pass[@]}" </dev/null || status=$?
   [ -z "${SUDO_UID:-}" ] || chown -R "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$out"
@@ -165,10 +172,32 @@ def value_of(value):
     return int(inner) if kind == "intValue" else inner
 
 
+class Names:
+    def __init__(self):
+        self.asked = set()
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.bind(("127.0.0.53", 53))
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            query, sender = self.socket.recvfrom(4096)
+            labels, at = [], 12
+            while at < len(query) and query[at]:
+                labels.append(query[at + 1:at + 1 + query[at]].decode("ascii", "replace"))
+                at += 1 + query[at]
+            self.asked.add(".".join(labels).lower())
+            self.socket.sendto(query[:2] + b"\x81\x83" + query[4:6] + bytes(6) + query[12:at + 5], sender)
+
+    def take(self):
+        asked, self.asked = sorted(self.asked), set()
+        return asked
+
+
 class Receiver:
     def __init__(self):
         self.token = "crashpage" + secrets.token_hex(8)
-        self.events, self.bodies, self.pages = [], [], 0
+        self.events, self.bodies, self.pages, self.unread = [], [], 0, 0
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -186,7 +215,12 @@ class Receiver:
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                outer.take(body)
+                try:
+                    if self.path != "/otel/v1/logs":
+                        raise ValueError("another path")
+                    outer.take(body)
+                except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
+                    outer.unread += 1
                 self.answer(b"{}", "application/json")
 
             def log_message(self, *_):
@@ -397,6 +431,7 @@ class Lab:
         return {**fields, "crash_images": images, "frames": [{key: f.get(key) for key in ("module", "image_offset", "in_app")} for f in frames], "bytes": len(json.dumps(report))}
 
     def privacy(self):
+        self.check(not self.receiver.unread, f"{self.receiver.unread} uploads couldn't be read or went to another path")
         sent = b"\n".join(self.receiver.bodies)
         for what, secret in (("the user name", options.account), ("the home folder", options.home), ("the page's address or title", self.receiver.token), ("the machine's name", socket.gethostname())):
             self.check(len(secret) < 6 or secret.encode() not in sent, f"{what} was sent")
@@ -492,12 +527,18 @@ if unknown or not wanted or options.repeat < 1:
 if [name for _, name in socket.if_nameindex()] != ["lo"]:
     raise SystemExit("refusing to run: this network namespace has more than a loopback address")
 jobs = [(name, number) for number in range(1, options.repeat + 1) for name in wanted]
-with concurrent.futures.ThreadPoolExecutor(max(1, min(len(jobs), (os.cpu_count() or 2) // 2))) as pool:
-    results = list(pool.map(lambda job: run(*job), jobs))
+names, results, hosts = Names(), [], {}
+for when, some in (("with sharing off", [j for j in jobs if j[0] == "off"]), ("in the other cases", [j for j in jobs if j[0] != "off"])):
+    if some:
+        with concurrent.futures.ThreadPoolExecutor(max(1, min(len(some), (os.cpu_count() or 2) // 2))) as pool:
+            results += pool.map(lambda job: run(*job), some)
+        hosts[when] = names.take()
 with open(os.path.join(options.out, "results.json"), "w") as file:
-    json.dump({"version": options.version, "machine": os.uname().machine, "results": results}, file, indent=2)
+    json.dump({"version": options.version, "machine": os.uname().machine, "hosts": hosts, "results": results}, file, indent=2)
 for result in results:
     print(f"{result['state']:7}  {result['case']:6} run {result['run']}  {result['seconds']:4} s  {'; '.join(result['problems'])}")
+for when, asked in hosts.items():
+    print(f"Hosts looked up {when}: {', '.join(asked) or 'none'}")
 states = {result["state"] for result in results}
 raise SystemExit(1 if "FAIL" in states else 3 if "BLOCKED" in states else 0)
 PY

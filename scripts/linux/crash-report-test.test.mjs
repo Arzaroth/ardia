@@ -56,6 +56,14 @@ server.listen()
 threading.Thread(target=control, args=(server,), daemon=True).start()
 send("app_launched")
 send("daily_active", distinct_id=state["installId"] if bug == "names-the-install-in-the-daily-count" else str(uuid.uuid4()))
+if bug == "sends-something-unreadable":
+    urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], b"\x1f\x8bnot json"))
+if bug == "uploads-elsewhere":
+    urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"].replace("/otel/v1/logs", "/upload"), b"{}"))
+try:
+    socket.getaddrinfo("updates.example.com", 443)
+except OSError:
+    pass
 if broken:
     os._exit(1)
 folders = [dumps] if bug != "reads-other-folders" else glob.glob(os.environ["HOME"] + "/*/Chromium/Ardia Crash Reports")
@@ -109,8 +117,10 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     const { status, text, results } = await runFake(t, "none", "on,abort,page,off,later,other");
     assert.equal(status, 0, text);
     assert.deepEqual(results.map(({ state }) => state), Array(6).fill("PASS"));
-    assert.equal(results[0].report.crash_signal, "SIGSEGV");
-    assert.equal(results[2].report.crash_process, "renderer");
+    const named = Object.fromEntries(results.map((result) => [result.case, result.report]));
+    assert.equal(named.on.crash_signal, "SIGSEGV");
+    assert.equal(named.page.crash_process, "renderer");
+    assert.match(text, /Hosts looked up with sharing off: updates\.example\.com\n/);
   });
 
   for (const [bug, name, problem] of [
@@ -123,6 +133,8 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["leaks-path", "on", /the home folder was sent/],
     ["sends-when-off", "off", /sent with sharing off: app_launched/],
     ["names-the-install-in-the-daily-count", "off", /the install ID was sent with sharing off/],
+    ["sends-something-unreadable", "off", /1 uploads couldn't be read|2 uploads couldn't be read/],
+    ["uploads-elsewhere", "off", /uploads couldn't be read or went to another path/],
     ["ignores-cursor", "later", /1 crash reports for a crash from before sharing/],
     ["reads-other-folders", "other", /1 crash reports from another data folder/],
   ]) {
