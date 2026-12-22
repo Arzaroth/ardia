@@ -165,6 +165,9 @@ pub fn carry_over(
         }
         _ => {}
     }
+    if book.lost_earlier_choices() {
+        return Ok(Migration::NotApproved);
+    }
     match legacy {
         LegacyApproval::NotApproved => return Ok(Migration::NotApproved),
         LegacyApproval::ScopeExpanded => {
