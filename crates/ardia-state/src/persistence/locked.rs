@@ -27,6 +27,19 @@ impl Default for LockWait {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+impl super::DataDir {
+    pub fn without_lock_waits(
+        root: impl Into<std::path::PathBuf>,
+        held: fn(&io::Error) -> bool,
+    ) -> Self {
+        let mut data = super::DataDir::new(root);
+        let pause = Arc::new(|_| {});
+        data.locks = LockWait { held, pause };
+        data
+    }
+}
+
 impl fmt::Debug for LockWait {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LockWait").finish_non_exhaustive()

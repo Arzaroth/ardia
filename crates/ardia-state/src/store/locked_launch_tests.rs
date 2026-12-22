@@ -2,6 +2,7 @@ use super::crash_tests::{
     NOW, Opened, RECOVERY, backup, edited, launch, launch_locked, saved_session, with_window,
 };
 use super::*;
+use crate::ids::ProfileId;
 use crate::persistence::lock_tests::{locks, without_waiting};
 use crate::persistence::session::{SESSION, SessionSource};
 use crate::persistence::test_support::{Folder, Refused, Trace, read_folder, record, show};
@@ -254,4 +255,137 @@ fn the_launch_after_a_locked_one_opens_the_newer_tabs_and_keeps_the_others() {
     for tab in ["older", "first", "second"] {
         assert!(kept.contains(&address(tab)), "{tab}");
     }
+}
+
+#[test]
+fn only_a_deletion_is_taken_from_the_recovery_file_and_only_for_an_older_profile() {
+    let wait = Duration::from_secs(20);
+    for made in ["before the file", "after the file", "nobody knows when"] {
+        let made_after_the_file = made == "after the file";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(SESSION), saved_session("newest")).unwrap();
+        let (store, _) = BrowserStore::open(DataDir::new(root), Default::default()).unwrap();
+        for id in ["work", "later"] {
+            store
+                .dispatch(Action::CreateProfileAs {
+                    id: ProfileId::new(id),
+                    name: "Work".into(),
+                    color: None,
+                    icon: None,
+                })
+                .unwrap();
+        }
+        assert!(store.flush(wait));
+        drop(store);
+        if made == "nobody knows when" {
+            let saved = std::fs::read_to_string(root.join(SESSION)).unwrap();
+            let without = edited(&saved, |doc| {
+                let work = doc["profiles"]["work"].as_object_mut().unwrap();
+                work.shift_remove("createdAt").unwrap();
+            });
+            std::fs::write(root.join(SESSION), without).unwrap();
+        }
+        let beside = edited(&saved_session("beside"), |doc| {
+            doc["profileDataToDelete"] =
+                json!([{"profile": "work", "data": "work", "name": "Work", "wholeFolder": true}]);
+        });
+        std::fs::write(root.join(RECOVERY), beside).unwrap();
+        let hour = Duration::from_secs(3600);
+        let written = if made_after_the_file {
+            std::time::SystemTime::now() - hour
+        } else {
+            std::time::SystemTime::now() + hour
+        };
+        let file = std::fs::File::options()
+            .write(true)
+            .open(root.join(RECOVERY));
+        file.unwrap().set_modified(written).unwrap();
+
+        let (store, _) = BrowserStore::open(DataDir::new(root), Default::default()).unwrap();
+        let state = store.snapshot();
+        let work = ProfileId::new("work");
+        assert_eq!(state.profiles.contains_key(&work), made_after_the_file);
+        assert!(state.profiles.contains_key(&ProfileId::new("later")));
+        let json = state.session_json();
+        assert!(json.contains(&address("newest")) && !json.contains(&address("beside")));
+        let retired = state.sync_retired().contains(&"work".to_owned());
+        assert_eq!(retired, !made_after_the_file);
+        let notes = usize::from(!made_after_the_file);
+        assert_eq!(state.persisted.data_to_delete.len(), notes);
+        assert!(store.flush(wait));
+        let on_disk = std::fs::read_to_string(root.join(SESSION)).unwrap();
+        let on_disk: Value = serde_json::from_str(&on_disk).unwrap();
+        let listed = on_disk["profiles"].get("work").is_some();
+        assert_eq!(listed, made_after_the_file);
+        assert_eq!(root.join(RECOVERY).exists(), made_after_the_file);
+    }
+}
+
+#[test]
+fn nothing_changes_when_a_profile_was_made() {
+    let wait = Duration::from_secs(20);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let open = || {
+        BrowserStore::open(DataDir::new(root), Default::default())
+            .unwrap()
+            .0
+    };
+    let [work, side] = ["work", "side"].map(ProfileId::new);
+    let store = open();
+    for id in [&work, &side] {
+        store
+            .dispatch(Action::CreateProfileAs {
+                id: id.clone(),
+                name: id.to_string(),
+                color: None,
+                icon: None,
+            })
+            .unwrap();
+    }
+    let made = |store: &BrowserStore| store.snapshot().profiles[&work].created_at;
+    let first = made(&store);
+    assert!(first > 0);
+    std::thread::sleep(Duration::from_millis(5));
+    let color = store.snapshot().profiles[&work].color.clone();
+    for action in [
+        Action::UpdateProfile {
+            profile: work.clone(),
+            patch: crate::actions::ProfilePatch {
+                name: Some("Renamed".into()),
+                color: Some(ardia_theme::ProfileColor::Green),
+                icon: Some(Some("symbol:star.fill".into())),
+                theme: Some(None),
+                pinned_collapsed: Some(true),
+                share_top_apps: Some(true),
+                sync_tabs: Some(true),
+                password_manager: Some(None),
+            },
+        },
+        Action::ShareProfileData {
+            profile: work.clone(),
+            with: side.clone(),
+        },
+        Action::CreateContainer {
+            profile: work.clone(),
+            name: "Bank".into(),
+            color,
+            icon: None,
+        },
+        Action::ReorderProfiles {
+            order: vec![side, work.clone()],
+        },
+    ] {
+        store.dispatch(action).unwrap();
+        assert_eq!(made(&store), first);
+    }
+    assert!(store.flush(wait));
+    drop(store);
+    assert_eq!(made(&open()), first, "after a start");
+    let session = std::fs::read_to_string(root.join(SESSION)).unwrap();
+    let backup = format!("{{\"backupAt\":{},\"session\":{session}}}", now_ms());
+    std::fs::write(root.join("session-backup-99.json"), backup).unwrap();
+    std::fs::write(root.join(SESSION), "{ cut").unwrap();
+    assert_eq!(made(&open()), first, "from a backup");
 }

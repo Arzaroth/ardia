@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-mod outlasted;
+pub(crate) mod outlasted;
 mod unchanged;
 
 pub const SESSION: &str = "session.json";

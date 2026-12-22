@@ -272,7 +272,13 @@ impl AppCoordinator {
             !note.containers.is_empty(),
             state.profiles.keys(),
         );
-        folder.said_to_stay = !note.whole_folder;
+        let in_session = self.store().data_in_the_session_left_alone(&note.profile);
+        let session_read = in_session.is_some();
+        folder.said_to_stay = !note.whole_folder || !session_read;
+        let others = in_session.into_iter().flatten();
+        folder
+            .others
+            .extend(others.map(|data| (chromium_profile_folder(&data), None)));
         let folder = folder.compare_on_disk();
         let whole = folder.deletes == DeletedData::Everything;
         let mut removals = Vec::new();
@@ -313,7 +319,8 @@ impl AppCoordinator {
             if let Some((kind, message)) = worst.message(&note.name) {
                 me.notify(kind, message);
             }
-            if !left.contains(&DataLeft::Unanswered)
+            if session_read
+                && !left.contains(&DataLeft::Unanswered)
                 && let Err(problem) = me.store().profile_data_deleted(&note)
             {
                 log::warn!("a finished profile deletion is asked for again at launch: {problem}");

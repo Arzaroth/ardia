@@ -19,6 +19,8 @@ use super::DELETE_PROFILE_DATA;
 use crate::control_scope::ControlScope;
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 
+mod locked;
+
 const WAIT: Duration = Duration::from_secs(20);
 const FOREVER: usize = usize::MAX;
 
@@ -159,6 +161,10 @@ impl Computer {
     }
 
     fn launch(&self, life: &Life) -> Run {
+        self.launch_with(self.open(), life)
+    }
+
+    fn launch_with(&self, store: Arc<BrowserStore>, life: &Life) -> Run {
         let listed = self.path("listed");
         if let Ok(folder) = std::fs::read_to_string(&listed)
             && life.step()
@@ -188,7 +194,6 @@ impl Computer {
             }
             Ok(json!({ "deleted": true }))
         });
-        let store = self.open();
         store.hold_saves();
         let app = AppCoordinator::new(store, engine.clone(), CoordinatorConfig::default());
         app.start();

@@ -60,12 +60,7 @@ pub(crate) fn locks() -> Vec<(Lock, i32)> {
 pub(crate) const HELD: fn(&io::Error) -> bool = |e| e.kind() == io::ErrorKind::PermissionDenied;
 
 pub(crate) fn without_waiting(root: &Path) -> DataDir {
-    let mut data = DataDir::new(root);
-    data.locks = LockWait {
-        held: HELD,
-        pause: Arc::new(|_| {}),
-    };
-    data
+    DataDir::without_lock_waits(root, HELD)
 }
 
 fn session(name: &str) -> String {
