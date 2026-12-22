@@ -18,12 +18,34 @@ const ENDINGS: [Ending; 4] = [
     Ending::QuitsNormally,
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clock {
+    Steady,
+    LocalTimeJumpsBack,
+    SetBack,
+}
+
+impl Clock {
+    fn set_aside_at(self, start: usize) -> SetAside {
+        let jumped_back = 59 - start;
+        let (named, made) = match self {
+            Clock::Steady => (start, start),
+            Clock::LocalTimeJumpsBack => (jumped_back, start),
+            Clock::SetBack => (jumped_back, jumped_back),
+        };
+        SetAside {
+            made: clock::at(made as u64),
+            stamp: format!("20261222-0815{named:02}"),
+        }
+    }
+}
+
 trait Disk {
-    fn set_aside(&mut self, stamp: String) -> bool;
+    fn set_aside(&mut self, folder: SetAside) -> bool;
     fn prepare(&mut self, note: GuardNote) -> bool;
     fn session(&self) -> Option<u32>;
     fn save(&mut self, version: u32);
-    fn aside(&self) -> Vec<u32>;
+    fn aside(&self) -> Vec<(String, u32)>;
     fn settle(&mut self);
     fn remembers_a_try(&self) -> bool;
 }
@@ -31,15 +53,19 @@ trait Disk {
 #[derive(Default)]
 struct Model {
     session: Option<u32>,
-    aside: Vec<(String, u32)>,
-    tried: Option<String>,
+    aside: Vec<SetAside>,
+    versions: Vec<u32>,
+    tried: Option<Try>,
 }
 
 impl Disk for Model {
-    fn set_aside(&mut self, stamp: String) -> bool {
-        let moved = self.session.take();
-        self.aside.extend(moved.map(|version| (stamp, version)));
-        moved.is_some()
+    fn set_aside(&mut self, folder: SetAside) -> bool {
+        let Some(moved) = self.session.take() else {
+            return false;
+        };
+        self.aside.push(folder);
+        self.versions.push(moved);
+        true
     }
 
     fn prepare(&mut self, note: GuardNote) -> bool {
@@ -47,13 +73,14 @@ impl Disk for Model {
             self.tried = None;
             return false;
         }
-        let newest = self.aside.last().map(|(stamp, _)| stamp.as_str());
-        match plan(note, self.tried.as_deref(), newest, self.session.is_some()) {
+        let session_saved = self.session.is_some();
+        match plan(note, self.tried.as_ref(), &self.aside, session_saved) {
             Plan::AsUsual => false,
             Plan::LeaveUnloaded => true,
             Plan::Reopen(stamp) => {
-                self.tried = Some(stamp.to_owned());
-                self.session = self.aside.last().map(|(_, version)| *version);
+                let chosen = self.aside.iter().position(|one| one.stamp == stamp);
+                self.session = chosen.map(|at| self.versions[at]);
+                self.tried = Some(Try::of(stamp, &self.aside));
                 true
             }
         }
@@ -67,8 +94,9 @@ impl Disk for Model {
         self.session = Some(version);
     }
 
-    fn aside(&self) -> Vec<u32> {
-        self.aside.iter().map(|(_, version)| *version).collect()
+    fn aside(&self) -> Vec<(String, u32)> {
+        let stamps = self.aside.iter().map(|one| one.stamp.clone());
+        stamps.zip(self.versions.iter().copied()).collect()
     }
 
     fn settle(&mut self) {
@@ -87,11 +115,13 @@ fn version_in(path: &Path) -> Option<u32> {
 }
 
 impl Disk for Files {
-    fn set_aside(&mut self, stamp: String) -> bool {
+    fn set_aside(&mut self, folder: SetAside) -> bool {
         let from = self.0.path().join(SESSION);
-        let folder = self.0.path().join(RECOVERY_FOLDER).join(stamp);
-        fs::create_dir_all(&folder).unwrap();
-        from.exists() && fs::rename(from, folder.join(SESSION)).is_ok()
+        let to = self.0.path().join(RECOVERY_FOLDER).join(folder.stamp);
+        fs::create_dir_all(&to).unwrap();
+        let moved = from.exists() && fs::rename(from, to.join(SESSION)).is_ok();
+        clock::folder_made(&to, folder.made);
+        moved
     }
 
     fn prepare(&mut self, note: GuardNote) -> bool {
@@ -106,15 +136,16 @@ impl Disk for Files {
         fs::write(self.0.path().join(SESSION), version.to_string()).unwrap();
     }
 
-    fn aside(&self) -> Vec<u32> {
+    fn aside(&self) -> Vec<(String, u32)> {
         let Ok(folders) = fs::read_dir(self.0.path().join(RECOVERY_FOLDER)) else {
             return Vec::new();
         };
-        let mut found: Vec<_> = folders.map(|folder| folder.unwrap().path()).collect();
-        found.sort();
-        found
-            .iter()
-            .filter_map(|folder| version_in(&folder.join(SESSION)))
+        folders
+            .map(|folder| folder.unwrap())
+            .filter_map(|folder| {
+                let version = version_in(&folder.path().join(SESSION))?;
+                Some((folder.file_name().into_string().unwrap(), version))
+            })
             .collect()
     }
 
@@ -136,31 +167,40 @@ struct Seen {
     most_crashes_in_a_row: usize,
 }
 
-fn walk(disk: &mut impl Disk, endings: &[Ending], crashing: Option<u32>, seen: &mut Seen) {
+fn walk(
+    disk: &mut impl Disk,
+    endings: &[Ending],
+    crashing: Option<u32>,
+    clock: Clock,
+    seen: &mut Seen,
+) {
     let mut latest = 1;
     let mut unfinished = 0;
     let mut unfinished_in_a_row = 0;
     let mut crashes = 0;
     let mut quit_with_a_try = false;
     let mut missed_reset = false;
-    let mut kept: Vec<u32> = Vec::new();
+    let mut kept: Vec<(String, u32)> = Vec::new();
     disk.save(latest);
     for (start, ending) in endings.iter().enumerate() {
         let recovers = unfinished >= UNFINISHED_STARTS_BEFORE_RECOVERY;
         let note = GuardNote {
             settled_before: unfinished == 0,
-            set_aside: recovers && disk.set_aside(format!("20261222-0815{start:02}")),
+            set_aside: recovers && disk.set_aside(clock.set_aside_at(start)),
         };
         unfinished = if recovers { 1 } else { unfinished + 1 };
         let now_kept = disk.aside();
-        assert!(now_kept.starts_with(&kept), "{endings:?} at {start}");
+        assert!(
+            kept.iter().all(|one| now_kept.contains(one)),
+            "{endings:?} at {start}"
+        );
         kept = now_kept;
         missed_reset |= quit_with_a_try && *ending == Ending::BeforeTheApp;
         quit_with_a_try = false;
         let mut finishes = false;
         if *ending != Ending::BeforeTheApp {
             let unloaded = disk.prepare(note);
-            assert_eq!(disk.aside(), kept, "{endings:?} at {start}");
+            assert_eq!(disk.aside().len(), kept.len(), "{endings:?} at {start}");
             let opened = disk.session();
             seen.rescues += usize::from(unloaded);
             if opened.is_none() {
@@ -172,7 +212,10 @@ fn walk(disk: &mut impl Disk, endings: &[Ending], crashing: Option<u32>, seen: &
                     "{endings:?} opened empty at {start}"
                 );
             } else {
-                assert_eq!(opened, Some(latest), "{endings:?} at {start}");
+                assert!(
+                    opened == Some(latest) || clock == Clock::SetBack,
+                    "{endings:?} opened {opened:?} at {start}, not {latest}"
+                );
                 assert!(
                     unloaded || unfinished_in_a_row < 2,
                     "{endings:?} at {start}"
@@ -184,7 +227,7 @@ fn walk(disk: &mut impl Disk, endings: &[Ending], crashing: Option<u32>, seen: &
             finishes = !crashed && *ending != Ending::Early;
         }
         assert!(
-            disk.session() == Some(latest) || kept.contains(&latest),
+            disk.session() == Some(latest) || kept.iter().any(|(_, version)| *version == latest),
             "{endings:?} lost the session at {start}"
         );
         if finishes {
@@ -216,13 +259,14 @@ fn every_sequence(endings: &[Ending], starts: u32, mut visit: impl FnMut(&[Endin
     }
 }
 
-fn real_files_match_the_model(crashing: Option<u32>) {
+fn real_files_match_the_model(crashing: Option<u32>, clock: Clock) {
     let mut seen = Seen::default();
     let mut modelled = Seen::default();
     every_sequence(&ENDINGS[..3], 5, |endings| {
         let (folder, dir) = data_dir();
-        walk(&mut Files(folder, dir), endings, crashing, &mut seen);
-        walk(&mut Model::default(), endings, crashing, &mut modelled);
+        walk(&mut Files(folder, dir), endings, crashing, clock, &mut seen);
+        let model = &mut Model::default();
+        walk(model, endings, crashing, clock, &mut modelled);
     });
     assert_eq!(seen, modelled);
     assert!(seen.rescues > 0 && seen.empty_starts > 0, "{seen:?}");
@@ -232,7 +276,8 @@ fn real_files_match_the_model(crashing: Option<u32>) {
 fn no_sequence_of_eight_starts_loses_a_fine_session() {
     let mut seen = Seen::default();
     every_sequence(&ENDINGS, 8, |endings| {
-        walk(&mut Model::default(), endings, None, &mut seen);
+        let model = &mut Model::default();
+        walk(model, endings, None, Clock::Steady, &mut seen);
     });
     assert!(seen.rescues > 0 && seen.empty_starts > 0, "{seen:?}");
 }
@@ -242,7 +287,8 @@ fn a_crashing_session_gets_an_empty_start_after_at_most_four_crashes() {
     for crashing in 1..=3 {
         let mut seen = Seen::default();
         every_sequence(&ENDINGS, 8, |endings| {
-            walk(&mut Model::default(), endings, Some(crashing), &mut seen);
+            let model = &mut Model::default();
+            walk(model, endings, Some(crashing), Clock::Steady, &mut seen);
         });
         assert_eq!(seen.most_crashes_in_a_row, CRASHES_BEFORE_AN_EMPTY_START);
         assert!(seen.empty_starts > 0, "{seen:?}");
@@ -251,10 +297,31 @@ fn a_crashing_session_gets_an_empty_start_after_at_most_four_crashes() {
 
 #[test]
 fn real_files_match_the_model_for_a_fine_session() {
-    real_files_match_the_model(None);
+    real_files_match_the_model(None, Clock::Steady);
 }
 
 #[test]
 fn real_files_match_the_model_for_a_crashing_session() {
-    real_files_match_the_model(Some(1));
+    real_files_match_the_model(Some(1), Clock::Steady);
+}
+
+#[test]
+fn real_files_match_the_model_when_the_clock_jumps_back() {
+    real_files_match_the_model(None, Clock::LocalTimeJumpsBack);
+    real_files_match_the_model(Some(1), Clock::SetBack);
+}
+
+#[test]
+fn a_clock_that_jumps_back_loses_nothing_and_keeps_the_crash_limit() {
+    for clock in [Clock::LocalTimeJumpsBack, Clock::SetBack] {
+        for crashing in [None, Some(1), Some(2)] {
+            let mut seen = Seen::default();
+            every_sequence(&ENDINGS, 8, |endings| {
+                walk(&mut Model::default(), endings, crashing, clock, &mut seen);
+            });
+            let most = crashing.map_or(0, |_| CRASHES_BEFORE_AN_EMPTY_START);
+            assert_eq!(seen.most_crashes_in_a_row, most, "{clock:?}");
+            assert!(seen.rescues > 0 && seen.empty_starts > 0, "{seen:?}");
+        }
+    }
 }

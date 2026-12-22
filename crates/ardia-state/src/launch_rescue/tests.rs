@@ -2,6 +2,7 @@ use super::*;
 use crate::persistence::session::{DAILY_BACKUP, SessionSource};
 use crate::state::BrowserState;
 
+mod clock;
 mod links;
 mod walk;
 

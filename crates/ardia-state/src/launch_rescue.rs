@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -41,20 +41,48 @@ enum Plan<'a> {
     Reopen(&'a str),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SetAside {
+    made: SystemTime,
+    stamp: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Try {
+    stamp: String,
+    known: Vec<String>,
+}
+
+impl Try {
+    fn of(stamp: &str, found: &[SetAside]) -> Try {
+        Try {
+            stamp: stamp.to_owned(),
+            known: found.iter().map(|one| one.stamp.clone()).collect(),
+        }
+    }
+
+    fn nothing_set_aside_since(&self, found: &[SetAside]) -> bool {
+        found.iter().all(|one| self.known.contains(&one.stamp))
+    }
+}
+
 fn plan<'a>(
     note: GuardNote,
-    tried: Option<&str>,
-    newest: Option<&'a str>,
+    tried: Option<&Try>,
+    found: &'a [SetAside],
     session_saved: bool,
 ) -> Plan<'a> {
-    let Some(newest) = newest.filter(|_| !note.settled_before) else {
-        return Plan::AsUsual;
+    let chosen = match tried {
+        _ if note.settled_before => None,
+        None => found.iter().max(),
+        Some(tried) if note.set_aside || !tried.nothing_set_aside_since(found) => None,
+        Some(tried) => found.iter().find(|one| one.stamp == tried.stamp),
     };
-    match tried {
-        Some(tried) if note.set_aside || tried != newest => Plan::AsUsual,
-        Some(_) if session_saved => Plan::LeaveUnloaded,
-        None if session_saved => Plan::AsUsual,
-        _ => Plan::Reopen(newest),
+    match chosen {
+        None => Plan::AsUsual,
+        Some(chosen) if !session_saved => Plan::Reopen(&chosen.stamp),
+        Some(_) if tried.is_some() => Plan::LeaveUnloaded,
+        Some(_) => Plan::AsUsual,
     }
 }
 
@@ -77,19 +105,28 @@ fn is_stamp(name: &str) -> bool {
         && within(13, 0, 59)
 }
 
-fn newest_set_aside(dir: &DataDir) -> Option<String> {
+fn set_aside_in(folder: &fs::DirEntry) -> Option<SetAside> {
+    let stamp = folder.file_name().into_string().ok()?;
+    let about = fs::symlink_metadata(folder.path()).ok()?;
+    let holds_a_session = fs::symlink_metadata(folder.path().join(SESSION)).is_ok();
+    (is_stamp(&stamp) && about.is_dir() && holds_a_session).then(|| SetAside {
+        made: about.modified().unwrap_or(UNIX_EPOCH),
+        stamp,
+    })
+}
+
+fn set_aside_sessions(dir: &DataDir) -> Vec<SetAside> {
     let recovery = dir.root().join(RECOVERY_FOLDER);
     if !fs::symlink_metadata(&recovery).is_ok_and(|found| found.is_dir()) {
-        return None;
+        return Vec::new();
     }
-    fs::read_dir(&recovery)
-        .ok()?
+    let Ok(folders) = fs::read_dir(&recovery) else {
+        return Vec::new();
+    };
+    folders
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| is_stamp(name))
-        .filter(|name| fs::symlink_metadata(recovery.join(name).join(SESSION)).is_ok())
-        .max()
+        .filter_map(|folder| set_aside_in(&folder))
+        .collect()
 }
 
 fn read_up_to_the_limit(path: &Path) -> io::Result<Vec<u8>> {
@@ -107,19 +144,24 @@ fn set_aside_session(dir: &DataDir, stamp: &str) -> Option<Vec<u8>> {
         .then(|| read_up_to_the_limit(&path).unwrap_or_default())
 }
 
-fn tried(dir: &DataDir) -> Option<String> {
+fn tried(dir: &DataDir) -> Option<Try> {
     match dir.read_json(TRIED, Limits::DOCUMENT) {
         Ok(None) => None,
-        Ok(Some(doc)) => Some(doc["setAside"].as_str().unwrap_or_default().to_owned()),
-        Err(_) => Some(String::new()),
+        Ok(Some(doc)) => Some(Try {
+            stamp: doc["setAside"].as_str().unwrap_or_default().to_owned(),
+            known: crate::json::strings(doc.get("known")),
+        }),
+        Err(_) => Some(Try::default()),
     }
 }
 
-fn reopen(dir: &DataDir, stamp: &str) -> Result<bool, PersistError> {
+fn reopen(dir: &DataDir, stamp: &str, found: &[SetAside]) -> Result<bool, PersistError> {
     let Some(session) = set_aside_session(dir, stamp) else {
         return Ok(false);
     };
-    dir.write_atomic(TRIED, json!({ "setAside": stamp }).to_string().as_bytes())?;
+    let Try { stamp, known } = Try::of(stamp, found);
+    let memory = json!({ "setAside": stamp, "known": known }).to_string();
+    dir.write_atomic(TRIED, memory.as_bytes())?;
     SessionFiles::new(dir.clone(), SESSION.to_owned())
         .write_session(&String::from_utf8(session).unwrap_or_default(), now_ms())
 }
@@ -151,17 +193,11 @@ fn prepare(dir: &DataDir, note: GuardNote) -> Result<bool, PersistError> {
     if note.settled_before {
         return forget_the_try(dir).map(|()| false);
     }
-    let newest = newest_set_aside(dir);
-    let tried = tried(dir);
-    match plan(
-        note,
-        tried.as_deref(),
-        newest.as_deref(),
-        dir.exists(SESSION),
-    ) {
+    let found = set_aside_sessions(dir);
+    match plan(note, tried(dir).as_ref(), &found, dir.exists(SESSION)) {
         Plan::AsUsual => Ok(false),
         Plan::LeaveUnloaded => Ok(true),
-        Plan::Reopen(stamp) => reopen(dir, stamp),
+        Plan::Reopen(stamp) => reopen(dir, stamp, &found),
     }
 }
 
