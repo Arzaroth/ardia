@@ -770,6 +770,16 @@ int main() {
         ):
             self.assertIn(entry, build)
 
+    def test_a_page_question_gets_the_keyboard_only_from_its_own_window(self):
+        source = (REPO / 'engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc').read_text()
+        notify = source[source.index('void PageQuestionKeyboard::Notify('):]
+        self.assertIn('GivePageQuestionTheKeyboard(dialog->web_contents())', notify[:notify.index('\n}\n')])
+        give = source[source.index('void GivePageQuestionTheKeyboard('):]
+        give = give[:give.index('\n  }\n')]
+        self.assertLess(give.index('X11WindowIsDescendantOf(focused, parent)'), give.index('FocusX11PageWindow('))
+        self.assertIn('BackgroundInstance()', give)
+        self.assertIn('PageQuestionKeyboard page_question_keyboard_;', source)
+
     def test_closing_a_tab_runs_unload_handlers_without_prompt_and_wires_deadline_delete(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
 

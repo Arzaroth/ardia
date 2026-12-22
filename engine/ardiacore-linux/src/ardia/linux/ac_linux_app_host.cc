@@ -135,6 +135,7 @@
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/find_in_page/find_types.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/prefs/pref_service.h"
@@ -518,6 +519,11 @@ class AppReply {
 class PageShortcutHandler : public ui::EventHandler {
  public:
   void OnKeyEvent(ui::KeyEvent* event) override;
+};
+
+class PageQuestionKeyboard : public javascript_dialogs::AppModalDialogObserver {
+ public:
+  void Notify(javascript_dialogs::AppModalDialogController* dialog) override;
 };
 
 class LinuxAppHost : public BrowserCollectionObserver,
@@ -2734,6 +2740,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
+  void GivePageQuestionTheKeyboard(content::WebContents* contents) {
+    auto hosted = hosted_.find(BrowserOf(contents));
+    if (hosted == hosted_.end() || !IsRunningOnX11() || BackgroundInstance()) {
+      return;
+    }
+    const uint32_t focused = FocusedX11Window();
+    const uint32_t parent = static_cast<uint32_t>(hosted->second.parent);
+    if (focused != 0 &&
+        (focused == parent || X11WindowIsDescendantOf(focused, parent))) {
+      FocusX11PageWindow(X11WindowOf(hosted->first));
+    }
+  }
+
   void NativeViewOp(content::WebContents* contents,
                     const base::DictValue& args,
                     ardia::desktop::DesktopTabCallReply reply) {
@@ -3631,6 +3650,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::map<uint64_t, std::string> keyboard_wanted_;
   linux_app::ExtensionWindows extension_windows_{*this};
   PageShortcutHandler page_shortcuts_;
+  PageQuestionKeyboard page_question_keyboard_;
   bool page_shortcuts_watched_ = false;
   std::optional<AppReply> page_watch_;
   linux_app::PageNotices page_notices_;
@@ -3664,6 +3684,11 @@ class LinuxDeletionHost : public ardia::ProfileDeletionHost {
     TheHost().ForgetProfile(profile);
   }
 };
+
+void PageQuestionKeyboard::Notify(
+    javascript_dialogs::AppModalDialogController* dialog) {
+  TheHost().GivePageQuestionTheKeyboard(dialog->web_contents());
+}
 
 void PageShortcutHandler::OnKeyEvent(ui::KeyEvent* event) {
   TheHost().OfferPageShortcut(event);
