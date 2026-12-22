@@ -209,6 +209,16 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
             .expect("a notice is shown")
     };
     platform::after_launch(&app);
+    let shown = app.store().snapshot();
+    assert!(
+        shown
+            .window_order
+            .iter()
+            .filter_map(|id| shown.window(id.as_str()))
+            .all(|window| window.chrome.toasts.is_empty()),
+        "it waits until a window is on screen"
+    );
+    app.window_became_visible();
     let failed = latest();
     assert_eq!(
         failed.message,
@@ -217,6 +227,10 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
     assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
     platform::after_launch(&app);
     assert_eq!(latest().id, failed.id, "it is told once");
+    assert!(
+        failed.expires_at.unwrap() - failed.created_at >= 10_000,
+        "it is still there once Ardia's window has opened and been looked at"
+    );
 
     let updates = data.path().join("Updates");
     std::fs::create_dir(&updates).unwrap();
