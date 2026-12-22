@@ -176,10 +176,9 @@ impl HostLink {
                 while let Ok(more) = receiver.try_recv() {
                     topics |= more;
                 }
-                if view
-                    .update_in(cx, |view, window, cx| on_change(view, topics, window, cx))
-                    .is_err()
-                {
+                if !crate::store_link::deliver(&view, cx, |view, window, cx| {
+                    on_change(view, topics, window, cx)
+                }) {
                     break;
                 }
             }
