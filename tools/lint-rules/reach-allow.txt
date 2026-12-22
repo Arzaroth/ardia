@@ -274,8 +274,8 @@ crates/ardia-state/src/downloads/windows.rs::opened from without_following open 
 crates/ardia-state/src/ntp_extras.rs::inspect_release_notes from inspect_ntp_extras read_versioned the new tab page records, only when nothing loaded them at launch (#13501)
 crates/ardia-state/src/ntp_extras.rs::load_check_in from ntp_extras_with_release_notes load_onboarding the new tab page records, only when nothing loaded them at launch (#13501)
 crates/ardia-state/src/ntp_extras.rs::load_telemetry_doc from load_telemetry read_versioned the new tab page records, only when nothing loaded them at launch (#13501)
+crates/ardia-sync/src/engine_thread.rs::shutdown_by from crates/ardia-app/src/sync_engine/ui_bridge.rs::shutdown_saving_choices_by sleep at quit, saves sync's state; the deadline doesn't cover the disk flush (#13501)
 crates/ardia-sync/src/host.rs::answer_unless_quitting from on_main recv_timeout only reached through the edit closure of queue_setting_edit, which runs on the sync settings thread
-crates/ardia-sync/src/lib.rs::shutdown_by from crates/ardia-app/src/sync_engine/ui_bridge.rs::shutdown_saving_choices_by sleep at quit, saves sync's state; the deadline doesn't cover the disk flush (#13501)
 crates/ardia-sync/src/store/migrate.rs::archived_input_matches from verified_torn_stub list+read_regular opens, migrates and saves the sync store when a choice can't wait for the sync engine: while quitting, or when its thread can't start (#13501)
 crates/ardia-sync/src/store/migrate.rs::check_absent_legacy_profile from crates/ardia-sync/src/choices.rs::write_unmigrated read opens, migrates and saves the sync store when a choice can't wait for the sync engine: while quitting, or when its thread can't start (#13501)
 crates/ardia-sync/src/store/migrate.rs::committed_marker from consumed read at quit, saves sync's state; the deadline doesn't cover the disk flush (#13501)
