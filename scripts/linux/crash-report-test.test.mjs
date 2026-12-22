@@ -21,7 +21,7 @@ def crash(number, _):
         open(f"{dumps}/{'renderer' if page else 'browser'}-{signal.Signals(number).name}-{uuid.uuid4()}.dmp", "w").close()
     signal.signal(number, signal.SIG_DFL)
     os.kill(os.getpid(), number)
-for number in (signal.SIGSEGV, signal.SIGABRT):
+for number in (signal.SIGSEGV, signal.SIGABRT, signal.SIGTRAP):
     signal.signal(number, crash)
 signal.signal(signal.SIGTERM, lambda *_: (bug in ("dump-on-quit", "breaks-after-a-quit") and open(f"{dumps}/browser-SIGTERM-quit.dmp", "w").close(), os._exit(0)))
 def pause():
@@ -40,6 +40,24 @@ def send(event, **more):
 os.makedirs(data + "/Telemetry/local", exist_ok=True)
 with open(data + "/Telemetry/local/today.jsonl", "a") as log:
     log.write(json.dumps({"at": 1, "sent": state["sharing"], "event": "app_launched"}, separators=(",", ":")) + "\n")
+pages = []
+def devtools(server):
+    while True:
+        client = server.accept()[0]
+        path = client.recv(4096).split()[1].decode()
+        if path == "/json/list":
+            body = json.dumps([{"type": "page", "url": url, "webSocketDebuggerUrl": f"ws://127.0.0.1/devtools/page/{number}"} for number, (url, _) in enumerate(pages)]).encode()
+            client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+        else:
+            client.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            if b"Page.crash" in client.recv(4096):
+                child = pages[int(path.split("/")[-1])][1]
+                child.send_signal(signal.SIGTRAP)
+                child.wait()
+        client.close()
+for argument in sys.argv:
+    if argument.startswith("--remote-debugging-port="):
+        threading.Thread(target=devtools, args=(socket.create_server(("127.0.0.1", int(argument.split("=")[1]))),), daemon=True).start()
 def control(server):
     while True:
         client = server.accept()[0]
@@ -47,7 +65,7 @@ def control(server):
             asked = json.loads(line)
             if asked["method"] == "new_tab":
                 urllib.request.urlopen(asked["params"]["url"]).read()
-                subprocess.Popen([sys.executable, os.path.abspath(__file__), "--type=renderer", asked["params"]["url"]])
+                pages.append((asked["params"]["url"], subprocess.Popen([sys.executable, os.path.abspath(__file__), "--type=renderer", asked["params"]["url"]])))
             client.sendall((json.dumps({"id": asked["id"], "result": {}}) + "\n").encode())
 if os.path.exists(data + "/ArdiaControl.sock"):
     os.unlink(data + "/ArdiaControl.sock")
@@ -130,6 +148,7 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["sends-twice", "on", /2 crash reports after the next start/],
     ["forgets", "on", /2 crash reports after a third start/],
     ["no-dump", "on", /0 dumps after SIGSEGV/],
+    ["no-dump", "page", /0 dumps after the page crashed/],
     ["dump-on-quit", "on", /a normal quit left a crash dump/],
     ["breaks-after-a-quit", "on", /a normal quit left a crash dump; the browser process wasn't running/],
     ["wrong-version", "on", /crashed version 0\.0\.1/],

@@ -16,7 +16,7 @@ keyring, in a network namespace that has only a loopback address, so nothing can
   --repeat N     runs of each case (default 2)        --settle SECS  how long "no report" is watched (default 60)
   --cases A,B    only these cases                     --no-install   skip apt
 
-Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page process), off (sharing off gives
+Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page crashes itself), off (sharing off gives
 none, and nothing but the anonymous daily count), later (sharing turned on after the crash gives none for it), other (another data folder never sends it).
 
 What leaves the app is judged by what the receiver gets, never by the log the app keeps: an unreadable upload, or any request to
@@ -121,7 +121,7 @@ main() {
 
 driver() {
   cat <<'PY'
-import argparse, collections, concurrent.futures, http.server, json, os, pwd, re, secrets, signal, socket, subprocess, threading, time, uuid
+import argparse, base64, collections, concurrent.futures, http.server, json, os, pwd, re, secrets, signal, socket, subprocess, threading, time, urllib.parse, urllib.request, uuid
 
 parser = argparse.ArgumentParser()
 for name in ("launcher", "home", "account", "version", "out"):
@@ -150,6 +150,7 @@ for number, (method, params) in enumerate([("hello", {"protocol": 4}), ("new_tab
         sys.exit(1)
 """
 
+FAULTS = (signal.SIGSEGV, signal.SIGTRAP, signal.SIGILL)
 UNLOCKED = """
 if command -v gnome-keyring-daemon >/dev/null; then
   printf throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null || exit 70
@@ -177,6 +178,32 @@ def wait_for(ready, seconds, what=None):
 def value_of(value):
     kind, inner = next(iter(value.items()))
     return int(inner) if kind == "intValue" else inner
+
+
+def free_port():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return server.getsockname()[1]
+
+
+def crash_page(port, token):
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as listed:
+        page = next((target for target in json.load(listed) if token in target.get("url", "") and target.get("type") == "page"), None)
+    if not page:
+        raise Blocked("DevTools doesn't list the test page")
+    path = urllib.parse.urlsplit(page["webSocketDebuggerUrl"]).path
+    ask = json.dumps({"id": 1, "method": "Page.crash"}).encode()
+    with socket.create_connection(("127.0.0.1", port), 10) as devtools:
+        devtools.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {base64.b64encode(secrets.token_bytes(16)).decode()}\r\n\r\n".encode())
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            more = devtools.recv(4096)
+            if not more:
+                break
+            answer += more
+        if b" 101 " not in answer.split(b"\r\n")[0]:
+            raise Blocked("DevTools refused the connection")
+        devtools.sendall(bytes([0x81, 0x80 | len(ask)]) + bytes(4) + ask)
+        time.sleep(2)
 
 
 class Names:
@@ -268,7 +295,7 @@ def processes():
 
 
 class App:
-    def __init__(self, lab, folder):
+    def __init__(self, lab, folder, *switches):
         self.lab, self.folder = lab, folder
         env = {
             "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": lab.home, "USER": options.account, "LOGNAME": options.account,
@@ -276,7 +303,7 @@ class App:
             "XDG_CACHE_HOME": f"{lab.home}/cache", "XDG_SESSION_TYPE": "x11", "DISPLAY": lab.display, "ARDIA_BACKGROUND": "1",
             "ARDIA_DATA_DIR": folder, "ARDIA_TEST_TELEMETRY_ENDPOINT": f"http://127.0.0.1:{lab.receiver.port}/otel/v1/logs",
         }
-        command = ["dbus-run-session", "--", "bash", "-c", UNLOCKED, "unlocked", options.launcher, "--no-onboarding", "--ozone-platform=x11"]
+        command = ["dbus-run-session", "--", "bash", "-c", UNLOCKED, "unlocked", options.launcher, "--no-onboarding", "--ozone-platform=x11", *switches]
         self.child = lab.spawn(command, env)
 
     def tree(self):
@@ -380,7 +407,9 @@ class Lab:
 
     def start(self, path, page=False):
         seen = len(self.receiver.named("app_launched"))
-        app = App(self, path)
+        port = free_port() if page else None
+        app = App(self, path, *([f"--remote-debugging-port={port}"] if page else []))
+        app.devtools = port
         wait_for(lambda: len(self.receiver.named("app_launched")) > seen, options.patience, "the receiver didn't hear the app start")
         if page:
             control = f"{path}/ArdiaControl.sock"
@@ -422,16 +451,16 @@ class Lab:
         ids = collections.Counter(event.get("uuid") for event in self.receiver.crashes())
         self.check(len(ids) == count, f"{len(ids)} crash reports {when}, expected {count}")
 
-    def judge(self, process, number):
+    def judge(self, process, *numbers):
         reports = self.receiver.crashes()
         if not reports:
             return None
         report = reports[0]
         frames = [frame for entry in json.loads(report.get("$exception_list") or "[]") for frame in entry.get("stacktrace", {}).get("frames", [])]
         images = json.loads(report.get("crash_images") or "[]")
-        name = signal.Signals(number).name
+        names = [signal.Signals(number).name for number in numbers]
         self.check(report.get("crash_process") == process, f"process {report.get('crash_process')}, expected {process}")
-        self.check(name in str(report.get("crash_signal")), f"signal {report.get('crash_signal')}, expected {name}")
+        self.check(any(name in str(report.get("crash_signal")) for name in names), f"signal {report.get('crash_signal')}, expected {' or '.join(names)}")
         crashed = report.get("crashed_version")
         self.check(crashed == options.version or (process != "browser" and not crashed), f"crashed version {crashed}, expected {options.version}")
         self.check(len(frames) >= 3, f"only {len(frames)} frames")
@@ -471,15 +500,16 @@ def case_on(lab, number=signal.SIGSEGV):
 def case_page(lab):
     path = lab.folder("a", True)
     app = lab.start(path, page=True)
-    browser, before = app.browser(), lab.dumps(path)
-    os.kill(app.page_processes()[0], signal.SIGSEGV)
+    browser, before, pages = app.browser(), lab.dumps(path), set(app.page_processes())
+    crash_page(app.devtools, lab.receiver.token)
+    lab.check(wait_for(lambda: pages - set(app.page_processes()), 15), "the page's process didn't end")
     made = wait_for(lambda: lab.dumps(path) - before, 15) or 0
     lab.check(made == 1, f"{made} dumps after the page crashed, expected 1")
     lab.check(app.browser() == browser, "the browser went down with its page")
     lab.quit(app)
     lab.start(path)
     lab.expect(1, "after the next start")
-    return lab.judge("renderer", signal.SIGSEGV)
+    return lab.judge("renderer", *FAULTS)
 
 
 def case_off(lab):
