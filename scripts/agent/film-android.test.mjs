@@ -101,7 +101,7 @@ if "screenrecord --size" in said:
     deadline = time.monotonic() + (0.3 if answers.get("recorder") == "short" else 20)
     while time.monotonic() < deadline and not (here / "stopped").exists(): time.sleep(0.01)
     if answers.get("recorder") != "silent": (here / "device.mp4").write_text("this side's recording")
-    (here / "recording").unlink(); sys.exit(0)
+    (here / "recording").unlink(); sys.exit(3 if answers.get("recorder") == "failing" else 0)
 if said.startswith("pull"):
     if not (here / "device.mp4").exists(): sys.exit(1)
     pathlib.Path(sys.argv[-1]).write_text((here / "device.mp4").read_text()); sys.exit(0)
@@ -154,6 +154,7 @@ test("a recording that never starts or ends early fails, and the other side's is
   const silent = filmed(t, { recorder: "silent" });
   assert.match(silent.problems[0], /the recording couldn't be collected/);
   assert.equal(silent.recording, null);
+  assert.deepEqual(filmed(t, { recorder: "failing" }).problems, ["the recorder failed with exit code 3"]);
   const short = filmed(t, { recorder: "short", steps: [["wait", "1"], ["launch", ""]] });
   assert.match(short.problems[0], /wait 1: the recording ended before this step did/);
   assert.equal(plan(t, "wait 100\nwait 70\nlaunch").status, 2);
@@ -173,4 +174,16 @@ test("the before side is filmed even when it lacks a setting or can't be prepare
   const crashed = { "am instrument": [0, "Process crashed."] };
   assert.equal(filmed(t, { side: "before", replies: crashed }).recording, "this side's recording");
   assert.equal(filmed(t, { side: "after", replies: crashed }).recording, null);
+  const refused = { install: [1, "no space left"] };
+  const before = filmed(t, { side: "before", replies: refused });
+  assert.match(before.problems[0], /couldn't be prepared: .*no space left/);
+  assert.equal(before.recording, "this side's recording");
+  assert.equal(filmed(t, { side: "after", replies: refused }).recording, null);
+});
+
+test("an unreadable crash log doesn't hide the step that failed", (t) => {
+  const { problems } = filmed(t, { steps: [["absent", "Example"]], replies: { "logcat -d -b crash": [1, "no log"] } });
+  assert.equal(problems.length, 2);
+  assert.match(problems[0], /absent Example: .* is on screen/);
+  assert.match(problems[1], /the crash log couldn't be read/);
 });

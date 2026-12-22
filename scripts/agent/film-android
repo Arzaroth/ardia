@@ -288,23 +288,28 @@ def record(device, side, steps):
             break
     device.shell("pkill -INT screenrecord", may_fail=True)
     try:
-        recorder.wait(timeout=30)
+        ended = recorder.wait(timeout=30)
+        if ended:
+            problems.append(f"the recorder failed with exit code {ended}")
         device.adb("pull", "/sdcard/film.mp4", str(OUT / f"{side}.mp4"), limit=120)
     except (subprocess.TimeoutExpired, DeviceError) as error:
         recorder.kill()
         problems.append(f"the recording couldn't be collected: {error}")
-    crash = crash_of_app(device.shell("logcat -d -b crash"))
-    if crash:
-        problems.append(f"crashed: {crash}")
-    return problems
+    try:
+        crash = crash_of_app(device.shell("logcat -d -b crash"))
+    except DeviceError as error:
+        return [*problems, f"the crash log couldn't be read: {error}"]
+    return [*problems, f"crashed: {crash}"] if crash else problems
 
 
 def film(device, side, apks, settings, steps):
-    problems = []
     try:
-        problems += prepare_app(device, side, apks, settings)
-        if side == "after" and problems:
-            return problems
+        problems = prepare_app(device, side, apks, settings)
+    except DeviceError as error:
+        problems = [f"the app couldn't be prepared: {error}"]
+    if side == "after" and problems:
+        return problems
+    try:
         return problems + record(device, side, steps)
     except DeviceError as error:
         return [*problems, str(error)]
