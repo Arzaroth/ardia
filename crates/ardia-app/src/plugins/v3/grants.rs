@@ -164,21 +164,23 @@ impl GrantBook {
 
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join(GRANTS_FOLDER).join(GRANTS_FILE);
-        let book = GrantBook {
+        let loaded = OnceCell::new();
+        match Loaded::read(&path) {
+            Ok(read) => {
+                if read.damaged_on_disk {
+                    log::warn!(target: "ardia_app::plugins::v3", "plugin access was damaged, so every plugin stays off until it's turned on again");
+                }
+                loaded.get_or_init(|| read);
+            }
+            Err(problem) => log::warn!(target: "ardia_app::plugins::v3", "{problem}"),
+        }
+        GrantBook {
             path: Some(path),
-            loaded: OnceCell::new(),
+            loaded,
             landed: 0,
             #[cfg(test)]
             reads_to_refuse: Default::default(),
-        };
-        match book.loaded() {
-            Ok(loaded) if loaded.damaged_on_disk => {
-                log::warn!(target: "ardia_app::plugins::v3", "plugin access was damaged, so every plugin stays off until it's turned on again");
-            }
-            Ok(_) => {}
-            Err(problem) => log::warn!(target: "ardia_app::plugins::v3", "{problem}"),
         }
-        book
     }
 
     fn loaded(&self) -> Result<&Loaded, String> {
@@ -204,6 +206,12 @@ impl GrantBook {
             .ok_or_else(|| "Ardia couldn't read plugin access".to_owned())
     }
 
+    pub fn retry_failed_read(&self) {
+        if let Err(problem) = self.loaded() {
+            log::warn!(target: "ardia_app::plugins::v3", "{problem}");
+        }
+    }
+
     pub fn lost_earlier_choices(&self) -> bool {
         self.loaded().map_or(true, |loaded| loaded.damaged_on_disk)
             || self
@@ -217,7 +225,7 @@ impl GrantBook {
     }
 
     pub fn get(&self, id: &str) -> Option<&Grants> {
-        self.loaded().ok()?.plugins.get(id)
+        self.loaded.get()?.plugins.get(id)
     }
 
     pub fn set(
@@ -798,6 +806,8 @@ mod tests {
         assert_eq!(book.landed(), 0);
         std::fs::remove_dir(&file).unwrap();
         std::fs::rename(&away, &file).unwrap();
+        assert!(book.get("p").is_none(), "a lookup never reads the file");
+        book.retry_failed_read();
         assert!(book.get("p").unwrap().is_enabled());
         assert!(!book.lost_earlier_choices());
         book.turn_on_with_access(&other).unwrap();
