@@ -5268,6 +5268,12 @@ test("only a worker asks a folder watcher whether it is live, because the answer
   assert.match(functionBody(sync, "start_with"), /\bserve\([^;]*\bengine\.note_folder_changed_paths\(&\[\]\)/, "start_with hands serve the engine's own look at the folder, so a change made before the watch was live isn't missed");
 });
 
+test("quit hands the theme's folder watcher over instead of waiting for it", () => {
+  const theme = [`${app}/config_theme.rs`, `${app}/config_theme/watching.rs`].map((path) => production(read(path))).join("\n");
+  assert.match(theme, /\bwatcher\.stop_by\(/, "the theme stops its watcher with stop_by");
+  assert.doesNotMatch(theme, /\bwatcher\.(?:stop|flush)\(\)/, "stop() waits for the change being handled, so use FolderWatcher::stop_by with a deadline");
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(
@@ -6331,4 +6337,19 @@ test("X11 pointer icons are read from disk by a worker, never inside mouse handl
   assert.match(functionBody(client, "restore_cursor_after_hide"), /PointerIcons::Loading\) \{\s*self\.cursor_styles\.insert\(hidden_window, style\);\s*self\.show_cursor\(hidden_window, x11rb::NONE\);/, "a pointer hidden while typing comes back even before the shapes are loaded");
   assert.match(client, /if \*current_style != style \{\s*state\.cursor_styles\.insert\(window\.x_window, style\);\s*if let Some\(cursor\) = state\.get_cursor_icon\(style\)/, "a blocked window remembers its arrow even before the shapes are loaded");
   assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
+});
+
+const writesStateUnchecked = /\bstore(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
+
+test("shipped code changes the browser state from the state it read, never over a newer one (#14053)", () => {
+  const found = [state, sync, app, ui].flatMap((dir) => rust(dir))
+    .filter((path) => !/(?:regressions|_invariants)\.rs$/.test(path))
+    .flatMap((path) => (production(read(path)).match(writesStateUnchecked) ?? []).map(() => path));
+  assert.deepEqual(found, [], "use BrowserStore::edit: replace and replace_settled drop whatever changed since the read");
+  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);"]) {
+    assert.equal(call.match(writesStateUnchecked)?.length, 1, call);
+  }
+  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
+    assert.equal(call.match(writesStateUnchecked), null, call);
+  }
 });
