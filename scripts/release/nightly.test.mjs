@@ -122,7 +122,7 @@ const STATES = {
   "preflight.mjs refuses the bump": [{ ...fresh, files: {}, preflight: { status: 1, stderr: "FAIL  the build number (170) must be above" } }, 1, /blocked +notes and bump +FAIL {2}the build number/],
   "the bump PR can be opened": [{ ...fresh, files: {} }, 0, /next +bump PR/],
   "the bump PR is open": [{ ...fresh, pulls: [{ number: 12, ref: `release/prep-${V5}` }] }, 75, /waiting +bump PR +PR #12/],
-  "main's GPUI run is going": [{ gpui: { id: 5, status: "in_progress", sha: OLD } }, 75, /waiting +main's checks +main's GPUI run for bbbbbbbbbb hasn't finished\. The next merge can cancel it.*\n.*\nRun: scripts\/agent\/ci-status --run 5 --wait/],
+  "main's GPUI run is going": [{ gpui: { id: 5, status: "in_progress", sha: OLD } }, 75, /waiting +main's checks +main's GPUI run for bbbbbbbbbb hasn't finished\. A merge that changes the app starts this wait again.*\n.*\nRun: scripts\/agent\/ci-status --run 5 --wait/],
   "other checks are running": [{ plan: redPlan(`the port commit ${MAIN} still has checks running: in_progress null kani;`) }, 75, /waiting +main's checks .*kani/],
   "a check failed": [{ plan: redPlan(`the port commit ${MAIN} has failed checks: completed failure lint;`) }, 1, /blocked +main's checks .*failure lint/],
   "the checkout isn't at main": [{ head: OLD }, 1, /blocked +main's checks[\s\S]*Run: git checkout --detach a{40}/],

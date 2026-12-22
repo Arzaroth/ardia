@@ -173,7 +173,7 @@ async function survey(io, wanted, issue) {
   async function refused(name, from = "") {
     if (local("git", "rev-parse", "HEAD") !== main) return end(name, "blocked", "the checks read this checkout, which isn't at main's newest commit", { run: ["git", "checkout", "--detach", main] });
     const [gpui] = from ? [] : await github(`${API}/actions/workflows/gpui.yml/runs?branch=main&event=push&per_page=1`, ".workflow_runs[] | {id, status, sha: .head_sha}");
-    if (gpui && live(gpui)) return end(name, "waiting", `main's GPUI run for ${gpui.sha.slice(0, 10)} hasn't finished. The next merge can cancel it, so hold merges until it passes`, watch(gpui));
+    if (gpui && live(gpui)) return end(name, "waiting", `main's GPUI run for ${gpui.sha.slice(0, 10)} hasn't finished. A merge that changes the app starts this wait again, so hold merges`, watch(gpui));
     const script = planScript(io.readFile(".github/workflows/release.yml"));
     const env = { VERSION: version, DRY_RUN: String(!from), FROM_RUN: String(from), GPUI_REF: "", IPHONE: "false", LINUX_REQUESTED: "true", WINDOWS_REQUESTED: "true", GITHUB_REPOSITORY: REPO, GITHUB_SHA: main, RELEASE_PREFLIGHT_WAIT_BUDGET: "0" };
     const problem = await retried(() => {
