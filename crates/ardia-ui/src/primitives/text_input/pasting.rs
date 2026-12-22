@@ -119,7 +119,13 @@ impl TextInput {
     }
 
     fn settled_read(answer: Option<PasteRead>, cx: &mut App) -> PasteRead {
-        answer.unwrap_or_else(|| clipboard_text(cx).map_or(PasteRead::Nothing, read_text))
+        match answer {
+            Some(read) => read,
+            None if cx.has_global::<EngineClipboard>() => {
+                clipboard_text(cx).map_or(PasteRead::Nothing, read_text)
+            }
+            None => PasteRead::Nothing,
+        }
     }
 
     fn next_reading(&mut self) -> Option<(u64, Reading)> {
