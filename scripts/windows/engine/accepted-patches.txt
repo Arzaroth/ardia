@@ -118,6 +118,7 @@ chromium-lean-mode-loader-hook.patch
 chromium-ardia-container-partitions.patch
 chromium-adaptive-dark-web-content.patch
 chromium-hidden-document-pip-focus.patch
+chromium-pip-document-observer-ends-with-its-window.patch
 chromium-extension-tab-opener.patch
 chromium-user-script-listener-per-profile.patch
 chromium-hidden-window-navigate.patch
@@ -126,7 +127,10 @@ chromium-lazy-subframe-input-hook.patch
 chromium-link-to-copy.patch
 chromium-blink-memory-monitor-off.patch
 chromium-selector-token-collector-fast-path.patch
+chromium-html-fastpath-character-references.patch
 chromium-viz-compositor-hang-watchdog.patch
+chromium-regexp-interpreter-fallback.patch
+chromium-console-flood-limit.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch
@@ -149,3 +153,4 @@ chromium-win-renderer-efficiency.patch
 chromium-win-app-user-model-id.patch
 chromium-win-companion-fullscreen.patch
 chromium-win-hot-cold-split.patch
+chromium-win-cancelled-sign-out.patch
