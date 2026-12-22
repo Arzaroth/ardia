@@ -593,8 +593,7 @@ fn a_page_sync_opens_a_window_for_passes_the_same_rules_held_or_not() {
             f.settings(SettingsPatch::new().set("newTabUrl", home));
             let first = f.app.store().snapshot().window_order[0].clone();
             if held {
-                let tab = Some(f.active_tab());
-                f.app.held_windows.lock().insert(first, tab);
+                f.app.held_windows.lock().insert(first);
             }
             let sent = f.app.dispatch_from_sync(Action::OpenWindow {
                 kind: WindowKind::Main,

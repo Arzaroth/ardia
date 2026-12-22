@@ -42,7 +42,7 @@ impl AppCoordinator {
             | Action::ShareProfileData { .. } => Intent::of(&action, self),
             _ => Intent::None,
         };
-        match self.store.dispatch(action) {
+        match self.dispatch_to_store(action) {
             Ok(outcome) => {
                 self.prune_reloads();
                 self.cancel_ended_downloads(&outcome);

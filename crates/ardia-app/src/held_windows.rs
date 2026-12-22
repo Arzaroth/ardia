@@ -1,15 +1,15 @@
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ardia_state::actions::{ActionError, Outcome};
-use ardia_state::{Action, BrowserState, ProfileId, TabId, WindowId};
+use ardia_state::{Action, BrowserState, ProfileId, WindowId};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::launch_open::LaunchWindow;
 
-pub(crate) type HeldWindows = parking_lot::Mutex<HashMap<WindowId, Option<TabId>>>;
+pub(crate) type HeldWindows = parking_lot::Mutex<HashSet<WindowId>>;
 
 thread_local! {
     static FROM_SYNC: Cell<bool> = const { Cell::new(false) };
@@ -19,13 +19,13 @@ pub(crate) fn at_launch(launch: Option<LaunchWindow>, state: &BrowserState) -> H
     let regular = state.windows.values().filter(|w| w.kind.is_saved());
     let held = regular
         .filter(|_| launch == Some(LaunchWindow::Private))
-        .map(|w| (w.id.clone(), w.active_tab().cloned()));
+        .map(|w| w.id.clone());
     HeldWindows::new(held.collect())
 }
 
 impl AppCoordinator {
     pub(crate) fn holds_window(&self, window: &WindowId) -> bool {
-        self.held_windows.lock().contains_key(window)
+        self.held_windows.lock().contains(window)
     }
 
     pub(crate) fn holds_windows(&self) -> bool {
@@ -39,9 +39,9 @@ impl AppCoordinator {
             return state;
         }
         let mut shown = (*state).clone();
-        Arc::make_mut(&mut shown.windows).retain(|id, _| !held.contains_key(id));
-        Arc::make_mut(&mut shown.window_order).retain(|id| !held.contains_key(id));
-        Arc::make_mut(&mut shown.focus_order).retain(|id| !held.contains_key(id));
+        Arc::make_mut(&mut shown.windows).retain(|id, _| !held.contains(id));
+        Arc::make_mut(&mut shown.window_order).retain(|id| !held.contains(id));
+        Arc::make_mut(&mut shown.focus_order).retain(|id| !held.contains(id));
         Arc::new(shown)
     }
 
@@ -85,18 +85,8 @@ impl AppCoordinator {
         if !self.holds_windows() {
             return;
         }
-        let state = self.store().snapshot();
         let shown = self.shown_state();
-        let opened = shown.windows.values().any(|w| w.kind.is_saved());
-        let switched = self.held_windows.lock().iter().any(|(window, at_launch)| {
-            state.window(window.as_str()).is_some_and(|w| {
-                let still_open = at_launch
-                    .as_ref()
-                    .is_some_and(|t| state.tabs.contains_key(t));
-                still_open && w.active_tab() != at_launch.as_ref()
-            })
-        });
-        if opened || switched {
+        if shown.windows.values().any(|w| w.kind.is_saved()) {
             self.show_held_windows();
         }
     }
@@ -141,26 +131,46 @@ impl AppCoordinator {
     }
 
     pub(crate) fn dispatch_to_store(&self, action: Action) -> Result<Outcome, ActionError> {
-        let waits = FROM_SYNC.get() && self.holds_windows();
-        let opening = match action {
+        if !self.holds_windows() {
+            return self.store().dispatch(action);
+        }
+        let from_sync = FROM_SYNC.get();
+        let (action, opens_held) = match action {
             Action::OpenWindow {
                 kind,
                 profile: Some(profile),
                 url,
                 ..
-            } if waits => Action::OpenBackgroundWindow {
-                kind,
-                profile,
-                url: url.unwrap_or_default(),
-            },
-            other => return self.store().dispatch(other),
+            } if from_sync => {
+                let url = url.unwrap_or_default();
+                (Action::OpenBackgroundWindow { kind, profile, url }, true)
+            }
+            other => (other, false),
         };
-        let outcome = self.store().dispatch(opening)?;
-        if let Some(window) = outcome.window.clone() {
-            let mut held = self.held_windows.lock();
-            held.insert(window, outcome.tab.clone());
+        let before = self.store().snapshot();
+        let outcome = self.store().dispatch(action)?;
+        if opens_held && let Some(window) = outcome.window.clone() {
+            self.held_windows.lock().insert(window);
+        }
+        if !from_sync && self.switched_a_held_window(&before) {
+            if self.on_main_thread() {
+                self.show_held_windows();
+            } else {
+                self.post(|app| {
+                    app.show_held_windows();
+                });
+            }
         }
         Ok(outcome)
+    }
+
+    fn switched_a_held_window(&self, before: &BrowserState) -> bool {
+        let after = self.store().snapshot();
+        self.held_windows.lock().iter().any(|window| {
+            let was = before.active_tab(window.as_str()).map(|t| &t.id);
+            let now = after.active_tab(window.as_str()).map(|t| &t.id);
+            now.is_some() && now != was && was.is_some_and(|t| after.tabs.contains_key(t))
+        })
     }
 }
 
@@ -169,9 +179,10 @@ mod tests {
     use std::time::Duration;
 
     use ardia_engine::{BrowserEngine, MockBrowserEngine};
+    use ardia_state::model::TabPin;
     use ardia_state::persistence::session::SESSION;
     use ardia_state::windows::WindowKind;
-    use ardia_state::{BrowserStore, DataDir, NewTab};
+    use ardia_state::{BrowserStore, DataDir, NewTab, TabId};
     use serde_json::Value;
 
     use super::*;
@@ -384,9 +395,9 @@ mod tests {
                 let (window, tab) = (l.held[0].clone(), NewTab::default());
                 l.app.dispatch_quietly(Action::NewTab { window, tab });
             }),
-            ("a page opened there through the store", 2, |l| {
+            ("a page the engine or a plugin opens there", 2, |l| {
                 let (window, tab) = (l.held[0].clone(), NewTab::default());
-                let _ = l.app.store().dispatch(Action::NewTab { window, tab });
+                let _ = l.app.dispatch_to_store(Action::NewTab { window, tab });
             }),
             ("switching to another tab in a held window", 2, |l| {
                 let tab = l.other_tab.clone();
@@ -621,6 +632,61 @@ mod tests {
         launch.assert_shown("New Window after a sent tab");
         assert!(app.engine_window(&sent).is_some());
         assert_eq!(launch.regular().len(), 3);
+    }
+
+    #[test]
+    fn tabs_closed_on_another_device_never_show_the_held_windows() {
+        for launch_tab_is_a_pin in [true, false] {
+            let launch = Launch::after(false, |store| {
+                if !launch_tab_is_a_pin {
+                    let patch = ardia_state::settings::SettingsPatch::new()
+                        .set("restoreTabsUnloaded", true)
+                        .set("newTabOpens", "commandBar");
+                    let from_sync = false;
+                    let set = Action::UpdateSettings { patch, from_sync };
+                    store.dispatch(set).unwrap();
+                    return;
+                }
+                let state = store.snapshot();
+                for window in state.window_order.iter() {
+                    let tab = state.active_tab(window.as_str()).unwrap().id.clone();
+                    let pin = Some(TabPin::TILE);
+                    store.dispatch(Action::SetPin { tab, pin }).unwrap();
+                }
+            });
+            let app = &launch.app;
+            let active = |state: &BrowserState| -> Vec<TabId> {
+                let active = |w: &WindowId| state.active_tab(w.as_str()).unwrap().id.clone();
+                launch.held.iter().map(active).collect()
+            };
+            let state = app.store().snapshot();
+            let at_launch = active(&state);
+            let is_pin = |t: &TabId| state.tabs[t].is_pinned();
+            assert!(at_launch.iter().all(|t| is_pin(t) == launch_tab_is_a_pin));
+            let in_held = launch
+                .held
+                .iter()
+                .flat_map(|w| state.windows[w].tab_ids.iter());
+            let tabs: Vec<TabId> = in_held
+                .filter(|t| !is_pin(t) && !state.tabs[*t].url.is_empty())
+                .cloned()
+                .collect();
+            assert_eq!(tabs.len(), if launch_tab_is_a_pin { 2 } else { 4 });
+            let quitting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let sync =
+                ardia_sync::host::SyncHost::new(app.store().clone(), Some(app.weak()), quitting);
+            let closed = Action::CloseTabsClosedElsewhere { tabs };
+            sync.dispatch(closed).unwrap();
+            settle(app);
+            let state = app.store().snapshot();
+            assert!(at_launch.iter().all(|t| state.tabs.contains_key(t)));
+            let replaced = active(&state) != at_launch;
+            assert_eq!(replaced, !launch_tab_is_a_pin, "a new tab took over");
+            launch.assert_held("tabs closed on another device");
+            app.open_home_window_now(None);
+            settle(app);
+            launch.assert_shown("New Window after that");
+        }
     }
 
     #[test]
