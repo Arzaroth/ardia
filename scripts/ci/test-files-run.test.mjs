@@ -21,7 +21,6 @@ const NOT_RUN = {
 };
 
 const NOT_RUN_FOLDERS = {
-  "apps/bot/src/": { files: 3, why: "needs the bot's packages, #13675" },
 };
 
 const repo = repository();
