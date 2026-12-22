@@ -1,0 +1,17 @@
+links
+note A page with one link
+open http://127.0.0.1:8123/start
+wait 3
+windows before the click
+note Right-click, Open link in incognito window
+click 600,450 right
+wait 1.5
+shot menu
+click 700,529
+wait 5
+windows after choosing it
+shot opened
+requests what the page asked for
+leftover in the profile folder
+tabs all tabs
+wait 3
