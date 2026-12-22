@@ -39,7 +39,7 @@ jobs:
   merged:
     name: rule tests on today's main
     needs: gate
-    if: ${{ !cancelled() && contains(github.event.pull_request.labels.*.name, 'land') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && contains(github.event.pull_request.labels.*.name, 'land') && !contains(github.event.pull_request.labels.*.name, 'vouch:unvouched') && !contains(github.event.pull_request.labels.*.name, 'vouch:denounced') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

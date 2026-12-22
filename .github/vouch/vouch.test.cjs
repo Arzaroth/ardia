@@ -1040,6 +1040,10 @@ test("a pull request with land is tested against main whatever its base, since t
       assert.deepEqual([ran(["land"]), ran([])], [["merged"], []], `${action} on ${base}`);
     }
   }
+  for (const label of ["vouch:unvouched", "vouch:denounced"]) {
+    const ran = simulateRun(doc, { fork: true, action: "labeled", vars: UNVOUCHED_VARIANTS[0], gateRun: true, labels: ["land", "run-ci", label] });
+    assert.deepEqual(ran, ["gate"], `${label} never starts it, even with run-ci`);
+  }
 });
 
 test("an unvouched author's fork pull request runs no job in any pull_request workflow but the gates that decide it", () => {
