@@ -147,6 +147,8 @@ pub struct GrantBook {
     path: Option<PathBuf>,
     loaded: OnceCell<Loaded>,
     landed: u64,
+    #[cfg(test)]
+    reads_to_refuse: std::cell::Cell<u32>,
 }
 
 impl GrantBook {
@@ -155,6 +157,8 @@ impl GrantBook {
             path: None,
             loaded: OnceCell::from(Loaded::default()),
             landed: 0,
+            #[cfg(test)]
+            reads_to_refuse: Default::default(),
         }
     }
 
@@ -164,6 +168,8 @@ impl GrantBook {
             path: Some(path),
             loaded: OnceCell::new(),
             landed: 0,
+            #[cfg(test)]
+            reads_to_refuse: Default::default(),
         };
         match book.loaded() {
             Ok(loaded) if loaded.damaged_on_disk => {
@@ -178,6 +184,11 @@ impl GrantBook {
     fn loaded(&self) -> Result<&Loaded, String> {
         if let Some(loaded) = self.loaded.get() {
             return Ok(loaded);
+        }
+        #[cfg(test)]
+        if self.reads_to_refuse.get() > 0 {
+            self.reads_to_refuse.set(self.reads_to_refuse.get() - 1);
+            return Err("refused by the test".into());
         }
         let loaded = match &self.path {
             Some(path) => Loaded::read(path)?,
@@ -793,6 +804,24 @@ mod tests {
         let again = GrantBook::load(dir.path());
         assert!(again.get("p").is_some() && again.get("q").is_some());
         assert!(state_files::kept_aside(&file).is_empty());
+    }
+
+    #[test]
+    fn a_read_that_fails_once_never_turns_a_plugin_back_on() {
+        use super::super::migrate::{LegacyApproval, Migration, carry_over};
+        let declared = manifest("{}");
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = GrantBook::load(dir.path());
+        book.turn_on_with_access(&declared).unwrap();
+        book.turn_off("p").unwrap();
+        for refused in 1..4 {
+            let mut book = GrantBook::load(dir.path());
+            book.loaded = OnceCell::new();
+            book.reads_to_refuse.set(refused);
+            let moved = carry_over(&mut book, &declared, true, LegacyApproval::Approved);
+            assert_ne!(moved, Ok(Migration::Migrated), "{refused} refused");
+            assert!(!GrantBook::load(dir.path()).get("p").unwrap().is_enabled());
+        }
     }
 
     #[test]
