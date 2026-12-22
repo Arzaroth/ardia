@@ -15,7 +15,7 @@ The recorder is a small library loaded from outside (`LD_PRELOAD`). The program 
 ## Read the results
 
 - `check` compares which waits were entered, never how long they took. `times` ranks them by time, with the longest one, the count and the second each first happened in. Use times to choose what to fix, on one machine, never in a test.
-- A call's time includes the calls made inside it, and the recorder adds a little to each.
+- A call's time includes the calls made inside it, and the recorder adds a little to each. It adds much more around library loading: graphics setup took 60 ms without it and 190 to 690 ms with it. Before you fix something for speed, time it without the recorder.
 - `<display>.txt` is the first launch and use on an empty data folder. `<display>-second-times.txt` is a second launch on the same folder, which is what people have every day.
 - `report` needs two sets of symbols: the engine's (`ArdiaCore-…-symbols.tar.xz` on its `engine-…` release) for the browser, and the app's (`Ardia-…-symbols.tar.xz`) for Ardia's own library. Unpack both archives first and give each folder with its own `--symbols`; the archives themselves don't work. Without them those frames stay unnamed, and `report` warns.
 - Frames marked `~` are guesses: the engine is built without unwind tables.
