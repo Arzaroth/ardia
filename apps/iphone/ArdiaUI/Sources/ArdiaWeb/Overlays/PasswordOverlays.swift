@@ -139,7 +139,7 @@ public struct LoginOfferPill: ViewModifier {
       }
       .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardTop = nil }
       .overlay(alignment: .bottom) {
-        if let offer = tab.state.loginOffer {
+        if let offer = tab.state.loginOffer, !LoginOfferPlacement.isCovered(tabID: tab.id, peekSourceID: tab.session?.peek?.sourceID) {
           PasswordFillPill(offer: offer, fill: { tab.fill($0) }, dismiss: { tab.dismissLoginOffer() })
             .padding(.bottom, padding)
             .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: padding)

@@ -86,6 +86,10 @@ nonisolated public struct LoginOffer: Hashable, Sendable {
 }
 
 nonisolated enum LoginOfferPlacement {
+  static func isCovered(tabID: String, peekSourceID: String?) -> Bool {
+    tabID == peekSourceID
+  }
+
   static func bottomPadding(resting: CGFloat, container: CGRect, keyboardTop: CGFloat?) -> CGFloat {
     guard let keyboardTop, keyboardTop < container.maxY else { return resting }
     return max(resting, container.maxY - keyboardTop + Spacing.tight)

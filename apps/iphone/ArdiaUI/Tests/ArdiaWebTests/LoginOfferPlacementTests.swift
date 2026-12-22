@@ -21,6 +21,12 @@ struct LoginOfferPlacementTests {
     #expect(LoginOfferPlacement.bottomPadding(resting: 12, container: card, keyboardTop: 800) == 12)
   }
 
+  @Test func aPageUnderPeekLeavesTheButtonToPeek() {
+    #expect(LoginOfferPlacement.isCovered(tabID: "page", peekSourceID: "page"))
+    #expect(!LoginOfferPlacement.isCovered(tabID: "peek-1", peekSourceID: "page"))
+    #expect(!LoginOfferPlacement.isCovered(tabID: "page", peekSourceID: nil))
+  }
+
   @Test func neverDropsBelowItsRestingPlace() {
     #expect(LoginOfferPlacement.bottomPadding(resting: 92, container: page, keyboardTop: 850) == 92)
   }
