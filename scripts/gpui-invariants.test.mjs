@@ -182,6 +182,11 @@ test("every way input reaches a GPUI window runs the frame-stall recovery once i
   const platform = production(read(`${gpui}/platform.rs`));
   const handler = platform.slice(platform.indexOf("impl PlatformInputHandler {"));
   const methods = rustFns(handler.slice(0, handler.indexOf("\n}\n")));
+  const menu = production(read(`${gpui}/platform/app_menu.rs`));
+  assert.match(menu, /on_app_menu_action[\s\S]*?\.dispatch_menu_action\(/, "a menu command never reaches the window as input, so it dispatches through dispatch_menu_action");
+  assert.doesNotMatch(menu, /on_app_menu_action[\s\S]*?\.dispatch_action\(/, "a menu command that dispatches with dispatch_action skips recover_stalled_frames");
+  const app = rustFns(production(read(`${gpui}/app.rs`))).find((fn) => fn.name === "dispatch_menu_action")?.body ?? "";
+  assert.match(app, /\.dispatch_action\([\s\S]*\brecover_stalled_frames\s*\(/, "dispatch_menu_action checks every window for a stalled frame after the command");
   for (const name of ["replace_text_in_range", "replace_and_mark_text_in_range", "unmark_text", "paste"]) {
     const method = methods.find((fn) => fn.name === name);
     assert.ok(method, `PlatformInputHandler::${name}`);
@@ -4265,6 +4270,16 @@ test("the window classes match the packaged desktop entries and the Chromium hos
   const host = matches(read("engine/ardiacore-linux/src/ardia/linux/ac_linux_window_lifecycle.h"), /k\w+WindowClass\[\] = "([^"]+)"/g);
   assert.deepEqual(classes, packaged, "each GPUI window class needs a desktop entry with that StartupWMClass");
   assert.deepEqual([...host, "ardia"].sort(), classes, "GPUI and the Chromium host give the same windows the same class");
+});
+
+test("Ardia's Flatpak may read every Firefox and Zen folder that Import looks in", () => {
+  const granted = matches(block(read("scripts/linux/linux_formats.py"), /^FLATPAK_IMPORT_FOLDERS = \(([\s\S]*?)^\)/m, "FLATPAK_IMPORT_FOLDERS"), /'([^']+)'/g);
+  const folders = matches(read(`${app}/import/browsers.rs`), /"((?:\.|snap\/)[^"]*(?:firefox|zen))"/g);
+  assert.ok(folders.length >= 4, `Import looks in ${folders.join(", ")}`);
+  for (const folder of folders) {
+    const grant = folder.startsWith(".config/") ? folder.replace(".config/", "xdg-config/") : `~/${folder}`;
+    assert.ok(granted.includes(grant), `the Flatpak can't read ${folder}, so Import finds nothing there`);
+  }
 });
 
 test("the window app id rule rejects a hardcoded, missing or bundle app id", () => {
