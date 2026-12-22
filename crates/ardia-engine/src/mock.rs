@@ -58,6 +58,7 @@ pub enum MockCall {
     WakeIfSleeping(EngineTabId),
     AdoptOffer(EngineWindowId, String),
     RefuseOffer(String),
+    AppWindowClosed(u64),
     LinkKeys {
         peek: String,
         split: String,
@@ -1561,6 +1562,11 @@ impl BrowserEngine for MockBrowserEngine {
             .calls
             .push(MockCall::ContainerDelete(profile, container.to_owned()));
         Reply::ok(())
+    }
+
+    fn app_window_closed(&self, native: u64) {
+        let mut state = self.state.lock();
+        state.calls.push(MockCall::AppWindowClosed(native));
     }
 
     fn create_window(&self, frame: Rect) -> EngineResult<EngineWindowId> {
