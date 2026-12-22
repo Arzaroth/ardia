@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::super::crash_guard::UnsavedLaunch;
 use super::super::host::PluginCtx;
 use super::super::hot_reload::Tracked;
 use super::super::manifest::ManifestV3;
@@ -28,6 +29,10 @@ fn counted(reason: SafeModeReason) -> &'static str {
 impl Manager {
     pub fn safe_mode(&self) -> Option<SafeModeReason> {
         *self.safe_mode.lock()
+    }
+
+    pub fn save_launch(&self, launch: &UnsavedLaunch) -> bool {
+        launch.save_unless(|| self.closing())
     }
 
     pub(super) fn refuses_in_safe_mode(&self) -> bool {
