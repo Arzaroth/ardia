@@ -31,20 +31,54 @@ import com.ardia.mobile.SiteSearchSave
 object SiteSearchWords {
     const val title = "Custom Site Searches"
     const val header = "Site searches"
-    const val footer = "Type a keyword and a space in the search field to search that site. Use %s in the URL where your search goes."
+    const val footer = "Type a shortcut and a space in the search field to search that site. Use %s in the URL where your search goes."
     const val empty = "No custom site searches yet."
     const val add = "Add Site Search"
     const val edit = "Edit Site Search"
     const val name = "Name"
-    const val keyword = "Keyword"
+    const val keyword = "Shortcut"
     const val url = "URL with %s"
-    const val color = "Brand colour (optional)"
+    const val color = "Brand color (optional)"
     const val save = "Save"
     const val cancel = "Cancel"
     const val delete = "Delete"
     const val failed = "Couldn’t save the site search. Try again."
+    const val failedDelete = "Couldn’t delete the site search. Try again."
 
     fun count(sites: Int): String = if (sites == 1) "1 site" else "$sites sites"
+}
+
+internal class SavedSearchWords(
+    val header: String,
+    val footer: String,
+    val empty: String,
+    val add: String,
+    val edit: String,
+    val failed: String,
+    val failedDelete: String,
+) {
+    companion object {
+        fun of(kind: SavedSearchKind) = when (kind) {
+            SavedSearchKind.SITE -> SavedSearchWords(
+                header = SiteSearchWords.header,
+                footer = SiteSearchWords.footer,
+                empty = SiteSearchWords.empty,
+                add = SiteSearchWords.add,
+                edit = SiteSearchWords.edit,
+                failed = SiteSearchWords.failed,
+                failedDelete = SiteSearchWords.failedDelete,
+            )
+            SavedSearchKind.ENGINE -> SavedSearchWords(
+                header = "Your search engines",
+                footer = "Add a search engine, then choose it above. You can also type its shortcut and a space in the search field. Use %s in the URL where your search goes.",
+                empty = "No search engines of your own yet.",
+                add = "Add Search Engine",
+                edit = "Edit Search Engine",
+                failed = "Couldn’t save the search engine. Try again.",
+                failedDelete = "Couldn’t delete the search engine. Try again.",
+            )
+        }
+    }
 }
 
 data class SiteSearchDraft(val id: String? = null, val name: String = "", val keyword: String = "", val url: String = "", val brandColor: String = "") {
@@ -58,37 +92,40 @@ sealed interface SiteSearchOutcome {
     data class Refused(val message: String) : SiteSearchOutcome
 }
 
-fun siteSearchOutcome(save: () -> SiteSearchSave): SiteSearchOutcome = try {
+fun siteSearchOutcome(failed: String = SiteSearchWords.failed, save: () -> SiteSearchSave): SiteSearchOutcome = try {
     when (val result = save()) {
         is SiteSearchSave.Saved -> SiteSearchOutcome.Saved(result.search)
         is SiteSearchSave.Refused -> SiteSearchOutcome.Refused(result.message)
     }
 } catch (error: CoreException) {
-    SiteSearchOutcome.Refused(SiteSearchWords.failed)
+    SiteSearchOutcome.Refused(failed)
 }
 
 @Composable
-internal fun CustomSiteSearchesPane(browser: Browser) {
+internal fun SavedSearchesPane(browser: Browser, kind: SavedSearchKind) {
+    val words = remember(kind) { SavedSearchWords.of(kind) }
     var revision by remember { mutableStateOf(0) }
-    val sites = remember(revision) { runCatching { browser.store.omnibox.siteSearches(SavedSearchKind.SITE) }.getOrDefault(emptyList()) }
+    val sites = remember(revision) { runCatching { browser.store.omnibox.siteSearches(kind) }.getOrDefault(emptyList()) }
     var draft by remember { mutableStateOf<SiteSearchDraft?>(null) }
     if (sites.isEmpty()) {
-        SettingsGroup(header = SiteSearchWords.header, footer = "${SiteSearchWords.empty} ${SiteSearchWords.footer}") {
-            item { SettingsButtonRow(SiteSearchWords.add) { draft = SiteSearchDraft() } }
+        SettingsGroup(header = words.header, footer = "${words.empty} ${words.footer}") {
+            item { SettingsButtonRow(words.add) { draft = SiteSearchDraft() } }
         }
     } else {
-        SettingsGroup(header = SiteSearchWords.header, footer = SiteSearchWords.footer) {
+        SettingsGroup(header = words.header, footer = words.footer) {
             sites.forEach { site ->
                 item { SettingsNavRow(site.name, detail = "${site.keyword} · ${site.host}") { draft = SiteSearchDraft.of(site) } }
             }
         }
         SettingsGroup {
-            item { SettingsButtonRow(SiteSearchWords.add) { draft = SiteSearchDraft() } }
+            item { SettingsButtonRow(words.add) { draft = SiteSearchDraft() } }
         }
     }
     draft?.let { shown ->
         SiteSearchEditor(
             browser = browser,
+            kind = kind,
+            words = words,
             draft = shown,
             onDone = {
                 draft = null
@@ -99,7 +136,7 @@ internal fun CustomSiteSearchesPane(browser: Browser) {
 }
 
 @Composable
-private fun SiteSearchEditor(browser: Browser, draft: SiteSearchDraft, onDone: () -> Unit) {
+private fun SiteSearchEditor(browser: Browser, kind: SavedSearchKind, words: SavedSearchWords, draft: SiteSearchDraft, onDone: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     var name by remember(draft) { mutableStateOf(draft.name) }
     var keyword by remember(draft) { mutableStateOf(draft.keyword) }
@@ -108,7 +145,7 @@ private fun SiteSearchEditor(browser: Browser, draft: SiteSearchDraft, onDone: (
     var problem by remember(draft) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDone,
-        title = { Text(if (draft.id == null) SiteSearchWords.add else SiteSearchWords.edit) },
+        title = { Text(if (draft.id == null) words.add else words.edit) },
         text = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(SiteSearchWords.name) }, singleLine = true)
@@ -128,7 +165,7 @@ private fun SiteSearchEditor(browser: Browser, draft: SiteSearchDraft, onDone: (
         },
         confirmButton = {
             TextButton(onClick = {
-                val outcome = siteSearchOutcome { browser.store.omnibox.saveSiteSearch(SavedSearchKind.SITE, draft.id, name, keyword, url, color) }
+                val outcome = siteSearchOutcome(words.failed) { browser.store.omnibox.saveSiteSearch(kind, draft.id, name, keyword, url, color) }
                 when (outcome) {
                     is SiteSearchOutcome.Saved -> onDone()
                     is SiteSearchOutcome.Refused -> problem = outcome.message
@@ -139,8 +176,9 @@ private fun SiteSearchEditor(browser: Browser, draft: SiteSearchDraft, onDone: (
             Row {
                 draft.id?.let { id ->
                     TextButton(onClick = {
-                        runCatching { browser.store.omnibox.removeSiteSearch(SavedSearchKind.SITE, id) }
-                        onDone()
+                        runCatching { browser.store.omnibox.removeSiteSearch(kind, id) }
+                            .onSuccess { onDone() }
+                            .onFailure { problem = words.failedDelete }
                     }) { Text(SiteSearchWords.delete, color = scheme.error) }
                 }
                 TextButton(onClick = onDone) { Text(SiteSearchWords.cancel) }

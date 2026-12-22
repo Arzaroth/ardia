@@ -37,6 +37,7 @@ import com.ardia.android.telemetry.TelemetryWords
 import com.ardia.android.telemetry.WhatsSentPane
 import com.ardia.android.update.AppUpdates
 import com.ardia.design.ArdiaSymbols
+import com.ardia.mobile.SavedSearchKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -221,7 +222,7 @@ private fun SettingsDestination(
             SettingsPane.Theme -> ThemeSettingsPane(browser, sync)
             SettingsPane.Search -> SearchPane(browser, push)
             SettingsPane.SearchEngine -> SearchEnginePane(browser)
-            SettingsPane.CustomSiteSearches -> CustomSiteSearchesPane(browser)
+            SettingsPane.CustomSiteSearches -> SavedSearchesPane(browser, SavedSearchKind.SITE)
             SettingsPane.PictureInPicture -> PictureInPicturePane(browser)
             SettingsPane.SiteSettings -> SiteSettingsPane(browser, push)
             SettingsPane.FilterLists -> FilterListsPane(

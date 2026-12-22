@@ -22,6 +22,7 @@ import com.ardia.mobile.Core
 import com.ardia.mobile.CoreConfig
 import com.ardia.mobile.CoreEvent
 import com.ardia.mobile.CoreException
+import com.ardia.mobile.EngineInfo
 import com.ardia.mobile.Downloads
 import com.ardia.mobile.History
 import com.ardia.mobile.LogLevel
@@ -77,6 +78,9 @@ class CoreStore internal constructor(
 
     private val spaceState = MutableStateFlow(tabs.spaces())
     val spaces: StateFlow<List<Space>> = spaceState.asStateFlow()
+
+    private val engineState = MutableStateFlow(emptyList<EngineInfo>())
+    val engines: StateFlow<List<EngineInfo>> = engineState.asStateFlow()
 
     private val historyState = MutableStateFlow(0L)
     val historyRevision: StateFlow<Long> = historyState.asStateFlow()
@@ -162,6 +166,7 @@ class CoreStore internal constructor(
         tabsCache.invalidate()
         refreshTabs()
         settingState.value = readSettings()
+        configureSearch()
         historyState.value += 1
         bookmarkState.value += 1
         downloadState.value += 1
@@ -238,6 +243,7 @@ class CoreStore internal constructor(
 
     fun configureSearch() {
         runCatching { omnibox.configure(SearchConfig(websiteFirst = true, switchToOpenTab = true)) }
+        engineState.value = omnibox.engines()
     }
 
     suspend fun suggest(query: String, options: SuggestOptions, cancel: CancelToken? = null): SuggestResult {

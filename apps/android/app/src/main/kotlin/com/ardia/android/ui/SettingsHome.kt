@@ -92,7 +92,7 @@ private fun settingsRows(browser: Browser, sync: AndroidSync?, query: String): L
     val rows = remember(sync, canAskDefault) { homeRows(sync, canAskDefault) }
     val appIcon = offeredAppIcon()
     if (query.isBlank()) return rows
-    val engines = remember(browser) { browser.store.omnibox.engines().filterNot { it.custom }.joinToString(" ") { it.name } }
+    val engines = remember(browser) { browser.store.omnibox.engines().joinToString(" ", prefix = "add custom ") { it.name } }
     val blocking by browser.blocking.overview.collectAsState()
     val material = LocalMaterialDesign.current
     val talk by browser.reading.talk.collectAsState()

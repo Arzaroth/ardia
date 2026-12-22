@@ -4,6 +4,9 @@ import com.ardia.mobile.Core
 import com.ardia.mobile.CoreConfig
 import com.ardia.mobile.NavigationCommit
 import com.ardia.mobile.OpenRequest
+import com.ardia.mobile.SavedSearchKind
+import com.ardia.mobile.SettingKey
+import com.ardia.mobile.SiteSearchSave
 import com.ardia.mobile.TabAction
 import com.ardia.mobile.TabOrigin
 import com.ardia.mobile.Transition
@@ -20,6 +23,8 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -59,6 +64,31 @@ class CoreStoreTabsTest {
 
     private fun commit(tabId: String, url: String, committedMs: Long) =
         NavigationCommit(tabId, 1uL, url, "Next", null, Transition.LINK, canGoBack = true, canGoForward = false, committedMs = committedMs)
+
+    @Test
+    fun aPersonsOwnEngineReachesTheListAndSearchesUntilItIsRemoved() = runBlocking {
+        val core = Core.open(config(folder.root))
+        val scope = CoroutineScope(SupervisorJob())
+        val store = CoreStore(core, scope, ExpoUpgradeReport(ExpoDatabase.NoExpoData, 0, 0))
+        val omnibox = store.omnibox
+        try {
+            store.start()
+            val saved = omnibox.saveSiteSearch(SavedSearchKind.ENGINE, null, "Docs", "docs", "https://docs.example.org/search?q=%s", "")
+            val id = (saved as SiteSearchSave.Saved).search.id
+            withTimeout(5_000) { store.engines.first { engines -> engines.any { it.id == id } } }
+            assertTrue(omnibox.siteSearches(SavedSearchKind.SITE).isEmpty())
+            store.setText(SettingKey.SEARCH_ENGINE, id)
+            store.configureSearch()
+            assertEquals("https://docs.example.org/search?q=deck%20physics", omnibox.resolve("deck physics"))
+            assertNull(omnibox.remoteRequest("deck physics"))
+            assertTrue(omnibox.removeSiteSearch(SavedSearchKind.ENGINE, id))
+            withTimeout(5_000) { store.engines.first { engines -> engines.none { it.id == id } } }
+            assertEquals("google", omnibox.currentEngine().id)
+        } finally {
+            core.shutdown()
+            scope.cancel()
+        }
+    }
 
     @Test
     fun aPublicCommitPublishesCurrentTabsWithoutAFullReadAndAPrivateCommitReadsThemAll() = runBlocking {

@@ -539,7 +539,7 @@
       "windows": "shared",
       "linux": "shared",
       "iphone": "shared",
-      "android": "tracked:#11986",
+      "android": "shared",
       "mobileKey": "search.customSearchEngines"
     },
     "customSearchUrl": {
@@ -547,7 +547,7 @@
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "shared",
-      "android": "tracked:#11986",
+      "android": "shared",
       "mobileBasis": "synced-from-the-mac"
     },
     "customSiteSearches": {

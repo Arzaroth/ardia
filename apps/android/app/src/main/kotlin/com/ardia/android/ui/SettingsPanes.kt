@@ -304,7 +304,8 @@ internal fun PictureInPicturePane(browser: Browser) {
 internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
     val engineId = settingText(browser, SettingKey.SEARCH_ENGINE, "google")
     val suggestions = settingFlag(browser, SettingKey.SEARCH_SUGGESTIONS, true)
-    val engineName = remember(engineId) { browser.store.omnibox.currentEngine().name }
+    val engines by browser.store.engines.collectAsState()
+    val engineName = remember(engineId, engines) { browser.store.omnibox.currentEngine().name }
     val siteCount = remember { runCatching { browser.store.omnibox.siteSearches(SavedSearchKind.SITE).size }.getOrDefault(0) }
     SettingsGroup(header = "Search engine") {
         item {
@@ -335,18 +336,21 @@ internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
 
 @Composable
 internal fun SearchEnginePane(browser: Browser) {
-    val current = settingText(browser, SettingKey.SEARCH_ENGINE, "google")
-    val engines = remember { browser.store.omnibox.engines().filter { !it.custom } }
+    val picked = settingText(browser, SettingKey.SEARCH_ENGINE, "google")
+    val engines by browser.store.engines.collectAsState()
+    val current = remember(picked, engines) { browser.store.omnibox.currentEngine().id }
     SettingsGroup {
         engines.forEach { engine ->
             item {
-                SettingsCheckRow(engine.name, engine.id == current) {
+                val site = if (engine.fromMac) "From your Mac · ${engine.host}" else engine.host
+                SettingsCheckRow(engine.name, engine.id == current, detail = site.takeIf { engine.custom }) {
                     browser.store.setText(SettingKey.SEARCH_ENGINE, engine.id)
                     browser.store.configureSearch()
                 }
             }
         }
     }
+    SavedSearchesPane(browser, SavedSearchKind.ENGINE)
 }
 
 private object BlockingWords {
