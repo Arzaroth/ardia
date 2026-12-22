@@ -181,7 +181,7 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
     note_update_at_quit(7400);
     assert_eq!(
         platform::default_string(platform::INSTALL_FAILED_KEY).as_deref(),
-        Some("7400")
+        Some("7300 to 7400")
     );
     let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch("install-failed"),
@@ -252,11 +252,40 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
         "an older build's note doesn't explain it"
     );
 
-    attach(7500);
-    note_update_at_quit(7500);
-    note(7500);
+    for (to, running, blocked, what) in [
+        (7400, 7400, false, "the update worked"),
+        (7400, 7500, false, "a newer build was installed by hand"),
+        (7400, 7200, false, "an older build was installed on purpose"),
+        (
+            7400,
+            7200,
+            true,
+            "an older build was installed after Windows blocked the update",
+        ),
+        (7200, 7200, false, "going back through an update worked"),
+    ] {
+        attach(7300);
+        note_update_at_quit(to);
+        if blocked {
+            note(to);
+        }
+        attach(running);
+        platform::after_launch(&app);
+        assert_eq!(latest().id, failed.id, "{what}");
+        assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
+    }
+
+    attach(7300);
+    note_update_at_quit(7200);
     platform::after_launch(&app);
-    assert_eq!(latest().id, failed.id, "an installed build didn't fail");
-    assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
+    let told = latest();
+    assert_ne!(
+        told.id, failed.id,
+        "going back through an update was refused"
+    );
+    assert_eq!(
+        told.message,
+        crate::windows_updates::install_failure_notice()
+    );
     platform::attach_for_test(None, None);
 }
