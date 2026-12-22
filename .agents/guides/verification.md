@@ -107,7 +107,7 @@ Monitor application activation throughout. If Settings unexpectedly becomes fron
 - **Film while CI runs**: push and open the PR once the targeted tests, fail-on-revert and structural checks pass, then record the video in parallel with CI and the Codex review and attach it with `gh pr edit --attach` ([Push-First Parallel Pipeline](git-and-prs.md#push-first-parallel-pipeline)).
 - **Footage is checked before it is stitched**: `film-flow` fails when a side is blank, when light mode shows more than 5 % solid black (a build from before the tap filmed see-through areas as grey), or when neither side changes after the first action. A before side that doesn't change is fine: that is what a dead control looks like. The refused recordings are kept beside `--out`. It can't tell whether the right thing moved, so still watch the video.
 - **Filming on Linux**: run the same command on Linux with `--before` and `--after` naming a `.tar.xz` package or its extracted folder. It opens each side on its own private Xvfb screen, waits until the window has painted, records it at 30 fps with ffmpeg, presses `ctrl` where a scenario says `cmd`, and stops the app, recorder and screen afterwards. It needs `Xvfb` and `ffmpeg`. Without a Linux machine: `scripts/agent/run --ci --runner ubuntu --artifact target/film -- <command>`. Software rendering misses frames, so motion timing isn't checked there: film smoothness on real hardware.
-- **Windows has no before/after recording yet**: use the attached-window captures (`scripts/agent/run --runner windows`) and the lab VM's screenshots.
+- **Windows**: `scripts/agent/film-windows --scenario FILE --out VIDEO.mp4` records before and after on GitHub's hosted Windows runners, from the x64 builds `windows.yml` already made, with real mouse and keyboard input. `--help` lists the scenario steps. Watch the result: a step can miss its target without failing. The runner has no GPU, touchpad, touch screen or second display, and it is Windows Server at 1024x768 and 100% scale, so check those on the lab VM.
 - **Keyframes at a static ending**: `film-flow` probes the stitched video's last frame and takes any keyframe timed past it from that frame, and fails if ffmpeg writes no PNG, so a scenario that ends on a still screen never loses its final keyframe.
 
 ## Reference Images
@@ -121,11 +121,11 @@ scripts/ui-goldens.mjs accept ~/scratch/ui-goldens-linux
 ```
 
 - A change writes `<name>.before.png`, `.after.png`, `.diff.png` and an `index.html` to `target/ui-goldens`. Look at them before running `update`, and commit the new references with the change that caused them.
-- CI uploads the same images as `ui-goldens-macos` and `ui-goldens-linux`. For an OS you can't run, download that artifact into a folder of that name and `accept` it.
+- CI uploads the same images as `ui-goldens-macos` and `ui-goldens-linux`. For an OS you can't run, download that artifact into a folder of that name and `accept` it. When a surface or look was renamed or removed, the artifact's `obsolete.txt` names the references nothing draws any more, and `accept` deletes those and prints them.
 - An image fails when 8 pixels in any 8 by 8 patch, or 0.2 % of all pixels, change visibly. Never raise those limits to get a run through: find what isn't deterministic.
 - Linux draws them on every shared UI change, with Mesa's software Vulkan. macOS draws them when the macOS job runs `--visual`.
 - **Not covered:** Windows, where GPUI has no offscreen renderer yet, so nothing is compared. Glass itself, blur behind windows and web pages, which the OS or Chromium composites: a glass image shows what Ardia draws around the glass. Motion, which still needs a recording.
-- In CI a harness that prints that it skipped or rendered nothing fails (`DID_NOTHING` in `scripts/ci/gpui-tests.py`).
+- In CI a harness that prints that it skipped or rendered nothing fails (`DID_NOTHING` in `scripts/ci/gpui-tests.py`). The one exception is `framework_load`, which only warns, because the job has no Chromium framework for it to load (#13277). It is listed in `IDLE_HARNESSES`, and that list only shrinks.
 
 ## Frame Analysis
 
@@ -169,6 +169,7 @@ The GPUI app (`crates/ardia-app/src/cli/mod.rs`) and engine (`ac_launch_switches
 - `ARDIA_BACKGROUND=1`: hidden test instance (background-only, layer `-1000000`, logged menus/panels).
 - `ARDIA_REMOTE_DEBUGGING_PORT=<port>`: DevTools/CDP port (scratch data dir only).
 - `ARDIA_MOCK_ENGINE=1` / `ARDIA_TEST_INPUT=1` / `ARDIA_FRAME_TAP=<dir>` / `ARDIACORE_FRAMEWORK=<path>`.
+- `ARDIA_DEBUG_LOSE_EVENTS_WHILE_FILE=<path>`: while that file exists, the app loses every engine event and refreshes from the engine, as after a full event queue. Debug builds only (`scripts/linux/build-gpui.sh app-lib --profile dev`); a release build never reads it.
 - `ARDIA_INSTANCE=<k=v,...>`: `chromiumSwitches`, `downloadsDir`, `updateFeed`, `allowAudio`, `allowOcclusion`, `releaseNotes`, `cliHome`, `cliBinDir`, `cliUrl`, `syncFolder`, `sharedFolders`, `importSourceDir`, `importSafariHome`, `officialPluginsFrom` (a folder of official plugin archives named as the catalog pins them; official installs and launch-time updates copy from it instead of downloading, still checked against the pinned SHA-256).
 - `ARDIA_SWITCHES=<name=on|off,...>`: kill switches and experiments (honored in every build).
 - `ARDIA_TRACE=<keys>`: `visibility`, `pip`, `pipZoom`, `trafficLights`, `profileGate`.

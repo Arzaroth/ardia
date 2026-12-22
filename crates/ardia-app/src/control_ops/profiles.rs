@@ -6,9 +6,12 @@ use ardia_theme::ProfileColor;
 use ardia_theme::profile_theme::ProfileTheme;
 use serde_json::{Value, json};
 
-use super::kit::{act, bad, didnt, expect, failed, now, or_done, profile_arg, refused};
+use super::kit::{
+    act, ask_for_caller, bad, didnt, expect, failed, later, now, or_done, profile_arg, refused,
+};
 use super::schema;
 use super::table::{Done, SocketMethod, method};
+use super::targets::Serving;
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
@@ -318,34 +321,26 @@ fn delete(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         .map(|p| p.name.clone())
         .unwrap_or_default();
     let stays = c.profile_data_stays(&id);
-    let weak = c.weak();
-    c.spawn(async move {
-        let (Ok(stays), Some(c)) = (stays.await, weak.upgrade()) else {
-            return done(Err(failed(crate::ipc::LEFT_BEFORE_ANSWER)));
-        };
-        let question = ardia_ui::settings::delete_profile_question(&name, stays);
-        let answer = c.ask_in_window_seen(&window, question);
-        drop(c);
-        let answer = answer.await.ok().flatten();
-        let Some(c) = weak.upgrade() else {
-            return done(Err(failed(crate::ipc::LEFT_BEFORE_ANSWER)));
-        };
-        if !c.program_control_on() || !c.control_connection_live(connection) {
-            return done(Err(failed(super::kit::STOPPED)));
-        }
-        let Some(yes) = answer else {
-            return done(Err(super::kit::unseen(format!(
-                "Profile {id} wasn't deleted"
-            ))));
-        };
+    let serving = Serving::new(c, connection, "profiles.delete");
+    later(c, done, async move {
+        let stays = stays
+            .await
+            .map_err(|_| failed(crate::ipc::LEFT_BEFORE_ANSWER))?;
+        let (c, yes) = ask_for_caller(
+            &serving,
+            &window,
+            ardia_ui::settings::delete_profile_question(&name, stays),
+            format!("Profile {id} wasn't deleted"),
+        )
+        .await?;
         if yes && !has_bound_folders(&c, &id) {
-            let _write = or_done!(crate::request_ticket::admit_write(), done);
+            let _write = crate::request_ticket::admit_write()?;
             let _ = c.dispatch_action(Action::DeleteProfile {
                 profile: id.clone(),
             });
         }
         let deleted = !now(&c).profiles.contains_key(&id);
-        done(Ok(json!({ "deleted": deleted })));
+        Ok(json!({ "deleted": deleted }))
     });
 }
 

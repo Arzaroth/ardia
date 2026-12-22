@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 mod capture_fixtures;
 mod extension_tabs;
 pub mod navigation;
+mod page_chrome;
 mod services;
 
 use crate::BrowserEngine;
@@ -576,6 +577,10 @@ impl MockBrowserEngine {
 
     pub fn take_calls(&self) -> Vec<MockCall> {
         std::mem::take(&mut self.state.lock().calls)
+    }
+
+    pub fn is_tracing(&self) -> bool {
+        self.state.lock().tracing
     }
 
     pub fn page_script(&self) -> Option<String> {
@@ -1230,7 +1235,6 @@ impl BrowserEngine for MockBrowserEngine {
             EngineQuery::DesktopCaptureAudio => json!({ "system": false, "application": false }),
             EngineQuery::PagesPickDisplayMedia => json!(state.pages_pick_display_media),
             EngineQuery::NativeDisplayPicker => json!(state.native_display_picker),
-            EngineQuery::IsTracing => json!(state.tracing),
             EngineQuery::TestExternalLaunches | EngineQuery::TestChooserEvents => json!([]),
         })
     }
