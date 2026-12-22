@@ -1032,6 +1032,82 @@ mod tests {
     }
 
     #[test]
+    fn one_escape_closes_only_the_top_thing_and_a_held_one_nothing_more() {
+        let (app, window) = started_app("one-escape");
+        let settle = || {
+            for _ in 0..24 {
+                if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                    break;
+                }
+            }
+        };
+        let source = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://source.example/".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .expect("source tab");
+        app.dispatch_action(ardia_state::Action::SetFind {
+            tab: source.clone(),
+            find: ardia_state::tabs::FindState {
+                open: true,
+                query: "word".into(),
+                ..ardia_state::tabs::FindState::default()
+            },
+        })
+        .unwrap();
+        app.dispatch_action(ardia_state::Action::OpenPeek {
+            window: window.clone(),
+            url: "https://peek.example/article".into(),
+            source: Some(source.clone()),
+        })
+        .unwrap();
+        settle();
+        let engine_window = app.engine_window(&window).expect("engine window");
+        let policy = AppPolicy::new(std::sync::Arc::downgrade(&app), []);
+        let press = |is_repeat: bool| {
+            let taken = policy.handle_key(
+                engine_window,
+                &ardia_engine::KeyEvent {
+                    characters_ignoring_modifiers: "\u{1b}".into(),
+                    is_repeat,
+                    ..ardia_engine::KeyEvent::default()
+                },
+            );
+            settle();
+            taken
+        };
+        let shown = || {
+            let state = app.store().snapshot();
+            (
+                state.shown_peek(window.as_str()).is_some(),
+                state.tab(source.as_str()).unwrap().live.find.open,
+            )
+        };
+        assert_eq!(shown(), (true, true));
+        assert!(press(false));
+        assert_eq!(
+            shown(),
+            (false, true),
+            "the Peek closes, the find bar stays"
+        );
+        assert!(!press(true));
+        assert_eq!(shown(), (false, true), "a held Escape closes nothing more");
+        assert!(press(false));
+        assert_eq!(
+            shown(),
+            (false, false),
+            "the next Escape closes the find bar"
+        );
+        assert!(!press(false), "with nothing open the page keeps Escape");
+    }
+
+    #[test]
     fn escape_closes_a_peek_and_dismisses_an_extension_popup_while_the_bridge_is_busy() {
         let (app, window) = started_app("busy-bridge-escape");
         let source = app
