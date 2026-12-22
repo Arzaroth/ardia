@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -26,7 +26,7 @@ mkdirSync(join(repo, "scripts", "agent"), { recursive: true });
 mkdirSync(join(repo, "crates", "ardia-ui", "src"), { recursive: true });
 mkdirSync(bin);
 mkdirSync(locks);
-for (const name of ["run", "locked", "ci-status", "warm-main", "warm-main-lib.mjs", "build-folders", "build-folders-lib.mjs", "disk-guard.mjs", "free-space.mjs"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
+for (const name of ["run", "locked", "ci-status", "warm-main", "warm-main-lib.mjs", "build-folders", "build-folders-lib.mjs", "reclaim-lib.mjs", "disk-guard.mjs", "free-space.mjs"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
 copyFileSync(join(here, "..", "gpui-checks.sh"), join(repo, "scripts", "gpui-checks.sh"));
 writeFileSync(join(repo, "scripts", "agent", "pick-host"), `#!/bin/bash\necho "$PICK_HOSTS" >> "${pickLog}"\necho "\${FAKE_PICK:-localhost}"\n`);
 chmodSync(join(repo, "scripts", "agent", "pick-host"), 0o755);
@@ -166,8 +166,6 @@ test("on battery the command goes to CI: a snapshot of the working tree is pushe
   assert.equal(execFileSync("git", ["-C", repo, "show", `${sha}:to-big`], { encoding: "utf8" }), "big.bin");
   assert.equal(git("rev-parse", "HEAD"), head, "HEAD and the index are untouched");
   assert.equal(execFileSync("git", ["-C", origin, "branch", "--list", "agent-check/*"], { encoding: "utf8" }).trim(), "", "the scratch branch is deleted");
-  const record = readFileSync(join(git("rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci"), "utf8");
-  assert.match(record, new RegExp(`^run 5150 base ${git("merge-base", "origin/main", "HEAD")}$`, "m"));
   assert.doesNotMatch(readFileSync(ghLog, "utf8"), /actions\/runs\/5150 --jq \.status/, "the wait read the shared CI status cache, not GitHub");
 });
 
@@ -520,7 +518,7 @@ test("when the other Mac's cargo slots stay busy too it goes to CI, and cleans u
   }
 });
 
-test("a Linux run and the push guard's gpui-checks runs never go to another Mac", { skip: !canLock && "needs lockf or flock" }, () => {
+test("a Linux run never goes to another Mac, and the guards' opt-in doesn't keep a gpui-checks run here", { skip: !canLock && "needs lockf or flock" }, () => {
   const pickBefore = logSize(pickLog);
   const sshBefore = logSize(sshLog);
   const linux = spawnSync(runScript, ["--runner", "ubuntu", "--", "true"], {
@@ -530,28 +528,15 @@ test("a Linux run and the push guard's gpui-checks runs never go to another Mac"
     timeout: 60_000,
   });
   assert.equal(linux.status, 0, linux.stderr);
-  git("config", "ardia.agentGuards", "true");
-  try {
-    const checks = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
-      cwd: repo,
-      env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9" }),
-      encoding: "utf8",
-      timeout: 60_000,
-    });
-    assert.equal(checks.status, 0, checks.stderr);
-    assert.match(checks.stderr, /this Mac is on battery; sending it to CI/);
-  } finally {
-    git("config", "--unset", "ardia.agentGuards");
-  }
-  const viaEnv = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
+  assert.equal(logTail(pickLog, pickBefore), "");
+  assert.equal(logTail(sshLog, sshBefore), "");
+  const checks = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
     cwd: repo,
     env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9", ARDIA_AGENT_GUARDS: "1" }),
     encoding: "utf8",
     timeout: 60_000,
   });
-  assert.equal(viaEnv.status, 0, viaEnv.stderr);
-  assert.equal(logTail(pickLog, pickBefore), "");
-  assert.equal(logTail(sshLog, sshBefore), "");
+  assert.notEqual(logTail(pickLog, pickBefore), "", checks.stderr);
 });
 
 function runWithPushWrapper(failCount, errorText) {
@@ -856,23 +841,6 @@ for (const runner of ["windows", "windows-arm"]) {
   });
 }
 
-test("a passing Windows gpui-checks run isn't recorded for the push guard; a macos one still is", () => {
-  const record = join(git("rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci");
-  const recorded = () => (existsSync(record) ? readFileSync(record, "utf8") : "");
-  for (const runner of ["windows", "windows-arm"]) {
-    const before = recorded();
-    const { result, dispatch } = dispatchOf(["--runner", runner, "--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(dispatch, new RegExp(`inputs\\[runner\\]=${runner} `));
-    assert.match(result.stderr, new RegExp(`a --runner ${runner} run isn't recorded for the push guard`));
-    assert.equal(recorded(), before, `${runner} adds nothing to gpui-checks-ci`);
-  }
-  const before = recorded();
-  const mac = dispatchOf(["--ci", "--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"]);
-  assert.equal(mac.result.status, 0, mac.result.stderr);
-  assert.match(recorded().slice(before.length), /^run 5150/m);
-});
-
 test("--runner keeps macos as the default and ubuntu as a choice", () => {
   const byDefault = dispatchOf(["--ci", "--", "true"]);
   assert.equal(byDefault.result.status, 0, byDefault.result.stderr);
@@ -998,6 +966,21 @@ test("--host honours the caller's ARDIA_WARM_SEED=0 on the other Mac and seeds i
   const seeded = spawnSync(runScript, ["--host", "mini7", "--", "true"], { cwd: repo, env: env({ ARDIA_WARM_ROOT: warmRoot, ARDIA_WARM_SEED: "1" }), encoding: "utf8", timeout: 60_000 });
   assert.equal(seeded.status, 0, seeded.stderr);
   assert.equal(readFileSync(join(slotTarget, "debug", "lib.rlib"), "utf8"), "warm");
+  rmSync(join(slotTarget, ".ardia-disposable"));
+  const unseeded = spawnSync(runScript, ["--host", "mini7", "--", "true"], { cwd: repo, env: env({ ARDIA_WARM_ROOT: warmRoot, ARDIA_WARM_SEED: "0" }), encoding: "utf8", timeout: 60_000 });
+  assert.equal(unseeded.status, 0, unseeded.stderr);
+  assert.equal(existsSync(join(slotTarget, ".ardia-disposable")), true, "a run without seeding still counts as use");
+});
+
+test("--host marks a folder that its build made from nothing as disposable, and keeps the build's exit status", { skip: !canLock && "needs lockf or flock" }, () => {
+  const target = join(remoteMac("mini-cold"), "ardia", "target", "agent-run-cargo-build-1");
+  for (const status of [0, 3]) {
+    rmSync(target, { recursive: true, force: true });
+    const cold = spawnSync(runScript, ["--host", "mini-cold", "--", "bash", "-c", `mkdir -p "$CARGO_TARGET_DIR/debug"; exit ${status}`], { cwd: repo, env: env(), encoding: "utf8", timeout: 60_000 });
+    assert.equal(cold.status, status, cold.stderr);
+    const { dev, ino } = statSync(target);
+    assert.equal(readFileSync(join(target, ".ardia-disposable"), "utf8"), `${target}\n${dev}:${ino}\n`);
+  }
 });
 
 const toolHomes = { CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"), RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup") };
