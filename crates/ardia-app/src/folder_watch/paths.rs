@@ -154,6 +154,27 @@ fn root_matches(root: &Root, path: &Path, flags: u32) -> bool {
     true
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Report {
+    Roots,
+    Changed,
+    Raw,
+}
+
+impl Report {
+    pub(super) fn select(self, roots: &[Root], changed: &[(PathBuf, u32)]) -> Vec<PathBuf> {
+        match self {
+            Self::Roots => hits(roots, changed),
+            Self::Changed => hit_paths(roots, changed),
+            Self::Raw => changed
+                .iter()
+                .filter(|(path, _)| roots.iter().any(|root| paths_touch(path, &root.real)))
+                .map(|(path, _)| path.clone())
+                .collect(),
+        }
+    }
+}
+
 pub(super) fn hits(roots: &[Root], changed: &[(PathBuf, u32)]) -> Vec<PathBuf> {
     roots
         .iter()

@@ -1,4 +1,4 @@
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod round_tests;
 mod rounds;
 
@@ -29,9 +29,17 @@ impl Drop for MutationPass<'_> {
 }
 
 #[derive(Default)]
+struct RemoteChanges {
+    paths: HashSet<String>,
+    unnamed: bool,
+}
+
+#[derive(Default)]
 pub(crate) struct Plan {
     pub(crate) due: HashMap<Ref, Instant>,
     check_local_at: Option<Instant>,
+    check_remote_at: Option<Instant>,
+    remote: RemoteChanges,
     next_poll: Option<Instant>,
     rewatch: bool,
     stop: bool,
@@ -45,6 +53,7 @@ pub struct SharedFolders {
     store: Arc<BrowserStore>,
     main: Weak<AppCoordinator>,
     folders: Mutex<HashMap<Ref, Folder>>,
+    seen: Mutex<HashMap<Ref, Stamps>>,
     sync: Mutex<HashMap<Ref, SharedFolderState>>,
     signatures: Mutex<HashMap<Ref, String>>,
     pub(crate) watcher: crate::folder_watch::FolderWatcher,
@@ -101,6 +110,7 @@ impl SharedFolders {
             store,
             main,
             folders: Mutex::new(load_folders(data_dir)),
+            seen: Mutex::new(HashMap::new()),
             sync: Mutex::new(HashMap::new()),
             signatures: Mutex::new(HashMap::new()),
             watcher: watcher_for(me.clone()),
@@ -317,12 +327,11 @@ impl SharedFolders {
         self.watcher.watch(paths);
     }
 
-    fn folders_at(&self, paths: &[String]) -> Vec<Ref> {
+    fn watched_folders(&self) -> Vec<(Ref, String)> {
         self.folders
             .lock()
             .iter()
-            .filter(|(_, f)| paths.contains(&f.path))
-            .map(|(r, _)| r.clone())
+            .map(|(r, f)| (r.clone(), f.path.clone()))
             .collect()
     }
 
@@ -353,8 +362,9 @@ impl SharedFolders {
         let Some(_pass) = self.admit() else {
             return false;
         };
+        let r = (profile.as_str().to_owned(), key.to_owned());
         self.folders.lock().insert(
-            (profile.as_str().to_owned(), key.to_owned()),
+            r.clone(),
             Folder {
                 path: path.to_owned(),
                 base: Vec::new(),
@@ -362,6 +372,7 @@ impl SharedFolders {
                 identity,
             },
         );
+        self.seen.lock().remove(&r);
         let saved = self.save();
         drop(self.plan.lock());
         self.wake.notify_all();
@@ -388,6 +399,7 @@ impl SharedFolders {
         if self.folders.lock().remove(&r).is_none() {
             return true;
         }
+        self.seen.lock().remove(&r);
         self.sync.lock().remove(&r);
         let saved = self.save();
         self.notify();

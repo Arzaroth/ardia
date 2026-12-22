@@ -10,7 +10,7 @@ use crate::vault::held;
 use crate::vault_parallel::{Changed, MOST_CHANGED, NextStep, Schedule};
 
 #[derive(PartialEq, Eq)]
-struct Look {
+pub struct Look {
     folder: bool,
     length: u64,
     modified: Option<SystemTime>,
@@ -18,7 +18,7 @@ struct Look {
 }
 
 impl Look {
-    fn at(path: &Path) -> Option<Look> {
+    pub fn at(path: &Path) -> Option<Look> {
         let found = std::fs::symlink_metadata(path).ok()?;
         Some(Look {
             folder: found.is_dir(),

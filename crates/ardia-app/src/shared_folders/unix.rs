@@ -135,6 +135,10 @@ fn real_path(path: &str) -> io::Result<String> {
     std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned())
 }
 
+pub(super) fn watch_path(path: &str) -> std::borrow::Cow<'_, Path> {
+    Path::new(path).into()
+}
+
 fn identity_of(path: &str) -> Option<Identity> {
     let meta = std::fs::metadata(path).ok()?;
     meta.is_dir().then(|| Identity {

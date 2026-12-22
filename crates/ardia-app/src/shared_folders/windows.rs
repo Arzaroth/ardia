@@ -32,6 +32,10 @@ fn identity(folder: &Folder) -> io::Result<Identity> {
     })
 }
 
+pub(super) fn watch_path(path: &str) -> std::borrow::Cow<'_, Path> {
+    PathBuf::from(crate::plugins::os_fs::strip_verbatim_str(path)).into()
+}
+
 impl Dir {
     fn new(folder: Folder) -> io::Result<Self> {
         Ok(Self {

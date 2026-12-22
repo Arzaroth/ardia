@@ -9,6 +9,7 @@ use ardia_state::shared_folders::{
 };
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, BrowserStore, GroupId, ProfileId};
+use ardia_sync::folder_news::Look;
 use ardia_ui::host_data::{SharedFolderState, SharedFolderStatus};
 use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value, json};
@@ -175,8 +176,12 @@ fn exceeded_level() -> RemoteLevel {
     }
 }
 
+type Stamps = HashMap<PathBuf, Option<Look>>;
+
 fn level(
     dir: &Dir,
+    root: &Path,
+    stamps: &mut Stamps,
     depth: usize,
     budget: &mut Budget,
     ubiquity: &dyn crate::sync_engine::vault::Ubiquity,
@@ -198,6 +203,11 @@ fn level(
     let mut manifest_pending = false;
     for name in names {
         let path = dir.path.join(&name);
+        if stamps.len() < MAX_ENTRIES
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            stamps.insert(rel.to_owned(), Look::at(&path));
+        }
         let kind = dir.kind(&name);
         if name.starts_with('.') {
             if name == sf::MANIFEST {
@@ -246,7 +256,7 @@ fn level(
                 }
                 match dir.open_child(&name) {
                     Ok(child) => {
-                        let inner = level(&child, depth + 1, budget, ubiquity)?;
+                        let inner = level(&child, root, stamps, depth + 1, budget, ubiquity)?;
                         if budget.exceeded() {
                             return Ok(exceeded_level());
                         }
@@ -333,12 +343,22 @@ pub fn read(
     identity: Option<Identity>,
     ubiquity: &dyn crate::sync_engine::vault::Ubiquity,
 ) -> Listing {
+    read_with_stamps(root, identity, ubiquity, &mut Stamps::new())
+}
+
+fn read_with_stamps(
+    root: &str,
+    identity: Option<Identity>,
+    ubiquity: &dyn crate::sync_engine::vault::Ubiquity,
+    stamps: &mut Stamps,
+) -> Listing {
     let dir = match open_root(root, identity) {
         Ok(dir) => dir,
         Err(listing) => return listing,
     };
     let mut budget = Budget::default();
-    match level(&dir, 0, &mut budget, ubiquity) {
+    stamps.insert(PathBuf::new(), Look::at(&dir.path));
+    match level(&dir, &dir.path, stamps, 0, &mut budget, ubiquity) {
         Ok(_) if budget.exceeded() => Listing::Failed(format!(
             "“{}” holds more than {MAX_ENTRIES} items or {} MB of links; Ardia syncs smaller folders.",
             last_component(root),

@@ -1,6 +1,6 @@
 use super::OnChange;
 use super::paths::{
-    REANCHOR_FLAGS, Root, hit_paths, hits, path_is_below, reported_paths, stream_paths,
+    MUST_SCAN_SUB_DIRS, REANCHOR_FLAGS, Report, Root, path_is_below, reported_paths, stream_paths,
 };
 use objc2_foundation::{NSArray, NSString};
 use parking_lot::Mutex;
@@ -76,7 +76,7 @@ unsafe extern "C" {
 struct Inner {
     queue: usize,
     latency: f64,
-    report_changed_paths: bool,
+    report: Report,
     on_change: OnChange,
     state: Mutex<State>,
 }
@@ -188,11 +188,11 @@ extern "C" fn changed(
                     .iter()
                     .any(|(path, _)| path_is_below(&root.real, path))
         });
-        let mut hit = if inner.report_changed_paths {
-            hit_paths(&state.roots, &changed)
-        } else {
-            hits(&state.roots, &changed)
-        };
+        let mut hit = inner.report.select(&state.roots, &changed);
+        let mut rescan = needs_reanchor
+            || changed
+                .iter()
+                .any(|(_, flag)| flag & MUST_SCAN_SUB_DIRS != 0);
         if (needs_reanchor || ancestor_moved) && !state.roots.is_empty() {
             let next: Vec<Root> = state
                 .roots
@@ -204,11 +204,15 @@ extern "C" fn changed(
             if !reanchored.is_empty() && restart(info, &mut state, &next, asked_at) {
                 state.roots = next;
             }
+            rescan |= !reanchored.is_empty();
             for watched in reanchored {
                 if !hit.contains(&watched) {
                     hit.push(watched);
                 }
             }
+        }
+        if inner.report == Report::Raw && rescan && !state.roots.is_empty() {
+            hit.push(PathBuf::new());
         }
         hit
     };
@@ -344,18 +348,21 @@ impl FolderWatcher {
     }
 
     pub fn with_latency(latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
-        Self::build(latency, false, on_change)
+        Self::build(latency, Report::Roots, on_change)
     }
 
     pub fn with_changed_paths(latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
-        Self::build(latency, true, on_change)
+        Self::build(latency, Report::Changed, on_change)
     }
 
-    fn build(
+    pub fn with_raw_changed_paths(
         latency: std::time::Duration,
-        report_changed_paths: bool,
         on_change: OnChange,
     ) -> FolderWatcher {
+        Self::build(latency, Report::Raw, on_change)
+    }
+
+    fn build(latency: std::time::Duration, report: Report, on_change: OnChange) -> FolderWatcher {
         let queue = unsafe {
             let attr = dispatch_queue_attr_make_with_qos_class(
                 std::ptr::null(),
@@ -367,7 +374,7 @@ impl FolderWatcher {
         let inner = Arc::new(Inner {
             queue: queue as usize,
             latency: latency.as_secs_f64().clamp(0.0, LATENCY),
-            report_changed_paths,
+            report,
             on_change,
             state: Mutex::new(State {
                 stream: 0,
@@ -503,7 +510,7 @@ impl FolderWatcher {
         self.post(false, move |_| job());
     }
 
-    pub(super) fn deliver_on_its_queue(
+    pub(crate) fn deliver_on_its_queue(
         &self,
         events: Vec<(PathBuf, u32)>,
         then: impl FnOnce() + Send + 'static,
@@ -539,7 +546,7 @@ impl FolderWatcher {
         Arc::clone(&inner.state.lock().streams)
     }
 
-    pub(super) fn detach_stream(&self) {
+    pub(crate) fn detach_stream(&self) {
         self.post(true, |info| stop_stream(&mut info.inner().state.lock()));
     }
 }

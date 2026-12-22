@@ -4,7 +4,7 @@ pub mod choices;
 mod cloud_folders;
 pub mod commits;
 mod drive;
-mod folder_news;
+pub mod folder_news;
 pub mod host;
 pub mod keys;
 pub mod links;

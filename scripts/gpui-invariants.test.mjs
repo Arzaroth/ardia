@@ -5267,6 +5267,12 @@ test("only a worker asks a folder watcher whether it is live, because the answer
   assert.match(functionBody(sync, "start_with"), /\bserve\([^;]*\bengine\.note_folder_changed_paths\(&\[\]\)/, "start_with hands serve the engine's own look at the folder, so a change made before the watch was live isn't missed");
 });
 
+test("shared folder callbacks leave filesystem checks to the worker so quit can drain the watcher", () => {
+  const callback = functionBody(read(`${app}/shared_folders/bindings/rounds.rs`), "watcher_for");
+  assert.deepEqual([...new Set([...callback.matchAll(/\bfolders\.(\w+)/g)].map((match) => match[1]))].sort(), ["plan", "wake"]);
+  assert.doesNotMatch(callback, /canonicalize|resolved|Look::at|symlink_metadata|ubiquity/);
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(

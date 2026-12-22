@@ -28,6 +28,66 @@ impl SharedFolders {
         self.wake.notify_all();
     }
 
+    pub(crate) fn check_pending_remote(&self) {
+        let mut plan = self.plan.lock();
+        if plan.check_remote_at.take().is_none() || plan.stop {
+            return;
+        }
+        let remote = std::mem::take(&mut plan.remote);
+        drop(plan);
+        self.check_remote(remote);
+    }
+
+    pub(super) fn check_remote(&self, remote: RemoteChanges) {
+        let folders = self.watched_folders();
+        let mut matched = HashSet::new();
+        let mut due = HashSet::new();
+        for (r, folder) in &folders {
+            if remote.unnamed {
+                break;
+            }
+            let root = platform::watch_path(folder);
+            let resolved = crate::folder_watch::resolved(folder);
+            let real = platform::watch_path(&resolved);
+            for name in &remote.paths {
+                let path = platform::watch_path(name);
+                let Ok(rel) = path
+                    .strip_prefix(&root)
+                    .or_else(|_| path.strip_prefix(&real))
+                else {
+                    if root.starts_with(&path) || real.starts_with(&path) {
+                        matched.insert(name);
+                        due.insert(r);
+                    }
+                    continue;
+                };
+                matched.insert(name);
+                let look = Look::at(Path::new(name));
+                let bindings = self.folders.lock();
+                if bindings.get(r).is_none_or(|f| f.path != *folder) {
+                    due.insert(r);
+                    break;
+                }
+                let mut seen = self.seen.lock();
+                let stamps = seen.entry(r.clone()).or_default();
+                if stamps.get(rel) != Some(&look) {
+                    if stamps.len() >= MAX_ENTRIES && !stamps.contains_key(rel) {
+                        stamps.clear();
+                    }
+                    stamps.insert(rel.to_owned(), look);
+                    due.insert(r);
+                }
+            }
+        }
+        if remote.unnamed || matched.len() != remote.paths.len() {
+            due.extend(folders.iter().map(|(r, _)| r));
+        }
+        for (profile, key) in due {
+            ardia_telemetry::counts::count("shared_folder_watch_wakeups");
+            self.schedule(&ProfileId::new(profile.as_str()), key, Duration::ZERO);
+        }
+    }
+
     fn check_local(&self) {
         let s = self.store.snapshot();
         let folders: Vec<(Ref, Folder)> = self
@@ -98,16 +158,22 @@ impl SharedFolders {
             }
             return;
         };
-        let listing = read(&folder.path, folder.identity, self.ubiquity.as_ref());
-        if self.bound(profile, key).as_ref() != Some(&folder) {
+        let mut stamps = Stamps::new();
+        let ubiquity = self.ubiquity.as_ref();
+        let listing = read_with_stamps(&folder.path, folder.identity, ubiquity, &mut stamps);
+        let bindings = self.folders.lock();
+        if bindings.get(&r) != Some(&folder) {
             self.schedule(profile, key, REMOTE_SETTLE);
             return;
         }
         let remote = match listing {
             Listing::Failed(problem) => {
+                drop(bindings);
                 return self.set_sync(&r, SharedFolderState::Error(problem));
             }
             Listing::Missing => {
+                self.seen.lock().remove(&r);
+                drop(bindings);
                 let s = self.store.snapshot();
                 if let Place::Shown(group) = folder_place(&s, profile, key) {
                     self.signatures
@@ -116,8 +182,18 @@ impl SharedFolders {
                 }
                 return self.set_sync(&r, SharedFolderState::Missing);
             }
-            Listing::Found(remote) => remote,
+            Listing::Found(remote) => {
+                let mut seen = self.seen.lock();
+                for (path, look) in seen.remove(&r).unwrap_or_default() {
+                    if look.is_none() && stamps.len() < MAX_ENTRIES {
+                        stamps.entry(path).or_insert(None);
+                    }
+                }
+                seen.insert(r.clone(), stamps);
+                remote
+            }
         };
+        drop(bindings);
         let Some((mut level, waiting, group)) =
             self.merge_into_store(profile, key, &folder, &remote)
         else {
@@ -138,13 +214,17 @@ impl SharedFolders {
         let conflicts = if planned.ops.is_empty() {
             Ok(Vec::new())
         } else {
-            apply(
-                &folder.path,
-                folder.identity,
-                &planned.ops,
-                self.ubiquity.as_ref(),
-            )
+            apply(&folder.path, folder.identity, &planned.ops, ubiquity)
         };
+        let mut bindings = self.folders.lock();
+        let Some(current) = bindings.get_mut(&r).filter(|f| **f == folder) else {
+            self.schedule(profile, key, REMOTE_SETTLE);
+            return;
+        };
+        if conflicts.as_ref().is_ok_and(Vec::is_empty) {
+            current.base = planned.base;
+        }
+        drop(bindings);
         match conflicts {
             Err(problem) => self.set_sync(&r, SharedFolderState::Error(problem)),
             Ok(conflicts) if !conflicts.is_empty() => {
@@ -152,9 +232,6 @@ impl SharedFolders {
                 self.set_sync(&r, SharedFolderState::Syncing);
             }
             Ok(_) => {
-                if let Some(current) = self.folders.lock().get_mut(&r) {
-                    current.base = planned.base;
-                }
                 self.save();
                 self.signatures.lock().insert(r.clone(), settled);
                 self.plan.lock().check_local_at = Some(Instant::now());
@@ -269,7 +346,7 @@ pub(super) fn run(me: Weak<SharedFolders>) {
 fn run_rounds(me: &Weak<SharedFolders>) {
     loop {
         let Some(folders) = me.upgrade() else { return };
-        let (due, check_local, poll) = {
+        let (due, check_local, check_remote, poll) = {
             let folders_guard = folders.folders.lock();
             let has_folders = !folders_guard.is_empty();
             let mut plan = folders.plan.lock();
@@ -282,10 +359,8 @@ fn run_rounds(me: &Weak<SharedFolders>) {
                 folders.watch_current_folders();
                 continue;
             }
-            if !has_folders && plan.due.is_empty() && plan.check_local_at.is_none() {
+            if !has_folders {
                 plan.next_poll = None;
-                folders.wake.wait(&mut plan);
-                continue;
             }
             let now = Instant::now();
             let next_poll = has_folders.then(|| *plan.next_poll.get_or_insert(now + POLL));
@@ -294,6 +369,7 @@ fn run_rounds(me: &Weak<SharedFolders>) {
                 .values()
                 .copied()
                 .chain(plan.check_local_at)
+                .chain(plan.check_remote_at)
                 .chain(next_poll)
                 .min();
             match soonest {
@@ -310,6 +386,7 @@ fn run_rounds(me: &Weak<SharedFolders>) {
                 return;
             }
             let now = Instant::now();
+            let remote = plan.check_remote_at.is_some_and(|at| at <= now);
             let due: Vec<Ref> = plan
                 .due
                 .iter()
@@ -327,7 +404,7 @@ fn run_rounds(me: &Weak<SharedFolders>) {
             if poll {
                 plan.next_poll = Some(now + POLL);
             }
-            (due, check, poll)
+            (due, check, remote, poll)
         };
         if poll {
             folders.sync_all(Duration::ZERO);
@@ -338,15 +415,34 @@ fn run_rounds(me: &Weak<SharedFolders>) {
         for (profile, key) in due {
             folders.round(&ProfileId::new(profile.as_str()), &key);
         }
+        if check_remote {
+            folders.check_pending_remote();
+        }
         drop(folders);
     }
 }
 
 pub(super) fn watcher_for(me: Weak<SharedFolders>) -> crate::folder_watch::FolderWatcher {
-    crate::folder_watch::FolderWatcher::new(Box::new(move |paths| {
-        let Some(folders) = me.upgrade() else { return };
-        for (profile, key) in folders.folders_at(&paths) {
-            folders.schedule(&ProfileId::new(profile.as_str()), &key, REMOTE_SETTLE);
-        }
-    }))
+    crate::folder_watch::FolderWatcher::with_raw_changed_paths(
+        Duration::from_millis(200),
+        Box::new(move |paths| {
+            let Some(folders) = me.upgrade() else { return };
+            let mut plan = folders.plan.lock();
+            if plan.stop || plan.remote.unnamed {
+                return;
+            }
+            let remote = &mut plan.remote;
+            remote.unnamed = paths.is_empty()
+                || paths.into_iter().any(|path| {
+                    path.is_empty()
+                        || (remote.paths.insert(path) && remote.paths.len() > MAX_ENTRIES)
+                });
+            if remote.unnamed {
+                remote.paths.clear();
+            }
+            let at = Instant::now() + REMOTE_SETTLE;
+            plan.check_remote_at = Some(plan.check_remote_at.map_or(at, |due| due.min(at)));
+            folders.wake.notify_all();
+        }),
+    )
 }

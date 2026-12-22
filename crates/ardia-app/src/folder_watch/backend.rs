@@ -1,7 +1,5 @@
 use super::OnChange;
-use super::paths::{
-    ITEM_XATTR_MOD, ROOT_CHANGED, Root, hit_paths, hits, path_is_below, reported_paths,
-};
+use super::paths::{ITEM_XATTR_MOD, ROOT_CHANGED, Report, Root, path_is_below, reported_paths};
 use super::streams::WatchMode;
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{EventKind, RecursiveMode, Watcher};
@@ -68,7 +66,7 @@ struct Shared {
     state: Mutex<State>,
     deliveries: Mutex<Option<Deliveries>>,
     delivery_alive: Arc<std::sync::atomic::AtomicBool>,
-    report_changed_paths: bool,
+    report: Report,
     seen_content: Mutex<content::SeenContent>,
     clock: crate::clock::Clock,
 }
@@ -136,10 +134,8 @@ fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
     let roots = shared.roots.lock();
     let hit = if rescan {
         roots.iter().map(|root| root.watched.clone()).collect()
-    } else if shared.report_changed_paths {
-        hit_paths(&roots, &changed)
     } else {
-        hits(&roots, &changed)
+        shared.report.select(&roots, &changed)
     };
     let reopen = moved
         && changed.iter().any(|(path, _)| {
@@ -148,6 +144,7 @@ fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
                 .any(|root| root.stream == *path || path_is_below(&root.stream, path))
         });
     let refresh = rescan
+        || reopen
         || ((moved || matches!(event.kind, EventKind::Create(_)))
             && changed
                 .iter()
@@ -168,7 +165,7 @@ fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
 }
 
 fn content_flags(shared: &Shared, path: &std::path::Path, kind: EventKind, flags: u32) -> u32 {
-    if !shared.report_changed_paths {
+    if shared.report != Report::Changed {
         return flags;
     }
     let mut seen = shared.seen_content.lock();
@@ -210,7 +207,11 @@ fn deliver_each(
                 rescan,
             } => {
                 if refresh && let Some(shared) = shared.upgrade() {
-                    for appeared in FolderWatcher::refresh(&shared, reopen, rescan) {
+                    let found = FolderWatcher::refresh(&shared, reopen, rescan);
+                    if shared.report == Report::Raw && (rescan || reopen || !found.is_empty()) {
+                        hits.push(PathBuf::new());
+                    }
+                    for appeared in found {
                         if !hits.contains(&appeared) {
                             hits.push(appeared);
                         }
@@ -241,25 +242,32 @@ fn recursive_mode(mode: WatchMode) -> RecursiveMode {
 
 impl FolderWatcher {
     pub fn with_latency(_latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
-        Self::build(false, on_change)
+        Self::build(Report::Roots, on_change)
     }
 
     pub fn with_changed_paths(_latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
-        Self::build(true, on_change)
+        Self::build(Report::Changed, on_change)
+    }
+
+    pub fn with_raw_changed_paths(
+        _latency: std::time::Duration,
+        on_change: OnChange,
+    ) -> FolderWatcher {
+        Self::build(Report::Raw, on_change)
     }
 
     pub fn new(on_change: OnChange) -> FolderWatcher {
-        Self::build(false, on_change)
+        Self::build(Report::Roots, on_change)
     }
 
-    fn build(report_changed_paths: bool, on_change: OnChange) -> FolderWatcher {
+    fn build(report: Report, on_change: OnChange) -> FolderWatcher {
         let (sender, receiver) = mpsc::channel();
         let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let shared = Arc::new(Shared {
             roots: Mutex::new(Vec::new()),
             deliveries: Mutex::new(None),
             delivery_alive: Arc::clone(&alive),
-            report_changed_paths,
+            report,
             seen_content: Mutex::new(content::SeenContent::default()),
             clock: crate::clock::Clock::default(),
             state: Mutex::new(State {

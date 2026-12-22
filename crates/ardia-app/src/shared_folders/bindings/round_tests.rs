@@ -214,3 +214,73 @@ fn two_macs_share_one_directory() {
     b.unbind(&profile, &key_b);
     assert!(b.statuses().is_empty());
 }
+
+#[test]
+fn the_watch_remembers_reads_even_when_applying_the_round_fails() {
+    use std::fs;
+
+    let data = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let (store, window) = mac("watch");
+    let group = shared_group(&store, &window, &[("Local", "https://local.example/")]);
+    let folders = SharedFolders::new(data.path(), true, store.clone(), Weak::new());
+    let made = create(shared.path().to_str().unwrap(), None, "Links").unwrap();
+    let profile = ProfileId::new("default");
+    let key = store.snapshot().groups[&group].pin_key().to_owned();
+    assert!(folders.bind(&profile, &key, &made.path, Some(made.identity)));
+    let root = PathBuf::from(&made.path);
+    let file = root.join("Remote.webloc");
+    fs::write(&file, sf::webloc_text("https://remote.example/", None)).unwrap();
+    let moved = root.with_file_name("Moved");
+    let before_apply = Arc::new(Mutex::new(None));
+    let pending = before_apply.clone();
+    store.on_commit(move |_| {
+        if let Some((from, to)) = pending.lock().take() {
+            fs::rename(from, to).unwrap();
+        }
+    });
+    *before_apply.lock() = Some((root.clone(), moved.clone()));
+    folders.round(&profile, &key);
+    assert!(matches!(
+        folders.statuses()[0].state,
+        SharedFolderState::Error(_)
+    ));
+    fs::rename(moved, &root).unwrap();
+    let scheduled = |path: &Path| {
+        folders.plan.lock().due.clear();
+        folders.check_remote(RemoteChanges {
+            paths: HashSet::from([path.display().to_string()]),
+            unnamed: false,
+        });
+        !folders.plan.lock().due.is_empty()
+    };
+    let touch = || {
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(std::time::SystemTime::now()))
+            .unwrap();
+        assert!(!scheduled(&file));
+    };
+    touch();
+    folders.round(&profile, &key);
+    let local = root.join("Local.webloc");
+    assert!(local.exists() && scheduled(&local));
+    folders.round(&profile, &key);
+    assert_eq!(folders.statuses()[0].state, SharedFolderState::Synced);
+    touch();
+    fs::write(&file, b"changed").unwrap();
+    assert!(scheduled(&file));
+    fs::remove_file(&file).unwrap();
+    assert!(scheduled(&file));
+    folders.round(&profile, &key);
+    assert!(!scheduled(&file));
+    assert!(scheduled(&root.with_file_name("Old")));
+    folders.plan.lock().due.clear();
+    folders.check_remote(RemoteChanges {
+        unnamed: true,
+        ..Default::default()
+    });
+    assert!(!folders.plan.lock().due.is_empty());
+}

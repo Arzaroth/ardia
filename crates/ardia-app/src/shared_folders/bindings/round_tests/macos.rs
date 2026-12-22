@@ -112,7 +112,10 @@ fn a_file_another_mac_writes_schedules_a_round_without_polling() {
             )
             .unwrap()
         },
-        || folders.plan.lock().due.contains_key(&r),
+        || {
+            folders.check_pending_remote();
+            folders.plan.lock().due.contains_key(&r)
+        },
         "a round scheduled by the folder watcher",
     );
     folders.unbind(&profile, &key);
@@ -163,4 +166,60 @@ fn a_stop_before_the_worker_runs_leaves_nothing_watching() {
             .finished
     );
     assert!(!folders.watcher.watching());
+}
+
+#[test]
+fn stale_creation_and_write_flags_only_schedule_rounds_for_changed_entries() {
+    const MUST_SCAN_SUB_DIRS: u32 = 1;
+    const ITEM_CREATED: u32 = 0x0000_0100;
+    const ITEM_MODIFIED: u32 = 0x0000_1000;
+    const ITEM_XATTR_MOD: u32 = 0x0000_8000;
+    const ITEM_IS_FILE: u32 = 0x0001_0000;
+    const ITEM_IS_DIR: u32 = 0x0002_0000;
+    const STALE: u32 = ITEM_CREATED | ITEM_MODIFIED | ITEM_XATTR_MOD;
+
+    let data = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let (store, window) = mac("stale");
+    let group = shared_group(&store, &window, &[("Docs", "https://docs.example/")]);
+    let folders = SharedFolders::new(data.path(), true, store.clone(), Weak::new());
+    let made = create(&shared.path().to_string_lossy(), None, "Team Links").unwrap();
+    let profile = ProfileId::new("default");
+    let key = store.snapshot().groups[&group].pin_key().to_owned();
+    assert!(folders.bind(&profile, &key, &made.path, Some(made.identity)));
+    folders.round(&profile, &key);
+    folders.round(&profile, &key);
+    folders.watch_current_folders();
+    assert!(folders.watcher.watching());
+    folders.watcher.detach_stream();
+    let root = std::fs::canonicalize(&made.path).unwrap();
+    let docs = root.join("Docs.webloc");
+    let r = (profile.as_str().to_owned(), key.clone());
+    let scheduled = |path: &Path, flags| {
+        folders.plan.lock().due.clear();
+        folders
+            .watcher
+            .deliver_on_its_queue(vec![(path.to_owned(), flags)], || {});
+        folders.watcher.flush();
+        assert!(folders.plan.lock().due.is_empty());
+        folders.check_pending_remote();
+        folders.plan.lock().due.contains_key(&r)
+    };
+    assert!(!scheduled(&docs, STALE | ITEM_IS_FILE));
+    assert!(!scheduled(&root, STALE | ITEM_IS_DIR));
+    assert!(scheduled(&root, MUST_SCAN_SUB_DIRS));
+    let replacement = docs.with_extension("replacement");
+    std::fs::copy(&docs, &replacement).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(docs.metadata().unwrap().modified().unwrap())
+        .unwrap();
+    std::fs::rename(replacement, &docs).unwrap();
+    assert!(scheduled(&docs, STALE | ITEM_IS_FILE));
+    folders.round(&profile, &key);
+    assert!(!scheduled(&docs, STALE | ITEM_IS_FILE));
+    std::fs::write(&docs, sf::webloc_text("https://changed.example/", None)).unwrap();
+    assert!(scheduled(&docs, ITEM_XATTR_MOD | ITEM_IS_FILE));
 }

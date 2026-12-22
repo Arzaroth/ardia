@@ -818,6 +818,29 @@ fn woke_for(rx: &mpsc::Receiver<Vec<String>>, path: &Path) -> bool {
 }
 
 #[test]
+fn raw_paths_keep_cloud_attribute_changes_and_mark_rescans() {
+    let (_dir, folder) = tmp_sub("Shared");
+    let folder = fs::canonicalize(folder).unwrap();
+    let file = folder.join("one.webloc");
+    fs::write(&file, b"one").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let watcher = FolderWatcher::with_raw_changed_paths(
+        Duration::ZERO,
+        Box::new(move |hits| {
+            let _ = tx.send(hits);
+        }),
+    );
+    watcher.watch_paths(vec![folder]);
+    for _ in 0..2 {
+        modified_without_detail(&watcher, &file);
+        assert!(woke_for(&rx, &file));
+    }
+    noticed(&watcher.shared, Ok(rescan_event()));
+    watcher.flush();
+    assert!(woke_for(&rx, Path::new("")));
+}
+
+#[test]
 fn attribute_only_modifications_never_wake_a_changed_paths_watcher() {
     let (_dir, folder) = tmp_sub("Ardia Sync");
     let folder = fs::canonicalize(folder).unwrap();
