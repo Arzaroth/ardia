@@ -99,7 +99,7 @@ fn bounded_lru_invalidates_each_generation() {
 fn ranking_age_never_wraps() {
     let now: i64 = kani::any();
     let last: i64 = kani::any();
-    let age = super::visit_age_ms(now, last);
+    let age = super::page_use::visit_age_ms(now, last);
     let exact = i128::from(now) - i128::from(last);
     assert_eq!(i128::from(age), exact.clamp(0, i128::from(i64::MAX)));
 }

@@ -574,6 +574,111 @@ fn engine_suggestions_stay_while_the_next_reply_is_on_its_way(cx: &mut TestAppCo
     );
 }
 
+fn browser_with_react_guides(cx: &mut TestAppContext) -> Browser {
+    let browser = Browser::open(cx);
+    let profile = super::support::profile_of(&browser);
+    for n in 0..8 {
+        browser.act(
+            cx,
+            Action::RecordVisit {
+                profile: profile.clone(),
+                url: format!("https://docs.example.com/react-{n}"),
+                title: format!("React guide {n}"),
+                favicon: None,
+            },
+        );
+    }
+    browser.keys(cx, "cmd-l");
+    browser
+}
+
+fn listed_rows(browser: &Browser, cx: &mut TestAppContext) -> (usize, Vec<Suggestion>) {
+    let rows = browser.view(cx, |view| view.panel.result.items.clone());
+    let pages = rows
+        .iter()
+        .filter(|row| matches!(row, Suggestion::Page { .. }))
+        .count();
+    (pages, rows)
+}
+
+#[gpui::test]
+fn page_rows_stay_put_when_the_first_suggestions_arrive(cx: &mut TestAppContext) {
+    let browser = browser_with_react_guides(cx);
+    browser.typed(cx, "react");
+    let (pages, before) = listed_rows(&browser, cx);
+    assert_eq!(pages, 3, "{before:?}");
+    answer_engine(
+        &browser,
+        cx,
+        r#"["react",["react hooks","react router","react native","react query"]]"#,
+    );
+    let (_, after) = listed_rows(&browser, cx);
+    assert_eq!(after[..before.len()], before);
+    assert_eq!(engine_rows(&after).len(), 4, "{after:?}");
+}
+
+#[gpui::test]
+fn pages_held_back_come_in_when_no_suggestions_do_and_the_next_letter_keeps_them(
+    cx: &mut TestAppContext,
+) {
+    for body in [None, Some(r#"["reac",[]]"#)] {
+        let browser = browser_with_react_guides(cx);
+        browser.typed(cx, "reac");
+        let (_, before) = listed_rows(&browser, cx);
+        let ask = last_engine_ask(&browser, cx);
+        reply(cx, ask, body);
+        let (pages, after) = listed_rows(&browser, cx);
+        assert!(pages > 3, "{body:?}: {after:?}");
+        assert_eq!(after[..before.len()], before);
+        browser.typed(cx, "t");
+        let (pages, next) = listed_rows(&browser, cx);
+        assert!(
+            pages > 3,
+            "the list doesn't shrink on each letter: {next:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn pages_held_back_come_in_after_a_second_without_an_answer(cx: &mut TestAppContext) {
+    let browser = browser_with_react_guides(cx);
+    browser.typed(cx, "react");
+    let ask = last_engine_ask(&browser, cx);
+    let hold = crate::omnibox::provider_queries::LONGEST_HOLD_MS;
+    let pass = |cx: &mut TestAppContext, ms| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    pass(cx, hold - 1);
+    assert_eq!(listed_rows(&browser, cx).0, 3);
+    pass(cx, 1);
+    assert!(listed_rows(&browser, cx).0 > 3);
+    reply(cx, ask, Some(r#"["react",["react hooks"]]"#));
+    let (_, late) = listed_rows(&browser, cx);
+    assert_eq!(
+        engine_rows(&late),
+        ["react hooks"],
+        "a late answer still counts"
+    );
+}
+
+#[gpui::test]
+fn older_suggestions_that_still_fit_stay_while_a_slow_answer_is_on_its_way(
+    cx: &mut TestAppContext,
+) {
+    let browser = browser_with_react_guides(cx);
+    browser.typed(cx, "reac");
+    answer_engine(&browser, cx, r#"["reac",["react hooks"]]"#);
+    browser.typed(cx, "t");
+    let _ask = last_engine_ask(&browser, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(5_000));
+    cx.run_until_parked();
+    let (_, rows) = listed_rows(&browser, cx);
+    assert_eq!(engine_rows(&rows), ["react hooks"]);
+}
+
 #[gpui::test]
 fn engine_suggestions_go_when_no_new_reply_is_coming(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);

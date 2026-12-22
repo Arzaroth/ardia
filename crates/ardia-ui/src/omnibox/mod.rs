@@ -34,8 +34,8 @@ use ardia_state::omnibox::site_search::{
     scoped_search_url, site_search_key,
 };
 use ardia_state::omnibox::suggest::{
-    CommandAction, OpenTabRow, PreparedAction, SuggestOptions, Suggestion, SuggestionIndex,
-    SuggestionResult, SuggestionSession,
+    CommandAction, OpenTabRow, PreparedAction, RemoteRows, SuggestOptions, Suggestion,
+    SuggestionIndex, SuggestionResult, SuggestionSession,
 };
 use ardia_state::omnibox::typed_redirects::TypedRedirects;
 use ardia_state::omnibox::url::{preserve_chrome_scheme, resolve_input};
@@ -256,6 +256,7 @@ pub struct CommandPanel {
     remote_sites: Vec<(String, String)>,
     remote_for: String,
     remote_round: u64,
+    engine_reply: provider_queries::EngineReply,
     remote_task: Option<gpui::Task<()>>,
     typed: String,
     edited: bool,
@@ -518,6 +519,7 @@ impl CommandPanel {
             remote_sites: Vec::new(),
             remote_for: String::new(),
             remote_round: 0,
+            engine_reply: provider_queries::EngineReply::Expected,
             remote_task: None,
             typed: String::new(),
             edited: false,
@@ -650,6 +652,7 @@ impl CommandPanel {
         self.provider_enter = None;
         self.remote_sites.clear();
         self.remote_for.clear();
+        self.engine_reply = provider_queries::EngineReply::Expected;
         self.cancel_remote();
         self.shown_rows_key = None;
         self.waiting_rows = None;
@@ -1082,6 +1085,7 @@ impl CommandPanel {
                 options.remote_sites = &self.remote_sites;
             }
         }
+        options.remote_rows = self.engine_rows(state, window);
         if let Some(engine) = &scoped_engine {
             options.engine = engine;
         }
@@ -1714,6 +1718,7 @@ impl CommandPanel {
             self.drop_remote(state, window, now, cx);
             return;
         }
+        self.engine_reply = provider_queries::EngineReply::Expected;
         self.remote = parsed.queries;
         self.remote_sites = parsed.sites;
         self.remote_for = ask.key.clone();
@@ -1733,13 +1738,14 @@ impl CommandPanel {
         now: i64,
         cx: &mut gpui::App,
     ) {
-        if self.remote_for.is_empty() {
-            return;
-        }
+        let held_back = self.engine_rows(state, window) == RemoteRows::Awaited;
         let shown = self.remote_fits_typed();
+        self.engine_reply = provider_queries::EngineReply::Missing;
         self.forget_remote();
-        if shown {
+        if shown || held_back {
             self.rebuild_for_remote(state, window, now, cx);
+        }
+        if shown {
             self.show_waiting_rows(cx);
         }
     }

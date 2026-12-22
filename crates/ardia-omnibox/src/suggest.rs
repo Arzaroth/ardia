@@ -10,13 +10,16 @@ mod matches;
 mod page_key;
 mod page_use;
 mod ranked;
+mod remote_rows;
 mod session;
 mod top;
 use matches::{Planes, QueryFilter};
 pub use page_key::{document_key, page_key, route_of, with_root_slash};
 use page_key::{plain_fragment, with_host_case};
-use page_use::{UNUSED_PAGE, USED_AS_BOOKMARK, USED_AS_TAB, page_score, recency, visit_weight};
+use page_use::{UNUSED_PAGE, USED_AS_BOOKMARK, USED_AS_TAB, page_score, visit_weight};
+use page_use::{days_since, log_visits, recency};
 use ranked::{Floors, Ranked, Source};
+pub use remote_rows::RemoteRows;
 pub use session::SuggestionSession;
 use session::{Hit, Queries, Tabs};
 use std::ops::Range;
@@ -43,7 +46,6 @@ use crate::url::{
 };
 use std::collections::{HashMap, HashSet};
 
-const DAY_MS: f64 = 86_400_000.0;
 const MAX_INDEXED_SHOWN: usize = 2048;
 const MAX_INDEXED_TITLE: usize = 512;
 const LEADING_PAGE_ROWS: usize = 3;
@@ -225,14 +227,6 @@ pub struct OpenTabRow<'a> {
     pub favicon: Option<&'a str>,
 }
 
-fn visit_age_ms(now: Millis, last: Millis) -> Millis {
-    now.saturating_sub(last).max(0)
-}
-
-fn log_visits(visits: u32) -> f64 {
-    (1.0 + f64::from(visits)).log2() * 8.0
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct Candidate {
     url: Arc<str>,
@@ -357,6 +351,7 @@ pub struct SuggestOptions<'a> {
     pub website_first: bool,
     pub remote: &'a [String],
     pub remote_sites: &'a [(String, String)],
+    pub remote_rows: RemoteRows,
     pub actions: &'a [CommandAction],
     pub prepared_actions: &'a [Arc<PreparedAction>],
     pub exact_group_opens: &'a [CommandAction],
@@ -380,6 +375,7 @@ impl<'a> SuggestOptions<'a> {
             website_first: true,
             remote: &[],
             remote_sites: &[],
+            remote_rows: RemoteRows::Settled,
             actions: &[],
             prepared_actions: &[],
             exact_group_opens: &[],
@@ -790,11 +786,7 @@ fn suggest(
         let current = current_key.as_deref() == Some(c.key.as_ref());
         let derank = if current { CURRENT_PAGE_DERANK } else { 0.0 };
         let last = if c.fresh { options.now } else { c.last_visit };
-        let age = if last > 0 {
-            (visit_age_ms(options.now, last) as f64 / DAY_MS).min(30.0)
-        } else {
-            10.0
-        };
+        let age = days_since(options.now, last).min(30.0);
         let s = m + c.visit_score - age
             + if c.bookmarked { BOOKMARK_BONUS } else { 0.0 }
             + if tab.is_some() { OPEN_TAB_BONUS } else { 0.0 }
@@ -1250,6 +1242,7 @@ fn suggest(
     }
     let trailing: Vec<Suggestion> = listed
         .iter()
+        .filter(|_| options.remote_rows == RemoteRows::Settled)
         .filter(|r| !lead.iter().any(|l| l.c.key == r.c.key))
         .map(|r| tag(switch_row(r.c, r.tab), renamed_tab(r.c)))
         .collect();
@@ -1355,6 +1348,7 @@ fn scoped_suggestions(
         scope: None,
         remote: &[],
         remote_sites: &[],
+        remote_rows: RemoteRows::Settled,
         actions: &[],
         prepared_actions: &[],
         exact_group_opens: &[],
