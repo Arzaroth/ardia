@@ -209,6 +209,8 @@ UI
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
 - Archive Inactive Tabs is saved but never runs (#13832). Its default has to become Never (#11137) before it does.
+- Sound from outside the page (an audio element never added to it, Web Audio) is asked for just before a tab is
+  hidden, never later: WebKit answers playing for any media in a hidden page (`UnseenSound`, #14445).
 - Keep Playing in the Background defaults on. WebKit owns audio playback under the app's `audio` background mode.
   Leave the native audio session to voice search and Talk to Me. Setting its category to playback did not prevent
   WebKit from pausing inline video before the page went hidden (#4751). When Ardia resigns active, the isolated
