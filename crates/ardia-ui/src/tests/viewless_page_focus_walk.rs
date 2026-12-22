@@ -57,9 +57,17 @@ fn take(browser: &Browser, cx: &mut TestAppContext, tabs: &[TabId; 2], step: Ste
     }
 }
 
-fn settle(browser: &Browser, cx: &mut TestAppContext) {
-    activate(cx, browser.handle.into());
-    send(browser, cx, Msg::Menu(None));
+fn undo(browser: &Browser, cx: &mut TestAppContext, path: &[Step]) {
+    if path.contains(&Step::LeaveWindow) {
+        activate(cx, browser.handle.into());
+    }
+    let menu = path
+        .iter()
+        .rfind(|step| matches!(step, Step::Menu | Step::CloseMenu));
+    if menu == Some(&Step::Menu) {
+        send(browser, cx, Msg::Menu(None));
+    }
+    frames(browser, cx, 3);
     browser.set_popover(cx, None);
     frames(browser, cx, 6);
 }
@@ -74,14 +82,14 @@ fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it(cx: &mut TestAppC
     ];
     browser.redraw(cx);
     browser.settle_rows(cx);
-    settle(&browser, cx);
+    undo(&browser, cx, &[]);
     let mut owed = 0;
     for code in 0..ALL.len().pow(STEPS as u32) {
         let path: Vec<Step> = (0..STEPS)
             .map(|at| ALL[code / ALL.len().pow(at as u32) % ALL.len()])
             .collect();
         browser.activate_tab(cx, &tabs[1]);
-        settle(&browser, cx);
+        undo(&browser, cx, &[]);
         let mut asked_before = None;
         for step in &path {
             let shown = browser.active();
@@ -91,7 +99,7 @@ fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it(cx: &mut TestAppC
                 asked_before = Some(before);
             }
         }
-        settle(&browser, cx);
+        undo(&browser, cx, &path);
         let Some(before) = asked_before else {
             continue;
         };
