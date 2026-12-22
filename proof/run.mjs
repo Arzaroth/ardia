@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -159,7 +159,7 @@ async function cut() {
 }
 
 
-const alive = () => app.exitCode === null && app.signalCode === null && family().length > 0;
+const alive = () => app.exitCode === null && app.signalCode === null && !socket.destroyed && family().length > 0;
 async function openTab(params) {
   const before = new Set((await ask("list_tabs")).map((tab) => tab.id));
   await ask("windows.create", { profile: "default", ...params });
@@ -224,6 +224,11 @@ async function screenshots() {
   shot("screenshots-end");
 }
 
+function keepDumps(label) {
+  const found = readdirSync(root, { recursive: true }).filter((name) => String(name).endsWith(".dmp"));
+  say(`crash dumps: ${found.length ? found.join(", ") : "none"}`);
+  found.forEach((name, at) => copyFileSync(join(root, String(name)), join(out, `${label.replaceAll(" ", "-")}-${at}.dmp`)));
+}
 async function visit(label, params, order) {
   const blank = await openTab({ url: "about:blank", ...params });
   const session = await attach(blank.id);
@@ -231,13 +236,13 @@ async function visit(label, params, order) {
   const began = Date.now();
   const at = () => Number(((Date.now() - began) / 1000).toFixed(2));
   const seen = { script: null, scriptAfter: null, pageAfter: null };
-  const evaluate = () => send("devtools.send", { session, method: "Runtime.evaluate", params: { expression: script, returnByValue: true }, timeoutMs: 20000 }).then((reply) => {
+  const evaluate = () => send("devtools.send", { session, method: "Runtime.evaluate", params: { expression: script, returnByValue: true }, timeoutMs: 5000 }).then((reply) => {
     seen.script = reply.error?.message ?? JSON.stringify(reply.result).slice(0, 200);
     seen.scriptAfter = at();
   });
-  const navigate = () => { send("devtools.send", { session, method: "Page.navigate", params: { url: `${site}/slow` }, timeoutMs: 20000 }); };
+  const navigate = () => { send("devtools.send", { session, method: "Page.navigate", params: { url: `${site}/slow` }, timeoutMs: 5000 }).then((reply) => { seen.navigation = `${reply.error?.message ?? "answered"} after ${at()} s`; }); };
   if (order === "script first") { evaluate(); await wait(30); navigate(); } else { navigate(); await wait(600); evaluate(); }
-  const ended = Date.now() + 12_000;
+  const ended = Date.now() + 20_000;
   while (Date.now() < ended && alive()) {
     if (seen.pageAfter === null) {
       const tab = (await Promise.race([send("list_tabs"), wait(1000).then(() => ({}))])).result?.find((one) => one.id === blank.id);
@@ -245,6 +250,7 @@ async function visit(label, params, order) {
     }
     await wait(100);
   }
+  if (!alive()) { say(`Ardia ended ${at()} s after the script was sent`); await wait(4000); keepDumps(label); }
   note(`${label}, ${order}`, { browserRunning: alive(), exitCode: app.exitCode, signal: app.signalCode, ...seen });
   shot(`${label.replaceAll(" ", "-")}-${order.replaceAll(" ", "-")}`);
   return alive();
@@ -258,7 +264,7 @@ async function container() {
 }
 
 const ran = [];
-for (const [name, run] of [["1-screenshots", screenshots], ["2-container", container]]) {
+for (const [name, run] of [["2-container", container]]) {
   try {
     film(name);
     await start(name);
@@ -275,4 +281,4 @@ for (const [name, run] of [["1-screenshots", screenshots], ["2-container", conta
   }
 }
 note("finished", ran);
-process.exit(ran.length === 2 ? 0 : 1);
+process.exit(ran.length === 1 ? 0 : 1);
