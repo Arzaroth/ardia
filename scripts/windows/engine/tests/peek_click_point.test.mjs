@@ -18,7 +18,7 @@ const between = (start, end) => {
   return engine.slice(from, to);
 };
 
-test("a click on the page itself sends its point in window pixels, and one in a frame sends none", { skip: process.platform === "win32" }, () => {
+test("a click on the page or in a frame reaches the app measured from the page, at any page scale", { skip: process.platform === "win32" }, () => {
   const program = `
 #include <algorithm>
 #include <cassert>
@@ -27,8 +27,11 @@ test("a click on the page itself sends its point in window pixels, and one in a 
 namespace gfx {
 struct PointF { float left = 0, top = 0; PointF() = default; PointF(double x, double y) : left(x), top(y) {} float x() const { return left; } float y() const { return top; } };
 PointF ScalePoint(PointF point, float scale) { return PointF(point.x() * scale, point.y() * scale); }
+PointF operator-(PointF point, PointF by) { return PointF(point.x() - by.x(), point.y() - by.y()); }
+struct Rect { PointF origin; PointF OffsetFromOrigin() const { return origin; } };
 }
-namespace content { struct RenderWidgetHostView { float scale; float GetDeviceScaleFactor() { return scale; } }; }
+namespace aura { struct Window { gfx::Rect bounds; gfx::Rect GetBoundsInRootWindow() { return bounds; } }; }
+namespace content { struct RenderWidgetHostView { float scale; aura::Window* window; float GetDeviceScaleFactor() { return scale; } aura::Window* GetNativeView() { return window; } }; }
 namespace base { using DictValue = std::map<std::string, double>; }
 struct Payload { std::map<std::string, gfx::PointF> points; void Set(const std::string& key, gfx::PointF point) { points[key] = point; } void Set(const std::string&, bool) {} void Set(const std::string&, const char*) {} };
 gfx::PointF PointValue(gfx::PointF point) { return point; }
@@ -38,9 +41,11 @@ Contents& GetWebContents() { return contents; }
 gfx::PointF ClampedToPage(gfx::PointF point) { return gfx::PointF(std::clamp(point.x(), 0.0f, 400.0f), std::clamp(point.y(), 0.0f, 300.0f)); }
 ${between("float PixelScale(", "\n}\n")}
 }
+${between("gfx::PointF FromWindowToPage(", "\n}\n")}
+}
 std::map<std::string, gfx::PointF> Send(const base::DictValue& data, bool main, gfx::PointF mouse_up) {
   struct { gfx::PointF point; } up{mouse_up};
-${between("  const float scale = PixelScale(", "  base::DictValue payload;\n  payload.Set(\"url\"").replace(/\s+$/, "\n")}
+${between("  content::RenderWidgetHostView* view =\n      GetWebContents().GetRenderWidgetHostView();\n  const float scale", "  base::DictValue payload;\n  payload.Set(\"url\"").replace(/\s+$/, "\n")}
   Payload payload;
 ${between('  payload.Set("point"', "  OpenWindow(")}
   return payload.points;
@@ -48,14 +53,20 @@ ${between('  payload.Set("point"', "  OpenWindow(")}
 bool At(gfx::PointF point, float x, float y) { return point.x() == x && point.y() == y; }
 int main() {
   for (float scale : {1.0f, 1.5f, 2.0f}) {
-    content::RenderWidgetHostView view{scale};
+    aura::Window page;
+    content::RenderWidgetHostView view{scale, &page};
     contents.view = &view;
     auto sent = Send({{"x", 120 * scale}, {"y", 48 * scale}}, true, {1, 1});
     assert(At(sent["pixelPoint"], 120 * scale, 48 * scale) && At(sent["point"], 120, 48));
     sent = Send({{"x", 7}, {"y", 7}}, false, {200, 100});
-    assert(!sent.count("pixelPoint") && At(sent["point"], 200, 100));
+    assert(At(sent["pixelPoint"], 200 * scale, 100 * scale));
+    page.bounds.origin = {80, 30};
+    sent = Send({{"x", 7}, {"y", 7}}, false, {200, 100});
+    assert(At(sent["pixelPoint"], 120 * scale, 70 * scale));
     sent = Send({{"x", 7}}, true, {200, 100});
-    assert(!sent.count("pixelPoint") && At(sent["point"], 200, 100));
+    assert(At(sent["pixelPoint"], 120 * scale, 70 * scale));
+    sent = Send({{"x", 120 * scale}, {"y", 48 * scale}}, true, {1, 1});
+    assert(At(sent["pixelPoint"], 120 * scale, 48 * scale));
     sent = Send({{"x", 9000}, {"y", 9000}}, true, {1, 1});
     assert(At(sent["pixelPoint"], 400 * scale, 300 * scale));
   }

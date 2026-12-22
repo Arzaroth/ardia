@@ -9,6 +9,7 @@
 #include "base/logging.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/aura/window.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "url/origin.h"
 
@@ -21,6 +22,13 @@ namespace {
 float PixelScale(content::RenderWidgetHostView* view) {
   const float scale = view ? view->GetDeviceScaleFactor() : 0;
   return scale > 0 ? scale : 1;
+}
+
+gfx::PointF FromWindowToPage(gfx::PointF point,
+                             content::RenderWidgetHostView* view) {
+  aura::Window* page = view ? view->GetNativeView() : nullptr;
+  return page ? point - page->GetBoundsInRootWindow().OffsetFromOrigin()
+              : point;
 }
 
 }
@@ -72,13 +80,13 @@ void PageLinks::PeekLink(const base::DictValue& data,
     OpenWindow(std::move(payload));
     return;
   }
-  const float scale = PixelScale(GetWebContents().GetRenderWidgetHostView());
-  gfx::PointF point = up.point;
+  content::RenderWidgetHostView* view =
+      GetWebContents().GetRenderWidgetHostView();
+  const float scale = PixelScale(view);
+  gfx::PointF point = FromWindowToPage(up.point, view);
   double x = 0;
   double y = 0;
-  const bool on_page =
-      main && Finite(data, "x", &x) && Finite(data, "y", &y);
-  if (on_page) {
+  if (main && Finite(data, "x", &x) && Finite(data, "y", &y)) {
     point = gfx::PointF(x / scale, y / scale);
   }
   point = ClampedToPage(point);
@@ -88,9 +96,7 @@ void PageLinks::PeekLink(const base::DictValue& data,
   payload.Set("userGesture", true);
   payload.Set("site", other_site);
   payload.Set("point", PointValue(point));
-  if (on_page) {
-    payload.Set("pixelPoint", PointValue(gfx::ScalePoint(point, scale)));
-  }
+  payload.Set("pixelPoint", PointValue(gfx::ScalePoint(point, scale)));
   OpenWindow(std::move(payload));
 }
 
