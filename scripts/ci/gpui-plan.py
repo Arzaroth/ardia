@@ -21,29 +21,33 @@ LINT_ONLY = (
     "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
 )
 CLIPPY_ONLY = ("clippy.toml",)
-CHECKS_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh")
+CHECKS_SCRIPTS = (
+    "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
+    "scripts/lib/current-copy.sh", "scripts/agent/deadline",
+)
+MAC_BUNDLE_ONLY = ("scripts/release/gpui-premain-dylibs.mjs",)
 GPUI_INPUTS = (
     "crates/*", "third_party/*",
     "packages/core-rs/crates/ardia-crypto/*", "packages/core-rs/crates/ardia-sync-core/*",
     "packages/core-rs/crates/ardia-import-core/*", "packages/core-rs/crates/ardia-update-core/*",
     "packages/core-rs/crates/ardia-shell-migration/*",
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml",
-    "scripts/build-gpui-macos*", "scripts/release/gpui-*",
-    "scripts/ci/gpui-cache-times.py", "scripts/ci/gpui-linux-*", "scripts/ci/linux-*",
+    "scripts/build-gpui-macos.sh", "scripts/release/gpui-premain-dylibs.mjs",
+    "scripts/ci/gpui-cache-times.py", "scripts/ci/gpui-linux-*", "scripts/ci/linux-node24.sh",
     "scripts/linux/apt-install.sh", "scripts/linux/install.sh", "scripts/linux/package.py",
     "scripts/linux/ardia-launch", "scripts/linux/linux_formats.py", "scripts/linux/rpm/*.repo",
     "scripts/windows/sign-update.mjs", "scripts/release/windows-feeds.sh",
     "scripts/ci/gpui-plan.py", "scripts/ci/gpui-plan.test.py",
     "engine/chromium/*.icns", "engine/chromium/resources/*", "engine/chromium/*/resources/*",
     "engine/patches/build/chromium-originals/resources/*", "engine/patches/build/chromium-originals/*/resources/*",
-    ".github/workflows/agent-check.yml", ".github/actions/rust-env/*", ".github/actions/rust-cache-save/*",
+    ".github/actions/rust-env/*", ".github/actions/rust-cache-save/*",
     ".github/actions/tune-runner/*", "scripts/ci/tune-runner.sh", "scripts/gpui-checks.sh",
     "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh", "scripts/lib/current-copy.sh",
     "scripts/lib/releases.sh", "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
     "sgconfig.yml", "tools/lint-rules/*", "scripts/agent/deadline",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-inputs.test.py", "scripts/ci/metal-fallback/xcrun",
     "scripts/ci/metal-toolchain.sh", "scripts/ci/rustup.sh", "scripts/ci/free-disk.sh",
-    "scripts/ci/gpui-film-tools.sh", "scripts/ci/gpui-rustdoc.rs",
+    "scripts/ci/gpui-rustdoc.rs",
     "scripts/ci/gpui-tests.py", "scripts/ci/gpui-tests.test.py", "scripts/ci/xcode-cache-build.sh",
     "engine/chromium/src/chrome/browser/ardia/*", "engine/ardiacore/src/ardia/core/*",
     "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js",
@@ -63,13 +67,13 @@ MAC_ONLY = (
     "crates/ardia-engine/tests/appkit_main_thread/*", "crates/ardia-engine/tests/framework_load/*",
     "*/macos/*", "*_macos.rs", "*_mac.rs",
     *MAC_SOURCES,
-    "scripts/build-gpui-macos*", "scripts/ci/gpui-film-tools.sh",
+    "scripts/build-gpui-macos.sh",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-fallback/xcrun", "scripts/ci/metal-toolchain.sh", "scripts/ci/xcode-cache-build.sh",
 )
 LINUX_ONLY = (
     "third_party/gpui/gpui_linux/*", "*/linux/*", "*_linux.rs", "crates/ardia-engine/src/linux.rs",
     "crates/ardia-app/src/linux_update*.rs", "engine/ardiacore-linux/*",
-    "scripts/linux/*", "scripts/ci/gpui-linux-*", "scripts/ci/linux-*",
+    "scripts/linux/*", "scripts/ci/gpui-linux-*", "scripts/ci/linux-node24.sh",
     ".github/actions/tune-runner/*", "scripts/ci/tune-runner.sh", ".github/workflows/linux.yml",
 )
 WINDOWS_ONLY = (
@@ -90,9 +94,9 @@ READ_ON_EVERY_PLATFORM = (
 MAC_BUNDLE = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "*/Cargo.toml",
     "*/build.rs", "build.rs",
-    "scripts/build-gpui-macos*", "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
+    "scripts/build-gpui-macos.sh", "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
     "scripts/ci/metal-toolchain.sh", "scripts/ci/xcode-cache-build.sh", "scripts/lib/releases.sh", "scripts/lib/cargo-path.sh",
-    "scripts/release/gpui-*",
+    "scripts/release/gpui-premain-dylibs.mjs",
     "crates/*/resources/*", "third_party/*/resources/*", "crates/*/icons/*",
     "crates/*.icns", "engine/chromium/*.icns",
     "engine/*/resources/*", *MAC_SOURCES,
@@ -933,7 +937,8 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
     lint_only = any(matches(path, LINT_ONLY) for path in paths)
     clippy_only = any(matches(path, CLIPPY_ONLY) for path in paths)
     checks_script = any(matches(path, CHECKS_SCRIPTS) for path in paths)
-    build_paths = [path for path in paths if not matches(path, LINT_ONLY + CLIPPY_ONLY + CHECKS_SCRIPTS)]
+    mac_bundle_only = any(matches(path, MAC_BUNDLE_ONLY) for path in paths)
+    build_paths = [path for path in paths if not matches(path, LINT_ONLY + CLIPPY_ONLY + CHECKS_SCRIPTS + MAC_BUNDLE_ONLY)]
     only = {path: platform_path(path) or file_only.get(path) for path in build_paths}
     roots = {path: input_roots(packages, path, only[path]) for path in build_paths}
     shared = [path for path in build_paths if not only[path]]
@@ -969,6 +974,7 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
     bundle = full or (
         land and (
             checks_script
+            or mac_bundle_only
             or any(
                 only[path] in (None, "macos") and not matches(path, ("*/tests/*",)) and matches(path, MAC_BUNDLE)
                 for path in build_paths

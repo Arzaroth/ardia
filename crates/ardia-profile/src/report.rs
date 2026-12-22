@@ -445,12 +445,25 @@ pub fn freeze_event(hang: &Hang, uptime: Duration) -> Map<String, Value> {
     fields
 }
 
+fn no_recent_freeze(longest_us: u64) -> Option<String> {
+    let longest = longest_us / 1_000;
+    if longest_us >= record::HANG_EVENT_FLOOR_US {
+        return Some(format!(
+            "No freeze in the recent record. The longest pause since Ardia started was {longest} ms."
+        ));
+    }
+    (longest_us > 0)
+        .then(|| format!("No freeze since Ardia started. The longest pause was {longest} ms."))
+}
+
 pub fn last_freeze_text() -> Option<String> {
     let hangs = record::recent_hangs();
-    let freeze = hangs
+    let Some(freeze) = hangs
         .iter()
         .find(|hang| hang.us >= record::HANG_EVENT_FLOOR_US)
-        .or(hangs.first())?;
+    else {
+        return no_recent_freeze(record::LONGEST_PAUSE_US.load(Relaxed));
+    };
     let ago = Duration::from_nanos(now_ns().saturating_sub(freeze.at_ns));
     let fields = freeze_event(freeze, Duration::from_nanos(freeze.at_ns));
     Some(format!(
@@ -490,6 +503,10 @@ impl Telemetry {
         }
     }
 
+    pub(crate) fn uptime(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.started)
+    }
+
     pub fn next_due_in(&self, now: Instant, interval: Duration) -> Option<Duration> {
         let (_, since) = self.baseline.as_ref()?;
         Some(interval.saturating_sub(now.saturating_duration_since(*since)))
@@ -518,7 +535,7 @@ impl Telemetry {
         }
         let mut events = Vec::new();
         events.extend(record::take_fps_events(self.consent_since_ns));
-        let uptime = now.saturating_duration_since(self.started);
+        let uptime = self.uptime(now);
         for hang in hangs
             .iter()
             .filter(|hang| hang.at_ns >= self.consent_since_ns)

@@ -56,7 +56,7 @@ build scripts and docs aren't shipped and aren't scanned.
 | `connectivitycheck.gstatic.com`, `www.gstatic.com` (Wi-Fi sign-in tab) | Opens the captive portal sign-in page by navigating a login tab to the probe URL so the network can redirect to its login page | Ordinary Chromium tab navigation in the tab's profile (popup window when Secure DNS is strict) | Yes, plus extension and policy proxies | Private windows use their own off-the-record profile | Per profile | Ordinary tab navigation (can send that profile's cookies for the probe host and the portal redirect target) | Automatically, with no click, when a probe started by a tab's failed or stalled load finds a captive portal (`CaptivePortalTabReloader` opens a foreground login tab in that tab's window, or with strict Secure DNS a popup window, or brings forward a login popup the same profile already has); and when you click **Connect to Wi-Fi** on the captive portal interstitial (surfaced by a browser probe, or on Windows also by the OS captive-portal signal even when browser probes are off) | `AlternateErrorPagesEnabled` policy or `chrome.privacy.services.alternateErrorPagesEnabled` set to false stops the probes and so the automatic tab; the interstitial's button still opens one when you click it | `engine/patches/chromium-captive-portal.patch` |
 | `api.github.com`, `github.com`, `api.bitbucket.org`, `bitbucket.org`, `api.notion.com`, `oauth2.googleapis.com`, `www.googleapis.com` | Live Folders: your GitHub, Bitbucket, Notion and Google Drive items, and signing in to them | The app's own client | Yes | Refused in private windows | The account you connected, app-wide | The token you granted, no cookies | You connect an account | Settings › Automations › Connected accounts | `crates/ardia-app/src/live/sources.rs`, `crates/ardia-app/src/live/oauth.rs`, `engine/ardiacore-linux/src/ardia/linux/ac_linux_live.cc` |
 | Images the provider links (Notion page icons, GitHub and Bitbucket avatars, such as GitHub's avatar host) | Icons and avatars in Live Folder rows, pull request previews and Connected accounts, loaded from the address the provider's reply gives | The app's own client | Yes | Live Folders don't run in private windows | App-wide | No Chromium cookies | You connect an account and its items are shown | Disconnect the account | `crates/ardia-app/src/shell/images.rs` |
-| Your Confluence site (user-chosen) | Live Folders for Confluence | The app's own client | Yes | Refused in private windows | App-wide | The token you granted | You connect it | Disconnect it | `crates/ardia-app/src/live/sources.rs` |
+| Your Confluence site (user-chosen) | Live Folders for Confluence, over HTTPS only: setup refuses an `http://` address, and a site saved with one gets no request until you connect again | The app's own client | Yes | Refused in private windows | App-wide | The token you granted | You connect it | Disconnect it | `crates/ardia-app/src/live/sources.rs` |
 | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` (Google Drive sync) | Sync through your own Google Drive instead of a folder: sealed, end-to-end encrypted files in the app's hidden Drive folder, and signing in to it (the consent page opens as a page in your default browser). Google sees the account, opaque file names, sizes and times, never the contents or keys | The app's own client, redirects refused | Yes | Private windows never sync | Each profile you choose to sync | The Drive token you granted, no cookies | Mac builds with Drive sync configured, and you pick Use Google Drive… | Turn off sync in Settings › General › Sync | `crates/ardia-sync/src/drive.rs`, `crates/ardia-sync/src/drive/oauth.rs` |
 | `relay.ardia.dev`, or the `wss://` relay you name when pairing | Remote Control: a paired device runs `ardia` commands on this browser. Every message is end-to-end encrypted between the two devices; the relay sees host and device ids, sizes and times | A direct WebSocket over TLS, outside Chromium | No | Not tied to a window | App-wide | No cookies; tokens derived from the pairing secret | Off until you turn on both program control and `cliRemoteControl` and pair a device | Turn either setting off, or remove the paired devices | `crates/ardia-app/src/remote_control_host/store.rs`, `crates/ardia-app/src/remote_control_host/mod.rs` |
 | Hosts a plugin contacts (plugin-chosen) | A plugin's `ardia/net` fetch (`http`/`https`), WebSocket (`ws`/`wss`), and TCP socket calls; the manifest's `net` list is a user disclosure, not an enforced host allowlist | `reqwest` (fetches) / runtime sockets (WebSocket, TCP) | Fetches honor `HTTP_PROXY`/`HTTPS_PROXY` env vars; WebSocket and TCP connect directly | Not tied to a window | App-wide | Only what the plugin sends | The plugin has the network permission and you installed it | Remove or turn off the plugin | `crates/ardia-app/src/plugins/v3/host/net/fetch.rs`, `crates/ardia-app/src/plugins/v3/host/net/websocket/handshake.rs` |
@@ -69,10 +69,12 @@ them (`packages/sync/sync.md`). Only Google Drive sync, listed above, sends anyt
 
 ### Site icons on phones
 
-Ardia asks the site itself for its icon, never a third party that would learn which sites you open.
+Ardia asks the site itself for its icon, never a third party that would learn which sites you open. A site can redirect
+its own icon to another host, such as its image host, and Ardia follows that, as it does for the page's other files.
 
 - iPhone (`apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift`): `https://<host>/apple-touch-icon.png`, then
-  `https://<host>/favicon.ico`, with no cookies. Answers stay in the app's own `Caches/SiteIcons`, 8 MB at most. In
+  `https://<host>/favicon.ico`, with no cookies, and only from public addresses. Answers stay in the app's own
+  `Caches/SiteIcons`, 8 MB at most, until you clear the cache or your data. In
   Incognito the app requests no icon and stores none. It shows an icon regular tabs already loaded in this run, or a letter.
 - Android (`apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt`): the icon the page names, or
   `/favicon.ico` on its host, with no cookies. Incognito icons stay in memory.
@@ -146,6 +148,14 @@ percentages and counts. The lists are in `crates/ardia-profile/src/freeze/cause.
 described in `crates/ardia-telemetry/port-fields.json`. On a Mac Ardia works them out from the names of the macOS
 functions it was stopped in. Those names stay on the Mac, as do file names, other programs' names and anything on the
 stack: what's sent is offsets into Ardia, its engine and macOS. With sharing off nothing is sent, then or later.
+
+A freeze that ends in a force quit is sent by the next launch. While sharing is on, a freeze that reaches 2 seconds is
+written to one file, `freeze-note` in the data folder: at most 4 KB, readable only by the user on macOS and Linux and
+with the data folder's permissions on Windows. It holds the event's own fields, Ardia's version and the sharing period's
+ID. It is emptied, then erased, when the freeze ends, before its 10-second report goes out, on quit and when sharing is
+turned off, and an empty note is never sent, even if erasing it fails. The next launch erases what is left before it
+sends anything, and sends it only when sharing is on and was never turned off since. A damaged, oversized or linked file
+is erased and never sent (`crates/ardia-profile/src/stuck_note.rs`).
 
 ## Where a Windows crash dump is kept
 
