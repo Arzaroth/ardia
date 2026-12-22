@@ -1,0 +1,29 @@
+A download whose page closed while it waited its turn still asks where to save. Chromium cancelled it and deleted
+the finished file. It asks on the last used window on Windows and Linux, and in a panel of its own on the Mac (#14060).
+--- a/chrome/browser/download/download_file_picker.cc
++++ b/chrome/browser/download/download_file_picker.cc
+@@ -57,11 +57,7 @@
+       download_item_
+           ? content::DownloadItemUtils::GetWebContents(download_item_)
+           : nullptr;
+-  // Extension download may not have associated webcontents.
+-  if (!download_item_ || (web_contents && !fullscreen_block_) ||
+-      (download_item_->GetDownloadSource() !=
+-           download::DownloadSource::EXTENSION_API &&
+-       (!web_contents || !web_contents->GetNativeView()))) {
++  if (!download_item_ || (web_contents && !fullscreen_block_)) {
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE, base::BindOnce(&DownloadFilePicker::FileSelectionCanceled,
+                                   base::Unretained(this)));
+@@ -92,8 +88,9 @@
+   file_type_info.allowed_paths =
+       ui::SelectFileDialog::FileTypeInfo::NATIVE_PATH;
+   gfx::NativeWindow owning_window =
+-      web_contents ? platform_util::GetTopLevel(web_contents->GetNativeView())
+-                   : gfx::NativeWindow();
++      web_contents && web_contents->GetNativeView()
++          ? platform_util::GetTopLevel(web_contents->GetNativeView())
++          : gfx::NativeWindow();
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   // On Aura (Linux/Win), an offscreen extension WebContents has a non-null
