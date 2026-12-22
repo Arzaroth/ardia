@@ -265,20 +265,42 @@ checksum = "ddd444"
         ios_release = (REPO / ".github/workflows/ios-release.yml").read_text(encoding="utf-8")
         android_release = (REPO / ".github/workflows/android-release.yml").read_text(encoding="utf-8")
         build_core = (REPO / "scripts/mobile/build-core.sh").read_text(encoding="utf-8")
+        rust_inputs_match = re.search(r"- id: rust-inputs\b[\s\S]*?echo \"hash=\$hash\"", mobile_core)
+        self.assertIsNotNone(rust_inputs_match, "rust-inputs step missing from mobile-core.yml")
+        rust_inputs_paths = set(re.findall(r"(?:crates/[a-z0-9-]+|packages/core-rs/crates/[a-z0-9-]+|packages/core-rs/Cargo\.toml)", rust_inputs_match.group(0)))
+        xc_prebuilt_match = re.search(r"key:\s*(mobile-core-xcframework-sim-mobile-ci-v1-[^\n]+)", mobile_core)
+        self.assertIsNotNone(xc_prebuilt_match, "xcframework prebuilt key missing from mobile-core.yml")
+        self.assertIn("needs.changes.outputs.mobile_rust_hash", xc_prebuilt_match.group(1))
+        android_prebuilt_match = re.search(r"key:\s*(mobile-core-android-prebuilt-arm64-mobile-ci-v1-[^\n]+)", mobile_core)
+        self.assertIsNotNone(android_prebuilt_match, "android prebuilt key missing from mobile-core.yml")
+        android_prebuilt_key = android_prebuilt_match.group(1)
+        ios_prebuilt_match = re.search(r"key:\s*(mobile-core-xcframework-ios-mobile-v1-[^\n]+)", ios_release)
+        self.assertIsNotNone(ios_prebuilt_match, "prebuilt key missing from ios-release.yml")
+        ios_prebuilt_key = ios_prebuilt_match.group(1)
+        self.assertNotIn("'packages/core-rs/**'", mobile_core)
+        self.assertNotIn("'packages/core-rs/**'", ios_release)
+        self.assertIn("packages/core-rs/Cargo.toml", rust_inputs_paths)
+        self.assertIn("'packages/core-rs/Cargo.toml'", android_prebuilt_key)
+        self.assertIn("'packages/core-rs/Cargo.toml'", ios_prebuilt_key)
         for crate_name in local_crates:
             self.assertIn(crate_name, MODULE.MOBILE_ROOT_CRATES)
             if (REPO / "crates" / crate_name / "Cargo.toml").is_file():
-                glob = f"crates/{crate_name}/**"
+                rel = f"crates/{crate_name}"
+                glob = f"{rel}/**"
                 self.assertIn(f'- "{glob}"', mobile_core)
-                self.assertGreaterEqual(mobile_core.count(f"'{glob}'"), 2, f"{glob} missing from mobile-core.yml prebuilt keys")
-                self.assertIn(f"'{glob}'", ios_release)
+                self.assertIn(rel, rust_inputs_paths, f"{rel} missing from mobile-core.yml rust-inputs hash")
+                self.assertIn(f"'{glob}'", android_prebuilt_key, f"{glob} missing from mobile-core.yml android prebuilt key")
+                self.assertIn(f"'{glob}'", ios_prebuilt_key, f"{glob} missing from ios-release.yml prebuilt key")
                 self.assertIn(f"'{glob}'", android_release)
-                self.assertIn(f"crates/{crate_name}", build_core)
+                self.assertIn(rel, build_core)
             else:
                 self.assertTrue((REPO / "packages/core-rs/crates" / crate_name / "Cargo.toml").is_file(), crate_name)
-                self.assertIn(f'- "packages/core-rs/crates/{crate_name}/**"', mobile_core)
-                self.assertIn("'packages/core-rs/**'", mobile_core)
-                self.assertIn("'packages/core-rs/**'", ios_release)
+                rel = f"packages/core-rs/crates/{crate_name}"
+                glob = f"{rel}/**"
+                self.assertIn(f'- "{glob}"', mobile_core)
+                self.assertIn(rel, rust_inputs_paths, f"{rel} missing from mobile-core.yml rust-inputs hash")
+                self.assertIn(f"'{glob}'", android_prebuilt_key, f"{glob} missing from mobile-core.yml android prebuilt key")
+                self.assertIn(f"'{glob}'", ios_prebuilt_key, f"{glob} missing from ios-release.yml prebuilt key")
                 self.assertIn("'packages/core-rs/**'", android_release)
                 self.assertIn("packages/core-rs", build_core)
 
