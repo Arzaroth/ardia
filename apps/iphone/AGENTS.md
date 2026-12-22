@@ -187,9 +187,9 @@ UI
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
   or Duo toolbar exactly once, and `contentInset.bottom` stays `0` so keyboard insets are never clipped or offset.
-  The exception is a page moving to or from Tabs (`heldInsets`): its safe area shrinks as it slides down the screen,
-  and following it scrolls the page, so the insets stay fixed on `.never` until the page is at rest
-  (#13310). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.
+  The exception is a page moving to or from Tabs, or during a bar swipe (`heldInsets`): its safe area shrinks as its
+  top moves down the screen, and following it scrolls the page, so the insets stay fixed on `.never` until the page is
+  at rest (#13310, #14014). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.
 - Stack puts the tab you used last on top, and bar swipes follow the same order, ignoring tab groups (`stack_order` in
   the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
   never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
