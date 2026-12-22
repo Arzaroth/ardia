@@ -220,6 +220,7 @@ test("a finished run is collected by its id or address, with the same verdict", 
     const good = collected(t, run, { ...sides, "result.json": result([]) });
     assert.deepEqual([good.status, good.video, good.kept], [0, "before,after", "before,"], good.errors);
     assert.match(good.asked, /^run download 42 /);
+    assert.equal(good.asked.includes("--repo ardia-browser/ardia"), run.startsWith("https:"));
   }
   const bad = collected(t, "42", { ...sides, "result.json": result(["tap Tabs: nothing there"]) });
   assert.deepEqual([bad.status, bad.video], [1, "before,after"]);
@@ -230,7 +231,11 @@ test("a run with nothing to collect leaves the last recordings alone", (t) => {
   const none = collected(t, "41");
   assert.deepEqual([none.status, none.video, none.kept], [1, null, "an older run's recording"]);
   assert.match(none.errors, /nothing to collect.*no artifacts/);
-  assert.match(collected(t, "42", { "other.txt": "" }).errors, /wasn't started by film-android/);
+  for (const files of [{ "other.txt": "" }, { "result.json": "{}" }]) {
+    const other = collected(t, "42", files);
+    assert.match(other.errors, /wasn't started by film-android/);
+    assert.equal(other.kept, "an older run's recording");
+  }
   const wrong = collected(t, "latest");
   assert.deepEqual([wrong.status, wrong.asked], [2, null]);
 });

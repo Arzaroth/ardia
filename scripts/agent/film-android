@@ -388,22 +388,23 @@ def on_this_machine(options):
 
 
 def collect(options):
-    run_id = re.fullmatch(r"(?:https://github\.com/[^/]+/[^/]+/actions/runs/)?(\d+)(?:[/?#].*)?", options.collect)
-    if not run_id:
+    run = re.fullmatch(r"(?:https://github\.com/([\w.-]+/[\w.-]+)/actions/runs/)?(\d+)(?:[/?#].*)?", options.collect)
+    if not run:
         print(f"{options.collect!r} isn't a GitHub run", file=sys.stderr)
         return 2
+    repository, run_id = run.groups()
     with tempfile.TemporaryDirectory(prefix="film-android-") as fetched:
         fetched = pathlib.Path(fetched)
-        asked = subprocess.run(["gh", "run", "download", run_id[1], "--pattern", "agent-check-*", "--dir", str(fetched)], cwd=ROOT, capture_output=True, text=True)
+        asked = subprocess.run(["gh", "run", "download", run_id, "--pattern", "agent-check-*", "--dir", str(fetched), *(["--repo", repository] if repository else [])], cwd=ROOT, capture_output=True, text=True)
         packed = next(fetched.rglob("artifact.tgz"), None)
         if not packed:
-            print(f"run {run_id[1]} has nothing to collect; it may still be running, or have failed: {asked.stderr.strip()}", file=sys.stderr)
+            print(f"run {run_id} has nothing to collect; it may still be running, or have failed: {asked.stderr.strip()}", file=sys.stderr)
             return 1
         (fetched / "unpacked").mkdir()
         subprocess.run(["tar", "-xzf", str(packed), "-C", str(fetched / "unpacked")], check=True)
         result = next((fetched / "unpacked").rglob("result.json"), None)
-        if not result:
-            print(f"run {run_id[1]} wasn't started by film-android", file=sys.stderr)
+        if not result or not {"before", "after", "failed"} <= set(json.loads(result.read_text())):
+            print(f"run {run_id} wasn't started by film-android", file=sys.stderr)
             return 1
         shutil.rmtree(OUT, ignore_errors=True)
         shutil.copytree(result.parent, OUT)
