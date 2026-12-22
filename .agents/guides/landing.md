@@ -42,6 +42,9 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    - the PR carries `land`, has no `hold` label and isn't a draft;
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after
      `run-ci`.
+   - `Merge check` passed: while the PR carries `land`, `.github/workflows/merge-check.yml` merges its head into the
+     current `main` and runs the repository-wide rule tests either side changed (#13594). Each push and each label change
+     runs it again. It doesn't compile Rust, and `main` can still move before you merge;
    - When several open PRs share a head, they share the strictest verdict.
    - One job writes every verdict (the `land-gate` concurrency group), so two reads can't race and leave an old green.
      It judges the head its event names, then every PR labelled `land` and every PR updated since its last pass, once a

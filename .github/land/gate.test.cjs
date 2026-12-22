@@ -348,6 +348,17 @@ test("the anchor workflow runs on every pull request, with no path filter", () =
   assert.ok(!block || !/paths/.test(block[1]), "Conventions must run on every pull request");
 });
 
+test("the merge check never leaves a skipped run in front of a failed one while a PR waits to land", () => {
+  const doc = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "merge-check.yml"), "utf8"));
+  assert.deepEqual(doc.on.pull_request.types, ["labeled", "unlabeled", "synchronize", "reopened"]);
+  const condition = doc.jobs.merged.if;
+  assert.ok(condition.includes("contains(github.event.pull_request.labels.*.name, 'land')"));
+  assert.doesNotMatch(condition, /github\.event\.label|github\.event\.action/);
+  const failed = run("Merge check", "rule tests on today's main", { conclusion: "FAILURE" });
+  assert.equal(evalGate({ contexts: [...green(), failed] }).state, "failure");
+  assert.equal(evalGate({ contexts: [...green(), failed, run("Merge check", "rule tests on today's main")] }).state, "success");
+});
+
 test("the Land workflow never checks out or runs pull request code", () => {
   const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
   assert.match(land, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);

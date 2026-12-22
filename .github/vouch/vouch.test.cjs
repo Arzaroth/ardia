@@ -978,14 +978,14 @@ function vouchGateJob(job) {
   return (job.steps || []).some((step) => String((step.with && step.with.script) || "").includes("vouch.gate("));
 }
 
-function simulateRun(doc, { fork, action, vars, gateRun }) {
+function simulateRun(doc, { fork, action, vars, gateRun, labels = [] }) {
   const pullRequest = {
     number: 4242,
     changed_files: 12,
     head: { ref: "patch-1", sha: "f".repeat(40), repo: { full_name: fork ? "stranger/ardia" : REPOSITORY } },
     base: { ref: "main", repo: { full_name: REPOSITORY } },
     user: { login: fork ? "stranger" : "maintainer" },
-    labels: [],
+    labels: labels.map((name) => ({ name })),
   };
   const event = { action, pull_request: pullRequest, repository: { full_name: REPOSITORY, default_branch: "main" } };
   if (action === "edited") event.changes = vars.baseChanged ? { base: { ref: { from: "release" } } } : { title: { from: "old" } };
@@ -1041,8 +1041,7 @@ test("an unvouched author's fork pull request runs no job in any pull_request wo
   for (const { file, doc } of workflows) {
     for (const action of pullActionsOf(doc)) {
       for (const vars of UNVOUCHED_VARIANTS) {
-        const ran = simulateRun(doc, { fork: true, action, vars, gateRun: false });
-        const building = ran.filter((id) => !decisionJob(doc.jobs[id]));
+        const building = [[], ["land"]].flatMap((labels) => simulateRun(doc, { fork: true, action, vars, gateRun: false, labels })).filter((id) => !decisionJob(doc.jobs[id]));
         assert.deepEqual(building, [], `${file} runs ${building.join(", ")} for an unvouched fork pull request (${action}, vars ${JSON.stringify(vars.values)})`);
       }
     }
@@ -1094,7 +1093,7 @@ test("a vouch gate that lets a pull request through takes nothing away from what
   const newlyGated = ["checks.yml", "conventions.yml", "windows-engine-inputs.yml", "engine-ci.yml"];
   for (const { file, doc } of pullRequestWorkflows()) {
     const gate = vouch.gateJobOf(file);
-    const builds = (scenario) => simulateRun(doc, { ...scenario, action: "synchronize", vars: UNVOUCHED_VARIANTS[0] }).filter((id) => id !== gate);
+    const builds = (scenario) => simulateRun(doc, { ...scenario, action: "synchronize", vars: UNVOUCHED_VARIANTS[0], labels: ["land"] }).filter((id) => id !== gate);
     const trusted = builds({ fork: false, gateRun: false });
     assert.ok(trusted.some((id) => !decisionJob(doc.jobs[id])), `${file} builds nothing for a same-repository pull request`);
     assert.deepEqual(builds({ fork: true, gateRun: true }), trusted, `${file} builds the same for a let-through fork as for a same-repository pull request`);
