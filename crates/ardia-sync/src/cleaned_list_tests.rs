@@ -256,6 +256,27 @@ fn all_open_tabs_off_and_on_keeps_a_cleaned_tab_away() {
 }
 
 #[test]
+fn the_switch_arriving_from_another_computer_opens_nothing_cleaned_here() {
+    let pair = Pair::new();
+    let known = pair.open_everywhere();
+    sync_open_tabs(&pair.here, &default_profile(), false);
+    pair.settle();
+    let never_synced = open_behind(&pair.here, &default_profile());
+    for tab in [&known, &never_synced] {
+        clean(&pair.here.store, tab);
+    }
+    pair.settle();
+    empty_recently_cleaned(&pair.here.store);
+    sync_open_tabs(&pair.there, &default_profile(), true);
+    pair.settle();
+    let state = pair.here.store.snapshot();
+    let on = state.profiles[&default_profile()].sync_tabs;
+    assert!(on, "the switch arrived from the other computer");
+    pair.assert_only_there(&known, "the switch arrived");
+    assert!(!holds(&pair.here, &never_synced) && !holds(&pair.there, &never_synced));
+}
+
+#[test]
 fn a_profile_off_and_on_keeps_a_cleaned_tab_away() {
     let pair = Pair::new();
     let tab = pair.open_everywhere();
