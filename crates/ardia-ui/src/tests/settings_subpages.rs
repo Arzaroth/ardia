@@ -822,6 +822,29 @@ fn asking_for_a_card_number_twice_keeps_the_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_card_number_is_never_saved_as_the_name(cx: &mut TestAppContext) {
+    let saves = |host: &MockUiHost| {
+        host.settings_calls()
+            .iter()
+            .filter(|call| matches!(call, SettingsCall::SaveCard { .. }))
+            .count()
+    };
+    for name in ["4111 1111 1111 1111", "Ada 4111-1111-1111-1111"] {
+        let (host, handle) = saved_cards(cx);
+        type_a_name(cx, handle, name);
+        send(cx, handle, "settings:sub:sheetSave");
+        assert_eq!(saves(&host), 0);
+        assert_eq!(
+            open_card(cx, handle),
+            Some(("c1".to_owned(), true, vec![name.to_owned()]))
+        );
+        type_a_name(cx, handle, "Ada Lane 3");
+        send(cx, handle, "settings:sub:sheetSave");
+        assert_eq!(saves(&host), 1);
+    }
+}
+
+#[gpui::test]
 fn a_late_answer_never_touches_another_card_editor(cx: &mut TestAppContext) {
     for command in ["sheetSave", "cardReveal", "autofillDelete"] {
         for answer in [
