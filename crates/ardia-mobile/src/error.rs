@@ -105,6 +105,7 @@ impl From<StoreError> for CoreError {
             },
             StoreError::OutboxFull { limit } => Self::OutboxFull { limit },
             StoreError::Closed => Self::Closed,
+            StoreError::Panicked => Self::internal("store-panic"),
         }
     }
 }

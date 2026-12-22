@@ -26,7 +26,11 @@ pub enum StoreError {
     OutboxFull { limit: u64 },
     #[error("the store is closed")]
     Closed,
+    #[error("a store step panicked")]
+    Panicked,
 }
+
+pub(crate) const UNUSABLE_VALUE: i32 = -1;
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
@@ -48,7 +52,7 @@ impl From<rusqlite::Error> for StoreError {
             rusqlite::Error::FromSqlConversionFailure(..)
             | rusqlite::Error::InvalidColumnType(..)
             | rusqlite::Error::IntegralValueOutOfRange(..) => Self::Corrupt,
-            _ => Self::Sqlite(-1),
+            _ => Self::Sqlite(UNUSABLE_VALUE),
         }
     }
 }

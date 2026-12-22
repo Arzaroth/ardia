@@ -61,8 +61,8 @@ pub enum CoreEvent {
 }
 
 impl CoreEvent {
-    pub(crate) fn from_store(event: StoreEvent) -> Option<Self> {
-        Some(match event {
+    pub(crate) fn from_store(event: StoreEvent) -> Self {
+        match event {
             StoreEvent::TabsChanged { revision, change } => Self::TabsChanged {
                 revision,
                 change: change.map(|outcome| TabsChange::from(*outcome)),
@@ -72,9 +72,11 @@ impl CoreEvent {
             StoreEvent::DownloadsChanged { change } => Self::DownloadsChanged { change },
             StoreEvent::SettingsChanged { keys } => Self::SettingsChanged { keys },
             StoreEvent::Problem { error } => Self::StorageProblem {
-                code: CoreError::from(error).storage_code()?,
+                code: CoreError::from(error)
+                    .storage_code()
+                    .unwrap_or(StorageCode::Io),
             },
-        })
+        }
     }
 }
 

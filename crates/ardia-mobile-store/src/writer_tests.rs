@@ -161,7 +161,11 @@ fn a_panic_in_one_write_or_job_leaves_the_writer_saving() {
     writer.enqueue(|_| panic!("a write")).unwrap();
     insert(&writer, 2);
     let _ = writer.flush();
-    assert!(writer.run(|_| -> StoreResult<()> { panic!("a transaction") }).is_err());
+    assert!(
+        writer
+            .run(|_| -> StoreResult<()> { panic!("a transaction") })
+            .is_err()
+    );
     writer.post(|_| panic!("a job"));
     insert(&writer, 3);
     assert_eq!(writer.flush(), Ok(()));
@@ -218,8 +222,7 @@ fn closing_saves_everything_but_the_write_that_can_never_succeed() {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(TABLES).unwrap();
     let (writer, _) = writer_on(conn);
-    writer
-        .post(|_| std::thread::sleep(Duration::from_millis(50)));
+    writer.post(|_| std::thread::sleep(Duration::from_millis(50)));
     insert(&writer, 1);
     writer.enqueue(|_| Err(StoreError::Invalid("url"))).unwrap();
     insert(&writer, 2);

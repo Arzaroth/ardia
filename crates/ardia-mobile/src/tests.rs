@@ -46,6 +46,28 @@ async fn tabs_change_in_memory_and_announce_it() {
     assert_eq!(events.next().await, None);
 }
 
+#[test]
+fn every_problem_the_store_reports_reaches_the_app_without_its_content() {
+    use ardia_mobile_store::{StoreError, StoreEvent};
+    for (error, code) in [
+        (StoreError::Full, crate::StorageCode::Full),
+        (StoreError::Invalid("url"), crate::StorageCode::Io),
+        (StoreError::Panicked, crate::StorageCode::Io),
+        (
+            StoreError::TooLarge {
+                field: "title",
+                limit: 1,
+            },
+            crate::StorageCode::Io,
+        ),
+    ] {
+        assert_eq!(
+            CoreEvent::from_store(StoreEvent::Problem { error }),
+            CoreEvent::StorageProblem { code }
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_stream_ends_and_a_cancelled_token_stops_work() {
     let dir = tempfile::tempdir().unwrap();
