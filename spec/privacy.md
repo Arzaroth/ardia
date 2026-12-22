@@ -117,8 +117,12 @@ never sends the everyday app's crashes, and the everyday app never sends that la
   profile the app notes when it first ran with such an engine, and never reads a crash written before that, however long
   sharing has been on. A launch with an older engine starts that over. It also reads nothing when
   `BREAKPAD_DUMP_LOCATION` sends dumps elsewhere.
-- **macOS** keeps every copy's crash reports in one folder for the user, so there a report is matched to the app by its
-  path and version, which can't tell two running copies apart (#13316).
+- **macOS** keeps every copy's crash reports in one folder for the user. So each launch notes its process ID and start
+  time in its own data folder (`telemetry-runs`, never sent; each look for crashes keeps the newest 64), and marks that
+  note at each hourly look for crashes, when a page process ends and when it quits. A report is read only when it names
+  one of those launches: the browser by its own ID and start time, any other process by the browser that started it, and
+  only if it started before that launch's last mark, because macOS can give the ID to another copy later. A copied data
+  folder claims none of the original's.
 
 A crash from while sharing was off is never sent, then or later. If the settings don't say when sharing was turned on,
 it counts from the first time the app looks, so no older crash is sent. What's sent is the module and offset of each
@@ -137,6 +141,17 @@ percentages and counts. The lists are in `crates/ardia-profile/src/freeze/cause.
 described in `crates/ardia-telemetry/port-fields.json`. On a Mac Ardia works them out from the names of the macOS
 functions it was stopped in. Those names stay on the Mac, as do file names, other programs' names and anything on the
 stack: what's sent is offsets into Ardia, its engine and macOS. With sharing off nothing is sent, then or later.
+
+## Where a Windows crash dump is kept
+
+On Windows a dump stays on the computer, in `Crashpad` inside the profile the engine opened. An app launch with
+`ARDIA_DATA_DIR` always uses the profile in that folder, or ends before the crash handler starts. Without it, and for a
+headless launch, a `UserDataDir` policy picks the profile first and `--user-data-dir` second, whatever the app's own
+data folder is. The app then refuses to start on a profile that isn't its own, but a crash before it checks leaves its
+dump in the profile the engine opened. Only the Ardia that normally uses that profile collects it, and it sends a report
+only under the sharing choice in its own Settings, which covers all its profiles. Like any file in the profile, the dump
+can be opened by other programs running as the same Windows user. `BREAKPAD_DUMP_LOCATION` is ignored whenever
+`ArdiaApp.dll` is beside `Ardia.exe`, as it is in every install.
 
 ## Hosts named in the source that Ardia doesn't contact
 
