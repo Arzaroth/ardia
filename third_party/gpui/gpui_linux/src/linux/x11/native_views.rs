@@ -471,6 +471,7 @@ pub(crate) struct X11NativeViews {
     focused: Cell<Option<NativeViewId>>,
     key_window: Cell<Option<xproto::Window>>,
     view_with_keys: Cell<Option<NativeViewId>>,
+    view_may_return: Cell<bool>,
     hit_test: Cell<Option<HitTestCallback>>,
     focused_callback: Cell<Option<FocusedCallback>>,
     host_visual: Cell<Option<Option<HostVisual>>>,
@@ -519,6 +520,7 @@ impl X11NativeViews {
             focused: Cell::new(None),
             key_window: Cell::new(None),
             view_with_keys: Cell::new(None),
+            view_may_return: Cell::new(false),
             hit_test: Cell::new(None),
             focused_callback: Cell::new(None),
             host_visual: Cell::new(None),
@@ -1336,6 +1338,16 @@ impl X11NativeViews {
         target.is_some()
     }
 
+    pub(crate) fn window_lost_focus(&self) {
+        self.view_may_return.set(true);
+    }
+
+    fn shows(&self, id: NativeViewId) -> bool {
+        self.views.borrow().iter().any(|attached| {
+            attached.id == id && attached.view_alive && attached.placement.is_some()
+        })
+    }
+
     pub(crate) fn is_key_window(&self, window: xproto::Window) -> bool {
         self.key_window.get() == Some(window)
     }
@@ -1396,8 +1408,12 @@ impl X11NativeViews {
         if focus.focus != self.window {
             return;
         }
-        if !self.focused.get().is_some_and(|id| self.focus_view(id)) {
-            self.focus_key_window();
+        match self.focused.get().filter(|id| self.shows(*id)) {
+            Some(id) if self.view_may_return.take() => {
+                self.focus_view(id);
+            }
+            Some(_) => {}
+            None => self.focus_key_window(),
         }
         self.xcb.flush().log_err();
     }
@@ -1432,12 +1448,15 @@ impl X11NativeViews {
         self.focused.set(id);
         match id {
             Some(id) => {
+                self.view_may_return.set(true);
                 self.focus_view(id);
             }
             None => {
                 self.note_view_with_keys(None);
                 if self.input_focus_is_in_a_view() {
                     self.focus_key_window();
+                } else {
+                    self.move_keys_off_window();
                 }
             }
         }

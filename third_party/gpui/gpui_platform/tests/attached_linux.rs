@@ -1148,6 +1148,65 @@ mod linux_host {
             );
             key_reaches_page(true, "a click on the page gives it the keys");
         }
+        let other_app = create_page(engine);
+        engine.map_window(other_app).unwrap();
+        engine.sync().unwrap();
+        let leave_and_come_back = || {
+            window_manager_focuses(other_app);
+            host.pump_for(Duration::from_millis(20));
+            engine_events(engine);
+            window_manager_focuses(xid);
+        };
+        let beside_the_page = device([20., 20., 0., 0.], scale);
+        let page_to_side = (
+            inside[0] as i16 - beside_the_page[0] as i16,
+            inside[1] as i16 - beside_the_page[1] as i16,
+        );
+        let beside = (at.dst_x - page_to_side.0, at.dst_y - page_to_side.1);
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some(beside));
+        window.set_focused_native_view(Some(page_id));
+        for _ in 0..3 {
+            leave_and_come_back();
+            key_reaches_page(
+                true,
+                "the page has its keys on every return, wherever the pointer is",
+            );
+        }
+        let over_the_page = Some((at.dst_x, at.dst_y));
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, over_the_page);
+        window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(20));
+        let refusals_of_the_page = || {
+            let mut refusals = 0;
+            for _ in 0..100 {
+                host.pump_for(Duration::from_millis(2));
+                for event in engine_events(engine) {
+                    if matches!(event, Event::FocusIn(focus) if focus.event == page
+                        && focus.detail != xproto::NotifyDetail::POINTER)
+                    {
+                        refusals += 1;
+                        window_manager_focuses(xid);
+                    }
+                }
+            }
+            refusals
+        };
+        engine_events(engine);
+        window.set_focused_native_view(Some(page_id));
+        let refusals = refusals_of_the_page();
+        assert!(
+            (1..=2).contains(&refusals),
+            "a window manager that takes the keys back from the page is asked {refusals} times"
+        );
+        for _ in 0..3 {
+            leave_and_come_back();
+            assert_eq!(refusals_of_the_page(), 1, "and once more on every return");
+        }
+        window.set_focused_native_view(None);
+        assert_eq!(refusals_of_the_page(), 0, "and never about GPUI's own keys");
+        key_reaches_page(false, "GPUI keeps its keys under such a window manager");
+        engine.destroy_window(other_app).unwrap();
+        engine.sync().unwrap();
         window.set_focused_native_view(Some(page_id));
         window.draw(&Scene::default());
         host.pump_until(|| !is_viewable(engine, page), "the page to hide");

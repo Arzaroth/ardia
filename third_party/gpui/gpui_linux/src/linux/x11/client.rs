@@ -1371,6 +1371,7 @@ impl X11Client {
                 {
                     return Some(());
                 }
+                window.native_views.window_lost_focus();
                 window.set_active(false);
                 let mut state = self.0.borrow_mut();
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
