@@ -1,22 +1,92 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+resolve_zstd() {
+  if [[ ${ZSTD_BIN+x} == x ]]; then
+    [[ -n $ZSTD_BIN && -x $ZSTD_BIN ]] && printf '%s\n' "$ZSTD_BIN"
+    return 0
+  fi
+  if command -v zstd.exe >/dev/null 2>&1; then
+    printf '%s\n' "zstd.exe"
+    return 0
+  fi
+  if [[ -x /c/ProgramData/chocolatey/bin/zstd.exe ]]; then
+    printf '%s\n' "/c/ProgramData/chocolatey/bin/zstd.exe"
+    return 0
+  fi
+  local candidate
+  while IFS= read -r candidate; do
+    if [[ -x $candidate && ! $candidate -ef $0 ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(type -aP zstd 2>/dev/null || true)
+  return 0
+}
+
+zstd_bin=$(resolve_zstd)
+
 if [[ ${ARDIA_WINDOWS_CACHE_RESTORE:-} != true || ( $* != -d && $* != "-d -d" ) ]]; then
-  exec zstd.exe "$@"
+  exec "${zstd_bin:-zstd.exe}" "$@"
 fi
 
 native_tar="$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/tar.exe"
 unset ARDIA_WINDOWS_CACHE_RESTORE
 emit_tar_end_of_archive() { dd if=/dev/zero bs=1024 count=1 2>/dev/null; }
-if emit_tar_end_of_archive | zstd.exe --long=27 -q | "$native_tar" -tf - >/dev/null 2>&1; then
-  archive=$(readlink /proc/self/fd/0 2>/dev/null || true)
-  if [[ ${ARDIA_PACKED_CACHE:-} == true ]] || { [[ -f $archive ]] && "$native_tar" -tqf "$archive" 'target/cargo-cache.tar*' >/dev/null 2>&1; }; then
+
+tar_extract_args=(-xOf -)
+tar_probe_args=(-tqf)
+if "$native_tar" --version 2>/dev/null | grep -q "GNU tar"; then
+  tar_extract_args=(--wildcards -xOf -)
+  tar_probe_args=(--wildcards --occurrence=1 -tf)
+fi
+
+archive=$(readlink /proc/self/fd/0 2>/dev/null || true)
+is_packed() {
+  if [[ ${ARDIA_PACKED_CACHE:-} == true ]]; then
+    return 0
+  fi
+  [[ -f $archive ]] || return 1
+  if [[ -n $zstd_bin ]]; then
+    (set +o pipefail; "$zstd_bin" -T0 -dcq --long=27 "$archive" 2>/dev/null | "$native_tar" "${tar_probe_args[@]}" - 'target/cargo-cache.tar*' >/dev/null 2>&1)
+  else
+    "$native_tar" "${tar_probe_args[@]}" "$archive" 'target/cargo-cache.tar*' >/dev/null 2>&1
+  fi
+}
+
+if [[ -n $zstd_bin ]]; then
+  if is_packed; then
+    echo "Streaming outer Cargo cache with $zstd_bin into $native_tar" >&2
+    base="$GITHUB_WORKSPACE/.cargo-cache-restore"
+    mkdir -p "$base"
+    stage=$(mktemp -d "$base/stage.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    "$zstd_bin" -T0 -dcq --long=27 | {
+      "$native_tar" "${tar_extract_args[@]}" 'target/cargo-cache.tar*'
+      cat >/dev/null
+    } | "$zstd_bin" -T0 -dcqf --long=27 | {
+      "$native_tar" -xf - -C "$stage"
+      cat >/dev/null
+    }
+    test -d "$stage/target"
+    ready="$base/ready"
+    rm -rf "$ready"
+    mv "$stage" "$ready"
+  else
+    echo "Extracting outer Cargo cache with $zstd_bin and $native_tar" >&2
+    "$zstd_bin" -T0 -dcq --long=27 | {
+      "$native_tar" -xf - -P -C "$GITHUB_WORKSPACE"
+      cat >/dev/null
+    }
+  fi
+else
+  if is_packed; then
     echo "Streaming outer Cargo cache directly into $native_tar" >&2
     base="$GITHUB_WORKSPACE/.cargo-cache-restore"
     mkdir -p "$base"
     stage=$(mktemp -d "$base/stage.XXXXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    "$native_tar" -xOf - 'target/cargo-cache.tar*' | "$native_tar" -xf - -C "$stage"
+    "$native_tar" "${tar_extract_args[@]}" 'target/cargo-cache.tar*' | "$native_tar" -xf - -C "$stage"
     test -d "$stage/target"
     ready="$base/ready"
     rm -rf "$ready"
@@ -25,11 +95,5 @@ if emit_tar_end_of_archive | zstd.exe --long=27 -q | "$native_tar" -tf - >/dev/n
     echo "Extracting outer Cargo cache directly with $native_tar" >&2
     "$native_tar" -xf - -P -C "$GITHUB_WORKSPACE"
   fi
-else
-  echo "Extracting outer Cargo cache with zstd.exe and $native_tar" >&2
-  zstd.exe -dc | {
-    "$native_tar" -xf - -P -C "$GITHUB_WORKSPACE"
-    cat >/dev/null
-  }
 fi
 emit_tar_end_of_archive

@@ -13,6 +13,73 @@ windows_tar() {
   fi
 }
 
+resolve_zstd() {
+  if [[ ${ZSTD_BIN+x} == x ]]; then
+    [[ -n $ZSTD_BIN && -x $ZSTD_BIN ]] && printf '%s\n' "$ZSTD_BIN"
+    return 0
+  fi
+  if command -v zstd.exe >/dev/null 2>&1; then
+    printf '%s\n' "zstd.exe"
+    return 0
+  fi
+  if [[ -x /c/ProgramData/chocolatey/bin/zstd.exe ]]; then
+    printf '%s\n' "/c/ProgramData/chocolatey/bin/zstd.exe"
+    return 0
+  fi
+  return 0
+}
+
+zstd_bin=$(resolve_zstd)
+
+same_windows_drive() {
+  local src_win dst_win src_drive dst_drive
+  src_win=$(cygpath -w "$1" 2>/dev/null) || return 0
+  dst_win=$(cygpath -w "$2" 2>/dev/null) || return 0
+  src_drive=$(printf '%s' "${src_win%%:*}" | tr '[:upper:]' '[:lower:]')
+  dst_drive=$(printf '%s' "${dst_win%%:*}" | tr '[:upper:]' '[:lower:]')
+  [[ $src_drive == "$dst_drive" ]]
+}
+
+robocopy_dir() {
+  local src_win dst_win rc=0
+  src_win=$(cygpath -w "$1")
+  dst_win=$(cygpath -w "$2")
+  mkdir -p "$2"
+  MSYS_NO_PATHCONV=1 robocopy.exe "$src_win" "$dst_win" /E /MT:8 /COPY:DAT /DCOPY:DAT /NFL /NDL /NJH /NJS /NP /R:2 /W:1 >/dev/null || rc=$?
+  (( rc < 8 ))
+}
+
+merge_dir() {
+  local src="$1" dest="$2" entry name
+  while IFS= read -r -d '' entry; do
+    name=$(basename "$entry")
+    if [[ ! -L $entry && -d $entry && ! -L $dest/$name && -d $dest/$name ]]; then
+      merge_dir "$entry" "$dest/$name"
+    else
+      if [[ -e $dest/$name || -L $dest/$name ]]; then
+        rm -rf "${dest:?}/${name:?}"
+      fi
+      mv "$entry" "$dest/$name"
+    fi
+  done < <(find "$src" -mindepth 1 -maxdepth 1 -print0)
+}
+
+restore_dir() {
+  local src="$1" dest="$2" parent
+  parent=$(dirname "$dest")
+  mkdir -p "$parent"
+  if command -v robocopy.exe >/dev/null 2>&1 && ! same_windows_drive "$src" "$parent"; then
+    if robocopy_dir "$src" "$dest"; then
+      return 0
+    fi
+  fi
+  if [[ -d $dest ]] && ! rmdir "$dest" 2>/dev/null; then
+    merge_dir "$src" "$dest"
+  else
+    mv "$src" "$dest"
+  fi
+}
+
 if [[ $1 == unpack && -f $archive.zst ]]; then
   archive+=.zst
 fi
@@ -37,10 +104,20 @@ elif [[ $1 == unpack ]]; then
   stage=$(mktemp -d ./.cargo-cache.XXXXXXXX)
   trap 'rm -rf "$stage"' EXIT
   if [[ $archive == *.zst ]]; then
-    if [[ ! -x $native_tar ]] || ! "$native_tar" -xf "$archive" -C "$stage"; then
-      zstd.exe -dq "$archive" -o "${archive%.zst}"
-      windows_tar -xf "${archive%.zst}" -C "$stage"
-      rm "${archive%.zst}"
+    if [[ -n $zstd_bin ]]; then
+      if [[ ! -x $native_tar ]] || ! ("$zstd_bin" -T0 -dcq --long=27 "$archive" | {
+        "$native_tar" -xf - -C "$stage"
+        cat >/dev/null
+      }); then
+        rm -rf "$stage"
+        mkdir -p "$stage"
+        "$zstd_bin" -T0 -dcq --long=27 "$archive" | {
+          tar -xf - -C "$stage"
+          cat >/dev/null
+        }
+      fi
+    else
+      windows_tar -xf "$archive" -C "$stage"
     fi
   else
     windows_tar -xf "$archive" -C "$stage"
@@ -48,7 +125,8 @@ elif [[ $1 == unpack ]]; then
   rm "$archive"
   rmdir target 2>/dev/null || true
 else
-  stage=$(mktemp -d "$RUNNER_TEMP/cargo-cache.XXXXXXXX")
+  stage=$(mktemp -d ./.cargo-cache-pack.XXXXXXXX)
+  trap 'rm -rf "$stage"' EXIT
 fi
 
 while IFS= read -r path; do
@@ -66,20 +144,15 @@ while IFS= read -r path; do
     mkdir -p "$stage/$(dirname "$path")"
     mv "$dest" "$stage/$path"
   elif [[ -d $stage/$path ]]; then
-    if [[ -d $dest ]] && ! rmdir "$dest" 2>/dev/null; then
-      cp -a "$stage/$path/." "$dest/"
-    else
-      mkdir -p "$(dirname "$dest")"
-      mv "$stage/$path" "$dest"
-    fi
+    restore_dir "$stage/$path" "$dest"
   fi
 done <<< "$CACHE_PATHS"
 
 if [[ $1 == pack ]]; then
   mkdir -p target
-  if [[ ${WINDOWS_CACHE_ZSTD:-true} == true ]] && command -v zstd.exe >/dev/null; then
-    if [[ ! -x $native_tar ]] || ! ("$native_tar" --format=pax -cf - -C "$stage" . | zstd.exe -T0 -3 --long=27 -q > "$archive.zst"); then
-      tar --format=pax -cf - -C "$stage" . | zstd.exe -T0 -3 --long=27 -q > "$archive.zst"
+  if [[ ${WINDOWS_CACHE_ZSTD:-true} == true && -n $zstd_bin ]]; then
+    if [[ ! -x $native_tar ]] || ! ("$native_tar" --format=pax -cf - -C "$stage" . | "$zstd_bin" -T0 -1 --long=27 -q > "$archive.zst"); then
+      tar --format=pax -cf - -C "$stage" . | "$zstd_bin" -T0 -1 --long=27 -q > "$archive.zst"
     fi
   else
     windows_tar --format=pax -cf "$archive" -C "$stage" .

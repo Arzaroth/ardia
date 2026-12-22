@@ -5959,10 +5959,16 @@ class WindowsArchiveTest(unittest.TestCase):
     def test_windows_zstd_stages_in_workspace_with_long_window_and_clears_ready_on_retry(self):
         zstd_wrapper = (gpui.REPO / ".github/actions/rust-env/windows/zstd").read_text(encoding="utf-8")
         cache_sh = (gpui.REPO / ".github/actions/rust-env/windows-cache.sh").read_text(encoding="utf-8")
-        self.assertIn("zstd.exe --long=27 -q", zstd_wrapper)
+        save_wrapper = (gpui.REPO / ".github/actions/rust-cache-save/windows/zstd").read_text(encoding="utf-8")
+        self.assertIn("-T0 -dcq --long=27", zstd_wrapper)
+        self.assertIn("-T0 -dcqf --long=27", zstd_wrapper)
         self.assertIn('base="$GITHUB_WORKSPACE/.cargo-cache-restore"', zstd_wrapper)
         self.assertIn('rm -rf "$ready"', zstd_wrapper)
         self.assertIn(".cargo-cache-restore/ready", cache_sh)
+        self.assertIn("-T0 -1 --long=27", cache_sh)
+        self.assertNotIn("-T0 -3 --long=27", cache_sh)
+        self.assertIn("exec zstd.exe -T0 --fast=100", save_wrapper)
+        self.assertIn("exec zstd.exe -7 --long=27", save_wrapper)
         if not shutil.which("zstd") or not shutil.which("tar"):
             return
         with tempfile.TemporaryDirectory() as tmp:
@@ -5982,15 +5988,39 @@ class WindowsArchiveTest(unittest.TestCase):
             payload = root / "payload"
             (payload / "target").mkdir(parents=True)
             (payload / "target/marker.txt").write_text("ok")
-            outer = root / "outer"
-            (outer / "target").mkdir(parents=True)
+            outer_zst = root / "outer_zst"
+            (outer_zst / "target").mkdir(parents=True)
             subprocess.run(
-                f'"{tar_bin}" -cf - -C "{payload}" target | zstd --long=27 -q > "{outer}/target/cargo-cache.tar.zst"',
+                f'"{tar_bin}" -cf - -C "{payload}" target | zstd -T0 -1 --long=27 -q > "{outer_zst}/target/cargo-cache.tar.zst"',
                 shell=True, check=True,
             )
-            archive = root / "outer.tar.zst"
+            archive_zst = root / "outer-zst.tar.zst"
             subprocess.run(
-                f'"{tar_bin}" -cf - -C "{outer}" target/cargo-cache.tar.zst | zstd -q > "{archive}"',
+                f'"{tar_bin}" -cf - -C "{outer_zst}" target/cargo-cache.tar.zst | zstd -T0 --fast=100 -q > "{archive_zst}"',
+                shell=True, check=True,
+            )
+            outer_plain = root / "outer_plain"
+            (outer_plain / "target").mkdir(parents=True)
+            subprocess.run(
+                f'"{tar_bin}" -cf "{outer_plain}/target/cargo-cache.tar" -C "{payload}" target',
+                shell=True, check=True,
+            )
+            archive_plain = root / "outer-plain.tar.zst"
+            subprocess.run(
+                f'"{tar_bin}" -cf - -C "{outer_plain}" target/cargo-cache.tar | zstd -q > "{archive_plain}"',
+                shell=True, check=True,
+            )
+            archive_uncompressed = root / "outer-uncompressed.tar"
+            subprocess.run(
+                f'"{tar_bin}" -cf "{archive_uncompressed}" -C "{outer_plain}" target/cargo-cache.tar',
+                shell=True, check=True,
+            )
+            outer_corrupt = root / "outer_corrupt"
+            (outer_corrupt / "target").mkdir(parents=True)
+            (outer_corrupt / "target/cargo-cache.tar.zst").write_bytes(b"\x28\xb5\x2f\xfdcorrupt-payload")
+            archive_corrupt_inner = root / "outer-corrupt-inner.tar.zst"
+            subprocess.run(
+                f'"{tar_bin}" -cf - -C "{outer_corrupt}" target/cargo-cache.tar.zst | zstd -q > "{archive_corrupt_inner}"',
                 shell=True, check=True,
             )
             env = {
@@ -6003,14 +6033,27 @@ class WindowsArchiveTest(unittest.TestCase):
                 "ARDIA_PACKED_CACHE": "true",
             }
             script = str(gpui.REPO / ".github/actions/rust-env/windows/zstd")
-            for attempt in range(2):
-                with archive.open("rb") as stream:
-                    proc = subprocess.run(["bash", script, "-d"], stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
-                if b"Streaming outer Cargo cache" in proc.stderr:
+            for label, archive in (("tar-zstd-v2", archive_zst), ("tar-v1", archive_plain)):
+                for attempt in range(2):
+                    with archive.open("rb") as stream:
+                        proc = subprocess.run(["bash", script, "-d"], stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                    self.assertEqual(proc.returncode, 0, f"{label} attempt {attempt}: {proc.stderr.decode('utf-8', 'replace')}")
+                    self.assertIn(b"Streaming outer Cargo cache", proc.stderr, label)
                     ready = workspace / ".cargo-cache-restore/ready"
-                    self.assertTrue((ready / "target/marker.txt").is_file(), f"attempt {attempt}")
-                    self.assertEqual([p.name for p in ready.iterdir()], ["target"], f"attempt {attempt}")
+                    self.assertTrue((ready / "target/marker.txt").is_file(), f"{label} attempt {attempt}")
+                    self.assertEqual((ready / "target/marker.txt").read_text(), "ok", label)
+                    self.assertEqual([p.name for p in ready.iterdir()], ["target"], f"{label} attempt {attempt}")
+                    self.assertEqual([p.name for p in (workspace / ".cargo-cache-restore").iterdir()], ["ready"], label)
+            with archive_uncompressed.open("rb") as stream:
+                fallback_env = {**env, "ZSTD_BIN": ""}
+                proc = subprocess.run(["bash", script, "-d"], stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=fallback_env)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            self.assertIn(b"Streaming outer Cargo cache directly into", proc.stderr)
+            self.assertEqual((workspace / ".cargo-cache-restore/ready/target/marker.txt").read_text(), "ok")
+            with archive_corrupt_inner.open("rb") as stream:
+                bad = subprocess.run(["bash", script, "-d"], stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual([p.name for p in (workspace / ".cargo-cache-restore").iterdir()], ["ready"])
 
     def test_sticky_retention_covers_host_cross_and_verifier_targets_without_following_links(self):
         protected = self.put("cargo/registry/keep")

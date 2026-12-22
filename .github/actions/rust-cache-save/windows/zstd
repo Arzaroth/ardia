@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 if [[ -f "$GITHUB_WORKSPACE/target/cargo-cache.tar.zst" ]]; then
-  exec zstd.exe -1 "$@"
+  exec zstd.exe -T0 --fast=100 "$@"
 fi
 exec zstd.exe -7 --long=27 "$@"

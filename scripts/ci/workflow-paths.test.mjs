@@ -3160,7 +3160,12 @@ function windowsCacheScripts(steps) {
 }
 
 test("Windows Cargo cache compresses distant duplicates and restores every compiled unit fresh", (t) => {
-  assert.match(repoFile(".github/actions/rust-cache-save/windows/zstd"), /exec zstd\.exe -7 --long=27 "\$@"/);
+  const saveWrapper = repoFile(".github/actions/rust-cache-save/windows/zstd");
+  assert.match(saveWrapper, /exec zstd\.exe -T0 --fast=100 "\$@"/);
+  assert.match(saveWrapper, /exec zstd\.exe -7 --long=27 "\$@"/);
+  const cacheSh = repoFile(".github/actions/rust-env/windows-cache.sh");
+  assert.match(cacheSh, /-T0 -1 --long=27/);
+  assert.doesNotMatch(cacheSh, /-T0 -3 --long=27/);
   const dir = mkdtempSync(join(tmpdir(), "gpui cache "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { steps } = YAML.parse(workflow("gpui.yml")).jobs["windows-build"];
@@ -3558,16 +3563,13 @@ PYTHON
       (
         export PATH="$(cat paths):$PATH" GITHUB_WORKSPACE="$PWD" ARDIA_WINDOWS_CACHE_RESTORE=true ARDIA_PACKED_CACHE=true
         tar -xf cache.zst -P -C "$PWD" --force-local --use-compress-program "zstd -d" 2> native.log
-        if grep -F "Streaming outer Cargo cache" native.log; then
-          test -d .cargo-cache-restore/ready/target
-          test ! -e target
-          tar -xf cache.zst -P -C "$PWD" --force-local --use-compress-program "zstd -d" 2>> native.log
-          test -d .cargo-cache-restore/ready/target
-          test -z "$(find .cargo-cache-restore/ready -maxdepth 1 -name 'stage.*')"
-          test -z "$(find .cargo-cache-restore -maxdepth 1 -name 'stage.*')"
-        else
-          grep -F "Extracting outer Cargo cache with zstd.exe" native.log
-        fi
+        grep -F "Streaming outer Cargo cache" native.log
+        test -d .cargo-cache-restore/ready/target
+        test ! -e target
+        tar -xf cache.zst -P -C "$PWD" --force-local --use-compress-program "zstd -d" 2>> native.log
+        test -d .cargo-cache-restore/ready/target
+        test -z "$(find .cargo-cache-restore/ready -maxdepth 1 -name 'stage.*')"
+        test -z "$(find .cargo-cache-restore -maxdepth 1 -name 'stage.*')"
         echo invalid > broken.zst
         if tar -xf broken.zst -P -C "$PWD" --force-local --use-compress-program "zstd -d"; then exit 1; fi
       )
