@@ -5740,6 +5740,40 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
   assert.deepEqual(gpuiImages, engineImages, "GPUI forwards every image type the web view takes");
 });
 
+function themeFileHandler(text, name) {
+  const start = text.search(new RegExp(`\\bfn ${name}\\(`));
+  if (start < 0) return { head: "", body: "" };
+  const open = text.indexOf("{", start);
+  return { head: text.slice(start, open), body: text.slice(open, closingBrace(text, open) + 1) };
+}
+
+function withoutOtherTopicBranches({ head, body }) {
+  const topics = new Set(matches(head, /(\w+)\s*:\s*(?:[\w:]*::)?HostTopics\b/g));
+  topics.delete("_");
+  const gated = (code) => /\bHostTopics::/.test(code) || [...topics].some((name) => new RegExp(`\\b${name}\\b`).test(code));
+  for (const [, name, value] of body.matchAll(/\blet\s+(?:mut\s+)?(\w+)[^=;]*=([^;]*);/g))
+    if (gated(value) && !/\bHostTopics::PLUGINS\b/.test(value)) topics.add(name);
+  let kept = body;
+  for (const branch of [...body.matchAll(/\bif\b([^{;]*)\{/g)].reverse()) {
+    if (!gated(branch[1]) || /\bHostTopics::PLUGINS\b/.test(branch[1])) continue;
+    const open = branch.index + branch[0].length - 1;
+    const close = closingBrace(kept, open);
+    kept = kept.slice(0, branch.index) + kept.slice(branch.index, close + 1).replace(/[^\n]/g, " ") + kept.slice(close + 1);
+  }
+  return kept;
+}
+
+function reachesLookRefresh(text, name, depth) {
+  const body = withoutOtherTopicBranches(themeFileHandler(text, name));
+  if (/\blook\s*\.refresh\(/.test(body)) return true;
+  return depth > 0 && matches(body, /\bself\s*\.(\w+)\s*\(/g).some((callee) => reachesLookRefresh(text, callee, depth - 1));
+}
+
+function hearsThemeFiles(rootText, text) {
+  const link = /HostLink::new\(\s*[^,]+,\s*([^,]+),\s*window,\s*cx,\s*Self::(\w+)/.exec(rootText);
+  return Boolean(link) && /HostTopics::PLUGINS\b/.test(link[1]) && reachesLookRefresh(text, link[2], 3);
+}
+
 test("every view that refreshes a stored Look also refreshes it when a theme file changes", () => {
   const pending = {
     "crates/ardia-ui/src/import/mod.rs": "#11867",
@@ -5757,44 +5791,35 @@ test("every view that refreshes a stored Look also refreshes it when a theme fil
     const dir = rootFile.endsWith("/mod.rs") ? dirname(rootFile) : rootFile.replace(/\.rs$/, "");
     return [...new Set([rootFile, ...(exists(dir) ? files(dir, (file) => file.endsWith(".rs")) : [])])];
   };
-  const closingBrace = (text, open) => {
-    let at = open;
-    for (let depth = 0; at < text.length; at++) {
-      if (text[at] === "{") depth++;
-      else if (text[at] === "}" && --depth === 0) break;
-    }
-    return at;
-  };
-  const fnBody = (text, name) => {
-    const start = text.search(new RegExp(`\\bfn ${name}\\(`));
-    if (start < 0) return "";
-    const open = text.indexOf("{", start);
-    return text.slice(open, closingBrace(text, open) + 1);
-  };
-  const withoutOtherTopicBranches = (body) => {
-    let kept = body;
-    for (const branch of [...body.matchAll(/\bif\b([^{;]*)\{/g)].reverse()) {
-      const condition = branch[1];
-      if (!/HostTopics::/.test(condition) || /HostTopics::PLUGINS\b/.test(condition)) continue;
-      const open = branch.index + branch[0].length - 1;
-      const close = closingBrace(kept, open);
-      kept = kept.slice(0, branch.index) + kept.slice(branch.index, close + 1).replace(/[^\n]/g, " ") + kept.slice(close + 1);
-    }
-    return kept;
-  };
-  const reachesRefresh = (text, name, depth, handler = false) => {
-    const body = handler ? withoutOtherTopicBranches(fnBody(text, name)) : fnBody(text, name);
-    if (/\blook\s*\.refresh\(/.test(body)) return true;
-    return depth > 0 && matches(body, /\bself\s*\.(\w+)\s*\(/g).some((callee) => reachesRefresh(text, callee, depth - 1));
-  };
-  const hearsThemeFiles = (path) => {
+  const hears = (path) => {
     const rootFile = moduleRoot(path);
     const text = moduleTree(rootFile).map((file) => withoutComments(read(file))).join("\n");
-    const link = /HostLink::new\(\s*[^,]+,\s*([^,]+),\s*window,\s*cx,\s*Self::(\w+)/.exec(withoutComments(read(rootFile)));
-    return Boolean(link) && /HostTopics::PLUGINS\b/.test(link[1]) && reachesRefresh(text, link[2], 3, true);
+    return hearsThemeFiles(withoutComments(read(rootFile)), text);
   };
   const refreshers = files(ui, (path) => path.endsWith(".rs"))
     .filter((path) => /\blook\s*\.refresh\(/.test(withoutComments(read(path))));
-  const deaf = refreshers.filter((path) => !hearsThemeFiles(path)).sort();
+  const deaf = refreshers.filter((path) => !hears(path)).sort();
   assert.deepEqual(deaf, Object.keys(pending).sort(), "a view that refreshes its Look subscribes its HostLink to HostTopics::PLUGINS, all a theme file apply emits, and that handler reaches a Look refresh outside branches gated on other topics");
+});
+
+test("the theme-file rule rejects a Look refresh that only other topics reach", () => {
+  const view = (topics, handler, helpers = "", param = "topics") =>
+    `fn new() {\n    HostLink::new(host.host_signal(), ${topics}, window, cx, Self::on_host_data);\n}\n` +
+    `fn on_host_data(&mut self, ${param}: HostTopics, window: &mut Window, cx: &mut Context<Self>) {\n${handler}\n}\n${helpers}`;
+  const heard = (source) => hearsThemeFiles(source, source);
+  const both = "HostTopics::SITE | HostTopics::PLUGINS";
+  const refresh = "self.look.refresh(&self.state, id, window.appearance());";
+  assert.ok(heard(view(both, refresh)));
+  assert.ok(heard(view(both, `if topics == HostTopics::SITE { return; }\n${refresh}`)));
+  assert.ok(heard(view(both, `if topics.contains(HostTopics::SITE) { return; } else { ${refresh} }`)));
+  assert.ok(heard(view(both, `if topics.contains(HostTopics::PLUGINS) { self.restyle(window); }`, `fn restyle(&mut self, window: &Window) { if !self.look.is_current(id) { ${refresh} } }`)));
+  assert.ok(heard(view(both, "self.restyle(topics);", `fn restyle(&mut self, topics: HostTopics) { if topics.contains(HostTopics::PLUGINS) { ${refresh} } }`)));
+  assert.ok(!heard(view("HostTopics::SITE", refresh)));
+  assert.ok(!heard(view(both, `if topics.contains(HostTopics::SITE) { ${refresh} }`)));
+  assert.ok(!heard(view(both, `if topics.contains(HostTopics::SITE) { ${refresh} } else if topics.contains(HostTopics::PAGE) { ${refresh} }`)));
+  assert.ok(!heard(view(both, `let fresh = topics.contains(HostTopics::SITE);\nif fresh { ${refresh} }`)));
+  assert.ok(!heard(view(both, `let site = topics.intersects(HostTopics::SITE);\nlet fresh = site;\nif fresh { ${refresh} }`)));
+  assert.ok(!heard(view(both, `if changed.contains(HostTopics::SITE) { ${refresh} }`, "", "changed")));
+  assert.ok(!heard(view(both, "self.restyle(topics);", `fn restyle(&mut self, topics: HostTopics) { if topics.contains(HostTopics::SITE) { ${refresh} } }`)));
+  assert.ok(!heard(view(both, "self.restyle(topics);", `fn restyle(&mut self, topics: HostTopics) { let site = topics.contains(HostTopics::SITE); if site { ${refresh} } }`)));
 });
