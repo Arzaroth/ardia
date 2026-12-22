@@ -82,7 +82,11 @@ pub(crate) fn receive(app: &AppCoordinator, connection: u64, params: Value, done
     ));
 }
 
-pub(super) async fn allows_link(app: &AppCoordinator, url: &str) -> Result<bool, ControlError> {
+pub(super) async fn allows_link(
+    app: &AppCoordinator,
+    url: &str,
+    can_wait: bool,
+) -> Result<bool, ControlError> {
     let source = ardia_state::air_traffic::LinkSource::default();
     if matches!(
         app.store().snapshot().route_link(url, &source).by,
@@ -91,7 +95,7 @@ pub(super) async fn allows_link(app: &AppCoordinator, url: &str) -> Result<bool,
         return Ok(true);
     }
     let (send, recv) = futures::channel::oneshot::channel();
-    app.decide_link_then(url.to_owned(), source, move |_, verdict| {
+    app.decide_link_with_budget(url.to_owned(), source, can_wait, move |_, verdict| {
         let _ = send.send(!matches!(
             verdict,
             Some(crate::control_decide::LinkVerdict::Drop)
@@ -124,11 +128,10 @@ impl Destination {
             }
         }
         let ticket = crate::request_ticket::current();
-        let hook_budget = deadline_of("tab.opening") + deadline_of("link.opening");
+        let hook_budget = deadline_of("tab.opening")
+            + deadline_of("link.opening")
+            + crate::request_ticket::ANSWER_MARGIN;
         for (index, input) in urls.into_iter().enumerate() {
-            if !self.private && ticket.as_ref().is_some_and(|t| t.left() <= hook_budget) {
-                break;
-            }
             let Some(url) = launch_window_target(&input, &search) else {
                 continue;
             };
@@ -140,6 +143,7 @@ impl Destination {
                     url,
                     &[WINDOWS_OPENED],
                     connection,
+                    ticket.as_ref().is_none_or(|t| t.left() > hook_budget),
                 )
                 .await?;
             if self.progress.links > before {

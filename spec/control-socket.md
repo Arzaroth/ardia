@@ -141,8 +141,9 @@ UI update still happens.
 - **Launch handoff.** An Ardia instance can send `open_window {private, urls, more}` with up to 64 links
   per line, including the last batch with `more: false`. Each JSON line including its newline must fit in 1 MiB.
   The reply lists zero-based `accepted` positions in that batch after opening decisions, without promising
-  that pages finished loading. With `more: true`, pass the returned `continuation` in the next request on
-  the same connection with the same private flag. This single-use token appends to the original window.
+  that pages finished loading. A position can be missing from `accepted` if a hook vetoed the link or the
+  request ran out of time to ask the hook. With `more: true`, pass the returned `continuation` in the next
+  request on the same connection with the same private flag. This single-use token appends to the original window.
   If every link so far was skipped or opened Settings, the first accepted page creates the window.
   Disconnecting invalidates the token and leaves the window open. The original form without `more`
   keeps its `{opened, links}` reply and waits for decisions before reporting the count. Regular links

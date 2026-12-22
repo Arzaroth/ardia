@@ -1069,6 +1069,15 @@ impl AppCoordinator {
         ask: OpeningAsk,
         then: impl FnOnce(&AppCoordinator, Option<Opening>) + 'static,
     ) {
+        self.decide_opening_with_budget(ask, true, then);
+    }
+
+    pub(crate) fn decide_opening_with_budget(
+        &self,
+        ask: OpeningAsk,
+        can_wait: bool,
+        then: impl FnOnce(&AppCoordinator, Option<Opening>) + 'static,
+    ) {
         let key = ask.tab.clone().filter(|_| ask.via == "typed");
         if let Some(key) = &key {
             hold_opening(key, None);
@@ -1102,6 +1111,9 @@ impl AppCoordinator {
             Some(Found::Verdict(Some(verdict))) => {
                 ardia_telemetry::counts::count("cli_decide_rules_applied");
                 return then(self, Some(verdict));
+            }
+            Some(Found::Program(hook)) if !can_wait => {
+                return then(self, serving_connection(&hook).map(|_| Opening::Cancel));
             }
             Some(Found::Program(hook)) => hook,
         };
@@ -1141,6 +1153,16 @@ impl AppCoordinator {
         source: LinkSource,
         then: impl FnOnce(&AppCoordinator, Option<LinkVerdict>) + 'static,
     ) {
+        self.decide_link_with_budget(url, source, true, then);
+    }
+
+    pub(crate) fn decide_link_with_budget(
+        &self,
+        url: String,
+        source: LinkSource,
+        can_wait: bool,
+        then: impl FnOnce(&AppCoordinator, Option<LinkVerdict>) + 'static,
+    ) {
         let state = self.store().snapshot();
         let (hooks, approvals) = self.active_decide_hooks();
         let active = |hook: &HookSpec| hook_active(&approvals, hook);
@@ -1155,6 +1177,9 @@ impl AppCoordinator {
         let hook = match found {
             None | Some(Found::Verdict(None)) => return then(self, None),
             Some(Found::Verdict(verdict)) => return then(self, verdict),
+            Some(Found::Program(hook)) if !can_wait => {
+                return then(self, serving_connection(&hook).map(|_| LinkVerdict::Drop));
+            }
             Some(Found::Program(hook)) => hook,
         };
         let data = program_data(&hook, shown);

@@ -185,7 +185,11 @@ impl LaunchProgress {
                     .ok_or_else(|| ControlError::new("no_window", "The launch window closed."))?;
                 let after = self.tabs.iter().rev().find(|id| {
                     destination.tab_ids.contains(id)
-                        && state.tabs.get(*id).is_some_and(|tab| tab.pin.is_none())
+                        && state
+                            .tabs
+                            .get(*id)
+                            .is_some_and(|tab| tab.profile_id == destination.profile_id)
+                        && !state.in_pinned_container(id.as_str())
                 });
                 Action::NewTab {
                     window: window.clone(),
@@ -231,6 +235,7 @@ impl LaunchProgress {
         url: String,
         counters: &'static [&'static str],
         connection: u64,
+        can_wait: bool,
     ) -> Result<(), ControlError> {
         let app = || {
             let app = weak
@@ -262,7 +267,7 @@ impl LaunchProgress {
                 }),
             };
             let profile = ask.profile.clone();
-            app.decide_opening_then(ask, move |_, verdict| {
+            app.decide_opening_with_budget(ask, can_wait, move |_, verdict| {
                 let _ = send.send(verdict);
             });
             profile
@@ -275,7 +280,7 @@ impl LaunchProgress {
                 crate::links::app_link_action(&url),
                 Some(crate::links::AppLinkAction::Settings(_))
             );
-            if settings || handoff::allows_link(app()?.as_ref(), &url).await? {
+            if settings || handoff::allows_link(app()?.as_ref(), &url, can_wait).await? {
                 self.open_decided(app()?.as_ref(), false, Some(url), require_profile, counters)?;
             }
         }
@@ -300,7 +305,7 @@ impl LaunchProgress {
         };
         for url in targets {
             progress
-                .decide_link(&weak, private, url, counters, connection)
+                .decide_link(&weak, private, url, counters, connection, true)
                 .await?;
         }
         if private && progress.window.is_none() {
@@ -1650,6 +1655,24 @@ mod tests {
     }
 
     #[test]
+    fn short_launch_ticket_still_opens_links_without_hooks() {
+        use crate::request_ticket::{self, Ticket};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let now = app.clock_now();
+        app.set_clock(move || now);
+        let ticket = Ticket::admitted(app.clock(), Duration::from_millis(500), Arc::default());
+        let params = json!({"private":false,"more":false,"urls":["https://a.test/"]});
+        let reply = request_ticket::under(Some(ticket), || forwarded(&app, params)).unwrap();
+        assert_eq!(reply["accepted"], json!([0]));
+        assert_eq!(
+            windows(&app, WindowKind::Main).last().unwrap().1,
+            ["https://a.test/"]
+        );
+    }
+
+    #[test]
     fn slow_launch_handoff_reports_accepted_positions_before_timeout() {
         use crate::ipc::wire::ANSWER_TIMEOUT;
         use crate::request_ticket::{self, Ticket};
@@ -1691,7 +1714,7 @@ mod tests {
         let start = app.clock_now();
         let (first, rest) = urls.split_at(30);
         let reply = deliver(json!({"private":false,"more":true,"urls":first}), first);
-        let accepted: Vec<usize> = (0..22).filter(|&i| i != 1).collect();
+        let accepted: Vec<usize> = (0..20).filter(|&i| i != 1).collect();
         assert_eq!(reply["accepted"], json!(accepted));
         let next =
             json!({"private":false,"more":false,"continuation":reply["continuation"],"urls":rest});
@@ -1700,7 +1723,7 @@ mod tests {
             json!({"accepted":[0,1,2,3,4,5,6,7]})
         );
         assert!(forwarded(&app, next).is_err());
-        assert_eq!(app.clock_now() - start, Duration::from_secs(6));
+        assert_eq!(app.clock_now() - start, Duration::from_millis(5600));
         let mut expected: Vec<_> = accepted.iter().map(|&i| urls[i].clone()).collect();
         expected.extend_from_slice(rest);
         let main = windows(&app, WindowKind::Main);
@@ -1760,7 +1783,7 @@ mod tests {
     fn pending_launch_tab_follows_the_last_surviving_tab_at_the_top() {
         use ardia_state::actions::Action;
 
-        for close_b in [false, true] {
+        for (close_b, group_b) in [(false, false), (true, false), (false, true)] {
             let _scope = crate::control_scope::ControlScope::isolated();
             let dir = tempfile::tempdir().unwrap();
             let hooks = json!({"hooks":[{"name":"Ask","on":"tab.opening","match":["*://c.test/*"],"run":["/bin/cat"]}]});
@@ -1785,6 +1808,14 @@ mod tests {
                 })
                 .unwrap();
                 expected.remove(1);
+            } else if group_b {
+                app.dispatch_action(Action::GroupTabs {
+                    tabs: vec![window.tab_ids[1].clone()],
+                    name: "Pinned".into(),
+                    pinned: true,
+                })
+                .unwrap();
+                expected.swap(0, 1);
             }
             runner.answer(&app, asked, json!({}));
             assert_eq!(windows(&app, WindowKind::Main).last().unwrap().1, expected);
