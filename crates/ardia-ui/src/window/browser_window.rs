@@ -399,7 +399,7 @@ impl BrowserWindowView {
         let look = Look::new(&state, window_id.as_str(), window.appearance());
         host.note_system_dark(crate::look::system_dark(window.appearance()));
         let emit = Emit::new(cx.weak_entity(), Self::handle);
-        let panel = CommandPanel::new(cx).asking_the_engine();
+        let panel = CommandPanel::new(cx);
         let find_input =
             cx.new(|cx| TextInput::new(crate::content::find_bar::FIND_PLACEHOLDER, cx));
         let replace_input =

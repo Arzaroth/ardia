@@ -8,7 +8,6 @@ use futures::FutureExt as _;
 use gpui::{Context, Window};
 
 use crate::host::UiHost;
-use crate::omnibox::engine_reply::EngineReply;
 use crate::omnibox::hero::{HOOK_PROVIDER_PREFIX, PROVIDER_DEADLINE_MS};
 use crate::omnibox::{
     ActiveProvider, CommandPanel, ProviderAnswer, ProviderQuery, active_providers,
@@ -47,9 +46,26 @@ pub struct RemoteAsk {
 }
 
 impl CommandPanel {
-    pub fn asking_the_engine(mut self) -> Self {
-        self.engine_reply = EngineReply::NotDue;
-        self
+    pub fn refresh(
+        &mut self,
+        state: &BrowserState,
+        window: &WindowId,
+        deleting: bool,
+        now: i64,
+        cx: &mut gpui::App,
+    ) {
+        self.refresh_rows(state, window, deleting, false, now, cx);
+    }
+
+    pub fn refresh_then_ask(
+        &mut self,
+        state: &BrowserState,
+        window: &WindowId,
+        deleting: bool,
+        now: i64,
+        cx: &mut gpui::App,
+    ) {
+        self.refresh_rows(state, window, deleting, true, now, cx);
     }
 
     pub(crate) fn begin_remote(

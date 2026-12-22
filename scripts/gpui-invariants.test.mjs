@@ -3226,6 +3226,16 @@ test("Rust files stay within 600 production lines and structs within three bool 
   checkRustStructure(crateRustPaths, JSON.parse(read("scripts/gpui-structure-baseline.json")));
 });
 
+test("only a refresh that goes straight on to ask the search engine holds pages back", () => {
+  const calls = crateRustPaths.flatMap((path) =>
+    [...withoutComments(read(path)).matchAll(/\.refresh_then_ask\([^;]*;([\s\S]{0,200})/g)].map(([, next]) => ({ path, next })),
+  );
+  assert.ok(calls.length >= 2, "the command bar and the Little Ardia search window ask");
+  for (const { path, next } of calls) {
+    assert.match(next, /^\s*(?:self\.track_suggestions\(\);\s*)?self\.request_remote\(window, cx\);/, path);
+  }
+});
+
 test("the Rust ratchet catches new and growing files and structs at their exact boundaries", () => {
   const path = "crates/demo/src/lib.rs";
   const clean = { productionLines: {}, structBools: {} };

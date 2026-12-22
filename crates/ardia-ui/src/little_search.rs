@@ -183,7 +183,7 @@ impl LittleSearchView {
         crate::scale::sync(&state, cx);
         let window_id = WindowId::new(WINDOW_ID);
         let look = Look::new(&state, window_id.as_str(), window.appearance());
-        let panel = CommandPanel::new(cx).asking_the_engine();
+        let panel = CommandPanel::new(cx);
         let subscriptions = vec![
             cx.subscribe_in(&panel.input, window, Self::on_input),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
@@ -298,7 +298,7 @@ impl LittleSearchView {
                 let state = Arc::clone(&self.state);
                 self.panel.providers =
                     discover_providers(self.host.as_ref(), &state, &self.window_id);
-                self.panel.refresh(
+                self.panel.refresh_then_ask(
                     &state,
                     &self.window_id,
                     *deleting,

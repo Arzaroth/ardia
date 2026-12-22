@@ -575,7 +575,7 @@ fn engine_suggestions_stay_while_the_next_reply_is_on_its_way(cx: &mut TestAppCo
     );
 }
 
-fn visit_react_guides(host: &MockUiHost, guides: usize) {
+pub(super) fn visit_react_guides(host: &MockUiHost, guides: usize) {
     for n in 0..guides {
         host.dispatch(Action::RecordVisit {
             profile: ardia_state::ProfileId::default_profile(),
@@ -595,7 +595,7 @@ fn browser_with_react_guides(cx: &mut TestAppContext) -> Browser {
     browser
 }
 
-fn page_rows(rows: &[Suggestion]) -> usize {
+pub(super) fn page_rows(rows: &[Suggestion]) -> usize {
     rows.iter()
         .filter(|row| matches!(row, Suggestion::Page { .. }))
         .count()

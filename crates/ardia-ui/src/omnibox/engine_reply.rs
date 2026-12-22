@@ -1,7 +1,6 @@
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum EngineReply {
     #[default]
-    NeverAsked,
     NotDue,
     Due(String),
     Missing,
@@ -17,34 +16,31 @@ impl EngineReply {
         matches!(self, Self::Late(late) if late == typed)
     }
 
-    pub(super) fn came(&mut self, typed: String) {
-        match self {
-            Self::Missing => *self = Self::Late(typed),
-            _ => self.reset(),
-        }
-    }
-
-    pub(super) fn reset(&mut self) {
-        if *self != Self::NeverAsked {
-            *self = Self::NotDue;
-        }
-    }
-
     pub(super) fn expect(&mut self, typed: String) {
-        if !matches!(self, Self::NeverAsked | Self::Missing) {
+        if *self != Self::Missing {
             *self = Self::Due(typed);
         }
     }
 
+    pub(super) fn came(&mut self, typed: String) {
+        *self = if self.is_due(&typed) {
+            Self::NotDue
+        } else {
+            Self::Late(typed)
+        };
+    }
+
+    pub(super) fn never_came(&mut self) {
+        *self = Self::Missing;
+    }
+
     pub(super) fn stop_waiting(&mut self) {
-        if matches!(self, Self::Due(_) | Self::Late(_)) {
+        if *self != Self::Missing {
             *self = Self::NotDue;
         }
     }
 
-    pub(super) fn never_came(&mut self) {
-        if *self != Self::NeverAsked {
-            *self = Self::Missing;
-        }
+    pub(super) fn reset(&mut self) {
+        *self = Self::NotDue;
     }
 }

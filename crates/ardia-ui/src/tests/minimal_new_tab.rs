@@ -6,6 +6,7 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, NewTab, PageUpdate, TabId};
 use gpui::{ClipboardItem, TestAppContext};
 
+use super::omnibox_hooks::{let_typing_pause, page_rows, visit_react_guides};
 use super::support::{Browser, InWindow};
 use crate::host::UiHost as _;
 
@@ -82,6 +83,18 @@ fn boxes(browser: &Browser, cx: &mut TestAppContext) -> (bool, bool) {
         browser.bounds(cx, "ntp-bar").is_some(),
         browser.bounds(cx, "command-panel").is_some(),
     )
+}
+
+#[gpui::test]
+fn the_first_letter_on_an_extensions_new_tab_page_lists_every_page(cx: &mut TestAppContext) {
+    let browser = extension_page(cx, Layout::Vertical);
+    visit_react_guides(&browser.host, 8);
+    cx.run_until_parked();
+    browser.typed(cx, "r");
+    let rows = browser.view(cx, |view| view.panel.result.items.clone());
+    assert_eq!(page_rows(&rows), 7, "{rows:?}");
+    let_typing_pause(cx);
+    assert!(browser.host.take_suggestion_asks().is_empty());
 }
 
 #[gpui::test]

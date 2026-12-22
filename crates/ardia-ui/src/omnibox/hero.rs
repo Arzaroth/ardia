@@ -175,7 +175,7 @@ impl BrowserWindowView {
                     );
                 }
                 self.panel
-                    .refresh(&state, &self.window_id, *deleting, Self::now(), cx);
+                    .refresh_then_ask(&state, &self.window_id, *deleting, Self::now(), cx);
                 self.track_suggestions();
                 self.request_remote(window, cx);
                 self.request_providers(window, cx);

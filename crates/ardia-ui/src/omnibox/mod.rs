@@ -822,11 +822,12 @@ impl CommandPanel {
         )
     }
 
-    pub fn refresh(
+    pub(super) fn refresh_rows(
         &mut self,
         state: &BrowserState,
         window: &WindowId,
         deleting: bool,
+        asks_engine: bool,
         now: i64,
         cx: &mut gpui::App,
     ) {
@@ -873,7 +874,9 @@ impl CommandPanel {
         if !self.remote_fits_typed() || self.remote_request(state, window).is_none() {
             self.forget_remote();
         }
-        self.engine_reply.expect(self.remote_key());
+        if asks_engine {
+            self.engine_reply.expect(self.remote_key());
+        }
         let prevent = deleting || selection::inserted_many(&before, &self.typed);
         self.rebuild(state, window, prevent, now, cx);
     }
