@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { endProcessesNaming } from "../lib/scratch-processes.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SCRIPT = "scripts/mobile/build-android-core.sh";
@@ -142,7 +141,6 @@ function sandbox(t, { script } = {}) {
         if (pid && alive(pid)) process.kill(pid, "SIGKILL");
       }
     }
-    await endProcessesNaming(work);
     rmSync(work, { recursive: true, force: true });
   });
   return box;

@@ -1,17 +1,16 @@
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
-import { endProcessesNaming } from "../lib/scratch-processes.mjs";
+import { endCiStatusWatchers, scratchFolder } from "../lib/ci-status-watchers.mjs";
 
 export const execute = promisify(execFile);
-export const scratch = mkdtempSync(join(tmpdir(), "ci-status-test-"));
+export const scratch = scratchFolder("ci-status-test-");
 test.after(async () => {
-  await endProcessesNaming(scratch);
+  await endCiStatusWatchers(scratch);
   rmSync(scratch, { recursive: true, force: true });
 });
 export const ciStatus = join(scratch, "ci-status");
@@ -116,7 +115,7 @@ export function fixture(t) {
   };
   const run = (args, extra = {}, cwd = undefined) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000, cwd });
   const calls = () => (existsSync(env.FAKE_GH_LOG) ? readFileSync(env.FAKE_GH_LOG, "utf8").split("\n").filter(Boolean) : []);
-  t.after(() => endProcessesNaming(scratch));
+  t.after(() => endCiStatusWatchers(scratch));
   setPrs(pr(7));
   setRuns({ id: 900, name: "Agent check", path: ".github/workflows/agent-check.yml", display_title: "agent-check x", status: "completed", conclusion: "success", event: "workflow_dispatch", head_branch: "main", html_url: "https://example.invalid/runs/900" });
   return { env, dir, setPrs, setPrsIn, setPartialAnswer, setRuns, run, calls };
