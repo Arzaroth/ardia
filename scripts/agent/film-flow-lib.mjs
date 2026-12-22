@@ -778,6 +778,54 @@ export const SCENARIOS = Object.freeze({
       { label: "loaded", atSec: 11.0 },
     ],
   },
+  "permission-prompt": {
+    name: "permission-prompt",
+    description: "Open a site that asks for notifications: Ardia's own prompt shows, and permissions.prompts lists it while it waits",
+    route: "ardia://newtab",
+    fixture: "notification-page",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar", blockNotificationRequests: false },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-start" },
+      { type: "rpc", method: "new_tab", params: { url: "$fixture.url", background: false }, label: "open-site" },
+      { type: "wait", ms: 1200, label: "before-asking", capture: "opened" },
+      { type: "wait", ms: 2500, label: "after-asking", capture: "asked" },
+      { type: "rpc", method: "permissions.prompts", params: {}, label: "list-prompts" },
+      { type: "wait", ms: 1500, label: "still-waiting" },
+    ],
+    keyframes: [
+      { label: "opened", atSec: 2.6 },
+      { label: "asked", atSec: 5.1 },
+    ],
+  },
+  "notification-block": {
+    name: "notification-block",
+    description: "With Block notification requests on, open a site that asks for notifications: the request is denied and no prompt shows",
+    route: "ardia://newtab",
+    fixture: "notification-page",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar", blockNotificationRequests: true },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-start" },
+      { type: "rpc", method: "new_tab", params: { url: "$fixture.url", background: false }, label: "open-site" },
+      { type: "wait", ms: 1200, label: "before-asking", capture: "opened" },
+      { type: "wait", ms: 4000, label: "after-asking", capture: "asked" },
+    ],
+    keyframes: [
+      { label: "opened", atSec: 2.6 },
+      { label: "asked", atSec: 6.2 },
+    ],
+  },
   "tab-clone": {
     name: "tab-clone",
     description: "An agent forks the person's scrolled tab and clicks in its copy: tabs.clone keeps the person's tab active and untouched while the copy carries the same session storage and scroll; before, tabs.duplicate took over the person's view",
@@ -964,7 +1012,27 @@ export function serveSlowPage({ headerDelayMs, chunks, chunkMs } = SLOW_PAGE) {
   });
 }
 
-const FIXTURES = Object.freeze({ "slow-page": serveSlowPage });
+export function serveNotificationPage() {
+  const page = readFileSync(new URL("./film-flow-notifications.html", import.meta.url));
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(page);
+  });
+  return new Promise((done, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      done({
+        url: `http://127.0.0.1:${server.address().port}/`,
+        close: () => {
+          server.closeAllConnections();
+          server.close();
+        },
+      });
+    });
+  });
+}
+
+const FIXTURES = Object.freeze({ "slow-page": serveSlowPage, "notification-page": serveNotificationPage });
 
 export class UsageError extends Error {
   constructor(message) {
