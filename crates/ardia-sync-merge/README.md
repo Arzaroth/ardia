@@ -29,11 +29,13 @@ The simulation keeps the logs available and stays within tombstone retention. It
 scripts/agent/run -- cargo test -p ardia-sync-merge --test prune_interleavings -- --nocapture
 ```
 
-This test removes files. It runs the shipped `flush`, `pull` and `compact` through every order of a few steps on a folder in memory: write, read the whole folder or one more file from an old listing, write a snapshot, clean up with or without one, crash before or during the removals, and wait an hour. Each removal is its own step, so other devices can act in between. Four walks cover two keys, a deletion that passes its 45-day limit once every device has it, a key added again after its deletion, and three devices. Each allows two or three writes and two snapshots.
+This test removes files. It runs the shipped `flush`, `pull` and `compact` through every order of a few steps on a folder in memory: write, read the whole folder or one more file from an old listing, write a snapshot, finish uploading it, keep running, sleep, and crash before or during the removals. Each removal is its own step, so other devices can act in between. Five walks cover two keys, a clock that jumps two days ahead and back, a deletion that passes its 45-day limit once every device has it, a key added again after its deletion, and three devices. Each allows two or three writes and two snapshots.
 
-In every state a new device reads only the files that are left and must hold the newest of all published writes. So must each device after it reads the whole folder. A file may only go when the files left still hold every write, and no device may go back to an older record. A failure prints the shortest order of steps that causes it.
+Only its own device sees a snapshot until it's uploaded, and a removal reaches the others at once. An upload may finish at any moment, at the latest when the device has run for as long as `prune_grace`, which is two minutes here to keep the walks small. Every log is two hours old when it's written.
 
-A snapshot can happen at any moment, so the thresholds in `compaction_due` aren't tested. A device away for longer than the deletion limit is out of scope (#12484), and so are failed uploads and size limits.
+In every state a new device reads only the uploaded files and must hold the newest of all published writes. That is what the others have if a device is lost at that moment, with everything it hadn't uploaded. Each device must hold the same after it reads the whole folder. A file may only go when the uploaded files left still hold every write, and no device may go back to an older record. A failure prints the shortest order of steps that causes it.
+
+A snapshot can happen at any moment, so the thresholds in `compaction_due` aren't tested. A device away for longer than the deletion limit is out of scope (#12484), and so are failed uploads, size limits and an upload that takes longer than the device runs.
 
 Two standalone proofs use the production modules directly. They cover revocation during one pending owner check and two ASCII bytes following a fragment delimiter. Native tests cover prompt callbacks, vault read outcomes and bookmark imports.
 
