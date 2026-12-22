@@ -112,6 +112,7 @@ class ReadingChoices(private val store: CoreStore, private val preferences: Shar
 
     fun turnSummaries(on: Boolean) {
         if (summariesState.value == on) return
+        preferences.edit().remove(SUMMARIES).apply()
         store.setFlag(SettingKey.PAGE_SUMMARIES, on)
         refresh()
     }

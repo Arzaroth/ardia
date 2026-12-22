@@ -103,6 +103,17 @@ class ReaderLookTest {
     }
 
     @Test
+    fun turningSummariesOffRetiresTheLegacyOptIn() = withStore { store ->
+        val local = MemorySharedPreferences()
+        local.edit().putBoolean("enabled", true).apply()
+        val choices = ReadingChoices(store, local)
+        assertTrue(choices.summariesOn.value)
+        choices.turnSummaries(false)
+        assertFalse(local.contains("enabled"))
+        assertFalse(choices.summariesOn.value)
+    }
+
+    @Test
     fun headerMatchesExpo() {
         assertEquals(1, ReaderLook.readingMinutes(0))
         assertEquals(4, ReaderLook.readingMinutes(1000))
