@@ -35,18 +35,27 @@ fn a_browser_crash_is_ours_only_with_our_process_id_and_start_time() {
     }));
 }
 
+fn seen(data_dir: &Path, pid: u32, started: i64, at: i64) {
+    let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(at as u64);
+    note_still_running(data_dir, pid, started, at);
+}
+
 #[test]
-fn a_helper_crash_is_ours_only_when_one_of_our_runs_started_it() {
+fn a_helper_crash_is_ours_only_when_a_run_we_know_was_alive_started_it() {
     let dir = tempfile::tempdir().expect("dir");
-    let runs = noted(dir.path(), &[(PID, STARTED), (900, STARTED + 60_000)]);
+    noted(dir.path(), &[(PID, STARTED), (900, STARTED + 60_000)]);
+    seen(dir.path(), PID, STARTED, STARTED + 90_000);
+    seen(dir.path(), 900, STARTED + 60_000, STARTED + 70_000);
+    let runs = Runs::of(dir.path());
     let own = |parent, launched| runs.own(&report("renderer", 5_000, parent, launched));
     assert!(own(700, STARTED + 30_000));
-    assert!(own(900, STARTED + 9_000_000));
+    assert!(own(700, STARTED + 90_000), "a second launch ends nothing");
+    assert!(own(900, STARTED + 65_000));
     assert!(!own(701, STARTED + 30_000), "another copy's page");
     assert!(!own(700, STARTED - 60_000), "before we started");
     assert!(
-        own(700, STARTED + 90_000),
-        "a second launch on our folder ends nothing"
+        !own(700, STARTED + 86_400_000),
+        "a day later the ID belongs to another copy"
     );
 }
 
@@ -66,7 +75,7 @@ fn only_the_newest_runs_are_kept_and_a_missing_data_folder_is_never_made() {
     let many: Vec<(u32, i64)> = (0..80).map(|n| (n, STARTED + i64::from(n))).collect();
     let runs = noted(dir.path(), &many);
     assert_eq!(runs.0.len(), MAX_RUNS);
-    assert_eq!(runs.0[0].1, 16);
+    assert_eq!(runs.0[0].pid, 16);
     let left = std::fs::read_dir(dir.path().join(RUNS_FOLDER)).expect("runs");
     assert_eq!(left.count(), MAX_RUNS);
     let missing = dir.path().join("missing");

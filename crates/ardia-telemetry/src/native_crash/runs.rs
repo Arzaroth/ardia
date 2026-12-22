@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::fs::{DirEntry, File};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::Report;
 use super::dump_scan::folder_key;
@@ -12,17 +14,41 @@ fn home_of(data_dir: &Path) -> String {
     folder_key(real.as_deref().unwrap_or(data_dir))
 }
 
+fn note_of(data_dir: &Path, pid: u32, started_ms: i64) -> PathBuf {
+    let name = format!("{started_ms}-{pid}-{}", home_of(data_dir));
+    data_dir.join(RUNS_FOLDER).join(name)
+}
+
 pub fn note_run(data_dir: &Path, pid: u32, started_ms: i64) {
     let folder = data_dir.join(RUNS_FOLDER);
-    if !data_dir.is_dir() || std::fs::create_dir_all(&folder).is_err() {
-        return;
+    if data_dir.is_dir() && std::fs::create_dir_all(&folder).is_ok() {
+        let _ = File::create_new(note_of(data_dir, pid, started_ms));
     }
-    let run = folder.join(format!("{started_ms}-{pid}-{}", home_of(data_dir)));
-    let _ = std::fs::File::create_new(run);
+}
+
+pub fn note_still_running(data_dir: &Path, pid: u32, started_ms: i64, now: SystemTime) {
+    let note = note_of(data_dir, pid, started_ms);
+    let _ = File::options()
+        .write(true)
+        .open(note)
+        .and_then(|note| note.set_modified(now));
+}
+
+#[derive(Debug, PartialEq, PartialOrd)]
+struct Run {
+    started: f64,
+    pid: u64,
+    last_seen: f64,
 }
 
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct Runs(Vec<(f64, u64)>);
+pub(super) struct Runs(Vec<Run>);
+
+fn last_seen(note: &DirEntry) -> Option<f64> {
+    let at = note.metadata().ok()?.modified().ok()?;
+    let since_epoch = at.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    Some(since_epoch.as_millis() as f64)
+}
 
 impl Runs {
     pub(super) fn of(data_dir: &Path) -> Self {
@@ -31,21 +57,26 @@ impl Runs {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
+            .filter_map(|note| {
+                let name = note.file_name().into_string().ok()?;
                 let mut parts = name.split('-');
                 let started = parts.next()?.parse::<i64>().ok()?;
                 let pid = parts.next()?.parse::<u64>().ok()?;
-                Some((started, pid, parts.next()? == home, entry.path()))
+                let run = Run {
+                    started: started as f64,
+                    pid,
+                    last_seen: last_seen(&note)?,
+                };
+                Some((run, parts.next()? == home, note.path()))
             })
             .collect();
-        noted.sort_unstable();
+        noted.sort_by(|(a, ..), (b, ..)| a.started.total_cmp(&b.started));
         let old = noted.len().saturating_sub(MAX_RUNS);
         for (.., path) in noted.drain(..old) {
             let _ = std::fs::remove_file(path);
         }
-        let ours = noted.into_iter().filter(|(_, _, ours, _)| *ours);
-        Self(ours.map(|(at, pid, ..)| (at as f64, pid)).collect())
+        let ours = noted.into_iter().filter(|(_, ours, _)| *ours);
+        Self(ours.map(|(run, ..)| run).collect())
     }
 
     pub(super) fn own(&self, report: &Report) -> bool {
@@ -54,9 +85,13 @@ impl Runs {
         };
         let browser = report.process == "browser";
         let process = if browser { report.pid } else { report.parent };
-        self.0.iter().any(|(started, pid)| {
-            let since = launched - started;
-            process == Some(*pid) && since >= -SAME_START_MS && (!browser || since <= SAME_START_MS)
+        self.0.iter().any(|run| {
+            let until = if browser {
+                run.started + SAME_START_MS
+            } else {
+                run.last_seen
+            };
+            process == Some(run.pid) && launched >= run.started - SAME_START_MS && launched <= until
         })
     }
 }

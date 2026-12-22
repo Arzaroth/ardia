@@ -1064,34 +1064,29 @@ fn a_crash_from_before_this_version_ran_never_names_this_version() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as u32;
-    std::fs::write(
-        crashes.join("reports/a.dmp"),
-        small_dump(WINDOWS, now_s - 60),
-    )
-    .unwrap();
-    std::fs::write(
-        crashes.join("reports/b.dmp"),
-        small_dump(WINDOWS, now_s + 5),
-    )
-    .unwrap();
     let client = ardia_telemetry::client().unwrap();
-    let consent = ardia_telemetry::consent_now();
+    let mut versions = Vec::new();
+    for (name, crashed_at) in [("a", now_s - 60), ("b", now_s + 5)] {
+        let dump = crashes.join(format!("reports/{name}.dmp"));
+        std::fs::write(dump, small_dump(WINDOWS, crashed_at)).unwrap();
+        let consent = ardia_telemetry::consent_now();
+        let sent = report_new_dumps(&client, &crashes, consent.as_ref(), &|report| {
+            Map::from_iter([("dump".to_owned(), json!(report.time))])
+        });
+        assert_eq!(sent, 1, "{name}");
+        assert!(flush_until_sent(&poster, &["$exception"]));
+    }
+    for props in exceptions(&poster) {
+        let crashed_at = props["dump"].as_f64().unwrap();
+        versions.push((crashed_at, props["crashed_version"].clone()));
+    }
+    versions.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let versions: Vec<_> = versions.into_iter().map(|(_, version)| version).collect();
     assert_eq!(
-        report_new_dumps(&client, &crashes, consent.as_ref(), &|_| Map::new()),
-        2
+        versions,
+        ["unknown", "9.9.9"],
+        "the older crash comes first"
     );
-    assert!(flush_until_sent(&poster, &["$exception"]));
-    let mut versions: Vec<_> = exceptions(&poster)
-        .iter()
-        .map(|props| {
-            props["crashed_version"]
-                .as_str()
-                .unwrap_or("none")
-                .to_owned()
-        })
-        .collect();
-    versions.sort();
-    assert_eq!(versions, ["9.9.9", "unknown"]);
     stop();
 }
 
