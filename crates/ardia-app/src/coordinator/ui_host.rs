@@ -1672,7 +1672,11 @@ impl UiHost for AppCoordinator {
     }
 
     fn import_browsers(&self) -> Option<Vec<ardia_ui::host_data::ImportBrowser>> {
-        self.bridge.lock().import_browsers.clone()
+        self.bridge.lock().import_lookups.found()
+    }
+
+    fn unread_browsers(&self) -> Vec<ardia_ui::host_data::UnreadBrowser> {
+        self.bridge.lock().import_lookups.unread()
     }
 
     fn import_command(&self, command: ardia_ui::host::ImportCommand) {

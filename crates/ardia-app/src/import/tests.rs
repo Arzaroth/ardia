@@ -2,42 +2,10 @@ use super::*;
 
 mod arc_gone;
 mod linux_folders;
+mod lookup;
 
 #[cfg(unix)]
 mod unix;
-
-#[test]
-fn an_older_browser_scan_never_replaces_a_newer_one() {
-    let listed = |ids: &[&str]| -> Vec<super::ImportBrowser> {
-        ids.iter()
-            .map(|id| super::ImportBrowser {
-                id: (*id).into(),
-                name: (*id).into(),
-                ..Default::default()
-            })
-            .collect()
-    };
-    let mut bridge = crate::coordinator::Bridge::default();
-    let older = super::begin_browser_scan(&mut bridge);
-    let newer = super::begin_browser_scan(&mut bridge);
-    assert!(super::publish_browser_scan(
-        &mut bridge,
-        newer,
-        listed(&["chrome", "helium"])
-    ));
-    assert!(!super::publish_browser_scan(
-        &mut bridge,
-        older,
-        listed(&["chrome"])
-    ));
-    let ids: Vec<String> = bridge
-        .import_browsers
-        .unwrap_or_default()
-        .into_iter()
-        .map(|b| b.id)
-        .collect();
-    assert_eq!(ids, ["chrome", "helium"]);
-}
 
 #[test]
 fn saving_imported_folders_never_waits_for_a_write_in_progress() {

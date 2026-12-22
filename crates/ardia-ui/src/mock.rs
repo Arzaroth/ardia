@@ -32,6 +32,7 @@ use crate::pages::reader::ReaderStatus;
 use crate::window::lost_screen::{Sighting, WindowSight};
 
 mod find;
+mod import;
 mod new_tab;
 mod plugins;
 mod profiles;
@@ -422,6 +423,7 @@ struct Recorded {
     imports: u64,
     sync: SyncStatus,
     browsers: Option<Vec<crate::host_data::ImportBrowser>>,
+    unread_browsers: Vec<crate::host_data::UnreadBrowser>,
     favicons: HashMap<String, Arc<gpui::RenderImage>>,
     artworks: HashMap<String, Arc<Image>>,
     page_favicons: HashMap<String, Arc<gpui::RenderImage>>,
@@ -1070,11 +1072,6 @@ impl MockUiHost {
         if changed {
             self.signal.emit(HostTopics::IMPORT);
         }
-    }
-
-    pub fn set_import_browsers(&self, browsers: Option<Vec<crate::host_data::ImportBrowser>>) {
-        self.recorded.lock().browsers = browsers;
-        self.signal.emit(HostTopics::IMPORT);
     }
 
     pub fn sync_actions(&self) -> Vec<crate::sync_api::SyncAction> {
@@ -2415,6 +2412,10 @@ impl UiHost for MockUiHost {
 
     fn import_browsers(&self) -> Option<Vec<crate::host_data::ImportBrowser>> {
         self.recorded.lock().browsers.clone()
+    }
+
+    fn unread_browsers(&self) -> Vec<crate::host_data::UnreadBrowser> {
+        self.recorded.lock().unread_browsers.clone()
     }
 
     fn import_command(&self, command: ImportCommand) {

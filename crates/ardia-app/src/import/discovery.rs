@@ -385,12 +385,14 @@ pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<Impo
         .collect()
 }
 
+pub(super) fn is_installed(bundles: &[&str]) -> bool {
+    bundles
+        .iter()
+        .any(|bundle| crate::app_icons::app_path_for_bundle(bundle).is_some())
+}
+
 pub fn detect_browsers(places: &Places) -> Vec<ImportBrowser> {
-    detect_browsers_at(places, &|bundles: &[&str]| {
-        bundles
-            .iter()
-            .any(|bundle| crate::app_icons::app_path_for_bundle(bundle).is_some())
-    })
+    detect_browsers_at(places, &is_installed)
 }
 
 pub fn detect_browsers_with(
@@ -404,94 +406,99 @@ pub(super) fn detect_browsers_at(
     places: &Places,
     installed: &dyn Fn(&[&str]) -> bool,
 ) -> Vec<ImportBrowser> {
-    let home = places.home.as_path();
-    let mut listed = std::collections::HashSet::new();
     BROWSERS
         .iter()
-        .filter_map(|definition| {
-            let mut profiles = match definition.family {
-                Family::Safari => {
-                    if !(places.platform == Platform::Mac && home.join("Library/Safari").is_dir()) {
-                        return None;
-                    }
-                    Vec::new()
-                }
-                Family::Firefox => {
-                    let mut found = firefox_profiles(definition, &definition.data_dir_in(places)?);
-                    found.retain(|profile| {
-                        Path::new(&profile.path)
-                            .canonicalize()
-                            .ok()
-                            .is_none_or(|real| listed.insert(real))
-                    });
-                    found
-                }
-                Family::Chromium | Family::Arc => {
-                    let root = definition.data_dir_in(places)?;
-                    let mut found = chromium_profiles(definition, &root);
-                    if definition.family == Family::Arc {
-                        attach_arc_spaces(home, &root, &mut found);
-                    }
-                    found
-                }
-            };
-            let asks_app_for_tabs = definition.id == "dia" && installed(definition.bundle_ids);
-            if asks_app_for_tabs {
-                for profile in &mut profiles {
-                    profile.kinds.retain(|k| k != "tabs");
-                    profile
-                        .kinds
-                        .extend(["tabs".to_owned(), "pinnedTabs".to_owned()]);
-                    profile.tabs_need_key = false;
-                }
-            }
-            if definition.id == "dia" {
-                for profile in &mut profiles {
-                    if Path::new(&profile.path).join("tabs.db").exists() {
-                        profile.dia_sidebar = true;
-                        profile.tabs_need_key = true;
-                        for kind in ["tabs", "pinnedTabs", "favorites"] {
-                            add_kind(&mut profile.kinds, kind);
-                        }
-                    }
-                }
-            }
-            let needs_full_disk_access = definition.family != Family::Safari
-                && profiles.is_empty()
-                && definition.data_dir_in(places).is_some_and(|root| {
-                    is_access_denied(&root)
-                        && ["Local State", "Default", "profiles.ini"]
-                            .iter()
-                            .any(|name| std::fs::symlink_metadata(root.join(name)).is_ok())
-                });
-            if definition.family != Family::Safari && profiles.is_empty() && !needs_full_disk_access
-            {
+        .filter_map(|definition| detect_browser(definition, places, installed))
+        .collect()
+}
+
+pub(super) fn detect_browser(
+    definition: &BrowserDefinition,
+    places: &Places,
+    installed: &dyn Fn(&[&str]) -> bool,
+) -> Option<ImportBrowser> {
+    let home = places.home.as_path();
+    let mut profiles = match definition.family {
+        Family::Safari => {
+            if !(places.platform == Platform::Mac && home.join("Library/Safari").is_dir()) {
                 return None;
             }
-            let kinds = if definition.family == Family::Safari {
-                SAFARI_KINDS.iter().map(|k| (*k).to_owned()).collect()
-            } else {
-                let mut kinds: Vec<String> = Vec::new();
-                for profile in &profiles {
-                    for kind in &profile.kinds {
-                        add_kind(&mut kinds, kind);
-                    }
+            Vec::new()
+        }
+        Family::Firefox => {
+            let mut listed = std::collections::HashSet::new();
+            let mut found = firefox_profiles(definition, &definition.data_dir_in(places)?);
+            found.retain(|profile| {
+                Path::new(&profile.path)
+                    .canonicalize()
+                    .ok()
+                    .is_none_or(|real| listed.insert(real))
+            });
+            found
+        }
+        Family::Chromium | Family::Arc => {
+            let root = definition.data_dir_in(places)?;
+            let mut found = chromium_profiles(definition, &root);
+            if definition.family == Family::Arc {
+                attach_arc_spaces(home, &root, &mut found);
+            }
+            found
+        }
+    };
+    let needs_full_disk_access = definition.family != Family::Safari
+        && profiles.is_empty()
+        && definition.data_dir_in(places).is_some_and(|root| {
+            is_access_denied(&root)
+                && ["Local State", "Default", "profiles.ini"]
+                    .iter()
+                    .any(|name| std::fs::symlink_metadata(root.join(name)).is_ok())
+        });
+    if definition.family != Family::Safari && profiles.is_empty() && !needs_full_disk_access {
+        return None;
+    }
+    let asks_app_for_tabs = definition.id == "dia" && installed(definition.bundle_ids);
+    if asks_app_for_tabs {
+        for profile in &mut profiles {
+            profile.kinds.retain(|k| k != "tabs");
+            profile
+                .kinds
+                .extend(["tabs".to_owned(), "pinnedTabs".to_owned()]);
+            profile.tabs_need_key = false;
+        }
+    }
+    if definition.id == "dia" {
+        for profile in &mut profiles {
+            if Path::new(&profile.path).join("tabs.db").exists() {
+                profile.dia_sidebar = true;
+                profile.tabs_need_key = true;
+                for kind in ["tabs", "pinnedTabs", "favorites"] {
+                    add_kind(&mut profile.kinds, kind);
                 }
-                kinds
-            };
-            Some(ImportBrowser {
-                id: definition.id.to_owned(),
-                name: definition.name.to_owned(),
-                profiles,
-                kinds,
-                sidebar: definition.sidebar,
-                needs_keychain: definition.is_chromium_based(),
-                keychain_service: definition.keychain.map(|(service, _)| service.to_owned()),
-                asks_app_for_tabs,
-                needs_full_disk_access,
-                safari_access: definition.family == Family::Safari
-                    && crate::import_readers::safari_has_access(home),
-            })
-        })
-        .collect()
+            }
+        }
+    }
+    let kinds = if definition.family == Family::Safari {
+        SAFARI_KINDS.iter().map(|k| (*k).to_owned()).collect()
+    } else {
+        let mut kinds: Vec<String> = Vec::new();
+        for profile in &profiles {
+            for kind in &profile.kinds {
+                add_kind(&mut kinds, kind);
+            }
+        }
+        kinds
+    };
+    Some(ImportBrowser {
+        id: definition.id.to_owned(),
+        name: definition.name.to_owned(),
+        profiles,
+        kinds,
+        sidebar: definition.sidebar,
+        needs_keychain: definition.is_chromium_based(),
+        keychain_service: definition.keychain.map(|(service, _)| service.to_owned()),
+        asks_app_for_tabs,
+        needs_full_disk_access,
+        safari_access: definition.family == Family::Safari
+            && crate::import_readers::safari_has_access(home),
+    })
 }

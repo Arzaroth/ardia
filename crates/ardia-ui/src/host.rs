@@ -463,6 +463,10 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         Some(Vec::new())
     }
 
+    fn unread_browsers(&self) -> Vec<crate::host_data::UnreadBrowser> {
+        Vec::new()
+    }
+
     fn import_command(&self, _command: ImportCommand) {}
 
     fn safari_access(&self) -> bool {

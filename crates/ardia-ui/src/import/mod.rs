@@ -1,6 +1,8 @@
+mod answers;
 pub mod engine_offer;
 pub mod steps;
 
+pub use answers::{failed_note, missing_note, no_answer_note};
 pub use engine_offer::{OfferedEngine, offered_engine};
 
 use crate::primitives::tokens::typography::TextRole;
@@ -19,15 +21,15 @@ use gpui::{
 use crate::host::UiHost;
 use crate::host_data::{
     HostLink, HostTopics, ImportBrowser, ImportBrowserProfile, ImportPlan, ImportProgress,
-    ImportSidebar, ImportStage, StageState,
+    ImportSidebar, ImportStage, StageState, UnreadBrowser,
 };
 use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{
-    ButtonKind, Checkbox, MenuRow, Notice, NoticeTone, PopUp, PushButton, RadioLook,
-    pop_up_metrics, popover, radio, spinner,
+    ButtonKind, Checkbox, MenuRow, PopUp, PushButton, RadioLook, pop_up_metrics, popover, radio,
+    spinner,
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::pop_up_menu::{self, PopUpChoice};
@@ -92,6 +94,7 @@ pub struct ImportWindowView {
     pub(crate) safari_cookies: bool,
     pub(crate) unlocking: bool,
     pub(crate) plan_source: Option<String>,
+    unread: Vec<UnreadBrowser>,
     pub(crate) preferred: Option<PreferredSource>,
     pub(crate) first_setup: bool,
     focus: FocusHandle,
@@ -134,6 +137,7 @@ impl ImportWindowView {
             state,
             look,
             browsers: None,
+            unread: Vec::new(),
             source: None,
             source_profiles: Vec::new(),
             spaces: Vec::new(),
@@ -230,7 +234,8 @@ impl ImportWindowView {
             return None;
         }
         self.browsers.as_ref()?;
-        self.preferred.as_ref().map(|wanted| wanted.name.as_str())
+        let wanted = self.preferred.as_ref()?;
+        (!self.unread.iter().any(|browser| browser.id == wanted.id)).then_some(wanted.name.as_str())
     }
 
     pub fn chosen(&self) -> Option<&ImportBrowser> {
@@ -242,6 +247,7 @@ impl ImportWindowView {
     }
 
     fn take_browsers(&mut self) {
+        self.unread = self.host.unread_browsers();
         let fresh = self.host.import_browsers();
         if fresh == self.browsers {
             return;
@@ -858,25 +864,6 @@ pub fn starting_source<'a>(
     }
 }
 
-pub fn missing_note(name: &str) -> String {
-    crate::i18n::tf(
-        "{name} has no data to import yet: open it once, or pick another browser.",
-        &[("name", name)],
-    )
-}
-
-fn missing_notice(name: &str, p: &crate::look::Palette) -> gpui::AnyElement {
-    div()
-        .mb(px(space::L))
-        .child(Notice::new(
-            "import-missing-source",
-            NoticeTone::Info,
-            missing_note(name),
-            p,
-        ))
-        .into_any_element()
-}
-
 pub fn kind_title(browser: &ImportBrowser, kind: &str) -> &'static str {
     let dia_tabs = browser.asks_app_for_tabs || browser.profiles.iter().any(|p| p.dia_sidebar);
     match kind {
@@ -977,9 +964,11 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
             &p,
         ))
         .when_some(view.missing_source(), |this, name| {
-            this.child(missing_notice(name, &p))
+            this.child(answers::missing_notice(name, &p))
         })
-        .child(if browsers.is_empty() {
+        .child(if browsers.is_empty() && !view.unread.is_empty() {
+            div().into_any_element()
+        } else if browsers.is_empty() {
             div()
                 .mt(px(space::XXL))
                 .text_center()
@@ -997,6 +986,7 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
                 .children(browsers.iter().map(|browser| browser_row(view, browser)))
                 .into_any_element()
         })
+        .children(answers::unread_rows(view))
         .when_some(
             chosen.filter(|b| !b.needs_full_disk_access),
             |this, browser| {

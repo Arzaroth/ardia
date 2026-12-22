@@ -11,6 +11,9 @@ use futures::channel::mpsc;
 use gpui::{Context, Image, Task, Window};
 use parking_lot::Mutex;
 
+mod unread;
+pub use unread::{UnreadBrowser, UnreadReason};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct HostTopics(u16);
 

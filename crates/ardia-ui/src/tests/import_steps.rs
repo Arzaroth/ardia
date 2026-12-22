@@ -4,7 +4,7 @@ use ardia_state::windows::WindowKind;
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 
 use super::support::OpenWindow;
-use crate::host_data::{ImportBrowser, ImportBrowserProfile};
+use crate::host_data::{ImportBrowser, ImportBrowserProfile, UnreadBrowser, UnreadReason};
 use crate::import::{ImportWindowView, PreferredSource, Stage, starting_source};
 use crate::mock::{HostCall, MockUiHost};
 use crate::{UiHost, bind_global_keybindings, open_import_window};
@@ -664,6 +664,89 @@ fn a_requested_browser_is_picked_once_its_data_shows_up(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert_eq!(picked(cx, handle), (Some("helium".to_owned()), None));
     assert!(!shows(cx, handle, "import-missing-source"));
+}
+
+fn unread(id: &str, name: &str, reason: UnreadReason) -> UnreadBrowser {
+    UnreadBrowser {
+        id: id.into(),
+        name: name.into(),
+        reason,
+    }
+}
+
+#[gpui::test]
+fn a_requested_browser_that_is_still_being_read_is_not_called_empty(cx: &mut TestAppContext) {
+    let (host, handle) = open_requesting(cx, "helium", "Helium", Some(vec![chrome()]));
+    host.set_unread_browsers(vec![unread("helium", "Helium", UnreadReason::Looking)]);
+    cx.run_until_parked();
+    assert_eq!(
+        picked(cx, handle),
+        (None, None),
+        "no other browser is picked"
+    );
+    assert!(shows(cx, handle, "import-still-looking"));
+    assert!(!shows(cx, handle, "import-missing-source"));
+    host.set_unread_browsers(vec![unread("helium", "Helium", UnreadReason::NoAnswer)]);
+    assert!(!shows(cx, handle, "import-still-looking"));
+    assert!(shows(cx, handle, "import-unread"));
+    assert!(!shows(cx, handle, "import-missing-source"));
+    host.set_unread_browsers(Vec::new());
+    host.set_import_browsers(Some(vec![chrome(), listed("helium", "Helium")]));
+    cx.run_until_parked();
+    assert_eq!(picked(cx, handle), (Some("helium".to_owned()), None));
+    assert!(!shows(cx, handle, "import-unread"));
+}
+
+#[gpui::test]
+fn a_browser_that_turns_up_late_takes_its_place_and_leaves_the_choice_alone(
+    cx: &mut TestAppContext,
+) {
+    let (host, handle) = open(cx, listed("zen", "Zen"));
+    host.set_unread_browsers(vec![unread("arc", "Arc", UnreadReason::Looking)]);
+    click(cx, handle, "import-source:zen");
+    click(cx, handle, "import-data:bookmarks");
+    let kinds = handle.read_view(cx, |view, _| view.kinds.clone());
+    host.set_unread_browsers(Vec::new());
+    host.set_import_browsers(Some(vec![listed("arc", "Arc"), listed("zen", "Zen")]));
+    cx.run_until_parked();
+    assert_eq!(picked(cx, handle), (Some("zen".to_owned()), None));
+    assert_eq!(handle.read_view(cx, |view, _| view.kinds.clone()), kinds);
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let arc = visual.debug_bounds("import-source:arc").unwrap();
+    let zen = visual.debug_bounds("import-source:zen").unwrap();
+    assert!(arc.origin.y < zen.origin.y);
+}
+
+#[test]
+fn silent_and_failed_browsers_are_named_in_plain_words() {
+    use crate::import::{failed_note, no_answer_note};
+    use crate::platform_copy::Platform;
+    assert_eq!(
+        no_answer_note(&["Helium"], Platform::Mac),
+        "Helium hasn't answered yet. macOS may be asking for permission to read Helium's data. It will show up here once it answers."
+    );
+    for platform in [Platform::Windows, Platform::Linux] {
+        assert_eq!(
+            no_answer_note(&["Helium"], platform),
+            "Helium hasn't answered yet. Its data may be on a slow or disconnected drive. It will show up here once it answers."
+        );
+    }
+    assert_eq!(
+        no_answer_note(&["Arc", "Helium"], Platform::Mac),
+        "Arc and Helium haven't answered yet. macOS may be asking for permission to read their data. They will show up here once they answer."
+    );
+    assert!(
+        no_answer_note(&["Arc", "Zen", "Helium"], Platform::Linux)
+            .starts_with("Arc, Zen and Helium haven't answered yet. Their data")
+    );
+    assert!(
+        no_answer_note(&["Arc", "Dia", "Zen", "Helium"], Platform::Mac)
+            .starts_with("Several browsers haven't answered yet. macOS may")
+    );
+    assert_eq!(
+        failed_note(&["Helium"]),
+        "Ardia couldn't read data from Helium. Close this window and open Import again to retry."
+    );
 }
 
 #[gpui::test]

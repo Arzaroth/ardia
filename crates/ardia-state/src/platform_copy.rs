@@ -108,6 +108,35 @@ pub const fn no_browsers_to_import(platform: Platform) -> &'static str {
     }
 }
 
+pub const fn browsers_not_answered(
+    platform: Platform,
+    browsers: usize,
+    most_named: usize,
+) -> &'static str {
+    let mac = matches!(platform, Platform::Mac);
+    if browsers > most_named {
+        return if mac {
+            "Several browsers haven't answered yet. macOS may be asking for permission to read their data. They will show up here once they answer."
+        } else {
+            "Several browsers haven't answered yet. Their data may be on a slow or disconnected drive. They will show up here once they answer."
+        };
+    }
+    match (mac, browsers) {
+        (true, 0 | 1) => {
+            "{name} hasn't answered yet. macOS may be asking for permission to read {name}'s data. It will show up here once it answers."
+        }
+        (true, _) => {
+            "{name} haven't answered yet. macOS may be asking for permission to read their data. They will show up here once they answer."
+        }
+        (false, 0 | 1) => {
+            "{name} hasn't answered yet. Its data may be on a slow or disconnected drive. It will show up here once it answers."
+        }
+        (false, _) => {
+            "{name} haven't answered yet. Their data may be on a slow or disconnected drive. They will show up here once they answer."
+        }
+    }
+}
+
 pub const fn found_on_this_computer(platform: Platform) -> &'static str {
     match platform {
         Platform::Mac => "Found on this Mac",

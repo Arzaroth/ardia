@@ -9,8 +9,7 @@ pub use ardia_state::shortcuts::Platform;
 use serde_json::{Value, json};
 
 use ardia_ui::host_data::{
-    HostTopics, ImportBrowser, ImportBrowserProfile, ImportPlan, ImportProgress, ImportStage,
-    StageState,
+    HostTopics, ImportBrowserProfile, ImportPlan, ImportProgress, ImportStage, StageState,
 };
 
 use ardia_state::DataDir;
@@ -22,10 +21,12 @@ use crate::coordinator::AppCoordinator;
 
 mod browsers;
 mod discovery;
+mod lookup;
 mod paths;
 
 pub use browsers::{BROWSERS, windows_data_path, windows_roaming_path};
 pub use discovery::*;
+pub use lookup::{Lookups, refresh_browsers};
 pub use paths::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,51 +342,6 @@ fn start_planned(coordinator: &AppCoordinator, source: &str, plan: Result<Import
             let run = coordinator.begin_import(&source_name(&request.source), stages_for(&request));
             coordinator.import_failed(run, problem);
         }
-    }
-}
-
-pub fn begin_browser_scan(bridge: &mut crate::coordinator::Bridge) -> u64 {
-    bridge.import_browser_scans += 1;
-    bridge.import_browser_scans
-}
-
-pub fn publish_browser_scan(
-    bridge: &mut crate::coordinator::Bridge,
-    scan: u64,
-    found: Vec<ImportBrowser>,
-) -> bool {
-    if bridge.import_browser_scans != scan {
-        return false;
-    }
-    bridge.import_browsers = Some(found);
-    true
-}
-
-pub fn refresh_browsers(coordinator: &AppCoordinator) {
-    let scan = begin_browser_scan(&mut coordinator.bridge.lock());
-    let me = coordinator.weak();
-    let home = crate::import::user_home();
-    let carried = crate::counted::carried();
-    let spawned = std::thread::Builder::new()
-        .name("ardia-import-browsers".into())
-        .spawn(move || {
-            let _counting = carried.enter();
-            let found = home
-                .as_deref()
-                .map(|home| detect_browsers(&Places::current(home)))
-                .unwrap_or_default();
-            if let Some(coordinator) = me.upgrade() {
-                coordinator.post(move |coordinator| {
-                    if publish_browser_scan(&mut coordinator.bridge.lock(), scan, found) {
-                        coordinator.signal.emit(HostTopics::IMPORT);
-                    }
-                });
-            }
-        });
-    if let Err(problem) = spawned {
-        log::warn!("other browsers couldn't be listed: {problem}");
-        coordinator.bridge.lock().import_browsers = Some(Vec::new());
-        coordinator.signal.emit(HostTopics::IMPORT);
     }
 }
 

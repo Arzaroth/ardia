@@ -24,13 +24,15 @@ pub fn browser_app_path(browser: &str) -> Option<String> {
 }
 
 pub fn app_path_for_bundle(bundle: &str) -> Option<String> {
-    let mut guard = PATHS.lock();
-    let cache = guard.get_or_insert_with(HashMap::new);
-    if let Some(known) = cache.get(bundle) {
-        return known.clone();
+    let known = PATHS.lock().as_ref().and_then(|c| c.get(bundle).cloned());
+    if let Some(known) = known {
+        return known;
     }
     let found = platform::app_path(bundle);
-    cache.insert(bundle.to_owned(), found.clone());
+    PATHS
+        .lock()
+        .get_or_insert_with(HashMap::new)
+        .insert(bundle.to_owned(), found.clone());
     found
 }
 
