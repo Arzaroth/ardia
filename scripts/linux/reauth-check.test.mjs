@@ -190,6 +190,46 @@ test("a run that skipped a step is incomplete, whatever the other steps said (#1
   assert.deepEqual(check.missingSteps([]), ["cancel", "wrong-password", "login-password"]);
 });
 
+test("a step passes only if the engine's last page was open when the question was asked and then closed", async () => {
+  const watch = async (atAsk, readings, answeredAt = Infinity) => {
+    let reads = 0;
+    const wait = async (probe) => {
+      for (let turn = 0; turn < 6; turn += 1) if (await probe()) return;
+    };
+    const { closed, left } = await check.waitForLastPage({ atAsk, pages: async () => readings[Math.min(reads++, readings.length - 1)], answered: () => reads >= answeredAt, wait });
+    return { closed, left, reads };
+  };
+  assert.deepEqual(await watch(1, [1, 1, 0]), { closed: true, left: 0, reads: 3 });
+  assert.deepEqual(await watch(2, [1, 0]), { closed: true, left: 0, reads: 2 });
+  for (const [why, atAsk, readings, answeredAt] of [
+    ["it stayed open", 1, [1]],
+    ["DevTools stopped answering", 1, [1, null]],
+    ["no page was open when the question was asked", 0, [0]],
+    ["DevTools never answered", null, [null]],
+    ["the engine answered first", 1, [1, 1, 0], 2],
+  ]) {
+    assert.equal((await watch(atAsk, readings, answeredAt)).closed, false, why);
+  }
+  const proven = check.stepLine("login-password", "granted", { held: 7, atAsk: 1, left: 0, closed: true });
+  const unproven = check.stepLine("login-password", "granted", { held: 32, atAsk: 1, left: null, closed: false });
+  assert.match(proven, /^PASS {2}login-password: granted; .*after 7 s it still took its answer$/);
+  assert.match(unproven, /^UNPROVEN {2}login-password: granted, but .*#13236\): 1 open when asked, unknown after 32 s$/);
+  assert.equal(check.stepLine("login-password", "granted", null), "PASS  login-password: granted");
+  const shown = report(["PASS  cancel: closed", unproven]);
+  assert.deepEqual([shown.json.ok, shown.json.unproven, shown.annotations.length], [true, 1, 1]);
+  assert.match(shown.summary, /\*\*Not proven:\*\* .* 1 step,/);
+  assert.match(shown.annotations[0], /^::warning title=Linux reauth check not proven::UNPROVEN/);
+  assert.deepEqual(check.missingSteps(["PASS  cancel: closed", "PASS  wrong-password: asked again", unproven]), []);
+});
+
+test("openPages counts pages and says nothing when DevTools can't tell", async () => {
+  const ports = [];
+  assert.equal(await check.openPages(9333, async (port) => (ports.push(port), [{ type: "page" }, { type: "service_worker" }])), 1);
+  assert.deepEqual(ports, [9333]);
+  assert.equal(await check.openPages(9333, async () => [{ type: "service_worker" }]), 0);
+  assert.equal(await check.openPages(9333, async () => Promise.reject(new Error("refused"))), null);
+});
+
 test("a packaged engine that has the fix gets no gap, even as a fallback (#13326)", (t) => {
   const runtime = mkdtempSync(join(tmpdir(), "reauth-engine-"));
   t.after(() => rmSync(runtime, { recursive: true, force: true }));

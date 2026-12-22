@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { cdpTargets, freePort } from "../verify-packaged-features.mjs";
 import { BUILT_BROWSER, CONTROL_PROTOCOL, PACKAGED_BROWSER, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, XVFB_SCREEN, captureX11Frame, checkLayout, clickX11, encodePng, isTransientStartupTimeout, keysX11, markedEnvirons, recorderCommand, recordingSlot, resolveAppLayout, seedSession, startRecorder, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
 
 const USAGE = `usage: node scripts/linux/reauth-check.mjs (--app DIR | --package FILE) --out DIR [--no-sandbox] [--record] [--allow-lost-answer]
@@ -15,7 +16,7 @@ with no system bus, Show Code in Settings › Sync must open "Confirm It's You",
 must reveal nothing. With ARDIA_LOGIN_PASSWORD set to a throwaway user's login password, which it types for real, that
 password must reveal the code. --allow-lost-answer is for an engine without the fix for #13236: a question its log proves it
 dropped after a wrong password, and the app refused, is a GAP. An engine that has the fix gets none, and must
-keep each question open after its last page closes. --record saves reauth-<launch>.mp4 with ffmpeg. See scripts/linux/linux-ci.md › Reauth check.`
+keep each question open after its last page closes; a step that never saw that page close is UNPROVEN, not a PASS. --record saves reauth-<launch>.mp4 with ffmpeg. See scripts/linux/linux-ci.md › Reauth check.`
 
 export const CONFIRM_TITLE = "Confirm It's You";
 export const LOGIN_PASSWORD_ENV = "ARDIA_LOGIN_PASSWORD";
@@ -29,7 +30,8 @@ export const OWNER_CHECK = /\[sync\] device owner check[^\n]*/g;
 export const ENGINE_ANSWER = /the engine answered (\w+)/;
 export const LOST_ANSWER = /\[sync\] device owner check refused by the engine on Linux: ac_sync_owner_confirm: no reply$/;
 export const FIX_MARKER = "Ardia reauth: couldn't hold the profile";
-export const HOLD_MS = 20_000;
+export const HOLD_MS = 30_000;
+export const AFTER_CLOSE_MS = 2_000;
 export const STEPS = ["cancel", "wrong-password", "login-password"];
 export const GAP_ISSUE = "https://github.com/ardia-browser/ardia/issues/13236";
 const WAIT_MS = 30_000;
@@ -84,7 +86,7 @@ export async function sawSecondDialog(secondDialog, wait) {
 }
 
 export function missingSteps(results) {
-  return STEPS.filter((step) => !results.some((line) => /^(PASS|GAP|SKIP) +(\S+):/.exec(line)?.[2] === step && (step === "login-password" || !line.startsWith("SKIP"))));
+  return STEPS.filter((step) => !results.some((line) => /^(PASS|GAP|SKIP|UNPROVEN) +(\S+):/.exec(line)?.[2] === step && (step === "login-password" || !line.startsWith("SKIP"))));
 }
 
 export function engineHasFix(runtime, chunk = 1 << 24) {
@@ -110,17 +112,40 @@ export function gapAllowed({ allowLostAnswer }, runtime) {
   return allowLostAnswer && !engineHasFix(runtime);
 }
 
+export async function openPages(port, list = cdpTargets) {
+  const targets = await list(port, Date.now() + 5_000).catch(() => null);
+  return targets && targets.filter(({ type }) => type === "page").length;
+}
+
+export async function waitForLastPage({ atAsk, pages, answered, wait }) {
+  let left = atAsk;
+  if (atAsk) await wait(async () => answered() || (left = await pages()) === 0);
+  return { atAsk, left, closed: Boolean(atAsk) && left === 0 };
+}
+
+export function stepLine(label, said, outlived) {
+  if (!outlived) return `PASS  ${label}: ${said}`;
+  return outlived.closed
+    ? `PASS  ${label}: ${said}; the engine's last page closed while the question was open, and after ${outlived.held} s it still took its answer`
+    : `UNPROVEN  ${label}: ${said}, but the engine's last page wasn't seen closing while the question was open, so this doesn't show the question outlives it (#13236): ${outlived.atAsk ?? "an unknown number of"} open when asked, ${outlived.left ?? "unknown"} after ${outlived.held} s`;
+}
+
 export function gapLine(error, allowed) {
   return allowed && error.dropped === true ? `GAP   ${error.message}. Known bug: ${GAP_ISSUE}` : null;
 }
 
 export function report(results) {
   const gaps = results.filter((line) => line.startsWith("GAP"));
+  const unproven = results.filter((line) => line.startsWith("UNPROVEN"));
+  const open = unproven.length ? [`> **Not proven:** the engine's last page wasn't seen closing in ${unproven.length} step${unproven.length === 1 ? "" : "s"}, so this run doesn't show that "${CONFIRM_TITLE}" outlives it (#13236).`, ""] : [];
   const known = gaps.length ? [`> **Known bug hit, not a pass:** [#13236](${GAP_ISSUE}). The engine dropped "${CONFIRM_TITLE}" while it was open.`, ""] : [];
   return {
-    summary: ["### Linux reauth check (no polkit)", ...known, "```", ...results, "```", ""].join("\n"),
-    annotations: gaps.map((line) => `::warning title=Known bug #13236 in the Linux reauth check::${line}`),
-    json: { ok: !results.some((line) => line.startsWith("FAIL")), gaps: gaps.length, results },
+    summary: ["### Linux reauth check (no polkit)", ...known, ...open, "```", ...results, "```", ""].join("\n"),
+    annotations: [
+      ...gaps.map((line) => `::warning title=Known bug #13236 in the Linux reauth check::${line}`),
+      ...unproven.map((line) => `::warning title=Linux reauth check not proven::${line}`),
+    ],
+    json: { ok: !results.some((line) => line.startsWith("FAIL")), gaps: gaps.length, unproven: unproven.length, results },
   };
 }
 
@@ -233,11 +258,12 @@ export async function runCheck(options, env = process.env) {
       launches += 1;
       output = "";
       const dir = join(scratch, `launch-${launches}`);
+      const debugPort = await freePort();
       const dataDir = join(dir, "data");
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
       seedSession(dataDir);
       const marker = randomUUID();
-      const plan = launchPlan({ launcher: layout.launcher, args, scratch: dir, dataDir, marker, base: env });
+      const plan = launchPlan({ launcher: layout.launcher, args: [...args, `--remote-debugging-port=${debugPort}`], scratch: dir, dataDir, marker, base: env });
       for (const path of [plan.env.HOME, plan.env.XDG_RUNTIME_DIR]) mkdirSync(path, { mode: 0o700 });
       const proc = spawn(plan.command, plan.args, { cwd: layout.runtime, env: plan.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
       family = watchProcessFamily(proc.pid, { marker });
@@ -306,8 +332,9 @@ export async function runCheck(options, env = process.env) {
         const window = await until(Date.now() + WAIT_MS, () => dialog() ?? (checks().length > before ? "answered" : null), alive);
         capture(`${label}-asked`);
         if (!window || window === "answered") throw new Error(noWindow(checks().slice(before)));
+        const atAsk = outlivesPages ? await openPages(debugPort) : null;
         clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
-        return { answered, window };
+        return { answered, window, atAsk, asked: Date.now() };
       };
       const failIfDropped = async (answered, label, secondDialog) => {
         if (!questionDropped({ checks: checks(), answers: answers(), answered })) return;
@@ -328,15 +355,15 @@ export async function runCheck(options, env = process.env) {
         const code = await until(Date.now() + (want === "Granted" ? WAIT_MS : 600), () => drawn(`${label}-after`), alive);
         if (answer !== want || code !== (want === "Granted")) throw new Error(`${label}: the engine answered ${answer} and the code was ${code ? "" : "not "}drawn`);
       };
-      const outlivePages = async (answered, label, window) => {
-        if (!outlivesPages) return "";
-        const started = Date.now();
-        await until(started + HOLD_MS, () => answers().length > answered, alive);
-        const held = Math.round((Date.now() - started) / 1000);
+      const outlivePages = async (answered, label, window, { atAsk, asked }) => {
+        if (!outlivesPages) return null;
+        const seen = await waitForLastPage({ atAsk, pages: () => openPages(debugPort), answered: () => answers().length > answered, wait: (probe) => until(Date.now() + HOLD_MS, probe, alive) });
+        await sleep(AFTER_CLOSE_MS);
+        const held = Math.round((Date.now() - asked) / 1000);
         if (answers().length > answered) throw new Error(`${label}: nobody answered the open question, but after ${held} s the engine answered ${answers()[answered]}`);
         if (dialog()?.id !== window.id) throw new Error(`${label}: the open question closed by itself within ${held} s`);
         clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
-        return `; the question stayed open and unanswered for ${held} s first`;
+        return { held, ...seen };
       };
       return { display, alive, call, capture, dialog, answers, type, ask, settle, failIfDropped, outlivePages };
     };
@@ -360,7 +387,8 @@ export async function runCheck(options, env = process.env) {
       await settle(answered, "cancel", "Denied");
       results.push(`PASS  cancel: "${CONFIRM_TITLE}" opened; its Cancel button closed it, the engine answered Denied, no code drawn`);
 
-      ({ answered, window } = await ask("wrong-password"));
+      const wrong = await ask("wrong-password");
+      ({ answered, window } = wrong);
       const empty = captureX11Frame(display, join(scratch, "frame.ppm"));
       type(`wrong${randomBytes(6).toString("hex")}`);
       await sleep(500);
@@ -374,22 +402,23 @@ export async function runCheck(options, env = process.env) {
         return found?.id && found.id !== window.id;
       });
       if (!again || again === "answered") throw new Error(`wrong-password: "${CONFIRM_TITLE}" didn't ask again (the engine answered ${answers()[answered] ?? "nothing"})`);
-      const outlived = await outlivePages(answered, "wrong-password", again);
+      const outlived = await outlivePages(answered, "wrong-password", again, wrong);
       clickX11(display, { x: again.x + Math.round(again.width / 2), y: again.y + Math.round(again.height * 0.55) }, 1);
       keysX11(display, "Escape");
       await settle(answered, "wrong-password", "Denied", () => again);
-      results.push(`PASS  wrong-password: typing drew ${typed} pixels in the field, Enter made the window ask again, Escape then answered Denied, no code drawn${outlived}`);
+      results.push(stepLine("wrong-password", `typing drew ${typed} pixels in the field, Enter made the window ask again, Escape then answered Denied, no code drawn`, outlived));
     });
 
     if (login) {
       ({ display, call, type, ask, settle, outlivePages } = await launch());
       await quitUnlessGap(async () => {
-        const { answered, window } = await ask("login-password");
-        const outlived = await outlivePages(answered, "login-password", window);
+        const right = await ask("login-password");
+        const { answered, window } = right;
+        const outlived = await outlivePages(answered, "login-password", window, right);
         type(login);
         keysX11(display, "Return");
         await settle(answered, "login-password", "Granted");
-        results.push(`PASS  login-password: the window closed, the engine answered Granted and the code was drawn${outlived}`);
+        results.push(stepLine("login-password", "the window closed, the engine answered Granted and the code was drawn", outlived));
       });
     } else {
       results.push(`SKIP  login-password: ${LOGIN_PASSWORD_ENV} is not set`);

@@ -615,7 +615,7 @@ jobs:
           nohup env -u LD_PRELOAD ARDIA_APT_EATMYDATA=1 bash -s >"$RUNNER_TEMP/apt-release.log" 2>&1 <<'EOF' &
           required=(binutils dpkg xz-utils zstd curl openssl)
           runtime=(
-            xvfb xauth libvulkan1 mesa-vulkan-drivers bubblewrap gnome-keyring
+            xvfb xauth x11-utils libvulkan1 mesa-vulkan-drivers bubblewrap gnome-keyring
             libx11-xcb1 libxcb-xinput0 libxcb-xkb1 libxcursor1 libxi6 libxinerama1 libxkbcommon-x11-0
             libwayland-client0 libwayland-cursor0 libwayland-egl1 libfontconfig1 libfreetype6
             libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdbus-1-3
@@ -797,6 +797,18 @@ jobs:
           }
           browser_slot=(python3 -I scripts/linux/browser_slot.py --dir "$RUNNER_TEMP/browser-slots" --)
           echo "release checks share $(python3 -I scripts/linux/browser_slot.py --print-slots) browser slots"
+          reauth_pid=""
+          check_reauth() {
+            local login_password
+            login_password="$(openssl rand -hex 16)"
+            echo "::add-mask::$login_password"
+            if ! printf '%s:%s\n' "$(id -un)" "$login_password" | sudo chpasswd; then
+              echo "::error::chpasswd couldn't give the runner user a login password for reauth-check.mjs"
+              exit 1
+            fi
+            ARDIA_LOGIN_PASSWORD="$login_password" timed reauth "$1" "${browser_slot[@]}" timeout -k 30s 5m node scripts/linux/reauth-check.mjs --package "$2" --out "$RUNNER_TEMP/reauth" &
+            reauth_pid=$!
+          }
           tests_pid=""
           if [ "$CPU" = x64 ] && [ "$LANE" = tar ]; then
             (
@@ -851,6 +863,7 @@ jobs:
             smoke_tar_pid=$!
             timed smoke-wayland tar.xz "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --wayland --record --package "$tar_pkg" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo &
             wayland_pid=$!
+            check_reauth tar.xz "$tar_pkg"
           fi
           if [ "$CPU" = x64 ] && [ "$LANE" = deb ]; then
             timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
@@ -887,6 +900,7 @@ jobs:
           elif [ "$CPU" = x64 ] && [ "$LANE" = appimage ]; then
             timed smoke-appimage AppImage "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$appimage_pkg" --out "$out/smoke-appimage" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
             smoke_app_pid=$!
+            check_reauth AppImage "$appimage_pkg"
           fi
           if [[ ${PACKAGING_STARTED:-} == true ]]; then
             status="$RUNNER_TEMP/package.status"
@@ -909,6 +923,7 @@ jobs:
           smoke_deb_rc=0; [ -z "$smoke_deb_pid" ] || wait "$smoke_deb_pid" || smoke_deb_rc=$?
           smoke_rpm_rc=0; [ -z "$smoke_rpm_pid" ] || wait "$smoke_rpm_pid" || smoke_rpm_rc=$?
           smoke_app_rc=0; [ -z "$smoke_app_pid" ] || wait "$smoke_app_pid" || smoke_app_rc=$?
+          reauth_rc=0; [ -z "$reauth_pid" ] || wait "$reauth_pid" || reauth_rc=$?
           wayland_rc=0; [ -z "$wayland_pid" ] || wait "$wayland_pid" || wayland_rc=$?
           drm_rc=0; [ -z "$drm_pid" ] || wait "$drm_pid" || drm_rc=$?
           flathub_rc=0; [ -z "$flathub_pid" ] || wait "$flathub_pid" || flathub_rc=$?
@@ -919,7 +934,7 @@ jobs:
             echo "::endgroup::"
           fi
           printf '\n| Release check | Seconds | Exit |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          for kind in smoke-tar smoke-deb smoke-rpm smoke-appimage smoke-wayland drm flathub-lint deb; do
+          for kind in smoke-tar smoke-deb smoke-rpm smoke-appimage smoke-wayland reauth drm flathub-lint deb; do
             if [ -f "$logs/$kind.log" ]; then
               echo "::group::$kind"
               cat "$logs/$kind.log"
@@ -939,6 +954,9 @@ jobs:
           fi
           if [ -f "$RUNNER_TEMP/drm/drm-check.md" ]; then
             cat "$RUNNER_TEMP/drm/drm-check.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$RUNNER_TEMP/reauth/reauth-check.md" ]; then
+            cat "$RUNNER_TEMP/reauth/reauth-check.md" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$flathub_rc" != 0 ]; then
             echo "::warning::Flathub manifest lint exited $flathub_rc (non-blocking for release)"
@@ -967,6 +985,10 @@ jobs:
           [ "$smoke_deb_rc" = 0 ] || failed=1
           [ "$smoke_app_rc" = 0 ] || failed=1
           [ "$wayland_rc" = 0 ] || failed=1
+          if [ "$reauth_rc" != 0 ]; then
+            echo "::error::the Linux $LANE package doesn't ask for the login password before showing the sync recovery phrase, or its check didn't finish (reauth-check.md above)"
+            failed=1
+          fi
           if [ -n "$drm_pid" ] && [ "$drm_rc" != 0 ]; then
             echo "::error::Widevine video doesn't play in Ardia-$VERSION-linux-$CPU.deb (drm-check.md above), and every Linux package shares its engine"
             failed=1
@@ -1050,6 +1072,7 @@ jobs:
           path: |
             ${{ runner.temp }}/smoke-gpui-wayland
             ${{ runner.temp }}/drm
+            ${{ runner.temp }}/reauth
             ${{ runner.temp }}/linux/*.log
             ${{ runner.temp }}/linux/smoke
             ${{ runner.temp }}/linux/smoke-deb

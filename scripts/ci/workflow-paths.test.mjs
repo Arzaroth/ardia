@@ -1706,9 +1706,15 @@ test("Native release checks start on each completed format and keep the release 
     nproc() { echo 4; }
     node() { touch "$logs/unit"; }
     docker() { return 0; }
+    sudo() { [ "$1" = chpasswd ] && cat >"$RUNNER_TEMP/chpasswd"; }
     python3() {
       if [ "\${kind:-}" = drm ]; then
         [[ " $* " == *" scripts/linux/drm-check.mjs --package $deb_pkg "* ]] || exit 43
+      fi
+      if [ "\${kind:-}" = reauth ]; then
+        [[ " $* " == *" scripts/linux/reauth-check.mjs --package $out/Ardia-$VERSION-linux-$CPU.$format --out $RUNNER_TEMP/reauth "* ]] || exit 44
+        [[ "$ARDIA_LOGIN_PASSWORD" =~ ^[0-9a-f]{32}$ && "$ARDIA_LOGIN_PASSWORD" == "$(cut -d: -f2 "$RUNNER_TEMP/chpasswd")" ]] || exit 45
+        [[ "$*" != *--allow-lost-answer* ]] || exit 46
       fi
       if [ -n "\${kind:-}" ]; then check; fi
     }
@@ -1725,7 +1731,7 @@ test("Native release checks start on each completed format and keep the release 
         touch "$out/Ardia-$VERSION-linux-$CPU.$format" "$out/.ready-$format"
         for kind in $EXPECTED; do
           case "$format:$kind" in
-            tar.xz:smoke-tar|tar.xz:smoke-wayland|deb:drm|deb:deb|deb:smoke-deb|rpm:rpm|rpm:smoke-rpm|AppImage:smoke-appimage)
+            tar.xz:smoke-tar|tar.xz:smoke-wayland|tar.xz:reauth|AppImage:reauth|deb:drm|deb:deb|deb:smoke-deb|rpm:rpm|rpm:smoke-rpm|AppImage:smoke-appimage)
               until [ -f "$logs/$kind.started" ]; do sleep 0.02; done ;;
           esac
         done
@@ -1733,8 +1739,10 @@ test("Native release checks start on each completed format and keep the release 
     }
   `;
   for (const [lane, order, expected, fail, status, cpu = "x64"] of [
-    ["tar", "tar.xz", "smoke-tar smoke-wayland", "smoke-wayland", 1],
-    ["tar", "tar.xz", "smoke-tar smoke-wayland", "", 0, "arm64"],
+    ["tar", "tar.xz", "smoke-tar smoke-wayland reauth", "", 0],
+    ["tar", "tar.xz", "smoke-tar smoke-wayland reauth", "smoke-wayland", 1],
+    ["tar", "tar.xz", "smoke-tar smoke-wayland reauth", "reauth", 1],
+    ["tar", "tar.xz", "smoke-tar smoke-wayland reauth", "", 0, "arm64"],
     ["deb", "deb", "drm deb smoke-deb", "deb", 0],
     ["deb", "deb", "drm deb smoke-deb", "drm", 1],
     ["deb", "deb", "drm deb smoke-deb", "smoke-deb", 1],
@@ -1742,7 +1750,9 @@ test("Native release checks start on each completed format and keep the release 
     ["rpm", "rpm", "smoke-rpm", "smoke-rpm", 0],
     ["rpm", "", "", "", 0],
     ["rpm", "rpm", "", "", 0, "arm64"],
-    ["appimage", "AppImage", "smoke-appimage", "smoke-appimage", 1],
+    ["appimage", "AppImage", "smoke-appimage reauth", "", 0],
+    ["appimage", "AppImage", "smoke-appimage reauth", "smoke-appimage", 1],
+    ["appimage", "AppImage", "smoke-appimage reauth", "reauth", 1],
     ["appimage", "AppImage", "", "", 0, "arm64"],
   ]) {
     const dir = mkdtempSync(join(tmpdir(), "linux-lane-"));
@@ -1761,6 +1771,7 @@ test("Native release checks start on each completed format and keep the release 
     for (const name of ["unit", "flathub-lint.time"]) assert.equal(logs.includes(name), lane === "tar" && cpu === "x64");
     const provenance = join(dir, "linux", lane === "tar" ? "provenance.txt" : lane + "-provenance.txt");
     assert.ok(existsSync(provenance));
+    assert.equal(/doesn't ask for the login password/.test(result.stdout), fail === "reauth", result.stdout);
     if (fail === "smoke-rpm" || fail === "deb") assert.equal(existsSync(join(dir, "linux", "Ardia-1.0.0-linux-x64." + fail.replace("smoke-", ""))), false);
   }
 });

@@ -349,8 +349,13 @@ no `GAP` whatever CI passes: the check looks for `FIX_MARKER`, a string the fix 
 result line, or the run fails as incomplete.
 
 With a fixed engine, the second dialog after a wrong password and the one for the right password must also stay open
-for 20 s and still take an answer. The engine's last page, uBlock Origin's, closes 10 s after its last use, and engines without
-the fix dropped the question 12.6 to 16.2 s after launch.
+after the engine's last page has closed, and still take an answer. That page is uBlock Origin's, which closes 10 s after its last
+use; engines without the fix dropped the question then. The check counts pages over DevTools when the question opens and again
+while it waits, 30 s at most. A step that never saw the last page close is `UNPROVEN`, with a warning and a line in the job
+summary, because its answer says nothing about the fix.
+
+The release run checks the tarball (x64 and arm64) and the x64 AppImage it's about to publish, with no `--allow-lost-answer`. A
+failure stops the release, as a failed smoke does.
 
 A Show Code that opens no window fails, saying whether the owner check answered without asking (the app asking
 polkit alone, or an engine that can't show the dialog: #10233) or never ran (the click missed because the Settings
