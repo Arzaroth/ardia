@@ -15,18 +15,18 @@ nonisolated public final class TabThumbnails: Sendable {
     var waiters: [String: [UUID: CheckedContinuation<CGImage?, Never>]] = [:]
   }
 
-  private let freshWait: Duration
+  private let pause: @Sendable (Duration) async -> Void
   private let locate: Locate
   private let fallback = Mutex<Locate?>(nil)
   private let cache: Mutex<CostCache<CGImage>>
   private let arrivals = Mutex(Arrivals())
 
   public convenience init(costLimit: Int = TabThumbnails.defaultCostLimit, locate: @escaping Locate = { _ in nil }) {
-    self.init(costLimit: costLimit, freshWait: Self.freshWait, locate: locate)
+    self.init(costLimit: costLimit, pause: { try? await Task.sleep(for: $0) }, locate: locate)
   }
 
-  init(costLimit: Int = TabThumbnails.defaultCostLimit, freshWait: Duration, locate: @escaping Locate) {
-    self.freshWait = freshWait
+  init(costLimit: Int = TabThumbnails.defaultCostLimit, pause: @escaping @Sendable (Duration) async -> Void, locate: @escaping Locate) {
+    self.pause = pause
     self.locate = locate
     cache = Mutex(CostCache(limit: costLimit))
   }
@@ -37,6 +37,10 @@ nonisolated public final class TabThumbnails: Sendable {
 
   public func expect(_ id: String) {
     arrivals.withLock { _ = $0.expected.insert(id) }
+  }
+
+  func isAwaited(_ id: String) -> Bool {
+    arrivals.withLock { $0.waiters[id]?.isEmpty == false }
   }
 
   public func provide(_ image: CGImage?, for id: String) {
@@ -123,7 +127,7 @@ nonisolated public final class TabThumbnails: Sendable {
         }
       }
       group.addTask {
-        try? await Task.sleep(for: self.freshWait)
+        await self.pause(Self.freshWait)
         let waiter = self.arrivals.withLock { arrivals in
           arrivals.expected.remove(id)
           return arrivals.waiters[id]?.removeValue(forKey: ticket)
