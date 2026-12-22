@@ -544,7 +544,7 @@ async function listAll(client, path, what, maxPages) {
 }
 
 const listAllIssues = (client, repo, maxPages = MAX_ISSUE_PAGES) =>
-  listAll(client, `/repos/${repo}/issues?state=all`, `issues in ${repo}`, maxPages);
+  listAll(client, `/repos/${repo}/issues?state=all&creator=${encodeURIComponent(WORKFLOW_BOT)}`, `issues in ${repo}`, maxPages);
 
 export async function syncIssue({ client, repo, report, dryRun, log = console.log, maxPages = MAX_ISSUE_PAGES }) {
   if (!report.complete) {
