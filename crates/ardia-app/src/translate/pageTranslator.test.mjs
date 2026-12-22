@@ -596,15 +596,13 @@ test("a Chrome that exits before DevTools opens makes launch fail at once and le
 test("a Chrome that exits while a helper still holds its stderr makes launch fail with its exit code as soon as stderr has drained", { timeout: 15000 }, async (t) => {
   const tmp = privateTmp(t);
   const fake = fakeChrome(t, CHROME_THAT_EXITS_LEAVING_A_HELPER);
-  const startedAt = Date.now();
   try {
     await assert.rejects(Browser.launch(fake.executable), (error) => {
       assert.match(error.message, /^Chrome exited \(3\):\ncrashed\n/);
+      assert.ok(error.message.includes(`still running ${STDERR_DRAIN_MS} ms after`), `launch waits only for stderr to drain: ${error.message}`);
       assert.match(error.message, /was left in place/);
       return true;
     });
-    const waited = Date.now() - startedAt;
-    assert.ok(waited < CLOSE_MS / 2, `launch reported the exit after ${waited} ms, as if it had waited out the ${CLOSE_MS} ms close wait`);
     assert.equal(profilesIn(tmp).length, 1, "the profile stays while a helper might still write into it");
   } finally {
     const pidFile = join(fake.dir, "helper-pid");
