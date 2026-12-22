@@ -10,6 +10,7 @@ fn clean_up_with_a_list_of(listed: usize, count: usize) {
     pair.settle();
     let when = format!("{count} cleaned with {listed} in Recently Cleaned");
     pair.here.assert_gone(&gone, &when);
+    pair.assert_still_open_there(&gone);
 }
 
 #[test]
@@ -59,6 +60,23 @@ fn after_eight_days_and_a_relaunch() {
     pair.here.relaunch();
     pair.settle();
     pair.here.assert_gone(&gone, "eight days later, relaunched");
+}
+
+#[test]
+fn when_a_week_ends_before_the_first_launch_after_the_update() {
+    let mut pair = Pair::new();
+    let window = pair.here.window();
+    let tabs = pair.here.open_many(&window, "page", 6);
+    pair.settle();
+    let before_the_update = pair.here.doc.lock().clone();
+    let gone = pair.here.clean(tabs);
+    assert_eq!(gone.len(), 6);
+    *pair.here.doc.lock() = before_the_update;
+    pair.pass(8 * DAY);
+    pair.here.relaunch();
+    pair.settle();
+    pair.here
+        .assert_gone(&gone, "first launch after the update");
 }
 
 #[test]
@@ -190,4 +208,118 @@ fn tabs_closed_by_hand_stay_closed_everywhere_and_undo_restores_them_once() {
         .assert_gone(&gone, "eight days after closing them");
     pair.there
         .assert_gone(&gone, "eight days after closing them");
+}
+
+#[test]
+fn after_a_hundred_and_one_single_clean_ups() {
+    let mut pair = Pair::new();
+    let window = pair.here.window();
+    let tabs = pair.here.open_many(&window, "single", 101);
+    pair.settle();
+    let gone: Keys = tabs
+        .into_iter()
+        .flat_map(|tab| pair.here.clean(vec![tab]))
+        .collect();
+    assert_eq!(gone.len(), 101);
+    pair.settle();
+    pair.here.assert_gone(&gone, "101 clean-ups of one tab");
+    pair.assert_still_open_there(&gone);
+}
+
+#[test]
+fn undo_then_closing_by_hand_closes_the_tab_everywhere() {
+    let mut pair = Pair::new();
+    let cleaned = pair.open_and_clean("page", 1);
+    pair.settle();
+    pair.here.undo_clean_up(&cleaned);
+    pair.settle();
+    pair.here.assert_open_once(&cleaned, "after Undo");
+    pair.assert_still_open_there(&cleaned);
+    pair.here.show_home();
+    let tabs = pair.here.state().tabs.values().cloned().collect::<Vec<_>>();
+    let tabs = tabs
+        .iter()
+        .filter(|t| cleaned.contains(t.pin_key()))
+        .map(|t| t.id.clone())
+        .collect();
+    pair.here.act(Action::CloseTabs {
+        tabs,
+        last_closes_window: false,
+    });
+    pair.settle();
+    pair.here.assert_gone(&cleaned, "closed by hand after Undo");
+    pair.there
+        .assert_gone(&cleaned, "closed by hand after Undo");
+}
+
+#[test]
+fn a_tab_deleted_and_brought_back_elsewhere_opens_here_again() {
+    let mut pair = Pair::new();
+    let cleaned = pair.open_and_clean("page", 1);
+    pair.settle();
+    let window = pair.there.window();
+    pair.there.act(Action::ClearUnpinned {
+        window: window.clone(),
+    });
+    pair.settle();
+    pair.there.assert_gone(&cleaned, "after Clear");
+    pair.drop_recently_cleaned();
+    pair.settle();
+    pair.there.act(Action::UndoClear { window });
+    pair.settle();
+    pair.there.assert_open_once(&cleaned, "after Undo of Clear");
+    pair.here
+        .assert_open_once(&cleaned, "deleted, then brought back elsewhere");
+}
+
+#[test]
+fn a_list_with_no_record_behind_it_survives_syncs_and_a_reload() {
+    let mut pair = Pair::new();
+    let list = serde_json::json!({ "default": ["not-loaded-yet"] });
+    pair.here.doc.lock().extra.insert(LIST.into(), list.clone());
+    pair.settle();
+    let written = pair.here.doc.lock().to_value();
+    let read = SyncDoc::from_value(&written);
+    *pair.here.doc.lock() = read;
+    pair.here.relaunch();
+    pair.settle();
+    assert_eq!(pair.here.doc.lock().extra.get(LIST), Some(&list));
+}
+
+fn still_listed_after(marker: Option<(bool, i64)>) -> bool {
+    const DELETED_AT: i64 = START;
+    let mut pair = Pair::new();
+    pair.settle();
+    let record = |at: i64, v: Value| SyncRecord {
+        h: format_hlc(at, 0, "other"),
+        v,
+        o: ("other".into(), 1),
+    };
+    let key = format!("{OPEN_TAB}deleted");
+    let here = &mut pair.here;
+    here.scope.put_record(&key, record(DELETED_AT, Value::Null));
+    match marker {
+        Some((on, at)) => {
+            let value = serde_json::json!({ "on": on });
+            here.scope.put_record(OPEN_TABS_ON, record(at, value));
+        }
+        None => here.scope.drop_record(OPEN_TABS_ON),
+    }
+    let list = serde_json::json!({ "default": ["deleted"] });
+    here.doc.lock().extra.insert(LIST.into(), list);
+    here.sync(&pair.folder);
+    let doc = pair.here.doc.lock();
+    let list = doc.extra.get(LIST).map(Value::to_string);
+    list.is_some_and(|list| list.contains("\"deleted\""))
+}
+
+#[test]
+fn only_a_deletion_newer_than_the_switch_being_on_takes_a_tab_off_the_list() {
+    let older = START - 1;
+    let newer = START + 1;
+    assert!(still_listed_after(None), "no switch record");
+    assert!(still_listed_after(Some((false, older))), "switched off");
+    assert!(still_listed_after(Some((true, START))), "equal stamps");
+    assert!(still_listed_after(Some((true, newer))), "on again later");
+    assert!(!still_listed_after(Some((true, older))), "a real close");
 }

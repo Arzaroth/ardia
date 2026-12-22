@@ -12,17 +12,17 @@ use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData, session_from_doc};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::sync::{ProfileLink, SyncDoc};
-use ardia_state::sync_engine::Clock;
 use ardia_state::sync_engine::scope::{
     Listing, ScopeOptions, ScopeState, SyncScopeArgs, Transport, TransportError, sync_scope,
 };
+use ardia_state::sync_engine::{Clock, SyncRecord, format_hlc};
 use ardia_state::windows::WindowKind;
 use ardia_state::{
     BrowserState, BrowserStore, Interest, ProfileId, Subscription, TabId, WindowId, auto_clean_up,
     clean_up,
 };
 use ardia_sync::adapters::pinned;
-use ardia_sync::adapters::pinned::open_tabs::{OPEN_TAB, closed_open_tabs};
+use ardia_sync::adapters::pinned::open_tabs::{OPEN_TAB, OPEN_TABS_ON, closed_open_tabs};
 use ardia_sync::adapters::tabs::record_open_tab_closes;
 use ardia_sync::adapters::{AdapterMemory, CycleContext, CycleView, DeviceDetails};
 use ardia_sync::host::SyncHost;
@@ -34,6 +34,7 @@ const SYNC_EVERY: i64 = 15_000;
 const HOUR: i64 = 60 * 60 * 1000;
 const DAY: i64 = 24 * HOUR;
 const HOME: &str = "file:///home.html";
+const LIST: &str = "tabsCleaned";
 
 type Keys = BTreeSet<String>;
 
@@ -409,6 +410,11 @@ impl Pair {
         let cleaned = self.here.clean_by_hand();
         assert_eq!(cleaned.len(), count, "the clean-up takes every unused tab");
         cleaned
+    }
+
+    fn assert_still_open_there(&self, keys: &Keys) {
+        self.there
+            .assert_open_once(keys, "cleaned on the other device");
     }
 
     fn drop_recently_cleaned(&self) {

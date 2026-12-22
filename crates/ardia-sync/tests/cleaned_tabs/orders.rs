@@ -45,9 +45,7 @@ struct Run {
     cleaned: Keys,
     closed_there: Keys,
     undone: Option<String>,
-    reopened: Option<String>,
-    used_there: Option<String>,
-    use_was_sent: bool,
+    there_has: Keys,
 }
 
 fn on_page(device: &Device) -> Vec<(TabId, String)> {
@@ -62,26 +60,15 @@ impl Run {
         let mut pair = Pair::new();
         pair.here.open(&pair.here.window(), PAGE);
         pair.settle();
-        assert_eq!(on_page(&pair.there).len(), 1);
+        let there_has: Keys = on_page(&pair.there).into_iter().map(|t| t.1).collect();
+        assert_eq!(there_has.len(), 1);
         Run {
             pair,
             cleaned: Keys::new(),
             closed_there: Keys::new(),
             undone: None,
-            reopened: None,
-            used_there: None,
-            use_was_sent: false,
+            there_has,
         }
-    }
-
-    fn forget(&mut self, keys: &Keys) {
-        let gone = |key: &String| keys.contains(key);
-        self.undone = self.undone.take().filter(|k| !gone(k));
-        self.reopened = self.reopened.take().filter(|k| !gone(k));
-    }
-
-    fn stop_expecting_use(&mut self, keys: &Keys) {
-        self.used_there = self.used_there.take().filter(|k| !keys.contains(k));
     }
 
     fn take(&mut self, step: Step) -> bool {
@@ -93,10 +80,7 @@ impl Run {
                 }
                 self.pair.here.show_home();
                 let cleaned = self.pair.here.clean(tabs);
-                self.forget(&cleaned);
-                if self.use_was_sent {
-                    self.stop_expecting_use(&cleaned);
-                }
+                self.undone = self.undone.take().filter(|k| !cleaned.contains(k));
                 self.cleaned.extend(cleaned);
             }
             Undo => {
@@ -125,8 +109,8 @@ impl Run {
                     tabs,
                     last_closes_window: false,
                 });
-                self.forget(&keys);
-                self.stop_expecting_use(&keys);
+                self.undone = self.undone.take().filter(|k| !keys.contains(k));
+                self.there_has.retain(|k| !keys.contains(k));
                 self.closed_there.extend(keys);
             }
             ReopenElsewhere => {
@@ -141,13 +125,14 @@ impl Run {
                     window: Some(entry.window_id.clone()),
                 });
                 let after = on_page(&self.pair.there);
-                self.reopened = after.into_iter().find(|t| !before.contains(t)).map(|t| t.1);
+                let opened = after.into_iter().filter(|t| !before.contains(t));
+                self.there_has.extend(opened.map(|t| t.1));
             }
             EditElsewhere => {
                 let there = &self.pair.there;
                 let mut next = (*there.state()).clone();
                 let tabs = Arc::make_mut(&mut next.tabs);
-                let Some((id, key)) = on_page(there).into_iter().next() else {
+                let Some((id, _)) = on_page(there).into_iter().next() else {
                     return false;
                 };
                 let tab = Arc::make_mut(tabs.get_mut(&id).unwrap());
@@ -158,15 +143,9 @@ impl Run {
                 tab.page = TabPage::LOADED;
                 tab.last_active_at = there.now();
                 there.store.replace(next);
-                self.cleaned.remove(&key);
-                self.used_there = Some(key);
-                self.use_was_sent = false;
             }
             SyncHere => self.pair.here.sync(&self.pair.folder),
-            SyncThere => {
-                self.pair.there.sync(&self.pair.folder);
-                self.use_was_sent = true;
-            }
+            SyncThere => self.pair.there.sync(&self.pair.folder),
             WeekPasses => {
                 self.pair.pass(8 * DAY);
                 self.pair.here.relaunch();
@@ -198,15 +177,8 @@ impl Run {
         {
             return Some("the tab Undo brought back is gone again".into());
         }
-        if self.reopened.is_some() && on_page(&self.pair.there).is_empty() {
-            return Some("the tab opened again elsewhere was deleted".into());
-        }
-        if self
-            .used_there
-            .as_ref()
-            .is_some_and(|k| !holds(&self.pair.there, k))
-        {
-            return Some("the tab in use elsewhere was deleted".into());
+        if self.there_has.iter().any(|k| !holds(&self.pair.there, k)) {
+            return Some("a tab closed on the other device, though nobody closed it there".into());
         }
         let writes = self.pair.folder.writes();
         self.pair.settle();
