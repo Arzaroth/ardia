@@ -119,8 +119,9 @@ main() {
   chown -R root:root "$work/app"
   if [ -f "$(dirname "$launcher")/chrome-sandbox" ]; then chmod 4755 "$(dirname "$launcher")/chrome-sandbox"; fi
   if [ "$older_sandbox" = 0 ]; then allow_user_namespaces; fi
-  account="ardiacrash$RANDOM"
-  flock /run/lock/ardia-crash-test useradd --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
+  local candidate="ardiacrash$RANDOM$RANDOM"
+  flock /run/lock/ardia-crash-test useradd --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$candidate" || die "couldn't make the throwaway user"
+  account=$candidate
   install -d -o "$account" -g "$account" -m 700 "$work/home"
   mkdir -p "$out"
   driver >"$work/driver.py"
@@ -278,6 +279,10 @@ class Receiver:
 
             do_PUT = do_PATCH = do_POST
 
+            def send_error(self, *problem):
+                outer.unread += 1
+                super().send_error(*problem)
+
             def log_message(self, *_):
                 pass
 
@@ -287,10 +292,11 @@ class Receiver:
 
     def take(self, body):
         self.bodies.append(body)
-        for resource in json.loads(body).get("resourceLogs", []):
-            for scope in resource.get("scopeLogs", []):
-                for record in scope.get("logRecords", []):
-                    self.events.append({a["key"]: value_of(a["value"]) for a in record.get("attributes", [])})
+        events = [{a["key"]: value_of(a["value"]) for a in record["attributes"]}
+                  for resource in json.loads(body)["resourceLogs"] for scope in resource["scopeLogs"] for record in scope["logRecords"]]
+        if not events:
+            raise ValueError("no events")
+        self.events += events
 
     def named(self, name):
         return [event for event in list(self.events) if event.get("event") == name]
@@ -483,7 +489,7 @@ class Lab:
         self.check(crashed == options.version or (process != "browser" and not crashed), f"crashed version {crashed}, expected {options.version}")
         self.check(len(frames) >= 3, f"only {len(frames)} frames")
         self.check(any(BUILD_ID.fullmatch(str(image.get("uuid"))) for image in images), "no Linux build ID in crash_images")
-        known = {image.get("name") for image in images}
+        known = {image.get("name") for image in images if BUILD_ID.fullmatch(str(image.get("uuid")))}
         self.check(any(f.get("module") in known and OFFSET.fullmatch(str(f.get("image_offset"))) for f in frames), "no frame points into an image with a build ID")
         fields = {key: report.get(key) for key in ("crash_process", "crash_signal", "crash_subtype", "crashed_version", "crashed_engine_version", "crash_uptime_s")}
         return {**fields, "crash_images": images, "frames": [{key: f.get(key) for key in ("module", "image_offset", "in_app")} for f in frames], "bytes": len(json.dumps(report))}
@@ -491,8 +497,18 @@ class Lab:
     def privacy(self):
         self.check(not self.receiver.unread, f"{self.receiver.unread} requests couldn't be read or went to another path")
         sent = b"\n".join(self.receiver.bodies)
-        for what, secret in (("the user name", options.account), ("the home folder", options.home), ("the page's address or title", self.receiver.token), ("the machine's name", socket.gethostname())):
-            self.check(len(secret) < 6 or secret.encode() not in sent, f"{what} was sent")
+        for what, secret in self.secrets():
+            self.check(not secret.search(sent.decode("utf8", "replace")), f"{what} was sent")
+
+    def secrets(self):
+        named = (("the home folder", options.home), ("the user name", options.account), ("the page's address or title", self.receiver.token), ("the machine's name", socket.gethostname()))
+        return [(what, re.compile(re.escape(secret) if len(secret) > 5 else rf"(?<![0-9A-Za-z]){re.escape(secret)}(?![0-9A-Za-z])")) for what, secret in named]
+
+    def without_secrets(self, result):
+        text = json.dumps(result)
+        for what, secret in self.secrets():
+            text = secret.sub(f"<{what}>", text)
+        return json.loads(text)
 
     def close(self):
         for child in reversed(self.children):
@@ -581,7 +597,7 @@ def run(name, number):
         if lab:
             lab.close()
     result["seconds"] = round(time.monotonic() - began)
-    return result
+    return lab.without_secrets(result) if lab else result
 
 
 wanted = [name for name in options.cases.split(",") if name]

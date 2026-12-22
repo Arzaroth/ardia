@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -80,6 +80,13 @@ if bug == "sends-something-unreadable":
     urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], b"\x1f\x8bnot json"))
 if bug == "uploads-elsewhere":
     urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"].replace("/otel/v1/logs", "/upload"), b"{}"))
+if bug == "sends-an-empty-envelope":
+    urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], b'{"event": "app_launched"}'))
+if bug == "asks-in-another-way":
+    try:
+        urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], method="HEAD"))
+    except OSError:
+        pass
 if bug == "asks-for-something-else":
     urllib.request.urlopen(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"].replace("/otel/v1/logs", "/hello")).read()
 try:
@@ -121,7 +128,10 @@ function runFake(t, bug, cases) {
     const child = spawn("sudo", args, { stdio: ["ignore", "pipe", "pipe"] });
     let text = "";
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (text += chunk));
-    child.on("close", (status) => resolve({ status, text, results: status === 2 ? null : JSON.parse(readFileSync(join(out, "results.json"), "utf8")).results }));
+    child.on("close", (status) => {
+      const written = join(out, "results.json");
+      resolve({ status, text, results: existsSync(written) ? JSON.parse(readFileSync(written, "utf8")).results : null });
+    });
   });
 }
 
@@ -161,13 +171,16 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["names-the-install-in-the-daily-count", "off", /the install ID was sent with sharing off/],
     ["sends-something-unreadable", "off", /[12] requests couldn't be read/],
     ["uploads-elsewhere", "off", /requests couldn't be read or went to another path/],
+    ["sends-an-empty-envelope", "off", /requests couldn't be read/],
+    ["asks-in-another-way", "off", /requests couldn't be read/],
     ["asks-for-something-else", "off", /requests couldn't be read or went to another path/],
     ["ignores-cursor", "later", /1 crash reports for a crash from before sharing/],
     ["reads-other-folders", "other", /1 crash reports from another data folder/],
   ]) {
     test(`an app that ${bug.replaceAll("-", " ")} fails the ${name} case`, async (t) => {
-      const { status, text } = await runFake(t, bug, name);
+      const { status, text, results } = await runFake(t, bug, name);
       assert.equal(status, 1, text);
+      assert.doesNotMatch(JSON.stringify(results), /\/var\/tmp\/ardia-crash-test|ardiacrash\d/);
       assert.match(text, problem);
     });
   }
