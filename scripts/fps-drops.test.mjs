@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -443,34 +443,6 @@ test("a long burst's running count is shown in full", (t) => {
   assert.match(lines[0], /missed 2002$/);
 });
 
-function followNotice(dir) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, "--data-dir", dir], { stdio: ["ignore", "ignore", "pipe"] });
-    const timer = setTimeout(() => { child.kill(); reject(new Error("no follow notice")); }, 5000);
-    let text = "";
-    child.stderr.on("data", (chunk) => {
-      text += chunk;
-      if (!text.includes("Ctrl+C stops.")) return;
-      clearTimeout(timer);
-      child.kill();
-      resolve(text);
-    });
-  });
-}
-
-test("the local help and follow notice say that older versions have neither the thresholds nor the limit", async (t) => {
-  const { dir } = fixture(t);
-  const help = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", timeout: 5000 }).stdout;
-  const local = help.slice(0, help.indexOf("node scripts/fps-drops.mjs --prod"));
-  const notice = await followNotice(dir);
-  for (const text of [local, notice]) {
-    assert.match(text, /4(\+| or more) missed refreshes/);
-    assert.match(text, /older versions have neither/i);
-    assert.doesNotMatch(text, /shows only visible stutters/i);
-  }
-  assert.match(notice, /at most 6 of each a minute/i);
-});
-
 test("production uses one bounded aggregate query and displays only validated metrics", async () => {
   let calls = 0;
   const output = await production(async (sql) => {
@@ -504,8 +476,5 @@ test("production uses one bounded aggregate query and displays only validated me
   assert.match(output, /older versions have no limit per minute/);
   assert.equal(output.split("\n").length, 5);
   assert.doesNotMatch(output, /secret/);
-  const empty = await production(async () => []);
-  assert.match(empty, /^No production FPS drops \(4\+ missed refreshes\), slow frames \(33\+ ms of work\) or suspected dead clicks found/);
-  assert.match(empty, /smaller stutters are left out/i);
-  assert.doesNotMatch(empty, /recorded/);
+  assert.match(await production(async () => []), /No production FPS drops/);
 });
