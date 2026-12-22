@@ -932,7 +932,10 @@ pub(crate) mod tests {
         assert_eq!(report::last_freeze_text(), None);
         let clock = record::freeze_clock(60_000_000_000);
         record::note_stall(now_ns(), 300_000, "session.save");
-        assert!(report::last_freeze_text().is_some_and(|text| text.contains("300 ms")));
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some("No freeze since Ardia started. The longest pause was 300 ms.")
+        );
         record::note_stall(now_ns(), 900_000, "sync.cycle");
         clock.advance(ms(5_000));
         record::note_stall(now_ns(), 300_000, "session.save");
@@ -943,6 +946,29 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(text.contains("\"activity\": \"sync_cycle\""), "{text}");
+        for _ in 0..record::MAX_HANGS {
+            record::note_stall(now_ns(), 300_000, "session.save");
+        }
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some(
+                "No freeze in the recent record. The longest pause since Ardia started was 900 ms."
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_pause_around_a_shorter_recorded_one_still_counts_as_the_longest() {
+        let _guard = setup();
+        mark_main_thread();
+        busy(900, || span(S::OmniboxQuery).end_after(ms(300)));
+        assert_eq!(recent_hangs()[0].us, 300_000);
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some(
+                "No freeze in the recent record. The longest pause since Ardia started was 900 ms."
+            )
+        );
     }
 
     #[test]
@@ -1277,7 +1303,6 @@ mod overhead {
         const BATCHES: u32 = ROUNDS / BATCH_FRAMES;
         for enabled in [false, true, true, false] {
             record::report_fps(enabled);
-            let expected_events = if enabled { BATCH_MISSES as usize } else { 0 };
             let cadence = FrameCadence::new(FrameSlot::Main);
             let totals = || record::fps_totals()[FrameSlot::Main as usize];
             let before = totals();
@@ -1296,8 +1321,8 @@ mod overhead {
                     at += tick * if miss { 2 } else { 1 };
                     cadence.displayed(i as usize, at);
                 });
-                assert_eq!(wait_report_wake(Some(Duration::ZERO)), enabled);
-                assert_eq!(record::take_fps_events(0).len(), expected_events);
+                assert!(!wait_report_wake(Some(Duration::ZERO)));
+                assert!(record::take_fps_events(0).is_empty());
             }
             let mut fields = Map::new();
             totals().write(&before, &mut fields, "");
