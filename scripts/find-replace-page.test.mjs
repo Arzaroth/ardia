@@ -191,7 +191,7 @@ addEventListener("load", () => {
     const tools = (${helpers})(${JSON.stringify(PAGE)}, ${field ?? "null"});
     result = { value: (${String(run).startsWith("run(") ? `function ${run}` : run})(tools) };
   } catch (error) { result = { error: String(error?.stack ?? error) }; }
-  document.getElementById("out").textContent = btoa(JSON.stringify(result));
+  document.getElementById("out").textContent = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(result))));
   ${end.script}
 });
 </script>`);
