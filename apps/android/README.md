@@ -75,6 +75,11 @@ The app never writes into the address field while someone types: text the keyboa
 which drops letters on their way. Only a tap or a key that uses the completion writes. A completion is drawn after the text, a keyword that opened its search stays in the
 field, hidden, and screen readers get only what was typed (#13688).
 
+## Tabs in use
+
+A page counts as using the camera or microphone from the moment it is allowed to until its document ends, even
+after a call is over, because WebView doesn't report when a page stops capturing (`PagesInUse`, #13855).
+
 ## System entry points
 
 The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.
