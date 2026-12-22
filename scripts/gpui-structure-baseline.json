@@ -6,7 +6,7 @@
     "crates/ardia-app/src/config_settings.rs": 773,
     "crates/ardia-app/src/content_blocker/mod.rs": 1627,
     "crates/ardia-app/src/control_apply.rs": 2440,
-    "crates/ardia-app/src/control_decide.rs": 1484,
+    "crates/ardia-app/src/control_decide.rs": 1457,
     "crates/ardia-app/src/control_events.rs": 1920,
     "crates/ardia-app/src/control_methods.rs": 741,
     "crates/ardia-app/src/control_ops/cascade.rs": 702,
