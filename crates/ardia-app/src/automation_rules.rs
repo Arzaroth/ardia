@@ -38,6 +38,7 @@ type Stamp = Option<(SystemTime, u64)>;
 
 #[derive(Clone, Default)]
 struct Loaded {
+    hooks_path: PathBuf,
     hooks_stamp: Stamp,
     hooks: Vec<HookSpec>,
     problems: Vec<String>,
@@ -200,10 +201,17 @@ fn read_approvals(path: &Path) -> Approvals {
 }
 
 fn refresh(loaded: &mut Loaded, config_dir: &Path, data_dir: &Path) {
-    let hooks_path = config_dir.join(HOOKS_FILE);
+    let found = crate::plugins::folders::hooks_file(config_dir, data_dir);
+    let hooks_path = found.path;
     let hooks_stamp = stamp_of(&hooks_path);
-    if !loaded.read || hooks_stamp != loaded.hooks_stamp {
+    if !loaded.read || hooks_stamp != loaded.hooks_stamp || hooks_path != loaded.hooks_path {
+        if found.ignored > 0 {
+            log::warn!(
+                "[automation] more than one {HOOKS_FILE}; only the first one is used, see spec/config.md"
+            );
+        }
         loaded.hooks_stamp = hooks_stamp;
+        loaded.hooks_path.clone_from(&hooks_path);
         match hooks_stamp {
             None => {
                 if loaded.read && !loaded.hooks.is_empty() {
@@ -725,6 +733,41 @@ pub(crate) mod tests {
         refresh(&mut loaded, &config, dir.path());
         assert_eq!(loaded.hooks.len(), 1);
         assert!(!loaded.problems.is_empty());
+    }
+
+    #[test]
+    fn hooks_where_the_command_line_put_them_on_linux_are_used_until_the_apps_folder_has_its_own() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let home = tempfile::tempdir().expect("dir");
+        let config = home.path().join(".config/ardia");
+        let data = home.path().join(".local/share/ardia-gpui");
+        let hooks = |names: &[&str]| {
+            let hooks: Vec<Value> = names
+                .iter()
+                .map(|name| serde_json::json!({"name": name, "on": "link.opening", "route": {"profile": "Work"}}))
+                .collect();
+            serde_json::json!({ "hooks": hooks }).to_string()
+        };
+        let names = |loaded: &Loaded| -> Vec<String> {
+            loaded.hooks.iter().map(|hook| hook.name.clone()).collect()
+        };
+        std::fs::create_dir_all(config.join("config")).expect("config");
+        std::fs::write(config.join("config").join(HOOKS_FILE), hooks(&["nested"])).expect("write");
+        let mut loaded = Loaded::default();
+        refresh(&mut loaded, &config, &data);
+        let nested: &[&str] =
+            if crate::plugins::folders::command_line_config_dir(&config, None).is_some() {
+                &["nested"]
+            } else {
+                &[]
+            };
+        assert_eq!(names(&loaded), nested);
+        std::fs::write(config.join(HOOKS_FILE), hooks(&["direct"])).expect("write");
+        refresh(&mut loaded, &config, &data);
+        assert_eq!(names(&loaded), ["direct"]);
+        std::fs::remove_file(config.join(HOOKS_FILE)).expect("remove");
+        refresh(&mut loaded, &config, &data);
+        assert_eq!(names(&loaded), nested);
     }
 
     #[test]
