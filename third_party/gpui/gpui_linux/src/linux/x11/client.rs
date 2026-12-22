@@ -1694,23 +1694,12 @@ impl X11Client {
                         .cursor_styles
                         .get(&window.x_window)
                         .unwrap_or(&CursorStyle::Arrow);
-                    if *current_style != style
-                        && let Some(cursor) = state.get_cursor_icon(style)
-                    {
+                    if *current_style != style {
                         state.cursor_styles.insert(window.x_window, style);
-                        check_reply(
-                            || "Failed to set cursor style",
-                            state.xcb_connection.change_window_attributes(
-                                window.x_window,
-                                &ChangeWindowAttributesAux {
-                                    cursor: Some(cursor),
-                                    ..Default::default()
-                                },
-                            ),
-                        )
-                        .log_err();
-                        state.xcb_connection.flush().log_err();
-                    };
+                        if let Some(cursor) = state.get_cursor_icon(style) {
+                            state.show_cursor(window.x_window, cursor);
+                        }
+                    }
                 }
                 let pressed_button = pressed_button_from_mask(event.button_mask[0]);
                 let position = point(
@@ -2679,6 +2668,7 @@ impl X11ClientState {
             .unwrap_or(CursorStyle::Arrow);
         if matches!(self.pointer_icons, PointerIcons::Loading) {
             self.cursor_styles.insert(hidden_window, style);
+            self.show_cursor(hidden_window, x11rb::NONE);
             return;
         }
         let Some(cursor) = self.get_cursor_icon(style) else {
