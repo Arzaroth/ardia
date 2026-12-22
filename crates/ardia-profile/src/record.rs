@@ -39,6 +39,7 @@ static KEY_STARTED_NS: AtomicU64 = AtomicU64::new(0);
 static KEY_PERIOD: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LAST_ACTIVE_NS: AtomicU64 = AtomicU64::new(0);
 static LAST_DONE: AtomicU64 = AtomicU64::new(0);
+static SLEPT_BEFORE_LAST_DONE_NS: AtomicU64 = AtomicU64::new(0);
 static LAST_ACTION: AtomicU64 = AtomicU64::new(0);
 static LAST_INPUT_NS: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_NS: AtomicU64 = AtomicU64::new(0);
@@ -136,6 +137,7 @@ fn within_this_period(start_ns: u64, store: impl FnOnce()) {
 fn note_done(culprit: Culprit, start_ns: u64, end_ns: u64) {
     if on_main() {
         within_this_period(start_ns, || {
+            SLEPT_BEFORE_LAST_DONE_NS.store(slept_ns(), Relaxed);
             LAST_DONE.store(stamped(culprit, end_ns), Relaxed);
         });
     }

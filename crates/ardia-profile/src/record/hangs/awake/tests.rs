@@ -165,9 +165,14 @@ fn a_noted_freeze_that_shrinks_below_the_floor_leaves_no_note_behind() {
     record::main_stuck(since, now_ns(), freeze::take(since));
     assert!(record::stuck().is_some());
     slept_for_tests(2 * SECOND_NS);
+    crate::wait_report_wake(Some(Duration::ZERO));
     main_busy_ended(now_ns());
     assert_eq!(recent_hangs(), []);
     assert_eq!(record::stuck(), None);
+    assert!(
+        crate::wait_report_wake(Some(Duration::ZERO)),
+        "the reporter isn't told to take the note back"
+    );
 }
 
 #[test]
@@ -283,23 +288,23 @@ fn a_span_that_starts_anywhere_in_a_turn_reports_exactly_its_own_awake_time() {
 }
 
 #[test]
-fn a_sleep_inside_a_stretch_never_adds_to_it_at_any_edge() {
-    let edges = [
-        0,
-        1,
-        CLOCK_NOISE_NS - 1,
-        CLOCK_NOISE_NS,
-        CLOCK_NOISE_NS + 1,
-        HOUR_NS,
-        u64::MAX - 1,
-        u64::MAX,
-    ];
-    for awake in edges {
-        for slept in edges {
-            for noise in edges {
-                check_sleep_inside(awake, slept, noise);
+fn the_unmeasured_tail_leaves_out_only_the_sleep_after_the_last_work() {
+    on_every_machine(|machine| {
+        for before_ns in [0, SECOND_NS, HOUR_NS] {
+            for after_ns in [0, SECOND_NS, HOUR_NS] {
+                machine.restart();
+                let hangs = machine.turn(|machine| {
+                    machine.sleep(before_ns);
+                    let measured = span(Span::SessionSave);
+                    machine.work(SECOND_NS / 10);
+                    drop(measured);
+                    machine.work(SECOND_NS);
+                    machine.sleep(after_ns);
+                    machine.work(SECOND_NS);
+                });
+                assert_eq!(lengths(&hangs), [2_100_000]);
+                assert_eq!(hangs[0].unmeasured_ms, 2_000, "{before_ns} {after_ns}");
             }
         }
-    }
-    assert_eq!(slept_inside_ns(SECOND_NS, HOUR_NS), 0);
+    });
 }

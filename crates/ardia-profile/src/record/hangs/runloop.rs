@@ -7,7 +7,8 @@ use crate::freeze;
 use crate::names::{FrameMetric, FrameSlot, Span};
 use crate::record::{
     CULPRIT, CULPRIT_US, Culprit, Deciding, INPUT_WAIT_NS, LABELS, LAST_ACTION, LAST_DONE,
-    LAST_INPUT_NS, PERIOD_STARTED_NS, SPANS, began_in_period, current_period, current_span,
+    LAST_INPUT_NS, PERIOD_STARTED_NS, SLEPT_BEFORE_LAST_DONE_NS, SPANS, began_in_period,
+    current_period, current_span,
 };
 
 use super::{
@@ -110,7 +111,11 @@ pub(crate) fn main_busy_ended(at_ns: u64) {
         if slept_ns != 0
             && let Ok(mut hangs) = HANGS.lock()
         {
-            hangs.stuck = None;
+            let noted = hangs.stuck.take().is_some();
+            drop(hangs);
+            if noted {
+                crate::wake_reporter();
+            }
         }
         if CULPRIT_US.load(Relaxed) != 0 {
             take_culprit();
@@ -216,8 +221,10 @@ pub(super) fn attribute(hang: &mut Hang, slept_ns: u64) {
     let (done, done_ms) = this_period(LAST_DONE.load(Relaxed), period_started_ms);
     hang.last_activity = done.map_or("none", Culprit::name);
     let tail_ms = unmeasured_tail_ms(start_ms, end_ms, done.map(|_| done_ms));
-    let slept_in_tail_ns = awake::slept_inside_ns(tail_ms.saturating_mul(1_000_000), slept_ns);
-    hang.unmeasured_ms = tail_ms - slept_in_tail_ns / 1_000_000;
+    let slept_in_tail_ns = done.map_or(slept_ns, |_| {
+        awake::slept_since_ns(SLEPT_BEFORE_LAST_DONE_NS.load(Relaxed)).min(slept_ns)
+    });
+    hang.unmeasured_ms = tail_ms.saturating_sub(slept_in_tail_ns / 1_000_000);
     let (action, action_ms) = this_period(LAST_ACTION.load(Relaxed), period_started_ms);
     hang.last_action = action.map_or("none", Culprit::name);
     hang.last_action_ago_ms = action.map(|_| start_ms.saturating_sub(action_ms));

@@ -37,34 +37,6 @@ pub(crate) fn turn_now_ns() -> u64 {
     now_ns().saturating_sub(slept_this_turn_ns())
 }
 
-pub(super) const fn slept_inside_ns(length_ns: u64, slept_ns: u64) -> u64 {
-    if slept_ns > length_ns.saturating_add(CLOCK_NOISE_NS) {
-        0
-    } else if slept_ns > length_ns {
-        length_ns
-    } else {
-        slept_ns
-    }
-}
-
-#[cfg(any(test, kani))]
-fn check_sleep_inside(awake_ns: u64, slept_ns: u64, noise_ns: u64) {
-    let length_ns = awake_ns.saturating_add(slept_ns);
-    let measured_ns = slept_ns.saturating_add(noise_ns);
-    let inside = slept_inside_ns(length_ns, measured_ns);
-    assert!(inside <= length_ns);
-    if noise_ns <= CLOCK_NOISE_NS && length_ns < u64::MAX {
-        assert!(length_ns - inside <= awake_ns);
-        assert!(length_ns - inside >= awake_ns.saturating_sub(noise_ns));
-    }
-}
-
-#[cfg(kani)]
-#[kani::proof]
-fn a_sleep_inside_a_stretch_never_adds_to_it() {
-    check_sleep_inside(kani::any(), kani::any(), kani::any());
-}
-
 #[cfg(test)]
 pub(crate) fn slept_for_tests(ns: u64) {
     TEST_SLEPT_NS.fetch_add(ns, Relaxed);
