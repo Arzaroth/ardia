@@ -781,5 +781,12 @@ mod login_changes {
             Some(LoginItem::RequiresApproval),
             "the system's own answer replaces the expected one"
         );
+
+        ask(false, LoginItem::NotRegistered, &told);
+        assert_eq!(calls.recv_timeout(PATIENCE), Ok(false));
+        assert_eq!(shown(), Some(false));
+        answer.send(LoginItem::Enabled).unwrap();
+        was_told.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(shown(), Some(true), "a refused change moves back");
     }
 }
