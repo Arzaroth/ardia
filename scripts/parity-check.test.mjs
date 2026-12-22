@@ -219,7 +219,7 @@ test("an issue the pull request closes counts as closed, even when it leaves the
   assert.deepEqual(named([], false), []);
   assert.deepEqual(named([1], true), ["#1", "#2"]);
   const answering = (pullRequest) => ({ repository: "o/n", token: "t", request: async () => ({ status: 200, json: async () => ({ data: { repository: { pullRequest } } }) }) });
-  assert.deepEqual(await issuesClosedBy(7, answering({ closingIssuesReferences: { nodes: [{ number: 1 }, { number: 4 }] } })), [1, 4]);
+  assert.deepEqual(await issuesClosedBy(7, answering({ closingIssuesReferences: { nodes: [{ number: 1, repository: { nameWithOwner: "O/n" } }, { number: 4, repository: { nameWithOwner: "o/other" } }] } })), [1]);
   await assert.rejects(issuesClosedBy(7, answering(null)), /didn't find pull request #7/);
 });
 

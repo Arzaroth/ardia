@@ -67,9 +67,12 @@ async function ask(fields, { repository, token, request = fetch }) {
 }
 
 export async function issuesClosedBy(pullRequest, options) {
-  const answer = await ask(`pullRequest(number: ${pullRequest}) { closingIssuesReferences(first: 100) { nodes { number } } }`, options);
+  const answer = await ask(`pullRequest(number: ${pullRequest}) { closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } }`, options);
   if (!answer.pullRequest) throw new Error(`GitHub didn't find pull request #${pullRequest}`);
-  return answer.pullRequest.closingIssuesReferences.nodes.map((issue) => issue.number);
+  const here = options.repository.toLowerCase();
+  return answer.pullRequest.closingIssuesReferences.nodes
+    .filter((issue) => issue.repository.nameWithOwner.toLowerCase() === here)
+    .map((issue) => issue.number);
 }
 
 export function errorsAfterMerge(refs, states, closing, { tablesChanged }) {
