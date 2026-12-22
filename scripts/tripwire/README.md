@@ -2,7 +2,7 @@
 
 Records every blocking call a program's main thread enters: files, flushes, sockets, processes, conditions, semaphores and locks. A freeze found by timing depends on luck. A blocking call is entered on every run, so it can be found by looking once.
 
-The recorder is a small library loaded from outside (`LD_PRELOAD`). The program isn't rebuilt or changed. Each call is written to a shared file **before** it starts, so another process can read what a stuck program is waiting for. It works on Linux. macOS and Windows have no recorder yet.
+The recorder is a small library loaded from outside (`LD_PRELOAD`). The program isn't rebuilt or changed. Each call is written to a shared file **before** it starts, so another process can read what a stuck program is waiting for. Before that, it asks the kernel only for what it already has in memory, so a stuck network drive can't hang the recorder itself. It works on Linux. macOS and Windows have no recorder yet.
 
 **It is for tests only.** No build or packaging script names it, and `scripts/linux/main-thread-waits.sh` fails when a package holds any part of it.
 

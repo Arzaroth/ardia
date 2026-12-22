@@ -60,22 +60,20 @@ static void describe_socket(int fd, char *into, size_t room) {
 }
 
 static void describe(int fd, char *into, size_t room) {
-  struct stat info;
-  if (fd_info(fd, &info) == 0 && S_ISSOCK(info.st_mode)) describe_socket(fd, into, room);
+  if (S_ISSOCK(fd_type(fd))) describe_socket(fd, into, room);
   else fd_path(fd, into, room);
   if (!*into) snprintf(into, room, "closed");
 }
 
 static void note_fd(const char *call, int fd, int dont_wait) {
-  struct stat info;
   char target[TRIPWIRE_TARGET_BYTES];
   if (fd < 0 || fd == STDOUT_FILENO || fd == STDERR_FILENO) return;
-  if (fd_info(fd, &info) < 0) return;
-  int regular = S_ISREG(info.st_mode) || S_ISDIR(info.st_mode) || S_ISBLK(info.st_mode);
-  if (!regular && !S_ISSOCK(info.st_mode) && !S_ISFIFO(info.st_mode)) return;
+  mode_t type = fd_type(fd);
+  int regular = S_ISREG(type) || S_ISDIR(type) || S_ISBLK(type);
+  if (!regular && !S_ISSOCK(type) && !S_ISFIFO(type)) return;
   if (!regular && (dont_wait || !fd_blocks(fd))) return;
   describe(fd, target, sizeof target);
-  note(regular ? TRIPWIRE_FILE : S_ISSOCK(info.st_mode) ? TRIPWIRE_SOCKET : TRIPWIRE_PIPE, call, target);
+  note(regular ? TRIPWIRE_FILE : S_ISSOCK(type) ? TRIPWIRE_SOCKET : TRIPWIRE_PIPE, call, target);
 }
 
 static void note_flush(const char *call, int fd) {

@@ -48,11 +48,12 @@
 
 extern void *__libc_stack_end;
 
-static long raw(long number, long a, long b, long c, long d) {
+static long raw5(long number, long a, long b, long c, long d, long e) {
 #if defined(__x86_64__)
   register long r10 __asm__("r10") = d;
+  register long r8 __asm__("r8") = e;
   long result;
-  __asm__ volatile("syscall" : "=a"(result) : "a"(number), "D"(a), "S"(b), "d"(c), "r"(r10) : "rcx", "r11", "memory");
+  __asm__ volatile("syscall" : "=a"(result) : "a"(number), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
   return result;
 #elif defined(__aarch64__)
   register long x8 __asm__("x8") = number;
@@ -60,10 +61,13 @@ static long raw(long number, long a, long b, long c, long d) {
   register long x1 __asm__("x1") = b;
   register long x2 __asm__("x2") = c;
   register long x3 __asm__("x3") = d;
-  __asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
+  register long x4 __asm__("x4") = e;
+  __asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4) : "memory");
   return x0;
 #endif
 }
+
+static long raw(long number, long a, long b, long c, long d) { return raw5(number, a, b, c, d, 0); }
 
 static uint64_t this_thread(void) { return (uint64_t)raw(SYS_gettid, 0, 0, 0, 0); }
 
@@ -288,7 +292,10 @@ static void *find(const char *name) {
 
 #define REAL(name) real_##name()
 
-static int fd_info(int fd, struct stat *into) { return (int)raw(SYS_fstat, fd, (long)into, 0, 0); }
+static mode_t fd_type(int fd) {
+  struct statx info;
+  return raw5(SYS_statx, fd, (long)"", AT_EMPTY_PATH | AT_STATX_DONT_SYNC, STATX_TYPE, (long)&info) ? 0 : info.stx_mode & S_IFMT;
+}
 
 static int fd_blocks(int fd) { return !(raw(SYS_fcntl, fd, F_GETFL, 0, 0) & O_NONBLOCK); }
 

@@ -128,6 +128,14 @@ test("kinds and layout match the recorder's header", () => {
   assert.match(header, /TRIPWIRE_MAGIC 0x3330455249575254ull/);
 });
 
+test("the recorder never asks a file system about a handle before it writes the wait down", () => {
+  for (const name of ["linux.c", "posix.h", "recorder.c"]) {
+    const source = readFileSync(new URL(`../tripwire/${name}`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /raw5?\(SYS_(fstat|newfstatat|fstatfs|lseek)\b/, name);
+    for (const [call] of source.matchAll(/raw5?\(SYS_statx\b[^;]*;/g)) assert.match(call, /AT_STATX_DONT_SYNC, STATX_TYPE,/, name);
+  }
+});
+
 test("the recorder goes before anything already preloaded", () => {
   const env = recorderEnv("/r.so", "/out", { program: "ardia", allThreads: true }, { LD_PRELOAD: "/other.so" }, "linux");
   assert.equal(env.LD_PRELOAD, "/r.so:/other.so");
