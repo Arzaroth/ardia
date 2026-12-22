@@ -1021,7 +1021,7 @@ function startRemoteCargo(host, command) {
   const run = { stdout: "", stderr: "" };
   child.stdout.on("data", (chunk) => (run.stdout += chunk));
   child.stderr.on("data", (chunk) => (run.stderr += chunk));
-  run.exited = new Promise((resolve) => child.once("exit", resolve));
+  run.exited = new Promise((resolve) => child.once("close", resolve));
   return run;
 }
 
