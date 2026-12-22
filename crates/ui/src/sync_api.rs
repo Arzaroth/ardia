@@ -30,6 +30,7 @@ pub enum SyncAction {
     ChooseGoogleDrive {
         cleanup: bool,
     },
+    ChooseS3(state::sync_api::S3Form),
     FolderInfo(Option<String>),
     AddRemoteProfile(String),
     RemoveRemoteProfile(String),
@@ -77,6 +78,7 @@ pub enum SyncAction {
 pub enum SyncAnswer {
     Done,
     Failed(String),
+    S3Refused(S3Refusal),
     Phrase(Result<(), PhraseProblem>),
     Path(Option<String>),
     Words(Option<Vec<String>>),

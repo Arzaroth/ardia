@@ -7081,6 +7081,7 @@ dependencies = [
  "update-core",
  "url",
  "winapi-util",
+ "zeroize",
 ]
 
 [[package]]

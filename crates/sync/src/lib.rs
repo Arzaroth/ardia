@@ -21,6 +21,7 @@ pub mod profile_sync;
 pub mod quit;
 mod remote;
 pub mod remote_tab;
+pub mod s3;
 pub mod session_marks;
 mod setting_edits;
 pub mod store;
@@ -76,7 +77,7 @@ use state::store::now_ms;
 use state::sync::SyncDoc;
 use state::sync_api::{
     FolderInfo, FolderRecreateResult, PhraseProblem, SyncState, google_drive_account,
-    google_drive_location,
+    google_drive_location, is_remote_location, s3_location_id,
 };
 use state::sync_engine::Clock;
 use state::sync_engine::scope::{
@@ -93,7 +94,6 @@ pub use host::{device_name, this_device_details};
 pub use keys::phrase_entropy;
 use keys::{KeyState, KeyStore};
 use outside::EngineOutside;
-use remote::is_remote_location;
 pub use store::Scopes;
 use store::{CommitError, Durable, RealFs, StoreHandle};
 use vault::{ChainStatus, NewFolderError, Ubiquity, Vault};
@@ -1325,6 +1325,8 @@ impl SyncEngine {
                     } else {
                         drive::Problem::Unavailable.to_string()
                     }
+                } else if let Some(id) = s3_location_id(folder) {
+                    self.s3_offline_text(id)
                 } else {
                     let info = self.folder_info(Some(folder));
                     state::sync_api::unavailable_folder_error(Some(&info), COMPUTER)
@@ -1486,10 +1488,10 @@ impl SyncEngine {
         if chain == ChainStatus::Ok {
             return FolderRecreateResult::Existing;
         }
-        if google_drive_account(folder).is_some() {
-            return FolderRecreateResult::Failed(
-                "Set up a new Google Drive sync if the previous sync was deleted.".into(),
-            );
+        if let Some(storage) = remote::storage_name(folder) {
+            return FolderRecreateResult::Failed(format!(
+                "Set up a new {storage} sync if the previous sync was deleted."
+            ));
         }
         let info = self.folder_info(Some(folder));
         if info.in_icloud && !info.icloud_available {
@@ -2163,13 +2165,8 @@ impl SyncEngine {
         let _remote_edits = self.remote_edits.lock();
         let deletion = delete_data.then(|| self.prepare_delete()).transpose()?;
         self.schedule.lock().forget_wakes();
-        let drive_account = self
-            .doc
-            .lock()
-            .folder
-            .as_deref()
-            .and_then(google_drive_account)
-            .map(str::to_owned);
+        let location = self.doc.lock().folder.clone();
+        let drive_account = location.as_deref().and_then(google_drive_account);
         if self.status().state != SyncState::Locked {
             self.run_cycle_now(true, false);
         }
@@ -2193,11 +2190,7 @@ impl SyncEngine {
                 (doc.folder.clone(), doc.types.clone())
             };
             let mut fresh = SyncDoc {
-                folder: if drive_account.is_none() {
-                    folder.clone()
-                } else {
-                    None
-                },
+                folder: folder.clone().filter(|folder| !is_remote_location(folder)),
                 types,
                 ..SyncDoc::default()
             };
@@ -2294,7 +2287,7 @@ impl SyncEngine {
         if drive_account.is_some() && self.pending_drive_cleanup().is_some() {
             Err("Sync is off. Google Drive cleanup is pending. Retry it in Settings.".into())
         } else {
-            Ok(())
+            self.s3_removal_answer(location.as_deref())
         }
     }
 
@@ -2470,8 +2463,8 @@ impl SyncEngine {
             previous = doc.folder.replace(path.to_owned());
             true
         });
-        if changed && let Some(account) = previous.as_deref().and_then(google_drive_account) {
-            self.drive_credentials(account).forget();
+        if changed {
+            self.forget_remote(previous.as_deref());
         }
     }
 

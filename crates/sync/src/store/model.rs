@@ -4,6 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use state::sync::SyncDoc;
+use state::sync_api::{google_drive_account, s3_location_id};
 use state::sync_engine::scope::{LogFile, ScopeState, SyncRecord};
 use state::sync_engine::sync_core::SyncKeys;
 
@@ -178,12 +179,25 @@ pub enum Effect {
     ForgetDrive {
         account: String,
     },
+    ForgetS3 {
+        id: String,
+    },
     ForgetKey {
         device: String,
     },
 }
 
 impl Effect {
+    pub fn forget_remote(location: Option<&str>) -> Option<Effect> {
+        let location = location?;
+        if let Some(account) = google_drive_account(location) {
+            return Some(Effect::ForgetDrive {
+                account: account.to_owned(),
+            });
+        }
+        s3_location_id(location).map(|id| Effect::ForgetS3 { id: id.to_owned() })
+    }
+
     pub fn runs_again_at_launch(&self) -> bool {
         !matches!(self, Effect::StoreMark { .. })
     }

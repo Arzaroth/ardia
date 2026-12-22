@@ -1089,17 +1089,7 @@ impl SyncStore {
                     device: device.clone(),
                 });
             }
-            if let Some(account) = self
-                .head
-                .doc
-                .folder
-                .as_deref()
-                .and_then(state::sync_api::google_drive_account)
-            {
-                effects.push(Effect::ForgetDrive {
-                    account: account.to_owned(),
-                });
-            }
+            effects.extend(Effect::forget_remote(self.head.doc.folder.as_deref()));
             let data_dir = self.root.parent().unwrap_or(&self.root).to_path_buf();
             if migrate::keys_wait(self.fs.as_ref(), &data_dir).unwrap_or(false) {
                 self.writable(base)?;
@@ -1234,6 +1224,12 @@ impl SyncStore {
                 }
                 _ => None,
             })
+    }
+
+    pub fn pending_s3_cleanup(&self) -> bool {
+        self.head.effects.iter().any(|item| {
+            matches!(item.effect, Effect::ForgetS3 { .. }) && !self.acks_queued.contains(&item.id)
+        })
     }
 
     pub fn run_effects(&mut self, outside: &dyn Outside, at_launch: bool) -> usize {
