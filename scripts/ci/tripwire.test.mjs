@@ -244,12 +244,13 @@ test("a wait for our own thread may be absent, but a new one fails like any othe
   assert.deepEqual(checkBaseline(baseline, listOf([fileRead("ardia_app::a"), ownThread("ardia_app::c")])).added, ["own thread\tcondition\tardia_app::c"]);
 });
 
-test("the renderer's waits for its own frame thread are left out, its files and everybody else's threads are not", () => {
-  for (const site of ["gpui_wgpu::fast::frame::record", "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::acquire_frame"]) {
-    assert.ok(whyLeftOut(ownThread(site)), site);
-    assert.equal(whyLeftOut(fileRead(site)), undefined, site);
-  }
-  for (const site of ["ardia_app::coordinator::stop", "gpui_linux::linux::x11::clipboard::wait", "libglib.so"]) assert.equal(whyLeftOut(ownThread(site)), undefined, site);
+test("a lock inside the graphics driver is left out in six functions of the renderer, and nowhere else", () => {
+  const locked = (site, module = "libvulkan_lvp.so", kind = "condition") => ({ kind, target: "", count: 1, stack: [{ name: "syscall", module: "libc.so.6", guessed: false }, { name: "vk_icdGetInstanceProcAddr", module, guessed: false }, ...frames(site, "ardia_ui::open_browser_window")] });
+  const acquire = "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::acquire_frame";
+  assert.ok(whyLeftOut(locked(acquire)));
+  assert.equal(whyLeftOut(locked(acquire, "libardia_app.so")), undefined);
+  assert.equal(whyLeftOut(locked(acquire, "libvulkan_lvp.so", "join")), undefined);
+  for (const site of [`${acquire}_again`, "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::draw", "gpui_wgpu::fast::frame::draw_scene", "ardia_app::a"]) assert.equal(whyLeftOut(locked(site)), undefined, site);
 });
 
 test("a baseline holds what the runs agree on, and every wait for our own threads that any of them had", () => {

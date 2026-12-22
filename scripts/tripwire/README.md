@@ -22,5 +22,5 @@ The recorder is a small library loaded from outside (`LD_PRELOAD`). The program 
 - Some waits depend on timing and are left out by name, each with its reason, in `scripts/lib/tripwire-list.mjs`. All locks are among them, so a main thread stuck behind a lock doesn't show in the check.
 - The list depends on the installed graphics packages and on an unlocked keyring. Start `scripts/linux/keyring-session` outside the recorder, with fresh `XDG_DATA_HOME` and `XDG_RUNTIME_DIR` folders.
 - The baseline only shrinks. When a line is gone, take it out. When a line is new, move the wait off the main thread.
-- Waits for our own threads (`own thread`) happen only when that thread is late. A listed one may be absent, and a new one still fails. Only the renderer's waits for its frame thread are left out: a different few of them happen on every machine.
+- Waits for our own threads (`own thread`) happen only when that thread is late. A listed one may be absent, and a new one still fails. Locks inside the software graphics driver are left out in six named functions of the renderer, because a different few of them happen on every machine.
 - To make a baseline, record one commit on three machines or more and give all the recordings to `check --write`. It refuses when they differ in anything else.

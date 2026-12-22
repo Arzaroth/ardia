@@ -37,6 +37,15 @@ export function siteOf(stack) {
   return app && steady(app) !== steady(nearest) ? `${steady(nearest)} < ${steady(app)}` : steady(nearest);
 }
 
+const driverLocks = new Set([
+  "<gpui_wgpu::fast::globals::DepthTargets>::ensure",
+  "<gpui_wgpu::wgpu_atlas::WgpuAtlasTextures as gpui::platform::AtlasBackend>::insert",
+  "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::acquire_frame",
+  "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::render_acquired",
+  "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::update_transparency",
+  "<gpui_wgpu::wgpu_renderer::WgpuRendererCore>::create_pipelines_with",
+]);
+
 const leftOut = [
   { kind: "lock", in: /./, why: "a lock is noted only when another thread happened to hold it" },
   { kind: "file", in: /^ardia_profile::platform::freeze::platform::(reading$|head::<.*::reading::\{closure#\d+\}>$)/, why: "the freeze watcher reads /proc/stat only after a turn that was slow" },
@@ -45,12 +54,26 @@ const leftOut = [
   { kind: "file", in: /./, on: /^\/sys\/(dev\/char|class\/drm|devices\/system\/cpu)\//, why: "which processor and graphics card files are read depends on the machine, and they never wait for a disk" },
   { kind: "file", in: /./, on: /\/mesa_shader_cache(_db)?\//, why: "the graphics driver reads its shader cache on whichever thread builds a pipeline first" },
   ...["condition", "semaphore", "join"].map((kind) => ({ kind, in: /^lib(vulkan_\w+|gallium)\.so$/, why: "the graphics driver waits for its own threads" })),
-  ...["condition", "semaphore", "join"].map((kind) => ({ kind, in: /^<?gpui_wgpu::/, why: "the renderer waits for its frame thread only when that thread is late" })),
+  { kind: "condition", within: "libvulkan_lvp.so", at: driverLocks, why: "the software graphics driver locks itself while its own threads draw, and we meet that lock only by chance" },
   { kind: "poll", in: /X11NativeViews>::(view_destroyed$|parent_of < ardia_ui::window::native_views::release$)/, why: "the engine destroys a closed page's window either before or after we let go of it" },
   { kind: "pipe", in: /^base::MessagePumpGlib::ScheduleWork\(\)$/, why: "the message loop wakes itself only when it isn't awake already" },
 ];
 
-export const whyLeftOut = (wait) => leftOut.find((rule) => rule.kind === wait.kind && rule.in.test(siteOf(wait.stack)) && (!rule.on || rule.on.test(wait.target)))?.why;
+const systemLibrary = /^(libc|libpthread|ld-linux[-\w]*)\.so/;
+
+function waitsWithin(stack) {
+  const module = stack.find((frame) => !frame.guessed && frame.module && !systemLibrary.test(frame.module))?.module;
+  return module && plainLibrary(module);
+}
+
+const holds = (rule, wait) =>
+  rule.kind === wait.kind &&
+  (!rule.in || rule.in.test(siteOf(wait.stack))) &&
+  (!rule.at || rule.at.has(siteOf(wait.stack).split(" < ")[0])) &&
+  (!rule.within || waitsWithin(wait.stack) === rule.within) &&
+  (!rule.on || rule.on.test(wait.target));
+
+export const whyLeftOut = (wait) => leftOut.find((rule) => holds(rule, wait))?.why;
 
 export function lineOf(wait) {
   return [wait.service ?? serviceOf(wait), wait.kind, siteOf(wait.stack)].join("\t");
