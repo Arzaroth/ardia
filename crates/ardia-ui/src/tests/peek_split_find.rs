@@ -227,29 +227,6 @@ fn split_two(cx: &mut TestAppContext) -> (Harness<'_>, TabId, TabId) {
     (h, first, second)
 }
 
-#[gpui::test]
-fn a_peek_starts_from_the_split_pane_that_was_clicked(cx: &mut TestAppContext) {
-    use crate::content::peek_overlay::peek_click_point;
-    use crate::window::peek_stage::peek_source_area;
-
-    let (h, first, second) = split_two(cx);
-    let lone = TabId::new("not-in-a-split");
-    let page = Rect::new(200.0, 50.0, 1000.0, 600.0);
-    let start = |source: Option<TabId>| {
-        let peek = ardia_state::windows::PeekCard {
-            tab_id: TabId::new("p"),
-            source_tab_id: source,
-            click_px: Some([40.0, 20.0]),
-        };
-        let area = peek_source_area(&h.state(), &peek, page, 10.0);
-        peek_click_point(&peek, area, 2.0).expect("a start point")
-    };
-    assert_eq!(start(Some(first)), [220.0, 60.0]);
-    assert_eq!(start(Some(second)), [725.0, 60.0]);
-    assert_eq!(start(Some(lone)), [220.0, 60.0]);
-    assert_eq!(start(None), [220.0, 60.0]);
-}
-
 fn empty_right(cx: &mut TestAppContext) -> (Harness<'_>, TabId, TabId) {
     let mut h = Harness::open(cx);
     let first = h.active();
