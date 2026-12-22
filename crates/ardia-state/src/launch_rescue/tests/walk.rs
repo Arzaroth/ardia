@@ -1,9 +1,13 @@
+use std::collections::HashSet;
+
 use super::*;
+
+mod both;
 
 const UNFINISHED_STARTS_BEFORE_RECOVERY: u32 = 2;
 const CRASHES_BEFORE_AN_EMPTY_START: usize = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Ending {
     BeforeTheApp,
     Early,
@@ -58,6 +62,7 @@ impl Clock {
 }
 
 trait Disk {
+    fn begins(&mut self, _ending: Ending) {}
     fn unfinished_starts(&self) -> u32;
     fn guard_counts(&mut self, unfinished: u32);
     fn sign_out_asked(&mut self);
@@ -71,8 +76,19 @@ trait Disk {
     fn remembers_a_try(&self) -> bool;
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct Begun {
+    ending: Ending,
+    unfinished: u32,
+    before_the_sign_out: Option<u32>,
+    session: Option<u32>,
+    aside: Vec<u32>,
+    tried: Option<(Option<usize>, usize)>,
+}
+
 #[derive(Default)]
 struct Model {
+    begun: Vec<Begun>,
     session: Option<u32>,
     aside: Vec<SetAside>,
     versions: Vec<u32>,
@@ -82,6 +98,19 @@ struct Model {
 }
 
 impl Disk for Model {
+    fn begins(&mut self, ending: Ending) {
+        let place = |stamp: &str| self.aside.iter().position(|one| one.stamp == stamp);
+        let tried = self.tried.as_ref();
+        self.begun.push(Begun {
+            ending,
+            unfinished: self.unfinished,
+            before_the_sign_out: self.before_the_sign_out,
+            session: self.session,
+            aside: self.versions.clone(),
+            tried: tried.map(|one| (place(&one.stamp), one.known.len())),
+        });
+    }
+
     fn unfinished_starts(&self) -> u32 {
         self.unfinished
     }
@@ -240,6 +269,7 @@ fn walk(
     let mut kept: Vec<(String, u32)> = Vec::new();
     disk.save(latest);
     for (start, ending) in endings.iter().enumerate() {
+        disk.begins(*ending);
         let unfinished = disk.unfinished_starts();
         let recovers = unfinished >= UNFINISHED_STARTS_BEFORE_RECOVERY;
         let note = GuardNote {
@@ -337,20 +367,17 @@ fn every_sequence(endings: &[Ending], starts: u32, mut visit: impl FnMut(&[Endin
 
 fn real_files_match_the_model(starts: &[Ending], crashing: Option<u32>, clock: Clock) {
     let mut seen = Seen::default();
-    let mut modelled = Seen::default();
+    let mut compared = HashSet::new();
     every_sequence(starts, 5, |endings| {
-        let (folder, dir) = data_dir();
-        walk(
-            &mut Files(folder, dir, SignOut::default()),
-            endings,
-            crashing,
-            clock,
-            &mut seen,
-        );
-        let model = &mut Model::default();
-        walk(model, endings, crashing, clock, &mut modelled);
+        let mut model = Model::default();
+        walk(&mut model, endings, crashing, clock, &mut seen);
+        let before = compared.len();
+        compared.extend(model.begun);
+        if compared.len() > before {
+            let both = &mut both::Both::new();
+            walk(both, endings, crashing, clock, &mut Seen::default());
+        }
     });
-    assert_eq!(seen, modelled);
     assert!(seen.rescues > 0 && seen.empty_starts > 0, "{seen:?}");
 }
 
