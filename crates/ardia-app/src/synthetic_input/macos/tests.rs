@@ -16,7 +16,7 @@ fn native_scrolls_only_queue_when_no_other_input_needs_to_follow_them() {
     let steps = parse(&json!({ "actions": [
         { "type": "scroll", "native": true, "x": 3, "y": 4, "dy": -20 },
         { "type": "click", "x": 3, "y": 4 },
-        { "type": "scroll", "native": true, "x": 3, "y": 4, "dy": 20 }
+        { "type": "scroll", "native": true, "lines": true, "x": 3, "y": 4, "dy": 1 }
     ]}))
     .unwrap();
     assert!(needs_appkit_sequence(&steps));

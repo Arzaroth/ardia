@@ -112,6 +112,7 @@ pub struct NativeScroll {
     pub y: f32,
     pub dx: f32,
     pub dy: f32,
+    pub lines: bool,
     pub modifiers: Modifiers,
     pub phase: gpui::ScrollPhase,
     pub momentum: gpui::ScrollPhase,
@@ -206,7 +207,11 @@ impl Step {
             }),
             Step::NativeScroll(scroll) => PlatformInput::Scroll(ScrollEvent {
                 position: point(px(scroll.x), px(scroll.y)),
-                delta: ScrollDelta::Pixels(point(px(scroll.dx), px(scroll.dy))),
+                delta: if scroll.lines {
+                    ScrollDelta::Lines(point(scroll.dx, scroll.dy))
+                } else {
+                    ScrollDelta::Pixels(point(px(scroll.dx), px(scroll.dy)))
+                },
                 modifiers: scroll.modifiers,
                 gesture_phase: scroll.phase,
                 momentum_phase: scroll.momentum,
@@ -307,6 +312,7 @@ pub(crate) mod tests {
                 y: 4.0,
                 dx: 12.0,
                 dy: 0.0,
+                lines: false,
                 modifiers: Modifiers::command(),
                 phase: gpui::ScrollPhase::Began,
                 momentum: gpui::ScrollPhase::None,
@@ -318,6 +324,23 @@ pub(crate) mod tests {
         );
         assert!(steps[2].native().is_none());
         assert!(parse(&json!({ "type": "scroll", "x": 1, "y": 1, "phase": "sideways" })).is_err());
+    }
+
+    #[test]
+    fn native_line_scrolls_send_classic_wheel_notches() {
+        let steps = parse(&json!({
+            "type": "scroll", "native": true, "lines": true, "x": 3, "y": 4, "dy": -1
+        }))
+        .unwrap();
+        let PlatformInput::Scroll(scroll) = steps[0].clone().into_platform_input() else {
+            panic!("expected a wheel event");
+        };
+        let ScrollDelta::Lines(delta) = scroll.delta else {
+            panic!("expected line deltas");
+        };
+        assert_eq!(delta, point(0.0, -1.0));
+        assert_eq!(scroll.gesture_phase, gpui::ScrollPhase::None);
+        assert_eq!(scroll.momentum_phase, gpui::ScrollPhase::None);
     }
 
     #[test]

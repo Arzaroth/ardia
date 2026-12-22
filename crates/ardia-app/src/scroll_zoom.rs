@@ -40,7 +40,8 @@ struct Credit {
 pub struct WheelZoom {
     accumulated: f64,
     gesture_trackpad: bool,
-    smooth_run: Option<SmoothRun>,
+    precise_run: WheelRun,
+    notched_run: WheelRun,
     credits: Recent<TabId, TabCredits, 64>,
     armed: HashMap<TabId, Armed>,
 }
@@ -61,10 +62,24 @@ impl TabCredits {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct SmoothRun {
-    last: Duration,
+#[derive(Debug, Default)]
+struct WheelRun {
+    last: Option<Duration>,
     command_throughout: bool,
+}
+
+impl WheelRun {
+    fn held_command(&mut self, command: bool, at: Duration) -> bool {
+        if self
+            .last
+            .is_none_or(|last| at.saturating_sub(last) > SMOOTH_RUN_GAP)
+        {
+            self.command_throughout = true;
+        }
+        self.last = Some(at);
+        self.command_throughout &= command;
+        self.command_throughout
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,25 +147,15 @@ impl WheelZoom {
             Phase::Began => self.gesture_trackpad = trackpad,
             Phase::None if !momentum => {
                 self.gesture_trackpad = false;
-                if device == ScrollDevice::Precise {
-                    return self.smooth_run_held_command(command, at);
-                }
+                return match device {
+                    ScrollDevice::Precise => self.precise_run.held_command(command, at),
+                    ScrollDevice::Notched => self.notched_run.held_command(command, at),
+                    ScrollDevice::Trackpad => command,
+                };
             }
             _ => self.gesture_trackpad = self.gesture_trackpad || trackpad,
         }
         command && !self.gesture_trackpad
-    }
-
-    fn smooth_run_held_command(&mut self, command: bool, at: Duration) -> bool {
-        let continued = self
-            .smooth_run
-            .filter(|run| at.saturating_sub(run.last) <= SMOOTH_RUN_GAP);
-        let command_throughout = continued.map_or(command, |run| run.command_throughout && command);
-        self.smooth_run = Some(SmoothRun {
-            last: at,
-            command_throughout,
-        });
-        command_throughout
     }
 
     pub fn steps(&mut self, delta: f64, began: bool) -> i32 {
@@ -401,8 +406,9 @@ pub fn arm(command_held: bool, pointer: Option<TabId>) {
 }
 
 fn arm_on(me: &AppCoordinator, wheel: &mut WheelZoom, command_held: bool, pointer: Option<TabId>) {
-    if !command_held && let Some(run) = &mut wheel.smooth_run {
-        run.command_throughout = false;
+    if !command_held {
+        wheel.precise_run.command_throughout = false;
+        wheel.notched_run.command_throughout = false;
     }
     if !command_held || !enabled() {
         disarm_tabs(me, wheel);
@@ -557,7 +563,38 @@ mod tests {
         assert!(!wheel.zooms(phased(true, true, Phase::Began, false)));
         assert!(!wheel.zooms(phased(true, false, Phase::Other, false)));
         assert!(!wheel.zooms(phased(true, false, Phase::None, true)));
-        assert!(wheel.zooms(notch(true, 0)));
+        assert!(wheel.zooms(notch(true, gap_ms() + 1)));
+    }
+
+    #[test]
+    fn command_pressed_while_a_free_spinning_wheel_coasts_does_not_zoom_until_the_coast_ends() {
+        let mut wheel = WheelZoom::default();
+        for at in (0..=1_000).step_by(20) {
+            assert!(!wheel.zooms(notch(at >= 100, at)), "at {at} ms");
+        }
+        let last = 1_000 + gap_ms();
+        assert!(!wheel.zooms(notch(true, last)));
+        assert!(wheel.zooms(notch(true, last + gap_ms() + 1)));
+    }
+
+    #[test]
+    fn phase_less_wheel_runs_require_command_on_every_event() {
+        for event in [smooth, notch] {
+            for pattern in 0..16 {
+                let mut wheel = WheelZoom::default();
+                let mut held = true;
+                for i in 0..4 {
+                    let command = pattern & (1 << i) != 0;
+                    held &= command;
+                    let scroll = event(command, i * 20);
+                    assert_eq!(
+                        wheel.zooms(scroll),
+                        held,
+                        "{scroll:?}, pattern {pattern:04b}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -592,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn releasing_and_repressing_command_between_smooth_events_stops_zooming() {
+    fn releasing_and_repressing_command_between_wheel_events_stops_zooming() {
         use std::sync::Arc;
 
         let app = AppCoordinator::new(
@@ -604,23 +641,26 @@ mod tests {
         );
         let mut wheel = WheelZoom::default();
         assert!(wheel.zooms(smooth(true, 1_000)));
+        assert!(wheel.zooms(notch(true, 1_000)));
         arm_on(&app, &mut wheel, false, None);
         arm_on(&app, &mut wheel, true, None);
+        assert!(!wheel.zooms(notch(true, 1_100)));
         assert!(!wheel.zooms(smooth(true, 1_100)));
         assert!(!wheel.zooms(smooth(true, 1_116)));
         assert!(wheel.zooms(smooth(true, 1_117 + gap_ms())));
     }
 
     #[test]
-    fn classic_wheel_notches_decide_on_their_own_and_leave_a_smooth_tail_suppressed() {
+    fn classic_wheel_coasts_and_smooth_tails_latch_command_independently() {
         let mut wheel = WheelZoom::default();
         assert!(!wheel.zooms(notch(false, 0)));
-        assert!(wheel.zooms(notch(true, 10)));
+        assert!(wheel.zooms(smooth(true, 10)));
+        assert!(!wheel.zooms(notch(true, 20)));
         assert!(!wheel.zooms(smooth(false, 1_000)));
         assert!(wheel.zooms(notch(true, 1_010)));
         assert!(!wheel.zooms(smooth(true, 1_020)));
         assert!(!wheel.zooms(notch(false, 1_030)));
-        assert!(wheel.zooms(notch(true, 1_040)));
+        assert!(!wheel.zooms(notch(true, 1_040)));
         assert!(!wheel.zooms(smooth(true, 1_050)));
     }
 

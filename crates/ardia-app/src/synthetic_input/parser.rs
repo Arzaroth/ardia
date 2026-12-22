@@ -193,6 +193,7 @@ fn parse_action(action: &Value, steps: &mut Vec<Step>) -> Result<(), String> {
                 y: number(action, "y")?,
                 dx: optional_number(action, "dx")?,
                 dy: optional_number(action, "dy")?,
+                lines: action.get("lines").and_then(Value::as_bool) == Some(true),
                 modifiers: mods,
                 phase: scroll_phase(action, "phase")?,
                 momentum: scroll_phase(action, "momentum")?,
