@@ -119,17 +119,17 @@ if state["sharing"] and bug != "forgets":
 pause()
 `;
 
-function runFake(t, bug, cases) {
+function runFake(t, bug, cases, folder = "lib") {
   const dir = mkdtempSync(join(tmpdir(), "ardia-crash-fake-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const app = join(dir, "lib/ardia");
+  const app = join(dir, "build", folder, "ardia");
   mkdirSync(app, { recursive: true });
   writeFileSync(join(app, "ardia"), FAKE);
   writeFileSync(join(app, "ardia-launch"), '#!/usr/bin/env bash\nexec "$(dirname "$0")/ardia" "$@"\n');
   writeFileSync(join(app, "bug"), bug);
   for (const name of ["ardia", "ardia-launch"]) chmodSync(join(app, name), 0o755);
   const out = join(dir, "out");
-  const args = ["-n", "bash", script, "--version", "9.9.9", "--app", join(dir, "lib"), "--out", out, "--no-install", "--repeat", "1", "--settle", "2", "--patience", "20", "--cases", cases];
+  const args = ["-n", "bash", script, "--version", "9.9.9", "--app", join(dir, "build"), "--out", out, "--no-install", "--repeat", "1", "--settle", "2", "--patience", "20", "--cases", cases];
   return new Promise((resolve) => {
     const child = spawn("sudo", args, { stdio: ["ignore", "pipe", "pipe"] });
     let text = "";
@@ -160,6 +160,12 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     assert.equal(named.on.crash_signal, "SIGSEGV");
     assert.equal(named.page.crash_process, "renderer");
     assert.match(text, /Hosts looked up with sharing off: updates\.example\.com\n/);
+  });
+
+  test("a build whose folder name could be read as a command is refused", async (t) => {
+    const { status, text } = await runFake(t, "none", "on", "lib|;e  #");
+    assert.equal(status, 2, text);
+    assert.match(text, /names this script doesn't take/);
   });
 
   test("a build that plants a link where its next folder goes gets nothing of root's", async (t) => {

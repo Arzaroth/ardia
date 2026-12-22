@@ -77,15 +77,13 @@ cleanup() {
 }
 
 allow_user_namespaces() {
-  local ships
-  ships="$(dirname "$launcher")/../../share/apparmor.d/ardia"
-  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] && [ -f "$ships" ] || return 0
-  if grep -q '^ardia ' /sys/kernel/security/apparmor/profiles; then die "Ardia is installed here, and its AppArmor profile would be replaced: use a machine without it"; fi
+  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] && [ -f "$(dirname "$launcher")/../../share/apparmor.d/ardia" ] || return 0
   exec 9>/run/lock/ardia-crash-test-profile
   flock -n 9 || die "another crash test is running here"
+  if grep -q '^ardia ' /sys/kernel/security/apparmor/profiles; then die "Ardia is installed here, and its AppArmor profile would be replaced: use a machine without it"; fi
   profile=/etc/apparmor.d/ardia-crash-test
-  sed "s|/usr/lib/ardia/ardia|$(dirname "$(readlink -f "$launcher")")/ardia|" "$ships" >"$profile"
-  apparmor_parser -r "$profile" || die "AppArmor didn't take Ardia's profile"
+  printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile ardia %s flags=(unconfined) {\n  userns,\n}\n' "$(dirname "$launcher")/ardia" >"$profile"
+  apparmor_parser -r "$profile" || die "AppArmor didn't take the profile"
 }
 
 main() {
@@ -121,6 +119,7 @@ main() {
   if [ -z "$app" ]; then echo "Downloading $version…"; download; else cp -a "$app" "$work/app"; fi
   launcher=$(find "$work/app" -type f -name ardia-launch | awk 'NR == 1')
   [ -n "$launcher" ] || die "no ardia-launch in the package"
+  [[ "$launcher" =~ ^[A-Za-z0-9._/-]+$ ]] || die "the build's folders have names this script doesn't take"
   chown -R root:root "$work/app"
   if [ "$older_sandbox" = 0 ]; then allow_user_namespaces; else chmod 4755 "$(dirname "$launcher")/chrome-sandbox"; fi
   local candidate="ardiacrash$RANDOM$RANDOM"
