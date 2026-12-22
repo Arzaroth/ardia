@@ -180,12 +180,10 @@ const CHANGES: [Change; 5] = [
 
 fn cut_page(opened: &Opened) -> Option<String> {
     let tab = opened.active();
-    let page = opened
-        .host
-        .measured_page_slots()
-        .into_iter()
-        .find(|(shown, _)| *shown == tab)?
-        .1;
+    let slots = opened.host.measured_page_slots();
+    let Some((_, page)) = slots.iter().find(|(shown, _)| *shown == tab) else {
+        return Some(format!("the page isn't among the shown pages {slots:?}"));
+    };
     let (x, y) = (page.x + page.width / 2.0, page.y + page.height / 2.0);
     let holes = opened.host.measured_page_holes_for(&tab);
     holes
@@ -262,6 +260,7 @@ fn a_wrapper_never_cuts_away_the_page_it_keeps(cx: &mut TestAppContext) {
             if let Some(cut) = cut_page(&opened) {
                 wrong.push(format!("{change:?} in run {code}: {cut}"));
             }
+            println!("F7: {change:?} in run {code}: {:?}", cut_page(&opened));
         }
     }
     assert!(
