@@ -1,5 +1,8 @@
 use ardia_state::{ProfileId, TabId};
-use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px};
+use gpui::{
+    Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point,
+    px,
+};
 
 use super::support::{
     Browser, activate, advance_frames as frames, chord, open_settings, send_and_park as send,
@@ -307,7 +310,7 @@ impl WalkedSettings {
         visual.run_until_parked();
     }
 
-    fn pane(&self, cx: &mut TestAppContext, pane: crate::settings::Pane) {
+    fn pane(&self, cx: &mut TestAppContext, pane: crate::settings::rows::Pane) {
         self.handle
             .update(cx, |view, _, cx| {
                 if view.pane != pane {
@@ -333,7 +336,7 @@ impl WalkedSettings {
     fn happen(&self, cx: &mut TestAppContext, leaves: SettingsLeaves) {
         match leaves {
             SettingsLeaves::SelectClosesWithNothingToReturnTo | SettingsLeaves::SelectCloses => {
-                self.pane(cx, crate::settings::Pane::General);
+                self.pane(cx, crate::settings::rows::Pane::General);
                 if leaves == SettingsLeaves::SelectClosesWithNothingToReturnTo {
                     self.drop_focus(cx);
                 }
@@ -341,7 +344,7 @@ impl WalkedSettings {
                 cx.simulate_keystrokes(self.handle.into(), "escape");
             }
             SettingsLeaves::PopupClosesWithNothingToReturnTo | SettingsLeaves::PopupCloses => {
-                self.pane(cx, crate::settings::Pane::Profiles);
+                self.pane(cx, crate::settings::rows::Pane::Profiles);
                 if leaves == SettingsLeaves::PopupClosesWithNothingToReturnTo {
                     self.drop_focus(cx);
                 }
