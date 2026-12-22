@@ -251,3 +251,27 @@ fn a_profile_folder_that_goes_away_after_it_was_offered_is_a_failure() {
     assert!(default.history.as_ref().is_some_and(Result::is_err));
     assert!(default.spaces.as_ref().is_some_and(Result::is_ok));
 }
+
+#[test]
+fn a_profile_folder_linked_out_of_arcs_folder_is_never_read() {
+    for left in Left::everywhere() {
+        let whole = space_ids(&left.arc().unwrap());
+        let user_data = left.folder.join("User Data");
+        let outside = tempfile::tempdir().unwrap();
+        copy_tree(&user_data.join("Default"), outside.path());
+        std::fs::remove_dir_all(user_data.join("Profile 1")).unwrap();
+        if !crate::import_readers::link_dir(outside.path(), &user_data.join("Profile 1")) {
+            return;
+        }
+        let arc = left.arc().unwrap();
+        assert_eq!(space_ids(&arc), whole);
+        let linked = arc.profiles.iter().find(|p| p.id == "Profile 1").unwrap();
+        assert!(!linked.kinds.iter().any(|kind| kind == "history"));
+        let plan = left.plan(&["history", "extensions", "tabs", "spaces"]);
+        let read = left.read(&plan);
+        let read = read.iter().find(|r| r.name == "Profile 1").unwrap();
+        assert!(read.spaces.as_ref().is_some_and(Result::is_ok));
+        assert!(read.history.is_none() && read.extensions.is_none());
+        assert!(read.search_engine.is_none());
+    }
+}

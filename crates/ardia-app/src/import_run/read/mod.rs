@@ -55,6 +55,10 @@ fn spaces_wanted(plan: &ImportPlan, all: Vec<SpaceSuggestion>) -> Vec<SpaceSugge
         .collect()
 }
 
+fn only_in_sidebar(plan: &ImportPlan, profile: &ImportBrowserProfile) -> bool {
+    family(plan) == Family::Arc && crate::import::only_in_sidebar(profile)
+}
+
 fn by_spaces(plan: &ImportPlan) -> bool {
     definition(&plan.source_id)
         .is_some_and(|d| d.sidebar != ardia_ui::host_data::ImportSidebar::None)
@@ -203,7 +207,11 @@ fn read_chromium_favicons(
 ) {
     use crate::import_readers::{arc_extras, favicons};
     let pages = read_pages(read);
-    let mut found = favicons::chromium(&[Path::new(&profile.path)], &pages);
+    let mut found = if only_in_sidebar(plan, profile) {
+        Vec::new()
+    } else {
+        favicons::chromium(&[Path::new(&profile.path)], &pages)
+    };
     if family(plan) == Family::Arc
         && let (Some(arc), Some(sidebar)) = (arc_folder_of_plan(plan, home), sidebar)
     {
@@ -263,7 +271,7 @@ pub fn read_plan_reading(
             continue;
         }
         let tabs_key = key.as_ref().and_then(|k| k.as_ref().ok());
-        let sidebar_only = family(plan) == Family::Arc && crate::import::only_in_sidebar(profile);
+        let sidebar_only = only_in_sidebar(plan, profile);
         let mut read = if sidebar_only {
             ReadProfile {
                 name: profile.name.clone(),
@@ -341,8 +349,10 @@ pub fn read_plan_reading(
             break;
         }
         read_chromium_favicons(plan, home, profile, arc.as_ref(), &mut read);
-        read.search_engine =
-            crate::import_readers::chromium_search_engine::read(Path::new(&profile.path));
+        if !sidebar_only {
+            read.search_engine =
+                crate::import_readers::chromium_search_engine::read(Path::new(&profile.path));
+        }
         out.push(read);
     }
     if let Some(Some(Ok(result))) = &dia {

@@ -194,7 +194,6 @@ const ARC_SIDEBAR_KINDS: [&str; 4] = ["spaces", "pinnedTabs", "tabs", "favorites
 
 pub fn only_in_sidebar(profile: &ImportBrowserProfile) -> bool {
     !profile.kinds.is_empty()
-        && !Path::new(&profile.path).is_dir()
         && !profile
             .kinds
             .iter()
