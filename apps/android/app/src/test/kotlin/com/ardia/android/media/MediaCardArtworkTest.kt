@@ -47,9 +47,9 @@ class MediaCardArtworkTest {
 
     @Test
     fun theMiniPlayerLoadsArtworkOverHttpsOnly() {
-        assertTrue("private val artwork = PageImageCache { HttpFaviconFetcher(httpsOnly = true) }" in sources.getValue("Pieces.kt"))
+        assertTrue("PageImageCache { HttpFaviconFetcher(httpsOnly = true) }" in sources.getValue("Pieces.kt").substringAfter("class ArtworkCache(").substringBefore("\n}\n"))
         val player = sources.getValue("MiniPlayer.kt")
-        assertTrue("FaviconCache.cachedArtwork(it, longestSide)" in player && "FaviconCache.loadArtwork(art, longestSide)" in player)
+        assertTrue("FaviconCache.cachedArtwork(it, longestSide, isPrivate)" in player && "FaviconCache.loadArtwork(art, longestSide, isPrivate)" in player)
         assertFalse(Regex("""FaviconCache\.(?:load|cached)\(""").containsMatchIn(player))
     }
 

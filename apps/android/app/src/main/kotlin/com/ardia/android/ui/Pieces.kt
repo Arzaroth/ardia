@@ -182,13 +182,36 @@ class PageImageCache(
     }
 }
 
+class ArtworkCache(newCache: () -> PageImageCache = { PageImageCache { HttpFaviconFetcher(httpsOnly = true) } }) {
+    private val regular = newCache()
+    private val privately = newCache()
+
+    private fun imagesFor(isPrivate: Boolean): PageImageCache = if (isPrivate) privately else regular
+
+    fun trimImages(level: Int) {
+        regular.trimImages(level)
+        privately.trimImages(level)
+    }
+
+    fun forget() {
+        regular.forget()
+        privately.forget()
+    }
+
+    fun privateBrowsingEnded() = privately.forget()
+
+    fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)
+
+    suspend fun load(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).load(url, longestSide)
+}
+
 object FaviconCache {
     @Volatile
     private var diskCacheDir: File? = null
     private var httpCache: Cache? = null
     private val regular = PageImageCache { HttpFaviconFetcher(cache = disk()) }
     private val privately = PageImageCache { HttpFaviconFetcher() }
-    private val artwork = PageImageCache { HttpFaviconFetcher(httpsOnly = true) }
+    private val artwork = ArtworkCache()
 
     @Synchronized
     private fun disk(): Cache? = httpCache ?: diskCacheDir?.let { Cache(it, 8L * 1024 * 1024) }?.also { httpCache = it }
@@ -205,7 +228,10 @@ object FaviconCache {
         artwork.trimImages(level)
     }
 
-    fun privateBrowsingEnded() = privately.forget()
+    fun privateBrowsingEnded() {
+        privately.forget()
+        artwork.privateBrowsingEnded()
+    }
 
     suspend fun clear(): Boolean {
         regular.forget()
@@ -218,9 +244,9 @@ object FaviconCache {
 
     suspend fun load(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).load(url, longestSide)
 
-    fun cachedArtwork(url: String, longestSide: Int): ImageBitmap? = artwork.cached(url, longestSide)
+    fun cachedArtwork(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = artwork.cached(url, longestSide, isPrivate)
 
-    suspend fun loadArtwork(url: String, longestSide: Int): ImageBitmap? = artwork.load(url, longestSide)
+    suspend fun loadArtwork(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = artwork.load(url, longestSide, isPrivate)
 }
 
 fun fallbackFavicon(pageUrl: String?): String? {

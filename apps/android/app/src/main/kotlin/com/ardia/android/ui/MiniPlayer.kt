@@ -273,15 +273,16 @@ fun MiniPlayerBeside(browser: Browser, view: MiniPlayerView, visible: Boolean) {
 private fun Artwork(media: PageMediaSessionItem, tab: Tab?, size: Dp, shape: Shape) {
     val scheme = MaterialTheme.colorScheme
     val art = MiniPlayerRules.artwork(media)
+    val isPrivate = media.isPrivate || tab?.isPrivate != false
     val longestSide = with(LocalDensity.current) { size.roundToPx() * 2 }
-    var image by remember(art, longestSide) { mutableStateOf<ImageBitmap?>(art?.let { FaviconCache.cachedArtwork(it, longestSide) }) }
-    LaunchedEffect(art, longestSide) { if (art != null && image == null) image = FaviconCache.loadArtwork(art, longestSide) }
+    var image by remember(art, longestSide, isPrivate) { mutableStateOf<ImageBitmap?>(art?.let { FaviconCache.cachedArtwork(it, longestSide, isPrivate) }) }
+    LaunchedEffect(art, longestSide, isPrivate) { if (art != null && image == null) image = FaviconCache.loadArtwork(art, longestSide, isPrivate) }
     Box(Modifier.size(size).clip(shape).background(scheme.onSurface.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
         val shown = image
         if (shown != null) {
             Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(size))
         } else {
-            Favicon(tab?.faviconUrl, tab?.url, size * 0.55f, isPrivate = tab?.isPrivate != false)
+            Favicon(tab?.faviconUrl, tab?.url, size * 0.55f, isPrivate = isPrivate)
         }
     }
 }
