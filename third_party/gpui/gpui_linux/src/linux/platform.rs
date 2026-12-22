@@ -1754,9 +1754,9 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
         (57, _) => 'n',
         (58, _) => 'm',
         (59, false) => ',',
-        (59, true) => '>',
+        (59, true) => '<',
         (60, false) => '.',
-        (60, true) => '<',
+        (60, true) => '>',
         (61, false) => '/',
         (61, true) => '?',
 
@@ -2149,6 +2149,26 @@ mod tests {
             error.to_string(),
             "libxkbcommon failed to create an XKB context"
         );
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn shifted_punctuation_guesses_the_symbol_a_us_keyboard_types() {
+        for (keycode, plain, shifted) in [
+            (34, '[', '{'),
+            (35, ']', '}'),
+            (47, ';', ':'),
+            (48, '\'', '"'),
+            (49, '`', '~'),
+            (51, '\\', '|'),
+            (59, ',', '<'),
+            (60, '.', '>'),
+            (61, '/', '?'),
+        ] {
+            let keycode = Keycode::new(keycode);
+            assert_eq!(guess_ascii(keycode, false), Some(plain));
+            assert_eq!(guess_ascii(keycode, true), Some(shifted));
+        }
     }
 
     #[test]

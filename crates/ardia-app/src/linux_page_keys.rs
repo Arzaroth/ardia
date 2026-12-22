@@ -122,6 +122,23 @@ fn typed_key(event: &KeyEvent) -> Option<String> {
     }
 }
 
+fn key_behind_non_latin_text(event: &KeyEvent, typed: &str) -> Option<String> {
+    let typed = typed.chars().next()?;
+    let types_no_latin = if typed.is_alphanumeric() {
+        !matches!(
+            typed,
+            '\0'..='\u{2FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{2C60}'..='\u{2C7F}' | '\u{A720}'..='\u{A7FF}'
+        )
+    } else {
+        !typed.is_ascii()
+            && matches!(event.key_code, 0x41..=0x5A)
+            && !event
+                .modifiers
+                .contains(Modifiers::CONTROL | Modifiers::OPTION)
+    };
+    types_no_latin.then(|| named_key(event.key_code)).flatten()
+}
+
 fn prefix(modifiers: Modifiers, shift: bool) -> String {
     let mut out = String::with_capacity(20);
     for (on, name) in [
@@ -184,6 +201,9 @@ pub fn keystrokes(event: &KeyEvent) -> Vec<String> {
         push(format!("{}{key}", prefix(modifiers, shift)));
         if shift && !key.chars().all(|c| c.is_alphanumeric()) {
             push(format!("{}{key}", prefix(modifiers, false)));
+        }
+        if let Some(latin) = key_behind_non_latin_text(event, &key) {
+            push(format!("{}{latin}", prefix(modifiers, shift)));
         }
     } else if let Some(key) = named_key(event.key_code) {
         push(format!("{}{key}", prefix(modifiers, shift)));
@@ -287,6 +307,165 @@ mod tests {
         assert_eq!(keystrokes(&press(0xBC, ";", ctrl)), ["ctrl-;"]);
         assert_eq!(keystrokes(&press(0x31, "", ctrl)), ["ctrl-1"]);
         assert_eq!(keystrokes(&press(0x20, " ", ctrl)), ["ctrl-space"]);
+    }
+
+    const NON_LATIN_LETTERS: [(&str, [&str; 5]); 4] = [
+        ("Russian", ["е", "д", "ц", "а", "к"]),
+        ("Greek", ["τ", "λ", "ς", "φ", "ρ"]),
+        ("Hebrew", ["א", "ך", "\u{7}", "כ", "ר"]),
+        ("Arabic", ["ف", "م", "ص", "ب", "ق"]),
+    ];
+    const LATIN_KEYS: [(u16, &str); 5] = [
+        (0x54, "t"),
+        (0x4C, "l"),
+        (0x57, "w"),
+        (0x46, "f"),
+        (0x52, "r"),
+    ];
+
+    #[test]
+    fn a_letter_outside_latin_also_reads_as_the_key_it_is_typed_on() {
+        let ctrl = Modifiers::CONTROL;
+        for (layout, letters) in NON_LATIN_LETTERS {
+            for (typed, (key_code, latin)) in letters.into_iter().zip(LATIN_KEYS) {
+                let expected = if typed == "\u{7}" {
+                    vec![format!("ctrl-{latin}")]
+                } else {
+                    vec![format!("ctrl-{typed}"), format!("ctrl-{latin}")]
+                };
+                assert_eq!(
+                    keystrokes(&press(key_code, typed, ctrl)),
+                    expected,
+                    "{layout} Ctrl+{latin}"
+                );
+            }
+        }
+        for (typed, lower) in [("Е", "е"), ("Τ", "τ"), ("\u{FEF9}", "\u{FEF9}")] {
+            assert_eq!(
+                keystrokes(&press(0x54, typed, ctrl | Modifiers::SHIFT)),
+                [format!("ctrl-shift-{lower}"), "ctrl-shift-t".to_owned()]
+            );
+        }
+        assert_eq!(
+            keystrokes(&press(0x54, "\u{14}", ctrl | Modifiers::SHIFT)),
+            ["ctrl-shift-t"],
+            "Hebrew types a Latin T with Shift, which Chromium masks under Control"
+        );
+    }
+
+    #[test]
+    fn digits_and_symbols_outside_latin_read_as_their_key_too() {
+        let ctrl = Modifiers::CONTROL;
+        assert_eq!(
+            keystrokes(&press(0xBC, "б", ctrl)),
+            ["ctrl-б", "ctrl-,"],
+            "Russian types a letter on the comma key"
+        );
+        assert_eq!(
+            keystrokes(&press(0x31, "۱", ctrl)),
+            ["ctrl-۱", "ctrl-1"],
+            "Persian types its own digits"
+        );
+        assert_eq!(
+            keystrokes(&press(0x49, "÷", ctrl | Modifiers::SHIFT)),
+            ["ctrl-shift-÷", "ctrl-÷", "ctrl-shift-i"],
+            "Arabic types a division sign with Shift+I"
+        );
+    }
+
+    #[test]
+    fn latin_layouts_and_alt_gr_text_never_fall_back_to_the_key_position() {
+        let ctrl = Modifiers::CONTROL;
+        for (layout, key_code, typed) in [
+            ("AZERTY", 0x41, "a"),
+            ("AZERTY", 0x32, "é"),
+            ("AZERTY", 0xC0, "ù"),
+            ("AZERTY", 0xDE, "²"),
+            ("QWERTZ", 0x59, "y"),
+            ("QWERTZ", 0xBA, "ü"),
+            ("Swiss", 0xBF, "§"),
+            ("Dvorak", 0x54, "t"),
+            ("Norwegian", 0xC0, "ø"),
+            ("Bépo", 0x57, "é"),
+            ("Vietnamese", 0xDB, "ư"),
+            ("Azerbaijani", 0xDE, "ə"),
+        ] {
+            assert_eq!(
+                keystrokes(&press(key_code, typed, ctrl)),
+                [format!("ctrl-{typed}")],
+                "{layout}"
+            );
+        }
+        for (key_code, typed) in [(0x45, "€"), (0x51, "@"), (0x41, "ą"), (0x38, "₽")] {
+            assert_eq!(
+                keystrokes(&press(key_code, typed, ctrl | Modifiers::OPTION)),
+                [format!("ctrl-alt-{typed}")]
+            );
+            assert!(keystrokes(&press(key_code, typed, Modifiers::NONE)).is_empty());
+        }
+    }
+
+    fn page_command(
+        platform: ardia_state::shortcuts::Platform,
+        state: &ardia_state::BrowserState,
+        event: &KeyEvent,
+    ) -> Option<String> {
+        ardia_ui::keybindings::page_command_for_keys_on(
+            platform,
+            state,
+            &keystrokes(event),
+            false,
+            ardia_ui::keybindings::PageKeyReach::Unhandled,
+        )
+    }
+
+    #[test]
+    fn non_latin_layouts_run_the_same_page_commands_as_latin_ones() {
+        use ardia_state::shortcuts::Platform;
+        let ctrl = Modifiers::CONTROL;
+        let commands = [
+            "newTab",
+            "focusCommandBar",
+            "closeTab",
+            "findInPage",
+            "reload",
+        ];
+        let mut state = ardia_state::BrowserState::default();
+        for platform in [Platform::Linux, Platform::Windows] {
+            for (layout, letters) in NON_LATIN_LETTERS {
+                for ((typed, (key_code, _)), id) in
+                    letters.into_iter().zip(LATIN_KEYS).zip(commands)
+                {
+                    let event = press(key_code, typed, ctrl);
+                    assert_eq!(
+                        page_command(platform, &state, &event).as_deref(),
+                        Some(id),
+                        "{layout} on {platform:?}"
+                    );
+                }
+            }
+            for (key_code, typed, modifiers, id) in [
+                (0x54, "Е", ctrl | Modifiers::SHIFT, "reopenClosedTab"),
+                (0x49, "÷", ctrl | Modifiers::SHIFT, "devTools"),
+                (0xBC, "б", ctrl, "openSettings"),
+            ] {
+                let event = press(key_code, typed, modifiers);
+                assert_eq!(page_command(platform, &state, &event).as_deref(), Some(id));
+            }
+        }
+        std::sync::Arc::make_mut(&mut state.settings)
+            .shortcuts
+            .insert(
+                "downloads".to_owned(),
+                vec!["е".to_owned(), "command".to_owned()],
+            );
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert_eq!(
+                page_command(platform, &state, &press(0x54, "е", ctrl)).as_deref(),
+                Some("downloads"),
+                "a shortcut bound to the Cyrillic letter wins on {platform:?}"
+            );
+        }
     }
 
     #[test]
