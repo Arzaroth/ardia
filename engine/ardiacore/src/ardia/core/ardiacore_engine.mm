@@ -20,6 +20,7 @@
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
+#include "chrome/browser/ardia/ac_save_question.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -209,6 +210,7 @@ void OnEngineStarted() {
   }
   ardia::StartTabHistoryCleaner();
   ardia::InstallCliTabInterceptors();
+  ardia::InstallSaveQuestion();
   InstallPermissionPrompts();
   StartMediaCaptureObserver();
   InstallExternalAppPrompts();

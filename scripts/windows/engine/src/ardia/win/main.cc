@@ -853,7 +853,7 @@ void RelaunchIntoWebUIProfile() {
 
 void InstallWinAgentHooks() {
   ardia::InstallCliTabInterceptors();
-  ardia::InstallSaveQuestionWindows();
+  ardia::InstallSaveQuestion();
   ardia::InstallCliVisibleTabs();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
