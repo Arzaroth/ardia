@@ -144,10 +144,10 @@ impl BrowserWindowView {
             .find(|(panel, _)| panel.popover == Popover::Zoom);
         if let Some((panel, _)) = zoom.filter(|_| chrome.active.is_some()) {
             let anchor = crate::site::render::toolbar_button_anchor(chrome, &panel.popover);
-            let page = self.site_panel_page(chrome, page, &panel.popover, &panel.owner, anchor);
+            let column = self.site_panel_column(chrome, page, &panel.popover, &panel.owner, anchor);
             claims.push(StageClaim {
                 key: StageKey::Zoom,
-                rect: crate::site::render::zoom_rect(chrome, page, sources.sidebar_toggle),
+                rect: crate::site::render::zoom_rect(chrome, column.page, sources.sidebar_toggle),
             });
         }
         claims.extend(sources.handoffs.iter().map(|(tab, card)| {
