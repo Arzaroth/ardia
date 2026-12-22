@@ -25,6 +25,9 @@ pub enum ShellEffect {
         window: WindowId,
         token: String,
     },
+    RequestAttention {
+        window: WindowId,
+    },
     DockReopened,
     ActivateNotification {
         window: WindowId,

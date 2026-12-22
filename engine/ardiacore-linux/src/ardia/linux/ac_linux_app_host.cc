@@ -242,6 +242,7 @@ using AppExtensionView = ardia::desktop::DesktopExtensionView;
 using AppExtensionViewKind = ardia::desktop::DesktopExtensionViewKind;
 using linux_app::AppLifecycle;
 using linux_app::AppPhase;
+using linux_app::AnotherProgramHasX11Keyboard;
 using linux_app::AsksAppForPageShortcut;
 using linux_app::AttachedWindows;
 using linux_app::ClearX11WindowShape;
@@ -299,7 +300,6 @@ using linux_app::X11WindowExists;
 using linux_app::X11WindowGeometry;
 using linux_app::X11WindowIsChildOf;
 using linux_app::X11WindowIsDescendantOf;
-using linux_app::X11WindowIsOnScreen;
 using linux_app::X11WindowOf;
 using linux_app::X11WindowOfNative;
 
@@ -1199,11 +1199,29 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return false;
   }
 
-  bool AsksOnScreen(Browser* browser, content::WebContents* contents) const {
+  bool AnotherProgramHasTheKeyboard() const {
+    for (const uint64_t window : attached_windows_.Snapshot()) {
+      if (window != 0 && window <= 0xFFFFFFFFu) {
+        return AnotherProgramHasX11Keyboard(static_cast<uint32_t>(window));
+      }
+    }
+    return false;
+  }
+
+  bool WindowHasTheKeyboard(uint64_t window) const {
+    const uint32_t focused = FocusedX11Window();
+    const uint32_t parent = static_cast<uint32_t>(window);
+    return focused != 0 &&
+           (focused == parent || X11WindowIsDescendantOf(focused, parent));
+  }
+
+  bool AsksWithoutRaising(uint64_t window,
+                          content::WebContents* contents) const {
     javascript_dialogs::AppModalDialogController* question =
         javascript_dialogs::AppModalDialogQueue::GetInstance()->active_dialog();
     return question && question->web_contents() == contents &&
-           IsRunningOnX11() && X11WindowIsOnScreen(X11WindowOf(browser));
+           IsRunningOnX11() &&
+           (AnotherProgramHasTheKeyboard() || WindowHasTheKeyboard(window));
   }
 
   bool PresentsHostedPage(BrowserWindowInterface* window, bool activate) {
@@ -1226,7 +1244,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
                            .Set("event", "activation")
                            .Set("key", observer->key())
                            .Set("reason", pip ? "pictureInPicture"
-                                          : AsksOnScreen(browser, active)
+                                          : AsksWithoutRaising(hosted.parent, active)
                                               ? "leave"
                                               : "page"));
       }
@@ -1359,10 +1377,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (hosted == hosted_.end() || !IsRunningOnX11() || BackgroundInstance()) {
       return;
     }
-    const uint32_t focused = FocusedX11Window();
-    const uint32_t parent = static_cast<uint32_t>(hosted->second.parent);
-    if (focused != 0 &&
-        (focused == parent || X11WindowIsDescendantOf(focused, parent))) {
+    if (WindowHasTheKeyboard(hosted->second.parent)) {
       FocusX11PageWindow(X11WindowOf(hosted->first));
     }
   }
@@ -2760,7 +2775,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
                            weak_factory_.GetWeakPtr(), hosted->second.shown,
                            hosted->second.focus_generation));
       }
-    } else if (page_xid != 0 && !BackgroundInstance()) {
+    } else if (page_xid != 0 && !BackgroundInstance() &&
+               !AnotherProgramHasTheKeyboard()) {
       FocusX11PageWindow(page_xid);
     }
   }
