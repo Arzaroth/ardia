@@ -44,7 +44,7 @@ fn open_little(
         })
         .expect("Little Ardia opens");
     cx.update(|cx| {
-        crate::window_roles::mark_browser_window(handle, window, WindowKind::LittleArdia, cx)
+        crate::window_roles::mark_browser_window(handle, window, WindowKind::LittleArdia, true, cx)
     });
     settle(app, cx);
     handle
