@@ -49,7 +49,7 @@ crates/ardia-app/src/idle_profiles/folders.rs::dir_identity_match canonicalize*2
 crates/ardia-app/src/import/discovery.rs::firefox_profiles is_dir lists and reads the other browser's profiles before the import worker starts (#13501)
 crates/ardia-app/src/import/discovery.rs::inside_root canonicalize*2 lists and reads the other browser's profiles before the import worker starts (#13501)
 crates/ardia-app/src/import/paths.rs::resolves_inside canonicalize lists and reads the other browser's profiles before the import worker starts (#13501)
-crates/ardia-app/src/import/paths.rs::windows_package_folder canonicalize*2+is_dir*2+read_dir lists and reads the other browser's profiles before the import worker starts (#13501)
+crates/ardia-app/src/import/paths.rs::windows_package_folder canonicalize*2+is_dir*2+read_dir+symlink_metadata lists and reads the other browser's profiles before the import worker starts (#13501)
 crates/ardia-app/src/installed_apps/shims.rs::modified_at metadata lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
 crates/ardia-app/src/installed_apps/shims.rs::read_app_shim_profiles read_to_string lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
 crates/ardia-app/src/installed_apps/shims.rs::read_shim_plist read_to_string lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
@@ -69,6 +69,7 @@ crates/ardia-app/src/menu_test.rs::confirm_answer_titled read_to_string+remove_f
 crates/ardia-app/src/menu_test.rs::prompt_answer read_to_string+remove_file+rename+write the scripted prompt answer file exists only in scratch test instances that set the appDialog test key
 crates/ardia-app/src/middle_click_autoscroll.rs::remember metadata+remove_file+write one marker file, when the person changes the setting (#13501)
 crates/ardia-app/src/native_ui/shell/helpers.rs::reap_held wait a false match: reap_later runs this closure on its own thread
+crates/ardia-app/src/native_ui/shell/unix.rs::open_folder_with block_on+wait*2 a false match: runs in the closure reveal_with hands to its own thread
 crates/ardia-app/src/native_ui/shell/unix.rs::safe_step_chain symlink_metadata checks that the system's own open tool is safe to run (#13501)
 crates/ardia-app/src/native_ui/shell/unix.rs::safe_tool_file_under canonicalize+metadata+symlink_metadata checks that the system's own open tool is safe to run (#13501)
 crates/ardia-app/src/native_ui/shell/unix.rs::safe_tool_folder_under canonicalize+metadata checks that the system's own open tool is safe to run (#13501)
