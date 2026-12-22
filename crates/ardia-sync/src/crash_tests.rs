@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use zeroize::Zeroizing;
 
 use super::adapters::pinned::PIN_TAB;
-use super::choices::{SyncChoice, write_choices_on};
+use super::choices::{KEPT_WITHOUT_ITS_KEY, SyncChoice, write_choices_on};
 use super::keys::{FileKeyStore, KeyStore};
 use super::outside::EngineOutside;
 use super::rebase_tests::{
@@ -944,6 +944,55 @@ fn stop_races_unconfirmed_flushes_and_stubborn_keys() {
     let second = second.lock().take().unwrap().join().unwrap();
     rig.disk.fail(false);
     assert!(first.is_err() && e.enabled() && second.is_err());
+}
+
+fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(contents(&path));
+        } else if entry.file_name() != store::codec::LOCK {
+            files.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    files
+}
+
+#[test]
+fn deleting_without_the_key_changes_nothing_until_the_phrase_brings_it_back() {
+    let rig = Rig::started("keyless-delete");
+    let (chain, words) = (rig.chain_in(rig.folder.path()), rig.m.words());
+    let without_its_key = Err(KEPT_WITHOUT_ITS_KEY.to_owned());
+    fs::remove_file(rig.key()).unwrap();
+    assert_eq!(rig.m.engine.stop_checked(true), without_its_key);
+    assert!(rig.m.engine.enabled() && chain.exists());
+    rig.m.engine.shutdown();
+
+    let locked = rig.reopen(fresh_store("keyless-delete-2"));
+    assert_eq!(locked.status().state, SyncState::Locked);
+    let before = [rig.folder.path(), rig.dir()].map(contents);
+    assert_eq!(locked.stop_checked(true), without_its_key);
+    assert!(locked.enabled() && locked.status().state == SyncState::Locked);
+    assert_eq!([rig.folder.path(), rig.dir()].map(contents), before);
+
+    locked
+        .enter_phrase(&pstr(rig.folder.path()), &words)
+        .unwrap();
+    assert_eq!(locked.stop_checked(true), Ok(()));
+    assert!(!locked.enabled() && !chain.exists());
+}
+
+#[test]
+fn stopping_without_deleting_needs_no_key() {
+    let rig = Rig::started("keyless-stop");
+    let chain = rig.chain_in(rig.folder.path());
+    fs::remove_file(rig.key()).unwrap();
+    rig.m.engine.shutdown();
+    let locked = rig.reopen(fresh_store("keyless-stop-2"));
+    assert_eq!(locked.status().state, SyncState::Locked);
+    assert_eq!(locked.stop_checked(false), Ok(()));
+    assert!(!locked.enabled() && chain.exists());
 }
 
 #[test]

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ardia_app::sync_engine::choices::DRIVE_CLEANUP_PENDING;
+use ardia_app::sync_engine::choices::{DRIVE_CLEANUP_PENDING, KEPT_WITHOUT_ITS_KEY};
 use ardia_app::sync_engine::phrase_entropy;
 use ardia_app::sync_engine::store::codec::LOCK;
 use ardia_app::sync_engine::store::migrate::current_doc;
@@ -491,7 +491,10 @@ fn deleting_the_data_without_its_key_fails_and_changes_nothing() {
     let app = paused_start(dir.path());
     let before = [folder.path(), &store_root(dir.path())].map(contents);
     let refused = answer(&app, SyncAction::Stop { delete_data: true });
-    assert!(matches!(refused, SyncAnswer::Failed(_)), "{refused:?}");
+    assert!(
+        matches!(&refused, SyncAnswer::Failed(why) if why == KEPT_WITHOUT_ITS_KEY),
+        "{refused:?}"
+    );
     assert_eq!(app.sync_status().engine.state, SyncState::Paused);
     app.begin_shutdown();
     let after = [folder.path(), &store_root(dir.path())].map(contents);

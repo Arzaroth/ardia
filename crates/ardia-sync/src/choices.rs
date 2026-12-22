@@ -45,12 +45,31 @@ pub struct WriteChoices {
 pub const DRIVE_CLEANUP_PENDING: &str =
     "Sync is off. Google Drive cleanup is pending. Retry it in Settings.";
 
+pub const KEPT_WITHOUT_ITS_KEY: &str =
+    "The synced data wasn't deleted, because Ardia couldn't find its sync key.";
+
 pub fn has_its_key(key_store: &dyn super::keys::KeyStore, data_dir: &Path) -> bool {
     super::store::migrate::current_doc(&super::store::RealFs, data_dir)
         .ok()
         .flatten()
-        .and_then(|doc| key_store.load(&doc.device_id?))
+        .is_some_and(|doc| key_is_stored(key_store, doc.device_id))
+}
+
+fn key_is_stored(key_store: &dyn super::keys::KeyStore, device: Option<String>) -> bool {
+    device
+        .and_then(|device| key_store.load(&device))
         .is_some_and(|key| key.len() == super::keys::ENTROPY_BYTES)
+}
+
+impl super::SyncEngine {
+    pub fn stop_checked(&self, delete_data: bool) -> Result<(), String> {
+        let device = self.doc.lock().device_id.clone();
+        if delete_data && self.enabled() && !key_is_stored(self.key_store.as_ref(), device) {
+            log::warn!("[sync] the sync data can't be deleted without its key, so nothing changed");
+            return Err(KEPT_WITHOUT_ITS_KEY.to_owned());
+        }
+        self.turn_off(delete_data)
+    }
 }
 
 fn turned_off(doc: &mut ardia_state::sync::SyncDoc) -> ardia_state::sync::SyncDoc {

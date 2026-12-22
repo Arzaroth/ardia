@@ -2168,7 +2168,7 @@ impl SyncEngine {
         }
     }
 
-    pub fn stop_checked(&self, delete_data: bool) -> Result<(), String> {
+    fn turn_off(&self, delete_data: bool) -> Result<(), String> {
         if !self.enabled() {
             return self.confirm_saved();
         }

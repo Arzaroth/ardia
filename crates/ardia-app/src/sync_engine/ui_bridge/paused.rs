@@ -1,7 +1,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use ardia_sync::choices::{DRIVE_CLEANUP_PENDING, has_its_key};
+use ardia_sync::choices::{DRIVE_CLEANUP_PENDING, KEPT_WITHOUT_ITS_KEY, has_its_key};
 use ardia_ui::host_data::{HostTopics, SyncFolderState, SyncStatus};
 use ardia_ui::sync_api::{
     FolderInfo, NOT_SYNCING, PAUSED_AFTER_CRASHES, SyncAction, SyncAnswer, SyncReply, SyncState,
@@ -261,7 +261,7 @@ fn finds_the_key(coordinator: &AppCoordinator) -> bool {
 fn stop_while_paused(coordinator: &AppCoordinator, delete_data: bool) -> SyncAnswer {
     if delete_data && !finds_the_key(coordinator) {
         log::warn!("[sync] the sync data can't be deleted without its key, so nothing changed");
-        return SyncAnswer::Failed("Sync couldn't be turned off.".to_owned());
+        return SyncAnswer::Failed(KEPT_WITHOUT_ITS_KEY.to_owned());
     }
     let drain_save = coordinator.bridge.lock().sync_init.drain_save.clone();
     let saved = {
