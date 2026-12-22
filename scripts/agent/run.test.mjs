@@ -26,7 +26,7 @@ mkdirSync(join(repo, "scripts", "agent"), { recursive: true });
 mkdirSync(join(repo, "crates", "ardia-ui", "src"), { recursive: true });
 mkdirSync(bin);
 mkdirSync(locks);
-for (const name of ["run", "locked", "ci-status", "warm-main", "warm-main-lib.mjs", "build-folders", "build-folders-lib.mjs", "disk-guard.mjs", "free-space.mjs"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
+for (const name of ["run", "locked", "ci-status", "warm-main", "warm-main-lib.mjs", "build-folders", "build-folders-lib.mjs", "reclaim-lib.mjs", "disk-guard.mjs", "free-space.mjs"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
 copyFileSync(join(here, "..", "gpui-checks.sh"), join(repo, "scripts", "gpui-checks.sh"));
 writeFileSync(join(repo, "scripts", "agent", "pick-host"), `#!/bin/bash\necho "$PICK_HOSTS" >> "${pickLog}"\necho "\${FAKE_PICK:-localhost}"\n`);
 chmodSync(join(repo, "scripts", "agent", "pick-host"), 0o755);

@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { withKernelLock } from "../lib/worktree-deps.mjs";
+import { RECORD, idleHoursFrom, movedByReclaim, reclaimFolders, setAsideWhenIdle } from "./reclaim-lib.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "reclaim-")));
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+process.env.AC_LOCK_ROOT = path.join(root, "locks");
+fs.mkdirSync(process.env.AC_LOCK_ROOT);
+const skip = process.platform !== "darwin" && "needs lsof and lockf";
+const HOUR = 3_600_000;
+const later = () => Date.now() + 7 * HOUR;
+let serial = 0;
+const fresh = () => path.join(root, `home-${serial++}`);
+const write = (file, text = "x") => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+};
+const remote = (home, name = "wt") => path.join(home, "ardia-remote", "target", name);
+const slotFolder = (home) => path.join(home, "ardia", "target", "agent-run-cargo-build-1");
+function cargoTarget(dir) {
+  write(path.join(dir, "CACHEDIR.TAG"));
+  write(path.join(dir, "debug", ".cargo-lock"), "");
+  write(path.join(dir, "debug", "build", "ui", "out"));
+  return dir;
+}
+const reclaim = (home, options = {}) => reclaimFolders({ home, now: later, open: () => [], log: () => {}, ...options });
+const exists = (dir) => fs.existsSync(dir);
+
+test("an idle cargo target goes, from a slot or a remote copy; everything else beside it stays", { skip }, () => {
+  const home = fresh();
+  const idle = [cargoTarget(remote(home)), cargoTarget(slotFolder(home))];
+  const kept = [cargoTarget(path.join(home, "ardia", "target", "warm-main")), remote(home, "notes")];
+  write(path.join(kept[1], "plan.md"));
+  assert.deepEqual(reclaim(home, { now: Date.now }).removed, [], "used within the limit");
+  assert.deepEqual(reclaim(home).removed.sort(), idle.sort());
+  assert.deepEqual([...idle, ...kept].map(exists), [false, false, true, true]);
+});
+
+test("a folder named like a leftover is kept and named unless it is a cargo target that a reclaim moved", { skip }, () => {
+  const home = fresh();
+  const aside = remote(home, ".reclaiming-999991-wt");
+  const refused = (why) => {
+    const lines = [];
+    const result = reclaim(home, { alive: () => false, log: (line) => lines.push(line) });
+    assert.deepEqual([result.removed, exists(aside)], [[], true], why);
+    assert.match(lines.join("\n"), /kept .+\.reclaiming-999991-wt: nothing in it shows that a reclaim moved it here/, why);
+  };
+  write(path.join(aside, "thesis.md"));
+  refused("no cargo target");
+  cargoTarget(aside);
+  refused("no record");
+  const { dev, ino } = fs.lstatSync(aside);
+  const record = { from: remote(home), to: aside, dev, ino };
+  for (const [why, wrong] of [["another source", { from: remote(home, "other") }], ["another destination", { to: remote(home) }], ["a copy", { ino: ino + 1 }]]) {
+    write(path.join(aside, RECORD), JSON.stringify({ ...record, ...wrong }));
+    refused(why);
+  }
+  write(path.join(aside, RECORD), JSON.stringify(record));
+  fs.rmSync(path.join(aside, "CACHEDIR.TAG"));
+  refused("a record but no cargo target");
+});
+
+test("what a killed reclaim really moved goes next time, but not while that reclaim runs", { skip }, () => {
+  const home = fresh();
+  const aside = remote(home, ".reclaiming-999991-wt");
+  setAsideWhenIdle({ from: cargoTarget(remote(home)), to: aside, usedBeforeMs: later() }, { open: () => [] });
+  assert.equal(movedByReclaim(aside), true);
+  assert.deepEqual([reclaim(home, { alive: () => true }).removed, exists(aside)], [[], true]);
+  assert.deepEqual([reclaim(home, { alive: () => false }).removed, exists(aside)], [[remote(home)], false]);
+});
+
+test("a build that finishes after the listing keeps its folder, whether or not a slot guards it", { skip }, () => {
+  for (const place of [remote, slotFolder]) {
+    const home = fresh();
+    const dir = cargoTarget(place(home));
+    let listed = false;
+    const now = () => {
+      if (listed) {
+        write(path.join(dir, ".ardia-last-used"), "");
+        fs.utimesSync(path.join(dir, ".ardia-last-used"), new Date(later()), new Date(later()));
+      }
+      listed = true;
+      return later();
+    };
+    const result = reclaim(home, { now });
+    assert.equal(result.kept.length, 1, "it was listed as idle and refused at the move");
+    assert.deepEqual([result.removed, exists(dir), exists(path.join(dir, RECORD))], [[], true, false]);
+  }
+});
+
+test("a taken slot, a held cargo lock and a lock that can't be opened each keep one folder and let the rest go", { skip: skip || (process.getuid() === 0 && "root can't be refused") }, () => {
+  const home = fresh();
+  const [held, refused, free] = ["held", "refused", "free"].map((name) => cargoTarget(remote(home, name)));
+  const slot = cargoTarget(slotFolder(home));
+  fs.chmodSync(path.join(refused, "debug", ".cargo-lock"), 0o400);
+  const ready = path.join(home, "ready");
+  const script = `import { reclaimFolders } from ${JSON.stringify(path.join(here, "reclaim-lib.mjs"))}; console.log(JSON.stringify(reclaimFolders({ home: ${JSON.stringify(home)}, now: () => Date.now() + ${7 * HOUR}, open: () => [], log: () => {} })));`;
+  write(ready, script);
+  const run = withKernelLock(path.join(held, "debug", ".cargo-lock"), () =>
+    spawnSync(path.join(here, "locked"), ["cargo-build-1", "--wait", "0", "--", "env", "-u", "AC_LOCKED_HELD", process.execPath, "--input-type=module", "-e", script], { encoding: "utf8" }),
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.deepEqual(result.removed, [free]);
+  assert.deepEqual([held, refused, slot].map(exists), [true, true, true]);
+  assert.equal(result.kept.length, 3);
+});
+
+test("a folder opened after it was moved is put back without its record", { skip }, () => {
+  const home = fresh();
+  const dir = cargoTarget(remote(home));
+  const open = () => fs.readdirSync(path.dirname(dir)).filter((name) => name.startsWith(".reclaiming-")).map((name) => path.join(path.dirname(dir), name, "debug", "lib"));
+  assert.deepEqual(reclaim(home, { open }).removed, []);
+  assert.deepEqual(fs.readdirSync(path.dirname(dir)), ["wt"]);
+  assert.equal(exists(path.join(dir, RECORD)), false);
+});
+
+test("the idle limit is 6 h, never under 3, and 0 in the environment turns the sweep off", () => {
+  assert.deepEqual([idleHoursFrom({}), idleHoursFrom({ ARDIA_BUILD_FOLDER_IDLE_HOURS: "0" }), idleHoursFrom({}, "12")], [6, 0, 12]);
+  for (const hours of ["0", "1", "soon"]) assert.throws(() => idleHoursFrom({}, hours), RangeError);
+});
+
+test("the last-used marker goes into a target with files, and an empty one stays empty so it can still be seeded", () => {
+  const home = fresh();
+  const [empty, used] = [path.join(home, "empty"), cargoTarget(path.join(home, "used"))];
+  fs.mkdirSync(empty);
+  write(path.join(home, "repo", "Cargo.toml"));
+  spawnSync("git", ["init", "-q", path.join(home, "repo")]);
+  for (const target of [empty, used]) {
+    const result = spawnSync("bash", ["-c", '. "$1" && ardia_warm_prepare "$2"', "bash", path.join(here, "..", "lib", "warm-seed.sh"), target], { cwd: path.join(home, "repo"), env: { ...process.env, ARDIA_WARM_ROOT: path.join(home, "none") }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual(fs.readdirSync(empty), []);
+  assert.equal(exists(path.join(used, ".ardia-last-used")), true);
+});

@@ -28,6 +28,7 @@ import {
   moveTree,
   readMeta,
   reapOrphans,
+  recordTemporary,
   runtimeShadersNeeded,
   seedTarget,
   syncWarm,
@@ -529,13 +530,12 @@ const originMain = spawnSync("git", ["-C", here, "rev-parse", "--verify", "--qui
 test("--sync run by absolute path from a folder outside Git finds the checkout from the script's own folder", { skip: (originMain.status !== 0 && "needs origin/main") || (!canLock && "needs lockf or flock") }, () => {
   const base = fresh("outside");
   const env = envFor(base);
-  makeSnapshot(env.ARDIA_WARM_ROOT, "test", { sha: originMain.stdout.trim() });
   const outside = fs.mkdtempSync(path.join(tmpdir(), "warm-outside-"));
   try {
     assert.notEqual(spawnSync("git", ["-C", outside, "rev-parse", "--git-dir"]).status, 0, "the folder is outside any checkout");
-    const run = spawnSync(process.execPath, [cli, "--sync", "--no-fetch", "--profiles", "test"], { cwd: outside, env, encoding: "utf8", timeout: 60_000 });
+    const run = spawnSync(process.execPath, [cli, "--sync", "--no-fetch", "--profiles", "test", "--min-free-gb", "1000000000"], { cwd: outside, env, encoding: "utf8", timeout: 60_000 });
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /test already match origin\/main/);
+    assert.match(run.stdout, /skipping test: .+ below the 1000000000 GiB headroom/, "it got as far as reading free space, so it found the checkout, and it can never start a build");
   } finally {
     fs.rmSync(outside, { recursive: true, force: true });
   }
@@ -866,6 +866,7 @@ test("sync removes staging folders of dead syncs before it measures free space, 
   const dead = [".test.building-999991", ".release.building-999992", ".app-999993", "test.old-999994-0a1b2c3d"];
   const live = [".kani.building-4242", ".app-4242"];
   for (const name of [...dead, ...live]) write(path.join(warm, name, "debug", "deps", "big.rlib"), "x".repeat(1024));
+  for (const name of [...dead, ...live]) recordTemporary(path.join(warm, name));
   write(path.join(warm, ".test.building-notapid", "keep"), "keep");
   let seenAtProbe = null;
   const { env, result, logs } = lowDiskSync(base, {
@@ -878,7 +879,7 @@ test("sync removes staging folders of dead syncs before it measures free space, 
   });
   assert.equal(env.ARDIA_WARM_ROOT, warm);
   assert.ok(result.lowDisk, "still too little room after the cleanup");
-  assert.deepEqual(seenAtProbe, [".app-4242", ".kani.building-4242", ".test.building-notapid", "test"], "dead syncs' folders are gone before free space is read");
+  assert.deepEqual(seenAtProbe, [".app-4242", ".kani.building-4242", ".temporary", ".test.building-notapid", "test"], "dead syncs' folders are gone before free space is read");
   assert.ok(logs[0].startsWith("warm-main: removed 4 leftover build folder(s) of dead syncs"), logs.join("\n"));
   assert.deepEqual(reapOrphans({ root: path.join(base, "missing"), log: quiet }), []);
   assert.deepEqual(reapOrphans({ root: warm, alive: () => false, self: 4242, log: quiet }), [], "a sync never removes its own folders");
@@ -982,8 +983,11 @@ test("a second --sync exits 0 and touches nothing while one holds the lock", { s
 
 test("a snapshot whose swap a killed sync left halfway is put back, not deleted", () => {
   const warm = path.join(fresh("half-swap"), "warm");
-  fs.renameSync(makeSnapshot(warm, "test"), path.join(warm, "test.old-999991-0a1b2c3d"));
+  const old = path.join(warm, "test.old-999991-0a1b2c3d");
+  recordTemporary(old, { moving: makeSnapshot(warm, "test") });
+  fs.renameSync(path.join(warm, "test"), old);
   write(path.join(warm, ".test.building-999991", "half"), "x");
+  recordTemporary(path.join(warm, ".test.building-999991"));
   assert.deepEqual(reapOrphans({ root: warm, alive: () => false, log: quiet }), [".test.building-999991"]);
   assert.equal(readMeta(path.join(warm, "test")).sha, SHA);
 });
@@ -1053,4 +1057,31 @@ test("a stamp that can't be written fails the sync and names the snapshot and ap
   } finally {
     fs.rmSync = remove;
   }
+});
+
+test("a folder that only looks like a dead sync's leftover is kept and named", () => {
+  const warm = path.join(fresh("lookalike"), "warm");
+  const names = [".test.building-999991", ".app-999992", "test.old-999993-0a1b2c3d"];
+  for (const name of names) write(path.join(warm, name, "thesis.md"), "mine");
+  recordTemporary(path.join(warm, names[2]), { moving: path.join(warm, names[0]) });
+  const lines = [];
+  assert.deepEqual(reapOrphans({ root: warm, alive: () => false, log: (line) => lines.push(line) }), []);
+  for (const name of names) {
+    assert.equal(fs.readFileSync(path.join(warm, name, "thesis.md"), "utf8"), "mine");
+    assert.ok(lines.some((line) => line.includes(`kept ${path.join(warm, name)}: no record`)), name);
+  }
+  recordTemporary(path.join(warm, names[0]));
+  assert.deepEqual(reapOrphans({ root: warm, alive: () => false, log: quiet }), [names[0]]);
+  assert.deepEqual(fs.readdirSync(path.join(warm, ".temporary")), [`${names[2]}.json`]);
+});
+
+test("a sync won't build over a folder it didn't make, and leaves no record behind when it ends", { skip: !onMac && "APFS clones need macOS" }, () => {
+  const { env, sync } = guardedSync(fresh("not-ours"), { command: ["true"] });
+  const staging = path.join(env.ARDIA_WARM_ROOT, `.test.building-${process.pid}`);
+  write(path.join(staging, "thesis.md"), "mine");
+  assert.throws(sync, /exists and no sync made it/);
+  assert.equal(fs.readFileSync(path.join(staging, "thesis.md"), "utf8"), "mine");
+  fs.rmSync(staging, { recursive: true });
+  assert.deepEqual(sync().built, ["test"]);
+  assert.deepEqual(fs.readdirSync(env.ARDIA_WARM_ROOT), ["test"]);
 });

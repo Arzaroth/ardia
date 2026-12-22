@@ -36,7 +36,8 @@
 //             checks again before each profile. While a build runs, scripts/agent/disk-guard.mjs reads free space every
 //             second: below --floor-gb GiB (ARDIA_WARM_FLOOR_GB, default 20; 0 turns it off) it stops the build, removes the
 //             staging folder, leaves the current snapshot alone and exits 0. It does the same when the sync itself is
-//             killed. A second sync exits 0 while one runs. Before publishing a snapshot it deletes the debug objects that
+//             killed. A second sync exits 0 while one runs. Before reading free space it deletes idle agent build
+//             folders (scripts/agent/build-folders --reclaim). Before publishing a snapshot it deletes the debug objects that
 //             earlier builds left in it (scripts/agent/build-folders --prune). Once a build has passed, a failure to
 //             publish is an error that names what already changed.
 // --app-path  prints main.app and exits 0 when its stamp matches --sha (default origin/main), else exits 1.
@@ -62,6 +63,7 @@ import {
   syncWarm,
   warmPaths,
 } from "./warm-main-lib.mjs";
+import { idleHoursFrom, reclaimFolders } from "./reclaim-lib.mjs";
 import { LockHeldError, withKernelLock } from "../lib/worktree-deps.mjs";
 
 const self = fileURLToPath(import.meta.url);
@@ -95,7 +97,11 @@ export function runCli(argv = process.argv.slice(2)) {
   if (options.command === "sync") {
     const { root } = warmPaths();
     mkdirSync(root, { recursive: true });
-    const sync = () => syncWarm({ repo, profiles: options.profiles, app: options.app, fetch: options.fetch, minFreeGiB: options.minFreeGiB, floorGiB: options.floorGiB });
+    const reclaim = () => {
+      const idleHours = idleHoursFrom();
+      if (idleHours) reclaimFolders({ idleHours });
+    };
+    const sync = () => syncWarm({ repo, profiles: options.profiles, app: options.app, fetch: options.fetch, minFreeGiB: options.minFreeGiB, floorGiB: options.floorGiB, reclaim });
     try {
       withKernelLock(join(root, ".sync.lock"), sync, { waitSeconds: 0 });
     } catch (error) {

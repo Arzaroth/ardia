@@ -6,9 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describePrune, pruneStaleObjects, usablePython } from "./build-folders-lib.mjs";
 import { LOW_DISK_STATUS } from "./disk-guard.mjs";
-import { freeBytesOn, nearestExisting } from "./free-space.mjs";
+import { freeBytesOn, nearestExisting, processAlive } from "./free-space.mjs";
 
-export { freeBytesOn };
+export { freeBytesOn, processAlive };
 
 export const PROFILES = ["test", "release", "kani"];
 export const META = ".warm-main.json";
@@ -457,18 +457,21 @@ function writeMetaFiles(dir, meta, sources, relocated) {
   fs.writeFileSync(path.join(dir, META), `${JSON.stringify(meta, null, 2)}\n`);
 }
 
-function swapInto(staging, final, { rename = fs.renameSync, swapped = () => {} } = {}) {
+function swapInto(staging, final, { rename = fs.renameSync, swapped = () => {}, record = false } = {}) {
   const old = `${final}.old-${process.pid}-${randomBytes(4).toString("hex")}`;
   const replacing = Boolean(lstatOrNull(final));
+  if (replacing && record) recordTemporary(old, { moving: final });
   if (replacing) rename(final, old);
   try {
     rename(staging, final);
   } catch (error) {
     if (replacing) rename(old, final);
+    if (record) forgetTemporary(old);
     throw error;
   }
   swapped();
   fs.rmSync(old, { recursive: true, force: true });
+  if (record) forgetTemporary(old);
 }
 
 export function parseMinFreeGiB(value, source) {
@@ -490,16 +493,43 @@ export function floorGiBFrom(env = process.env, override = null) {
   return DEFAULT_FLOOR_GIB;
 }
 
-export function processAlive(pid) {
+const ORPHAN_PATTERNS = [/^\.(?:test|release|kani)\.building-(\d+)$/, /^\.app-(\d+)$/, /^(?:test|release|kani)\.old-(\d+)-[0-9a-f]+$/];
+
+const TEMPORARY = ".temporary";
+const temporaryRecord = (dir) => path.join(path.dirname(dir), TEMPORARY, `${path.basename(dir)}.json`);
+
+export function recordTemporary(dir, { moving = null } = {}) {
+  const { dev, ino } = moving ? fs.lstatSync(moving) : {};
+  fs.mkdirSync(path.join(path.dirname(dir), TEMPORARY), { recursive: true });
+  fs.writeFileSync(temporaryRecord(dir), JSON.stringify({ path: dir, dev, ino }));
+}
+
+export function madeBySync(dir) {
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
+    const record = JSON.parse(fs.readFileSync(temporaryRecord(dir), "utf8"));
+    const { dev, ino } = fs.lstatSync(dir);
+    return record.path === dir && (record.ino === undefined || (record.dev === dev && record.ino === ino));
+  } catch {
+    return false;
   }
 }
 
-const ORPHAN_PATTERNS = [/^\.(?:test|release|kani)\.building-(\d+)$/, /^\.app-(\d+)$/, /^(?:test|release|kani)\.old-(\d+)-[0-9a-f]+$/];
+function forgetTemporary(dir) {
+  const record = temporaryRecord(dir);
+  fs.rmSync(record, { force: true });
+  if (lstatOrNull(path.dirname(record)) && fs.readdirSync(path.dirname(record)).length === 0) fs.rmdirSync(path.dirname(record));
+}
+
+function removeTemporary(dir) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  forgetTemporary(dir);
+}
+
+function startTemporary(dir) {
+  if (lstatOrNull(dir) && !madeBySync(dir)) throw new Error(`${dir} exists and no sync made it; move it away`);
+  removeTemporary(dir);
+  recordTemporary(dir);
+}
 
 export function reapOrphans({ root, alive = processAlive, self = process.pid, log = console.log }) {
   let names = [];
@@ -512,13 +542,19 @@ export function reapOrphans({ root, alive = processAlive, self = process.pid, lo
   for (const name of names) {
     const pid = ORPHAN_PATTERNS.map((pattern) => name.match(pattern)).find(Boolean)?.slice(1).find(Boolean);
     if (!pid || Number(pid) === self || alive(Number(pid))) continue;
+    const dir = path.join(root, name);
+    if (!madeBySync(dir)) {
+      log(`warm-main: kept ${dir}: no record shows that a sync made it`);
+      continue;
+    }
     const profile = /^(\w+)\.old-/.exec(name)?.[1];
     if (profile && !lstatOrNull(path.join(root, profile)) && readMeta(path.join(root, name))) {
-      fs.renameSync(path.join(root, name), path.join(root, profile));
+      fs.renameSync(dir, path.join(root, profile));
+      forgetTemporary(dir);
       log(`warm-main: put the ${profile} snapshot back that a sync stopped halfway through swapping`);
       continue;
     }
-    fs.rmSync(path.join(root, name), { recursive: true, force: true });
+    removeTemporary(dir);
     reaped.push(name);
   }
   if (reaped.length) log(`warm-main: removed ${reaped.length} leftover build folder(s) of dead syncs from ${root}: ${reaped.join(", ")}`);
@@ -590,12 +626,18 @@ export function syncWarm({
   freeBytes = freeBytesOn,
   alive = processAlive,
   prune = pruneStaleObjects,
+  reclaim = () => {},
 }) {
   const paths = warmPaths(env, home);
   if (!repo) throw new Error("couldn't find the main checkout to sync from");
   const headroomGiB = minFreeGiBFrom(env, minFreeGiB);
   const floor = floorGiBFrom(env, floorGiB);
   reapOrphans({ root: paths.root, alive, log });
+  try {
+    reclaim();
+  } catch (error) {
+    log(`warm-main: idle build folders weren't checked: ${error.message}`);
+  }
   const cargoEnv = withCargoPath(env);
   if (fetch) run(["git", "-C", repo, "fetch", "--quiet", "origin", "main"], { cwd: repo, env: cargoEnv });
   const sha = resolveSha("origin/main", { cwd: repo });
@@ -635,7 +677,7 @@ export function syncWarm({
     if (short) return { sha, built: done, upToDate: false, lowDisk: short };
     const final = path.join(paths.root, profile);
     const staging = path.join(paths.root, `.${profile}.building-${process.pid}`);
-    fs.rmSync(staging, { recursive: true, force: true });
+    startTemporary(staging);
     if (lstatOrNull(final)) {
       const cloned = clone(final, staging);
       if (!cloned.ok) fs.rmSync(staging, { recursive: true, force: true });
@@ -643,6 +685,7 @@ export function syncWarm({
     fs.mkdirSync(staging, { recursive: true });
     fs.rmSync(path.join(staging, META), { force: true });
     const appOut = path.join(paths.root, `.app-${process.pid}`);
+    startTemporary(appOut);
     const startedMs = now();
     const changed = [];
     let publishing = false;
@@ -668,7 +711,7 @@ export function syncWarm({
         relocatedSources({ target: staging, worktree: paths.worktree }),
       );
       publishing = true;
-      swapInto(staging, final, { rename, swapped: () => changed.push(`the ${profile} snapshot is now ${sha.slice(0, 12)}`) });
+      swapInto(staging, final, { rename, record: true, swapped: () => changed.push(`the ${profile} snapshot is now ${sha.slice(0, 12)}`) });
       if (app && profile === "release") {
         const built = path.join(appOut, "Ardia.app");
         if (!lstatOrNull(built)) throw new Error(`the release build left no ${built}`);
@@ -687,8 +730,8 @@ export function syncWarm({
       if (!publishing) throw error;
       throw new Error(`couldn't publish ${profile}: ${error.message}; ${changed.length ? `already changed: ${changed.join(", ")}` : "nothing published changed"}`, { cause: error });
     } finally {
-      fs.rmSync(staging, { recursive: true, force: true });
-      fs.rmSync(appOut, { recursive: true, force: true });
+      removeTemporary(staging);
+      removeTemporary(appOut);
     }
   }
   return { sha, built: done, upToDate: false };

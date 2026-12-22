@@ -15,3 +15,12 @@ export function freeBytesOn(dir) {
   const stats = fs.statfsSync(nearestExisting(dir));
   return Number(stats.bavail) * Number(stats.bsize);
 }
+
+export function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
