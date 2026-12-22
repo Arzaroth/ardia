@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::super::event_journal::purges::Owed;
 use super::super::launch_gap::{LaunchGap, Observe};
 use super::{Manager, PluginCtx};
 
@@ -30,8 +31,15 @@ impl Manager {
         if self.closing() || self.journal_watch.lock().is_some() {
             return;
         }
-        self.journal
-            .rewrite_without_purged(gap.as_ref().map(LaunchGap::purge_path));
+        let owed = if self.config.persist_grants {
+            Owed::read(
+                &self.config.data_dir,
+                gap.as_ref().map(LaunchGap::purge_path),
+            )
+        } else {
+            Owed::default()
+        };
+        self.journal.hide_addresses(&owed);
         match &gap {
             Some(gap) => self.journal.prime(gap.opened_at()),
             None => {
@@ -67,7 +75,7 @@ impl Manager {
         };
         if let Some(state) = self.env.state() {
             let (journal, data_dir) = settle;
-            journal.settle_purges(&data_dir, &state, saved);
+            journal.settle(owed, &data_dir, &state, saved);
         }
         let mut slot = self.journal_watch.lock();
         if self.closing() || slot.is_some() {

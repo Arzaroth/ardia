@@ -250,3 +250,36 @@ fn a_clear_during_the_handover_is_done_only_once_it_was_delivered_and_saved() {
     drop(gap);
     app.retire_plugins_v3();
 }
+
+#[test]
+fn history_cleared_while_the_loader_is_stuck_is_gone_from_the_plugins_after_a_quit() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let data = tempfile::tempdir().expect("data");
+    let folder = data.path().join(crate::plugins::v3::grants::GRANTS_FOLDER);
+    let journal = folder.join(crate::plugins::v3::event_journal::JOURNAL_FILE);
+    std::fs::create_dir_all(&folder).expect("folder");
+    let visited = r#"{"seq":1,"atMs":1,"type":"navigation","payload":{"url":"https://visited.example","profileId":"default"}}"#;
+    std::fs::write(&journal, format!("{visited}\n")).expect("a journal");
+    let (first, purge) = {
+        let app = app(data.path());
+        let (loading, held) = held_loader(&app, data.path());
+        app.start_plugins(data.path(), true, Some(loading));
+        clear_history(&app);
+        assert!(kept_from_plugins(&app, WAIT));
+        app.retire_plugins_v3();
+        let purge = app.plugin_purge.lock().clone().expect("a purge file");
+        drop(app.plugin_gap.lock().take());
+        ((app, held), purge)
+    };
+    assert!(purge.exists());
+    let text = || std::fs::read_to_string(&journal).unwrap_or_default();
+    assert!(text().contains("https://visited.example"));
+    let next = app(data.path());
+    next.start_plugins(data.path(), true, None);
+    pump_until(&next, "the plugins arrive", || next.plugins_v3().is_some());
+    next.plugins_v3().expect("plugins").flush_journal();
+    assert!(!text().contains("https://visited.example"));
+    assert!(!purge.exists());
+    next.retire_plugins_v3();
+    drop(first);
+}

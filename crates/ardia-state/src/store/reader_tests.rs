@@ -196,3 +196,22 @@ fn a_change_counts_as_delivered_only_once_every_listener_has_seen_it() {
     assert_eq!(*seen.lock(), 2);
     delivery.join().expect("no panic").expect("a tab");
 }
+
+#[test]
+fn waiting_for_a_delivery_never_runs_a_listener_itself() {
+    let store = BrowserStore::in_memory(BrowserState::default(), IdGen::with_launch("waiter"));
+    let window = open_window(&store);
+    let seen = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&seen);
+    let _listener = store.subscribe(crate::Interest::Topics(Topics::ALL), move |_| {
+        *counted.lock() += 1;
+    });
+    let paused = store.shared.delivering.lock();
+    store.dispatch(new_tab(window.clone())).expect("a change");
+    drop(paused);
+    assert!(!store.delivered_within(Duration::from_millis(20)));
+    assert_eq!(*seen.lock(), 0);
+    store.dispatch(new_tab(window)).expect("the next change");
+    assert!(store.delivered_within(GIVE_UP));
+    assert_eq!(*seen.lock(), 2);
+}

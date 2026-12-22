@@ -142,6 +142,8 @@ struct Shared {
     commit_hooks: RwLock<Vec<CommitHook>>,
     carry: RwLock<Option<(StampHook, DeliverHook)>>,
     delivering: Mutex<()>,
+    delivered: Mutex<u64>,
+    delivery: Condvar,
     queue: Mutex<SaveQueue>,
     wake: Condvar,
     saved: Condvar,
@@ -263,6 +265,8 @@ impl BrowserStore {
             carry: RwLock::new(None),
             pending: Mutex::new(VecDeque::new()),
             delivering: Mutex::new(()),
+            delivered: Mutex::new(0),
+            delivery: Condvar::new(),
             queue: Mutex::new(SaveQueue::default()),
             wake: Condvar::new(),
             saved: Condvar::new(),
@@ -730,28 +734,12 @@ impl BrowserStore {
                         None => run(),
                     }
                 }
+                *shared.delivered.lock() = update.revision;
+                shared.delivery.notify_all();
             }
             drop(guard);
             if shared.pending.lock().is_empty() {
                 return;
-            }
-        }
-    }
-
-    pub fn delivered_within(&self, wait: Duration) -> bool {
-        let deadline = Instant::now() + wait;
-        loop {
-            let Some(turn) = self.shared.delivering.try_lock_until(deadline) else {
-                return false;
-            };
-            let settled = self.shared.pending.lock().is_empty();
-            drop(turn);
-            self.deliver();
-            if settled {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
             }
         }
     }
@@ -914,6 +902,7 @@ struct SaveOutcome {
     session_written: bool,
 }
 
+mod deliveries;
 mod download_progress;
 mod flush;
 mod noted_deletion;

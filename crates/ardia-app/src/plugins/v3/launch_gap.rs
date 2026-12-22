@@ -5,7 +5,7 @@ use ardia_state::{BrowserState, BrowserStore, Interest, Subscription};
 use parking_lot::Mutex;
 
 use super::env::{Guard, StateUpdate, watched_topics};
-use super::event_journal::purges::{self, Purges};
+use super::event_journal::purges::{self, Purge};
 
 pub type Observe = Arc<dyn Fn(StateUpdate) + Send + Sync>;
 
@@ -14,7 +14,7 @@ const MOST_KEPT: usize = 1_000;
 struct Kept {
     updates: Vec<StateUpdate>,
     last: Arc<BrowserState>,
-    purges: Purges,
+    purge: Purge,
     purge_file: PathBuf,
     purge_saved: bool,
 }
@@ -34,10 +34,10 @@ pub struct LaunchGap {
 fn keep(kept: &mut Kept, update: StateUpdate) {
     let last = std::mem::replace(&mut kept.last, Arc::clone(&update.state));
     if kept
-        .purges
+        .purge
         .note(&last, &update.state, &update.history_deleted_profiles)
     {
-        kept.purges.save_later(&kept.purge_file);
+        kept.purge.save_later(&kept.purge_file);
         kept.purge_saved = true;
     }
     let replaces_last = kept
@@ -84,10 +84,11 @@ fn deliver(stage: &Mutex<Stage>, update: StateUpdate) {
 impl LaunchGap {
     pub fn open(store: &BrowserStore, data_dir: &Path) -> LaunchGap {
         let purge_path = purges::new_file(data_dir);
+        let opened_at = store.snapshot();
         let stage = Arc::new(Mutex::new(Stage::Keeping(Kept {
             updates: Vec::new(),
-            last: store.snapshot(),
-            purges: Purges::default(),
+            last: Arc::clone(&opened_at),
+            purge: Purge::default(),
             purge_file: purge_path.clone(),
             purge_saved: false,
         })));
@@ -102,7 +103,7 @@ impl LaunchGap {
             );
         });
         LaunchGap {
-            opened_at: store.snapshot(),
+            opened_at,
             stage,
             watch,
             purge_path,
