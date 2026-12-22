@@ -192,11 +192,11 @@ struct CoreRuntimeTests {
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
     let client = try #require(runtime.client)
-    func sync(_ engineId: String, custom: [CustomEngine] = []) {
+    func sync(_ engineId: String, custom: [CustomEngine] = [], customUrl: String? = nil) {
       runtime.setSyncView(
         SyncView(
           devices: [], profiles: [], logins: [], loginsTruncated: false,
-          search: SyncSearch(engineId: engineId, customUrl: nil, customEngines: custom), look: nil))
+          search: SyncSearch(engineId: engineId, customUrl: customUrl, customEngines: custom), look: nil))
     }
     try client.settings.set(key: .searchEngine, value: .text("duckduckgo"))
     runtime.setSyncView(nil)
@@ -208,6 +208,11 @@ struct CoreRuntimeTests {
     sync("mine", custom: [CustomEngine(id: "mine", name: "Mine", keyword: "m", url: "https://mine.example/?q=%s")])
     #expect(client.omnibox.currentEngine().id == "mine")
     #expect(runtime.syncedEngineName == "Mine")
+    sync("custom", customUrl: "https://one.example/?q=%s")
+    #expect(client.omnibox.currentEngine().host == "one.example")
+    #expect(runtime.syncedEngineName == "Custom")
+    sync("custom")
+    #expect(client.omnibox.currentEngine().id == "duckduckgo")
     sync("unknown")
     #expect(client.omnibox.currentEngine().id == "duckduckgo")
     #expect(runtime.syncedEngineName == nil)

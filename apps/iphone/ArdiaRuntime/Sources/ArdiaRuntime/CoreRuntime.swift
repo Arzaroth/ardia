@@ -350,13 +350,20 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   var syncedEngineName: String? { state.withLock { $0.syncedEngineName } }
 
+  private static func customEngines(from search: SyncSearch?) -> [CustomEngine] {
+    guard let search else { return [] }
+    guard let url = search.customUrl, !search.customEngines.contains(where: { $0.id == "custom" }) else { return search.customEngines }
+    return search.customEngines + [CustomEngine(id: "custom", name: "Custom", keyword: "custom", url: url)]
+  }
+
   func configureOmnibox(_ client: CoreClient) {
     let search = syncView?.search
+    let customEngines = Self.customEngines(from: search)
     var phoneEngine = "google"
     if case .text(let id) = client.settings.get(key: .searchEngine) { phoneEngine = id }
     if case .bool(let on) = client.settings.get(key: .searchSuggestions) { setRemoteSuggestions(on) }
     let use = { (id: String) -> Bool in
-      let config = SearchConfig(engineId: id, customEngines: search?.customEngines ?? [], websiteFirst: false, switchToOpenTab: true)
+      let config = SearchConfig(engineId: id, customEngines: customEngines, websiteFirst: false, switchToOpenTab: true)
       return (try? client.omnibox.configure(config: config)) != nil
     }
     let isSynced = search.map { use($0.engineId) } ?? false
