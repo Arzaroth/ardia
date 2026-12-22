@@ -26,7 +26,7 @@ bool Has(const std::wstring& text, const std::wstring& part) {
 }
 
 void TestOnlyPolicyCodesSayWindowsBlockedArdia() {
-  const std::set<uint32_t> blocked = {577,  786,  1260, 4551, 4556, 4557,
+  const std::set<uint32_t> blocked = {786,  1260, 4551, 4556, 4557,
                                       4558, 4559, 4580, 4581, 4582};
   for (uint32_t error = 0; error <= 16000; ++error) {
     const std::string name = "error " + std::to_string(error);
@@ -40,7 +40,7 @@ void TestOnlyPolicyCodesSayWindowsBlockedArdia() {
            name + " says who blocked it");
     Expect(Has(text, L"Installing Ardia again won't help.") == policy,
            name + " says installing again won't help");
-    Expect(Has(text, L"usually fixes this") != policy,
+    Expect(Has(text, L"usually fixes this") == (!policy && error != 577),
            name + " suggests installing again");
     Expect(!Has(text, L"urn off") && !Has(text, L"isable"),
            name + " never suggests switching protection off");
@@ -61,6 +61,16 @@ void TestEveryOtherCodeKeepsItsText() {
          "a missing file keeps its text");
 }
 
+void TestAFileWindowsCannotVerifyCanBeDamagedOrBlocked() {
+  Expect(LibraryText(577, L"") ==
+             L"Ardia couldn't start.\n\nWindows couldn't verify Ardia's app "
+             L"library. The file may be damaged, or a security policy on this "
+             L"PC may be blocking it (Windows error 577).\n\nIf installing "
+             L"Ardia again from ardia.dev doesn't help, see "
+             L"https://ardia.dev/docs/windows-blocked for what you can do.",
+         "577 names both causes");
+}
+
 void TestThePolicyTextIsWhole() {
   Expect(LibraryText(4551, L"C:\\Logs\\launch.log") ==
              L"Ardia couldn't start.\n\nWindows blocked Ardia because of a "
@@ -77,6 +87,7 @@ void TestThePolicyTextIsWhole() {
 int main() {
   TestOnlyPolicyCodesSayWindowsBlockedArdia();
   TestEveryOtherCodeKeepsItsText();
+  TestAFileWindowsCannotVerifyCanBeDamagedOrBlocked();
   TestThePolicyTextIsWhole();
   if (failures) {
     return 1;

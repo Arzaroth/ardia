@@ -24,10 +24,12 @@ inline constexpr wchar_t kInstallAgain[] =
 inline constexpr wchar_t kBlockedHelp[] =
     L"Installing Ardia again won't help. See "
     L"https://ardia.dev/docs/windows-blocked for what you can do.";
+inline constexpr wchar_t kInstallOrBlockedHelp[] =
+    L"If installing Ardia again from ardia.dev doesn't help, see "
+    L"https://ardia.dev/docs/windows-blocked for what you can do.";
 
 inline bool BlockedByPolicy(uint32_t error) {
   switch (error) {
-    case kInvalidImageHash:
     case kDisabledBySaferPolicy:
     case kDisabledByPolicy:
     case kIntegrityPolicyViolation:
@@ -49,6 +51,9 @@ inline std::wstring LibraryReason(uint32_t error) {
       BlockedByPolicy(error)
           ? L"Windows blocked Ardia because of a security policy on this PC, "
             L"such as Smart App Control or one set by your organization"
+      : error == kInvalidImageHash
+          ? L"Windows couldn't verify Ardia's app library. The file may be "
+            L"damaged, or a security policy on this PC may be blocking it"
       : error == kFileMissing
           ? L"A file Ardia needs is missing from its folder"
           : L"Ardia's app library could not be loaded";
@@ -56,7 +61,9 @@ inline std::wstring LibraryReason(uint32_t error) {
 }
 
 inline std::wstring LibraryAdvice(uint32_t error) {
-  return BlockedByPolicy(error) ? kBlockedHelp : kInstallAgain;
+  return BlockedByPolicy(error)        ? kBlockedHelp
+         : error == kInvalidImageHash ? kInstallOrBlockedHelp
+                                      : kInstallAgain;
 }
 
 inline std::wstring DialogText(const std::wstring& reason,
