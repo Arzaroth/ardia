@@ -197,6 +197,9 @@ public final class LiveDeckSource: DeckSource {
       guard model.tabs.tabs.contains(where: { $0.id == id }) else { return false }
       model.selectTab(id: id)
       return true
+    case .closeCurrent(let id, let next):
+      _ = run(.select(id: next))
+      return perform(.close(ids: [id]))
     case .close(let ids):
       let live = model.tabs.tabs.filter { ids.contains($0.id) }
       let privates = live.filter(\.isPrivate).map(\.id)

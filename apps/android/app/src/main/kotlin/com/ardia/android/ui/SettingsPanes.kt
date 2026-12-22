@@ -198,6 +198,7 @@ internal fun TabsPane(browser: Browser) {
     val showGrid: (Boolean) -> Unit = { next ->
         if (next != grid) {
             browser.store.setFlag(SettingKey.DECK_GRID, next)
+            browser.layoutChanged()
             if (next) NativeTelemetry.countPublic(Counted.DeckGridShown, browser.incognito.value)
         }
     }

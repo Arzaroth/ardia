@@ -240,6 +240,17 @@ data class TabGridGeometry(val columns: Int, val columnWidth: Float, val faceHei
     }
 }
 
+internal class DeckVisits {
+    private var wasLeaving = true
+    private var count = 0
+
+    fun current(leaving: Boolean): Int {
+        if (wasLeaving && !leaving) count += 1
+        wasLeaving = leaving
+        return count
+    }
+}
+
 @Composable
 fun TabDeck(
     browser: Browser,
@@ -256,10 +267,18 @@ fun TabDeck(
     val pictureRevision by browser.pictures.revision.collectAsState()
     var query by remember(incognito) { mutableStateOf("") }
     var lastDeck by remember { mutableStateOf<Pair<List<Tab>, String?>?>(null) }
+    val visits = remember { DeckVisits() }
+    val visit = visits.current(leaving = exiting)
+    val keptOrder = remember(visit, incognito, grid) {
+        TabGroupLayout.stacked(browser.visibleTabs(incognito), browser.store.groups.value).map { it.tab.id }
+    }
     val (all, selectedId) = if (exiting && lastDeck != null) {
         requireNotNull(lastDeck)
     } else {
-        val current = remember(snapshot, incognito, grid) { browser.visibleTabs(incognito) to snapshot.selectedId }
+        val current = remember(snapshot, incognito, grid, keptOrder) {
+            val live = browser.visibleTabs(incognito)
+            (if (grid) live else TabGroupLayout.kept(live, keptOrder)) to snapshot.selectedId
+        }
         androidx.compose.runtime.SideEffect { lastDeck = current }
         current
     }
@@ -326,7 +345,7 @@ fun TabDeck(
                     onNewGroup = onNewGroup,
                 )
             } else {
-                DeckCards(browser, tabs, geometry, selectedId, hiddenTabId, exiting, backEnabled, onOpenTab, pictureRevision, groups, groupNames, onNewGroup)
+                DeckCards(browser, visit, tabs, geometry, selectedId, hiddenTabId, exiting, backEnabled, onOpenTab, pictureRevision, groups, groupNames, onNewGroup)
             }
         }
         Box(Modifier.graphicsLayer { alpha = chromeAlpha }) {
@@ -378,6 +397,7 @@ fun TabDeck(
 @Composable
 private fun DeckCards(
     browser: Browser,
+    visit: Int,
     tabs: List<Tab>,
     g: DeckGeometry,
     selectedId: String?,
@@ -395,7 +415,7 @@ private fun DeckCards(
     val reduceMotion = LocalReduceMotion.current
     val count = tabs.size
     val last = (count - 1).coerceAtLeast(0).toFloat()
-    val scroll = remember { Animatable(tabs.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }?.toFloat() ?: last) }
+    val scroll = remember(visit) { Animatable(tabs.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }?.toFloat() ?: last) }
     val lifts = remember { mutableMapOf<String, State<Float>>() }
     BackHandler(enabled = backEnabled) {
         browser.back { tab ->
@@ -445,7 +465,7 @@ private fun DeckCards(
                     onClose = {
                         if (canClose) {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            browser.closeTab(tab.id)
+                            browser.closeTab(tab.id, next = tabs.lastOrNull { it.id != tab.id }?.id)
                         }
                     },
                 )

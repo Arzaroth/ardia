@@ -68,6 +68,7 @@ public struct BrowsingRoot: View {
       session.didReceiveMemoryWarning()
     }
     .onDisappear { session.parkLive(owner: liveOwner) }
+    .onChange(of: model.swipesByUse) { frozenOrder = nil }
     .onChange(of: model.shell.surface) { _, surface in
       if surface != .browsing {
         frozenOrder = nil
