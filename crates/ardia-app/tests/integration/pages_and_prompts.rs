@@ -4,9 +4,10 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use ardia_app::CoordinatorConfig;
+use ardia_app::coordinator::ShellEffect;
 use ardia_app::menu_bridge::{IDC_INSTALL_PWA, IDC_OPEN_IN_PWA_WINDOW, IDC_PRINT, IDC_SAVE_PAGE};
 use ardia_engine::mock::{MockBrowserEngine, MockCall};
-use ardia_engine::{BrowserEngine, EngineBackend, EngineEvent, TabAction};
+use ardia_engine::{BrowserEngine, EngineBackend, EngineEvent, QUESTION_ACTIVATION, TabAction};
 use ardia_state::TabId;
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::settings::SettingsPatch;
@@ -242,6 +243,50 @@ fn closing_a_background_tab_with_beforeunload_never_steals_focus_when_no_dialog_
     assert_eq!(
         h.state().window(window.as_str()).unwrap().profile_id,
         default_profile
+    );
+}
+
+#[test]
+fn a_question_in_the_front_window_leaves_the_keyboard_where_it_is() {
+    let h = Harness::new("pages");
+    let window = h.window();
+    let tab = h.open(&window, "https://draft.example/");
+    let live = h.live(&tab);
+    let raises = |reason: &str| {
+        h.app.take_effects();
+        h.engine.emit(EngineEvent::ActivationRequested {
+            tab: live,
+            reason: reason.into(),
+            from_other_app: false,
+        });
+        h.pump();
+        h.app
+            .take_effects()
+            .iter()
+            .any(|effect| matches!(effect, ShellEffect::FocusWindow { .. }))
+    };
+    assert!(!raises(QUESTION_ACTIVATION), "the page keeps the keyboard");
+    assert!(raises("page"), "a page can still bring its window forward");
+
+    let second = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    h.pump();
+    h.app
+        .dispatch_action(Action::FocusWindow { window: second })
+        .unwrap();
+    h.pump();
+    assert!(
+        raises(QUESTION_ACTIVATION),
+        "a question in another window brings that window forward"
     );
 }
 

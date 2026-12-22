@@ -1474,7 +1474,7 @@ impl DesktopShared {
                 "favicon" => events.push(entry.favicon_changed(tab, text("url"))),
                 "asksToLeave" => events.push(EngineEvent::ActivationRequested {
                     tab,
-                    reason: "leave".into(),
+                    reason: crate::QUESTION_ACTIVATION.into(),
                     from_other_app: false,
                 }),
                 "status" => events.push(EngineEvent::StatusText {

@@ -58,6 +58,7 @@ void ReparentX11WindowToRoot(uint32_t page_xid);
 void ClearX11WindowShape(uint32_t window_xid);
 bool X11WindowIsChildOf(uint32_t child_xid, uint32_t parent_xid);
 bool X11WindowIsDescendantOf(uint32_t child_xid, uint32_t ancestor_xid);
+bool X11WindowIsOnScreen(uint32_t window_xid);
 void FocusX11PageWindow(uint32_t page_xid);
 uint32_t FocusedX11Window();
 std::optional<WindowGeometry> X11WindowGeometry(uint32_t window_xid);

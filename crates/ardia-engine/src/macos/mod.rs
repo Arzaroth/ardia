@@ -1359,8 +1359,11 @@ impl BrowserEngine for MacEngine {
 
     fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
         let seconds = checked_sleep_seconds(seconds)?;
-        let op = json!({ "op": "sleepIfUnused", "seconds": seconds });
-        typed(self.tab_call(tab, &op, false)?)
+        typed(self.tab_call(
+            tab,
+            &json!({ "op": "sleepIfUnused", "seconds": seconds }),
+            false,
+        )?)
     }
 
     fn wake_if_sleeping(&self, tab: EngineTabId) -> EngineResult<bool> {
@@ -1472,7 +1475,7 @@ impl BrowserEngine for MacEngine {
     fn copy_capture_image(
         &self,
         png: Vec<u8>,
-        points: (f64, f64),
+        (width, height): (f64, f64),
         job: u64,
     ) -> Reply<crate::CapturedImage> {
         let (id, reply) = REQUESTS.register_reply(|completion: Completion| {
@@ -1485,14 +1488,8 @@ impl BrowserEngine for MacEngine {
             })
         });
         let status = unsafe {
-            ffi::ardia_bridge_capture_copy_image(
-                png.as_ptr(),
-                png.len(),
-                points.0,
-                points.1,
-                job,
-                id,
-            )
+            let (bytes, size) = (png.as_ptr(), png.len());
+            ffi::ardia_bridge_capture_copy_image(bytes, size, width, height, job, id)
         };
         if status != ffi::OK {
             REQUESTS.withdraw(id);
