@@ -24,20 +24,26 @@ export function comparisonSql(version, against, hours, filter) {
   if (newerFirst(version, against) >= 0) throw new Error("--against must name an earlier version than --version");
   const builds = `('${version}', '${against}')`;
   return `WITH starts AS (
-  SELECT ${VERSION} AS build, arraySort(groupArray(timestamp))[10] AS began
-  FROM telemetry.events WHERE event = 'app_launched' AND ${filter} AND ${LOOKBACK} AND build IN ${builds}
-  GROUP BY build HAVING count() >= 10
+  SELECT build, arraySort(groupArray(first)) AS firsts,
+    arrayFirst((from, to) -> dateDiff('second', from, to) <= 3600, arraySlice(firsts, 1, length(firsts) - ${MIN_PEOPLE - 1}), arraySlice(firsts, ${MIN_PEOPLE})) AS began
+  FROM (
+    SELECT ${VERSION} AS build, distinct_id AS person, min(timestamp) AS first
+    FROM telemetry.events WHERE event = 'app_launched' AND ${filter} AND build IN ${builds} GROUP BY build, person
+  ) GROUP BY build HAVING length(firsts) >= ${MIN_PEOPLE} AND toYear(began) > 1970
 ), span AS (SELECT least(${hours} * 3600, min(dateDiff('second', began, now64(6)))) AS seconds FROM starts)
-SELECT e.build, e.os, uniqExactIf(e.person, e.event = 'app_launched') AS people,
-  uniqExactIf(e.person, e.event = 'app_freeze') AS froze, uniqExactIf(e.person, e.event = '$exception') AS crashed,
-  any((SELECT seconds FROM span)) AS seconds
+SELECT build, os, count() AS people, countIf(froze) AS frozen, countIf(crashed) AS hit, any((SELECT seconds FROM span)) AS seconds
 FROM (
-  SELECT event, distinct_id AS person, properties['$os'] AS os, timestamp, if(event = '$exception', ${CRASHED}, ${VERSION}) AS build
-  FROM telemetry.events
-  WHERE event IN ('app_launched', 'app_freeze', '$exception') AND ${filter} AND ${LOOKBACK} AND build IN ${builds}
-) AS e INNER JOIN starts AS s ON s.build = e.build
-WHERE e.timestamp >= s.began AND e.timestamp < s.began + toIntervalSecond((SELECT seconds FROM span))
-GROUP BY e.build, e.os ORDER BY e.os, e.build`;
+  SELECT e.build AS build, e.os AS os, e.person AS person, countIf(e.event = 'app_launched') > 0 AS launched,
+    countIf(e.event = 'app_freeze') > 0 AS froze, countIf(e.event = '$exception') > 0 AS crashed
+  FROM (
+    SELECT event, distinct_id AS person, properties['$os'] AS os, timestamp, if(event = '$exception', ${CRASHED}, ${VERSION}) AS build
+    FROM telemetry.events
+    WHERE event IN ('app_launched', 'app_freeze', '$exception') AND ${filter}
+      AND timestamp >= (SELECT min(began) FROM starts) AND build IN ${builds}
+  ) AS e INNER JOIN starts AS s ON s.build = e.build
+  WHERE e.timestamp >= s.began AND e.timestamp < s.began + toIntervalSecond((SELECT seconds FROM span))
+  GROUP BY build, os, person HAVING launched
+) GROUP BY build, os ORDER BY os, build`;
 }
 
 const zScore = (hit, people, hitBefore, before) => {
@@ -59,6 +65,7 @@ export function compareBuilds(rows, { version, against }) {
     if (build !== version && build !== against) throw new Error("unexpected build in the comparison result");
     if (!byOs.has(os)) byOs.set(os, {});
     byOs.get(os)[build === version ? "now" : "was"] = { people: count(people), freezes: count(froze), crashes: count(crashed) };
+    if (count(froze) > count(people) || count(crashed) > count(people)) throw new Error("more people affected than launched in the comparison result");
     seconds = count(span);
   }
   const none = { people: 0, freezes: 0, crashes: 0 };
@@ -66,7 +73,7 @@ export function compareBuilds(rows, { version, against }) {
   const worse = [];
   for (const { os, now, was } of systems.filter((system) => system.judged)) {
     for (const kind of ["freezes", "crashes"]) {
-      const [hit, hitBefore] = [Math.min(now[kind], now.people), Math.min(was[kind], was.people)];
+      const [hit, hitBefore] = [now[kind], was[kind]];
       const ratio = hit / now.people / (hitBefore / was.people);
       if (hit && ratio >= MIN_RATIO && zScore(hit, now.people, hitBefore, was.people) >= MIN_Z) worse.push({ os, kind, now: hit, people: now.people, was: hitBefore, before: was.people });
     }

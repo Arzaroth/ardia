@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compareBuilds, comparisonSql, formatComparison, previousNightly } from "./release-baseline.mjs";
-import { runCli } from "./release-health.mjs";
+import { parseTelemetrySqlOutput, runCli } from "./release-health.mjs";
 
 const NOW = "0.2.53-nightly.4";
 const WAS = "0.2.53-nightly.3";
@@ -51,8 +51,24 @@ test("too few people, or a build missing on one OS, is never judged", () => {
   assert.match(formatComparison(result), /macOS: .*was n\/a.*not judged/);
 });
 
-test("more people affected than launched in the window still counts as a rise", () => {
-  assert.equal(compare(row(NOW, "macOS", 25, 60, 0), row(WAS, "macOS", 25, 5, 0)).verdict, "ALERT");
+test("only people who launched in the window are counted, so more affected than launched is an error", () => {
+  assert.match(comparisonSql(NOW, WAS, 24, "1"), /GROUP BY build, os, person HAVING launched/);
+  assert.throws(() => compare(row(NOW, "macOS", 25, 60, 0), row(WAS, "macOS", 25, 5, 0)), /more people affected/);
+});
+
+test("a build starts when 25 people first open it within an hour, however long ago, not at its first test launch", () => {
+  const starts = comparisonSql("0.2.52", "0.2.51", 24, "1").split("), span AS")[0];
+  assert.match(starts, /<= 3600, arraySlice\(firsts, 1, length\(firsts\) - 24\), arraySlice\(firsts, 25\)\)/);
+  assert.match(starts, /min\(timestamp\) AS first/);
+  assert.doesNotMatch(starts, /INTERVAL|now\(\)/);
+});
+
+test("no rows at all means too little data, not a broken query", async () => {
+  assert.deepEqual(parseTelemetrySqlOutput("", 1), [[]]);
+  assert.throws(() => parseTelemetrySqlOutput("", 2), /missing section/);
+  const none = await cli(["--version", NOW, "--against", WAS, "--strict"], [[]]);
+  assert.equal(none.exitCode, 2);
+  assert.match(none.stdout, /Verdict: INSUFFICIENT_DATA/);
 });
 
 test("both builds are measured over the same time after they came out", () => {

@@ -19,7 +19,8 @@ Runs event-indexed queries against telemetry.events via scripts/telemetry-sql.mj
   --min-launches <n>      minimum launches before judging HEALTHY (default: 10)
   --against <ver>         judge by an earlier version instead of the fixed limits: "previous" takes the nightly before.
                           Compares, per OS, the share of people who froze or crashed in the same number of hours after
-                          each version came out (--since at most), and alerts only on a rise too big to be chance
+                          each version came out (--since at most), and alerts only on a rise too big to be chance.
+                          A version came out when 25 people first opened it within an hour
   --strict                exit 2 instead of 0 on INSUFFICIENT_DATA
   --json                  print machine-readable JSON instead of text
   -h, --help              show this help text
@@ -168,6 +169,7 @@ export function buildQueries({ version, sinceHours = DEFAULT_SINCE_HOURS }) {
 }
 
 export function parseTelemetrySqlOutput(stdout, expectedSections) {
+  if (expectedSections === 1 && !String(stdout).trim()) return [[]];
   const sections = Array.from({ length: expectedSections }, () => null);
   let current = -1;
   for (const rawLine of String(stdout).split(/\r?\n/)) {
