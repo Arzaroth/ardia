@@ -118,10 +118,28 @@ class ShownPageStaysLoadedTest {
     fun thePageBehindAPeekStaysLoaded() {
         engine.enterFront()
         val source = open("source")
-        engine.shownPage.behind = { "source" }
+        engine.shownPage.visible = { setOf("source") }
         val peek = open("peek")
         for (index in 1..5) open("behind$index", inBackground = true)
         engine.discardBackgroundPages()
         assertTrue(source.isLive && peek.isLive)
+    }
+
+    @Test
+    fun anOpenPeekStaysLoadedWhenItsSourceIsSelectedAgain() {
+        engine.enterFront()
+        val source = open("source")
+        val peek = open("peek")
+        engine.shownPage.visible = { setOf("source", "peek") }
+        engine.show("source")
+        assertEquals("source", engine.roster.mostRecent)
+        for (index in 1..5) open("behind$index", inBackground = true)
+        assertTrue(source.isLive && peek.isLive)
+        engine.discardBackgroundPages()
+        assertTrue(source.isLive && peek.isLive)
+        engine.shownPage.visible = { setOf("source") }
+        engine.discardBackgroundPages()
+        assertFalse(peek.isLive)
+        assertTrue(source.isLive)
     }
 }

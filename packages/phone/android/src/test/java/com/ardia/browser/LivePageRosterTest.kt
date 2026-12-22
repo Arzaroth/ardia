@@ -117,6 +117,19 @@ class LivePageRosterTest {
     }
 
     @Test
+    fun fourMediaPagesAndABackgroundTabNeverUnloadAnOpenPeekOrItsSourceWhicheverWasUsedLast() {
+        val media = listOf("m1", "m2", "m3", "m4")
+        for (last in listOf("source", "peek")) {
+            val roster = LivePageRoster<FakePage>(6) { PageMediaKeeper.Kept(media.toSet(), emptySet(), setOf("m4")).alsoKeeping(setOf("source", "peek")) }
+            val pages = (media + "source" + "peek" + "new").associateWith { id -> FakePage().also { roster.register(it, id) } }
+            for (id in media + "source" + "peek" + last) roster.activate(id)
+            roster.prime("new")
+            roster.discardAll(except = roster.mostRecent)
+            for (id in listOf("source", "peek")) assertEquals("$id, $last used last", 0, pages.getValue(id).discarded)
+        }
+    }
+
+    @Test
     fun activatingPastTheLimitDropsTheLeastRecentPage() {
         val (roster, pages) = roster(limit = 2, count = 3)
         roster.activate("t0")

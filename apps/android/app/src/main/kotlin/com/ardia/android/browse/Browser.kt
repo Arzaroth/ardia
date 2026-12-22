@@ -245,7 +245,7 @@ class Browser(
     fun start() {
         blocking.startPreparing()
         NativePictureInPicture.bind({ engine }, { hostActivity?.get() }, ::handlePictureInPictureEvent, ::handleVideoAssistantUsage)
-        engine.shownPage.behind = { shownPageState.value?.id }
+        engine.shownPage.visible = { setOfNotNull(shownPageState.value?.id, peekState.value?.id) }
         engine.onPrivateBrowsingEnded = {
             blocking.endPrivateBrowsing()
             clearPrivateSession()

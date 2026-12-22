@@ -1,7 +1,7 @@
 package com.ardia.browser
 
 class ShownPage internal constructor() {
-    var behind: () -> String? = { null }
+    var visible: () -> Set<String> = { emptySet() }
     private var id: String? = null
     private var inFront = false
 
