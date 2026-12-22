@@ -225,7 +225,7 @@ pub enum HostCommand {
 pub type ConditionalDispatch =
     Box<dyn FnOnce(Action, Box<dyn FnOnce(&ardia_state::BrowserState) -> bool>) -> bool>;
 
-pub trait UiHost: Send + Sync + 'static {
+pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
     fn conditional_dispatch(&self) -> ConditionalDispatch {
@@ -666,7 +666,7 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = (window_id, profile_id);
     }
 
-    fn profile_data_stays(&self, profile: &ProfileId) -> futures::channel::oneshot::Receiver<bool>;
+    fn data_deleted_with(&self, profile: &ProfileId) -> crate::settings::DeletedReply;
 
     fn confirm_attached(
         &self,

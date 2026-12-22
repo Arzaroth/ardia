@@ -1,6 +1,7 @@
 mod extensions;
 pub(crate) mod keyboard;
 mod menus;
+mod site_icons;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -32,6 +33,7 @@ use crate::pages::reader::ReaderStatus;
 mod find;
 mod new_tab;
 mod plugins;
+mod profiles;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
     0.25,
@@ -421,6 +423,7 @@ struct Recorded {
     favicons: HashMap<String, Arc<gpui::RenderImage>>,
     artworks: HashMap<String, Arc<Image>>,
     page_favicons: HashMap<String, Arc<gpui::RenderImage>>,
+    page_favicon_addresses: HashMap<String, String>,
     inkers: HashMap<String, crate::primitives::favicon::FaviconInker>,
     backdrop: Option<Arc<gpui::RenderImage>>,
     retired_backdrops: Vec<Arc<gpui::RenderImage>>,
@@ -438,6 +441,8 @@ struct Recorded {
     settings_revisions: HashMap<crate::settings::data::SettingsQuery, u64>,
     settings_revision: u64,
     settings_replies: Vec<(String, Result<serde_json::Value, String>)>,
+    settings_held:
+        Option<Vec<futures::channel::oneshot::Sender<Result<serde_json::Value, String>>>>,
     profile_flags: HashMap<ProfileId, crate::host::ProfileFlags>,
     menus: menus::Menus,
     popover_events:
@@ -654,6 +659,16 @@ impl MockUiHost {
             .lock()
             .settings_replies
             .push((variant.to_owned(), Err(problem.to_owned())));
+    }
+
+    pub fn hold_settings(&self) {
+        self.recorded.lock().settings_held = Some(Vec::new());
+    }
+
+    pub fn answer_held_settings(&self, at: usize, answer: Result<serde_json::Value, String>) {
+        if let Some(held) = &mut self.recorded.lock().settings_held {
+            let _ = held.remove(at).send(answer);
+        }
     }
 
     pub fn settings_calls(&self) -> Vec<crate::settings::data::SettingsCall> {
@@ -2561,14 +2576,16 @@ impl UiHost for MockUiHost {
             at.map(|at| recorded.settings_replies.remove(at).1)
         };
         let (answer, receiver) = futures::channel::oneshot::channel();
+        if let Some(held) = &mut self.recorded.lock().settings_held {
+            held.push(answer);
+            return receiver;
+        }
         let _ = answer.send(reply.unwrap_or_else(|| Ok(serde_json::json!({}))));
         receiver
     }
 
-    fn profile_data_stays(&self, profile: &ProfileId) -> futures::channel::oneshot::Receiver<bool> {
-        let (answer, reply) = futures::channel::oneshot::channel();
-        let _ = answer.send(self.store.snapshot().engine_profile(profile).is_empty());
-        reply
+    fn data_deleted_with(&self, profile: &ProfileId) -> crate::settings::DeletedReply {
+        self.deleted_by_key(profile)
     }
 
     fn confirm_attached(
