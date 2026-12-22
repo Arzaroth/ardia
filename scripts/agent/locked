@@ -329,7 +329,7 @@ read_cap() {
       check-slots) cap_check=$value ;;
       *) return 1 ;;
     esac
-  done <"$file"
+  done <"$file" || return 1
   ((cap_build >= 1)) || return 1
   [[ -n "$cap_cores" ]] || return 0
   cap_cores=$(at_most "$cap_cores" "$cores")
@@ -337,7 +337,7 @@ read_cap() {
 }
 
 at_most() {
-  if (($1 < $2)); then echo "$1"; else echo "$2"; fi
+  if ((${#1} < ${#2})) || { ((${#1} == ${#2})) && (($1 < $2)); }; then echo "$1"; else echo "$2"; fi
 }
 
 lower_limit() {

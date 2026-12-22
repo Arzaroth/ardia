@@ -297,6 +297,10 @@ test("cargo slots: a caller can't raise the cap with any setting", { skip: !canL
   delete asked.AC_CARGO_CAP_FILE;
   const run = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", 'echo "$CARGO_BUILD_JOBS $RUST_TEST_THREADS $NEXTEST_TEST_THREADS"'], { env: asked, encoding: "utf8", timeout: 20_000 });
   assert.deepEqual([run.status, run.stdout], [0, "1 1 1\n"], run.stderr);
+  for (const huge of ["9223372036854775808", "18446744073709551615", "99999999999999999999"]) {
+    const over = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", 'echo "$RUST_TEST_THREADS $NEXTEST_TEST_THREADS"'], { env: { ...asked, RUST_TEST_THREADS: huge, NEXTEST_TEST_THREADS: huge }, encoding: "utf8", timeout: 20_000 });
+    assert.deepEqual([over.status, over.stdout], [0, "1 1\n"], `${huge}: ${over.stderr}`);
+  }
 });
 
 test("cargo slots: a one-slot cap leaves one slot for builds and checks alike", { skip: !canLock && "needs lockf or flock" }, async (t) => {
