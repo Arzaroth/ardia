@@ -239,7 +239,8 @@ public final class DeckModel {
   private func shownSnapshot() -> DeckSnapshot {
     let current = source.snapshot
     guard layout == .stack, !current.stack.isEmpty else { return current }
-    let kept = current.arranged(by: stackOrder)
+    let known = Set(stackOrder)
+    let kept = current.arranged(by: stackOrder + current.stack.filter { !known.contains($0) })
     stackOrder = TabGroupLayout.arranged(kept.tabs.map(\.id), groups: kept.groups, atLastMember: true).map(\.tabID)
     return kept.arranged(by: stackOrder)
   }
@@ -606,8 +607,8 @@ public final class DeckModel {
   }
 
   private func closing(_ id: String) -> DeckAction {
-    guard layout == .stack, id == snapshot.selectedId,
-      let next = tabs.last(where: { $0.id != id })
+    guard app.shell.surface == .deck, layout == .stack, id == snapshot.selectedId,
+      let next = tabs.last(where: { $0.id != id }) ?? snapshot.tabs(on: side).last(where: { $0.id != id })
     else { return .close(ids: [id]) }
     return .closeCurrent(id: id, next: next.id)
   }
