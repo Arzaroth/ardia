@@ -822,6 +822,56 @@ fn asking_for_a_card_number_twice_keeps_the_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_save_still_counts_after_the_card_number_was_shown(cx: &mut TestAppContext) {
+    for (saved, number_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (host, handle) = saved_cards(cx);
+        host.hold_settings();
+        send(cx, handle, "settings:sub:cardReveal");
+        type_a_name(cx, handle, "Ada Lane");
+        send(cx, handle, "settings:sub:sheetSave");
+        let shown = Ok(json!({"number": "4111111111111111"}));
+        let answer = match saved {
+            true => Ok(json!({"id": "c1"})),
+            false => Err("refused".to_owned()),
+        };
+        if number_first {
+            host.answer_held_settings(0, shown);
+            cx.run_until_parked();
+            let (_, _, fields) = open_card(cx, handle).expect("the card editor");
+            assert_eq!(fields, ["4111 1111 1111 1111", "Ada Lane"]);
+            host.answer_held_settings(0, answer);
+        } else {
+            host.answer_held_settings(1, answer);
+            cx.run_until_parked();
+            host.answer_held_settings(0, shown);
+        }
+        cx.run_until_parked();
+        let open = open_card(cx, handle);
+        if saved {
+            assert_eq!(open, None, "the card was saved");
+        } else {
+            let (_, failed, fields) = open.expect("the card editor");
+            assert!(failed, "the failed save stays visible");
+            assert_eq!(fields, ["4111 1111 1111 1111", "Ada Lane"]);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_deleted_password_closes_its_editor_after_edit_was_pressed(cx: &mut TestAppContext) {
+    let (host, handle, _) = open_unlocked_password_sheet(cx);
+    host.reply_to_settings("RevealPassword", json!({"password": "made-up"}));
+    send(cx, handle, "settings:sub:password:0");
+    host.set_confirm_answer(true);
+    host.hold_settings();
+    send(cx, handle, "settings:sub:pwDelete");
+    send(cx, handle, "settings:sub:pwEdit");
+    host.answer_held_settings(0, Ok(json!({})));
+    cx.run_until_parked();
+    assert!(handle.read_view(cx, |view, _| view.sub.sheet.is_none()));
+}
+
+#[gpui::test]
 fn a_card_number_is_never_saved_as_the_name(cx: &mut TestAppContext) {
     let saves = |host: &MockUiHost| {
         host.settings_calls()
