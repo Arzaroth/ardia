@@ -36,6 +36,61 @@ impl BrowserWindowView {
         }
     }
 
+    pub(super) fn site_panel_page(
+        &self,
+        c: &Chrome,
+        page: Rect,
+        popover: &Popover,
+        owner: Option<&TabId>,
+        anchor: Option<Rect>,
+    ) -> Rect {
+        let button_in_sidebar =
+            *popover == Popover::SiteControls && c.layout.sidebar_shows_address();
+        if anchor.is_some() || button_in_sidebar {
+            return page;
+        }
+        let room = crate::site::render::panel_room(popover);
+        self.panel_page(c, page, owner, room)
+    }
+
+    pub(super) fn site_controls_page(
+        &self,
+        c: &Chrome,
+        page: Rect,
+        active: Option<&TabId>,
+    ) -> Rect {
+        let popover = Popover::SiteControls;
+        let anchor = crate::site::render::toolbar_button_anchor(c, &popover);
+        self.site_panel_page(c, page, &popover, active, anchor)
+    }
+
+    pub(super) fn cast_page(&self, c: &Chrome, page: Rect, tab: &TabId) -> Rect {
+        self.panel_page(c, page, Some(tab), crate::popovers::cast::room())
+    }
+
+    pub(super) fn extension_popup_page(
+        &self,
+        c: &Chrome,
+        page: Rect,
+        active: Option<&TabId>,
+    ) -> Rect {
+        self.panel_page(c, page, active, crate::popovers::extensions::POPUP_MIN)
+    }
+
+    pub(super) fn panel_owner(
+        &self,
+        popover: Option<&Popover>,
+        active: Option<&TabId>,
+        anchor: Option<Rect>,
+    ) -> Option<TabId> {
+        let zoomed = self
+            .site
+            .zoom_target()
+            .filter(|_| popover == Some(&Popover::Zoom) && anchor.is_none())
+            .filter(|tab| self.shown_split_panes().contains(tab));
+        zoomed.or(active).cloned()
+    }
+
     pub(super) fn copy_tab_url_by_id(
         &mut self,
         tab: &TabId,
@@ -276,11 +331,14 @@ impl SiteLayerContext<'_> {
         anchor: Option<Rect>,
         open: bool,
     ) -> Option<gpui::AnyElement> {
+        let page = self
+            .view
+            .site_panel_page(self.chrome, self.page, popover, Some(owner), anchor);
         self.state.tab(owner.as_str()).and_then(|tab| {
             crate::site::render::popover_layer(
                 self.chrome,
                 &self.view.site,
-                self.page,
+                page,
                 tab,
                 popover,
                 self.sidebar_toggle,

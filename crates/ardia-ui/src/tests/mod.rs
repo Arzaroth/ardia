@@ -183,6 +183,7 @@ mod split_cases;
 mod split_page_prompts;
 mod split_pane_handle;
 mod split_pane_replace;
+mod split_panel_places;
 mod split_toggle;
 mod split_unsplit_origins;
 mod split_zero_frame;

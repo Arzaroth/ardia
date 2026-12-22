@@ -5878,6 +5878,7 @@ impl BrowserWindowView {
             .filter(|_| !page_full)
             .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let peek_shown = peek_tab.as_ref().and_then(|_| self.peek_shown(cx));
+        let site_page = self.site_controls_page(&chrome, page, active_id.as_ref());
         let presentation = crate::native_popover::present(
             &mut self.native_popovers,
             &chrome,
@@ -5885,7 +5886,7 @@ impl BrowserWindowView {
             crate::native_popover::Surface {
                 site: &self.site,
                 tab: active.as_ref().map(|tab| -> &Tab { tab }),
-                page,
+                page: site_page,
                 sidebar_toggle,
             },
             window,
@@ -5893,11 +5894,13 @@ impl BrowserWindowView {
         );
         let site_anchor =
             |popover: &Popover| crate::site::render::toolbar_button_anchor(&chrome, popover);
+        let panel_anchor = presentation.gpui.and_then(site_anchor);
+        let panel_owner = self.panel_owner(presentation.gpui, active_id.as_ref(), panel_anchor);
         let site_panels = crate::popovers::closing::site_panels(
             self.window_id.as_str(),
             presentation.gpui,
-            active.as_ref().map(|tab| &tab.id),
-            presentation.gpui.and_then(site_anchor),
+            panel_owner.as_ref(),
+            panel_anchor,
             self.site
                 .panel_animation(presentation.gpui, presentation.immediate),
             crate::sidebar::motion_clock::now_in(cx),
@@ -6591,8 +6594,9 @@ impl BrowserWindowView {
                         .chain(peek_tab.iter())
                         .any(|page| page.id == tab) =>
                 {
+                    let page = self.cast_page(&chrome, page, &tab);
                     this.children(
-                        cast_popover(&chrome, &tab, self.host.cast_panel(&tab).as_ref())
+                        cast_popover(&chrome, &tab, page, self.host.cast_panel(&tab).as_ref())
                             .map(|picker| deferred(picker).with_priority(2)),
                     )
                 }
@@ -6610,6 +6614,7 @@ impl BrowserWindowView {
                     deferred(extension_popup(
                         &chrome,
                         &popup,
+                        self.extension_popup_page(&chrome, page, active_id.as_ref()),
                         width,
                         window.scale_factor(),
                         popup_body,
