@@ -201,6 +201,10 @@ try {
       "endtask" { Say "taskkill  ->  $(& taskkill.exe /PID $script:proc.Id 2>&1)" }
       "press" { Say "press $rest  ->  $(Press $rest)" }
       "focus" { Say "$rest  ->  $([FilmInput]::Focus())" }
+      "pages" {
+        New-Item -ItemType Directory -Force C:\ardia-pages | Out-Null
+        foreach ($name in "First", "Second", "Third") { Set-Content "C:\ardia-pages\$($name.ToLower()).html" "<title>$name file</title><h1>$name file</h1><p>Opened from this computer.</p>" }
+      }
       "editor" { Start-Process notepad.exe; Rest 3000; [FilmInput]::Front($window); Rest 1500 }
       "hold" { $chord, $seconds = $rest -split "\s+", 2; [FilmInput]::Hold((Keys $chord), [int]([double]$seconds * 1000)); Rest 150 }
       "click" { $at, $button = $rest -split "\s+", 2; $x, $y = $at -split ","; [FilmInput]::Click([int]$x, [int]$y, $button); Rest 150 }
