@@ -1,0 +1,188 @@
+use std::sync::atomic::AtomicBool;
+
+use super::*;
+use crate::plugins::v3::grants::{GRANTS_FILE, GRANTS_FOLDER};
+
+fn off_by_a_failed_launch(name: &'static str) -> Machine {
+    let mut machine = Machine::with_command_line_on(name);
+    machine.quit();
+    *machine.answer.lock() = Answer::Refuses(PUBLISH);
+    machine.launch();
+    machine.trace("off by the app's own choice");
+    assert!(!machine.setting_on());
+    *machine.answer.lock() = Answer::Starts;
+    machine
+}
+
+fn asked(machine: &Machine) -> Vec<bool> {
+    machine.run().asked.lock().clone()
+}
+
+#[test]
+fn a_failure_turns_control_off_for_the_rest_of_the_run_and_only_then() {
+    for reason in [STOPPED, LISTEN, PUBLISH, POLICY] {
+        let mut machine = Machine::with_command_line_on("off for the rest of the run");
+        let before = asked(&machine).len();
+        machine.engine_says("off", 0, Some(reason));
+        machine.trace(reason);
+        assert!(!machine.setting_on(), "{reason}");
+        machine.bench.manager.disable(CONTROL_PLUGIN);
+        machine.bench.manager.enable(CONTROL_PLUGIN).unwrap();
+        machine.pump();
+        assert!(
+            !asked(&machine)[before..].contains(&true),
+            "{reason}: a plugin restart asked the engine again"
+        );
+        machine.quit();
+        machine.launch();
+        machine.assert_on("launched after the failure");
+    }
+}
+
+#[test]
+fn remote_debugging_switched_on_by_the_person_is_left_alone_until_they_switch_it_off() {
+    for folder in ["Chromium", "User Data"] {
+        let mut machine = Machine::with_command_line_on("remote debugging");
+        machine.engine_says("off", 0, Some(STOPPED));
+        machine.quit();
+        let engine = machine.bench.data.join(folder);
+        std::fs::create_dir_all(&engine).unwrap();
+        let state = engine.join("Local State");
+        let switched = |on: bool| {
+            json!({ "devtools": { "remote_debugging": { "user-enabled": on } } }).to_string()
+        };
+        std::fs::write(&state, switched(true)).unwrap();
+        for _ in 0..2 {
+            assert_not_restored(&mut machine, "remote debugging is on");
+            machine.quit();
+        }
+        std::fs::write(&state, switched(false)).unwrap();
+        machine.launch();
+        machine.assert_on("remote debugging was switched off");
+        machine.engine_says("off", 0, Some(STOPPED));
+        machine.quit();
+        std::fs::write(&state, switched(true)).unwrap();
+        assert_not_restored(&mut machine, "remote debugging is on again");
+        machine.person_turns_it_on();
+        machine.assert_on("the person turned Command Line on again");
+    }
+}
+
+#[test]
+fn an_unreadable_engine_state_does_not_keep_control_off() {
+    for text in [
+        "{",
+        "[]",
+        r#"{"devtools":{"remote_debugging":{"user-enabled":"yes"}}}"#,
+    ] {
+        let mut machine = off_by_a_failed_launch("engine state unreadable");
+        machine.quit();
+        let engine = machine.bench.data.join("Chromium");
+        std::fs::create_dir_all(&engine).unwrap();
+        std::fs::write(engine.join("Local State"), text).unwrap();
+        machine.launch();
+        machine.assert_on(text);
+    }
+}
+
+#[test]
+fn a_managed_computer_never_opens_control_at_later_launches() {
+    let mut machine = Machine::with_command_line_on("managed");
+    *machine.answer.lock() = Answer::Refuses(POLICY);
+    machine.quit();
+    machine.launch();
+    assert!(!machine.setting_on());
+    for launch in 0..3 {
+        machine.quit();
+        if launch == 2 {
+            machine.pinned_build = build("rebuilt");
+        }
+        machine.launch_without_plugins();
+        let opened = Arc::new(AtomicBool::new(false));
+        let seen = opened.clone();
+        machine.run().app.store().on_commit(move |state| {
+            seen.fetch_or(state.settings.cli_control, Ordering::SeqCst);
+        });
+        machine.plugins_arrive();
+        machine.trace("a managed launch");
+        assert!(
+            asked(&machine).contains(&true),
+            "the engine decides at every launch"
+        );
+        assert!(
+            !opened.load(Ordering::SeqCst),
+            "launch {launch}: control opened before the engine refused it"
+        );
+    }
+}
+
+#[test]
+fn control_opens_only_after_the_engine_accepted_and_a_stop_meanwhile_wins() {
+    for stopped in [false, true] {
+        let mut machine = off_by_a_failed_launch("the engine is still answering");
+        machine.quit();
+        machine.launch_without_plugins();
+        let engine = machine.run().engine.clone();
+        engine.gate().hold_services(&["ac_cli_control"]);
+        machine.plugins_arrive();
+        assert!(!machine.setting_on(), "control opened before the answer");
+        if stopped {
+            machine.run().app.stop_program_control_now();
+            machine.pump();
+        }
+        engine.gate().stop_holding();
+        engine.gate().release_all();
+        machine.pump();
+        machine.trace("the engine answered");
+        assert_eq!(machine.setting_on(), !stopped);
+        assert_eq!(asked(&machine).last(), Some(&!stopped));
+    }
+}
+
+fn assert_not_restored(machine: &mut Machine, why: &str) {
+    machine.launch();
+    machine.trace(why);
+    assert!(!machine.setting_on(), "{why}: control was restored");
+    assert!(
+        !asked(machine).contains(&true),
+        "{why}: the engine was asked to start"
+    );
+}
+
+#[test]
+fn a_missing_or_damaged_approval_never_restores_control() {
+    for damage in [None, Some("{\"version\":1,\"plugins\":{\"cli\":")] {
+        let mut machine = off_by_a_failed_launch("approval lost");
+        let grants = machine.bench.data.join(GRANTS_FOLDER).join(GRANTS_FILE);
+        machine.quit();
+        std::fs::remove_file(&grants).unwrap();
+        if let Some(text) = damage {
+            std::fs::write(&grants, text).unwrap();
+        }
+        assert_not_restored(&mut machine, "the approval is missing or damaged");
+    }
+}
+
+#[test]
+fn a_tampered_plugin_never_restores_control() {
+    let mut machine = off_by_a_failed_launch("tampered");
+    let program = machine
+        .bench
+        .manager
+        .official_root()
+        .join(CONTROL_PLUGIN)
+        .join("bin/ardia");
+    machine.quit();
+    std::fs::write(program, "#!/bin/sh\necho tampered\n").unwrap();
+    assert_not_restored(&mut machine, "the installed copy was changed");
+    assert!(!machine.bench.manager.is_running(CONTROL_PLUGIN));
+}
+
+#[test]
+fn a_build_ardia_never_pinned_never_restores_control() {
+    let mut machine = off_by_a_failed_launch("not pinned");
+    let receipts = crate::plugins::v3::official::receipts_path(&machine.bench.data);
+    machine.quit();
+    std::fs::remove_file(receipts).unwrap();
+    assert_not_restored(&mut machine, "the copy has no receipt from Ardia");
+}

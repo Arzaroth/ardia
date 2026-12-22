@@ -76,6 +76,8 @@ pub trait V3Env: Send + Sync {
         Err("Command Line control is unavailable".into())
     }
 
+    fn restore_control_after_failure(&self, _updated: bool) {}
+
     fn turn_on_control(&self) -> Result<(), String> {
         Err("Command Line control is unavailable".into())
     }
@@ -412,6 +414,10 @@ impl V3Env for CoordinatorV3Env {
     fn restore_migrated_control(&self) -> Result<(), String> {
         self.with(|c| c.restore_migrated_control())
             .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn restore_control_after_failure(&self, updated: bool) {
+        self.with(|c| c.restore_control_after_failure(updated));
     }
 
     fn turn_on_control(&self) -> Result<(), String> {

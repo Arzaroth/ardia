@@ -9,14 +9,18 @@ use ardia_engine::{BrowserEngine, EngineError, EngineEvent, MockBrowserEngine, S
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::CONTROL_PLUGIN;
-use super::grants::GrantBook;
-use super::official::receipts_path;
-use super::official::tests::{cli_manifest, saved};
-use super::official_update_tests::{CLI_URL, Shelf, pinned};
-use super::programs_tests::{Bench, bench};
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 use crate::plugins::official::tests::{Entry, file, gz, sha, tar};
+use crate::plugins::v3::CONTROL_PLUGIN;
+use crate::plugins::v3::grants::GrantBook;
+use crate::plugins::v3::official::tests::{cli_manifest, saved};
+use crate::plugins::v3::official_update_tests::{CLI_URL, Shelf, pinned};
+use crate::plugins::v3::programs_tests::{Bench, bench};
+
+#[path = "command_line_order_tests.rs"]
+mod orders;
+#[path = "command_line_restore_tests.rs"]
+mod restores;
 
 const VERSION: &str = "0.11.0";
 const DEADLINE: &str = "The control server didn't start.";
@@ -33,6 +37,10 @@ enum Answer {
 }
 
 fn build(body: &str) -> Vec<u8> {
+    build_at(VERSION, body)
+}
+
+fn build_at(version: &str, body: &str) -> Vec<u8> {
     let folder = |path| Entry {
         path,
         body: b"",
@@ -42,7 +50,7 @@ fn build(body: &str) -> Vec<u8> {
     gz(&tar(&[
         folder("cli/"),
         folder("cli/bin/"),
-        file("cli/plugin.json", cli_manifest(VERSION, "").as_bytes()),
+        file("cli/plugin.json", cli_manifest(version, "").as_bytes()),
         Entry {
             path: "cli/bin/ardia",
             body: format!("#!/bin/sh\necho {body}\n").as_bytes(),
@@ -80,8 +88,9 @@ struct Machine {
     run: Option<Run>,
     bench: Bench,
     pinned_build: Vec<u8>,
+    pinned_version: String,
     answer: Arc<Mutex<Answer>>,
-    _telemetry: crate::telemetry::test_client::Started,
+    telemetry: Option<crate::telemetry::test_client::Started>,
     _scope: crate::control_scope::Entered,
 }
 
@@ -101,8 +110,9 @@ impl Machine {
             run: None,
             bench: bench(),
             pinned_build: build("first"),
+            pinned_version: VERSION.to_owned(),
             answer: Arc::new(Mutex::new(Answer::Starts)),
-            _telemetry: crate::telemetry::test_client::start_isolated(true),
+            telemetry: Some(crate::telemetry::test_client::start_isolated(true)),
             _scope: scope,
         };
         machine.launch();
@@ -174,8 +184,8 @@ impl Machine {
 
     fn plugins_arrive(&mut self) {
         let app = self.run().app.clone();
-        let manager = super::create(&app, &self.bench.data, true);
-        manager.set_program_places(Ok(super::programs::v3_places(
+        let manager = crate::plugins::v3::create(&app, &self.bench.data, true);
+        manager.set_program_places(Ok(crate::plugins::v3::programs::v3_places(
             self.bench.scratch.places.clone(),
         )));
         *app.plugins_v3.lock() = Some(Arc::clone(&manager));
@@ -192,7 +202,7 @@ impl Machine {
 
     fn serve_pinned_build(&self) {
         let manager = &self.bench.manager;
-        manager.set_official_catalog(vec![pinned(&self.pinned_build, VERSION)]);
+        manager.set_official_catalog(vec![pinned(&self.pinned_build, &self.pinned_version)]);
         manager.set_official_transport(Some(Shelf::holding(&[(CLI_URL, &self.pinned_build)])));
     }
 
@@ -213,11 +223,27 @@ impl Machine {
         let as_killed = self.bench.scratch.root.join("as-killed");
         copy_folder(&self.bench.data, &as_killed);
         Self::close(run);
-        std::fs::remove_dir_all(&self.bench.data).unwrap();
+        self.set_data_aside();
         std::fs::rename(&as_killed, &self.bench.data).unwrap();
     }
 
+    fn set_data_aside(&self) {
+        let aside = format!("aside-{}", uuid::Uuid::new_v4().simple());
+        std::fs::rename(&self.bench.data, self.bench.scratch.root.join(aside)).unwrap();
+    }
+
     fn pump(&self) {
+        self.pump_main_thread();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.bench.manager.settled() {
+            assert!(Instant::now() < deadline, "the plugin work never settled");
+            self.pump_main_thread();
+            std::thread::yield_now();
+        }
+        self.pump_main_thread();
+    }
+
+    fn pump_main_thread(&self) {
         let app = &self.run().app;
         for _ in 0..64 {
             if app.pump().rounds == 0 && app.poll_parked() == 0 {
@@ -257,7 +283,7 @@ impl Machine {
     }
 
     fn installed_build(&self) -> String {
-        super::official::read_receipts(&self.bench.data)[CONTROL_PLUGIN]
+        crate::plugins::v3::official::read_receipts(&self.bench.data)[CONTROL_PLUGIN]
             .sha256
             .clone()
     }
@@ -349,36 +375,6 @@ fn a_rebuilt_plugin_with_the_same_version_stays_on_after_a_crash() {
     machine.crash();
     machine.launch();
     machine.assert_on("launched after a second crash");
-}
-
-#[test]
-fn a_crash_before_the_new_copy_is_in_place_keeps_it_on() {
-    let mut machine = Machine::with_command_line_on("crash, copy moved aside");
-    let root = machine.bench.manager.official_root();
-    machine.crash();
-    std::fs::rename(
-        root.join(CONTROL_PLUGIN),
-        root.join(".cli.previous-interrupted"),
-    )
-    .unwrap();
-    machine.pinned_build = build("rebuilt");
-    machine.launch();
-    machine.assert_on("launched after a crash between the two renames");
-}
-
-#[test]
-fn a_crash_before_the_receipt_is_saved_keeps_it_on() {
-    let mut machine = Machine::with_command_line_on("crash, receipt not saved");
-    let receipts = receipts_path(&machine.bench.data);
-    let earlier = std::fs::read(&receipts).unwrap();
-    machine.pinned_build = build("rebuilt");
-    machine.serve_pinned_build();
-    machine.bench.manager.update_officials_at_start();
-    machine.pump();
-    machine.crash();
-    std::fs::write(&receipts, earlier).unwrap();
-    machine.launch();
-    machine.assert_on("launched after a crash before the receipt was saved");
 }
 
 #[test]

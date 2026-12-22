@@ -286,12 +286,10 @@ impl Manager {
             return;
         };
         let key = crate::program_control::CONTROL_KEY;
-        if state.settings.cli_control
-            || state.settings_meta.chosen_here(key)
-            || (!updated && state.settings_meta.inferred.iter().any(|k| k == key))
-        {
+        if state.settings.cli_control || state.settings_meta.chosen_here(key) {
             return;
         }
+        let after_failure = state.settings_meta.inferred.iter().any(|name| name == key);
         let approved = self.book.lock().get(&manifest.id).is_some_and(|grant| {
             grant.is_enabled()
                 && !grant.is_pending_control()
@@ -306,11 +304,17 @@ impl Manager {
             &manifest.id,
             manifest,
         );
-        if matches!(
+        if !matches!(
             legacy,
             migrate::LegacyApproval::ApprovedWithControl | migrate::LegacyApproval::NotApproved
-        ) && let Err(problem) = self.env.restore_migrated_control()
-        {
+        ) {
+            return;
+        }
+        if after_failure {
+            if !crate::program_control::remote_debugging_on(&self.config.data_dir) {
+                self.env.restore_control_after_failure(updated);
+            }
+        } else if let Err(problem) = self.env.restore_migrated_control() {
             log::warn!("Command Line: couldn't restore control: {problem}");
         }
     }
