@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_import_core::BookmarkNode;
 use ardia_state::ProfileId;
@@ -286,6 +288,7 @@ pub fn start(coordinator: &AppCoordinator, source: String, profile: ProfileId) {
         start_planned(coordinator, &source, plan_without_looking(request, profile));
         return;
     }
+    let dropped = coordinator.ask_for_import();
     let me = coordinator.weak();
     let carried = crate::counted::carried();
     let asked = source.clone();
@@ -295,11 +298,24 @@ pub fn start(coordinator: &AppCoordinator, source: String, profile: ProfileId) {
             let _counting = carried.enter();
             let plan = plan_for_browser(request, profile, user_home().as_deref());
             if let Some(coordinator) = me.upgrade() {
-                coordinator.post(move |coordinator| start_planned(coordinator, &asked, plan));
+                coordinator.post(move |coordinator| {
+                    start_if_still_asked(coordinator, &dropped, &asked, plan);
+                });
             }
         });
     if let Err(problem) = spawned {
         start_planned(coordinator, &source, Err(problem.to_string()));
+    }
+}
+
+fn start_if_still_asked(
+    coordinator: &AppCoordinator,
+    dropped: &AtomicBool,
+    source: &str,
+    plan: Result<ImportPlan, String>,
+) {
+    if !dropped.load(Ordering::Acquire) {
+        start_planned(coordinator, source, plan);
     }
 }
 
@@ -368,7 +384,21 @@ impl AppCoordinator {
         self.bridge.lock().import.clone()
     }
 
+    fn ask_for_import(&self) -> Arc<AtomicBool> {
+        self.drop_asked_import();
+        let dropped = Arc::new(AtomicBool::new(false));
+        self.bridge.lock().import_asked = Some(Arc::clone(&dropped));
+        dropped
+    }
+
+    fn drop_asked_import(&self) {
+        if let Some(asked) = self.bridge.lock().import_asked.take() {
+            asked.store(true, Ordering::Release);
+        }
+    }
+
     pub fn begin_import(&self, source: &str, stages: Vec<ImportStage>) -> u64 {
+        self.drop_asked_import();
         let run = {
             let mut bridge = self.bridge.lock();
             bridge.import_runs += 1;
@@ -397,9 +427,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn abort_import(&self) {
+        self.drop_asked_import();
         let cancel = self.bridge.lock().import_cancel.take();
         if let Some(cancel) = cancel {
-            cancel.store(true, std::sync::atomic::Ordering::Release);
+            cancel.store(true, Ordering::Release);
             let run = self
                 .bridge
                 .lock()
