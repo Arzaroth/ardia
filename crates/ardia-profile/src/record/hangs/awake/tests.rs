@@ -80,6 +80,7 @@ fn a_sleep_before_a_short_turn_returns_is_no_freeze() {
         });
         assert_eq!(hangs, []);
         assert_eq!(record::take_period_longest_stall(), 0);
+        assert_eq!(crate::report::last_freeze_text(), None);
     });
 }
 
@@ -151,6 +152,7 @@ fn a_span_drops_the_sleep_inside_it_and_keeps_its_length_after_one() {
             drop(measured);
         });
         assert_eq!(short, []);
+        assert_eq!(crate::report::last_freeze_text(), None);
     });
 }
 

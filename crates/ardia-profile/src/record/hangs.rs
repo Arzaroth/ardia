@@ -105,13 +105,13 @@ pub(super) fn blocked_main(
     name: &'static str,
     period: Option<u64>,
 ) {
-    LONGEST_PAUSE_US.fetch_max(us, Relaxed);
-    if start_ns < REPORTED_UNTIL_NS.load(Relaxed) {
-        return;
-    }
     let slept_ns = awake::slept_inside_ns(us.saturating_mul(1_000), awake::slept_this_turn_ns());
     let us = us - slept_ns.div_ceil(1_000);
     if us < STALL_FLOOR_US {
+        return;
+    }
+    LONGEST_PAUSE_US.fetch_max(us, Relaxed);
+    if start_ns < REPORTED_UNTIL_NS.load(Relaxed) {
         return;
     }
     REPORTED_UNTIL_NS.fetch_max(end_ns, Relaxed);
