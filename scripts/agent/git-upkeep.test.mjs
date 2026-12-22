@@ -21,17 +21,13 @@ const tool = (dir, name, body) => {
   fs.writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
 };
 
-function setUp({ hour = "03", power = "AC Power", load = "0.10", freeKiB = 900_000_000 } = {}) {
+function setUp({ freeKiB = 900_000_000 } = {}) {
   const base = path.join(root, String(serial++));
   const [bin, repo, log] = ["bin", "repo", "log"].map((name) => path.join(base, name));
   const realExec = spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim();
   const exec = path.join(base, "exec");
-  tool(bin, "date", `case "$1" in +%H) echo ${hour} ;; +%H:%M) echo ${hour}:15 ;; *) exec /bin/date "$@" ;; esac`);
-  tool(bin, "pmset", `echo "Now drawing from '${power}'"`);
-  tool(bin, "uptime", `echo "3:15  up 2 days, 1 user, load averages: ${load} 9.00 9.00"`);
   tool(bin, "df", `echo "Filesystem 1024-blocks Used Available"; echo "/dev/x 1 1 ${freeKiB}"`);
   tool(bin, "taskpolicy", `echo "taskpolicy $1" >>"${log}"; shift; exec "$@"`);
-  tool(bin, "launchctl", `echo "launchctl $*" >>"${log}"`);
   fs.mkdirSync(exec);
   for (const name of fs.readdirSync(realExec)) if (name !== "git") fs.symlinkSync(path.join(realExec, name), path.join(exec, name));
   tool(exec, "git", `[ "$1" = repack ] && { echo "repack threads=$("${realExec}/git" config pack.threads) detach=$("${realExec}/git" config gc.autoDetach)" >>"${log}"; while [ -e "${base}/hold" ]; do sleep 0.05; done; }\nexec "${realExec}/git" "$@"`);
@@ -76,27 +72,16 @@ test("while one run packs, another skips", { skip }, async () => {
   const done = new Promise((resolve) => first.once("close", resolve));
   const deadline = Date.now() + 20_000;
   while (!log().includes("repack") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-  const second = run("--now");
+  const second = run();
   fs.rmSync(path.join(base, "hold"));
   assert.deepEqual([second.status, second.stdout.includes("another run has the lock")], [0, true], second.stderr);
   assert.equal(await done, 0);
   assert.equal(log().match(/repack/g).length, 1);
 });
 
-test("by day, on battery or under load it waits for a quiet night, and --now doesn't", { skip }, () => {
-  for (const [why, given] of [[/it is 09:15/, { hour: "09" }], [/it is 01:15/, { hour: "01" }], [/on battery/, { power: "Battery Power" }], [/the load is 999\.0/, { load: "999.0" }]]) {
-    const { run, packs } = setUp(given);
-    const skipped = run();
-    assert.deepEqual([skipped.status, packs()], [0, 3], skipped.stderr);
-    assert.match(skipped.stdout, why);
-    assert.equal(run("--now").status, 0);
-    assert.equal(packs(), 1);
-  }
-});
-
-test("without room for a second copy of the packs it doesn't start, not even with --now", { skip }, () => {
+test("without room for a second copy of the packs it doesn't start", { skip }, () => {
   const { run, packs } = setUp({ freeKiB: 15 * 1024 * 1024 });
-  const result = run("--now");
+  const result = run();
   assert.deepEqual([result.status, packs()], [0, 3]);
   assert.match(result.stdout, /15 GiB free, and a second copy of the packs plus 15 GiB needs/);
 });
@@ -113,38 +98,6 @@ test("a maintenance lock that is already there is an error it names, not a silen
 test("nobody can pack without the lock", { skip }, () => {
   const { run, packs } = setUp();
   assert.deepEqual([run("--in-lock").status, packs()], [64, 3]);
-});
-
-test("--install-launchd schedules the clone's own copy at night and turns git's own runs off; --uninstall-launchd undoes both", { skip: process.platform !== "darwin" && "needs macOS launchd" }, () => {
-  const { repo, env, git, run, log } = setUp();
-  assert.match(run("--install-launchd").stderr, /has no scripts\/agent\/git-upkeep yet/);
-  const own = path.join(repo, "scripts", "agent", "git-upkeep");
-  tool(path.dirname(own), "git-upkeep", "");
-  const installed = run("--install-launchd");
-  assert.equal(installed.status, 0, installed.stderr);
-  const plist = path.join(env.HOME, "Library", "LaunchAgents", "com.ardia.git-upkeep.plist");
-  const parsed = JSON.parse(spawnSync("plutil", ["-convert", "json", "-o", "-", plist], { encoding: "utf8" }).stdout);
-  assert.deepEqual(parsed.ProgramArguments, [own]);
-  assert.deepEqual(parsed.StartCalendarInterval.map(({ Hour }) => Hour), [2, 3, 4, 5, 6]);
-  assert.match(log(), /launchctl bootstrap gui\/\d+ .*git-upkeep\.plist/);
-  assert.equal(git("config", "--local", "--get", "maintenance.auto"), "false");
-  assert.equal(run("--install-launchd").status, 0, "installing it again is fine");
-  const other = setUp();
-  tool(path.join(other.repo, "scripts", "agent"), "git-upkeep", "");
-  for (const command of ["--install-launchd", "--uninstall-launchd"]) {
-    const refused = spawnSync(script, ["--repo", other.repo, command], { env, encoding: "utf8" });
-    assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /schedules another clone/);
-  }
-  const configLock = path.join(repo, ".git", "config.lock");
-  fs.writeFileSync(configLock, "");
-  assert.equal(run("--uninstall-launchd").status, 1, "a setting that can't be removed is an error");
-  assert.equal(fs.existsSync(plist), true);
-  fs.rmSync(configLock);
-  assert.equal(run("--uninstall-launchd").status, 0);
-  assert.equal(fs.existsSync(plist), false);
-  assert.equal(spawnSync("git", ["-C", repo, "config", "--local", "--get", "maintenance.auto"], { env }).status, 1);
-  assert.equal(run("--uninstall-launchd").status, 0, "nothing left to undo is fine");
 });
 
 test("a bad option stops with 64, and --help says what it does", () => {

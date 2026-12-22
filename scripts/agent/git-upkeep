@@ -1,36 +1,27 @@
 #!/bin/bash
-# Pack a Git clone that many worktrees share, one run at a time, at low priority and at night.
+# Pack a Git clone that many worktrees share: one run at a time, at low priority.
 #
-#   scripts/agent/git-upkeep [--now] [--repo DIR]
-#   scripts/agent/git-upkeep --install-launchd | --uninstall-launchd [--repo DIR]
+#   scripts/agent/git-upkeep [--repo DIR]
 #   scripts/agent/git-upkeep -h | --help
 #
 # Git 2.54 packs a clone by itself after a fetch or commit, but its background run loses its own lock (fixed in 2.55),
 # so every agent that fetches starts another full repack of the same clone. scripts/agent/worktree-setup keeps those
-# runs in the foreground, where the lock works; this replaces them on a Mac with many agents.
+# runs in the foreground, where the lock works, and one fetch then waits for the repack. Run this first, at a quiet
+# time, when a big clone is due, so no agent's fetch has to.
 #
 # It runs `git maintenance run --auto`, which does nothing when no work is due, under scripts/agent/locked git-upkeep, on
-# two threads and at background priority. Without --now it does so only from 02:00 to 07:00, on mains power, with the load
-# under half the cores. It always wants free space for a second copy of the packs plus 15 GiB. Skipping exits 0 and says why.
+# two threads and at background priority. It wants free space for a second copy of the packs plus 15 GiB; without it, or
+# while another run has the lock, it does nothing, says why and exits 0. Nothing starts it by itself.
 #
-# --install-launchd    opt-in: runs this every hour from 02:00 to 06:00 (user LaunchAgent com.ardia.git-upkeep) and sets
-#                      maintenance.auto=false in that clone, so nothing else packs it.
-# --uninstall-launchd  removes both.
-# --repo DIR           any folder of the clone; the default is the one this script is in.
+# --repo DIR  any folder of the clone; the default is the one this script is in.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
-label=com.ardia.git-upkeep
-plist=$HOME/Library/LaunchAgents/$label.plist
-log=$HOME/Library/Logs/ardia-git-upkeep.log
-command=run now="" repo=$here
+in_lock="" repo=$here
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
-    --now) now=1 ;;
-    --install-launchd) command=install ;;
-    --uninstall-launchd) command=uninstall ;;
-    --in-lock) command=pack ;;
+    --in-lock) in_lock=1 ;;
     --repo) [[ $# -ge 2 ]] || { echo "git-upkeep: --repo needs a folder" >&2; exit 64; }; repo=$2; shift ;;
     *) echo "git-upkeep: unknown option $1; see --help" >&2; exit 64 ;;
   esac
@@ -38,83 +29,28 @@ while [[ $# -gt 0 ]]; do
 done
 common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) || exit 1
 packs=$common/objects/pack
-main=${common%/.git}
 
 skip() {
   echo "git-upkeep: skipped $common: $1"
   exit 0
 }
 
-room_for_packs() {
-  local free used
-  free=$(df -Pk "$packs" | awk 'NR == 2 { print $4 }')
-  used=$(du -sk "$packs" | awk '{ print $1 }')
-  ((free >= used + 15 * 1024 * 1024)) || skip "$((free / 1024 / 1024)) GiB free, and a second copy of the packs plus 15 GiB needs $(((used + 1048575) / 1024 / 1024 + 15))"
-}
+if [[ -z "$in_lock" ]]; then
+  status=0
+  "$here/locked" git-upkeep --wait 0 -- "$here/git-upkeep" --in-lock --repo "$common" || status=$?
+  [[ $status != 75 ]] || skip "another run has the lock"
+  exit "$status"
+fi
 
-quiet_time() {
-  local hour cores load
-  hour=$(date +%H)
-  ((10#$hour >= 2 && 10#$hour < 7)) || skip "it is $(date +%H:%M), and it runs from 02:00 to 07:00 (--now runs it anyway)"
-  if command -v pmset >/dev/null; then [[ "$(pmset -g batt)" == *"AC Power"* ]] || skip "on battery"; fi
-  cores=$(getconf _NPROCESSORS_ONLN)
-  load=$(LC_ALL=C uptime | sed -E 's/.*load averages?: *([0-9.]+).*/\1/')
-  awk -v now="$load" -v most="$cores" 'BEGIN { exit !(now + 0 < most / 2) }' || skip "the load is $load on $cores cores"
-}
-
-pack() {
-  [[ "${AC_LOCKED_HELD:-}" == *git-upkeep* ]] || { echo "git-upkeep: --in-lock is only for its own call under scripts/agent/locked" >&2; exit 64; }
-  local calm=(nice -n 19)
-  if command -v taskpolicy >/dev/null; then calm=(taskpolicy -b); fi
-  if [[ -e "$common/objects/maintenance.lock" ]]; then
-    echo "git-upkeep: $common/objects/maintenance.lock is there, so another git maintenance runs or one died; if no git process uses this clone, remove it" >&2
-    exit 1
-  fi
-  room_for_packs
-  "${calm[@]}" git --git-dir="$common" -c pack.threads=2 -c gc.autoDetach=false -c maintenance.autoDetach=false maintenance run --auto --quiet
-  echo "git-upkeep: $(date '+%F %T') $common is packed: $(find "$packs" -name 'pack-*.pack' | wc -l | tr -d ' ') packs, $(du -sh "$packs" | awk '{ print $1 }')"
-}
-
-not_for_another_clone() {
-  [[ ! -f "$plist" ]] || grep -F ">$main/scripts/agent/git-upkeep<" "$plist" >/dev/null || { echo "git-upkeep: $plist schedules another clone; run --uninstall-launchd --repo <that clone> first" >&2; exit 1; }
-}
-
-install() {
-  local hours="" hour
-  not_for_another_clone
-  [[ -x "$main/scripts/agent/git-upkeep" ]] || { echo "git-upkeep: $main has no scripts/agent/git-upkeep yet; update it first" >&2; exit 1; }
-  for hour in 2 3 4 5 6; do hours+="<dict><key>Hour</key><integer>$hour</integer><key>Minute</key><integer>20</integer></dict>"; done
-  mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
-  rm -f "$plist"
-  plutil -create xml1 "$plist"
-  plutil -insert Label -string "$label" "$plist"
-  plutil -insert ProgramArguments -json '[]' "$plist"
-  plutil -insert ProgramArguments.0 -string "$main/scripts/agent/git-upkeep" "$plist"
-  plutil -insert StartCalendarInterval -xml "<array>$hours</array>" "$plist"
-  plutil -insert ProcessType -string Background "$plist"
-  plutil -insert StandardOutPath -string "$log" "$plist"
-  plutil -insert StandardErrorPath -string "$log" "$plist"
-  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$plist"
-  git --git-dir="$common" config --local maintenance.auto false
-  echo "git-upkeep: installed $plist; it logs to $log, and git no longer packs $common by itself"
-}
-
-case $command in
-  pack) pack ;;
-  install) install ;;
-  uninstall)
-    not_for_another_clone
-    git --git-dir="$common" config --local --unset maintenance.auto || [[ $? == 5 ]] || { echo "git-upkeep: couldn't unset maintenance.auto in $common, so nothing was removed" >&2; exit 1; }
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    rm -f "$plist"
-    echo "git-upkeep: removed $plist; git packs $common by itself again"
-    ;;
-  run)
-    [[ -n "$now" ]] || quiet_time
-    status=0
-    "$here/locked" git-upkeep --wait 0 -- "$here/git-upkeep" --in-lock --repo "$common" || status=$?
-    [[ $status != 75 ]] || skip "another run has the lock"
-    exit "$status"
-    ;;
-esac
+[[ "${AC_LOCKED_HELD:-}" == *git-upkeep* ]] || { echo "git-upkeep: --in-lock is only for its own call under scripts/agent/locked" >&2; exit 64; }
+if [[ -e "$common/objects/maintenance.lock" ]]; then
+  echo "git-upkeep: $common/objects/maintenance.lock is there, so another git maintenance runs or one died; if no git process uses this clone, remove it" >&2
+  exit 1
+fi
+free=$(df -Pk "$packs" | awk 'NR == 2 { print $4 }')
+used=$(du -sk "$packs" | awk '{ print $1 }')
+((free >= used + 15 * 1024 * 1024)) || skip "$((free / 1024 / 1024)) GiB free, and a second copy of the packs plus 15 GiB needs $(((used + 1048575) / 1024 / 1024 + 15))"
+calm=(nice -n 19)
+if command -v taskpolicy >/dev/null; then calm=(taskpolicy -b); fi
+"${calm[@]}" git --git-dir="$common" -c pack.threads=2 -c gc.autoDetach=false -c maintenance.autoDetach=false maintenance run --auto --quiet
+echo "git-upkeep: $common is packed: $(find "$packs" -name 'pack-*.pack' | wc -l | tr -d ' ') packs, $(du -sh "$packs" | awk '{ print $1 }')"
