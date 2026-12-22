@@ -1889,7 +1889,7 @@ mod tests {
         ));
         assert_eq!(v1.engine.unsupported_ops(), 1);
         assert!(matches!(
-            v1.engine.delete_profile(v1.profile).block(),
+            v1.engine.begin_tracing().block(),
             Err(EngineError::Unsupported(_))
         ));
         assert_eq!(v1.engine.unsupported_ops(), 2);

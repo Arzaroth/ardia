@@ -214,11 +214,6 @@ macro_rules! delegate_wire_engine_methods {
                 .field("path")
         }
 
-        fn delete_profile(&self, profile: EngineProfileId) -> Reply<bool> {
-            use crate::wire_engine::{WireTarget::Profile, WireTransport};
-            self.wire_async_field(Profile(profile), "delete", "deleted", serde_json::json!({ "op": "delete" }))
-        }
-
         fn clear_browsing_data(
             &self,
             profile: EngineProfileId,
