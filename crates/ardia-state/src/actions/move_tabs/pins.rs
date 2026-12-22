@@ -37,7 +37,16 @@ impl Tx<'_> {
         self.restore_dissolved_origins(dissolved);
     }
 
-    pub(in crate::actions) fn swap_openers(
+    pub(in crate::actions) fn swap_with_openers(&mut self, a: &TabId, b: &TabId) {
+        let window_of = |id: &TabId| self.s.tabs.get(id).map(|t| t.window_id.clone());
+        let windows = window_of(a).zip(window_of(b));
+        self.swap_places(a, b);
+        if let Some((a_window, b_window)) = windows {
+            self.swap_openers((a, &a_window), (b, &b_window));
+        }
+    }
+
+    fn swap_openers(
         &mut self,
         (a, a_window): (&TabId, &WindowId),
         (b, b_window): (&TabId, &WindowId),
@@ -62,17 +71,6 @@ impl Tx<'_> {
             })
             .filter(|(_, opener, back)| opener.is_some() || back.is_some())
             .collect();
-        let gathered: Vec<_> = self
-            .s
-            .groups
-            .values()
-            .filter_map(|g| Some((g.id.clone(), swapped(&g.window_id, &g.pinned_opener_id)?)))
-            .collect();
-        for (id, opener) in gathered {
-            if let Some(g) = self.group_mut(&id) {
-                g.pinned_opener_id = Some(opener);
-            }
-        }
         for (id, opener, back) in children {
             let _ = self.edit_tab(&id, Topics::TABS, false, |e| {
                 e.opener_id = opener.or(e.opener_id.take());
@@ -156,7 +154,7 @@ impl Tx<'_> {
             .then(|| self.successor(&source, &tab.profile_id, id, &gone))
             .flatten();
         if tab.page.has_page() && self.s.split_of(copy.as_str()).is_some() {
-            self.swap_places(id, &copy);
+            self.swap_with_openers(id, &copy);
             self.activate(id);
         } else {
             self.activate(&copy);

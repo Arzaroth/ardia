@@ -301,7 +301,6 @@ impl Tx<'_> {
             e.pinned_favicon = ta.pinned_favicon.clone();
             e.pin_key = key_field(b.as_str(), &key);
         });
-        self.swap_openers((a, &ta.window_id), (b, &tb.window_id));
         let touched: Vec<SplitId> = self
             .s
             .splits
@@ -362,7 +361,7 @@ impl Tx<'_> {
                     .and_then(|src| pageless(self.s, src))
             });
             if let Some(place) = place {
-                self.swap_places(&t.id, &place);
+                self.swap_with_openers(&t.id, &place);
             }
         }
     }
@@ -400,7 +399,7 @@ impl Tx<'_> {
                 continue;
             }
             let window = holder.window_id.clone();
-            self.swap_places(&holder.id, &t.id);
+            self.swap_with_openers(&holder.id, &t.id);
             if t.live.discarded {
                 let _ = self.edit_tab(&t.id, Topics::TABS, false, |e| {
                     e.page = TabPage {
@@ -467,7 +466,7 @@ impl Tx<'_> {
             let Some(window) = self.s.tabs.get(copy).map(|t| t.window_id.clone()) else {
                 continue;
             };
-            self.swap_places(copy, pane);
+            self.swap_with_openers(copy, pane);
             self.keep_shown_profile(&window, std::slice::from_ref(pane));
             self.remove_tabs(std::slice::from_ref(pane), false);
         }
