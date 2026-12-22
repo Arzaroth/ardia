@@ -9,9 +9,12 @@ dialogs do, and shutdown doesn't wait for that thread. On macOS the alert is an 
 On both, a second warning appears after the first is dismissed. Nothing runs after OK.
 
 The warning stays above Ardia's own windows, so a click on one of them can't hide it, and other programs can still cover
-it. On Windows it is made topmost and ordinary again whenever one of Ardia's windows becomes active: HWND_TOP alone
-doesn't put a window of another thread above the active one. On macOS it has the modal panel level only while Ardia is
-the active app. Linux doesn't take this patch, because Chromium draws its own dialog there and doesn't wait for it.
+it. On Windows a timer on the warning's thread looks ten times a second, only while the warning is open: it is topmost
+while one of Ardia's windows is active or a topmost one overlaps it, and otherwise sits just above Ardia's windows.
+Waiting for activation events isn't enough, because a click can lift Ardia's window without one. An owner window would
+hide the warning when that window is minimized and destroy it when that window closes. On macOS the alert has the modal
+panel level only while Ardia is the active app. Linux doesn't take this patch, because Chromium draws its own dialog
+there and doesn't wait for it.
 
 --- a/chrome/browser/ui/cocoa/simple_message_box_cocoa.h
 +++ b/chrome/browser/ui/cocoa/simple_message_box_cocoa.h
@@ -165,7 +168,7 @@ the active app. Linux doesn't take this patch, because Chromium draws its own di
  #include "ui/base/win/message_box_win.h"
  #include "ui/views/win/hwnd_util.h"
  #endif
-@@ -62,6 +68,46 @@ UINT GetMessageBoxFlagsFromType(chrome::MessageBoxType type) {
+@@ -62,6 +68,98 @@ UINT GetMessageBoxFlagsFromType(chrome::MessageBoxType type) {
    }
    NOTREACHED();
  }
@@ -178,41 +181,93 @@ the active app. Linux doesn't take this patch, because Chromium draws its own di
 +  return FALSE;
 +}
 +
-+void CALLBACK RaiseWarning(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD,
-+                           DWORD) {
++struct OwnWindows {
++  HWND warning = nullptr;
++  DWORD process = 0;
++  HWND first = nullptr;
++  bool warning_seen = false;
++  bool cover_warning = false;
++  bool overlap_on_top = false;
++};
++
++bool IsTopmost(HWND window) {
++  return (::GetWindowLongPtr(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
++}
++
++BOOL CALLBACK NoteOwnWindow(HWND window, LPARAM param) {
++  auto& own = *reinterpret_cast<OwnWindows*>(param);
++  DWORD process = 0;
++  ::GetWindowThreadProcessId(window, &process);
++  if (window == own.warning) {
++    own.warning_seen = true;
++    return TRUE;
++  }
++  if (process != own.process || !::IsWindowVisible(window) ||
++      ::IsIconic(window)) {
++    return TRUE;
++  }
++  if (!IsTopmost(window)) {
++    if (!own.first) {
++      own.first = window;
++      own.cover_warning |= !own.warning_seen;
++    }
++    return TRUE;
++  }
++  RECT area;
++  RECT warning_area;
++  RECT shared;
++  if (::GetWindowRect(window, &area) &&
++      ::GetWindowRect(own.warning, &warning_area) &&
++      ::IntersectRect(&shared, &area, &warning_area)) {
++    own.overlap_on_top = true;
++    own.cover_warning |= !own.warning_seen;
++  }
++  return TRUE;
++}
++
++void PlaceWarning(HWND warning) {
++  constexpr UINT kOrderOnly = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
++  OwnWindows own;
++  own.warning = warning;
++  ::GetWindowThreadProcessId(warning, &own.process);
++  ::EnumWindows(&NoteOwnWindow, reinterpret_cast<LPARAM>(&own));
++  DWORD active_process = 0;
++  ::GetWindowThreadProcessId(::GetForegroundWindow(), &active_process);
++  const bool on_top = active_process == own.process || own.overlap_on_top;
++  if (on_top == IsTopmost(warning) && !own.cover_warning) {
++    return;
++  }
++  ::SetWindowPos(warning, on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
++                 kOrderOnly);
++  HWND above = own.first ? ::GetWindow(own.first, GW_HWNDPREV) : warning;
++  if (!on_top && above != warning) {
++    ::SetWindowPos(warning, above && !IsTopmost(above) ? above : HWND_TOP, 0, 0,
++                   0, 0, kOrderOnly);
++  }
++}
++
++void CALLBACK PlaceOpenWarning(HWND, UINT, UINT_PTR, DWORD) {
 +  HWND warning = nullptr;
 +  ::EnumThreadWindows(::GetCurrentThreadId(), &FindVisibleWindow,
 +                      reinterpret_cast<LPARAM>(&warning));
-+  if (!warning) {
-+    return;
-+  }
-+  for (HWND place : {HWND_TOPMOST, HWND_NOTOPMOST}) {
-+    ::SetWindowPos(warning, place, 0, 0, 0, 0,
-+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++  if (warning) {
++    PlaceWarning(warning);
 +  }
 +}
 +
 +void HoldWarningOpen(const std::u16string& title,
 +                     const std::u16string& message) {
-+  HWINEVENTHOOK opened = ::SetWinEventHook(
-+      EVENT_SYSTEM_DIALOGSTART, EVENT_SYSTEM_DIALOGSTART, nullptr,
-+      &RaiseWarning, ::GetCurrentProcessId(), ::GetCurrentThreadId(),
-+      WINEVENT_OUTOFCONTEXT);
-+  HWINEVENTHOOK own_window_activated = ::SetWinEventHook(
-+      EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, &RaiseWarning,
-+      ::GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
++  const UINT_PTR placing = ::SetTimer(nullptr, 0, 100, &PlaceOpenWarning);
 +  ui::MessageBox(nullptr, base::AsWString(message), base::AsWString(title),
 +                 GetMessageBoxFlagsFromType(chrome::MESSAGE_BOX_TYPE_WARNING));
-+  for (HWINEVENTHOOK hook : {opened, own_window_activated}) {
-+    if (hook) {
-+      ::UnhookWinEvent(hook);
-+    }
++  if (placing) {
++    ::KillTimer(nullptr, placing);
 +  }
 +}
  #endif
  
  chrome::MessageBoxResult ShowSync(gfx::NativeWindow parent,
-@@ -357,6 +403,28 @@ void ShowWarningMessageBoxAsync(
+@@ -357,6 +455,28 @@ void ShowWarningMessageBoxAsync(
        /*checkbox_text=*/std::u16string(), std::move(callback));
  }
  
