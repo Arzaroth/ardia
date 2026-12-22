@@ -498,6 +498,28 @@ fn an_ask_that_times_out_is_counted_under_the_consent_it_was_asked_under() {
     assert_eq!(timeouts(), 0, "the ask began while sharing was off");
 }
 
+pub(crate) fn shown_count() -> u64 {
+    ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+        .get("cli_socket_doorbells_shown")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
+fn sent_to_the_window(app: &AppCoordinator) -> Question {
+    app.take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            crate::coordinator::ShellEffect::AskControlPeer { question, .. } => Some(question),
+            _ => None,
+        })
+        .expect("a question to show")
+}
+
+pub(crate) fn ask_to_show(app: &AppCoordinator, question: Question) -> Question {
+    app.run_prompt_steps(vec![PromptStep::Show(question)]);
+    sent_to_the_window(app)
+}
+
 #[test]
 fn a_queued_question_is_counted_shown_under_the_consent_it_was_asked_under() {
     let lab = crate::race_lab::Lab::new(crate::race_lab::LabOptions {
@@ -517,21 +539,23 @@ fn a_queued_question_is_counted_shown_under_the_consent_it_was_asked_under() {
     assert_eq!(gate.state.lock().prompts.asked(qa.clone(), 0.0).len(), 1);
     assert!(gate.state.lock().prompts.asked(qb, 0.0).is_empty());
     lab.sharing(true);
-    let shown = || {
-        ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
-            .get("cli_socket_doorbells_shown")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0)
-    };
-    let _ = shown();
+    let _ = shown_count();
     lab.app
         .answer_control_peer(qa.ask, PromptResult::Chose(None));
     assert_eq!(open_questions(&lab.app).0, Some(2));
+    let queued = sent_to_the_window(&lab.app);
+    queued.count_shown();
     assert_eq!(
-        shown(),
+        shown_count(),
         0,
         "the queued question was asked while sharing was off"
     );
+    let asked_now = Question {
+        asked_under: crate::counted::carried(),
+        ..queued
+    };
+    ask_to_show(&lab.app, asked_now).count_shown();
+    assert_eq!(shown_count(), 1, "one asked while sharing is on counts");
 }
 
 #[test]

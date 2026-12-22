@@ -99,6 +99,11 @@ impl Question {
         lines.join("\n\n")
     }
 
+    pub(crate) fn count_shown(&self) {
+        let _counting = self.asked_under.enter();
+        ardia_telemetry::counts::count("cli_socket_doorbells_shown");
+    }
+
     pub fn answer_for(&self, result: PromptResult) -> Outcome {
         match result {
             PromptResult::Unshown => Outcome::Unshown,
