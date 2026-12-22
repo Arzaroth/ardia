@@ -93,6 +93,13 @@ pub fn wait_for_last_frame(window: &dyn gpui::PlatformWindow) -> anyhow::Result<
 }
 
 #[doc(hidden)]
+pub fn read_pasteboard(
+    board: objc2::rc::Retained<objc2::runtime::AnyObject>,
+) -> Option<gpui::ClipboardItem> {
+    pasteboard::Pasteboard::of(board).read()
+}
+
+#[doc(hidden)]
 pub fn read_pasteboard_with_name(name: &str) -> Option<gpui::ClipboardItem> {
     pasteboard::Pasteboard::with_name(name).read()
 }

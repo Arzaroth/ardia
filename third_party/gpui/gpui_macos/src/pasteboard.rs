@@ -46,6 +46,10 @@ impl Pasteboard {
         Self::new(NSPasteboard::pasteboardWithName(&NSString::from_str(name)))
     }
 
+    pub fn of(board: Retained<AnyObject>) -> Self {
+        Self::new(unsafe { Retained::cast_unchecked::<NSPasteboard>(board) })
+    }
+
     #[cfg(test)]
     pub fn unique() -> Self {
         let name = NSString::from_str(&format!("zed-test-pasteboard-{}", Uuid::new_v4()));

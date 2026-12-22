@@ -4,6 +4,10 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::NSString;
 
+mod own_board;
+
+use own_board::OwnBoard;
+
 pub const REMOTE_CLIPBOARD: &str = "com.apple.is-remote-clipboard";
 const TEXT_TYPES: [&str; 2] = ["public.utf8-plain-text", "public.url"];
 
@@ -33,21 +37,17 @@ pub fn board_text(board: *mut AnyObject) -> Option<String> {
     })
 }
 
-fn board_named(name: &NSString) -> *mut AnyObject {
-    unsafe { msg_send![class!(NSPasteboard), pasteboardWithName: name] }
-}
-
 fn revision(board: *mut AnyObject) -> Option<isize> {
     (!board.is_null()).then(|| unsafe { msg_send![board, changeCount] })
 }
 
-fn read_revision(name: &str, expected: isize) -> Option<String> {
-    let board = board_named(&NSString::from_str(name));
+fn read_revision(own: &OwnBoard, expected: isize) -> Option<String> {
+    let board = Retained::as_ptr(own.board()).cast_mut();
     if revision(board)? != expected {
         return None;
     }
     let text = board_text(board).or_else(|| {
-        gpui_macos::read_pasteboard_with_name(name)
+        gpui_macos::read_pasteboard(own.board().clone())
             .as_ref()
             .and_then(ardia_ui::primitives::text_input::pasteboard_text)
     })?;
@@ -60,14 +60,14 @@ pub fn read_later(board: *mut AnyObject) -> Option<BoxFuture<'static, Option<Str
         return None;
     }
     let name: Option<Retained<NSString>> = unsafe { msg_send![board, name] };
-    let name = name?.to_string();
+    let own = OwnBoard::named(&*name?)?;
     let (send, receive) = futures::channel::oneshot::channel();
     let carried = crate::counted::carried();
     std::thread::Builder::new()
         .name("ardia-pasteboard-read".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let text = autoreleasepool(|_| read_revision(&name, expected));
+            let text = autoreleasepool(|_| read_revision(&own, expected));
             let _ = send.send(text);
         })
         .ok()?;
@@ -103,6 +103,14 @@ mod tests {
         let _: () = unsafe { msg_send![board, releaseGlobally] };
     }
 
+    fn own_board_of(board: *mut AnyObject) -> OwnBoard {
+        let name: Retained<NSString> = unsafe { msg_send![board, name] };
+        let own = OwnBoard::named(&name).expect("this macOS gives a reader an object of its own");
+        let own_name: Retained<NSString> = unsafe { msg_send![&**own.board(), name] };
+        assert_eq!(own_name, name);
+        own
+    }
+
     #[test]
     fn a_local_pasteboard_pastes_at_once_and_a_continuity_one_reads_off_the_main_thread() {
         let local = board_with(&[("public.utf8-plain-text", "typed here")]);
@@ -121,7 +129,7 @@ mod tests {
             futures::executor::block_on(reading).as_deref(),
             Some("from the phone")
         );
-        let name: Retained<NSString> = unsafe { msg_send![remote, name] };
+        let own = own_board_of(remote);
         let requested = revision(remote).unwrap();
         unsafe {
             let _: isize = msg_send![remote, clearContents];
@@ -132,7 +140,7 @@ mod tests {
             ];
         }
         assert_eq!(board_text(remote).as_deref(), Some("replacement"));
-        assert_eq!(read_revision(&name.to_string(), requested), None);
+        assert_eq!(read_revision(&own, requested), None);
         release(remote);
 
         let url_only = board_with(&[("public.url", "https://ardia.dev/"), (REMOTE_CLIPBOARD, "")]);
@@ -156,5 +164,57 @@ mod tests {
 
         assert!(!is_remote(std::ptr::null_mut()));
         assert!(read_later(std::ptr::null_mut()).is_none());
+    }
+
+    #[test]
+    fn a_reader_never_shares_an_object_with_the_main_thread_or_another_reader() {
+        let shared = board_with(&[("public.utf8-plain-text", "copied")]);
+        let (first, second) = (own_board_of(shared), own_board_of(shared));
+        let address = |own: &OwnBoard| Retained::as_ptr(own.board());
+        assert_ne!(address(&first), shared.cast_const());
+        assert_ne!(address(&second), shared.cast_const());
+        assert_ne!(address(&first), address(&second));
+        release(shared);
+    }
+
+    #[test]
+    fn four_readers_survive_the_main_threads_copies() {
+        let board = board_with(&[]);
+        let owned: Vec<_> = (0..4).map(|_| own_board_of(board)).collect();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let done = &done;
+            for own in owned {
+                scope.spawn(move || {
+                    let own = own;
+                    while !done.load(std::sync::atomic::Ordering::Acquire) {
+                        autoreleasepool(|_| {
+                            let at = revision(Retained::as_ptr(own.board()).cast_mut()).unwrap();
+                            if let Some(text) = read_revision(&own, at) {
+                                assert!(text.trim().starts_with("copy "), "{text}");
+                            }
+                        });
+                    }
+                });
+            }
+            for copy in 0..2_000 {
+                let (kind, text) = if copy % 2 == 0 {
+                    ("public.utf8-plain-text", format!("copy {copy}"))
+                } else {
+                    ("public.html", format!("<p>copy <b>{copy}</b></p>"))
+                };
+                autoreleasepool(|_| unsafe {
+                    let _: isize = msg_send![board, clearContents];
+                    let _: bool = msg_send![
+                        board,
+                        setString: &*NSString::from_str(&text),
+                        forType: &*NSString::from_str(kind)
+                    ];
+                    let _ = (is_remote(board), board_text(board));
+                });
+            }
+            done.store(true, std::sync::atomic::Ordering::Release);
+        });
+        release(board);
     }
 }
