@@ -1,4 +1,5 @@
 pub mod engine_offer;
+mod restyle;
 pub mod steps;
 
 pub use engine_offer::{OfferedEngine, offered_engine};
@@ -121,7 +122,7 @@ impl ImportWindowView {
         );
         let host_link = HostLink::new(
             host.host_signal(),
-            HostTopics::IMPORT | HostTopics::FILE_ICONS,
+            HostTopics::IMPORT | HostTopics::FILE_ICONS | HostTopics::PLUGINS,
             window,
             cx,
             Self::on_progress,
@@ -319,7 +320,12 @@ impl ImportWindowView {
         browser.needs_keychain && (steps::needs_unlock(&self.kinds) || self.tabs_locked(browser))
     }
 
-    fn on_progress(&mut self, topics: HostTopics, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_progress(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics.contains(HostTopics::PLUGINS)
+            && !self.look.is_current(&self.state, "", window.appearance())
+        {
+            self.restyle(window, cx);
+        }
         if !topics.intersects(HostTopics::IMPORT) {
             cx.notify();
             return;
@@ -372,15 +378,7 @@ impl ImportWindowView {
 
     fn sync(&mut self, _: Topics, window: &mut Window, cx: &mut Context<Self>) {
         self.state = crate::store_link::utility_snapshot(self.host.store());
-        crate::scale::sync(&self.state, cx);
-        if self.look.refresh(&self.state, "", window.appearance()) {
-            self.backdrop.aim(
-                self.look.backdrop(crate::window::looks_active(window)),
-                false,
-                motion_clock::now(),
-            );
-        }
-        self.backdrop.apply(window, motion_clock::now());
+        self.restyle(window, cx);
         if self
             .target
             .as_ref()
