@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use crate::platform::plugin_secrets as keychain;
 
@@ -47,9 +48,70 @@ pub fn index_account(plugin: &str) -> String {
     format!("ardia.plugin-index.{plugin}")
 }
 
+#[derive(Default)]
+struct ClearingNow {
+    plugins: BTreeMap<String, usize>,
+    waiting: usize,
+}
+
+#[derive(Default)]
+pub struct Clearing {
+    now: Mutex<ClearingNow>,
+    ended: Condvar,
+}
+
+pub struct ClearingPlugin {
+    clearing: Arc<Clearing>,
+    plugin: String,
+}
+
+impl Clearing {
+    pub fn begin(self: &Arc<Self>, plugin: &str) -> ClearingPlugin {
+        *self
+            .now
+            .lock()
+            .plugins
+            .entry(plugin.to_owned())
+            .or_default() += 1;
+        ClearingPlugin {
+            clearing: Arc::clone(self),
+            plugin: plugin.to_owned(),
+        }
+    }
+
+    pub fn wait_until_cleared(&self, plugin: &str) {
+        let mut now = self.now.lock();
+        now.waiting += 1;
+        while now.plugins.contains_key(plugin) {
+            self.ended.wait(&mut now);
+        }
+        now.waiting -= 1;
+    }
+
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        self.now.lock().waiting
+    }
+}
+
+impl Drop for ClearingPlugin {
+    fn drop(&mut self) {
+        let mut now = self.clearing.now.lock();
+        if let Some(count) = now.plugins.get_mut(&self.plugin) {
+            *count -= 1;
+            if *count == 0 {
+                now.plugins.remove(&self.plugin);
+            }
+        }
+        self.clearing.ended.notify_all();
+    }
+}
+
 pub struct PluginSecrets {
     isolated: Option<PathBuf>,
     lock: Mutex<()>,
+    #[cfg(test)]
+    silent: Option<Arc<silent::SilentStore>>,
 }
 
 impl PluginSecrets {
@@ -57,6 +119,8 @@ impl PluginSecrets {
         PluginSecrets {
             isolated: None,
             lock: Mutex::new(()),
+            #[cfg(test)]
+            silent: None,
         }
     }
 
@@ -65,7 +129,14 @@ impl PluginSecrets {
         PluginSecrets {
             isolated: Some(dir.join(ISOLATED_FILE)),
             lock: Mutex::new(()),
+            silent: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn answered_by(mut self, silent: Option<Arc<silent::SilentStore>>) -> Self {
+        self.silent = silent;
+        self
     }
 
     fn load(path: &Path) -> Option<BTreeMap<String, String>> {
@@ -84,6 +155,10 @@ impl PluginSecrets {
     }
 
     fn read(&self, account: &str) -> Result<Option<String>, String> {
+        #[cfg(test)]
+        if let Some(silent) = &self.silent {
+            silent.ask()?;
+        }
         match &self.isolated {
             Some(path) => Ok(Self::load(path)
                 .ok_or("The secrets file can't be read.")?
@@ -179,7 +254,10 @@ impl PluginSecrets {
 
     pub fn clear(&self, plugin: &str) -> Result<(), String> {
         let _guard = self.lock.lock();
-        let Some(raw) = self.read(&index_account(plugin))? else {
+        let Some(raw) = self
+            .read(&index_account(plugin))
+            .map_err(|problem| format!("{problem} {}", keychain::leftover(plugin, 0)))?
+        else {
             return Ok(());
         };
         let keys: Vec<String> =
@@ -204,8 +282,35 @@ impl PluginSecrets {
 }
 
 #[cfg(test)]
+pub mod silent;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_for_a_plugin_waits_until_every_clearing_of_it_ends() {
+        let clearing = Arc::new(Clearing::default());
+        let first = clearing.begin("p");
+        let second = clearing.begin("p");
+        clearing.wait_until_cleared("q");
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let caller = {
+            let (clearing, order) = (Arc::clone(&clearing), Arc::clone(&order));
+            std::thread::spawn(move || {
+                clearing.wait_until_cleared("p");
+                order.lock().push("called");
+            })
+        };
+        while clearing.waiting() == 0 && order.lock().is_empty() {
+            std::thread::yield_now();
+        }
+        drop(first);
+        order.lock().push("cleared");
+        drop(second);
+        caller.join().unwrap();
+        assert_eq!(*order.lock(), ["cleared", "called"]);
+    }
 
     #[test]
     fn isolated_secrets_round_trip_with_an_index() {

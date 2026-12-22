@@ -382,6 +382,7 @@ struct Recorded {
     access_disclosures: Vec<crate::plugins::disclosure::AccessDisclosure>,
     plugin_programs: Vec<crate::plugins::model::PluginPrograms>,
     official_failure: Option<String>,
+    plugin_removal: Option<plugins::HeldRemoval>,
     site_pages: HashMap<TabId, crate::site::SitePage>,
     site_panels: HashMap<TabId, crate::site::SitePanel>,
     selections: HashMap<TabId, crate::site::model::PageSelection>,
@@ -1535,6 +1536,21 @@ impl UiHost for MockUiHost {
             .iter()
             .find(|detail| detail.name == name)
             .cloned()
+    }
+
+    fn plugin_removal_identity(
+        &self,
+        name: &str,
+    ) -> Option<crate::plugins::model::RemovalIdentity> {
+        self.held_removal_identity(name)
+    }
+
+    fn remove_confirmed_plugin(
+        &self,
+        _: &str,
+        _: &crate::plugins::model::RemovalIdentity,
+    ) -> plugins::HeldRemoval {
+        self.take_held_removal()
     }
 
     fn plugin_command(&self, name: &str, command: crate::host::PluginCommand) {

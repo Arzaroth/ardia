@@ -580,16 +580,19 @@ impl Manager {
             return PluginRemoval {
                 removed: false,
                 reason: Some("It changed while you were deciding. Try again.".into()),
+                secrets: None,
             };
         }
         match self.uninstall_locked(id) {
             Ok(()) => PluginRemoval {
                 removed: true,
                 reason: None,
+                secrets: None,
             },
             Err(problem) => PluginRemoval {
                 removed: !self.ids().iter().any(|known| known == id),
                 reason: Some(problem),
+                secrets: None,
             },
         }
     }

@@ -1,6 +1,33 @@
+use futures::channel::oneshot;
+
 use super::MockUiHost;
+use crate::plugins::model::{PluginRemoval, RemovalIdentity};
+
+pub(super) type HeldRemoval = oneshot::Receiver<PluginRemoval>;
 
 impl MockUiHost {
+    pub fn hold_plugin_removal(&self) -> oneshot::Sender<PluginRemoval> {
+        let (tell, removal) = oneshot::channel();
+        self.recorded.lock().plugin_removal = Some(removal);
+        tell
+    }
+
+    pub(super) fn held_removal_identity(&self, name: &str) -> Option<RemovalIdentity> {
+        let recorded = self.recorded.lock();
+        recorded.plugin_removal.as_ref().map(|_| RemovalIdentity {
+            official: true,
+            folder_id: name.to_owned(),
+        })
+    }
+
+    pub(super) fn take_held_removal(&self) -> HeldRemoval {
+        self.recorded
+            .lock()
+            .plugin_removal
+            .take()
+            .unwrap_or_else(|| oneshot::channel().1)
+    }
+
     pub fn set_plugin_details(&self, details: Vec<crate::host::PluginDetail>) {
         self.recorded.lock().plugin_details = details;
     }

@@ -62,8 +62,11 @@ pub struct RemovalIdentity {
     pub folder_id: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub type SecretsLeft = futures::channel::oneshot::Receiver<Option<String>>;
+
+#[derive(Debug, Default)]
 pub struct PluginRemoval {
     pub removed: bool,
     pub reason: Option<String>,
+    pub secrets: Option<SecretsLeft>,
 }

@@ -4,6 +4,7 @@ use super::RemovalNote;
 use crate::host::{Confirmation, PluginCommand, PluginDetail};
 use crate::plugins::model::PluginRemoval;
 use crate::settings::SettingsWindowView;
+use crate::settings::subpages::Detail;
 
 pub(super) fn remove_plugin(
     view: &mut SettingsWindowView,
@@ -27,24 +28,34 @@ pub(super) fn remove_plugin(
             ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_removals_cancelled", 1);
             return;
         }
-        let _ = this.update(cx, |view, cx| {
-            let removal = match &confirmed {
-                Some(confirmed) => {
-                    let removal = view.host.remove_confirmed_plugin(&name, confirmed);
-                    if removal.removed {
-                        ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_removals", 1);
-                    }
-                    removal
-                }
+        let Ok(Some(removing)) = this.update(cx, |view, cx| {
+            if view.extras.removing.contains(&name) {
+                return None;
+            }
+            view.extras.removing.push(name.clone());
+            cx.notify();
+            Some(match &confirmed {
+                Some(confirmed) => view.host.remove_confirmed_plugin(&name, confirmed),
                 None => {
                     view.host.plugin_command(&name, PluginCommand::Remove);
-                    PluginRemoval {
+                    let (tell, removal) = futures::channel::oneshot::channel();
+                    let _ = tell.send(PluginRemoval {
                         removed: true,
-                        reason: None,
-                    }
+                        ..PluginRemoval::default()
+                    });
+                    removal
                 }
-            };
-            if removal.removed {
+            })
+        }) else {
+            return;
+        };
+        let removal = removing.await.unwrap_or_default();
+        if removal.removed && confirmed.is_some() {
+            ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_removals", 1);
+        }
+        let Ok(secrets) = this.update(cx, |view, cx| {
+            view.extras.removing.retain(|removing| *removing != name);
+            if removal.removed && view.detail() == Some(&Detail::Plugin(name.clone())) {
                 view.leave_detail(cx);
             }
             match (official, removal.reason) {
@@ -67,7 +78,29 @@ pub(super) fn remove_plugin(
                 (false, None) => {}
             }
             cx.notify();
-        });
+            removal.secrets
+        }) else {
+            return;
+        };
+        let Some(secrets) = secrets else {
+            return;
+        };
+        let left = secrets
+            .await
+            .unwrap_or_else(|_| Some("Its secrets may still be saved.".to_owned()));
+        if let Some(left) = left {
+            let _ = this.update(cx, |view, cx| {
+                view.extras
+                    .official_failures
+                    .entry(name)
+                    .and_modify(|said| {
+                        said.push(' ');
+                        said.push_str(&left);
+                    })
+                    .or_insert(left);
+                cx.notify();
+            });
+        }
     })
     .detach();
 }

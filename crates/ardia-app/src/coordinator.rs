@@ -34,6 +34,7 @@ mod host_commands;
 mod launch;
 mod links;
 mod new_tab;
+mod plugin_removal;
 mod profile_waits;
 use crate::platform::coordinator_platform as platform;
 mod pump;

@@ -1179,9 +1179,9 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         name: &str,
         confirmed: &crate::plugins::model::RemovalIdentity,
-    ) -> crate::plugins::model::PluginRemoval {
+    ) -> futures::channel::oneshot::Receiver<crate::plugins::model::PluginRemoval> {
         let _ = (name, confirmed);
-        crate::plugins::model::PluginRemoval::default()
+        futures::channel::oneshot::channel().1
     }
 
     fn install_official_plugin(

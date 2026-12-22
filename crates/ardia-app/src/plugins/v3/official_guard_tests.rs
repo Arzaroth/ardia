@@ -597,3 +597,30 @@ fn startup_heals_verified_official_plugin_with_stale_approved_hash() {
     );
     second.shutdown();
 }
+
+#[test]
+fn removing_your_own_plugin_leaves_its_secrets_as_they_are() {
+    let bench = bench();
+    let secrets = crate::plugins::secrets::PluginSecrets::isolated(bench.data.clone());
+    secrets.set("v3.mine", "token", "still here").unwrap();
+    let dir = bench.data.join("Plugins").join("mine");
+    write_plugin(
+        &dir,
+        &programs_manifest("mine", "1.0.0", &tool("mine"), ""),
+        &["mine"],
+    );
+    enable(&bench.manager, "mine");
+    let identity = bench.manager.user_removal_identity("mine").unwrap();
+
+    let removal =
+        futures::executor::block_on(bench.manager.remove_in_background("mine", &identity)).unwrap();
+
+    assert!(removal.removed, "{removal:?}");
+    assert!(removal.secrets.is_none());
+    assert!(!dir.exists());
+    assert_eq!(
+        secrets.get("v3.mine", "token").unwrap().as_deref(),
+        Some("still here")
+    );
+    bench.manager.shutdown();
+}

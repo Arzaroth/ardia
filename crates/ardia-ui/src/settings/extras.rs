@@ -62,6 +62,7 @@ pub struct Extras {
     pub official_failures: HashMap<String, String>,
     pub removal_notes: HashMap<String, RemovalNote>,
     pub official_busy: Vec<String>,
+    pub removing: Vec<String>,
     pub copied: Option<(String, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -99,6 +100,7 @@ impl Extras {
             official_failures: HashMap::new(),
             removal_notes: HashMap::new(),
             official_busy: Vec::new(),
+            removing: Vec::new(),
             copied: None,
             _subscriptions: vec![subscription],
         }
@@ -1128,6 +1130,9 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
                         .child(
                             PushButton::new("plugin-remove-button", "Remove…", &p)
                                 .kind(ButtonKind::Destructive)
+                                .disabled(
+                                    view.extras.removing.iter().any(|removing| removing == name),
+                                )
                                 .on_click(view.emit.click(cmd(format!("remove:{name}")))),
                         ),
                 )],
@@ -1862,7 +1867,7 @@ fn install_official(
     name: String,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    if view.extras.official_busy.contains(&name) {
+    if view.extras.official_busy.contains(&name) || view.extras.removing.contains(&name) {
         return;
     }
     let programs = programs_of(view, &name);

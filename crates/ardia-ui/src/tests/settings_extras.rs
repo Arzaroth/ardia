@@ -15,6 +15,7 @@ use crate::host::{
 use crate::mock::{HostCall, MockUiHost};
 use crate::msg::Msg;
 use crate::onboarding::setup_code::{self, SetupChoices};
+use crate::plugins::model::PluginRemoval;
 use crate::settings::SettingsWindowView;
 use crate::settings::subpages::Detail;
 use crate::{UiHost, bind_global_keybindings};
@@ -556,6 +557,56 @@ fn your_plugin_keeps_its_switch_while_the_official_one_of_the_same_name_is_not_i
         assert!(shown(cx, handle.into(), "plugin:cli"), "{state:?}");
         assert!(shown(cx, handle.into(), "toggle:plugin:cli"), "{state:?}");
     }
+}
+
+#[gpui::test]
+fn settings_stays_usable_while_a_plugin_is_removed_and_says_later_what_was_left(
+    cx: &mut TestAppContext,
+) {
+    let host = MockUiHost::fresh();
+    host.set_official_plugins(Some(vec![installed_cli(None)]), None);
+    host.set_plugin_details(details());
+    host.set_confirm_answer(true);
+    let finish = host.hold_plugin_removal();
+    let handle = settings(cx, host.clone());
+    click(cx, handle.into(), "settings-pane:Plugins");
+    click(cx, handle.into(), "official:cli");
+    send(cx, handle, "settings:extras:remove:cli");
+    cx.run_until_parked();
+    handle.read_view(cx, |view, _| {
+        assert_eq!(view.extras.removing, ["cli"]);
+        assert_eq!(view.detail(), Some(&Detail::Plugin("cli".into())));
+    });
+    send(cx, handle, "settings:extras:install:cli");
+    send(cx, handle, "settings:extras:open:demo");
+    handle.read_view(cx, |view, _| {
+        assert!(view.extras.official_busy.is_empty());
+        assert_eq!(view.detail(), Some(&Detail::Plugin("demo".into())));
+    });
+
+    let (tell, secrets) = futures::channel::oneshot::channel();
+    finish
+        .send(PluginRemoval {
+            removed: true,
+            reason: None,
+            secrets: Some(secrets),
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle.read_view(cx, |view, _| {
+        assert!(view.extras.removing.is_empty());
+        assert!(view.extras.official_failures.is_empty());
+        assert_eq!(view.detail(), Some(&Detail::Plugin("demo".into())));
+    });
+    tell.send(Some("Its secrets may still be there.".into()))
+        .unwrap();
+    cx.run_until_parked();
+    handle.read_view(cx, |view, _| {
+        assert_eq!(
+            view.extras.official_failures.get("cli").map(String::as_str),
+            Some("Its secrets may still be there.")
+        );
+    });
 }
 
 fn installed_cli(example: Option<&str>) -> OfficialPlugin {
