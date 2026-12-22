@@ -453,7 +453,7 @@ def run(name, number):
         text = str(problem) if isinstance(problem, Blocked) else f"{type(problem).__name__}: {problem}"
         found = lab.problems if lab else []
         result["state"] = "FAIL" if found else "BLOCKED"
-        result["problems"] = found + [text]
+        result["problems"] = found + [text.replace(options.home, "<home>").replace(options.account, "<user>")]
     finally:
         if lab:
             lab.close()
