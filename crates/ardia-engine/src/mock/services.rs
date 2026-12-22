@@ -58,7 +58,7 @@ impl MockBrowserEngine {
                     args["folder"] == *p.info.name && !p.info.off_the_record && !p.info.destroyed
                 })
                 .map(|(id, _)| *id);
-            if found.is_some() && found == state.default_profile {
+            if found.is_none() || found == state.default_profile {
                 return Err(EngineError::bad_argument(
                     "this profile's data can't be deleted",
                 ));
@@ -66,7 +66,7 @@ impl MockBrowserEngine {
             let tabs: Vec<EngineTabId> = state
                 .tabs
                 .iter()
-                .filter(|(_, t)| found.is_some() && !t.info.closed && t.info.profile == found)
+                .filter(|(_, t)| !t.info.closed && t.info.profile == found)
                 .map(|(id, _)| *id)
                 .collect();
             for tab in tabs {

@@ -106,7 +106,7 @@ class ProfileDeletionTests(unittest.TestCase):
                 self.assertFalse([line for line in self.state() if line.startswith("deleted=")])
 
     def test_a_locked_folder_is_retried_at_every_launch_and_never_loads(self):
-        locked = {"FAKE_LOCKED": "Profile work"}
+        locked = {"FAKE_LOCKED": "Profile work", "FAKE_LOCKED_FOR": "1e9"}
         self.assertEqual(self.run_app("delete", "Profile work", **locked), ["left", "after kept shut"])
         for _ in range(3):
             self.assertEqual(self.run_app("launch", "Profile work", **locked), ["early kept shut", "late kept shut"])
@@ -139,8 +139,19 @@ class ProfileDeletionTests(unittest.TestCase):
         self.assertTrue((self.data / "Profile work/Cookies").exists())
         self.assertFalse([line for line in self.state() if line.startswith("deleted=")])
 
-    def test_asking_again_says_what_happened_and_never_that_data_stayed(self):
-        self.assertEqual(self.run_app("twice", "Profile work"), ["gone", "gone", "gone", "after kept shut"])
+    def test_asking_again_waits_for_the_same_deletion_and_removes_nothing_itself(self):
+        self.assertEqual(self.run_app("again", "Profile work"), ["untouched", "gone", "gone", "gone", "after kept shut"])
+        self.assert_only_work_is_gone()
+
+    def test_asking_after_a_restart_only_looks_whether_the_folder_is_gone(self):
+        locked = {"FAKE_LOCKED": "Profile work", "FAKE_LOCKED_FOR": "2.5"}
+        self.run_app("delete", "Profile work", **{**locked, "FAKE_LOCKED_FOR": "1e9"})
+        self.assertEqual(self.run_app("restarted", "Profile work", **locked), ["left", "after kept shut"])
+        self.assertTrue((self.data / "Profile work/Cookies").exists())
+
+    def test_a_lock_that_ends_before_the_last_attempt_counts_as_gone(self):
+        self.assertEqual(self.run_app("delete", "Profile work", FAKE_LOCKED="Profile work", FAKE_LOCKED_FOR="12"),
+                         ["gone", "after kept shut"])
         self.assert_only_work_is_gone()
 
 

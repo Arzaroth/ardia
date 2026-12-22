@@ -1,6 +1,7 @@
 use ardia_engine::EngineProfileId;
 use ardia_state::windows::ToastKind;
 
+use super::same_folder;
 use crate::coordinator::AppCoordinator;
 
 impl AppCoordinator {
@@ -22,6 +23,13 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
+        let recorded = engine_profile
+            .and_then(|profile| engine.profile_info(profile).ok())
+            .and_then(|info| {
+                let name = std::path::Path::new(&info.path).file_name()?.to_str()?;
+                same_folder(name, folder, Some(engine.as_ref())).then(|| name.to_owned())
+            });
+        let folder = recorded.as_deref().unwrap_or(folder);
         let args = serde_json::json!({ "folder": folder }).to_string();
         let reply = engine.call_service("ac_profile_data_delete", "", &args);
         let me = self.weak();

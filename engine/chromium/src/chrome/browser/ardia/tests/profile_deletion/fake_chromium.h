@@ -39,11 +39,18 @@ inline void Post(double delay, std::function<void()> task) {
   Tasks().emplace(Now() + delay, std::move(task));
 }
 
-inline void RunUntilIdle() {
-  while (!Tasks().empty()) {
+inline void RunUntil(double end) {
+  while (!Tasks().empty() && Tasks().begin()->first <= end) {
     auto next = Tasks().extract(Tasks().begin());
     Now() = next.key();
     next.mapped()();
+  }
+  Now() = end;
+}
+
+inline void RunUntilIdle() {
+  while (!Tasks().empty()) {
+    RunUntil(Tasks().begin()->first);
   }
 }
 
@@ -131,7 +138,8 @@ inline bool IsLink(const FilePath& path) {
   return std::filesystem::is_symlink(path.value());
 }
 inline bool DeletePathRecursively(const FilePath& path) {
-  if (path.BaseName().value() == fake::Setting("FAKE_LOCKED")) {
+  if (path.BaseName().value() == fake::Setting("FAKE_LOCKED") &&
+      fake::Now() < std::strtod(fake::Setting("FAKE_LOCKED_FOR").c_str(), nullptr)) {
     return false;
   }
   if (fake::Setting("FAKE_CRASH") == "halfway" && PathExists(path)) {
@@ -249,7 +257,7 @@ class PrefService {
     if (fake::Setting("FAKE_CRASH") == "saved") {
       _exit(9);
     }
-    fake::Post(0, [done]() mutable { done.Run(); });
+    fake::Post(2, [done]() mutable { done.Run(); });
   }
 
   base::ListValue deleted;
