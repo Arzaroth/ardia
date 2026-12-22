@@ -70,9 +70,9 @@ mod frame_lists;
 mod hot_reload;
 mod key_follow;
 mod menu_focus;
-mod owed_page_focus;
 mod overlay_catcher;
 mod overlay_claims;
+mod owed_page_focus;
 mod popup_focus;
 #[cfg(test)]
 mod probes;
