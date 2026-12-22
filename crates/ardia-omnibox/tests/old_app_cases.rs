@@ -7,6 +7,7 @@ use ardia_omnibox::site_search::{self as ss, *};
 use ardia_omnibox::suggest::{self as sg, *};
 use ardia_omnibox::{host_idn, url as u};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 fn s(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
 }
@@ -391,27 +392,25 @@ fn run(f: &str, a: &[Value]) -> Option<Value> {
 }
 #[test]
 fn the_omnibox_answers_the_old_apps_cases_the_same_way() {
-    let cases: Map<String, Value> =
+    let cases: BTreeMap<String, Vec<(String, Vec<Value>, Value)>> =
         serde_json::from_str(include_str!("old_app_cases.json")).expect("cases");
     let mut wrong = Vec::new();
-    for (test, case) in cases
+    for (test, (function, args, want)) in cases
         .iter()
-        .flat_map(|(test, cases)| arr(cases).into_iter().map(move |case| (test, case)))
+        .flat_map(|(test, cases)| cases.iter().map(move |case| (test, case)))
     {
-        let function = st(&case[0]);
-        let args = arr(&case[1]);
-        let mut want = clean(case[2].clone());
+        let mut want = clean(want.clone());
         if let Some(result) = want
             .as_object_mut()
             .filter(|_| function == "buildSuggestions")
         {
             result.entry("via").or_insert_with(|| json!({}));
         }
-        let got = run(&function, &args).map(clean);
+        let got = run(function, args).map(clean);
         if got.as_ref() != Some(&want) {
             wrong.push(format!(
                 "{test}\n  {function}{}\n  want {want}\n  got  {}",
-                case[1],
+                json!(args),
                 got.unwrap_or_else(|| json!("no such function or argument"))
             ));
         }
