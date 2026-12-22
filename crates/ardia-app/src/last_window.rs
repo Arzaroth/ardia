@@ -79,7 +79,7 @@ impl AppCoordinator {
     pub(crate) fn quit_if_no_window_is_left(&self) {
         if self.is_shutting_down()
             || !quits_without_windows(
-                &self.store().snapshot(),
+                &self.shown_state(),
                 self.config().background,
                 self.downloads_in_progress(),
             )
@@ -93,7 +93,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_downloads_without_windows(&self) {
-        if self.store().snapshot().windows.is_empty() && self.downloads_in_progress() == 0 {
+        if self.shown_state().windows.is_empty() && self.downloads_in_progress() == 0 {
             self.effect(crate::coordinator::ShellEffect::WindowsRanOut);
         }
     }

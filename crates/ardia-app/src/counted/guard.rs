@@ -368,6 +368,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("logging.rs records", "no-telemetry"),
     ("media/autoplay.rs entries", "data"),
     ("media_artwork.rs order", "data"),
+    ("held_windows.rs HeldWindows", "data"),
     ("linux_page_keys.rs held", "data"),
     ("notifications_freedesktop.rs early", "data"),
     ("notifications_freedesktop.rs shown", "data"),

@@ -79,6 +79,7 @@ pub struct CoordinatorConfig {
     pub app_version: Option<String>,
     pub safe_mode: bool,
     pub relaunch_flags: crate::relaunch::RelaunchFlags,
+    pub launch_window: Option<crate::launch_open::LaunchWindow>,
 }
 
 impl Default for CoordinatorConfig {
@@ -103,6 +104,7 @@ impl Default for CoordinatorConfig {
             app_version: None,
             safe_mode: false,
             relaunch_flags: Default::default(),
+            launch_window: None,
         }
     }
 }
@@ -173,6 +175,7 @@ pub struct AppCoordinator {
     menu_revision: AtomicU64,
     pub(crate) reconcile_runs: AtomicU64,
     pub(crate) windows_waiting_to_show: AtomicBool,
+    pub(crate) held_windows: crate::held_windows::HeldWindows,
     launch_tail: Mutex<Vec<crate::counted::Counted<Job>>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) first_window_tabs_shown: AtomicBool,
@@ -255,6 +258,7 @@ impl AppCoordinator {
                 })
             }),
             me: me.clone(),
+            held_windows: crate::held_windows::at_launch(config.launch_window, &store.snapshot()),
             retiring_owner: crate::webkit::retiring::next_owner(),
             suggest_pacer: Arc::default(),
             store,
