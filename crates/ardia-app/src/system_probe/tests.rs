@@ -709,100 +709,203 @@ fn a_prewarmed_value_needs_no_probe_on_first_use_and_forget_probes_again() {
 }
 
 mod login_changes {
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
     use std::time::{Duration, Instant};
 
-    use parking_lot::Mutex;
+    use parking_lot::{Mutex, const_mutex};
 
-    use super::super::login_change::LoginChanges;
-    use super::super::{LoginItem, ProbeCache};
+    use super::super::LoginItem::{self, Enabled, NotRegistered, RequiresApproval};
+    use super::super::login_change::{Job, LoginSwitch};
+    use super::wait_until;
 
-    static CHANGES: LoginChanges = LoginChanges::new();
-    static SHOWN: ProbeCache<LoginItem> = ProbeCache::new(Duration::from_secs(3600));
-    static SERVICE: Mutex<Option<(Sender<bool>, Receiver<LoginItem>)>> = Mutex::new(None);
     const PATIENCE: Duration = Duration::from_secs(30);
 
-    fn ask(on: bool, expected: LoginItem, told: &Sender<()>) {
-        let told = told.clone();
-        if CHANGES.ask(on, SHOWN.expect(expected), move || told.send(()).unwrap()) {
-            std::thread::spawn(|| {
-                CHANGES.work(|on, generation| {
-                    let service = SERVICE.lock();
-                    let (called, answers) = service.as_ref().unwrap();
-                    called.send(on).unwrap();
-                    let answer = answers.recv().unwrap();
-                    SHOWN.store_if_current(answer, generation);
-                });
-            });
+    struct System {
+        item: Mutex<LoginItem>,
+        calls: Mutex<Vec<bool>>,
+        refuses: AtomicBool,
+        wants_approval: AtomicBool,
+        setting: Mutex<()>,
+        sets: AtomicUsize,
+        reading: Mutex<()>,
+        reads: AtomicUsize,
+    }
+
+    impl System {
+        const fn new() -> Self {
+            Self {
+                item: const_mutex(NotRegistered),
+                calls: const_mutex(Vec::new()),
+                refuses: AtomicBool::new(false),
+                wants_approval: AtomicBool::new(false),
+                setting: const_mutex(()),
+                sets: AtomicUsize::new(0),
+                reading: const_mutex(()),
+                reads: AtomicUsize::new(0),
+            }
+        }
+
+        fn set(&self, on: bool) -> bool {
+            self.sets.fetch_add(1, Ordering::SeqCst);
+            drop(self.setting.lock());
+            self.calls.lock().push(on);
+            if self.refuses.load(Ordering::SeqCst) {
+                return false;
+            }
+            *self.item.lock() = match (on, self.wants_approval.load(Ordering::SeqCst)) {
+                (false, _) => NotRegistered,
+                (true, false) => Enabled,
+                (true, true) => RequiresApproval,
+            };
+            true
+        }
+
+        fn read(&self) -> LoginItem {
+            let seen = *self.item.lock();
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            drop(self.reading.lock());
+            seen
         }
     }
 
-    #[test]
-    fn a_change_without_a_worker_is_dropped_and_the_next_one_still_runs() {
-        let changes = LoginChanges::new();
-        let (told, was_told) = channel();
-        let again = told.clone();
-        assert!(changes.ask(true, 1, move || told.send("dropped").unwrap()));
-        changes.give_up();
-        assert_eq!(was_told.try_recv(), Ok("dropped"));
-        assert!(!changes.working());
-        assert!(changes.finish_by(Instant::now()));
+    macro_rules! login {
+        ($system:ident, $login:ident) => {
+            static $system: System = System::new();
+            static $login: LoginSwitch = LoginSwitch::new(
+                Duration::from_secs(3600),
+                |on| $system.set(on),
+                || $system.read(),
+            );
+        };
+    }
 
-        assert!(changes.ask(false, 2, move || again.send("done").unwrap()));
-        let (applied, was_applied) = channel();
-        changes.work(|on, generation| applied.send((on, generation)).unwrap());
-        assert_eq!(was_applied.try_iter().collect::<Vec<_>>(), [(false, 2)]);
-        assert_eq!(was_told.try_recv(), Ok("done"));
+    fn worker(job: Job) -> std::io::Result<()> {
+        std::thread::Builder::new().spawn(job).map(|_| ())
+    }
+
+    fn no_worker(_: Job) -> std::io::Result<()> {
+        Err(std::io::Error::other("no thread"))
+    }
+
+    fn change(login: &'static LoginSwitch, on: bool) -> impl FnOnce() {
+        let (told, was_told) = channel();
+        login.change(on, move || told.send(()).unwrap(), worker);
+        move || was_told.recv_timeout(PATIENCE).unwrap()
     }
 
     #[test]
     fn a_slow_login_service_holds_neither_the_switch_nor_a_later_change() {
-        let (called, calls) = channel();
-        let (answer, answers) = channel();
-        *SERVICE.lock() = Some((called, answers));
-        let (told, was_told) = channel();
-        let shown = || SHOWN.known().map(LoginItem::shown_on);
-
-        ask(true, LoginItem::Enabled, &told);
-        assert_eq!(calls.recv_timeout(PATIENCE), Ok(true));
-        assert_eq!(shown(), Some(true), "the switch moves before the answer");
-        ask(false, LoginItem::NotRegistered, &told);
-        assert_eq!(shown(), Some(false));
-        ask(true, LoginItem::Enabled, &told);
-        assert!(CHANGES.working());
-        assert!(was_told.try_recv().is_err());
+        login!(SYSTEM, LOGIN);
+        let slow = SYSTEM.setting.lock();
+        let first = change(&LOGIN, true);
+        assert!(wait_until(|| SYSTEM.sets.load(Ordering::SeqCst) == 1));
+        assert_eq!(LOGIN.shown(|| {}), Some(Enabled), "it moves at once");
+        let second = change(&LOGIN, false);
+        assert_eq!(LOGIN.shown(|| {}), Some(NotRegistered));
+        let third = change(&LOGIN, true);
+        assert_eq!(LOGIN.shown(|| {}), Some(Enabled));
         assert!(
-            !CHANGES.finish_by(Instant::now()),
+            !LOGIN.finish_by(Instant::now()),
             "quitting gives up at its deadline"
         );
-
-        answer.send(LoginItem::NotRegistered).unwrap();
-        assert_eq!(calls.recv_timeout(PATIENCE), Ok(true), "the last ask wins");
-        assert_eq!(
-            shown(),
-            Some(true),
-            "an older answer doesn't move the switch"
-        );
-        answer.send(LoginItem::RequiresApproval).unwrap();
-        for _ in 0..3 {
-            was_told.recv_timeout(PATIENCE).unwrap();
-        }
-        assert!(CHANGES.finish_by(Instant::now()));
+        drop(slow);
         assert!(
-            calls.try_recv().is_err(),
-            "the change in between is skipped"
+            LOGIN.finish_by(Instant::now() + PATIENCE),
+            "and otherwise waits for the change it holds"
         );
+        first();
+        second();
+        third();
         assert_eq!(
-            SHOWN.known(),
-            Some(LoginItem::RequiresApproval),
-            "the system's own answer replaces the expected one"
+            *SYSTEM.calls.lock(),
+            [true, true],
+            "the last choice wins and the one in between is skipped"
         );
+        assert_eq!(LOGIN.shown(|| {}), Some(Enabled));
+    }
 
-        ask(false, LoginItem::NotRegistered, &told);
-        assert_eq!(calls.recv_timeout(PATIENCE), Ok(false));
-        assert_eq!(shown(), Some(false));
-        answer.send(LoginItem::Enabled).unwrap();
-        was_told.recv_timeout(PATIENCE).unwrap();
-        assert_eq!(shown(), Some(true), "a refused change moves back");
+    #[test]
+    fn the_switch_ends_on_what_the_system_says() {
+        login!(SYSTEM, LOGIN);
+        SYSTEM.wants_approval.store(true, Ordering::SeqCst);
+        change(&LOGIN, true)();
+        assert_eq!(LOGIN.shown(|| {}), Some(RequiresApproval));
+        SYSTEM.refuses.store(true, Ordering::SeqCst);
+        change(&LOGIN, false)();
+        assert_eq!(
+            LOGIN.shown(|| {}),
+            Some(RequiresApproval),
+            "a refused change moves back"
+        );
+        assert!(!LOGIN.change_and_wait(false, worker), "and says so");
+    }
+
+    #[test]
+    fn a_change_without_a_worker_keeps_the_state_from_before() {
+        login!(SYSTEM, LOGIN);
+        let (told, was_told) = channel();
+        let again = told.clone();
+        LOGIN.change(true, move || told.send(()).unwrap(), no_worker);
+        assert_eq!(was_told.try_recv(), Ok(()));
+        assert_eq!(LOGIN.item.known(), None, "nothing was known before");
+        assert!(LOGIN.finish_by(Instant::now()));
+
+        assert_eq!(LOGIN.item.reprobe(LOGIN.read), NotRegistered);
+        LOGIN.change(true, move || again.send(()).unwrap(), no_worker);
+        assert_eq!(was_told.try_recv(), Ok(()));
+        assert_eq!(LOGIN.shown(|| {}), Some(NotRegistered));
+        assert!(!LOGIN.change_and_wait(true, no_worker));
+        assert!(SYSTEM.calls.lock().is_empty());
+
+        assert!(
+            LOGIN.change_and_wait(true, worker),
+            "the next one still runs"
+        );
+        assert_eq!(LOGIN.shown(|| {}), Some(Enabled));
+    }
+
+    #[test]
+    fn a_probe_from_before_the_change_cannot_undo_it() {
+        login!(SYSTEM, LOGIN);
+        let slow = SYSTEM.reading.lock();
+        assert_eq!(LOGIN.shown(|| {}), None);
+        assert!(wait_until(|| SYSTEM.reads.load(Ordering::SeqCst) == 1));
+        let changed = change(&LOGIN, true);
+        assert!(wait_until(|| SYSTEM.reads.load(Ordering::SeqCst) == 2));
+        assert_eq!(LOGIN.shown(|| {}), Some(Enabled));
+        drop(slow);
+        changed();
+        assert!(wait_until(|| !LOGIN.item.refreshing.load(Ordering::SeqCst)));
+        assert_eq!(LOGIN.shown(|| {}), Some(Enabled));
+    }
+
+    #[test]
+    fn onboarding_and_the_switch_take_turns_in_either_order() {
+        login!(FIRST, SWITCH_FIRST);
+        let slow = FIRST.setting.lock();
+        let switched = change(&SWITCH_FIRST, true);
+        assert!(wait_until(|| FIRST.sets.load(Ordering::SeqCst) == 1));
+        let onboarding = std::thread::spawn(|| SWITCH_FIRST.change_and_wait(false, worker));
+        assert!(wait_until(
+            || SWITCH_FIRST.shown(|| {}) == Some(NotRegistered)
+        ));
+        drop(slow);
+        switched();
+        assert!(onboarding.join().unwrap());
+        assert_eq!(*FIRST.calls.lock(), [true, false]);
+        assert_eq!(SWITCH_FIRST.shown(|| {}), Some(NotRegistered));
+
+        login!(SECOND, ONBOARDING_FIRST);
+        let slow = SECOND.setting.lock();
+        let onboarding = std::thread::spawn(|| ONBOARDING_FIRST.change_and_wait(true, worker));
+        assert!(wait_until(|| SECOND.sets.load(Ordering::SeqCst) == 1));
+        let switched = change(&ONBOARDING_FIRST, false);
+        assert_eq!(ONBOARDING_FIRST.shown(|| {}), Some(NotRegistered));
+        drop(slow);
+        switched();
+        assert!(!onboarding.join().unwrap(), "the switch had the last word");
+        assert_eq!(*SECOND.calls.lock(), [true, false]);
+        assert_eq!(ONBOARDING_FIRST.shown(|| {}), Some(NotRegistered));
     }
 }

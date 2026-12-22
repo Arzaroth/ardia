@@ -6096,24 +6096,32 @@ test("the native popovers load on a worker after the first window, never while d
 });
 
 function checkLoginItemChangesOffMain(source) {
-  const callers = [...rust("crates")].filter((path) => /\bset_open_at_login\((?:on|enabled|true|false)\)/.test(production(source(path)).replace(/\bfn set_open_at_login\(/g, "")));
-  assert.deepEqual(callers, [`${app}/system_probe/mod.rs`], "only the probe module talks to the system's login service");
+  const callers = [...rust("crates")].filter((path) => /\b(?:crate::system_probe::)?set_open_at_login\((?:on|enabled|true|false)\)/.test(production(source(path)).replace(/\bfn set_open_at_login\(/g, "")));
+  assert.deepEqual(callers, [], "nothing calls the system's login service directly, only through the switch's queue");
   const probe = production(source(`${app}/system_probe/mod.rs`));
-  assert.match(functionBody(probe, "change_open_at_login"), /crate::counted::thread_under\("ardia-login-item", crate::counted::token\(\), \|\| \{\s*LOGIN_CHANGES\.work\(/, "the change runs on a worker");
-  assert.equal(matches(probe, /(LOGIN_CHANGES\.work)\(/g).length, 1, "and nowhere else, also when no worker can start");
+  assert.match(probe, /LoginSwitch::new\(LOGIN_ITEM_FRESH_FOR, set_open_at_login, login_item\)/);
+  assert.equal(matches(probe, /\b(set_open_at_login)\b(?!_)/g).length, 2, "the import and the queue are the only uses");
+  assert.match(functionBody(probe, "start_login_worker"), /^\{\s*crate::counted::thread_under\([^;]*, job\)\s*\}$/, "the change runs on a worker");
+  for (const name of ["change_open_at_login", "set_open_at_login_now"]) assert.match(functionBody(probe, name), /start_login_worker\)/, `${name} uses that worker`);
+  const queue = production(source(`${app}/system_probe/login_change.rs`));
+  assert.equal(matches(queue, /(self\.work)\(\)/g).length, 1, "and nothing else applies a change, also when no worker can start");
+  assert.match(functionBody(queue, "change"), /start\(Box::new\(move \|\| self\.work\(\)\)\)/);
   const host = functionBody(production(source(`${app}/coordinator/ui_host.rs`)), "set_open_at_login");
-  assert.match(host, /change_open_at_login\(on,/);
+  assert.match(host, /^\{\s*if self\.config\.background \|\| self\.config\.scratch \{\s*log::info![^;]*;\s*\} else \{\s*crate::system_probe::change_open_at_login\(on,/, "a background or scratch instance never asks");
   assert.doesNotMatch(host, /set_open_at_login_now|reprobe_login_item|login_item\(\)/, "the settings switch never waits for the system");
-  assert.match(functionBody(production(source(`${app}/coordinator/quit.rs`)), "finish_shutdown_by"), /finish_login_change_by\(deadline\)/, "quitting gives a running change its chance, up to the deadline");
+  assert.match(functionBody(production(source(`${app}/boot/shutdown.rs`)), "persist_and_stop_by"), /login_change_by = deadline\.min\([^;]*LOGIN_CHANGE_WAIT\);[\s\S]*finish_login_change_by\(login_change_by\)[\s\S]*if !required\.finished \{\s*ardia_telemetry/, "every quit gives a running change its chance beside the saves, for a second at most");
 }
 
-test("the open at login switch changes the system on a worker, and quitting waits for it only until its deadline", () => {
+test("the open at login switch changes the system on a worker, and quitting waits for it only for a moment", () => {
   checkLoginItemChangesOffMain(read);
   for (const [path, now, back] of [
     [`${app}/coordinator/ui_host.rs`, "crate::system_probe::change_open_at_login(on, self.shows_sync_later());", "crate::system_probe::set_open_at_login_now(on);"],
-    [`${app}/system_probe/mod.rs`, 'crate::counted::thread_under("ardia-login-item", crate::counted::token(), || {', "run_here(|| {"],
-    [`${app}/system_probe/mod.rs`, "LOGIN_CHANGES.give_up();", "LOGIN_CHANGES.work(|on, _| { set_open_at_login(on); });"],
-    [`${app}/coordinator/quit.rs`, "crate::system_probe::finish_login_change_by(deadline)", "true"],
+    [`${app}/coordinator/ui_host.rs`, "if self.config.background || self.config.scratch {\n            log::info!(\"open-at-login", "if self.config.scratch {\n            log::info!(\"open-at-login"],
+    [`${app}/system_probe/mod.rs`, 'crate::counted::thread_under("ardia-login-item", crate::counted::token(), job)', "Ok(job())"],
+    [`${app}/system_probe/mod.rs`, "LOGIN.change_and_wait(enabled, start_login_worker)", "set_open_at_login(enabled)"],
+    [`${app}/system_probe/login_change.rs`, "self.changes.give_up(|| {", "self.work();\n        self.changes.give_up(|| {"],
+    [`${app}/boot/shutdown.rs`, "crate::system_probe::finish_login_change_by(login_change_by)", "true"],
+    [`${app}/boot/shutdown.rs`, "crate::system_probe::finish_login_change_by(login_change_by)", "crate::system_probe::finish_login_change_by(deadline)"],
   ]) {
     assert.ok(read(path).includes(now), `${path}: ${now}`);
     assert.throws(() => checkLoginItemChangesOffMain((asked) => asked === path ? read(asked).replace(now, back) : read(asked)), assert.AssertionError, now);

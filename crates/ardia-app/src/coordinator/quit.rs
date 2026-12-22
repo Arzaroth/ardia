@@ -34,9 +34,6 @@ impl AppCoordinator {
 
     pub fn finish_shutdown_by(&self, deadline: std::time::Instant) -> bool {
         let sync_settled = self.stop_sync_by(deadline);
-        if !crate::system_probe::finish_login_change_by(deadline) {
-            log::warn!("open-at-login: still changing when Ardia quit");
-        }
         self.stop_extras();
         sync_settled.succeeded
     }

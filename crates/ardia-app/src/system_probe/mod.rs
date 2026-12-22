@@ -205,8 +205,8 @@ impl<T: Copy + PartialEq + Send + 'static> ProbeCache<T> {
 
 const LOGIN_ITEM_FRESH_FOR: Duration = Duration::from_secs(2);
 
-static LOGIN_ITEM: ProbeCache<LoginItem> = ProbeCache::new(LOGIN_ITEM_FRESH_FOR);
-static LOGIN_CHANGES: login_change::LoginChanges = login_change::LoginChanges::new();
+static LOGIN: login_change::LoginSwitch =
+    login_change::LoginSwitch::new(LOGIN_ITEM_FRESH_FOR, set_open_at_login, login_item);
 static SCRATCH_INSTANCE: AtomicBool = AtomicBool::new(false);
 
 pub fn note_instance(scratch: bool) {
@@ -228,53 +228,34 @@ pub fn cached_login_item(on_change: impl FnOnce() + Send + 'static) -> Option<Lo
     if !login_item_supported() {
         return None;
     }
-    if LOGIN_CHANGES.working() {
-        return LOGIN_ITEM.known();
-    }
-    LOGIN_ITEM.peek(login_item, on_change)
+    LOGIN.shown(on_change)
+}
+
+fn start_login_worker(job: login_change::Job) -> std::io::Result<()> {
+    crate::counted::thread_under("ardia-login-item", crate::counted::token(), job)
 }
 
 pub fn change_open_at_login(on: bool, told: impl FnOnce() + Send + 'static) {
-    let expected = if on {
-        LoginItem::Enabled
-    } else {
-        LoginItem::NotRegistered
-    };
-    if !LOGIN_CHANGES.ask(on, LOGIN_ITEM.expect(expected), told) {
-        return;
-    }
-    let started = crate::counted::thread_under("ardia-login-item", crate::counted::token(), || {
-        LOGIN_CHANGES.work(|on, generation| {
-            set_open_at_login(on);
-            LOGIN_ITEM.store_if_current(login_item(), generation);
-        });
-    });
-    if let Err(problem) = started {
-        log::warn!("open-at-login: not changed, no worker could start: {problem}");
-        LOGIN_ITEM.forget();
-        LOGIN_CHANGES.give_up();
-    }
+    LOGIN.change(on, told, start_login_worker);
 }
 
 pub fn finish_login_change_by(deadline: Instant) -> bool {
-    LOGIN_CHANGES.finish_by(deadline)
+    LOGIN.finish_by(deadline)
 }
 
 pub fn prewarm_login_item() {
     if !login_item_supported() {
         return;
     }
-    LOGIN_ITEM.prewarm(login_item);
+    LOGIN.item.prewarm(LOGIN.read);
 }
 
 pub fn reprobe_login_item() -> LoginItem {
-    LOGIN_ITEM.reprobe(login_item)
+    LOGIN.item.reprobe(LOGIN.read)
 }
 
 pub fn set_open_at_login_now(enabled: bool) -> bool {
-    let ok = set_open_at_login(enabled);
-    reprobe_login_item();
-    ok
+    LOGIN.change_and_wait(enabled, start_login_worker)
 }
 
 const DEFAULT_BROWSER_FRESH_FOR: Duration = Duration::from_secs(2);
@@ -306,5 +287,5 @@ pub fn default_browser_probed() -> bool {
 
 #[cfg(test)]
 pub fn login_item_probed() -> bool {
-    LOGIN_ITEM.known.lock().is_some()
+    LOGIN.item.known().is_some()
 }

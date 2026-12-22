@@ -33,6 +33,7 @@ pub const SESSION_END_DRAIN: DrainBudget = DrainBudget {
 };
 
 pub const DRAIN_TIMEOUT_EXIT: i32 = 7;
+const LOGIN_CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub fn drain_profile_writers(coordinator: &Arc<AppCoordinator>) -> bool {
     drain_profile_writers_within(coordinator, QUIT_DRAIN)
@@ -164,6 +165,7 @@ fn persist_and_stop_by(
     done: &std::sync::mpsc::SyncSender<bool>,
 ) {
     let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    let login_change_by = deadline.min(std::time::Instant::now() + LOGIN_CHANGE_WAIT);
     let store = coordinator.store().clone();
     let (stored_tx, stored_rx) = std::sync::mpsc::sync_channel(1);
     let carried = crate::counted::carried();
@@ -187,6 +189,9 @@ fn persist_and_stop_by(
     };
     let link_senders = crate::link_sources::saved_by(deadline);
     let fenced = coordinator.store().close_files_by(deadline);
+    if !crate::system_probe::finish_login_change_by(login_change_by) {
+        log::warn!("open-at-login: still changing when Ardia quit");
+    }
     let required = services
         .and(history)
         .and(app_icon)
