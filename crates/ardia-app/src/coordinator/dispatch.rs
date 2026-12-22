@@ -264,6 +264,7 @@ impl AppCoordinator {
                 shared_engine,
                 shared_containers,
                 shared,
+                name,
             } => {
                 for container in shared_containers {
                     self.delete_container_data(container);
@@ -272,18 +273,7 @@ impl AppCoordinator {
                 self.forget_webkit_cookie_profile(&webkit_store);
                 self.forget_profile_binding(&profile);
                 if !shared {
-                    if let Some(engine_profile) = engine_profile {
-                        self.bridge
-                            .lock()
-                            .lifecycle
-                            .profiles
-                            .orphaned
-                            .retain(|_, current| *current != engine_profile);
-                    }
-                    self.delete_engine_profile(engine_profile, &folder);
-                    if let Some(engine_profile) = engine_profile {
-                        self.release_hidden_of_profile(engine_profile);
-                    }
+                    self.delete_engine_profile(engine_profile, &folder, name);
                 } else if let Some(shared_engine) = shared_engine {
                     self.leave_to_idle_sweep(folder, shared_engine);
                 }
@@ -460,6 +450,7 @@ enum Intent {
         shared_engine: Option<EngineProfileId>,
         shared_containers: Vec<ContainerData>,
         shared: bool,
+        name: String,
     },
     DeleteContainer(ContainerData),
     ShareProfileData {
@@ -546,6 +537,11 @@ impl Intent {
                     engine_profile: (!shared).then_some(current_engine).flatten(),
                     shared_engine: shared.then_some(current_engine).flatten(),
                     shared,
+                    name: state
+                        .profiles
+                        .get(profile)
+                        .map(|p| p.name.to_string())
+                        .unwrap_or_default(),
                 }
             }
             Action::DeleteContainer { profile, container } => {

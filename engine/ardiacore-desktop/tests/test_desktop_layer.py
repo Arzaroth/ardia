@@ -1065,10 +1065,6 @@ class WebUIProcessPolicyTests(unittest.TestCase):
         self.compile_and_run((ROOT / 'tests/webui_process_policy_test.cc').read_text())
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
-    def test_profile_deletion_accepts_only_isolated_regular_names(self):
-        self.compile_and_run((ROOT / 'tests/profile_deletion_policy_test.cc').read_text())
-
-    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_each_hosts_shell_recovery_runs_against_stubbed_content(self):
         for host in HOSTS:
             with self.subTest(host=host.name):

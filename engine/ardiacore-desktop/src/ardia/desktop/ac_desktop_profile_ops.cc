@@ -5,21 +5,17 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
-#include "ardia/desktop/ac_desktop_profile_deletion_policy.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "base/base64.h"
 #include "base/base_paths.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/memory/weak_ptr.h"
@@ -28,24 +24,19 @@
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/supports_user_data.h"
-#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/image_fetcher/image_decoder_impl.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
-#include "chrome/browser/profiles/delete_profile_helper.h"
-#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_attributes_storage.h"
-#include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_observer.h"
-#include "chrome/browser/profiles/profiles_state.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/crx_file/id_util.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
@@ -172,38 +163,6 @@ void FinishLoadDesktopComponentExtension(
   std::move(done).Run(std::move(result));
 }
 
-using ProfileLoadWaiters =
-    std::map<base::FilePath, std::vector<base::OnceCallback<void(bool)>>>;
-
-ProfileLoadWaiters& PendingProfileLoads() {
-  static base::NoDestructor<ProfileLoadWaiters> pending;
-  return *pending;
-}
-
-void AfterPendingProfileLoad(const base::FilePath& path,
-                             base::OnceCallback<void(bool)> callback) {
-  auto& pending = PendingProfileLoads();
-  auto load = pending.find(path);
-  if (load == pending.end()) {
-    std::move(callback).Run(false);
-    return;
-  }
-  load->second.push_back(std::move(callback));
-}
-
-void FinishPendingProfileLoad(const base::FilePath& path,
-                              DesktopProfileCallback finish,
-                              Profile* profile) {
-  auto load = PendingProfileLoads().extract(path);
-  if (!load.empty()) {
-    for (auto& waiter : load.mapped()) {
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(waiter), profile != nullptr));
-    }
-  }
-  std::move(finish).Run(profile);
-}
-
 }
 
 bool SafeProfileDirectoryComponent(std::string_view name) {
@@ -306,7 +265,7 @@ void ResolveDesktopProfile(std::string_view name,
     return;
   }
   const base::FilePath path = DesktopProfilePath(manager, *parsed);
-  if (IsProfileDirectoryMarkedForDeletion(path)) {
+  if (ardia::IsProfileDeletionPending(path)) {
     std::move(done).Run(nullptr);
     return;
   }
@@ -328,11 +287,6 @@ void ResolveDesktopProfile(std::string_view name,
   auto finish = base::BindOnce(
       [](std::string name, bool off_the_record, bool create_otr,
          DesktopProfileCallback callback, Profile* profile) {
-        if (profile &&
-            IsProfileDirectoryMarkedForDeletion(profile->GetPath())) {
-          std::move(callback).Run(nullptr);
-          return;
-        }
         if (!profile || !off_the_record) {
           std::move(callback).Run(profile);
           return;
@@ -350,9 +304,7 @@ void ResolveDesktopProfile(std::string_view name,
     std::move(finish).Run(loaded);
     return;
   }
-  PendingProfileLoads().try_emplace(path);
-  manager->CreateProfileAsync(
-      path, base::BindOnce(&FinishPendingProfileLoad, path, std::move(finish)));
+  ardia::LoadProfileUnlessDeleted(path, std::move(finish));
 }
 
 std::optional<CheckedDesktopComponentExtension> BundledComponentExtension(
@@ -495,84 +447,37 @@ void RunDesktopProfileService(
           pending));
 }
 
-void ReplyWhenDeletionIsMarked(base::FilePath path,
-                               base::TimeTicks deadline,
-                               DesktopProfileOpReply done) {
-  const bool marked = IsProfileDirectoryMarkedForDeletion(path);
-  if (marked || base::TimeTicks::Now() >= deadline) {
-    std::move(done).Run(base::DictValue().Set("deleted", marked));
-    return;
-  }
-  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-      FROM_HERE,
-      base::BindOnce(&ReplyWhenDeletionIsMarked, std::move(path), deadline,
-                     std::move(done)),
-      base::Milliseconds(100));
-}
-
 void DeleteDesktopProfileData(
-    std::string name,
+    std::string_view name,
     DesktopProfileOpReply done,
-    ProfileDirectoryFn profile_directory,
-    base::RepeatingCallback<void(Profile*)> forget_profile) {
-  ProfileManager* manager =
-      g_browser_process ? g_browser_process->profile_manager() : nullptr;
-  if (!manager || !profiles::IsMultipleProfilesEnabled() ||
-      !desktop_profile_deletion::IsDeletableProfileName(name)) {
-    std::move(done).Run(ErrorDict("expected an isolated regular profile"));
-    return;
-  }
+    const ProfileDirectoryFn& profile_directory,
+    const base::RepeatingCallback<void(Profile*)>& forget_profile) {
   const std::optional<ParsedDesktopProfile> parsed =
       ParseDesktopProfile(name, profile_directory);
   if (!parsed || parsed->off_the_record || parsed->directory.empty() ||
       parsed->directory == "Default") {
-    std::move(done).Run(ErrorDict("expected an isolated regular profile"));
+    std::move(done).Run(ErrorDict("this profile's data can't be deleted"));
     return;
   }
-  const base::FilePath path = DesktopProfilePath(manager, *parsed);
-  if (!manager->IsAllowedProfilePath(path)) {
-    std::move(done).Run(
-        ErrorDict("expected a profile in the browser data folder"));
-    return;
+  ProfileManager* manager =
+      g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  Profile* loaded = manager ? manager->GetProfileByPath(
+                                  DesktopProfilePath(manager, *parsed))
+                            : nullptr;
+  if (loaded && forget_profile) {
+    forget_profile.Run(loaded);
   }
-  if (IsProfileDirectoryMarkedForDeletion(path)) {
-    std::move(done).Run(base::DictValue().Set("deleted", true));
-    return;
-  }
-  if (!manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(
-          path)) {
-    AfterPendingProfileLoad(
-        path,
-        base::BindOnce(
-            [](std::string name, DesktopProfileOpReply done,
-               ProfileDirectoryFn profile_directory,
-               base::RepeatingCallback<void(Profile*)> forget_profile,
-               bool loaded) {
-              if (loaded) {
-                DeleteDesktopProfileData(std::move(name), std::move(done),
-                                         std::move(profile_directory),
-                                         std::move(forget_profile));
-              } else {
-                std::move(done).Run(base::DictValue().Set("deleted", false));
-              }
-            },
-            std::move(name), std::move(done), std::move(profile_directory),
-            std::move(forget_profile)));
-    return;
-  }
-  if (Profile* loaded = manager->GetProfileByPath(path)) {
-    if (!loaded->IsRegularProfile()) {
-      std::move(done).Run(ErrorDict("expected a regular profile"));
-      return;
-    }
-    if (forget_profile) {
-      forget_profile.Run(loaded);
-    }
-  }
-  manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
-      path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
-  ReplyWhenDeletionIsMarked(path, base::TimeTicks::Now() + base::Seconds(5),
-                            std::move(done));
+  ardia::DeleteProfileData(
+      ardia::desktop_paths::FromText<base::FilePath>(parsed->directory),
+      base::BindOnce(
+          [](DesktopProfileOpReply done, ardia::ProfileDeletion result) {
+            std::move(done).Run(
+                result == ardia::ProfileDeletion::kRefused
+                    ? ErrorDict("this profile's data can't be deleted")
+                    : base::DictValue().Set(
+                          "deleted", result == ardia::ProfileDeletion::kGone));
+          },
+          std::move(done)));
 }
 
 std::optional<uint64_t> IssuedPrivateToken(std::string_view name) {
@@ -1461,8 +1366,8 @@ void DispatchDesktopProfileOp(const base::DictValue& args,
   }
   if (op == "delete") {
     DeleteDesktopProfileData(profile, std::move(done),
-                             std::move(options.profile_directory),
-                             std::move(options.forget_profile));
+                             options.profile_directory,
+                             options.forget_profile);
     return;
   }
   std::move(done).Run(ErrorDict("unsupported"));

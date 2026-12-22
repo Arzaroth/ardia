@@ -3293,17 +3293,17 @@
       "detected": false
     },
     {
-      "id": "native:desktop-profile-deletion",
+      "id": "native:profile-deletion",
       "source": "native",
-      "guard": "Linux and Windows GPUI hosts: profile.op delete (DispatchDesktopProfileOp) accepts only a regular profile name that is not empty, Default, . or .. and has no private-session, drive or path separator or NUL (IsDeletableProfileName), parses it with the host's own directory mapping, and refuses the initial profile, a private profile, and any path ProfileManager::IsAllowedProfilePath rejects. DeleteDesktopProfileData schedules deletion through Chromium's DeleteProfileHelper only for a directory registered with ProfileAttributesStorage, waiting for an in-flight first load to register it (AfterPendingProfileLoad), forgets a loaded profile in the host first, and answers deleted only once Chromium has persisted the deletion mark; ResolveDesktopProfile never hands out a profile whose directory is marked for deletion.",
+      "guard": "Deleting a profile's data on macOS, Linux and Windows: DeleteProfileData takes one plain folder name, finds it in Chromium's own profile record (ProfileAttributesStorage) and deletes only that record's path. It refuses the initial profile, a folder outside the user data folder, a link, and a folder with no record. The folder is saved in Local State before anything is removed and stays there until a later launch finds it gone, and no host loads a profile whose deletion is pending. The answer is deleted only when the folder is gone.",
       "checks": [
-        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc#DeleteDesktopProfileData",
-        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc#AfterPendingProfileLoad",
-        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc#IsProfileDirectoryMarkedForDeletion",
-        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_deletion_policy.h#IsDeletableProfileName",
-        "engine/ardiacore-desktop/tests/profile_deletion_policy_test.cc#IsDeletableProfileName",
-        "engine/ardiacore-desktop/tests/test_desktop_layer.py#test_profile_deletion_accepts_only_isolated_regular_names",
-        "crates/ardia-app/src/idle_profiles.rs#windows_deletes_an_unopened_isolated_profile_but_keeps_shared_data"
+        "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#MayDelete",
+        "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#RecordedPath",
+        "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#KeepUntilGone",
+        "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#LoadProfileUnlessDeleted",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_profile_deletion.py#test_the_default_profile_links_and_unrecorded_folders_are_refused",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_profile_deletion.py#test_a_locked_folder_is_retried_at_every_launch_and_never_loads",
+        "crates/ardia-app/src/idle_profiles.rs#deleting_an_unopened_profile_asks_for_its_own_folder_and_says_when_data_stays"
       ],
       "detected": false
     },

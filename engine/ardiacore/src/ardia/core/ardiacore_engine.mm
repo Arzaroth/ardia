@@ -8,7 +8,6 @@
 
 #include "base/cancelable_callback.h"
 #include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
@@ -16,22 +15,19 @@
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/common/chrome_paths.h"
-#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/apps/platform_apps/shortcut_manager.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
-#include "chrome/browser/profiles/delete_profile_helper.h"
-#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
-#include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser.h"
@@ -294,12 +290,12 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
     return;
   }
   Profile* loaded = manager->GetProfileByPath(path);
-  if (IsProfileDirectoryMarkedForDeletion(path) ||
+  if (ardia::IsProfileDeletionPending(path) ||
       (loaded && ardiacore::IsProfileDeleting(loaded))) {
     completion(nil);
     return;
   }
-  manager->CreateProfileAsync(
+  ardia::LoadProfileUnlessDeleted(
       path, base::BindOnce(
                 [](void (^completion)(ArdiaCoreProfile*), Profile* profile) {
                   completion(profile && !ardiacore::IsProfileDeleting(profile)
@@ -420,32 +416,15 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
   }
   ardiacore::NoteProfileDeleting(chrome_profile);
   ardiacore::WindowHost::ReleaseProfileKeepAlives(chrome_profile);
-  base::WeakPtr<Profile> weak = chrome_profile->GetWeakPtr();
-  const base::FilePath path = chrome_profile->GetPath();
-  manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
-      chrome_profile->GetPath(), base::DoNothing(),
-      ProfileMetrics::DELETE_PROFILE_SETTINGS);
-  if (weak) {
-    manager->ClearFirstBrowserWindowKeepAlive(weak.get());
-  }
-  for (const base::TimeDelta delay : {base::Seconds(2), base::Seconds(10)}) {
-    content::GetUIThreadTaskRunner({})->PostDelayedTask(
-        FROM_HERE, base::BindOnce([](const base::FilePath& dir) {
-          if (!IsProfileDirectoryMarkedForDeletion(dir) ||
-              g_browser_process->profile_manager()->GetProfileByPath(dir)) {
-            return;
-          }
-          base::ThreadPool::PostTask(
-              FROM_HERE,
-              {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
-               base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-              base::BindOnce(base::IgnoreResult(&base::DeletePathRecursively), dir));
-        }, path),
-        delay);
-  }
-  if (completion) {
-    completion(YES);
-  }
+  ardia::DeleteProfileData(
+      chrome_profile->GetPath().BaseName(),
+      base::BindOnce(
+          [](void (^completion)(BOOL), ardia::ProfileDeletion result) {
+            if (completion) {
+              completion(result == ardia::ProfileDeletion::kGone);
+            }
+          },
+          completion));
 }
 
 - (void)releaseProfile:(ArdiaCoreProfile*)profile {
