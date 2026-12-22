@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { test } from "node:test";
 import { checkQuery, parseSchema } from "./telemetry-schema-check.mjs";
-import { buildsSql, crashCause, crashesSql, failureCause, failuresSql, freezeCause, freezeStack, freezesSql, newerFirst, peopleSql, pickBuilds, report, shortName, topCauses } from "./telemetry-causes.mjs";
+import { buildsSql, crashCause, crashesSql, failureCause, failuresSql, freezeCause, freezeStack, freezesSql, newerFirst, peopleSql, pickBuilds, report, topCauses } from "./telemetry-causes.mjs";
+import { shortName } from "../apps/dashboard/src/lib/memory-stop.ts";
 
 const freeze = (fields) => ({ cause: "", wait: "", activity: "unattributed", frames: "", late_frames: "", images: "", ...fields });
 const frame = (name, { resolved = true, in_app = false, module = "AppKit", image_offset = "0x1" } = {}) => ({ function: name, resolved, in_app, module, image_offset });
@@ -93,6 +94,22 @@ test("a function the crash report already named needs no symbols", () => {
   assert.match(crashCause(named, () => "PopoverHost.update(json:)").label, /· PopoverHost\.update$/);
 });
 
+test("an out-of-memory crash is named by what asked for the memory, not by the stop they all share", () => {
+  const names = { "0x1": "partition_alloc::internal::OnNoMemoryInternal(unsigned long)", "0x2": "partition_alloc::internal::OnNoMemory(unsigned long)", "0x3": "blink::StringImpl::CreateUninitialized(unsigned int)", "0x4": "rx::ContextMtl::setupDraw()" };
+  const name = (_, frame) => names[frame.offset];
+  assert.deepEqual(crashCause(crash("EXC_BREAKPOINT", [ours("0x1"), ours("0x2"), ours("0x3")], { process: "renderer" }), name), { label: "renderer · out of memory · blink::StringImpl::CreateUninitialized", actionable: true, detail: "" });
+  assert.equal(crashCause(crash("EXC_BREAKPOINT", [ours("0x1"), ours("0x2"), ours("0x4")], { process: "gpu" }), name).label, "gpu · out of memory · rx::ContextMtl::setupDraw");
+  assert.deepEqual(crashCause(crash("EXC_BREAKPOINT", [ours("0x1"), ours("0x2"), ours("0x9")]), name), { label: "browser · out of memory · Ardia + 0x9", actionable: false, detail: "" });
+  assert.equal(crashCause(crash("EXC_BREAKPOINT", [ours("0x1"), ours("0x3")])).label, "browser · failed check · Ardia + 0x1");
+});
+
+test("only the innermost frame is where the code was; every other one is where a call returns to", () => {
+  const asked = [];
+  crashCause(crash("EXC_BREAKPOINT", [ours("0x1"), ours("0x2")]), (_, frame) => void asked.push([frame.offset, frame.returns]));
+  assert.deepEqual(asked.slice(0, 2), [["0x1", false], ["0x2", true]]);
+  assert.deepEqual(freezeStack("s1 A2").map((f) => f.returns), [false, true]);
+});
+
 test("crash reasons come from fixed fields, and an offset alone is not a cause", () => {
   assert.deepEqual(crashCause(crash("EXC_BREAKPOINT", [ours("0x7")])), { label: "browser · failed check · Ardia + 0x7", actionable: false, detail: "" });
   assert.equal(crashCause(crash("EXC_BAD_ACCESS", [ours("0x7")], { near_null: "true" })).label, "browser · null pointer · Ardia + 0x7");
@@ -128,6 +145,41 @@ test("a crash belongs to the version that crashed, and rates count everyone seen
   const [, version] = /^SELECT (multiIf\(.*?\)), os/.exec(crashes);
   const [, rows] = crashes.split("WHERE ");
   assert.ok(crashed.includes(`SELECT ${version} AS build`) && crashed.includes(`WHERE ${rows}`), "whoever counts as crashed on a build is one of its people");
+});
+
+test("crashes and the people who had them are both picked and named by build ID", () => {
+  const builds = new Map([["a12873d9-0b4f-311a-8f79-151809b3966a", "0.2.53-nightly.2"]]);
+  for (const sql of [crashesSql, peopleSql]) {
+    const byBuild = sql(["0.2.53-nightly.3"], 24, builds);
+    assert.equal(byBuild.split("transform(").length, 3, "named and picked");
+    assert.match(byBuild, /AND transform\(.*\) IN \('0\.2\.53-nightly\.3'\)/);
+  }
+});
+
+test("a crash whose report names a newer version counts for the build that ran, and says so", async () => {
+  const [now, was, id] = ["0.2.53-nightly.3", "0.2.53-nightly.2", "a12873d9-0b4f-311a-8f79-151809b3966a"];
+  const asked = [];
+  const answers = [
+    [/GROUP BY app_version$/, [[now, "100"], [was, "100"]]],
+    [/^SELECT DISTINCT app_version/, [[now], [was], ["0.2.52"]]],
+    [/ AS ran, count/, [[now, was, "1", "1"], ["unknown", was, "2", "1"]]],
+    [/./, []],
+  ];
+  const query = async (sql) => {
+    asked.push(sql);
+    return answers.find(([match]) => match.test(sql))[1];
+  };
+  const resolver = async (versions) => {
+    assert.deepEqual(versions, [now, was, "0.2.52"]);
+    return new Map([[id, was]]);
+  };
+  const found = await topCauses({ query, resolver });
+  const byBuild = asked.filter((sql) => sql.includes(`['${id}'], ['${was}']`));
+  assert.equal(byBuild.length, 3, "the crashes, the people and the mismatches all go by build ID");
+  const text = report(found);
+  assert.match(text, /1 crash from 0\.2\.53-nightly\.2 by build ID, though the report says 0\.2\.53-nightly\.3/);
+  assert.match(text, /2 crashes from 0\.2\.53-nightly\.2 by build ID, though the report says unknown/);
+  assert.match(report(await topCauses({ query })), /No published build IDs were read/);
 });
 
 test("how a page ended is not why it ended", () => {

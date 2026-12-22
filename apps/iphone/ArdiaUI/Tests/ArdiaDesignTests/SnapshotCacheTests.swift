@@ -35,7 +35,7 @@ import UniformTypeIdentifiers
   }
 }
 
-@Suite struct TabThumbnailsTests {
+@Suite(.timeLimit(.minutes(1))) struct TabThumbnailsTests {
   let directory = FileManager.default.temporaryDirectory.appending(path: "thumbnails-\(UUID().uuidString)", directoryHint: .isDirectory)
 
   func page(_ name: String, width: Int, height: Int) throws -> URL {
@@ -86,7 +86,7 @@ import UniformTypeIdentifiers
     thumbnails.provide(previous, for: "a")
     thumbnails.expect("a")
     async let waited = thumbnails.load("a", maxPixel: 100)
-    while !thumbnails.isAwaited("a") { await Task.yield() }
+    while !thumbnails.isAwaited("a"), !Task.isCancelled { await Task.yield() }
     thumbnails.provide(fresh, for: "a")
     #expect(await waited?.width == 60)
     #expect(await thumbnails.load("a", maxPixel: 100)?.width == 60)
@@ -104,13 +104,13 @@ import UniformTypeIdentifiers
     let thumbnails = TabThumbnails(waitForCapture: { try? await Task.sleep(for: .seconds(3600)) }) { _ in nil }
     thumbnails.expect("a")
     async let one = thumbnails.load("a", maxPixel: 100)
-    while !thumbnails.isAwaited("a") { await Task.yield() }
+    while !thumbnails.isAwaited("a"), !Task.isCancelled { await Task.yield() }
     thumbnails.provide(first, for: "a")
     thumbnails.expect("a")
     #expect(await one?.width == 60)
     try #require(thumbnails.isExpected("a"))
     async let two = thumbnails.load("a", maxPixel: 100)
-    while !thumbnails.isAwaited("a") { await Task.yield() }
+    while !thumbnails.isAwaited("a"), !Task.isCancelled { await Task.yield() }
     thumbnails.provide(second, for: "a")
     #expect(await two?.width == 80)
   }
@@ -119,7 +119,7 @@ import UniformTypeIdentifiers
     let thumbnails = TabThumbnails(waitForCapture: { try? await Task.sleep(for: .seconds(3600)) }) { _ in nil }
     thumbnails.expect("a")
     let gone = Task { await thumbnails.load("a", maxPixel: 100) }
-    while !thumbnails.isAwaited("a") { await Task.yield() }
+    while !thumbnails.isAwaited("a"), !Task.isCancelled { await Task.yield() }
     gone.cancel()
     #expect(await gone.value == nil)
     #expect(!thumbnails.isAwaited("a"))
@@ -161,6 +161,7 @@ import UniformTypeIdentifiers
     thumbnails.expect("a")
     #expect(await thumbnails.load("a", maxPixel: 80)?.width == 80)
     #expect(waits.withLock { $0 } == 1)
+    #expect(TabThumbnails.freshWait == .milliseconds(400))
     #expect(await thumbnails.load("b", maxPixel: 80) == nil)
   }
 }

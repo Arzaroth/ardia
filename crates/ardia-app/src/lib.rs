@@ -75,6 +75,7 @@ pub use platform::file_arms;
 pub mod find_replace;
 pub(crate) use ardia_fs::fs_modes;
 pub use platform::folder_watch;
+mod front_window;
 pub mod full_screen_menu_bar;
 pub mod global_hotkey;
 pub mod gpu_access;
@@ -115,6 +116,7 @@ pub mod links;
 pub mod linux_page_keys;
 #[cfg(test)]
 mod little_ardia_prompts_tests;
+mod little_downloads;
 pub mod little_handoff;
 pub mod live;
 pub mod load_focus;
@@ -159,6 +161,7 @@ pub mod page_script;
 pub mod page_scroll_direction;
 pub mod page_swipe;
 mod page_window_drag;
+pub(crate) mod page_world;
 pub mod page_zoom;
 pub mod password_app_pairing;
 #[cfg(test)]
@@ -226,6 +229,7 @@ pub use platform::spawn;
 #[path = "spawn.rs"]
 mod spawn_shared;
 pub mod state_files;
+mod stopped_loads;
 pub mod strip_follow;
 pub mod symbols;
 pub mod sync_engine;
