@@ -35,7 +35,9 @@ A scenario is a text file with one step per line:
   shot NAME      save a screenshot beside the video
 
 A step that fails on the after side, or a crash there, fails the run. On the before side both are only reported, since
-the bug may be what stops it. --api 29 is Android 10 with its original WebView 74; 35 is Android 15.
+the bug may be what stops it. A setting the before side doesn't have yet is skipped there. A screen that can't be read,
+a device command that fails and a recording that ends early (at 170 seconds) all count as failed steps.
+--api 29 is Android 10 with its original WebView 74; 35 is Android 15.
 --dry-run checks the scenario and prints the plan without starting anything."""
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -63,6 +65,10 @@ class ScenarioError(ValueError):
     pass
 
 
+class DeviceError(RuntimeError):
+    pass
+
+
 def parse_scenario(text):
     settings, steps = [], []
     for number, line in enumerate(text.splitlines(), 1):
@@ -84,6 +90,9 @@ def parse_scenario(text):
             steps.append((verb, value))
     if not steps:
         raise ScenarioError("the scenario has no steps")
+    held = sum(float(value) for verb, value in steps if verb == "wait")
+    if held >= LONGEST_FILM:
+        raise ScenarioError(f"the waits add up to {held:g} seconds, and a recording ends at {LONGEST_FILM}")
     return settings, steps
 
 
@@ -105,24 +114,40 @@ def until(condition, seconds):
 
 
 class Device:
-    def adb(self, *command, limit=60, binary=False):
+    def adb(self, *command, limit=60, binary=False, may_fail=False):
+        said = " ".join(command)[:120]
         try:
             ran = subprocess.run(["adb", "-s", f"emulator-{PORT}", *command], capture_output=True, timeout=limit)
         except subprocess.TimeoutExpired:
-            return b"" if binary else ""
+            if may_fail:
+                return b"" if binary else ""
+            raise DeviceError(f"adb {said} took over {limit} seconds") from None
+        if ran.returncode and not may_fail:
+            raise DeviceError(f"adb {said} failed: {(ran.stderr or ran.stdout).decode('utf-8', 'replace').strip()[-300:]}")
         return ran.stdout if binary else ran.stdout.decode("utf-8", "replace")
 
-    def shell(self, command, limit=60):
-        return self.adb("shell", command, limit=limit)
+    def shell(self, command, limit=60, may_fail=False):
+        return self.adb("shell", command, limit=limit, may_fail=may_fail)
+
+    def start(self, intent):
+        said = self.shell(f"am start -W {intent}")
+        if "Status: ok" not in said:
+            raise DeviceError(f"Android didn't start it: {said.strip()[-300:]}")
 
     def screen(self):
         for _ in range(6):
-            text = self.shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; cat /sdcard/ui.xml", 25)
+            text = self.shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; cat /sdcard/ui.xml", 25, may_fail=True)
             try:
                 return ElementTree.fromstring(text[text.index("<?xml"):])
             except (ValueError, ElementTree.ParseError):
                 time.sleep(0.6)
-        return ElementTree.Element("hierarchy")
+        raise DeviceError("the screen couldn't be read")
+
+    def settle(self):
+        try:
+            self.screen()
+        except DeviceError:
+            pass
 
     def find(self, label, tries=6):
         for attempt in range(tries):
@@ -136,9 +161,9 @@ class Device:
         if verb in keys:
             self.shell(f"input keyevent KEYCODE_{keys[verb]}")
         elif verb == "open":
-            self.shell(f"am start -W -a android.intent.action.VIEW -d '{value}' -p {PACKAGE}")
+            self.start(f"-a android.intent.action.VIEW -d '{value}' -p {PACKAGE}")
         elif verb == "launch":
-            self.shell(f"am start -W -n {LAUNCHER}")
+            self.start(f"-n {LAUNCHER}")
         elif verb == "stop":
             self.shell(f"am force-stop {PACKAGE}")
         elif verb in ("shade", "unshade"):
@@ -160,7 +185,7 @@ class Device:
                 return f"no {value!r} on screen, only {seen[:30]}"
             if verb == "tap":
                 self.shell(f"input tap {spot[0]} {spot[1]}")
-        self.screen()
+        self.settle()
         return None
 
 
@@ -199,8 +224,8 @@ def boot(sdk, image, device):
     (home / "avd").mkdir(parents=True, exist_ok=True)
     run([sdk / "cmdline-tools/latest/bin/avdmanager", "create", "avd", "-f", "-n", "film", "-k", image, "-d", "pixel_5"], OUT / "avd.log", input=b"no\n")
     emulator = subprocess.Popen([sdk / "emulator/emulator", "-avd", "film", "-port", PORT, "-no-window", "-gpu", "swiftshader_indirect", "-no-snapshot", "-noaudio", "-no-boot-anim", "-memory", "3072"], stdout=open(OUT / "emulator.log", "w"), stderr=subprocess.STDOUT)
-    until(lambda: emulator.poll() is not None or device.shell("getprop sys.boot_completed", 10).strip() == "1", 300)
-    if emulator.poll() is None and device.shell("getprop sys.boot_completed", 10).strip() == "1":
+    until(lambda: emulator.poll() is not None or device.shell("getprop sys.boot_completed", 10, may_fail=True).strip() == "1", 300)
+    if emulator.poll() is None and device.shell("getprop sys.boot_completed", 10, may_fail=True).strip() == "1":
         return emulator
     emulator.kill()
     raise RuntimeError("the emulator didn't boot:\n" + "\n".join((OUT / "emulator.log").read_text(errors="replace").splitlines()[-20:]))
@@ -222,32 +247,67 @@ def build(side, prepare):
     return kept
 
 
-def film(device, side, apks, settings, steps):
-    problems = []
+def prepare_app(device, side, apks, settings):
     for package in (PACKAGE, f"{PACKAGE}.test"):
-        device.adb("uninstall", package)
+        device.adb("uninstall", package, may_fail=True)
     for name in ("app-debug.apk", "app-debug-androidTest.apk"):
-        if "Success" not in device.adb("install", "-g", str(apks / name), limit=240):
-            return [f"{name} didn't install"]
-    prepared = device.shell(f"am instrument -w -e settings {','.join(['FINISHED_ONBOARDING', *settings])} -e class {PREPARE} {RUNNER}", 120)
-    if "OK (1 test)" not in prepared:
-        return [f"the settings weren't saved: {prepared.strip()[-400:]}"]
-    device.shell("logcat -c")
+        device.adb("install", "-g", str(apks / name), limit=240)
+    device.shell("logcat -b main,system,crash -c")
+    said = device.shell(f"am instrument -w -e settings {','.join(['FINISHED_ONBOARDING', *settings])} -e skipsUnknown {str(side == 'before').lower()} -e class {PREPARE} {RUNNER}", 120)
+    if "OK (1 test)" not in said:
+        return [f"the settings weren't saved: {said.strip()[-400:]}"]
+    unknown = re.findall(r"no setting (\w+)", device.shell("logcat -d -s FilmAndroid:W"))
+    return [f"this side has no setting {name}" for name in unknown]
+
+
+def crash_of_app(log):
+    package = re.escape(PACKAGE)
+    crash = re.search(rf"(?:.*\n){{0,2}}.*(?:Process: {package}, PID|>>> {package} <<<).*\n?(?:.*\n){{0,6}}", log)
+    return crash and crash[0].strip()
+
+
+def record(device, side, steps):
+    problems = []
+    device.shell("logcat -b main,system,crash -c")
+    device.shell("rm -f /sdcard/film.mp4")
     recorder = subprocess.Popen(["adb", "-s", f"emulator-{PORT}", "shell", f"screenrecord --size 720x1560 --bit-rate 6000000 --time-limit {LONGEST_FILM} /sdcard/film.mp4"])
-    until(lambda: device.shell("pidof screenrecord").strip(), 10)
+    started = lambda: device.shell("pidof screenrecord", may_fail=True).strip()
+    if not until(lambda: recorder.poll() is not None or started(), 10) or not started():
+        recorder.kill()
+        return ["the recording never started"]
     for verb, value in steps:
         print(f"{side}: {verb} {value}".rstrip(), flush=True)
-        problem = device.step(verb, value, OUT / side)
+        try:
+            problem = device.step(verb, value, OUT / side)
+        except DeviceError as error:
+            problem = str(error)
+        if recorder.poll() is not None:
+            problem = f"the recording ended before this step did ({problem})" if problem else "the recording ended before this step did"
         if problem:
-            problems.append(f"{verb} {value}: {problem}")
+            problems.append(f"{verb} {value}".rstrip() + f": {problem}")
             break
-    device.shell("pkill -INT screenrecord")
-    recorder.wait(timeout=30)
-    device.adb("pull", "/sdcard/film.mp4", str(OUT / f"{side}.mp4"), limit=120)
-    crash = re.search(r"FATAL EXCEPTION(?:.*\n){0,6}", device.shell("logcat -d"))
+    device.shell("pkill -INT screenrecord", may_fail=True)
+    try:
+        recorder.wait(timeout=30)
+        device.adb("pull", "/sdcard/film.mp4", str(OUT / f"{side}.mp4"), limit=120)
+    except (subprocess.TimeoutExpired, DeviceError) as error:
+        recorder.kill()
+        problems.append(f"the recording couldn't be collected: {error}")
+    crash = crash_of_app(device.shell("logcat -d -b crash"))
     if crash:
-        problems.append("crashed: " + crash[0].strip())
+        problems.append(f"crashed: {crash}")
     return problems
+
+
+def film(device, side, apks, settings, steps):
+    problems = []
+    try:
+        problems += prepare_app(device, side, apks, settings)
+        if side == "after" and problems:
+            return problems
+        return problems + record(device, side, steps)
+    except DeviceError as error:
+        return [*problems, str(error)]
 
 
 def on_a_github_hosted_runner():
@@ -278,13 +338,13 @@ def on_runner(options):
         run(["./gradlew", "--stop"], OUT / "stop.log", cwd=ROOT / "apps/android")
         boot(sdk, image, device)
         device.shell("settings put global hide_error_dialogs 1")
-        if not until(lambda: "launcher" in device.shell("dumpsys window | grep mCurrentFocus").lower(), 90):
+        if not until(lambda: "launcher" in device.shell("dumpsys window | grep mCurrentFocus", may_fail=True).lower(), 90):
             raise RuntimeError("Android's home screen never came up")
         for verb in ("recents", "home"):
             device.step(verb, "", OUT / "warm-up")
         for side in ("before", "after"):
             result[side] = film(device, side, apks[side], settings, steps)
-        device.adb("emu", "kill")
+        device.adb("emu", "kill", may_fail=True)
     except Exception as error:
         result["failed"] = str(error)
     (OUT / "result.json").write_text(json.dumps(result, indent=2))
@@ -323,6 +383,10 @@ def on_this_machine(options):
             print(f"{side}: {problem}", file=sys.stderr)
     if result["failed"]:
         print(result["failed"], file=sys.stderr)
+        return 1
+    missing = [side for side in ("before", "after") if not (OUT / f"{side}.mp4").is_file()]
+    if missing:
+        print(f"no recording of the {' or the '.join(missing)} side, so there is nothing to stitch; logs are in {OUT.relative_to(ROOT)}", file=sys.stderr)
         return 1
     stitch(OUT / "before.mp4", OUT / "after.mp4", pathlib.Path(options.out).resolve())
     print(f"wrote {options.out}; screenshots and logs are in {OUT.relative_to(ROOT)}")

@@ -88,3 +88,89 @@ test("the runner's half refuses any machine but a GitHub-hosted runner and chang
     assert.deepEqual(state(), before, JSON.stringify(machine));
   }
 });
+
+function filmed(t, { side = "after", steps = [["home", ""]], ...answers } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "film-android-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const adb = `#!/usr/bin/env python3
+import json, pathlib, sys, time
+here = pathlib.Path(${JSON.stringify(dir)}); said = " ".join(sys.argv[3:]); answers = json.loads((here / "answers.json").read_text())
+if "screenrecord --size" in said:
+    if answers.get("recorder") == "broken": sys.exit(1)
+    (here / "recording").touch()
+    deadline = time.monotonic() + (0.3 if answers.get("recorder") == "short" else 20)
+    while time.monotonic() < deadline and not (here / "stopped").exists(): time.sleep(0.01)
+    if answers.get("recorder") != "silent": (here / "device.mp4").write_text("this side's recording")
+    (here / "recording").unlink(); sys.exit(0)
+if said.startswith("pull"):
+    if not (here / "device.mp4").exists(): sys.exit(1)
+    pathlib.Path(sys.argv[-1]).write_text((here / "device.mp4").read_text()); sys.exit(0)
+if "rm -f /sdcard/film.mp4" in said: (here / "device.mp4").unlink(missing_ok=True)
+if "pkill" in said: (here / "stopped").touch()
+if "pidof" in said: print("77" if (here / "recording").exists() else ""); sys.exit(0)
+for part, (code, text) in answers["replies"].items():
+    if part in said: print(text); sys.exit(code)
+`;
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "adb"), adb);
+  chmodSync(join(bin, "adb"), 0o755);
+  writeFileSync(join(dir, "device.mp4"), "the other side's recording");
+  const screen = `<?xml version="1.0"?><hierarchy><node text="Example Domain" content-desc="" bounds="[0,0][10,10]"/></hierarchy>`;
+  const replies = { "am instrument": [0, "OK (1 test)"], uiautomator: [0, screen], "am start": [0, "Status: ok"], ...answers.replies };
+  writeFileSync(join(dir, "answers.json"), JSON.stringify({ replies, recorder: answers.recorder }));
+  const problems = JSON.parse(
+    python(`import json, os, pathlib, time
+os.environ["PATH"] = ${JSON.stringify(bin)} + ":" + os.environ["PATH"]
+film.OUT = pathlib.Path(${JSON.stringify(dir)})
+pause = time.sleep
+film.time.sleep = lambda seconds: pause(min(seconds, 0.02))
+said = film.film(film.Device(), ${JSON.stringify(side)}, film.OUT, ["NEW_KEY"], json.loads(${JSON.stringify(JSON.stringify(steps))}))
+sys.stdout.write("\\n" + json.dumps(said))`).split("\n").at(-1),
+  );
+  let recording = null;
+  try {
+    recording = readFileSync(join(dir, `${side}.mp4`), "utf8");
+  } catch {}
+  return { problems, recording };
+}
+
+test("a side that works has no problems and its own recording", (t) => {
+  const steps = [["open", "https://example.com"], ["expect", "Example"], ["absent", "Other"]];
+  assert.deepEqual(filmed(t, { steps }), { problems: [], recording: "this side's recording" });
+});
+
+test("an unreadable screen, a failed command and a refused start are never taken for success", (t) => {
+  const unreadable = { uiautomator: [0, ""] };
+  assert.match(filmed(t, { steps: [["absent", "Other"]], replies: unreadable }).problems[0], /absent Other: the screen couldn't be read/);
+  assert.match(filmed(t, { steps: [["expect", "Example"]], replies: unreadable }).problems[0], /the screen couldn't be read/);
+  assert.match(filmed(t, { replies: { "input keyevent": [1, "no input"] } }).problems[0], /home: adb .* failed/);
+  assert.match(filmed(t, { steps: [["open", "https://example.com"]], replies: { "am start": [0, "Error: Activity not started, unable to resolve Intent"] } }).problems[0], /Android didn't start it/);
+});
+
+test("a recording that never starts or ends early fails, and the other side's is never used", (t) => {
+  const broken = filmed(t, { recorder: "broken" });
+  assert.deepEqual(broken, { problems: ["the recording never started"], recording: null });
+  const silent = filmed(t, { recorder: "silent" });
+  assert.match(silent.problems[0], /the recording couldn't be collected/);
+  assert.equal(silent.recording, null);
+  const short = filmed(t, { recorder: "short", steps: [["wait", "1"], ["launch", ""]] });
+  assert.match(short.problems[0], /wait 1: the recording ended before this step did/);
+  assert.equal(plan(t, "wait 100\nwait 70\nlaunch").status, 2);
+});
+
+test("crashes in Kotlin and in native code count, another app's don't", (t) => {
+  const java = "E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: Process: com.shivamhwp.ardiarust, PID: 7033\nE AndroidRuntime: java.lang.IllegalStateException";
+  const native = "F DEBUG   : pid: 7033, tid: 7050, name: ardia-core  >>> com.shivamhwp.ardiarust <<<\nF DEBUG   : signal 11 (SIGSEGV)";
+  for (const log of [java, native]) assert.match(filmed(t, { replies: { "logcat -d -b crash": [0, log] } }).problems[0], /^crashed: /);
+  const other = native.replace("com.shivamhwp.ardiarust", "com.google.android.webview:sandboxed_process0");
+  assert.deepEqual(filmed(t, { replies: { "logcat -d -b crash": [0, other] } }).problems, []);
+});
+
+test("the before side is filmed even when it lacks a setting or can't be prepared, the after side isn't", (t) => {
+  const lacking = { "logcat -d -s FilmAndroid": [0, "W FilmAndroid: no setting NEW_KEY"] };
+  assert.deepEqual(filmed(t, { side: "before", replies: lacking }), { problems: ["this side has no setting NEW_KEY"], recording: "this side's recording" });
+  const crashed = { "am instrument": [0, "Process crashed."] };
+  assert.equal(filmed(t, { side: "before", replies: crashed }).recording, "this side's recording");
+  assert.equal(filmed(t, { side: "after", replies: crashed }).recording, null);
+});
