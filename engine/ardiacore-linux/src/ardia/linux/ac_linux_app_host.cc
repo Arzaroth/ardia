@@ -28,6 +28,7 @@
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_link_to_copy.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
@@ -50,6 +51,7 @@
 #include "ardia/linux/ac_linux_page_holes.h"
 #include "ardia/linux/ac_linux_page_media.h"
 #include "ardia/linux/ac_linux_page_shortcuts.h"
+#include "ardia/linux/ac_linux_password_prompt.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_wayland_host.h"
 #include "ardia/linux/ac_linux_x11_host.h"
@@ -691,6 +693,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ardia::desktop::InstallDesktopNavigationHold();
+    ardia::desktop::InstallDesktopLinkToCopy(
+        base::BindRepeating([](const base::DictValue& question) {
+          return TheHost().AskQuestion(question);
+        }));
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
     const ardia::desktop::DesktopBridgeEventEmitter emit = base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
@@ -1019,6 +1025,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!TheLifecycle().OnUiThread()) {
       return;
     }
+    ardia::linux_password::HostWindowGone(window_handle);
     keyboard_wanted_.erase(window_handle);
     extension_view_browsers_.erase(window_handle);
     automation_parents_.erase(window_handle);
@@ -1283,6 +1290,30 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     return AskKeyQuestion("handleKey", hosted->second.parent, contents,
                           KeyEventDict(event, kind));
+  }
+
+  LinuxDialogParent DialogParent(uint64_t asked_from) {
+    base::DictValue question;
+    question.Set("question", "dialogParent");
+    if (asked_from != 0) {
+      question.Set("window", FormatDecimalUint64(asked_from));
+    }
+    const std::optional<std::string> answer_json = AskQuestion(question);
+    if (!answer_json) {
+      return {};
+    }
+    const std::optional<base::DictValue> answer =
+        base::JSONReader::ReadDict(*answer_json, base::JSON_PARSE_RFC);
+    if (!answer) {
+      return {};
+    }
+    const std::string* window = answer->FindString("window");
+    const std::string* toplevel = answer->FindString("toplevel");
+    return {
+        window ? ParseDecimalUint64(*window).value_or(0) : 0,
+        toplevel ? reinterpret_cast<void*>(static_cast<uintptr_t>(
+                       ParseDecimalUint64(*toplevel).value_or(0)))
+                 : nullptr};
   }
 
   bool AskKeyQuestion(const char* name,
@@ -3645,6 +3676,11 @@ void PageShortcutHandler::OnKeyEvent(ui::KeyEvent* event) {
 
 bool LinuxAppHostActive() {
   return LinuxAppLibraryMode();
+}
+
+LinuxDialogParent LinuxAppDialogParent(uint64_t asked_from) {
+  return LinuxAppLibraryMode() ? TheHost().DialogParent(asked_from)
+                               : LinuxDialogParent();
 }
 
 void PrepareLinuxAppHost() {
