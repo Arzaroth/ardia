@@ -5,6 +5,7 @@ import { availableParallelism } from "node:os";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
+import { skipExpected, skippedTests } from "./test-skips.mjs";
 
 const FULL_RUN_SHARDS = [1, 2, 3, 4];
 const SMALL_SUBSET_FILE_LIMIT = 20;
@@ -375,18 +376,23 @@ function runTestFile(file) {
   return new Promise((resolve) => {
     const started = Date.now();
     const chunks = [];
-    const child = spawn(process.execPath, ["--no-warnings", "--test", file], {
+    const child = spawn(process.execPath, ["--no-warnings", "--test", "--test-reporter=spec", file], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
     child.on("close", (code, signal) => {
+      const output = Buffer.concat(chunks).toString("utf8");
+      const skips = skippedTests(output);
+      const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason)) : [];
       resolve({
         file,
-        code: code ?? 1,
+        code: (code ?? 1) || Number(surprises.length > 0),
         signal,
         durationMs: Date.now() - started,
-        output: Buffer.concat(chunks).toString("utf8"),
+        output,
+        skips,
+        surprises,
       });
     });
   });
@@ -408,6 +414,8 @@ async function runPool(files, concurrency) {
         console.error(`FAIL ${file} (${seconds}s, exit=${outcome.code}${outcome.signal ? `, signal=${outcome.signal}` : ""})`);
         if (outcome.output) process.stderr.write(outcome.output.endsWith("\n") ? outcome.output : `${outcome.output}\n`);
       }
+      for (const { name, reason } of outcome.skips) console.log(`  SKIP ${name}: ${reason}`);
+      for (const { name, reason } of outcome.surprises) console.error(`::error file=${file}::"${name}" didn't run in CI: ${reason}. Give this job what the test needs, or list the reason in scripts/ci/test-skips.mjs`);
     }
   });
   await Promise.all(workers);
