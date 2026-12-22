@@ -107,6 +107,7 @@ struct AdapterTests {
     let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
     try runtime.apply(.open(url: "https://archived.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1)
     try runtime.apply(.open(url: "https://shown.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2)
+    model.refreshTabs()
     let archived = try #require(source.snapshot.tabs.first { $0.url == "https://archived.example/" })
     #expect(source.perform(.close(ids: [archived.id])))
     #expect(!source.snapshot.tabs.contains { $0.id == archived.id })
