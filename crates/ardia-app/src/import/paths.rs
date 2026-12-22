@@ -175,7 +175,7 @@ pub(super) fn windows_package_folder(
     let sidebar = crate::import_readers::arc_sidebar::SIDEBAR_FILE;
     folders
         .iter()
-        .find(|found| holds(found, "User Data"))
+        .find(|found| found.0.join("User Data").is_dir() && holds(found, "User Data"))
         .or_else(|| {
             folders.iter().find(|found| {
                 std::fs::symlink_metadata(found.0.join("User Data")).is_err()

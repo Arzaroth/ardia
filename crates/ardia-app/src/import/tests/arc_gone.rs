@@ -324,3 +324,28 @@ fn a_windows_sidebar_never_lets_a_linked_user_data_folder_in() {
     }
     assert!(left.arc().is_none());
 }
+
+#[test]
+fn lost_favorites_fail_their_own_step_and_not_the_tabs() {
+    let [left, _] = Left::everywhere();
+    let mut plan = left.plan(&["tabs", "spaces", "favorites"]);
+    plan.spaces.clear();
+    let app = lands();
+    app.bridge.lock().import_batches_refused = 1;
+    left.import(&app, &plan);
+    let favorites = stage(&app, "favorites").state;
+    assert!(matches!(favorites, StageState::Failed(_)), "{favorites:?}");
+    assert_eq!(stage(&app, "tabs").state, StageState::Done);
+}
+
+#[test]
+fn a_file_named_user_data_never_hides_another_windows_package() {
+    let [_, left] = Left::everywhere();
+    let first = left
+        .home
+        .path()
+        .join("AppData/Local/Packages/TheBrowserCompany.Arc_aaaaaaaaaaaaa/LocalCache/Local/Arc");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::write(first.join("User Data"), "not a folder").unwrap();
+    assert_eq!(space_ids(&left.arc().unwrap()).len(), 3);
+}
