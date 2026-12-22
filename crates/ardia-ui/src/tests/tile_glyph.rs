@@ -6,7 +6,7 @@ use gpui::{InputEvent as _, TestAppContext};
 
 use super::support::{Browser, InWindow};
 use crate::host::UiHost as _;
-use crate::primitives::favicon::{Favicon, favicon_of, pinned_tile_face};
+use crate::primitives::favicon::{Favicon, favicon_of, pinned_site_mark, pinned_tile_face};
 
 #[gpui::test]
 fn a_selected_classic_tile_draws_a_one_colour_logo_white_on_its_own_colour(
@@ -165,6 +165,15 @@ fn resting_tile_face(browser: &Browser, cx: &mut TestAppContext) -> Favicon {
         .expect("a resting Top App warms the backdrop of the icon it draws")
         .0
         .clone()
+}
+
+fn plugin_list_face(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> Favicon {
+    browser.redraw(cx);
+    let state = browser.state();
+    let tab = state.tab(tab.as_str()).unwrap();
+    let (home, shown) = (tab.pinned_url.as_deref().unwrap(), tab.favicon.as_deref());
+    pinned_site_mark(tab.id.as_str(), home, &tab.url, shown, None)
+        .unwrap_or_else(|| favicon_of(&tab.url, shown, None, ""))
 }
 
 #[gpui::test]
@@ -445,10 +454,38 @@ fn a_document_without_an_icon_draws_the_pinned_sites_plain_mark(cx: &mut TestApp
             .unwrap()
             .favicon_cleared()
     );
-    assert_eq!(
-        selected_tile_face(&browser, cx),
-        favicon_of(SHEET, None, None, "")
-    );
+    let plain = favicon_of(SHEET, None, None, "");
+    assert_eq!(selected_tile_face(&browser, cx), plain);
+    assert_eq!(plugin_list_face(&browser, cx, &tile), plain);
+}
+
+#[gpui::test]
+fn a_plugin_list_shows_the_pinned_sheets_icon_after_a_document(cx: &mut TestAppContext) {
+    const SHEET: &str = "https://docs.google.com/spreadsheets/d/1/edit";
+    const DOCUMENT: &str = "https://docs.google.com/document/d/2/edit";
+    const SHEET_ICON: &str = "https://static.example/sheet.png";
+    const DOCUMENT_ICON: &str = "https://static.example/document.png";
+    let browser = Browser::open(cx);
+    let tile = browser.new_tab(cx, SHEET);
+    pin_tile(&browser, cx, &tile);
+    icon_arrives(&browser, cx, &tile, SHEET_ICON);
+    browser.activate_tab(cx, &tile);
+    let sheet = favicon_of(SHEET, Some(SHEET_ICON), None, "");
+    assert_eq!(plugin_list_face(&browser, cx, &tile), sheet);
+
+    commit(&browser, cx, &tile, DOCUMENT);
+    icon_arrives(&browser, cx, &tile, DOCUMENT_ICON);
+    let document = favicon_of(DOCUMENT, Some(DOCUMENT_ICON), None, "");
+    assert_eq!(plugin_list_face(&browser, cx, &tile), document);
+
+    commit(&browser, cx, &tile, SIGN_IN);
+    icon_arrives(&browser, cx, &tile, SIGN_IN_ICON);
+    assert_eq!(plugin_list_face(&browser, cx, &tile), sheet, "signed out");
+
+    commit(&browser, cx, &tile, DOCUMENT);
+    icon_arrives(&browser, cx, &tile, DOCUMENT_ICON);
+    browser.act(cx, Action::ReturnToPinnedUrl { tab: tile.clone() });
+    assert_eq!(plugin_list_face(&browser, cx, &tile), sheet, "back home");
 }
 
 #[gpui::test]
