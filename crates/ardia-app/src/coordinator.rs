@@ -191,6 +191,7 @@ pub struct AppCoordinator {
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
+    pub(crate) gone_views: MainThread<RefCell<Vec<ardia_engine::NativeViewHandle>>>,
     platform_focus: Mutex<Option<WindowId>>,
     platform_focus_waiters: Mutex<Vec<futures::channel::oneshot::Sender<()>>>,
     pub(crate) key_utility: Mutex<Option<UtilityWindowKind>>,
@@ -205,6 +206,7 @@ pub struct AppCoordinator {
     control_socket: control_socket::ControlSocket,
     pub(crate) file_arms: Arc<crate::file_arms::FileArms>,
     pub(crate) retiring_owner: u64,
+    pub(crate) suggest_pacer: Arc<Mutex<ardia_state::omnibox::suggest_pace::SuggestPacer>>,
 }
 
 impl Drop for AppCoordinator {
@@ -252,6 +254,7 @@ impl AppCoordinator {
             }),
             me: me.clone(),
             retiring_owner: crate::webkit::retiring::next_owner(),
+            suggest_pacer: Arc::default(),
             store,
             backend,
             config,
@@ -308,6 +311,7 @@ impl AppCoordinator {
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
+            gone_views: MainThread::new(RefCell::default()),
             platform_focus: Mutex::new(None),
             platform_focus_waiters: Mutex::new(Vec::new()),
             key_utility: Mutex::new(None),
