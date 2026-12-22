@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Serial</title>
+<style>
+  body { margin: 0; background: #eef7e8; color: #1c1c1f; font: 600 22px system-ui, sans-serif; }
+  #ask { position: absolute; left: 60px; top: 460px; width: 460px; height: 60px; font: inherit; }
+  #out { position: absolute; left: 60px; top: 540px; }
+</style>
+<button id="ask">Ask</button>
+<div id="out"><p>Answer: <span id="state">not asked yet</span></p><p>Keys the page got: <span id="keys">none</span></p></div>
+<script>
+  const state = document.querySelector("#state");
+  const got = [];
+  addEventListener("keydown", (event) => { got.push(event.key === " " ? "Space" : event.key); document.querySelector("#keys").textContent = got.join(", "); });
+  document.querySelector("#ask").addEventListener("click", (event) => {
+    event.target.blur();
+    state.textContent = "waiting";
+    navigator.serial.requestPort().then(() => { state.textContent = "got a device"; }, (error) => { state.textContent = error.name; });
+  });
+</script>
