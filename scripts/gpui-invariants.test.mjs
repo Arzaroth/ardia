@@ -133,7 +133,7 @@ test("both ways a session ends mark the run as still alive, since a helper start
     assert.ok(start >= 0, name);
     return text.slice(start, text.indexOf("\n}", start));
   };
-  assert.match(body("crates/ardia-app/src/telemetry_events.rs", "session_ending"), /\{\s*note_still_running\(\);/);
+  assert.match(body("crates/ardia-app/src/telemetry_events.rs", "session_ending"), /^pub fn session_ending\(\) \{\s*note_still_running\(\);/);
   for (const name of ["session_ending_captures", "quit"]) assert.match(body("crates/ardia-app/src/telemetry/mod.rs", name), /telemetry_events::session_ending\(\);/);
 });
 
@@ -267,6 +267,17 @@ test("Copy Link shows its toast before asking the page anything and never waits 
   const commands = production(read(`${ui}/window/commands.rs`));
   const copy = block(commands, /fn copy_url\([^{]+\{([\s\S]*?)\n    \}/, "copy_url");
   assert.doesNotMatch(copy, /tab_info\(|evaluate_page\(/, "Copy Link must not wait on the engine or the page before its toast");
+});
+
+test("search suggestions are asked for only where typing is waited out and the search engine's rest is kept (#13284)", () => {
+  const callers = (call) => crateRustPaths
+    .filter((path) => !/(?:^|[/_])tests?(?:\.rs|\/)/.test(path) && call.test(production(read(path))));
+  assert.deepEqual(callers(/\.search_suggestions\(/), [`${ui}/omnibox/provider_queries.rs`],
+    "ask through query_engine or query_providers, which wait for a pause and drop the request when the text changes");
+  assert.deepEqual(callers(/call_service\(\s*"ac_search_suggest"|\bsearch\(\)\s*\.suggest\(/), [`${app}/ntp_extras.rs`],
+    "send suggestion requests through fetch_search_suggestions, which spaces them out and backs off after a 429");
+  assert.equal(production(read(`${ui}/omnibox/provider_queries.rs`)).match(/from_millis\(REMOTE_DEBOUNCE_MS\)/g)?.length, 2,
+    "both senders wait for a pause in typing");
 });
 
 test("every close Ardia dispatches says who picked the tab, and an automatic one asks the shared answer first (#13211)", () => {
