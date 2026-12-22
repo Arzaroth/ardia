@@ -118,9 +118,11 @@ class WebContents {
 namespace performance_manager {
 class FrameNode {
  public:
+  bool used = false;
   bool web_lock = false;
   bool indexed_db_lock = false;
   std::vector<const FrameNode*> children;
+  bool HadUserActivation() const { return used; }
   bool IsHoldingWebLock() const { return web_lock; }
   bool IsHoldingBlockingIndexedDBLock() const { return indexed_db_lock; }
   const std::vector<const FrameNode*>& GetChildFrameNodes() const { return children; }
