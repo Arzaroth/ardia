@@ -1731,6 +1731,21 @@ fn call(
     .detach();
 }
 
+fn call_from_editor(
+    view: &mut SettingsWindowView,
+    settings_call: SettingsCall,
+    cx: &mut Context<SettingsWindowView>,
+    then: impl FnOnce(&mut SettingsWindowView, Result<Value, String>, &mut Context<SettingsWindowView>)
+    + 'static,
+) {
+    let editor = view.sub.fields.first().cloned();
+    call(view, settings_call, cx, move |view, result, cx| {
+        if view.sub.fields.first() == editor.as_ref() {
+            then(view, result, cx);
+        }
+    });
+}
+
 const NOT_CONFIRMED: &str =
     "Couldn't confirm that the change was saved. It may still appear in the list in a moment.";
 
@@ -1874,7 +1889,7 @@ fn save_sheet(
             if let Some(Sheet::ExtensionInstall { busy, .. }) = view.sub.sheet.as_mut() {
                 *busy = true;
             }
-            call(
+            call_from_editor(
                 view,
                 SettingsCall::InstallUnpackedExtension { profile, path },
                 cx,
@@ -2015,7 +2030,7 @@ fn save_sheet(
                 *error = None;
             }
             let new_username = (username != saved.username).then_some(username);
-            call(
+            call_from_editor(
                 view,
                 SettingsCall::UpdatePassword {
                     profile,
@@ -2112,7 +2127,7 @@ fn save_sheet(
             } else {
                 "Couldn't save this card. Try again."
             };
-            call(
+            call_from_editor(
                 view,
                 SettingsCall::SaveCard {
                     profile,
@@ -2607,6 +2622,9 @@ pub fn run(
             }
         }
         "pwCancelEdit" => {
+            if matches!(view.sub.sheet, Some(Sheet::Password { busy: true, .. })) {
+                return close_sheet(view, window, cx);
+            }
             if let Some(Sheet::Password { editing, error, .. }) = view.sub.sheet.as_mut() {
                 *editing = false;
                 *error = None;
@@ -3239,6 +3257,7 @@ fn reveal_card(
         profile,
         id: saved.id.clone(),
     });
+    let editor = view.sub.fields.first().cloned();
     let window_handle = window.window_handle();
     cx.spawn(async move |this, cx| {
         let number = reply
@@ -3249,6 +3268,9 @@ fn reveal_card(
             .filter(|n| !n.is_empty());
         let _ = cx.update_window(window_handle, |_, window, cx| {
             let _ = this.update(cx, |view, cx| {
+                if view.sub.fields.first() != editor.as_ref() {
+                    return;
+                }
                 let Some(Sheet::Card {
                     saved: Some(open),
                     month,
@@ -3320,6 +3342,7 @@ fn confirm_then(
 ) {
     let answer = view.host.confirm_attached(window, cx, question);
     let host = view.host.clone();
+    let editor = view.sub.fields.first().cloned();
     cx.spawn(async move |this, cx| {
         if !answer.await.unwrap_or(false) {
             return;
@@ -3328,8 +3351,10 @@ fn confirm_then(
         let reply = host.settings_call(settings_call);
         let _ = reply.await;
         let _ = this.update(cx, |view, cx| {
-            view.sub.sheet = None;
-            view.sub.fields.clear();
+            if view.sub.fields.first() == editor.as_ref() {
+                view.sub.sheet = None;
+                view.sub.fields.clear();
+            }
             if deleted {
                 view.leave_detail(cx);
             }
