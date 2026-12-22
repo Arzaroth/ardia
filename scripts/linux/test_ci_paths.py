@@ -85,10 +85,18 @@ class LinuxWorkflowPathTests(unittest.TestCase):
                 self.assertFalse(directory.exists())
 
     def test_linux_source_pack_contains_only_materialized_blobs_and_cannot_replace_the_pr_index(self):
-        job = (REPO / '.github/workflows/gpui.yml').read_text().split('\n  linux:\n', 1)[1].split('\n  linux-test:', 1)[0]
-        writer = job.split('name: Cache checked-out source blobs', 1)[1].split('\n      - ', 1)[0]
+        workflow = (REPO / '.github/workflows/gpui.yml').read_text()
+        jobs = {}
+        for name, next_name in (('lint', 'linux'), ('linux', 'linux-test'), ('windows-lint', 'windows-build')):
+            jobs[name] = workflow.split(f'\n  {name}:\n', 1)[1].split(f'\n  {next_name}:', 1)[0]
+        reader = jobs['lint'].split('- &start-linux-sources\n', 1)[1].split('\n      - ', 1)[0]
+        self.assertIn('git index-pack --stdin <"$pack"', reader)
+        writer = jobs['lint'].split('- &save-linux-source-pack\n', 1)[1].split('\n      - ', 1)[0]
+        self.assertIn('name: Cache checked-out source blobs', writer)
         self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", writer)
-        self.assertIn('git index-pack --stdin <"$pack"', job)
+        for name in ('linux', 'windows-lint'):
+            self.assertIn('\n      - *start-linux-sources\n', jobs[name], name)
+            self.assertIn('\n      - *save-linux-source-pack\n', jobs[name], name)
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
 
