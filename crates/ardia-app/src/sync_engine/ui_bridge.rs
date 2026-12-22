@@ -356,9 +356,9 @@ fn install(
         return;
     }
     let me = coordinator.weak();
-    engine.set_sink(Arc::new(move |engine| {
+    engine.set_sink(Arc::new(move |_| {
         if let Some(coordinator) = me.upgrade() {
-            super::folder_watch::SyncFolderWatch::sync_coordinator(&coordinator, engine);
+            super::folder_watch::SyncFolderWatch::sync_coordinator(&coordinator);
             coordinator.signal.emit(HostTopics::SYNC);
         }
     }));
