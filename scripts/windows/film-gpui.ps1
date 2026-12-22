@@ -252,9 +252,11 @@ http.createServer((q, r) => {
   else r.end("<title>Opened page</title><h1>Opened once</h1>");
 }).listen(8123, "127.0.0.1");
 '@
-        Start-Process node -ArgumentList "C:\ardia-links\serve.js" -WindowStyle Hidden; Start-Sleep 2
+        Start-Process node -ArgumentList "C:\ardia-links\serve.js" -WindowStyle Hidden
+        $limit = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $limit) { try { Invoke-WebRequest http://127.0.0.1:8123/ready -TimeoutSec 2 -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Milliseconds 300 } }
       }
-      "requests" { Say "$rest  ->  $(@(Get-Content C:\ardia-links\log.txt -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch 'favicon' } | ForEach-Object { ($_ -split ' ', 2)[1] }) -join ' | ')" }
+      "requests" { Say "$rest  ->  $(@(Get-Content C:\ardia-links\log.txt -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch 'favicon|ready' } | ForEach-Object { ($_ -split ' ', 2)[1] }) -join ' | ')" }
       "tabs" { Say "$rest  ->  $(@((Ask "tabs.list" @{}).result | ForEach-Object { $_.url }) -join ' ')" }
       "end" {
         $process = [uint32]$script:proc.Id; $began = Get-Date; $gone = $script:proc.HasExited
