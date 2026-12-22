@@ -1836,7 +1836,7 @@ pub fn close_sheet(
     cx.notify();
 }
 
-fn typed_address(view: &SettingsWindowView, cx: &gpui::App) -> Vec<String> {
+fn typed_address(view: &SettingsWindowView, cx: &Context<SettingsWindowView>) -> Vec<String> {
     (0..data::ADDRESS_FIELDS.len())
         .map(|index| field_text(view, index, cx))
         .collect()

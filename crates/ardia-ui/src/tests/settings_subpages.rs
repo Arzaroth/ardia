@@ -654,7 +654,11 @@ fn address_editor(cx: &mut TestAppContext) -> (Arc<MockUiHost>, WindowHandle<Set
     (host, handle)
 }
 
-fn type_a_name(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>, name: &str) {
+fn type_a_name(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+    name: &'static str,
+) {
     let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
     cx.update(|cx| fields[0].update(cx, |input, cx| input.set_text(name, false, cx)));
 }
