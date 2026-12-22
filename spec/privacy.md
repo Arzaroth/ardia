@@ -136,9 +136,11 @@ stack: what's sent is offsets into Ardia, its engine and macOS. With sharing off
 
 On Windows a dump stays on the computer, in `Crashpad` inside the profile the engine opened. An app launch with
 `ARDIA_DATA_DIR` always uses the profile in that folder, or ends before the crash handler starts. A launch with only
-`--user-data-dir` uses the profile that switch names, not the app's own data folder. The app then refuses to start on a
-profile that isn't its own, but a crash before it checks leaves its dump in the profile the engine opened, and that
-profile's own sharing choice decides whether it is ever sent. `BREAKPAD_DUMP_LOCATION` is ignored.
+`--user-data-dir`, headless ones included, uses the profile that switch names, not the app's own data folder. The app
+then refuses to start on a profile that isn't its own, but a crash before it checks leaves its dump in the profile the
+engine opened. Only the Ardia that normally uses that profile can read it, under the sharing choice in its own Settings,
+which covers all its profiles. `BREAKPAD_DUMP_LOCATION` is ignored whenever `ArdiaApp.dll` is beside `Ardia.exe`, as it
+is in every install.
 
 ## Hosts named in the source that Ardia doesn't contact
 

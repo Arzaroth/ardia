@@ -170,7 +170,9 @@ class DesktopHostParityTests(unittest.TestCase):
         self.assertIn('core_.OpenNewTab(\n      browser, key, url, container,', in_profile)
 
     def test_the_host_says_crashes_stay_in_their_profile_only_with_the_patch_that_keeps_them_there(self):
-        self.assertIn('result.Set("crashesStayInProfile", true);', body(self.win_host, r'base::DictValue Host::Info\(\)'))
+        info = body(self.win_host, r'base::DictValue Host::Info\(\)')
+        self.assertEqual(info.count('return'), 1)
+        self.assertRegex(info, r'result\.Set\("crashesStayInProfile", true\);\s*return result;')
         self.assertIn('chromium-win-data-dir-picks-profile.patch', (HERE / 'accepted-patches.txt').read_text().split())
         self.assertNotIn('crashesStayInProfile', self.host_core)
 
