@@ -1,6 +1,8 @@
 use crate::fast::deferred::Deferred;
 #[cfg(not(target_family = "wasm"))]
 use crate::fast::deferred::Warmup;
+#[cfg(not(target_family = "wasm"))]
+use crate::fast::device_recovery::{DeviceRecovery, RecoveryPace, with_pace};
 use crate::fast::pipelines::{
     DeferredPipeline, DeferredShader, Shaders, count_build, deferred_shader,
 };
@@ -2293,7 +2295,43 @@ impl WgpuRenderer {
     /// - The first window to call this will recreate the shared context
     /// - Subsequent windows will adopt the already-recovered context
     #[cfg(not(target_family = "wasm"))]
-    pub fn recover<W>(&mut self, window: &W) -> anyhow::Result<()>
+    pub fn recover<W>(&mut self, window: &W) -> DeviceRecovery
+    where
+        W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
+    {
+        let gpu_context = self.context.as_ref().expect("recover requires gpu_context");
+        let lost = gpu_context
+            .borrow()
+            .as_ref()
+            .filter(|context| context.device_lost())
+            .map(WgpuContext::draws_in_software);
+        if let Some(software) = lost {
+            log::warn!("GPU device lost, recreating context...");
+            *gpu_context.borrow_mut() = None;
+            crate::fast::dynamic_textures::release_lost_device();
+            with_pace(|pace| pace.lost(software, std::time::Instant::now()));
+        }
+        if gpu_context.borrow().is_none() {
+            self.state = RendererState::Released;
+            if let Some(wait) = with_pace(|pace| pace.wait(std::time::Instant::now())) {
+                return DeviceRecovery::RetryIn(wait);
+            }
+        }
+        match self.try_recover(window) {
+            Ok(()) => {
+                with_pace(RecoveryPace::recovered);
+                DeviceRecovery::Recovered
+            }
+            Err(error) => {
+                let wait = with_pace(|pace| pace.failed(std::time::Instant::now()));
+                log::warn!("GPU recovery failed, trying again in {wait:?}: {error}");
+                DeviceRecovery::RetryIn(wait)
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn try_recover<W>(&mut self, window: &W) -> anyhow::Result<()>
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
@@ -2319,26 +2357,15 @@ impl WgpuRenderer {
         };
 
         let surface = if needs_new_context {
-            log::warn!("GPU device lost, recreating context...");
-
-            // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
-            *gpu_context.borrow_mut() = None;
-            crate::fast::dynamic_textures::release_lost_device();
-
-            // Wait briefly for the GPU driver to stabilize, then try to
-            // recreate the context without software renderers. If this fails
-            // the caller should request another frame and retry — the real GPU
-            // may need more time to come back (e.g. after suspend/resume).
-            std::thread::sleep(std::time::Duration::from_millis(350));
-
             let instance = WgpuContext::instance(Some(Box::new(window.clone())));
             let surface = create_surface(&instance, window_handle.as_raw())?;
-            let new_context = WgpuContext::new_rejecting_software(
+            let new_context = WgpuContext::recreate(
                 instance,
                 &surface,
                 &config,
                 self.compositor_gpu,
+                with_pace(|pace| pace.rejects_software()),
             )?;
             *gpu_context.borrow_mut() = Some(new_context);
             surface
