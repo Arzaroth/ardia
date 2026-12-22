@@ -126,19 +126,13 @@ fn the_first_window_after_onboarding_is_not_a_launch_window(cx: &mut TestAppCont
 
 fn pinch(visual: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, phase: gpui::TouchPhase) {
     visual.simulate_mouse_move(at, None, Modifiers::none());
-    visual.update(|window, cx| {
-        window.dispatch_event(
-            gpui::PlatformInput::Pinch(gpui::PinchEvent {
-                position: at,
-                delta: 0.0,
-                modifiers: Modifiers::none(),
-                phase,
-                ..Default::default()
-            }),
-            cx,
-        )
+    visual.simulate_event(gpui::PinchEvent {
+        position: at,
+        delta: 0.0,
+        modifiers: Modifiers::none(),
+        phase,
+        ..Default::default()
     });
-    visual.run_until_parked();
 }
 
 fn open_peek(browser: &Browser, cx: &mut TestAppContext) {

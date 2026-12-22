@@ -688,9 +688,10 @@ fn tab_switcher_pill_matches_active_card_width(cx: &mut TestAppContext) {
     let key = browser.window.as_str().to_owned();
     let active_before = browser.active();
     crate::sidebar::motion_clock::step_by_hand();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     assert!(crate::sidebar::tab_switcher::is_open(&key));
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
@@ -772,9 +773,10 @@ fn tab_switcher_background_follows_theme_and_becomes_liquid_glass_in_glass_mode(
 
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
     );
@@ -917,9 +919,10 @@ fn deck_wheel_scrolls_to_last_tab_and_does_not_snap_back_from_tail(cx: &mut Test
 
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
     );
@@ -992,9 +995,10 @@ fn deck_wheel_reaches_cards_past_the_depth_window_when_the_old_strip_would_fit(
 
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
     );
@@ -1047,9 +1051,10 @@ fn open_deck_by_hand(
     browser.redraw(cx);
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
     );
@@ -1245,9 +1250,10 @@ fn deck_entrance_starts_when_the_panel_first_shows_at_the_chosen_card(cx: &mut T
 
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::tab_switcher::move_focus(&key, 1);
     crate::sidebar::tab_switcher::move_focus(&key, 1);
     crate::sidebar::motion_clock::advance(
@@ -1286,9 +1292,10 @@ fn closing_an_earlier_tab_after_wheel_scrub_clears_stale_scrub_focus(cx: &mut Te
 
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
     );
@@ -1347,10 +1354,13 @@ fn deck_cards_expose_pressable_button_nodes_in_accessibility_tree(cx: &mut TestA
 
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
+    cx.in_window(browser.handle.into(), |_, window, _| {
         window.activate_a11y_for_tests();
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
     });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
     );
@@ -1425,9 +1435,10 @@ fn two_tab_deck_pill_aligns_with_selected_card(cx: &mut TestAppContext) {
 
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
     );
@@ -1471,9 +1482,10 @@ fn idle_pause_between_continuous_scrolls_discards_fractional_scrub(cx: &mut Test
 
     crate::sidebar::motion_clock::step_by_hand();
     let key = browser.window.as_str().to_owned();
-    cx.in_window(browser.handle.into(), |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
-    });
+    cx.dispatch_keystroke(
+        browser.handle.into(),
+        gpui::Keystroke::parse("ctrl-tab").expect("keystroke"),
+    );
     crate::sidebar::motion_clock::advance(
         crate::sidebar::tab_switcher::SHOW_AFTER + std::time::Duration::from_millis(20),
     );

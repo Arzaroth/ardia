@@ -1,0 +1,10 @@
+id: input-skips-platform-route
+valid:
+  - 'fn types(cx: &mut TestAppContext) { cx.dispatch_keystroke(window, key); }'
+  - 'fn types(cx: &mut TestAppContext) { cx.simulate_keystrokes(window, "ctrl-tab"); }'
+  - 'fn clicks(cx: &mut VisualTestContext) { cx.simulate_event(press); }'
+invalid:
+  - 'fn types() { cx.update(|window, cx| window.dispatch_event(key, cx)); }'
+  - 'fn types() { cx.update(|window, cx| { window.dispatch_keystroke(Keystroke::parse("a").unwrap(), cx); }); }'
+  - 'fn types() { window.update(cx, |_, w, app| { w.dispatch_event(PlatformInput::KeyDown(key), app,); }); }'
+  - 'fn types() { cx.update(|window, cx| assert!(window.dispatch_event(key, cx).invalidated)); }'

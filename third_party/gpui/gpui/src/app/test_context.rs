@@ -2,12 +2,12 @@ use crate::{
     Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AsyncApp, AvailableSpace,
     BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem, Decorations, DisplayId,
     DrawPhase, Drawable, Element, Empty, EntityId, EventEmitter, ForegroundExecutor, Global,
-    InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Observation, Pixels, Platform, PlatformTextSystem, Point, Render,
-    Result, SharedString, Size, SystemNotification, SystemNotificationResponse, Task,
-    TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow, TextSystem, VisualContext,
-    Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility, app::GpuiMode,
-    window::ElementArenaScope,
+    InputEvent, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Observation, Pixels, Platform, PlatformInput,
+    PlatformTextSystem, PlatformWindow as _, Point, Render, Result, SharedString, Size,
+    SystemNotification, SystemNotificationResponse, Task, TestDispatcher, TestPlatform,
+    TestScreenCaptureSource, TestWindow, TextSystem, VisualContext, Window, WindowBounds,
+    WindowHandle, WindowOptions, WindowVisibility, app::GpuiMode, window::ElementArenaScope,
 };
 use anyhow::{anyhow, bail};
 use futures::{StreamExt, channel::oneshot};
@@ -27,6 +27,30 @@ pub(crate) fn test_window(app: &AppCell, window: AnyWindowHandle) -> TestWindow 
         .as_test()
         .expect("window is not a TestWindow")
         .clone()
+}
+
+pub(crate) fn press_key(mut window: TestWindow, keystroke: Keystroke) {
+    let keystroke = keystroke.with_simulated_ime();
+    let result = window
+        .simulate_dispatch(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        }))
+        .expect("the window takes no platform input");
+    if !result.propagate || !keystroke.modifiers.is_subset_of(&Modifiers::shift()) {
+        return;
+    }
+    let typed = keystroke
+        .key_char
+        .filter(|text| !text.chars().any(char::is_control));
+    if let Some(text) = typed
+        && let Some(mut input_handler) = window.take_input_handler()
+    {
+        input_handler.replace_text_in_range(None, &text);
+        let redrawn = window.take_input_handler();
+        window.set_input_handler(redrawn.unwrap_or(input_handler));
+    }
 }
 
 /// A TestAppContext is provided to tests created with `#[gpui::test]`, it provides
@@ -680,10 +704,7 @@ impl TestAppContext {
 
     /// dispatches a single Keystroke (see also `simulate_keystrokes` and `simulate_input`)
     pub fn dispatch_keystroke(&mut self, window: AnyWindowHandle, keystroke: Keystroke) {
-        self.update_window(window, |_, window, cx| {
-            window.dispatch_keystroke(keystroke, cx)
-        })
-        .unwrap();
+        press_key(self.test_window(window), keystroke);
     }
 
     /// Returns the `TestWindow` backing the given handle.

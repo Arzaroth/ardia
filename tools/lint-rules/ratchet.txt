@@ -1,6 +1,38 @@
 clone-to-compare crates/ardia-state/src/actions/tab_ops.rs 1 only_progress_changed clones a Tab per progress tick; compare fields in place under #12505
 clone-to-compare crates/ardia-ui/src/window/active_switch.rs 2 active_tab_only and same_apart_from_active clone state to skip a field; compare fields in place under #12505
 hand-rolled-file-url crates/ardia-omnibox/src/url.rs 1 the omnibox's typed /path input keeps a typed # or ? as the URL's fragment or query, so only its spaces are encoded
+input-skips-platform-route crates/ardia-app/src/shell/effects.rs 4 the input control command types through Window; send it through the platform callback under #13458
+input-skips-platform-route crates/ardia-ui/src/onboarding/tests/pins.rs 2 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/primitives/text_input.rs 3 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/profiled.rs 1 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/sidebar/page_snapshots.rs 1 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/capture.rs 1 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/downloads_drag.rs 9 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/history_page.rs 2 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/hover_flicker.rs 1 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/list_perf.rs 1 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/pane_drop_release.rs 21 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/peek_split_find.rs 1 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/settings_profiles.rs 5 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/sidebar_mouse_buttons.rs 2 sends a burst of presses inside one update on purpose, so no frame lands between them
+input-skips-platform-route crates/ardia-ui/src/tests/split_pane_replace.rs 5 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/strip_drag_ghost.rs 1 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/strip_groups.rs 2 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/strip_reveal.rs 5 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/tab_hold.rs 2 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/tab_switcher_keys.rs 5 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/src/tests/tile_glyph.rs 3 sends input inside a window update; move it to the simulate helpers under #13458
+input-skips-platform-route crates/ardia-ui/tests/scale/cases.rs 3 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/command_bar.rs 2 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/fixtures.rs 1 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/input.rs 2 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/link_drop.rs 2 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/media_pill.rs 1 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/mod.rs 1 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/settings.rs 1 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/sidebar.rs 1 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/splits.rs 1 this harness has no helper that sends input through the platform callback; add one under #13458
+input-skips-platform-route crates/ardia-ui/tests/shots/theme_ink.rs 1 this harness has no helper that sends input through the platform callback; add one under #13458
 os-split-outside-adapter crates/ardia-theme/src/theme_look.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
 os-split-outside-adapter crates/ardia-ui/preview.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
 os-split-outside-adapter crates/ardia-ui/src/lib.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077

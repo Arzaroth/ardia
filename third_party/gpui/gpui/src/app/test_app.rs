@@ -29,7 +29,9 @@ use crate::{
     Bounds, ClipboardItem, Context, Entity, ForegroundExecutor, Global, InputEvent, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform,
     PlatformTextSystem, Point, Render, Size, Task, TestDispatcher, TestPlatform, TextSystem,
-    Window, WindowBounds, WindowHandle, WindowOptions, app::GpuiMode,
+    Window, WindowBounds, WindowHandle, WindowOptions,
+    app::GpuiMode,
+    app::test_context::{press_key, test_window},
 };
 use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
 
@@ -384,14 +386,7 @@ impl<V: 'static + Render> TestAppWindow<V> {
     pub fn simulate_keystroke(&mut self, keystroke: &str) {
         let os = self.app.borrow().platform_info().os;
         let keystroke = Keystroke::parse_with_os(keystroke, os).unwrap();
-        {
-            let mut app = self.app.borrow_mut();
-            let any_handle: AnyWindowHandle = self.handle.into();
-            app.update_window(any_handle, |_, window, cx| {
-                window.dispatch_keystroke(keystroke, cx);
-            })
-            .unwrap();
-        }
+        press_key(test_window(&self.app, self.handle.into()), keystroke);
         self.background_executor.run_until_parked();
     }
 
@@ -459,15 +454,7 @@ impl<V: 'static + Render> TestAppWindow<V> {
 
     /// Simulate an input event.
     pub fn simulate_event<E: InputEvent>(&mut self, event: E) {
-        let platform_input = event.to_platform_input();
-        {
-            let mut app = self.app.borrow_mut();
-            let any_handle: AnyWindowHandle = self.handle.into();
-            app.update_window(any_handle, |_, window, cx| {
-                window.dispatch_event(platform_input, cx);
-            })
-            .unwrap();
-        }
+        test_window(&self.app, self.handle.into()).simulate_input(event.to_platform_input());
         self.background_executor.run_until_parked();
     }
 

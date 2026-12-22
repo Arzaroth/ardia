@@ -1,0 +1,16 @@
+id: input-skips-platform-route
+language: Rust
+severity: error
+message: "This input skips the platform's input callback, so a fix wired to the wrong route still passes here."
+note: "Real keys and clicks arrive through the callback the window registers, then Window::dispatch_platform_event. Outside a window update, type with cx.simulate_keystrokes, cx.simulate_input or cx.dispatch_keystroke, and send anything else with VisualTestContext::simulate_event. The first version of #13351 passed its tests and did nothing for real keys because they called Window::dispatch_event."
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - pattern: $WINDOW.dispatch_event($INPUT, $CX)
+    - pattern: $WINDOW.dispatch_keystroke($INPUT, $CX)
+    - kind: macro_invocation
+      regex: \.dispatch_event\(
+constraints:
+  CX:
+    regex: ^(&mut\s+\*?)?(\w*cx|app)$

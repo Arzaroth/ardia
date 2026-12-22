@@ -1012,6 +1012,60 @@ mod tests {
         })
     }
 
+    struct ButtonTestView;
+
+    impl Render for ButtonTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::{InteractiveElement as _, StatefulInteractiveElement as _, Styled as _};
+            crate::div()
+                .id("button")
+                .role(accesskit::Role::Button)
+                .size_full()
+                .on_click(|_, _, _| {})
+        }
+    }
+
+    #[crate::test]
+    fn test_simulated_keys_arrive_through_the_platform_callback(cx: &mut TestAppContext) {
+        use crate::ControlClick;
+
+        let (_, cx) = cx.add_window_view(|_, _| ButtonTestView);
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update(|window, _| {
+            let clicks = clicks.clone();
+            window.on_control_click(move |click, _, _| clicks.borrow_mut().push(click))
+        });
+        cx.simulate_mouse_down(
+            crate::point(crate::px(5.), crate::px(5.)),
+            crate::MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert!(matches!(clicks.take()[..], [ControlClick::Pressed(_)]));
+
+        cx.simulate_keystrokes("a");
+        assert_eq!(
+            clicks.take(),
+            [ControlClick::Cancelled],
+            "only Window::dispatch_platform_event cancels a held press on a key"
+        );
+    }
+
+    #[crate::test]
+    fn test_simulated_keys_type_what_a_platform_would(cx: &mut TestAppContext) {
+        let (test, cx) = setup_altgr_test(cx);
+        let text = test.read_with(cx, |test, _| test.text.clone());
+
+        cx.simulate_input("aB");
+        assert_eq!(text.take(), "aB");
+
+        cx.simulate_keystrokes("enter tab");
+        assert_eq!(text.take(), "", "control characters are never typed");
+
+        let window = cx.window_handle();
+        cx.dispatch_keystroke(window, Keystroke::parse("alt-s->ß").unwrap());
+        assert_eq!(text.take(), "", "only Shift may be held while typing");
+    }
+
     fn simulate_pending_binding(cx: &mut VisualTestContext) {
         cx.simulate_modifiers_change(crate::Modifiers::control());
         cx.simulate_keystrokes("ctrl-b");
