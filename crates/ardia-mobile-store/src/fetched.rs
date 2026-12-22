@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::tabs::Delta;
 use crate::{Store, StoreResult, Tab, check_id};
 
 #[derive(Default)]
@@ -46,9 +47,17 @@ impl Store {
         self.fetched.lock().tabs.remove(id)
     }
 
-    pub(crate) fn forget_fetched(&self) {
+    pub(crate) fn forget_fetched(&self, delta: &Delta) {
+        if !delta.clear_archived && delta.remove.is_empty() {
+            return;
+        }
         let mut fetched = self.fetched.lock();
-        fetched.tabs.clear();
+        if delta.clear_archived {
+            fetched.tabs.clear();
+        }
+        for id in &delta.remove {
+            fetched.tabs.remove(id);
+        }
         fetched.deletions = fetched.deletions.wrapping_add(1);
     }
 }
@@ -59,6 +68,36 @@ mod tests {
 
     use super::*;
     use crate::{OpenRequest, TabAction, TabOrigin};
+
+    #[test]
+    fn deleting_one_archived_tab_keeps_another_that_was_fetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), true, Arc::new(|_| {})).unwrap();
+        let archived = |url: &str| {
+            let request = OpenRequest::new(url, TabOrigin::Typed);
+            let opened = store.apply(TabAction::Open { request }, 1).unwrap();
+            let id = opened.opened.unwrap().id;
+            let ids = vec![id.clone()];
+            let undoable = false;
+            store
+                .apply(TabAction::Archive { ids, undoable }, 2)
+                .unwrap();
+            assert!(store.fetch_archived(&id).unwrap());
+            id
+        };
+        let kept = archived("https://kept.example/");
+        let deleted = archived("https://deleted.example/");
+        let ids = vec![deleted.clone()];
+        store.apply(TabAction::DeleteArchived { ids }, 3).unwrap();
+        assert!(store.take_fetched(&deleted).is_none());
+        let id = kept.clone();
+        let selecting = true;
+        let restored = store
+            .apply(TabAction::RestoreArchived { id, selecting }, 4)
+            .unwrap();
+        assert_eq!(restored.reopened, vec![kept]);
+        store.close().unwrap();
+    }
 
     #[test]
     fn a_tab_deleted_between_the_read_and_the_restore_is_not_kept() {

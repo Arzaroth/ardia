@@ -205,6 +205,7 @@ struct DeepLinkRoutingTests {
       return true
     }
     try open("ardiarust://tab/archived-7")
+    #expect(model.restoring == nil)
     #expect(asked.isEmpty)
     #expect(model.lastRefusal == .badParameter)
     try open("ardiarust://inbox")

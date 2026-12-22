@@ -132,9 +132,7 @@ impl Store {
     ) -> StoreResult<(TabsOutcome, bool)> {
         let changed = force_changed || !delta.is_empty() || opened.is_some() || spaces.is_some();
         self.persist(&delta)?;
-        if delta.clear_archived || !delta.remove.is_empty() {
-            self.forget_fetched();
-        }
+        self.forget_fetched(&delta);
         let revision = if changed {
             self.revision
                 .fetch_add(1, Ordering::AcqRel)

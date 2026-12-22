@@ -325,6 +325,7 @@ public final class AppModel {
       lastRefusal = .badParameter
       return
     }
+    linkEpoch += 1
     let epoch = linkEpoch
     let selected = tabs.selectedId
     let shown = shell
