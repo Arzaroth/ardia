@@ -24,14 +24,14 @@ impl Publication {
         }
     }
 
-    pub(super) fn read(&self) -> arc_swap::Guard<Arc<Published>> {
+    pub(super) fn latest(&self) -> arc_swap::Guard<Arc<Published>> {
         #[cfg(test)]
         turns::step();
         self.last.load()
     }
 
     pub(super) fn publish(&self, next: &Arc<BrowserState>, changes: &ChangeSet) -> u64 {
-        let before = self.read();
+        let before = self.latest();
         let revision = before.revision + 1;
         self.replace(Published {
             state: Arc::clone(next),

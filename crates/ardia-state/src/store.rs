@@ -296,7 +296,7 @@ impl BrowserStore {
             true,
             Some(Arc::clone(files.dir().fence())),
         );
-        let pin_guard = PinGuard::new(Arc::clone(&shared.published.read().state));
+        let pin_guard = PinGuard::new(Arc::clone(&shared.published.latest().state));
         let worker = Arc::clone(&shared);
         let persister = std::thread::Builder::new()
             .name("ardia-state-save".into())
@@ -318,11 +318,11 @@ impl BrowserStore {
     }
 
     pub fn snapshot(&self) -> Arc<BrowserState> {
-        Arc::clone(&self.shared.published.read().state)
+        Arc::clone(&self.shared.published.latest().state)
     }
 
     pub fn current(&self) -> (u64, Arc<BrowserState>) {
-        let published = self.shared.published.read();
+        let published = self.shared.published.latest();
         (published.revision, Arc::clone(&published.state))
     }
 
@@ -331,7 +331,7 @@ impl BrowserStore {
     }
 
     pub fn revision(&self) -> u64 {
-        self.shared.published.read().revision
+        self.shared.published.latest().revision
     }
 
     pub fn subscribe(
@@ -932,7 +932,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
                 pin_revision: revision,
                 download_progress: progress,
                 ..
-            } = shared.published.read().as_ref().clone();
+            } = shared.published.latest().as_ref().clone();
             let saved = catch_unwind(AssertUnwindSafe(|| {
                 let _span = ardia_profile::span(ardia_profile::Span::SessionSave);
                 save_dirty(
@@ -1058,7 +1058,7 @@ mod fence_tests {
         let profile = state.profile_order[0].clone();
         let engine = state.engine_profile(&profile);
         let store = BrowserStore::in_memory(state, IdGen::with_launch("history-pins"));
-        let revision = || store.shared.published.read().pin_revision;
+        let revision = || store.shared.published.latest().pin_revision;
         let before = revision();
         let mut history = crate::history::History::default();
         history.record_visit("https://pin.example/", "Home", None, 42);

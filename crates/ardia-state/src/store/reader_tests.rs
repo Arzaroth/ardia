@@ -131,10 +131,10 @@ fn seen(published: &Published) -> Seen {
 #[test]
 fn in_every_order_of_commits_and_reads_a_state_comes_with_its_own_revisions() {
     let (alone, window) = started();
-    let mut whole = vec![seen(&alone.shared.published.read())];
+    let mut whole = vec![seen(&alone.shared.published.latest())];
     for action in commits(window) {
         alone.dispatch(action).unwrap();
-        whole.push(seen(&alone.shared.published.read()));
+        whole.push(seen(&alone.shared.published.latest()));
     }
     assert!(whole.windows(2).all(|pair| pair[0].0 + 1 == pair[1].0));
     assert!(whole.windows(2).any(|pair| pair[0].3 != pair[1].3));
@@ -157,7 +157,7 @@ fn in_every_order_of_commits_and_reads_a_state_comes_with_its_own_revisions() {
                     (state.tabs.len(), received(&state).to_string()),
                     (found.1, found.2.clone())
                 );
-                let saved = seen(&reader.shared.published.read());
+                let saved = seen(&reader.shared.published.latest());
                 assert!(whole.contains(&saved), "{saved:?} is a mix of two commits");
                 assert!(saved.0 >= first && reader.revision() >= saved.0);
             }),

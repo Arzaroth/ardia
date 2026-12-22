@@ -6,7 +6,7 @@ pub(super) fn only_progressed(changes: &ChangeSet) -> bool {
 
 impl Shared {
     pub(super) fn download_progress(&self) -> u64 {
-        self.published.read().download_progress
+        self.published.latest().download_progress
     }
 
     pub(super) fn promote_download_progress(&self, queue: &mut SaveQueue) {
