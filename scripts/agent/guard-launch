@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs origin/main's copy of a guard, so a session in an old worktree still runs today's rules: guard-git keeps a push
-# from updating main from anything but a local main branch, and guard-kill stops killing processes by name or pattern.
+# Runs origin/main's copy of a guard, so a session in an old worktree still runs today's rules. guard-git keeps a
+# push from updating main from anything but a local main branch, and stops git commands that wipe uncommitted work in
+# the main checkout. guard-kill stops killing processes by name or pattern.
 # A clone that never opts in gets no pre-push hook.
 #
 #   scripts/agent/guard-launch --enable            opt this clone in (git config ardia.agentGuards true) and install
@@ -9,8 +10,8 @@
 #   scripts/agent/guard-launch --install           install the pre-push hook when opted in (scripts/agent/worktree-setup
 #                                                  runs it)
 #   scripts/agent/guard-launch guard-git --pre-push <remote> <url>    what the pre-push hook runs
-#   scripts/agent/guard-launch guard-kill          for a PreToolUse Bash hook in .claude/settings.local.json or
-#                                                  ~/.claude/settings.json
+#   scripts/agent/guard-launch guard-git           for a PreToolUse Bash hook in .claude/settings.local.json or
+#   scripts/agent/guard-launch guard-kill          ~/.claude/settings.json: checks the command it is given
 #
 # Opted in means ARDIA_AGENT_GUARDS=1 or `git config --bool ardia.agentGuards` is true (this clone's config, or --global
 # for every clone). A hook that is already installed guards main either way.

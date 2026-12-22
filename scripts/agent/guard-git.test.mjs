@@ -68,8 +68,8 @@ function mainPrePush(directory, lines, extra = {}) {
   return spawnSync(join(here, "guard-git"), ["--pre-push", "origin", "../origin.git"], { cwd: directory, input: `${lines.join("\n")}\n`, encoding: "utf8", env: quietEnv(extra) });
 }
 
-function launch(directory, args, { extra = {} } = {}) {
-  return spawnSync(join(directory, "scripts", "agent", "guard-launch"), args, { cwd: directory, input: "", encoding: "utf8", env: quietEnv(extra) });
+function launch(directory, args, { input = "", extra = {} } = {}) {
+  return spawnSync(join(directory, "scripts", "agent", "guard-launch"), args, { cwd: directory, input, encoding: "utf8", env: quietEnv(extra) });
 }
 
 test("the pre-push hook refuses any local ref but main going to main", () => {
@@ -177,11 +177,54 @@ test("the launcher runs origin/main's guard, and falls back to the checkout's ow
   assert.equal(launch(tree, ["guard-git", "--pre-push", "origin"]).status, 0);
 });
 
-test("a harness hook that still runs guard-git before each command lets every command through", () => {
-  const { tree } = rustFixture();
-  const result = launch(tree, ["guard-git"]);
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout + result.stderr, "");
+function sharedFixture() {
+  const { base, tree } = rustFixture();
+  const side = join(base, "side");
+  const clone = join(base, "clone");
+  mkdirSync(join(tree, "apps"));
+  rustGit(tree, "worktree", "add", "-q", "-b", "side", side, "origin/main");
+  execFileSync("git", ["clone", "-q", tree, clone], { env: quietEnv() });
+  const verdict = (command, cwd = tree, extra = {}) => {
+    const result = spawnSync(join(tree, "scripts", "agent", "guard-git"), { input: JSON.stringify({ tool_input: { command }, cwd }), encoding: "utf8", env: quietEnv(extra) });
+    assert.ok([0, 2].includes(result.status), `${command}: ${result.stderr}`);
+    if (result.status === 2) assert.match(result.stderr, /^Blocked: `git \w+` in the main checkout wipes work/);
+    return result.status === 2 ? "blocked" : "allowed";
+  };
+  return { base, tree, side, clone, verdict };
+}
+
+test("commands that wipe uncommitted work are blocked in the main checkout and its folders, and safe forms pass", () => {
+  const { tree, verdict } = sharedFixture();
+  const wiping = ["git stash", "git stash pop", "git checkout -- a.rs", "git checkout main", "git switch main", "git restore a.rs", "git restore --staged --worktree a.rs", "git reset --hard HEAD", "git clean -fd", "git -c a=b stash", "GIT_PAGER=cat git stash", "echo hi && git stash", "if true; then git stash; fi", "git status\ngit reset --hard", "git reset \\\n  --hard", "x=$(git stash)", "git log | head -3; git stash", "cat > a.sh <<'EOF'\necho it's\nEOF\ngit stash"];
+  for (const command of wiping) for (const cwd of [tree, join(tree, "apps")]) assert.equal(verdict(command, cwd), "blocked", command);
+  for (const command of ["git status", "git checkout -b topic2", "git checkout -q -B topic2 origin/main", "cat > a.sh <<'EOF'\ncd ~/ardia\ngit reset --hard\nEOF", "ssh mini bash <<-EOF\n\tgit stash\n\tEOF\necho done", "git restore --staged a.rs", "git reset HEAD a.rs", "git stash list", "git show HEAD:a.rs", 'echo "git stash"', "git log --grep='git reset --hard'", 'git commit -m "undo; git checkout -- a"', "echo it's git stash"]) {
+    assert.equal(verdict(command), "allowed", command);
+  }
+});
+
+test("only the main checkout counts, wherever the command starts and moves to", () => {
+  const { base, tree, side, clone, verdict } = sharedFixture();
+  for (const cwd of [side, clone, base]) assert.equal(verdict("git stash", cwd), "allowed", cwd);
+  for (const command of [`cd ${side} && git stash`, `cd "${side}"; git stash`, `git -C ${side} stash`, `cd ../side && git switch main`, `cd ${base}/new && git switch main`, `cd "$W" && git stash`]) {
+    assert.equal(verdict(command), "allowed", command);
+  }
+  for (const command of [`cd ${tree} && git stash`, `git -C ${tree} stash`, `git -C ../tree/apps reset --hard`, `(cd ${tree} && git stash)`, `cd ../tree/apps; git clean -fd`]) {
+    assert.equal(verdict(command, side), "blocked", command);
+  }
+  assert.equal(verdict(`(cd ${side} && git status); git stash`), "blocked");
+  assert.equal(verdict(`cd ${base}/missing; git stash`), "blocked");
+});
+
+test("the main checkout rule needs the opt-in, and runs through the launcher and any broken input", () => {
+  const { tree, side, verdict } = sharedFixture();
+  assert.equal(verdict("git stash", tree, guardsOff), "allowed");
+  const command = JSON.stringify({ tool_input: { command: "git stash" }, cwd: tree });
+  assert.equal(launch(side, ["guard-git"], { input: command, extra: guardsOff }).status, 0);
+  rustGit(tree, "config", "--bool", "ardia.agentGuards", "true");
+  assert.equal(verdict("git stash", tree, guardsOff), "blocked");
+  const blocked = launch(side, ["guard-git"], { input: command, extra: guardsOff });
+  assert.equal(blocked.status, 2, blocked.stderr);
+  for (const input of ["", "{}", "[]", '{"tool_input":{}}']) assert.equal(launch(tree, ["guard-git"], { input }).status, 0, input);
 });
 
 test("--install writes the hook only in a clone that opted in, here, for the worktree or globally", () => {

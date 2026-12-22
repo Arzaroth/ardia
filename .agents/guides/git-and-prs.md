@@ -1,13 +1,16 @@
 # Git, Worktrees, PRs, and Review Loop
 
-## Opt-In Push Guard
+## Opt-In Local Guards
 
-`scripts/agent/guard-git` has one rule: no push updates a remote's `main` from anything but the local `main` branch. It runs from `.git/hooks/pre-push`, and only in clones that turned it on. CI judges everything else about a push.
+They are for a Mac that runs many agents, and do nothing in a clone that hasn't turned them on. CI judges everything else.
 
+- **`main`**: no push updates a remote's `main` from anything but the local `main` branch. `scripts/agent/guard-git` checks it from `.git/hooks/pre-push`.
+- **Main checkout**: `guard-git` also blocks `git stash`, `checkout`, `switch`, `restore`, `reset --hard` and `clean` in the main checkout, where they wipe other sessions' uncommitted work. It reads the command as text and follows `cd` and `git -C`, but doesn't look inside `bash -c`, quoted `$(…)`, heredocs or scripts.
+- **Killing by name**: `scripts/agent/guard-kill` blocks `pkill`, `killall` and kills by pattern.
+- The last two see a command only through a `PreToolUse` `Bash` hook running `"$CLAUDE_PROJECT_DIR"/scripts/agent/guard-launch guard-git` (and `guard-kill`) in `.claude/settings.local.json` or `~/.claude/settings.json`, or the equivalent in your harness.
 - **Turn on** for one clone (all its worktrees): `scripts/agent/guard-launch --enable` (sets `git config ardia.agentGuards true` and installs the hook). For every clone: `git config --global ardia.agentGuards true`, and `worktree-setup` installs the hook.
 - **Turn off**: `scripts/agent/guard-launch --disable` (unsets this clone's `ardia.agentGuards` and removes the hook only if the guard wrote it). Until then an installed hook keeps guarding `main`, whatever the setting says.
-- The hook runs `origin/main`'s copy of the guard, so old worktrees follow today's rule.
-- `scripts/agent/guard-kill` blocks killing processes by name or pattern. It needs the opt-in above and a `PreToolUse` `Bash` hook running `"$CLAUDE_PROJECT_DIR"/scripts/agent/guard-launch guard-kill` in `.claude/settings.local.json` or `~/.claude/settings.json`, or the equivalent in your harness.
+- The hook runs `origin/main`'s copy of the guard, so old worktrees follow today's rules.
 
 ## Worktrees and Dependencies
 

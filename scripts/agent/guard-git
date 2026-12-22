@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-import os, subprocess, sys, time
+import json, os, re, shlex, subprocess, sys, time
 
 MAIN_REF = "refs/heads/main"
 OWNER_OVERRIDE = "ARDIA_ALLOW_PUSH_TO_MAIN"
 OVERRIDE_LOG = "ardia-main-push-overrides.log"
+OPERATORS = "();&|\n"
+PREFIXES = {"!", "{", "command", "do", "else", "env", "exec", "if", "nohup", "sudo", "then", "time", "while"}
 
 
 def git(*args):
@@ -63,7 +65,79 @@ def log_override(remote):
         pass
 
 
+def wipes(subcommand, args):
+    if subcommand == "checkout":
+        return "-b" not in args and "-B" not in args
+    if subcommand == "stash":
+        return args[:1] not in (["list"], ["show"])
+    if subcommand == "restore":
+        return "--staged" not in args or "--worktree" in args or "-W" in args
+    return subcommand in ("switch", "clean") or (subcommand == "reset" and "--hard" in args)
+
+
+def shell_tokens(command):
+    command = re.sub(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*)\n(?:.*?\n)??\s*\3(?=\s|$)", r"\1", command, flags=re.S).replace("\\\n", " ")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=OPERATORS)
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return re.findall(rf"[{OPERATORS}]+|[^\s{OPERATORS}]+", command)
+
+
+def git_calls(command, directory):
+    words, outer = [], []
+    for token in [*shell_tokens(command), "\n"]:
+        if set(token) - set(OPERATORS) or not token:
+            words.append(token)
+            continue
+        while words and (words[0] in PREFIXES or re.match(r"\w+=", words[0])):
+            words.pop(0)
+        if words[:1] in (["cd"], ["pushd"]):
+            target = os.path.join(directory, os.path.expanduser(next((word for word in words[1:] if word[:1] != "-"), "~")))
+            if os.path.isdir(target) or token.startswith("&&"):
+                directory = target
+        elif words and os.path.basename(words[0]) == "git":
+            where, rest = directory, words[1:]
+            while rest and rest[0].startswith("-"):
+                option = rest.pop(0)
+                if option in ("-C", "-c") and rest:
+                    value = rest.pop(0)
+                    where = os.path.join(where, value) if option == "-C" else where
+            if rest:
+                yield rest[0], rest[1:], where
+        words = []
+        for operator in token:
+            if operator == "(":
+                outer.append(directory)
+            elif operator == ")" and outer:
+                directory = outer.pop()
+
+
+def wiped_main_checkout(payload):
+    home = git("-C", os.path.dirname(os.path.realpath(__file__)), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    opted_in = os.environ.get("ARDIA_AGENT_GUARDS") == "1" or (home and git("-C", home, "config", "--bool", "--get", "ardia.agentGuards") == "true")
+    if not home or not opted_in:
+        return None
+    for subcommand, args, where in git_calls(payload["tool_input"]["command"], payload.get("cwd") or os.getcwd()):
+        if wipes(subcommand, args) and git("-C", where, "rev-parse", "--absolute-git-dir") == home:
+            return subcommand
+    return None
+
+
 if sys.argv[1:2] != ["--pre-push"]:
+    try:
+        wiped = wiped_main_checkout(json.load(sys.stdin))
+    except (KeyError, TypeError, ValueError):
+        wiped = None
+    if wiped:
+        print(
+            f"Blocked: `git {wiped}` in the main checkout wipes work that others there haven't committed, and it can't be "
+            "recovered. Undo your own edits in the file, read an old version with `git show <rev>:<path>`, unstage with "
+            "`git restore --staged <path>`, and do branch work in a git worktree.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     sys.exit(0)
 remote = sys.argv[2] if len(sys.argv) > 2 else "the remote"
 blocked = main_push(remote, sys.stdin)
