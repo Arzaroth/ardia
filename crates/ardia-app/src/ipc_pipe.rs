@@ -1031,7 +1031,7 @@ mod tests {
         server.shared.reader_wait.set(PATIENT, PATIENT);
         let client = listener_with_five_unread_events(&server, &app);
         end_connection(&server, &client);
-        let mut reader = BufReader::new(client.clone());
+        let mut reader = BufReader::new(client);
         five_events(&mut reader);
         assert_eq!(read_json_line(&mut reader)["error"]["code"], "bad_request");
         assert_eq!(status_of(&app, server.pipe())["id"], 7);
