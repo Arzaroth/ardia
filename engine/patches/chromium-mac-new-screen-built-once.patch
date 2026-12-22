@@ -1,0 +1,45 @@
+Mac only. When displays change, macOS replaces its `NSScreen` objects before it tells the app. Until then
+`ScreenMac::GetCachedDisplayForScreen` found no match and built the display again on every query: each build asks the
+window server for the frame, color profile, refresh rate and rotation, and every page and window queries it during a
+display change. That was part of freezes of a second and more.
+A new screen object is now built once and kept until the next `UpdateDisplays`, which the notification starts. The match
+is by object, as before, never by display ID: macOS can give a new monitor the ID of one that was unplugged.
+
+--- a/ui/display/mac/screen_mac.mm
++++ b/ui/display/mac/screen_mac.mm
+@@ -455,6 +455,7 @@ static void DisplayReconfigurationCallBack(CGDirectDisplayID display,
+   // Updates the display data structures.
+   void UpdateDisplays() {
+     displays_mac_ = BuildDisplaysFromQuartz();
++    displays_before_notification_.clear();
+ 
+     std::vector<Display> displays = DisplaysFromDisplaysMac(displays_mac_);
+     if (displays != displays_) {
+@@ -479,11 +480,17 @@ Display GetCachedDisplayForScreen(NSScreen* screen) const {
+       if (display_mac.ns_screen == screen)
+         return display_mac.display;
+     }
++    for (const DisplayMac& display_mac : displays_before_notification_) {
++      if (screen && display_mac.ns_screen == screen) {
++        return display_mac.display;
++      }
++    }
+     // In theory, this should not be reached, but in practice, on Catalina, it
+     // has been observed that -[NSScreen screens] changes before any
+     // notifications are received. See crbug.com/1021340 and crbug.com/1352564
+     DISPLAY_LOG(DEBUG) << "-[NSScreen screens] changed before notification.";
+-    return BuildDisplayForScreen(screen).display;
++    displays_before_notification_.push_back(BuildDisplayForScreen(screen));
++    return displays_before_notification_.back().display;
+   }
+ 
+   void OnDelayedNotification() {
+@@ -579,6 +586,8 @@ void OnNSScreensMayHaveChanged() {
+   // OnNSScreensMayHaveChanged.
+   std::vector<DisplayMac> displays_mac_;
+ 
++  mutable std::vector<DisplayMac> displays_before_notification_;
++
+   std::vector<Display> displays_;
+ 
+   NSScreen* __weak primary_ns_screen_ = nil;
