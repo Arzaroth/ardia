@@ -1,5 +1,6 @@
 use super::*;
 use crate::model::TabPin;
+use crate::persistence::lock_tests::{locks, without_waiting};
 use crate::persistence::pin_guard::pin_census;
 use crate::persistence::session::{SESSION, SessionData, SessionSource, older_build_document};
 use crate::persistence::test_support::{
@@ -10,20 +11,33 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-const NOW: Millis = 1_795_656_501_578;
+pub(super) const NOW: Millis = 1_795_656_501_578;
 const DAY: Millis = session::BACKUP_EVERY_MS;
-const RECOVERY: &str = "session-recovery.json";
+pub(super) const RECOVERY: &str = "session-recovery.json";
 
-struct Opened {
-    state: Arc<BrowserState>,
-    files: SessionFiles,
-    source: SessionSource,
-    json: String,
+pub(super) struct Opened {
+    pub(super) state: Arc<BrowserState>,
+    pub(super) files: SessionFiles,
+    pub(super) source: SessionSource,
+    pub(super) json: String,
     pins: BTreeSet<String>,
 }
 
-fn launch(root: &Path) -> Opened {
-    let dir = DataDir::new(root);
+pub(super) fn launch(root: &Path) -> Opened {
+    open(DataDir::new(root))
+}
+
+pub(super) fn launch_locked(root: &Path, names: &[&str]) -> Opened {
+    let lock = locks()[0].0;
+    let releases: Vec<_> = names.iter().map(|name| lock(&root.join(name))).collect();
+    let opened = open(without_waiting(root));
+    for release in releases {
+        release();
+    }
+    opened
+}
+
+fn open(dir: DataDir) -> Opened {
     let loaded = session::load(&dir, LoadOptions::default(), NOW, |data| {
         BrowserState::hydrate(data, NOW)
     });
@@ -42,7 +56,7 @@ fn launch(root: &Path) -> Opened {
     }
 }
 
-fn with_window(state: &BrowserState, url: &str, launch: &str) -> (BrowserState, TabId) {
+pub(super) fn with_window(state: &BrowserState, url: &str, launch: &str) -> (BrowserState, TabId) {
     let action = Action::OpenWindow {
         kind: WindowKind::Main,
         profile: None,
@@ -65,19 +79,19 @@ fn with_pin(state: &BrowserState, tab: &TabId, pin: Option<TabPin>) -> BrowserSt
         .0
 }
 
-fn saved_session(name: &str) -> String {
+pub(super) fn saved_session(name: &str) -> String {
     let fresh = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), NOW);
     let (state, tab) = with_window(&fresh, &format!("https://{name}.example/"), name);
     with_pin(&state, &tab, Some(TabPin::TILE)).session_json()
 }
 
-fn edited(session: &str, edit: impl FnOnce(&mut Value)) -> String {
+pub(super) fn edited(session: &str, edit: impl FnOnce(&mut Value)) -> String {
     let mut doc = serde_json::from_str(session).unwrap();
     edit(&mut doc);
     doc.to_string()
 }
 
-fn backup(days_old: i64, session: &str) -> String {
+pub(super) fn backup(days_old: i64, session: &str) -> String {
     let at = NOW - days_old * DAY;
     format!("{{\"backupAt\":{at},\"session\":{session}}}")
 }
@@ -86,6 +100,7 @@ struct Start {
     name: &'static str,
     files: Folder,
     kept: Vec<&'static str>,
+    locked: bool,
 }
 
 fn starts() -> Vec<Start> {
@@ -125,6 +140,11 @@ fn starts() -> Vec<Start> {
             .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()))
             .collect(),
         kept: kept.to_vec(),
+        locked: false,
+    };
+    let locked = |name, files: &[(&str, &str)], kept: &[&'static str]| Start {
+        locked: true,
+        ..start(name, files, kept)
     };
     let week: Vec<(String, String)> = (1..=7)
         .map(|n| (format!("session-backup-{n}.json"), backup(9 - n, &whole)))
@@ -167,7 +187,7 @@ fn starts() -> Vec<Start> {
         start(
             "whole, with a recovery file",
             &[(SESSION, &whole), (RECOVERY, &recovery)],
-            &[],
+            &[RECOVERY],
         ),
         start("a row that can't load", &[(SESSION, &dropped)], &[SESSION]),
         start("older version", &[(SESSION, &older)], &[SESSION]),
@@ -196,6 +216,40 @@ fn starts() -> Vec<Start> {
             &[(SESSION, &whole), (documents::PINS_BACKUP, "{ cut")],
             &[documents::PINS_BACKUP],
         ),
+        locked(
+            "locked",
+            &[(SESSION, &whole), (first_backup, &days_ago)],
+            &[SESSION],
+        ),
+        locked(
+            "locked, with a recovery file",
+            &[(SESSION, &whole), (RECOVERY, &recovery)],
+            &[SESSION],
+        ),
+        locked(
+            "locked, recovery file with a lost row",
+            &[(SESSION, &whole), (RECOVERY, &partial_recovery)],
+            &[SESSION, RECOVERY],
+        ),
+        locked(
+            "locked, damaged recovery file",
+            &[
+                (SESSION, &whole),
+                (first_backup, &days_ago),
+                (RECOVERY, "{ cut"),
+            ],
+            &[SESSION, RECOVERY],
+        ),
+        locked(
+            "locked and damaged",
+            &[(SESSION, &damaged), (first_backup, &days_ago)],
+            &[SESSION],
+        ),
+        locked(
+            "locked, newer build",
+            &[(SESSION, &newer), (first_backup, &days_ago)],
+            &[SESSION],
+        ),
     ]
 }
 
@@ -209,10 +263,22 @@ fn holds(folder: &Folder, original: &[u8]) -> bool {
 fn every_crash_opens_a_whole_session(refused: Refused) {
     let mut checked = 0;
     let mut broken = Vec::new();
-    for start in starts() {
+    let lockable = !locks().is_empty();
+    for start in starts()
+        .into_iter()
+        .filter(|start| lockable || !start.locked)
+    {
         let dir = tempfile::tempdir().unwrap();
         show(dir.path(), &mut Folder::new(), &start.files);
-        let old = launch(dir.path());
+        let locked = |root: &Path| launch_locked(root, &[SESSION]);
+        let left_alone =
+            start.locked && serde_json::from_slice::<Value>(&start.files[SESSION]).is_ok();
+        let mut launches: Vec<&dyn Fn(&Path) -> Opened> = vec![&launch];
+        if start.locked {
+            launches.insert(0, &locked);
+        }
+        let before: Vec<Opened> = launches.iter().map(|open| open(dir.path())).collect();
+        let old = &before[0];
         let pinned = old.state.tabs.values().find(|tab| tab.is_pinned());
         let unpinned = match pinned {
             Some(tab) => with_pin(&old.state, &tab.id, None),
@@ -230,7 +296,7 @@ fn every_crash_opens_a_whole_session(refused: Refused) {
             save_dirty(&data, &mut files, &mut guard, None, &next, dirty, NOW)
         });
         let mut shown = read_folder(dir.path());
-        let new = launch(dir.path());
+        let after: Vec<Opened> = launches.iter().map(|open| open(dir.path())).collect();
         let must_save = refused != Refused::KeepingAside;
         assert!(
             !must_save || !saved.failed.any(),
@@ -243,7 +309,12 @@ fn every_crash_opens_a_whole_session(refused: Refused) {
         } else {
             next.session_json()
         };
-        assert_eq!(new.json, expected, "{}: {:?}", start.name, new.source);
+        assert!(
+            after.iter().any(|new| new.json == expected),
+            "{}: {:?}",
+            start.name,
+            after[0].source
+        );
         assert_eq!(
             old.json.contains(".example/"),
             old.source != SessionSource::Fresh
@@ -254,21 +325,26 @@ fn every_crash_opens_a_whole_session(refused: Refused) {
         ] {
             for (when, folder) in crash_folders(&start.files, &trace, cut) {
                 show(dir.path(), &mut shown, &folder);
-                let opened = launch(dir.path());
-                let whole = opened.json == old.json || opened.json == new.json;
-                let in_place = folder.contains_key(SESSION) || !start.files.contains_key(SESSION);
-                let pins = opened.pins.is_superset(&old.pins);
+                let in_place = if left_alone {
+                    folder.get(SESSION) == start.files.get(SESSION)
+                } else {
+                    folder.contains_key(SESSION) || !start.files.contains_key(SESSION)
+                };
                 let kept = start
                     .kept
                     .iter()
-                    .filter(|name| must_save || **name != RECOVERY)
                     .all(|name| holds(&folder, &start.files[*name]));
-                checked += 1;
-                if !(whole && in_place && pins && kept) {
-                    broken.push(format!(
-                        "{}, {cut:?}, {when}: whole {whole}, session.json there {in_place}, pins {pins}, original kept {kept}, opened {:?}",
-                        start.name, opened.source
-                    ));
+                for ((open, old), new) in launches.iter().zip(&before).zip(&after) {
+                    let opened = open(dir.path());
+                    let whole = opened.json == old.json || opened.json == new.json;
+                    let pins = opened.pins.is_superset(&old.pins);
+                    checked += 1;
+                    if !(whole && in_place && pins && kept) {
+                        broken.push(format!(
+                            "{}, {cut:?}, {when}: whole {whole}, session.json there {in_place}, pins {pins}, original kept {kept}, opened {:?}",
+                            start.name, opened.source
+                        ));
+                    }
                 }
             }
         }

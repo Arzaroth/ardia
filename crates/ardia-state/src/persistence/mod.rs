@@ -6,6 +6,8 @@ pub mod pin_guard;
 pub mod session;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+pub(crate) use locked::tests as lock_tests;
 pub(crate) mod written;
 
 #[cfg(unix)]
@@ -212,17 +214,19 @@ fn keep_aside_rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn sync_file(file: &fs::File, _path: &Path) -> io::Result<()> {
-    file.sync_all()?;
     #[cfg(test)]
-    test_support::file_synced(_path);
-    Ok(())
+    if test_support::file_synced(_path) {
+        return Ok(());
+    }
+    file.sync_all()
 }
 
 fn sync_dir(root: &Path) -> io::Result<()> {
-    directory_sync::sync_dir(root)?;
     #[cfg(test)]
-    test_support::folder_synced();
-    Ok(())
+    if test_support::folder_synced() {
+        return Ok(());
+    }
+    directory_sync::sync_dir(root)
 }
 
 fn publish(
@@ -289,6 +293,10 @@ impl DataDir {
                 .map_err(PersistError::Json),
             None => Ok(None),
         }
+    }
+
+    fn is_locked(&self, problem: &PersistError) -> bool {
+        matches!(problem, PersistError::Io(e) if self.locks.is_held(e))
     }
 
     pub fn exists(&self, name: &str) -> bool {

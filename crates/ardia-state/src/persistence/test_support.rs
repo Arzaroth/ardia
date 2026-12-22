@@ -50,29 +50,30 @@ pub(crate) fn read_folder(root: &Path) -> Folder {
         .collect()
 }
 
-fn at(step: Step) {
+fn at(step: Step) -> bool {
     RECORDING.with_borrow_mut(|recording| {
         if let Some(recording) = recording {
             let seen = read_folder(&recording.root);
             recording.trace.push((step, seen));
         }
-    });
+        recording.is_some()
+    })
 }
 
 pub(super) fn reached() {
     at(Step::Reached);
 }
 
-pub(super) fn file_synced(path: &Path) {
-    at(Step::FileSynced(name(path)));
+pub(super) fn file_synced(path: &Path) -> bool {
+    at(Step::FileSynced(name(path)))
 }
 
 pub(super) fn published(from: &Path, to: &Path) {
     at(Step::Published(name(from), name(to)));
 }
 
-pub(super) fn folder_synced() {
-    at(Step::FolderSynced);
+pub(super) fn folder_synced() -> bool {
+    at(Step::FolderSynced)
 }
 
 pub(super) fn refuse_from(level: Refused) -> io::Result<()> {

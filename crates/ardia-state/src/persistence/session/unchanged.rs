@@ -1,6 +1,6 @@
 use super::SessionFiles;
 use crate::model::Millis;
-use crate::persistence::PersistError;
+use crate::persistence::{DataDir, PersistError};
 
 impl SessionFiles {
     pub fn holds(&self, json: &str) -> bool {
@@ -17,6 +17,10 @@ impl SessionFiles {
             return Ok(false);
         }
         self.written.forget();
+        if self.leaves_session_alone()? {
+            let keep_aside = |dir: &DataDir, name: &str, at| dir.keep_aside(name, at);
+            return self.save_to_recovery(json, now, keep_aside).map(|()| true);
+        }
         self.write_session_with(
             json,
             now,
