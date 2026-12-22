@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compareBuilds, comparisonSql, formatComparison, previousNightly } from "./release-baseline.mjs";
-import { parseTelemetrySqlOutput, runCli } from "./release-health.mjs";
+import { buildQueries, parseTelemetrySqlOutput, runCli } from "./release-health.mjs";
 
 const NOW = "0.2.53-nightly.4";
 const WAS = "0.2.53-nightly.3";
@@ -78,6 +78,13 @@ test("both builds are measured over the same time after they came out", () => {
   assert.match(sql, /crashed_version/);
   for (const [version, against] of [[WAS, NOW], [NOW, NOW]]) assert.throws(() => comparisonSql(version, against, 24, "1"), /earlier version/);
   assert.throws(() => comparisonSql(NOW, "0.2.52' OR 1", 24, "1"), /not a version/);
+});
+
+test("a native crash that names no version counts for no build, by the same rule as the fixed limits", () => {
+  const rule = "multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', properties['$app_version'])";
+  assert.ok(comparisonSql(NOW, WAS, 24, "1").includes(`if(event = '$exception', ${rule}, `));
+  const [, totals, top] = buildQueries({ version: NOW, sinceHours: 24 });
+  for (const sql of [totals, top]) assert.ok(sql.includes(`${rule} = '${NOW}'`));
 });
 
 test("previous means the nightly before with enough people", () => {

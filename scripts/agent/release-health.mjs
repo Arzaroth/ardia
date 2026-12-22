@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { APP_LIBS, APP_SOURCES, HISTORY_SOURCE } from "../../apps/site/src/data/telemetry.ts";
-import { compareBuilds, comparisonSql, formatComparison, nightliesSql, previousNightly } from "./release-baseline.mjs";
+import { CRASHED_VERSION, compareBuilds, comparisonSql, formatComparison, nightliesSql, previousNightly } from "./release-baseline.mjs";
 
 export const USAGE = `usage: node scripts/agent/release-health.mjs --version <ver> [options]
 
@@ -136,7 +136,6 @@ export function buildQueries({ version, sinceHours = DEFAULT_SINCE_HOURS }) {
   const safeVersion = validateVersion(version);
   const safeHours = parseSinceHours(sinceHours);
   const windowClause = `timestamp > now() - INTERVAL ${safeHours} HOUR`;
-  const crashVersionExpr = "multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', properties['$app_version'])";
 
   return [
     [
@@ -147,7 +146,7 @@ export function buildQueries({ version, sinceHours = DEFAULT_SINCE_HOURS }) {
     [
       "SELECT count() AS crashes, uniqExact(distinct_id) AS affected_users",
       "FROM telemetry.events",
-      `WHERE event = '$exception' AND ${APP_FILTER} AND ${crashVersionExpr} = '${safeVersion}' AND ${windowClause}`,
+      `WHERE event = '$exception' AND ${APP_FILTER} AND ${CRASHED_VERSION} = '${safeVersion}' AND ${windowClause}`,
     ].join(" "),
     [
       "SELECT replaceRegexpAll(properties['$exception_types'], '[\\r\\n\\t]+', ' ') AS type,",
@@ -155,7 +154,7 @@ export function buildQueries({ version, sinceHours = DEFAULT_SINCE_HOURS }) {
       "replaceRegexpAll(properties['source'], '[\\r\\n\\t]+', ' ') AS mechanism,",
       "count() AS crashes, uniqExact(distinct_id) AS affected_users",
       "FROM telemetry.events",
-      `WHERE event = '$exception' AND ${APP_FILTER} AND ${crashVersionExpr} = '${safeVersion}' AND ${windowClause}`,
+      `WHERE event = '$exception' AND ${APP_FILTER} AND ${CRASHED_VERSION} = '${safeVersion}' AND ${windowClause}`,
       "GROUP BY type, message, mechanism",
       "ORDER BY crashes DESC, affected_users DESC",
       "LIMIT 10",

@@ -7,7 +7,7 @@ const NIGHTLY = /^\d+\.\d+\.\d+-nightly\.\d+$/;
 const BUILD = /^\d+\.\d+\.\d+(-nightly\.\d+)?$/;
 const LOOKBACK = "timestamp > now() - INTERVAL 14 DAY";
 const VERSION = "properties['$app_version']";
-const CRASHED = `if(properties['crashed_version'] != '', properties['crashed_version'], ${VERSION})`;
+export const CRASHED_VERSION = `multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', ${VERSION})`;
 
 export const nightliesSql = (filter) =>
   `SELECT ${VERSION} AS v, uniqExact(distinct_id) FROM telemetry.events WHERE event = 'app_launched' AND ${filter} AND ${LOOKBACK} AND match(v, '^[0-9.]+-nightly[.][0-9]+$') GROUP BY v`;
@@ -36,7 +36,7 @@ FROM (
   SELECT e.build AS build, e.os AS os, e.person AS person, countIf(e.event = 'app_launched') > 0 AS launched,
     countIf(e.event = 'app_freeze') > 0 AS froze, countIf(e.event = '$exception') > 0 AS crashed
   FROM (
-    SELECT event, distinct_id AS person, properties['$os'] AS os, timestamp, if(event = '$exception', ${CRASHED}, ${VERSION}) AS build
+    SELECT event, distinct_id AS person, properties['$os'] AS os, timestamp, if(event = '$exception', ${CRASHED_VERSION}, ${VERSION}) AS build
     FROM telemetry.events
     WHERE event IN ('app_launched', 'app_freeze', '$exception') AND ${filter}
       AND timestamp >= (SELECT min(began) FROM starts) AND build IN ${builds}
