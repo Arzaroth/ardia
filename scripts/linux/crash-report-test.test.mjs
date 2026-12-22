@@ -61,6 +61,8 @@ if bug == "sends-something-unreadable":
     urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], b"\x1f\x8bnot json"))
 if bug == "uploads-elsewhere":
     urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"].replace("/otel/v1/logs", "/upload"), b"{}"))
+if bug == "asks-for-something-else":
+    urllib.request.urlopen(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"].replace("/otel/v1/logs", "/hello")).read()
 try:
     socket.getaddrinfo("updates.example.com", 443)
 except OSError:
@@ -134,8 +136,9 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["leaks-path", "on", /the home folder was sent/],
     ["sends-when-off", "off", /sent with sharing off: .*app_launched/],
     ["names-the-install-in-the-daily-count", "off", /the install ID was sent with sharing off/],
-    ["sends-something-unreadable", "off", /1 uploads couldn't be read|2 uploads couldn't be read/],
-    ["uploads-elsewhere", "off", /uploads couldn't be read or went to another path/],
+    ["sends-something-unreadable", "off", /[12] requests couldn't be read/],
+    ["uploads-elsewhere", "off", /requests couldn't be read or went to another path/],
+    ["asks-for-something-else", "off", /requests couldn't be read or went to another path/],
     ["ignores-cursor", "later", /1 crash reports for a crash from before sharing/],
     ["reads-other-folders", "other", /1 crash reports from another data folder/],
   ]) {

@@ -19,7 +19,7 @@ keyring, in a network namespace that has only a loopback address, so nothing can
 Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page process), off (sharing off gives
 none, and nothing but the anonymous daily count), later (sharing turned on after the crash gives none for it), other (another data folder never sends it).
 
-What leaves the app is judged by what the receiver gets, never by the log the app keeps: an unreadable upload, or one to
+What leaves the app is judged by what the receiver gets, never by the log the app keeps: an unreadable upload, or any request to
 another path, fails the case. A stand-in name server lists every host the app looks up, with sharing off and in the other cases.
 
 Prints a table and writes results.json with the checked fields only. Crash dumps, the user and the working folder are
@@ -218,6 +218,7 @@ class Receiver:
             def do_GET(self):
                 outer.asked += self.path == f"/{outer.token}"
                 outer.shown += self.path == f"/{outer.token}/shown"
+                outer.unread += self.path not in (f"/{outer.token}", f"/{outer.token}/shown", "/favicon.ico")
                 self.answer(f"<title>title{outer.token}</title><img src='/{outer.token}/shown'>".encode(), "text/html")
 
             def do_POST(self):
@@ -229,6 +230,8 @@ class Receiver:
                 except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
                     outer.unread += 1
                 self.answer(b"{}", "application/json")
+
+            do_PUT = do_PATCH = do_POST
 
             def log_message(self, *_):
                 pass
@@ -439,7 +442,7 @@ class Lab:
         return {**fields, "crash_images": images, "frames": [{key: f.get(key) for key in ("module", "image_offset", "in_app")} for f in frames], "bytes": len(json.dumps(report))}
 
     def privacy(self):
-        self.check(not self.receiver.unread, f"{self.receiver.unread} uploads couldn't be read or went to another path")
+        self.check(not self.receiver.unread, f"{self.receiver.unread} requests couldn't be read or went to another path")
         sent = b"\n".join(self.receiver.bodies)
         for what, secret in (("the user name", options.account), ("the home folder", options.home), ("the page's address or title", self.receiver.token), ("the machine's name", socket.gethostname())):
             self.check(len(secret) < 6 or secret.encode() not in sent, f"{what} was sent")
