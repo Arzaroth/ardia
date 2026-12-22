@@ -122,6 +122,63 @@ fn host_commands_route_find_to_the_bound_page_and_reset_the_tab() {
     );
 }
 
+fn page_work(mock: &MockBrowserEngine) -> Vec<String> {
+    mock.take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::DevTools(_, method, params) if method == "Runtime.evaluate" => {
+                let script = params?["expression"].as_str()?.to_owned();
+                let op = script.rsplit_once("})()).")?.1;
+                Some(op.split_once('(')?.0.to_owned())
+            }
+            MockCall::Tab(_, ardia_engine::TabCommand::Find { text, .. }) => {
+                Some(format!("find {text}"))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_search_remembers_the_text_field_before_it_takes_the_focus_away() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let tab = app.active_tab().expect("active tab");
+    let host: &dyn UiHost = app.as_ref();
+    let search = |query: &str, replace: bool| {
+        host.dispatch(Action::SetFind {
+            tab: tab.clone(),
+            find: FindState {
+                open: true,
+                replace,
+                query: query.into(),
+                ..FindState::default()
+            },
+        });
+        host.send(HostCommand::FindInPage {
+            tab: tab.clone(),
+            query: query.into(),
+            forward: true,
+        });
+        page_work(&mock)
+    };
+    mock.take_calls();
+    assert_eq!(search("a", false), ["remember", "find a"]);
+    assert_eq!(search("aw", false), ["find aw"], "plain find asks once");
+    assert_eq!(search("aw", true), ["remember", "find aw"]);
+    assert_eq!(search("away", true), ["remember", "find away"]);
+    host.send(HostCommand::ReplaceInPage {
+        tab: tab.clone(),
+        query: "away".into(),
+        replacement: "here".into(),
+        all: true,
+    });
+    assert_eq!(page_work(&mock), ["remember", "replace", "find away"]);
+    host.send(HostCommand::StopFinding(tab.clone()));
+    mock.take_calls();
+    assert_eq!(search("a", false), ["remember", "find a"], "a new search");
+}
+
 fn open_window(
     app: &AppCoordinator,
     kind: WindowKind,

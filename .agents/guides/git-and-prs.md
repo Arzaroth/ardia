@@ -87,6 +87,7 @@ Never serialize the video before the push or CI before the video: the video gate
 - **GitHub API budget & landing**: all agents on a machine share one 5,000 REST calls/hour token (when exhausted, `gh auth status` misleadingly reports an invalid token — check `gh api rate_limit` first). Never poll GitHub in tight loops:
   - Read PR state from the `pr-board` branch via `scripts/agent/land --watch <pr> --deadline 3600` (uses zero API quota) or `scripts/agent/ci-status --run <id> --wait` for one run.
   - Label a PR `land` (`scripts/agent/land <pr>`) only when it is truly ready (CI green, every bot/human review thread resolved, review rounds complete, real-input proof done).
+  - Once a PR has `land`, leave it alone until it merges: a push, a description edit, a comment or a review request can restart its checks and send its merge gate to the back of the queue. Add late results after it merges.
   - Auto-merge stays off: once the Land gate is green (Codex reviewed the head, conflict-free, no `hold` label), merge by hand with `gh pr merge <pr> --squash`. Never use `gh pr merge --auto` on a clean PR (it merges immediately, bypassing holds).
 
 ## Every Bug Gets Three Questions
