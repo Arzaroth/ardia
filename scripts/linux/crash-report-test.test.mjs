@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const script = fileURLToPath(new URL("./crash-report-test.sh", import.meta.url));
+const linux = process.platform === "linux" && spawnSync("sudo", ["-n", "true"]).status === 0;
+
+const FAKE = String.raw`#!/usr/bin/env python3
+import glob, json, os, signal, subprocess, sys, time, urllib.request, uuid
+bug = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bug")).read()
+data = os.environ["ARDIA_DATA_DIR"]
+dumps = data + "/Chromium/Ardia Crash Reports"
+os.makedirs(dumps, exist_ok=True)
+page = "--type=renderer" in sys.argv
+def crash(number, _):
+    if bug != "no-dump":
+        open(f"{dumps}/{'renderer' if page else 'browser'}-{signal.Signals(number).name}-{uuid.uuid4()}.dmp", "w").close()
+    signal.signal(number, signal.SIG_DFL)
+    os.kill(os.getpid(), number)
+for number in (signal.SIGSEGV, signal.SIGABRT):
+    signal.signal(number, crash)
+signal.signal(signal.SIGTERM, lambda *_: (bug == "dump-on-quit" and open(f"{dumps}/quit.dmp", "w").close(), os._exit(0)))
+def pause():
+    while True:
+        time.sleep(0.2)
+if page:
+    pause()
+state = json.load(open(data + "/telemetry.json"))
+def send(event, **more):
+    if state["sharing"] or bug == "sends-when-off":
+        attributes = [{"key": k, "value": {"stringValue": v}} for k, v in {"event": event, "uuid": str(uuid.uuid4()), **more}.items()]
+        body = {"resourceLogs": [{"scopeLogs": [{"logRecords": [{"attributes": attributes}]}]}]}
+        urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], json.dumps(body).encode()))
+os.makedirs(data + "/Telemetry/local", exist_ok=True)
+with open(data + "/Telemetry/local/today.jsonl", "a") as log:
+    log.write(json.dumps({"at": 1, "sent": state["sharing"], "event": "app_launched"}, separators=(",", ":")) + "\n")
+send("app_launched")
+folders = [dumps] if bug != "reads-other-folders" else glob.glob(os.environ["HOME"] + "/*/Chromium/Ardia Crash Reports")
+for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"))]:
+    if os.path.getmtime(dump) * 1000 <= state["crashCursor"] and bug != "ignores-cursor":
+        continue
+    process, name = os.path.basename(dump).split("-")[:2]
+    frames = [{"module": "libardia app.so", "image_offset": f"0x{n}000", "in_app": True} for n in (1, 2, 3)]
+    version = "0.0.1" if bug == "wrong-version" else "9.9.9"
+    where = data if bug == "leaks-path" else ""
+    for _ in range(2 if bug == "sends-twice" else 1):
+        send("$exception", source="native_crash", crash_process=process, crash_signal=name, crashed_version=version, note=where,
+             crash_images=json.dumps([{"name": "libardia app.so", "uuid": "ab" * 20}]), **{"$exception_list": json.dumps([{"stacktrace": {"frames": frames}}])})
+state["crashCursor"] = int(time.time() * 1000) + 1
+if state["sharing"] and bug != "forgets":
+    json.dump(state, open(data + "/telemetry.json", "w"))
+target = [a for a in sys.argv[1:] if a.startswith("http")]
+if target:
+    urllib.request.urlopen(target[0]).read()
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--type=renderer"])
+pause()
+`;
+
+function runFake(t, bug, cases) {
+  const dir = mkdtempSync(join(tmpdir(), "ardia-crash-fake-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const app = join(dir, "lib/ardia");
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, "ardia"), FAKE);
+  writeFileSync(join(app, "ardia-launch"), '#!/usr/bin/env bash\nexec "$(dirname "$0")/ardia" "$@"\n');
+  writeFileSync(join(app, "bug"), bug);
+  for (const name of ["ardia", "ardia-launch"]) chmodSync(join(app, name), 0o755);
+  const out = join(dir, "out");
+  const args = ["-n", "bash", script, "--version", "9.9.9", "--app", join(dir, "lib"), "--out", out, "--no-install", "--repeat", "1", "--settle", "2", "--patience", "20", "--cases", cases];
+  return new Promise((resolve) => {
+    const child = spawn("sudo", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let text = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (text += chunk));
+    child.on("close", (status) => resolve({ status, text, results: status === 2 ? null : JSON.parse(readFileSync(join(out, "results.json"), "utf8")).results }));
+  });
+}
+
+test("the help and the refusals work anywhere", () => {
+  const run = (...args) => spawnSync("bash", [script, ...args], { encoding: "utf8" });
+  assert.match(run("--help").stdout, /sudo bash crash-report-test\.sh --version/);
+  for (const [args, problem] of [[[], /--version needs/], [["--version", "1.2.3; id"], /--version needs/], [["--nope"], /unknown option/], [["--version"], /needs a value/]]) {
+    const refused = run(...args);
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, problem);
+  }
+});
+
+describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
+  test("an app that reports each crash once passes every case", async (t) => {
+    const { status, text, results } = await runFake(t, "none", "on,abort,page,off,later,other");
+    assert.equal(status, 0, text);
+    assert.deepEqual(results.map(({ state }) => state), Array(6).fill("PASS"));
+    assert.equal(results[0].report.crash_signal, "SIGSEGV");
+    assert.equal(results[2].report.crash_process, "renderer");
+  });
+
+  for (const [bug, name, problem] of [
+    ["sends-twice", "on", /2 crash reports after the next start/],
+    ["forgets", "on", /2 crash reports after a third start/],
+    ["no-dump", "on", /0 dumps after SIGSEGV/],
+    ["dump-on-quit", "on", /a normal quit left a crash dump/],
+    ["wrong-version", "on", /crashed version 0\.0\.1/],
+    ["leaks-path", "on", /the home folder was sent/],
+    ["sends-when-off", "off", /events were sent with sharing off/],
+    ["ignores-cursor", "later", /1 crash reports for a crash from before sharing/],
+    ["reads-other-folders", "other", /1 crash reports from another data folder/],
+  ]) {
+    test(`an app that ${bug.replaceAll("-", " ")} fails the ${name} case`, async (t) => {
+      const { status, text } = await runFake(t, bug, name);
+      assert.equal(status, 1, text);
+      assert.match(text, problem);
+    });
+  }
+});
