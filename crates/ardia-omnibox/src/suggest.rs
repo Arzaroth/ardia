@@ -7,9 +7,11 @@ mod history;
 mod incremental;
 pub use incremental::IncrementalIndex;
 mod matches;
+mod page_use;
 mod session;
 mod top;
 use matches::{Planes, QueryFilter};
+use page_use::{UNUSED_PAGE, page_score, recency, visit_weight};
 pub use session::SuggestionSession;
 use session::{Hit, Queries, Tabs};
 use std::ops::Range;
@@ -36,8 +38,6 @@ use crate::url::{
 };
 use std::collections::{HashMap, HashSet};
 
-const DAY_MS: Millis = 86_400_000;
-const UNKNOWN_AGE_MS: Millis = 10 * DAY_MS;
 const MAX_INDEXED_SHOWN: usize = 2048;
 const MAX_INDEXED_TITLE: usize = 512;
 const LEADING_PAGE_ROWS: usize = 3;
@@ -46,9 +46,6 @@ const MAX_ACTION_ROWS: usize = 4;
 const CURRENT_PAGE_DERANK: f64 = 10_000.0;
 const OPEN_TAB_BONUS: f64 = 0.75;
 const BOOKMARK_BONUS: f64 = 3.0;
-const UNUSED_PAGE: f64 = 0.5;
-const COUNTED_VISITS: f64 = 10.0;
-const ANY_TEXT_MATCH: f64 = 120.0;
 const STRONG_MATCH: f64 = 40.0;
 const URL_PREFIX: f64 = 100.0;
 
@@ -254,29 +251,6 @@ pub fn with_root_slash(url: &str) -> String {
 
 fn visit_age_ms(now: Millis, last: Millis) -> Millis {
     now.saturating_sub(last).max(0)
-}
-
-fn recency(age: Millis) -> f64 {
-    let day = age as f64 / DAY_MS as f64;
-    let between =
-        |from: (f64, f64), to: (f64, f64)| to.1 + (to.0 - day) * (from.1 - to.1) / (to.0 - from.0);
-    match day {
-        ..=4.0 => 1.0,
-        ..=14.0 => between((4.0, 1.0), (14.0, 0.7)),
-        ..=31.0 => between((14.0, 0.7), (31.0, 0.5)),
-        ..=90.0 => between((31.0, 0.5), (90.0, 0.3)),
-        ..=365.0 => between((90.0, 0.2), (365.0, 0.1)),
-        _ => 0.1,
-    }
-}
-
-fn visit_weight(visits: u32) -> f64 {
-    let visits = f64::from(visits);
-    visits.min(COUNTED_VISITS) + (1.0 + visits).log2() / 8.0
-}
-
-fn page_score(text: f64, use_weight: f64) -> f64 {
-    (ANY_TEXT_MATCH + text) * use_weight
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -853,13 +827,8 @@ fn suggest(
         let current = current_key.as_deref() == Some(c.key.as_ref());
         let derank = if current { CURRENT_PAGE_DERANK } else { 0.0 };
         let last = if c.fresh { options.now } else { c.last_visit };
-        let age = if last > 0 {
-            visit_age_ms(options.now, last)
-        } else {
-            UNKNOWN_AGE_MS
-        };
         let use_weight = UNUSED_PAGE
-            + c.visit_score * recency(age)
+            + c.visit_score * recency(options.now, last)
             + if c.bookmarked { BOOKMARK_BONUS } else { 0.0 }
             + if tab.is_some() { OPEN_TAB_BONUS } else { 0.0 };
         let s = page_score(m, use_weight) - derank;
