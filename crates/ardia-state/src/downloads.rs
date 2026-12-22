@@ -152,7 +152,7 @@ impl Download {
         self.state == DownloadState::Downloading
     }
 
-    pub(crate) fn differs_only_in_progress(&self, next: &Download) -> bool {
+    pub fn differs_only_in_progress(&self, next: &Download) -> bool {
         let Download {
             id,
             url,
@@ -380,6 +380,10 @@ pub struct DownloadRows<'a>(&'a [Arc<Download>]);
 impl<'a> DownloadRows<'a> {
     pub fn iter(self) -> DownloadIter<'a> {
         self.0.iter().map(Arc::as_ref as _)
+    }
+
+    pub fn shared(self) -> &'a [Arc<Download>] {
+        self.0
     }
 
     pub fn len(self) -> usize {

@@ -253,22 +253,26 @@ pub fn strip_entries(state: &BrowserState, window: &str) -> Vec<Entry> {
     out
 }
 
-pub fn needing_titles(icons: &[(TabId, String)]) -> Vec<TabId> {
+pub fn needing_titles<I: AsRef<str>>(icons: &[(TabId, I)]) -> Vec<TabId> {
     let mut seen: HashMap<&str, usize> = HashMap::new();
     for (_, icon) in icons {
+        let icon = icon.as_ref();
         if !icon.is_empty() {
-            *seen.entry(icon.as_str()).or_default() += 1;
+            *seen.entry(icon).or_default() += 1;
         }
     }
     icons
         .iter()
-        .filter(|(_, icon)| icon.is_empty() || seen.get(icon.as_str()).copied().unwrap_or(0) > 1)
+        .filter(|(_, icon)| {
+            let icon = icon.as_ref();
+            icon.is_empty() || seen.get(icon).copied().unwrap_or(0) > 1
+        })
         .map(|(id, _)| id.clone())
         .collect()
 }
 
 pub fn title_needs(state: &BrowserState, window: &str) -> Vec<TabId> {
-    let icons: Vec<(TabId, String)> = state
+    let icons: Vec<(TabId, &str)> = state
         .view_tabs(window, None)
         .into_iter()
         .filter(|t| t.pin.is_none())
@@ -276,8 +280,8 @@ pub fn title_needs(state: &BrowserState, window: &str) -> Vec<TabId> {
             (
                 t.id.clone(),
                 t.custom_icon
-                    .clone()
-                    .or_else(|| t.favicon.clone())
+                    .as_deref()
+                    .or(t.favicon.as_deref())
                     .unwrap_or_default(),
             )
         })

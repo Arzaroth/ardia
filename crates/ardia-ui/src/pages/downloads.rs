@@ -88,7 +88,7 @@ fn window_scope(state: &BrowserState, window: &WindowId) -> Option<WindowScope> 
 #[derive(Clone)]
 pub struct ShownDownloads {
     pub held: bool,
-    pub items: Rc<[Download]>,
+    pub items: Rc<[Arc<Download>]>,
     pub keys: Rc<[SharedString]>,
     pub revision: u64,
 }
@@ -99,6 +99,47 @@ struct ShownMemo {
     shown: ShownDownloads,
 }
 
+fn progressed(
+    was: &DownloadList,
+    now: &DownloadList,
+) -> Option<Vec<(Arc<Download>, Arc<Download>)>> {
+    let (was, now) = (was.items().shared(), now.items().shared());
+    if was.len() != now.len() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for (was, now) in was.iter().zip(now) {
+        if Arc::ptr_eq(was, now) {
+            continue;
+        }
+        if !was.differs_only_in_progress(now) {
+            return None;
+        }
+        rows.push((Arc::clone(was), Arc::clone(now)));
+    }
+    Some(rows)
+}
+
+impl ShownMemo {
+    fn follow_progress(&mut self, list: &Arc<DownloadList>) -> bool {
+        let Some(rows) = progressed(&self.list, list) else {
+            return false;
+        };
+        for (was, now) in rows {
+            if let Some(ix) = self
+                .shown
+                .items
+                .iter()
+                .position(|item| Arc::ptr_eq(item, &was))
+            {
+                Rc::make_mut(&mut self.shown.items)[ix] = now;
+            }
+        }
+        self.list = Arc::clone(list);
+        true
+    }
+}
+
 crate::window::forget::window_state! {
     static SHOWN: HashMap<WindowId, ShownMemo>;
 }
@@ -107,16 +148,17 @@ pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownload
     let scope = window_scope(state, window);
     SHOWN.with(|cell| {
         let mut memos = cell.borrow_mut();
-        if let Some(memo) = memos.get(window)
-            && Arc::ptr_eq(&memo.list, &state.downloads)
+        if let Some(memo) = memos.get_mut(window)
             && memo.scope == scope
+            && (Arc::ptr_eq(&memo.list, &state.downloads) || memo.follow_progress(&state.downloads))
         {
             return memo.shown.clone();
         }
-        let items: Rc<[Download]> = if scope.is_some() {
+        let items: Rc<[Arc<Download>]> = if scope.is_some() {
             state
                 .downloads
                 .items()
+                .shared()
                 .iter()
                 .filter(|download| download_visible_in(state, download, window))
                 .cloned()
@@ -129,7 +171,7 @@ pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownload
             .map(|download| SharedString::from(download.id.to_string()))
             .collect();
         let shown = ShownDownloads {
-            held: items.iter().any(awaits_keep),
+            held: items.iter().any(|download| awaits_keep(download)),
             items,
             keys,
             revision: virtual_list::next_revision(),
@@ -167,7 +209,7 @@ pub fn newest_draggable_download(state: &BrowserState, window: &WindowId) -> Opt
         .items
         .first()
         .filter(|download| crate::primitives::file_drag::draggable_download(download))
-        .cloned()
+        .map(|download| Download::clone(download))
 }
 
 pub fn trash_download(host: &dyn UiHost, request: TrashRequest, cx: &mut App) {
@@ -1043,6 +1085,77 @@ mod tests {
             "a newly finished download checks the files again"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_progress_tick_swaps_only_the_row_that_moved() {
+        let row = |id: &str, state| {
+            let mut row = download(state);
+            row.id = DownloadId::new(id);
+            row.url = format!("https://files.example/{id}");
+            row
+        };
+        let store = ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                0,
+            ),
+            ardia_state::ids::IdGen::with_launch("downloads-tick"),
+        );
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("window opens")
+            .window
+            .expect("window id");
+        let mut state = (*store.snapshot()).clone();
+        let mut list = DownloadList::default();
+        list.upsert(row("done", DownloadState::Finished));
+        list.upsert(row("active", DownloadState::Downloading));
+        state.downloads = Arc::new(list.clone());
+        let before = shown_downloads(&state, &window);
+        let at = |shown: &ShownDownloads, id: &str| {
+            shown
+                .items
+                .iter()
+                .position(|item| item.id.as_str() == id)
+                .expect("listed")
+        };
+        let (done, active) = (at(&before, "done"), at(&before, "active"));
+
+        let mut moved = row("active", DownloadState::Downloading);
+        moved.received += 1.0;
+        moved.speed += 1.0;
+        list.upsert(moved.clone());
+        state.downloads = Arc::new(list.clone());
+        let ticked = shown_downloads(&state, &window);
+        assert_eq!(*ticked.items[active], moved);
+        assert!(Arc::ptr_eq(&ticked.items[done], &before.items[done]));
+        assert!(Rc::ptr_eq(&ticked.keys, &before.keys));
+        assert_eq!(ticked.revision, before.revision);
+        assert_ne!(
+            *before.items[active], moved,
+            "a list already handed out keeps what it showed"
+        );
+
+        let mut finished = moved;
+        finished.state = DownloadState::Finished;
+        list.upsert(finished);
+        state.downloads = Arc::new(list.clone());
+        let ended = shown_downloads(&state, &window);
+        assert_ne!(ended.revision, ticked.revision);
+        assert_eq!(ended.items[active].state, DownloadState::Finished);
+
+        list.upsert(row("new", DownloadState::Downloading));
+        state.downloads = Arc::new(list.clone());
+        assert_eq!(shown_downloads(&state, &window).items.len(), 3);
+        list.remove("done");
+        state.downloads = Arc::new(list);
+        assert_eq!(shown_downloads(&state, &window).items.len(), 2);
     }
 
     #[test]

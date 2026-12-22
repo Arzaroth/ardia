@@ -111,6 +111,25 @@ fn send_download(
     app.pump();
 }
 
+#[test]
+fn a_download_reconciles_when_it_starts_or_ends_but_not_on_each_progress_tick() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine) = downloads_app("download-progress-reconcile");
+    let passes = |state: &str, received: f64| {
+        let before = app.reconcile_runs();
+        send_download(&app, &engine, "ticking", state, received);
+        app.reconcile_runs() - before
+    };
+    assert_eq!(passes("downloading", 1.0), 1);
+    for received in 2..20 {
+        assert_eq!(passes("downloading", f64::from(received)), 0);
+    }
+    let shown = app.store().snapshot();
+    let row = shown.downloads.get("ticking").expect("listed");
+    assert_eq!(row.received, 19.0);
+    assert_eq!(passes("finished", 100.0), 1);
+}
+
 fn taken(field: &str) -> u64 {
     ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
         .get(field)

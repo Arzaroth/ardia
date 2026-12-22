@@ -57,6 +57,27 @@ fn event_needs_reconcile(event: &ardia_engine::EngineEvent) -> bool {
     }
 }
 
+fn changed_download(event: &ardia_engine::EngineEvent) -> Option<&str> {
+    match event {
+        ardia_engine::EngineEvent::Download(ardia_engine::DownloadEvent::Changed {
+            item, ..
+        }) => Some(&item.id),
+        _ => None,
+    }
+}
+
+fn only_progressed(
+    before: &ardia_state::BrowserState,
+    after: &ardia_state::BrowserState,
+    id: &str,
+) -> bool {
+    before
+        .downloads
+        .get(id)
+        .zip(after.downloads.get(id))
+        .is_some_and(|(was, now)| was.differs_only_in_progress(now))
+}
+
 fn noop_poll(task: &mut LocalTask) -> Poll<()> {
     let waker = futures::task::noop_waker();
     let mut context = Context::from_waker(&waker);
@@ -334,11 +355,23 @@ impl AppCoordinator {
             report.rounds += 1;
             report.events += events.len();
             report.jobs += jobs.len();
-            let events_need_reconcile = events
+            let events_need_reconcile = events.iter().any(|event| {
+                changed_download(event.get()).is_none() && event_needs_reconcile(event.get())
+            });
+            let changed_downloads: Vec<String> = events
                 .iter()
-                .any(|event| event_needs_reconcile(event.get()));
+                .filter_map(|event| changed_download(event.get()))
+                .map(str::to_owned)
+                .collect();
+            let before = (!changed_downloads.is_empty()).then(|| self.store.snapshot());
             self.apply_counted_events(events);
-            if events_need_reconcile {
+            let downloads_need_reconcile = before.is_some_and(|before| {
+                let after = self.store.snapshot();
+                changed_downloads
+                    .iter()
+                    .any(|id| !only_progressed(&before, &after, id))
+            });
+            if events_need_reconcile || downloads_need_reconcile {
                 self.require_reconcile();
             }
             for job in jobs {
