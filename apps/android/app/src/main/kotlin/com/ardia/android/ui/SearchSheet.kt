@@ -81,6 +81,7 @@ import com.ardia.android.browse.Browser
 import com.ardia.android.browse.SearchSession
 import com.ardia.android.reading.BrowseForMeRow
 import com.ardia.android.theme.MaterialType
+import com.ardia.browser.SystemTrust
 import com.ardia.design.ArdiaIconButton
 import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
@@ -102,7 +103,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
@@ -114,7 +114,7 @@ internal data class SearchRows<T>(val query: String, val local: List<T>, val mer
     }
 }
 
-private val suggestClient by lazy { OkHttpClient.Builder().callTimeout(3, TimeUnit.SECONDS).build() }
+private val suggestClient by lazy { SystemTrust.client().callTimeout(3, TimeUnit.SECONDS).build() }
 
 private suspend fun remoteSuggestions(browser: Browser, query: String): RemoteSuggestions {
     val empty = RemoteSuggestions(queries = emptyList(), sites = emptyList())
@@ -123,12 +123,15 @@ private suspend fun remoteSuggestions(browser: Browser, query: String): RemoteSu
         val url = browser.store.omnibox.remoteRequest(query) ?: return@withContext empty
         runCatching {
             suggestClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                browser.store.omnibox.remoteAnswered(url, response.code.toUShort())
                 if (!response.isSuccessful) return@use empty
                 browser.store.omnibox.parseRemote(response.body?.bytes() ?: ByteArray(0))
             }
         }.getOrDefault(empty)
     }
 }
+
+private const val REMOTE_SUGGESTION_PAUSE_MS = 160L
 
 @Composable
 fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<Float, *>, onVoiceSearch: () -> Unit = {}) {
@@ -233,7 +236,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                 showCompletion(query, local.completion)
             }
             if (!incognito) {
-                delay(40)
+                delay(REMOTE_SUGGESTION_PAUSE_MS)
                 val remote = remoteSuggestions(browser, query)
                 if (remote.queries.isNotEmpty() || remote.sites.isNotEmpty()) {
                     val merged = browser.store.suggest(query, options(browser, selected?.id, selected?.url, preventInline, remote), token)

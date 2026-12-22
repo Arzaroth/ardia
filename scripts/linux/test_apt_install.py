@@ -1,7 +1,9 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -23,6 +25,7 @@ class AptInstallTests(unittest.TestCase):
 set -eu
 echo "$*" >> "$CALLS"
 case " $* " in
+  " xargs "*) cat >/dev/null ;;
   *" dpkg "*" -i "*) exit "${DPKG_RC:-1}" ;;
   *" --with-source "*)
     if [ "${INTERRUPTED:-}" = yes ]; then echo "E: dpkg was interrupted"; exit 100; fi
@@ -38,6 +41,9 @@ case " $* " in
 esac
 ''')
         sudo.chmod(0o755)
+        find = self.root / "find"
+        find.write_text(f'#!/bin/sh\nset -e\ncase "$1" in "{self.cache}/debs") head -c 200000 /dev/zero ;; esac\nexec {shutil.which("find")} "$@"\n')
+        find.chmod(0o755)
         query = self.root / "dpkg-query"
         query.write_text('#!/bin/sh\necho "${PACKAGE_STATUS:-installed}"\n')
         query.chmod(0o755)
@@ -227,3 +233,58 @@ exec "$@"
         self.assertEqual(len(recovery_lines), 3)
         self.assertIn("dpkg --configure -a", recovery_lines[2])
         self.assertTrue(recovery_lines[2].startswith("75 "))
+
+    def test_fallback_reuses_only_verified_needed_debs_and_drops_corrupt_or_extra(self):
+        self.install("tool", "extra")
+        (self.cache / "debs/extra.deb").write_text("unused")
+        manifest = subprocess.run(
+            ["sha256sum", "./extra.deb", "./lib.deb", "./tool.deb"],
+            cwd=self.cache / "debs",
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        (self.cache / "manifest").write_text(manifest)
+        (self.cache / "debs/tool.deb").write_text("reused-package")
+        manifest = subprocess.run(
+            ["sha256sum", "./extra.deb", "./lib.deb", "./tool.deb"],
+            cwd=self.cache / "debs",
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        (self.cache / "manifest").write_text(manifest)
+        apt_get = self.root / "apt-get"
+        apt_get.write_text('''#!/usr/bin/env bash
+set -eu
+if [[ " $* " == *" --print-uris "* ]]; then
+  echo "'http://example/tool.deb' tool.deb 123 SHA256:abc"
+  echo "'http://example/lib.deb' lib.deb 456 SHA256:def"
+fi
+''')
+        apt_get.chmod(0o755)
+        seen = self.root / "seeded"
+        sudo = self.root / "sudo"
+        sudo.write_text(sudo.read_text().replace(
+            'if [[ "$*" == *Dir::Cache::archives=* ]]; then',
+            'if [[ "$*" == *Dir::Cache::archives=* ]]; then\n'
+            '      ls "$ARDIA_APT_CACHE/debs" | LC_ALL=C sort > "$SEEDED_LIST"\n'
+            '      cat "$ARDIA_APT_CACHE/debs/tool.deb" > "$SEEDED_LIST.tool" 2>/dev/null || true',
+        ))
+        calls = self.install("tool", SEEDED_LIST=str(seen))
+        self.assertIn(" update ", calls)
+        self.assertEqual(seen.read_text().splitlines(), ["lib.deb", "tool.deb"])
+        self.assertEqual(Path(f"{seen}.tool").read_text(), "reused-package")
+        self.assertFalse((self.cache / "debs/extra.deb").exists())
+        (self.cache / "debs/tool.deb").write_text("tampered")
+        Path(f"{seen}.tool").unlink(missing_ok=True)
+        self.install("other", SEEDED_LIST=str(seen))
+        self.assertEqual(seen.read_text().splitlines(), [])
+
+    def test_refresh_cache_updates_timestamp_even_when_fallback_matches(self):
+        self.install("tool")
+        stale_but_valid = str(int(time.time()) - 3600)
+        (self.cache / "lists-fetched").write_text(stale_but_valid + "\n")
+        calls = self.install("tool", ARDIA_APT_REFRESH_CACHE="true")
+        self.assertIn(" update ", calls)
+        self.assertGreater(int((self.cache / "lists-fetched").read_text().strip()), int(stale_but_valid))
