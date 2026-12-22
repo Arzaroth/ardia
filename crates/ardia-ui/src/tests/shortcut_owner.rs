@@ -1,34 +1,37 @@
-use ardia_state::TabId;
-use gpui::{TestAppContext, VisualTestContext, point, px};
+use ardia_state::{ProfileId, TabId};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px};
 
-use super::support::{Browser, activate, advance_frames as frames, send_and_park as send};
-use crate::msg::{MenuTarget, Msg};
+use super::support::{
+    Browser, activate, advance_frames as frames, chord, open_settings, send_and_park as send,
+};
+use crate::msg::{FindMsg, MenuTarget, Msg, RenameTarget};
+use crate::settings::SettingsWindowView;
 
-#[derive(Clone, Copy, Debug)]
-enum Event {
-    AddressOpens,
-    FindOpens,
-    SearchTabsOpens,
-    EscapeCloses,
-    FocusBlurs,
-    FocusedControlUnmounts,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaves {
+    RenamedTabCloses,
+    ProfileSwitchCutsRenameShort,
+    SearchTabsCloses,
+    FindCloses,
+    AddressBarCloses,
+    MenuCloses,
+    FocusIsDropped,
+    FocusedControlIsGone,
     TabSwitches,
-    MenuOpens,
-    WindowLeaves,
-    WindowReturns,
+    WindowLeavesAndReturns,
 }
 
-const EVENTS: [Event; 10] = [
-    Event::AddressOpens,
-    Event::FindOpens,
-    Event::SearchTabsOpens,
-    Event::EscapeCloses,
-    Event::FocusBlurs,
-    Event::FocusedControlUnmounts,
-    Event::TabSwitches,
-    Event::MenuOpens,
-    Event::WindowLeaves,
-    Event::WindowReturns,
+const LEAVES: [Leaves; 10] = [
+    Leaves::RenamedTabCloses,
+    Leaves::ProfileSwitchCutsRenameShort,
+    Leaves::SearchTabsCloses,
+    Leaves::FindCloses,
+    Leaves::AddressBarCloses,
+    Leaves::MenuCloses,
+    Leaves::FocusIsDropped,
+    Leaves::FocusedControlIsGone,
+    Leaves::TabSwitches,
+    Leaves::WindowLeavesAndReturns,
 ];
 
 fn every_run_of_three(symbols: usize) -> Vec<usize> {
@@ -48,85 +51,347 @@ fn every_run_of_three(symbols: usize) -> Vec<usize> {
     sequence
 }
 
-fn happen(browser: &Browser, cx: &mut TestAppContext, event: Event, tabs: &[TabId; 2]) {
-    match event {
-        Event::AddressOpens => browser.keys(cx, "ctrl-l"),
-        Event::FindOpens => browser.keys(cx, "ctrl-f"),
-        Event::SearchTabsOpens => browser.run(cx, "searchTabs"),
-        Event::EscapeCloses => browser.keys(cx, "escape"),
-        Event::FocusBlurs => browser.update(cx, |_, window, cx| window.blur(cx)),
-        Event::FocusedControlUnmounts => browser.update(cx, |_, window, cx| {
-            window.focus(&cx.focus_handle(), cx);
-        }),
-        Event::TabSwitches => {
-            let other = tabs.iter().find(|tab| **tab != browser.active());
-            browser.activate_tab(cx, other.expect("two tabs are open"));
-        }
-        Event::MenuOpens => send(
-            browser,
-            cx,
-            Msg::Menu(Some((
-                MenuTarget::Tab(tabs[0].clone()),
-                point(px(60.), px(80.)),
-            ))),
-        ),
-        Event::WindowLeaves => {
-            VisualTestContext::from_window(browser.handle.into(), cx).deactivate_window();
-        }
-        Event::WindowReturns => activate(cx, browser.handle.into()),
-    }
+struct Walked {
+    browser: Browser,
+    profiles: [ProfileId; 2],
 }
 
-#[gpui::test]
-fn every_run_of_three_focus_changes_leaves_the_windows_shortcuts_working(cx: &mut TestAppContext) {
-    let browser = Browser::open_on_with(cx, ardia_state::platform::Platform::Windows, |host| {
-        host.enable_viewless_page_slots();
-    });
-    activate(cx, browser.handle.into());
-    let tabs = [
-        browser.new_tab(cx, "https://first.example/"),
-        browser.new_tab(cx, "https://second.example/"),
-    ];
-    let mut trace = Vec::new();
-    for event in every_run_of_three(EVENTS.len())
-        .into_iter()
-        .map(|index| EVENTS[index])
-    {
-        trace.push(event);
-        happen(&browser, cx, event, &tabs);
-        frames(&browser, cx, 1);
-        let recent = &trace[trace.len().saturating_sub(4)..];
-        browser.update(cx, |_, window, cx| {
-            let contexts = window.context_stack();
-            for key in ["ctrl-t", "ctrl-w", "ctrl-l", "ctrl-tab"] {
-                let keystroke = gpui::Keystroke::parse(key).unwrap();
-                assert!(
-                    crate::keybindings::reserved_command_for(&keystroke, &contexts, cx).is_some(),
-                    "{key} is dead after {recent:?}, with focus on {contexts:?}"
-                );
-            }
+impl Walked {
+    fn open(cx: &mut TestAppContext) -> Self {
+        let browser = Browser::open_on_with(cx, ardia_state::platform::Platform::Windows, |host| {
+            host.enable_viewless_page_slots();
         });
+        activate(cx, browser.handle.into());
+        let first = browser.profile();
+        browser.create_profile(cx, "Work", None);
+        let second = browser
+            .state()
+            .profile_order
+            .iter()
+            .find(|profile| **profile != first)
+            .cloned()
+            .expect("two profiles");
+        let walked = Self {
+            browser,
+            profiles: [first, second],
+        };
+        for profile in walked.profiles.clone() {
+            walked.browser.switch_profile(cx, &profile);
+            walked.browser.new_tab(cx, "https://first.example/");
+            walked.browser.new_tab(cx, "https://second.example/");
+        }
+        frames(&walked.browser, cx, 2);
+        walked
+    }
+
+    fn other_tab(&self) -> TabId {
+        let active = self.browser.active();
+        super::support::order(&self.browser)
+            .into_iter()
+            .find(|tab| *tab != active)
+            .expect("another tab is open")
+    }
+
+    fn rename(&self, cx: &mut TestAppContext, tab: &TabId) {
+        send(
+            &self.browser,
+            cx,
+            Msg::Rename(Some(RenameTarget::Tab(tab.clone()))),
+        );
+        frames(&self.browser, cx, 2);
+        assert!(
+            self.browser.update(cx, |view, window, cx| {
+                view.rename_input.focus_handle(cx).is_focused(window)
+            }),
+            "the rename field takes the keyboard"
+        );
+    }
+
+    fn happen(&self, cx: &mut TestAppContext, leaves: Leaves) {
+        let browser = &self.browser;
+        match leaves {
+            Leaves::RenamedTabCloses => {
+                let spare = browser.dispatch_new_tab("https://spare.example/");
+                frames(browser, cx, 1);
+                let kept = self.other_tab();
+                browser.activate_tab(cx, &kept);
+                self.rename(cx, &spare);
+                browser.close_tabs(cx, vec![spare]);
+            }
+            Leaves::ProfileSwitchCutsRenameShort => {
+                self.rename(cx, &browser.active());
+                let shown = browser.profile();
+                let next = self.profiles.iter().find(|profile| **profile != shown);
+                browser.switch_profile(cx, next.expect("two profiles"));
+            }
+            Leaves::SearchTabsCloses => {
+                browser.run(cx, "searchTabs");
+                assert!(crate::sidebar::search_tabs::is_open(
+                    browser.window.as_str()
+                ));
+                browser.keys(cx, "escape");
+                assert!(!crate::sidebar::search_tabs::is_open(
+                    browser.window.as_str()
+                ));
+            }
+            Leaves::FindCloses => {
+                send(browser, cx, Msg::Find(FindMsg::Open));
+                frames(browser, cx, 2);
+                browser.keys(cx, "escape");
+            }
+            Leaves::AddressBarCloses => {
+                browser.keys(cx, "cmd-l");
+                browser.keys(cx, "escape");
+                browser.keys(cx, "escape");
+            }
+            Leaves::MenuCloses => {
+                send(
+                    browser,
+                    cx,
+                    Msg::Menu(Some((
+                        MenuTarget::Tab(browser.active()),
+                        point(px(60.), px(80.)),
+                    ))),
+                );
+                browser.keys(cx, "escape");
+            }
+            Leaves::FocusIsDropped => browser.update(cx, |_, window, cx| window.blur(cx)),
+            Leaves::FocusedControlIsGone => browser.update(cx, |_, window, cx| {
+                window.focus(&cx.focus_handle(), cx);
+            }),
+            Leaves::TabSwitches => browser.activate_tab(cx, &self.other_tab()),
+            Leaves::WindowLeavesAndReturns => {
+                VisualTestContext::from_window(browser.handle.into(), cx).deactivate_window();
+                activate(cx, browser.handle.into());
+            }
+        }
+        frames(browser, cx, 1);
+    }
+
+    fn focus_is_on_nothing(&self, cx: &mut TestAppContext) -> bool {
+        self.browser.update(cx, |_, window, cx| {
+            window
+                .focused(cx)
+                .is_none_or(|focus| !focus.is_rendered(window))
+        })
+    }
+
+    fn dead(&self, cx: &mut TestAppContext) -> Vec<&'static str> {
+        let browser = &self.browser;
+        let zoom = |browser: &Browser| {
+            let state = browser.state();
+            state
+                .active_tab(browser.window.as_str())
+                .expect("a page is shown")
+                .zoom
+        };
+        let mut dead = Vec::new();
+        let before = zoom(browser);
+        browser.keys(cx, "cmd-=");
+        if zoom(browser) == before {
+            dead.push("ordinary Ctrl+=");
+        } else {
+            browser.keys(cx, "cmd--");
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("nothing copied".into()));
+        browser.keys(cx, "cmd-shift-c");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        if copied.is_none_or(|text| text == "nothing copied") {
+            dead.push("reserved Ctrl+Shift+C");
+        }
+        dead
     }
 }
 
 #[gpui::test]
-fn settings_shortcuts_survive_focus_leaving_every_control(cx: &mut TestAppContext) {
-    let host = crate::MockUiHost::fresh();
-    let window = cx.update(|cx| {
-        crate::bind_global_keybindings(cx);
-        crate::open_settings_window(host, cx).expect("Settings opens")
-    });
-    cx.run_until_parked();
-    window
-        .update(cx, |_, window, cx| {
-            window.blur(cx);
-            let contexts = window.context_stack();
-            assert!(
-                contexts
-                    .iter()
-                    .any(|entry| entry.contains("SettingsWindow")),
-                "a menu that closes without a control to return to leaves {contexts:?}"
-            );
-        })
-        .unwrap();
+fn every_run_of_three_ways_to_lose_focus_leaves_shortcuts_running(cx: &mut TestAppContext) {
+    let walked = Walked::open(cx);
+    assert_eq!(walked.dead(cx), Vec::<&str>::new(), "before anything");
+    let mut trace = Vec::new();
+    let mut on_nothing = std::collections::BTreeMap::<String, usize>::new();
+    let mut failures = std::collections::BTreeMap::<String, (usize, String)>::new();
+    for leaves in every_run_of_three(LEAVES.len())
+        .into_iter()
+        .map(|index| LEAVES[index])
+    {
+        trace.push(leaves);
+        walked.happen(cx, leaves);
+        if walked.focus_is_on_nothing(cx) {
+            *on_nothing.entry(format!("{leaves:?}")).or_default() += 1;
+        }
+        let dead = walked.dead(cx);
+        if !dead.is_empty() {
+            let recent = &trace[trace.len().saturating_sub(3)..];
+            failures
+                .entry(format!("{leaves:?}"))
+                .or_insert_with(|| (0, format!("{dead:?} after {recent:?}")))
+                .0 += 1;
+            walked.browser.update(cx, |view, window, cx| {
+                let root = view.focus.clone();
+                window.focus(&root, cx);
+            });
+        }
+    }
+    eprintln!("focus ended on nothing after: {on_nothing:?}");
+    assert!(
+        failures.is_empty(),
+        "shortcuts died: {failures:#?}\nfocus ended on nothing after: {on_nothing:?}"
+    );
+    for synthetic in [Leaves::FocusIsDropped, Leaves::FocusedControlIsGone] {
+        assert!(
+            on_nothing.contains_key(&format!("{synthetic:?}")),
+            "{synthetic:?} no longer leaves focus on nothing, so this walk proves nothing"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_new_tab_opens_after_every_way_to_lose_focus(cx: &mut TestAppContext) {
+    let walked = Walked::open(cx);
+    let mut dead = Vec::new();
+    for leaves in LEAVES {
+        walked.happen(cx, leaves);
+        let tabs = walked.browser.tab_count();
+        walked.browser.keys(cx, "cmd-t");
+        frames(&walked.browser, cx, 1);
+        let opened =
+            walked.browser.tab_count() > tabs || super::support::bar_open(&walked.browser, cx);
+        if !opened {
+            dead.push(leaves);
+        }
+        walked.browser.keys(cx, "escape");
+        walked.browser.keys(cx, "escape");
+        let page = walked.other_tab();
+        walked.browser.activate_tab(cx, &page);
+    }
+    assert_eq!(
+        dead,
+        Vec::<Leaves>::new(),
+        "Ctrl+T does nothing after these"
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsLeaves {
+    SelectClosesWithNothingToReturnTo,
+    PopupClosesWithNothingToReturnTo,
+    SelectCloses,
+    PopupCloses,
+    FocusIsDropped,
+    FocusedControlIsGone,
+}
+
+const SETTINGS_LEAVES: [SettingsLeaves; 6] = [
+    SettingsLeaves::SelectClosesWithNothingToReturnTo,
+    SettingsLeaves::PopupClosesWithNothingToReturnTo,
+    SettingsLeaves::SelectCloses,
+    SettingsLeaves::PopupCloses,
+    SettingsLeaves::FocusIsDropped,
+    SettingsLeaves::FocusedControlIsGone,
+];
+
+struct WalkedSettings {
+    handle: WindowHandle<SettingsWindowView>,
+    profile: ProfileId,
+}
+
+impl WalkedSettings {
+    fn click(&self, cx: &mut TestAppContext, selector: &str, button: MouseButton) {
+        let mut visual = VisualTestContext::from_window(self.handle.into(), cx);
+        let at = visual
+            .debug_bounds(super::support::leak(selector.to_owned()))
+            .unwrap_or_else(|| panic!("{selector} is shown"))
+            .center();
+        visual.simulate_mouse_down(at, button, Modifiers::none());
+        visual.simulate_mouse_up(at, button, Modifiers::none());
+        visual.run_until_parked();
+    }
+
+    fn pane(&self, cx: &mut TestAppContext, pane: crate::settings::Pane) {
+        self.handle
+            .update(cx, |view, _, cx| {
+                if view.pane != pane {
+                    view.go_to(pane, cx);
+                }
+            })
+            .expect("open");
+        cx.run_until_parked();
+        crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(1));
+        self.handle
+            .update(cx, |_, window, _| window.refresh())
+            .expect("open");
+        cx.run_until_parked();
+    }
+
+    fn drop_focus(&self, cx: &mut TestAppContext) {
+        self.handle
+            .update(cx, |_, window, cx| window.blur(cx))
+            .expect("open");
+        cx.run_until_parked();
+    }
+
+    fn happen(&self, cx: &mut TestAppContext, leaves: SettingsLeaves) {
+        match leaves {
+            SettingsLeaves::SelectClosesWithNothingToReturnTo | SettingsLeaves::SelectCloses => {
+                self.pane(cx, crate::settings::Pane::General);
+                if leaves == SettingsLeaves::SelectClosesWithNothingToReturnTo {
+                    self.drop_focus(cx);
+                }
+                self.click(cx, "checklist:general.askBefore", MouseButton::Left);
+                cx.simulate_keystrokes(self.handle.into(), "escape");
+            }
+            SettingsLeaves::PopupClosesWithNothingToReturnTo | SettingsLeaves::PopupCloses => {
+                self.pane(cx, crate::settings::Pane::Profiles);
+                if leaves == SettingsLeaves::PopupClosesWithNothingToReturnTo {
+                    self.drop_focus(cx);
+                }
+                let pill = format!("profile-pill:{}", self.profile);
+                self.click(cx, &pill, MouseButton::Right);
+                cx.simulate_keystrokes(self.handle.into(), "escape");
+            }
+            SettingsLeaves::FocusIsDropped => self.drop_focus(cx),
+            SettingsLeaves::FocusedControlIsGone => {
+                self.handle
+                    .update(cx, |_, window, cx| window.focus(&cx.focus_handle(), cx))
+                    .expect("open");
+            }
+        }
+        cx.run_until_parked();
+    }
+
+    fn reaches_search(&self, cx: &mut TestAppContext, keys: &str) -> bool {
+        cx.simulate_keystrokes(self.handle.into(), &chord(keys));
+        cx.run_until_parked();
+        self.handle
+            .update(cx, |view, window, cx| {
+                let reached = view.search.focus_handle(cx).is_focused(window);
+                let root = view.focus.clone();
+                window.focus(&root, cx);
+                reached
+            })
+            .expect("open")
+    }
+}
+
+#[gpui::test]
+fn every_pair_of_ways_to_lose_focus_in_settings_leaves_shortcuts_running(cx: &mut TestAppContext) {
+    let (host, handle) = open_settings(cx);
+    let profile = {
+        use crate::UiHost;
+        host.store().snapshot().profile_order[0].clone()
+    };
+    let walked = WalkedSettings { handle, profile };
+    let mut dead = Vec::new();
+    for first in SETTINGS_LEAVES {
+        for second in SETTINGS_LEAVES {
+            for (kind, keys) in [("ordinary Ctrl+F", "cmd-f"), ("reserved Ctrl+L", "cmd-l")] {
+                walked.happen(cx, first);
+                walked.happen(cx, second);
+                if !walked.reaches_search(cx, keys) {
+                    dead.push(format!("{kind} after {first:?}, {second:?}"));
+                }
+            }
+        }
+    }
+    assert!(dead.is_empty(), "{} died: {dead:#?}", dead.len());
 }

@@ -27,7 +27,7 @@ pub fn launch_config(args: impl IntoIterator<Item = OsString>) -> LaunchConfig {
     launch_config_with(args, &env, platform::ENGINE_READS_ENV_DATA_DIR)
 }
 
-fn launch_config_with(
+pub(crate) fn launch_config_with(
     args: impl IntoIterator<Item = OsString>,
     env: &dyn Fn(&str) -> Option<String>,
     engine_reads_env_data_dir: bool,
@@ -163,6 +163,17 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance:
     }
     crate::webui_import::import_for_start(config).map_err(anyhow::Error::msg)?;
     Ok(instance)
+}
+
+pub fn page_view_gone(view: ardia_engine::NativeViewHandle) {
+    let coordinator = HOSTED.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|hosted| hosted.coordinator.clone()))
+    });
+    if let Some(coordinator) = coordinator {
+        coordinator.forget_gone_view(view);
+    }
 }
 
 pub fn request_quit() {

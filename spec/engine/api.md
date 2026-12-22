@@ -239,9 +239,8 @@ only the fields its `size` covers. The table itself starts with `version` and th
     `getSecurityInfo`, `discard` and `sleepIfHidden`.
   - May reply later: `tab.create` with `{key, url, …}` (`open_tab`) or `{key, adopt}` (`adopt_offer`).
   - Inline among the `op`s: every op whose method returns `EngineResult` (queries, commands, `info`,
-    `passwordPrompt`, `nativeView`, …). Those returning `Reply<T>` may reply later: `offTheRecord`, `delete`,
-    `fetchIcon`, `clearBrowsingData`, `evaluate`, `askBeforeLeaving`, `enterPip`, `coverPage`, `devToolsCall`,
-    `beginTracing`, `endTracing`. Commands the app sends without waiting (most `tab.call` methods, `app.quit`)
+    `passwordPrompt`, `nativeView`, …). Those returning `Reply<T>` may reply later: `offTheRecord`,
+    `fetchIcon`, `clearBrowsingData`, `evaluate`, `askBeforeLeaving`, `enterPip`, `coverPage`, `devToolsCall`. Commands the app sends without waiting (most `tab.call` methods, `app.quit`)
     only log a failure, `unsupported` included; callers learn nothing from them.
 - **Engine-owned completions.** The engine never hands the app's `reply` pointer straight to a service. Every reply
   goes through an engine trampoline that runs on the UI thread, including completions fired from a destructor
@@ -455,7 +454,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `tabs.list` | `{}` | `{tabs:[{key, tab, url, title, loading, discarded, visible, session, shown}]}` | tests, recovery | `tabsForProfile` | Win |
 | `keyboard.page` | `{}` | `{ok, key}` | which page has the keyboard | first responder on the Mac | Win |
 | `keyboard.forget` | `{}`; window = the window | `{ok}` | drops a window's keyboard wish | none | Win |
-| `host.info` | `{}` | `{chromium, userDataDir, privateSessions, pageWindows, popupBrowsers, offers, testInstance, keyboardPage, keyboardMayMove, keyboardWanted}`; v2 adds `chromiumVersion` and `keepAlive`; `tabContainers: true` from a host that keeps container tabs in their own storage partition; `capabilities`, a list that names `ArdiaShell.extensionWindows` on the Linux app host, which then takes `window.op` `extensionWindow`, `extensionWindowClosing` and `extensionRequestFailed` and sends the `extension*` events | `query(ChromiumVersion \| KeepAliveState)` | `engine_call` `EngineQuery` | Win (v2 fields new) |
+| `host.info` | `{}` | `{chromium, userDataDir, privateSessions, pageWindows, popupBrowsers, offers, testInstance, keyboardPage, keyboardMayMove, keyboardWanted}`; v2 adds `chromiumVersion` and `keepAlive`; `tabContainers: true` from a host that keeps container tabs in their own storage partition; `crashesStayInProfile: true` from a Windows host whose crash dumps always go to the profile the engine opens. For a launch that runs the app that is the one in the folder `ARDIA_DATA_DIR` names, and a `UserDataDir` policy naming another folder ends the launch. Without `ARDIA_DATA_DIR`, and for a headless launch, it is the one the policy names, else the one `--user-data-dir` names, else the one in `ARDIA_DATA_DIR`, else the default one; `capabilities`, a list that names `ArdiaShell.extensionWindows` on the Linux app host, which then takes `window.op` `extensionWindow`, `extensionWindowClosing` and `extensionRequestFailed` and sends the `extension*` events | `query(ChromiumVersion \| KeepAliveState)` | `engine_call` `EngineQuery` | Win (v2 fields new) |
 | `renderer.efficiency` | `{key}` | `{ok, renderer}` | renderer telemetry | `tab_call` | Win |
 | `renderer.efficiencyCounts` | `{}` | `{ok, counts}` | renderer telemetry | `engine_call` | Win |
 | `autoplay.everywhere` | `{enabled}` | `{ok, everywhere}`: the setting now in force | autoplay setting | `profile_call` | Win |
@@ -510,16 +509,14 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 
 | Op | Verb | Payload (beyond `op`) | Reply | Serves |
 |---|---|---|---|---|
-| every `EngineQuery` (`chromiumVersion`, `keepAliveState`, `pictureInPictureCloses`, `videoUpscalingState`, `desktopCaptureAudio`, `pagesPickDisplayMedia`, `nativeDisplayPicker`, `isTracing`, `testExternalLaunches`, `testChooserEvents`) | `engine.op` | none | the value | `query` |
+| every `EngineQuery` (`chromiumVersion`, `keepAliveState`, `pictureInPictureCloses`, `videoUpscalingState`, `desktopCaptureAudio`, `pagesPickDisplayMedia`, `nativeDisplayPicker`, `testExternalLaunches`, `testChooserEvents`) | `engine.op` | none | the value | `query` |
 | every `GlobalCommand` (`resolvePermission`, `resolveExtensionInstall`, `resolveExternalApp`, `selectDevice`, `deviceChooserAction`, `startCasting`, `stopCasting`, `closeCastDialog`, `terminateCastRoute`, `allowDesktopCapture`, `closeNativeDisplaySource`, `setPagesPickDisplayMedia`, `setAutoPictureInPicture`, `setPictureInPictureClosePausesVideo`, `setVideoUpscaling`, `setVideoUpscalingTestConditions`, `reservedShortcutsChanged`, `resolveCloseWithDownloads`, `askBeforeTerminating`, `answerTerminate`) | `engine.op` | the command's fields (`tab` as a key) | `{ok}` | `global` and its 13 `resolve_*`/cast/capture/terminate wrappers |
 | `setDefaultSearchEngine` (Linux only) | `engine.op` | `name`, `keyword`, `url` with `%s` for search terms | `{ok}` | Selection search in Chromium's page menu |
 | `setPageScript` | `engine.op` | `script` (string or null) | `{ok}` | `set_page_script` |
 | `pickNativeDisplaySource` | `engine.op` | `window` | `{source}`: the `DesktopMediaID` of what was picked in macOS's own picker (`screen:<session>:0:s` or `window:<session>:0:s`), `null` when cancelled; Mac only | `pick_native_display_source` |
-| `beginTracing` / `endTracing` | `engine.op` | `keep` | `{started}` / `{path}` | `begin_tracing`, `end_tracing` |
 | `holdTabsForCli` | `engine.op` | `holds` | `CliHoldsKept` | `hold_tabs_for_cli` |
 | every `ProfileCommand` (`release`, `setFlag`, `warmSpareRenderer`, `holdNavigationsUntilRulesetsOf`, `releaseNavigationHold`, `releaseNavigationHoldReady`, `watchCastRoutes`) | `profile.op` | the command's fields | `{ok}` | `profile_command` |
 | `offTheRecord` | `profile.op` | none | `{profile}`: the private profile's name, `@<original>` as `profiles.cc` names it; any other name is a bad reply | `off_the_record_profile` |
-| `delete` | `profile.op` | none | `{deleted}` | `delete_profile` |
 | `info` | `profile.op` | none | `ProfileInfo` | `profile_info` |
 | `loadComponentExtension` | `profile.op` | `path` | `{id}` or null | `load_component_extension`; the one op also sent to a v1 engine, and the Windows host serves it ahead of v2 (`profile_ops.cc`), loading only a folder under the launcher's `Resources\Extensions`; the Linux host loads only a folder whose canonical path sits under the launcher's `Resources/Extensions` (`ac_linux_app_host.cc`, `ac_linux_component_extension_policy.h`), hands Chromium the manifest it checked, and answers `{id}` only once that id is enabled from that folder |
 | `sleepIdleProfile` | `profile.op` | `tabs` (keys) | reason or null | `sleep_idle_profile` |
@@ -552,6 +549,14 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout` | `devtools_layout` |
 | `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or null | `native_view_handle`, `devtools_view_handle` |
 
+Deleting a profile's data is one service on every OS, `engineCall("ac_profile_data_delete", "", {"folder"})` with the
+app's folder name, whether or not the profile is loaded (`ac_profile_deletion.cc`). `{"deleted": true}` means the
+folder is gone. `{"deleted": false}` (after up to 15 s) means it is saved for deletion at the next launch, and the
+profile won't load until it is gone. An error means it was refused: the default profile, a link, or a folder Chromium
+has no record of. What a host must do first is `ardia::ProfileDeletionHost`, which it hands to `ProfileDeletionParts`
+at startup; without one, every deletion is refused. Plugins can't call this service: the app refuses it and points to
+`profiles.delete`, which asks the person.
+
 Container tabs keep their site data in a Chromium partition per container (`ardia-container-` and a SHA-256 prefix of the container id). Linux and Mac hosts implement them; callers must treat `{"ok": false}` from `container_clear` or `container_delete` as a failure. The desktop adapter asks `host.info` for `tabContainers` before any container tab, clear or delete and answers `Unsupported` when the host lacks it, so the Windows host (which ignores `container`) and an older Linux host never open a container tab in default storage.
 
 Saving a password the user edited (`resolve_password_prompt` with a password, the Mac's `ardia_bridge_tab_password`)
@@ -569,15 +574,52 @@ without a default body, plus 11 defaulted ones an engine overrides: tracing, CLI
 the DevTools layout, secret services, the file chooser and the terminate hook). The rest are provided wrappers over
 `global`, `tab_command`, `window_command` and `profile_command`, which follow whatever their primitive does.
 
-| Of the 62 primitives | Count | Methods |
+| Of the 61 primitives | Count | Methods |
 |---|---|---|
 | Served by v1 verbs or app state today | 25 (5 only in part) | `run_with_args`, `is_started`, `quit`, `query` (part), `default_profile`, `load_profile`, `profile_info`, `profile_command` (part), `window_info`, `native_window_handle`, `window_host_view`, `window_command` (part), `open_tab`, `adopt_tab`, `can_adopt_tab`, `tabs_for_profile`, `tab_info`, `navigation_entries`, `security_info`, `tab_command` (part), `tab_action` (part), `sleep_if_hidden`, `evaluate_js`, `call_service`, `call_service_secret` |
-| Served by the new `op` verbs | 32, and they complete the 5 partial ones | `set_page_script`, `global`, `begin_tracing`, `end_tracing`, `hold_tabs_for_cli`, `off_the_record_profile`, `delete_profile`, `load_component_extension`, `sleep_idle_profile`, `unload_idle_profile`, `fetch_icon`, `clear_browsing_data`, `open_extension_view`, `restore_tab`, `duplicate_tab`, `chrome_window_id`, `execute_chrome_command`, `native_view_handle`, `devtools_view_handle`, `password_prompt`, `autofill_prompt`, `sleep_if_unused`, `wake_if_sleeping`, `execute_extension_action`, `extension_action_states`, `side_panel_url`, `ask_before_leaving`, `enter_pip`, `cover_page`, `uncover_page`, `devtools_call`, `devtools_layout` |
+| Served by an engine service on every OS | 2 | `begin_tracing`, `end_tracing` ([Adding an engine action](#adding-an-engine-action)) |
+| Served by the new `op` verbs | 29, and they complete the 5 partial ones | `set_page_script`, `global`, `hold_tabs_for_cli`, `off_the_record_profile`, `load_component_extension`, `sleep_idle_profile`, `unload_idle_profile`, `fetch_icon`, `clear_browsing_data`, `open_extension_view`, `restore_tab`, `duplicate_tab`, `chrome_window_id`, `execute_chrome_command`, `native_view_handle`, `devtools_view_handle`, `password_prompt`, `autofill_prompt`, `sleep_if_unused`, `wake_if_sleeping`, `execute_extension_action`, `extension_action_states`, `side_panel_url`, `ask_before_leaving`, `enter_pip`, `cover_page`, `uncover_page`, `devtools_call`, `devtools_layout` |
 | App-side, no verb | 2 | `create_window` (a hidden page window: on Windows the app makes an invisible `WS_POPUP` and attaches it; on Linux it asks the host's `window.hidden` verb for a hidden parent; a visible window is a GPUI window the app `attachWindow`s), `choose_files_to_open` (GPUI's platform dialog) |
 
-Outside the 62, `set_policy` is app state: `DesktopEngine` keeps the policy and its question handler (wired with the
+Outside the 61, `set_policy` is app state: `DesktopEngine` keeps the policy and its question handler (wired with the
 `op` verbs) answers every [question](#questions) from it, the way `answer_question` does on the Mac.
 | Mac only for now | 3 | `page_view` and `set_scroll_observer` (both name an `NSView`; see [Open questions](#open-questions)), `ask_before_terminating`'s AppKit hook (desktop uses the `askBeforeTerminating` op and the `holdsTerminate` question) |
+
+### Adding an engine action
+
+Write a new action once, as an engine service: one C++ function in `engine/chromium/src/chrome/browser/ardia` that
+macOS, Linux and Windows all build. Tracing is the example to copy.
+
+| Service | Args | Reply | Rust method |
+|---|---|---|---|
+| `ac_tracing_begin` | none | `{started}`: false when a trace is already running or doesn't start within 10 seconds | `begin_tracing` |
+| `ac_tracing_end` | `keep` | `{path}`: the file in Downloads with `keep`, otherwise null. With `keep` it is null too when no trace is running, there is no folder to write to, or the engine can't stop the trace into the file | `end_tracing` |
+
+1. **Write the function.** `AC_ARGS_CALL(ac_tracing_begin) { … }` in `ac_tracing.cc`. Use `AC_PROFILE_CALL` when it
+   needs a profile. That line is also the registration: the Mac exports every `ac_` symbol, and the Linux, Windows and
+   Rust builds generate their lists from the sources.
+2. **Call it from Rust.** One method in `crates/ardia-engine/src/wire_engine/mod.rs` serves every OS:
+   `self.call_service("ac_tracing_begin", "", "{}").field("started")`.
+3. **For a new file only,** add its name to the shared list in that folder's `BUILD.gn` and to
+   `scripts/windows/engine/accepted-layer-sources.txt`.
+4. **Test the rules** in that folder's `tests/`. `test_tracing.py` compiles `ac_tracing.cc` against small stubs with a
+   clock the test moves, and CI runs every `test_*.py` there.
+
+`scripts/engine/op-coverage.test.mjs` fails when a service isn't built for macOS, Linux and Windows. If an OS really
+goes without one, list it as `service.<name>` in `engine/desktop-unsupported-ops.json`, with the reason or an open issue.
+It also fails when the app calls a service that no engine source defines.
+
+Good to know:
+
+- Services run on Chromium's UI thread and reply there. Do file work on `base::ThreadPool`.
+- A service may reply later, so its Rust method returns `Reply<T>`. A method that returns `EngineResult` needs a service
+  that sends its reply inside the call, as `ac_adaptive_dark_set` does. On Linux and Windows its profile must be loaded
+  already, because loading one makes the reply late.
+- Without a profile, the Mac calls the function directly. Linux and Windows load the Default profile first, and answer
+  `profile not loaded` when they can't.
+- `TabWithId` finds only tabs in a browser window's tab strip, not extension popups.
+- An action that needs something only the host has, such as its window, is still a service. Each host hands in that
+  piece when it starts, through a small interface without default bodies, so a host that lacks a piece doesn't compile.
 
 ## Events
 

@@ -167,6 +167,7 @@ pub struct BrowserWindowView {
     pub(crate) natives: NativeViews,
     pub(crate) popup_natives: NativeViews,
     popup_keys: popup_focus::PopupKeys,
+    keyboard: super::keyboard_claim::KeyboardClaim,
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
@@ -546,7 +547,8 @@ impl BrowserWindowView {
                 | HostTopics::PICTURES
                 | HostTopics::MENU_CLOSED
                 | HostTopics::MENU_BAR
-                | HostTopics::PAGE_PRESSED,
+                | HostTopics::PAGE_PRESSED
+                | HostTopics::PEOPLE,
             window,
             cx,
             Self::on_host_data,
@@ -589,6 +591,7 @@ impl BrowserWindowView {
             natives: NativeViews::default(),
             popup_natives: NativeViews::default(),
             popup_keys: Default::default(),
+            keyboard: Default::default(),
             backdrop: BackdropDriver::default(),
             ui: ChromeUi::default(),
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
@@ -874,6 +877,9 @@ impl BrowserWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drop_menu_without_target() {
+            cx.notify();
+        }
         if topics.contains(HostTopics::PAGE_PRESSED)
             && self.host.take_page_press(&self.window_id)
             && (self.overlay_state.occludes_page || self.swipe.engaged())
@@ -1112,7 +1118,7 @@ impl BrowserWindowView {
             window.remove_window();
             return;
         };
-        crate::popovers::menu_target::drop_menu_without_target(&self.state, &mut self.ui.menu);
+        self.drop_menu_without_target();
         self.settle_picture(cx);
         crate::sidebar::tab_switcher::note_closed_after_asking(
             &self.state,
@@ -2567,10 +2573,7 @@ impl BrowserWindowView {
                     input.set_style(style, cx);
                     input.set_text(query, true, cx);
                 });
-                if crate::platform::current(cx) == crate::platform::Platform::Windows {
-                    self.host.take_keyboard_from_page(window.window_handle());
-                }
-                crate::primitives::text_input::focus_input(&self.find_input, window, cx);
+                super::keyboard_claim::focus_field(&self.find_input, &self.host, window, cx);
             }
             FindMsg::Close => {
                 self.host.send(HostCommand::StopFinding(tab.clone()));
@@ -5350,6 +5353,7 @@ impl Render for BrowserWindowView {
         crate::sidebar::drag::note_frame();
         let glows = crate::ntp::GlowPass::begin();
         let root = self.render_root(window, cx);
+        self.keyboard.follow(&self.focus, &self.host, window, cx);
         crate::pages::downloads::probe_files_after_draw(cx);
         self.follow_glow(glows.end(), window, cx);
         self.resume_switch_redraw_for_late_glide(window, cx);
