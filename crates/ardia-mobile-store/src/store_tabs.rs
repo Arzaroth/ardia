@@ -255,8 +255,8 @@ impl Store {
                     data.move_tabs_to_space(&ids, space_id.as_ref(), &mut delta);
                 }
                 TabAction::Move { id, before } => data.move_tab(&id, before.as_deref(), &mut delta),
-                TabAction::RunAutoArchive { interval } => {
-                    data.run_auto_archive(interval, now, &mut delta);
+                TabAction::RunAutoArchive { interval, in_use } => {
+                    data.run_auto_archive(interval, in_use, now, &mut delta);
                 }
             }
             let spaces = (data.spaces.current != space_before).then(|| data.spaces.clone());
@@ -417,6 +417,7 @@ impl Store {
         TabsDeck {
             revision: self.revision.load(Ordering::Acquire),
             order: data.deck_order(),
+            stack: data.stack_order().into_iter().map(|t| t.id).collect(),
             selected_id: data.selected_id.clone(),
             can_reopen: !data.undo.is_empty(),
             spaces: data.spaces.clone(),
@@ -432,6 +433,11 @@ impl Store {
     #[must_use]
     pub fn deck_order(&self) -> Vec<Tab> {
         self.tabs.read().deck_order()
+    }
+
+    #[must_use]
+    pub fn stack_order(&self) -> Vec<Tab> {
+        self.tabs.read().stack_order()
     }
 
     pub fn receive_tabs(&self, incoming: &[IncomingTab], now: i64) -> StoreResult<TabsOutcome> {
@@ -530,19 +536,19 @@ impl Store {
         Ok(self.emit_if_changed(outcome, changed))
     }
 
-    pub fn close_duplicate_tabs(&self, now: i64) -> StoreResult<TabsOutcome> {
+    pub fn close_duplicate_tabs(&self, in_use: &[String], now: i64) -> StoreResult<TabsOutcome> {
         let (outcome, changed) = {
             let mut data = self.tabs.write();
             let mut delta = Delta::default();
-            data.close_duplicates(now, &mut delta);
+            data.close_duplicates(in_use, now, &mut delta);
             self.commit_delta(&data, delta, None, Vec::new(), false, None)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
 
     #[must_use]
-    pub fn duplicate_tab_ids(&self) -> Vec<String> {
-        self.tabs.read().duplicate_ids()
+    pub fn duplicate_tab_ids(&self, in_use: &[String]) -> Vec<String> {
+        self.tabs.read().duplicate_ids(in_use)
     }
 
     #[must_use]

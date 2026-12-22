@@ -130,6 +130,7 @@ pub(crate) struct EngineTabState {
     pub theme_stale: bool,
     pub home: super::TabHomeState,
     pub first_page: FirstPage,
+    pub opened_here: Option<crate::stopped_loads::OpenedHere>,
 }
 
 #[derive(Default)]
@@ -283,6 +284,8 @@ pub struct Bridge {
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
     pub(crate) link_clicks: HashMap<EngineTabId, crate::link_clicks::LinkClick>,
     pub(crate) link_waits: HashSet<EngineTabId>,
+    pub(crate) little_downloads:
+        HashMap<EngineTabId, crate::counted::Counted<crate::little_downloads::LittleDownload>>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
