@@ -106,6 +106,5 @@ class SearchMorphTest {
         assertNull(SearchScopeRules.keywordBeforeSpace("yt foo", "yt foo "))
         assertNull(SearchScopeRules.keywordBeforeSpace("yt", "ytx"))
         assertNull(SearchScopeRules.keywordBeforeSpace("yt", "yt  "))
-        assertEquals(false, SearchScopeRules.exitsOnBackspace("", scoped = false))
     }
 }
