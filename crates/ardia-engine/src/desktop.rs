@@ -38,11 +38,11 @@ use crate::engine_api::{
 
 #[cfg(windows)]
 use crate::windows as hidden_windows;
-mod dialog_parent;
 mod extension_requests;
 #[cfg(not(windows))]
 mod hidden_windows;
 mod host_info;
+mod host_questions;
 #[path = "desktop_ops.rs"]
 mod ops;
 mod page_chrome;
@@ -1062,49 +1062,6 @@ impl DesktopShared {
         if let Some(counter) = UNSUPPORTED_OP_COUNTER.get() {
             counter();
         }
-    }
-
-    fn answer(&self, question: &Value) -> Option<Value> {
-        let Value::Object(question) = question else {
-            return None;
-        };
-        if question.get("question").and_then(Value::as_str) == Some("holdsTerminate") {
-            return None;
-        }
-        if question.get("question").and_then(Value::as_str) == Some("dialogParent") {
-            return self.dialog_parent(question.get("window"));
-        }
-        let mut question = question.clone();
-        {
-            let state = self.state.try_lock()?;
-            let tab = match question.remove("tab") {
-                None | Some(Value::Null) => None,
-                Some(key) => Some(*state.keys.get(key.as_str()?)?),
-            };
-            let window = match question.remove("window") {
-                None | Some(Value::Null) => None,
-                Some(handle) => {
-                    let native = handle.as_str()?.parse::<u64>().ok()?;
-                    let (id, _) = state
-                        .windows
-                        .iter()
-                        .find(|(_, window)| window.native == native)?;
-                    Some(*id)
-                }
-            };
-            if let Some(tab) = tab {
-                question.insert("tab".into(), json!(tab.get()));
-            }
-            if let Some(window) = window {
-                question.insert("window".into(), json!(window.get()));
-            }
-        }
-        let policy = self.policy.read().clone();
-        crate::policy::answer(
-            &*policy,
-            &|| self.bus.has_subscribers(),
-            &Value::Object(question),
-        )
     }
 
     fn deliver(&self, topic: &str, payload: HostPayload<'_>) {

@@ -846,19 +846,6 @@ impl MockBrowserEngine {
         Ok(())
     }
 
-    pub fn set_page_look(
-        &self,
-        tab: EngineTabId,
-        favicon_url: Option<&str>,
-        theme_color: Option<&str>,
-    ) -> EngineResult<()> {
-        let mut state = self.state.lock();
-        let entry = state.tab(tab)?;
-        entry.info.favicon_url = favicon_url.map(str::to_owned);
-        entry.info.theme_color = theme_color.map(str::to_owned);
-        Ok(())
-    }
-
     pub fn set_progress(&self, tab: EngineTabId, progress: f64) -> EngineResult<()> {
         let mut state = self.state.lock();
         state.tab(tab)?.info.progress = progress;
@@ -1572,8 +1559,7 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn app_window_closed(&self, native: u64) {
-        let mut state = self.state.lock();
-        state.calls.push(MockCall::AppWindowClosed(native));
+        self.record(MockCall::AppWindowClosed(native));
     }
 
     fn create_window(&self, frame: Rect) -> EngineResult<EngineWindowId> {
