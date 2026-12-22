@@ -44,7 +44,9 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      `run-ci`.
    - `Merge check` passed: while the PR carries `land`, `.github/workflows/merge-check.yml` merges its head into the
      current `main` and runs the repository-wide rule tests either side changed (#13594). Each push and each label change
-     runs it again. It doesn't compile Rust, and `main` can still move before you merge;
+     runs it again. It doesn't compile Rust, and `main` can still move before you merge. A PR that edits
+     `scripts/agent/merge-check.mjs` or this workflow is judged by its own version, so whoever adds `land` must read
+     those files;
    - When several open PRs share a head, they share the strictest verdict.
    - One job writes every verdict (the `land-gate` concurrency group), so two reads can't race and leave an old green.
      It judges the head its event names, then every PR labelled `land` and every PR updated since its last pass, once a
