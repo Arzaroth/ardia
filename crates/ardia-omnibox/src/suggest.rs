@@ -1242,7 +1242,6 @@ fn suggest(
     }
     let trailing: Vec<Suggestion> = listed
         .iter()
-        .filter(|_| options.remote_rows == RemoteRows::Settled)
         .filter(|r| !lead.iter().any(|l| l.c.key == r.c.key))
         .map(|r| tag(switch_row(r.c, r.tab), renamed_tab(r.c)))
         .collect();
@@ -1270,7 +1269,8 @@ fn suggest(
         .iter()
         .filter_map(|r| r.url().map(page_key))
         .collect();
-    for row in trailing {
+    let settled = options.remote_rows == RemoteRows::Settled;
+    for row in trailing.into_iter().filter(|_| settled) {
         let tab = matches!(
             row,
             Suggestion::Page {

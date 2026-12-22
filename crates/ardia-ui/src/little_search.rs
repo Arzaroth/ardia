@@ -183,7 +183,7 @@ impl LittleSearchView {
         crate::scale::sync(&state, cx);
         let window_id = WindowId::new(WINDOW_ID);
         let look = Look::new(&state, window_id.as_str(), window.appearance());
-        let panel = CommandPanel::new(cx);
+        let panel = CommandPanel::new(cx).asking_the_engine();
         let subscriptions = vec![
             cx.subscribe_in(&panel.input, window, Self::on_input),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),

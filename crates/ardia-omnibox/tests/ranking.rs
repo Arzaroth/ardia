@@ -88,6 +88,19 @@ fn a_page_used_this_week_leads_old_pages_with_more_visits_wherever_they_match() 
 }
 
 #[test]
+fn pages_used_as_much_within_four_days_list_the_latest_first() {
+    let pages: Vec<_> = (0..12)
+        .map(|n| {
+            let url = format!("https://notes{n:02}.example.org/");
+            page(url, "Team atlas", 2, 3 - n / 4)
+        })
+        .collect();
+    let rows = listed(&pages);
+    let latest = [8, 9, 10].map(|n| format!("https://notes{n:02}.example.org/"));
+    assert_eq!(page_urls(&rows), latest);
+}
+
+#[test]
 fn enter_still_opens_the_page_that_matches_well_when_a_weaker_match_is_used_more() {
     let strong = "https://docs.example.com/atlas/";
     let pages = [

@@ -190,7 +190,7 @@ fn little_search_draws_the_same_result_height_as_the_command_bar(cx: &mut TestAp
 #[gpui::test]
 fn little_search_keeps_shadow_room_under_eight_rows(cx: &mut TestAppContext) {
     use crate::little_search::{LIST_PADDING, SHADOW_ROOM};
-    use crate::omnibox::provider_queries::{LONGEST_HOLD_MS, REMOTE_DEBOUNCE_MS};
+    use crate::omnibox::provider_queries::{REMOTE_DEBOUNCE_MS, REMOTE_GIVE_UP_MS};
     use crate::primitives::suggestion::ROW_GAP_Y;
     for scale in [0.8, 1.0, 1.25] {
         let browser = open_results(cx, "centred", "glass", "toolbar", "sample", scale);
@@ -204,7 +204,7 @@ fn little_search_keeps_shadow_room_under_eight_rows(cx: &mut TestAppContext) {
         let mut search = gpui::VisualTestContext::from_window(handle, cx);
         search.simulate_input("sample");
         search.run_until_parked();
-        let answer_due = REMOTE_DEBOUNCE_MS + LONGEST_HOLD_MS;
+        let answer_due = REMOTE_DEBOUNCE_MS + REMOTE_GIVE_UP_MS;
         search
             .executor()
             .advance_clock(std::time::Duration::from_millis(answer_due));

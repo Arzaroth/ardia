@@ -574,31 +574,35 @@ fn engine_suggestions_stay_while_the_next_reply_is_on_its_way(cx: &mut TestAppCo
     );
 }
 
-fn browser_with_react_guides(cx: &mut TestAppContext) -> Browser {
-    let browser = Browser::open(cx);
-    let profile = super::support::profile_of(&browser);
+fn visit_react_guides(host: &MockUiHost) {
     for n in 0..8 {
-        browser.act(
-            cx,
-            Action::RecordVisit {
-                profile: profile.clone(),
-                url: format!("https://docs.example.com/react-{n}"),
-                title: format!("React guide {n}"),
-                favicon: None,
-            },
-        );
+        host.dispatch(Action::RecordVisit {
+            profile: ardia_state::ProfileId::default_profile(),
+            url: format!("https://docs.example.com/react-{n}"),
+            title: format!("React guide {n}"),
+            favicon: None,
+        });
     }
+}
+
+fn browser_with_react_guides(cx: &mut TestAppContext) -> Browser {
+    let browser = Browser::open_with(cx, |host| {
+        visit_react_guides(host);
+        host.set_hook_providers(vec![hook("Notes", Some("nt"), false)]);
+    });
     browser.keys(cx, "cmd-l");
     browser
 }
 
+fn page_rows(rows: &[Suggestion]) -> usize {
+    rows.iter()
+        .filter(|row| matches!(row, Suggestion::Page { .. }))
+        .count()
+}
+
 fn listed_rows(browser: &Browser, cx: &mut TestAppContext) -> (usize, Vec<Suggestion>) {
     let rows = browser.view(cx, |view| view.panel.result.items.clone());
-    let pages = rows
-        .iter()
-        .filter(|row| matches!(row, Suggestion::Page { .. }))
-        .count();
-    (pages, rows)
+    (page_rows(&rows), rows)
 }
 
 #[gpui::test]
@@ -644,7 +648,7 @@ fn pages_held_back_come_in_after_a_second_without_an_answer(cx: &mut TestAppCont
     let browser = browser_with_react_guides(cx);
     browser.typed(cx, "react");
     let ask = last_engine_ask(&browser, cx);
-    let hold = crate::omnibox::provider_queries::LONGEST_HOLD_MS;
+    let hold = crate::omnibox::provider_queries::REMOTE_GIVE_UP_MS;
     let pass = |cx: &mut TestAppContext, ms| {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(ms));
@@ -661,6 +665,84 @@ fn pages_held_back_come_in_after_a_second_without_an_answer(cx: &mut TestAppCont
         ["react hooks"],
         "a late answer still counts"
     );
+}
+
+#[gpui::test]
+fn leaving_a_scope_holds_no_pages_back_when_nothing_is_asked(cx: &mut TestAppContext) {
+    let browser = browser_with_react_guides(cx);
+    browser.typed(cx, "react");
+    assert_eq!(listed_rows(&browser, cx).0, 3);
+    browser.keys(cx, "cmd-a");
+    browser.typed(cx, "nt");
+    browser.typed(cx, " ");
+    browser.typed(cx, "react");
+    let scoped = browser.view(cx, |view| view.panel.scope.is_some());
+    assert!(scoped);
+    browser.keys(cx, "escape");
+    let (scoped, typed) = browser.update(cx, |view, _, cx| {
+        let typed = view.panel.input.read(cx).text().to_owned();
+        (view.panel.scope.is_some(), typed)
+    });
+    assert_eq!((scoped, typed.as_str()), (false, "react"));
+    let (pages, rows) = listed_rows(&browser, cx);
+    assert!(pages > 3, "{rows:?}");
+}
+
+#[gpui::test]
+fn an_empty_split_pane_lists_every_page_because_it_never_asks_the_engine(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, visit_react_guides);
+    browser.act(
+        cx,
+        Action::OpenSplitPane {
+            window: browser.window.clone(),
+            side: ardia_state::splits::SplitSide::Right,
+            url: None,
+        },
+    );
+    browser.redraw(cx);
+    let empty = browser.active();
+    browser.typed(cx, "react");
+    let rows = browser.view(cx, |view| {
+        view.split_empty
+            .panes
+            .get(&empty)
+            .map(|pane| pane.panel.result.items.clone())
+            .expect("the empty pane")
+    });
+    assert!(page_rows(&rows) > 3, "{rows:?}");
+}
+
+#[gpui::test]
+fn little_ardia_lists_every_page_because_it_never_asks_the_engine(cx: &mut TestAppContext) {
+    cx.update(crate::bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    visit_react_guides(&host);
+    let id = host
+        .open_window(WindowKind::LittleArdia, Some("https://news.example/story"))
+        .expect("a little window");
+    let shared: Arc<dyn UiHost> = host;
+    let handle = cx
+        .update(|cx| {
+            open_little_ardia_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: id.clone(),
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("little ardia opens")
+        .downcast::<crate::little_ardia::LittleArdiaWindowView>()
+        .expect("a little ardia window");
+    handle.with_view(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
+    cx.run_until_parked();
+    cx.simulate_input(handle.into(), "react");
+    cx.run_until_parked();
+    let rows = handle.read_view(cx, |view, _| view.panel().result.items.clone());
+    assert!(page_rows(&rows) > 3, "{rows:?}");
 }
 
 #[gpui::test]

@@ -8,19 +8,14 @@ use futures::FutureExt as _;
 use gpui::{Context, Window};
 
 use crate::host::UiHost;
+use crate::omnibox::engine_reply::EngineReply;
 use crate::omnibox::hero::{HOOK_PROVIDER_PREFIX, PROVIDER_DEADLINE_MS};
 use crate::omnibox::{
     ActiveProvider, CommandPanel, ProviderAnswer, ProviderQuery, active_providers,
 };
 
 pub const REMOTE_DEBOUNCE_MS: u64 = 120;
-pub const LONGEST_HOLD_MS: u64 = 1_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum EngineReply {
-    Expected,
-    Missing,
-}
+pub const REMOTE_GIVE_UP_MS: u64 = 1_000;
 
 pub fn discover_providers(
     host: &dyn UiHost,
@@ -52,6 +47,11 @@ pub struct RemoteAsk {
 }
 
 impl CommandPanel {
+    pub fn asking_the_engine(mut self) -> Self {
+        self.engine_reply = EngineReply::NotDue;
+        self
+    }
+
     pub(crate) fn begin_remote(
         &mut self,
         state: &BrowserState,
@@ -69,7 +69,7 @@ impl CommandPanel {
 
     pub(super) fn engine_rows(&self, state: &BrowserState, window: &WindowId) -> RemoteRows {
         let awaited = self.scope.is_none()
-            && self.engine_reply == EngineReply::Expected
+            && self.engine_reply.is_due(&self.remote_key())
             && !self.remote_fits_typed()
             && self.remote_request(state, window).is_some();
         if awaited {
@@ -106,7 +106,7 @@ pub fn query_engine<V: 'static>(
         let reply = host.search_suggestions(ask.profile.clone(), ask.request.clone());
         let hold = cx
             .background_executor()
-            .timer(std::time::Duration::from_millis(LONGEST_HOLD_MS));
+            .timer(std::time::Duration::from_millis(REMOTE_GIVE_UP_MS));
         let reply = match futures::future::select(reply, hold).await {
             futures::future::Either::Left((reply, _)) => reply,
             futures::future::Either::Right(((), reply)) if !holds_pages_back => reply.await,
