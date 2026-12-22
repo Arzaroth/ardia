@@ -576,7 +576,7 @@ impl LittleArdiaWindowView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Changed { deleting } => {
+            InputEvent::Changed { edit } => {
                 let state = Arc::clone(&self.state);
                 self.panel.providers = crate::omnibox::provider_queries::discover_providers(
                     self.host.as_ref(),
@@ -586,7 +586,7 @@ impl LittleArdiaWindowView {
                 self.panel.refresh(
                     &state,
                     &self.window_id,
-                    *deleting,
+                    *edit,
                     ardia_state::store::now_ms(),
                     cx,
                 );
@@ -1621,6 +1621,7 @@ impl LittleArdiaWindowView {
                 let card = crate::popovers::extensions::extension_popup(
                     &chrome,
                     &popup,
+                    crate::site::seat::PanelColumn::whole(chrome.layout.page()),
                     width,
                     window.scale_factor(),
                     body,

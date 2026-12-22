@@ -37,6 +37,9 @@ impl BrowserWindowView {
                 };
                 if chrome_took_keys {
                     ardia_telemetry::counts::count("page_focus_requests_dropped_for_chrome");
+                    if let Some(view) = &viewless {
+                        let _ = view.update(cx, |view, _| view.owe_dropped_page_focus(&tab));
+                    }
                     return;
                 }
                 if !page_may_take_keys(window) {
