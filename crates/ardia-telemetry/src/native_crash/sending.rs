@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use super::runs::Runs;
 use crate::consent::still_valid;
 
 use super::{
@@ -16,7 +17,7 @@ pub fn report_new(
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
     let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
-    let mut reports = read_since(dir, since, owner);
+    let mut reports = read_since(dir, since, owner, &Runs::of(client.data_dir()));
     layout::restore(client, &mut reports, consent);
     let outgoing: Vec<Outgoing> = reports
         .iter()

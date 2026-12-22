@@ -860,10 +860,12 @@ fn a_layout_exception_without_asi_reaches_the_native_crash_upload_after_restart(
     let header = json!({"bundleID": owner.bundle_id});
     let body = json!({
         "procPath": owner.executable, "pid": std::process::id(),
+        "procLaunch": "2026-12-22 00:47:48.8769 +0000",
         "exception": {"type": "EXC_BREAKPOINT", "signal": "SIGTRAP"},
         "lastExceptionBacktrace": [{"imageIndex":0, "imageOffset": 42}]
     });
     std::fs::write(&report, format!("{header}\n{body}")).unwrap();
+    ardia_telemetry::native_crash::note_run(dir.path(), std::process::id(), 1_797_900_468_876);
     let at = Duration::from_millis(saved["at"].as_u64().unwrap());
     std::fs::File::options()
         .write(true)
@@ -1134,5 +1136,68 @@ fn progress_in_one_crash_folder_never_counts_for_another() {
     assert_eq!((report("one"), report("two")), (0, 0));
     crash("two", "later.dmp", 6_000);
     assert_eq!((report("one"), report("two")), (0, 1));
+    stop();
+}
+
+#[test]
+fn on_a_mac_no_copy_sends_the_crash_of_another_copy_of_the_same_app() {
+    use ardia_telemetry::native_crash::{Owner, note_run, report_new};
+
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    let (everyday, reports) = (dir.path().join("everyday"), dir.path().join("reports"));
+    let second = dir.path().join("second");
+    for folder in [&everyday, &second, &reports] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let owner = Owner {
+        executable: "/Applications/Ardia.app/Contents/MacOS/Ardia".into(),
+        bundle: "/Applications/Ardia.app".into(),
+        bundle_id: "com.ardia.browser".into(),
+        helpers: vec![("Ardia Helper (Renderer)".into(), None)],
+        ..Owner::default()
+    };
+    let started = 1_797_900_468_876;
+    note_run(&everyday, 41_140, started);
+    note_run(&second, 35_557, started);
+    let page = "/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework/Versions/1/Helpers/Ardia Helper (Renderer).app/Contents/MacOS/Ardia Helper (Renderer)";
+    let crash = |name: &str, path: &str, pid: u32, parent: u32| {
+        let body = json!({
+            "procPath": path, "pid": pid, "parentPid": parent,
+            "procLaunch": "2026-12-22 00:47:48.8769 +0000",
+            "exception": {"type": "EXC_BAD_ACCESS", "signal": "SIGSEGV"},
+        });
+        std::fs::write(reports.join(name), format!("{{}}\n{body}")).unwrap();
+    };
+    sharing_doc(&everyday, true);
+    let poster = Capture::new(200);
+    start(&everyday, poster.clone());
+    let client = ardia_telemetry::client().unwrap();
+    let report = || {
+        let consent = ardia_telemetry::consent_now();
+        report_new(&client, &owner, &reports, consent.as_ref(), &|_| Map::new())
+    };
+    crash("Ardia-second.ips", &owner.executable, 35_557, 1);
+    crash("Ardia Helper (Renderer)-second.ips", page, 35_600, 35_557);
+    assert_eq!(report(), 0, "the second copy's browser and page crashes");
+    ardia_telemetry::flush();
+    assert!(exceptions(&poster).is_empty());
+    for n in 0..8 {
+        crash(
+            &format!("Ardia-second-{n}.ips"),
+            &owner.executable,
+            35_557,
+            1,
+        );
+    }
+    crash("Ardia-own.ips", &owner.executable, 41_140, 1);
+    crash("Ardia Helper (Renderer)-own.ips", page, 41_200, 41_140);
+    assert_eq!(
+        report(),
+        2,
+        "our own browser and page crashes, and only those"
+    );
+    assert_eq!(report(), 0);
+    assert!(flush_until_sent(&poster, &["$exception"]));
     stop();
 }

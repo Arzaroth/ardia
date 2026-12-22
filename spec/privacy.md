@@ -104,8 +104,10 @@ never sends the everyday app's crashes, and the everyday app never sends that la
   own profile (`crashesStayInProfile`). With an older engine it reads nothing, because a launch given both
   `ARDIA_DATA_DIR` and another profile's `--user-data-dir` left its crashes in that other profile (#13317). It also
   reads nothing when `BREAKPAD_DUMP_LOCATION` sends dumps elsewhere.
-- **macOS** keeps every copy's crash reports in one folder for the user, so there a report is matched to the app by its
-  path and version, which can't tell two running copies apart (#13316).
+- **macOS** keeps every copy's crash reports in one folder for the user. So each launch notes its process ID and start
+  time in its own data folder (`telemetry-runs`, the last 64, never sent), and a report is read only when it names one
+  of them: the browser by its own ID and start time, any other process by the browser that started it. A copied data
+  folder claims none of the original's.
 
 A crash from while sharing was off is never sent, then or later. What's sent is the module and offset of each frame, the
 signal or exception code, the kind of process, its uptime, version and build IDs: never the report itself, memory,

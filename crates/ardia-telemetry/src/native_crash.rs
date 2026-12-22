@@ -2,10 +2,12 @@ pub mod dump_folder;
 mod dump_scan;
 mod layout;
 pub mod minidump;
+mod runs;
 mod sending;
 
 pub use dump_scan::report_new_dumps;
 pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
+pub use runs::note_run;
 pub use sending::report_new;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -50,6 +52,8 @@ pub const THIRD_PARTY_IMAGE: &str = "third party";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
     pub pid: Option<u64>,
+    pub parent: Option<u64>,
+    pub launched: Option<f64>,
     pub time: f64,
     pub file_time: f64,
     pub process: String,
@@ -922,6 +926,8 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
     let captured = report_time(body.get("captureTime"));
     Some(Report {
         pid: body["pid"].as_u64(),
+        parent: body["parentPid"].as_u64(),
+        launched: report_time_exact(body.get("procLaunch")),
         time: report_time_exact(body.get("captureTime")).unwrap_or(modified_ms),
         file_time: modified_ms,
         process: process.to_owned(),
@@ -963,7 +969,7 @@ pub fn reports_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/DiagnosticReports"))
 }
 
-pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
+fn read_since(dir: &Path, since: f64, owner: &Owner, runs: &runs::Runs) -> Vec<Report> {
     let executable_name = owner.executable.rsplit('/').next().unwrap_or("").to_owned();
     let prefixes: Vec<String> = std::iter::once(executable_name)
         .chain(owner.helpers.iter().map(|(n, _)| n.clone()))
@@ -993,6 +999,7 @@ pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
                 return None;
             }
             parse(&std::fs::read(entry.path()).ok()?, owner, modified)
+                .filter(|report| runs.own(report))
         })
         .collect();
     reports.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));

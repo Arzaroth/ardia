@@ -71,6 +71,12 @@ pub fn crash_database(os: OsKind, profile: &Path, dump_location: Option<&Path>) 
     }
 }
 
+pub fn note_this_run(data_dir: &Path) {
+    if let Some(started) = super::process_start_ms() {
+        native_crash::note_run(data_dir, std::process::id(), started);
+    }
+}
+
 pub fn report_native_crashes() {
     let Some(client) = ardia_telemetry::client() else {
         return;
