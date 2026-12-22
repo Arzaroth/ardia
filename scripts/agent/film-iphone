@@ -228,7 +228,7 @@ def on_runner(options):
         xcode = max(pathlib.Path("/Applications").glob("Xcode_27*.app"), key=lambda path: [int(part) for part in re.findall(r"\d+", path.name)], default=None)
         if not xcode:
             raise RuntimeError("the runner has no Xcode 27")
-        os.environ.update(DEVELOPER_DIR=str(xcode / "Contents/Developer"), PATH=f"{pathlib.Path.home() / '.cargo/bin'}:{os.environ['PATH']}", ARDIA_MOBILE_PREBUILT="1", CARGO_TARGET_DIR=str(ROOT / "target"))
+        os.environ.update(DEVELOPER_DIR=str(xcode / "Contents/Developer"), ARDIA_MOBILE_PREBUILT="1", CARGO_TARGET_DIR=str(ROOT / "target"))
         work = pathlib.Path(os.environ["RUNNER_TEMP"]) / "film-iphone"
         work.mkdir()
         source, device = STEPS_SOURCE.read_text(), pick_simulator()
