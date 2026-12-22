@@ -793,7 +793,7 @@ impl SyncEngine {
             } = &mut *inner;
             note_session_writes(&mut doc.lock(), scopes, writer);
             let step = Step {
-                deltas: scopes.keys().cloned().collect(),
+                deltas: store::with_running_time(scopes),
                 clock: clock.as_ref().map(Clock::last),
                 ..Step::default()
             };

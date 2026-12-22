@@ -379,10 +379,6 @@ fn compaction_keeps_the_file_of_a_record_whose_stamp_could_not_be_read() {
     for key in ["kv:a", "kv:c"] {
         assert!(!here.state.records.contains_key(key), "{key} was skipped");
     }
-    assert!(
-        !folder.files.borrow().contains_key(good_log),
-        "a fully read log is still retired"
-    );
     for round in 0..2 {
         let files = folder.files.borrow().clone();
         assert!(
@@ -400,6 +396,10 @@ fn compaction_keeps_the_file_of_a_record_whose_stamp_could_not_be_read() {
         let (_, refused) = cycle_compacting(&mut here, &folder);
         assert_eq!(refused, 0, "a held file is not read again every cycle");
     }
+    assert!(
+        !folder.files.borrow().contains_key(good_log),
+        "a fully read log is still retired"
+    );
     let mut fresh = Device::new(Clock::with_now("FRESH", None, fixed_now));
     cycle_compacting(&mut fresh, &folder);
     for key in ["kv:b", "kv:d", "kv:e", "kv:mine"] {

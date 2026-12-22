@@ -1,7 +1,8 @@
 use ardia_sync_merge::scope::{covered, is_applied};
 use ardia_sync_merge::{
-    Clock, IndexMap, Listing, Millis, Op, ScopeOptions, ScopeState, SnapshotFile, SyncFile,
-    SyncRecord, Transport, TransportError, compact, flush, hlc_wall, parse_sync_file, pull,
+    Clock, FileMeta, IndexMap, Listing, Millis, Op, ScopeOptions, ScopeState, SnapshotFile,
+    SyncFile, SyncRecord, Transport, TransportError, compact, flush, hlc_wall, parse_sync_file,
+    pull,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -18,7 +19,7 @@ const CLOCK_JUMP: u16 = 48;
 const LOG_AGE: Millis = 2 * HOUR;
 const MINUTE: Millis = 60_000;
 const UPLOAD_MINUTES: u8 = 2;
-const RUN_MINUTES: u8 = 2;
+const RUN_MINUTES: u8 = 1;
 const SCOPE: &str = "profile";
 const JOINER: &str = "late joiner";
 const MOST_SNAPSHOTS: usize = 2;
@@ -50,6 +51,7 @@ enum Listings {
 
 struct Bounds {
     devices: &'static [&'static str],
+    older: &'static [&'static str],
     writes: &'static [(&'static str, Option<&'static str>)],
     crashes: u8,
     listings: Listings,
@@ -249,6 +251,20 @@ fn check_folder(live: &[Rc<File>], all: &[Rc<File>]) -> Result<(), String> {
     Ok(())
 }
 
+fn removed_by_older(state: &mut ScopeState, wrote: FileId) -> Vec<FileId> {
+    let own = state.vv.clone();
+    let wrote = name(wrote);
+    let covers = |file: &FileMeta| match (&file.vv, file.s) {
+        (Some(vv), _) => vv.iter().all(|(d, s)| covered(&own, (d, *s))),
+        (None, seq) => covered(&own, (&file.d, seq.unwrap())),
+    };
+    let (gone, kept): (IndexMap<_, _>, IndexMap<_, _>) = std::mem::take(&mut state.files)
+        .into_iter()
+        .partition(|(id, file)| *id != wrote && covers(file));
+    state.files = kept;
+    gone.keys().map(|id| id.parse().unwrap()).collect()
+}
+
 struct Walk {
     bounds: Bounds,
     folder: Folder,
@@ -323,6 +339,9 @@ impl Walk {
                 let wrote = compact(state, &self.folder, SCOPE, device, now, &mut options, true);
                 assert_eq!(wrote, Ok(true));
                 peer.removing = self.folder.removed.take();
+                if self.bounds.older.contains(&device) {
+                    peer.removing = removed_by_older(state, self.folder.wrote.get().unwrap());
+                }
             }
             Step::Run | Step::Sleep => {
                 let gaps = if key.2 == Step::Sleep {
@@ -336,6 +355,7 @@ impl Walk {
                         compact(state, &self.folder, SCOPE, device, now, &mut options, false);
                     assert_eq!(wrote, Ok(false));
                 }
+                state.keep_running_time();
                 peer.removing = self.folder.removed.take();
             }
             Step::RemoveOne => {
@@ -450,10 +470,12 @@ impl Walk {
                 let done = self.take(id, time, Step::Snapshot(world.snapshots))?;
                 let kept = self.peers[done.0].state.records.len();
                 self.reach("deletion forgotten", kept < peer.state.records.len());
+                let at_once = self.bounds.older.contains(&device);
                 let wrote = |mut next: World| {
                     next.snapshots += 1;
                     next.uploading.push((i, done.1.unwrap(), 0));
                     next.uploading.sort_unstable();
+                    next.uploaded(i, |_, _| at_once);
                     next
                 };
                 out.push((self.label, wrote(world.with(i, done.0))));
@@ -467,6 +489,10 @@ impl Walk {
                 let mut next = world.clone();
                 next.uploaded(i, |id, _| id == file);
                 out.push(((device, "finishes uploading a snapshot"), next));
+            }
+
+            if self.bounds.older.contains(&device) {
+                continue;
             }
 
             self.label = (device, "sleeps");
@@ -567,6 +593,7 @@ fn two_keys_survive_old_listings_and_a_crash() {
     walk(
         Bounds {
             devices: &["A", "B"],
+            older: &[],
             writes: &[("k", Some("one")), ("j", Some("one"))],
             crashes: 1,
             listings: Listings::WithRemoved,
@@ -590,6 +617,7 @@ fn a_clock_that_jumps_both_ways_removes_nothing_early() {
     walk(
         Bounds {
             devices: &["A", "B"],
+            older: &[],
             writes: &[("k", Some("one")), ("j", Some("one"))],
             crashes: 0,
             listings: Listings::Whole,
@@ -605,6 +633,7 @@ fn a_deletion_holds_through_a_crash_and_past_its_age_limit() {
     walk(
         Bounds {
             devices: &["A", "B"],
+            older: &[],
             writes: &[("k", Some("one")), ("k", None)],
             crashes: 1,
             listings: Listings::Partial,
@@ -620,6 +649,7 @@ fn a_key_added_again_after_its_deletion_survives() {
     walk(
         Bounds {
             devices: &["A", "B"],
+            older: &[],
             writes: &[("k", Some("one")), ("k", None), ("k", Some("two"))],
             crashes: 0,
             listings: Listings::Whole,
@@ -635,6 +665,7 @@ fn three_devices_keep_a_deletion() {
     walk(
         Bounds {
             devices: &["A", "B", "C"],
+            older: &[],
             writes: &[("k", Some("one")), ("k", None)],
             crashes: 0,
             listings: Listings::Whole,
@@ -642,5 +673,21 @@ fn three_devices_keep_a_deletion() {
             clock_jumps: false,
         },
         &["stale reader returns", "two devices remove at once"],
+    );
+}
+
+#[test]
+fn an_older_version_beside_it_loses_nothing() {
+    walk(
+        Bounds {
+            devices: &["A", "B", "older"],
+            older: &["older"],
+            writes: &[("k", Some("one"))],
+            crashes: 0,
+            listings: Listings::Partial,
+            deletions_expire: false,
+            clock_jumps: false,
+        },
+        &["log removed", "snapshot removed", "two equal snapshots"],
     );
 }

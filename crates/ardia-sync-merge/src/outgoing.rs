@@ -392,6 +392,7 @@ fn finish_outgoing(
                 vv: None,
                 at: file.at,
                 b: Some(bytes),
+                ran: None,
             },
         );
     }

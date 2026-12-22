@@ -30,6 +30,10 @@ fn lenient_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::E
     Ok(count_of(&value).unwrap_or(0))
 }
 
+fn readable_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    Ok(count_of(&Value::deserialize(deserializer)?))
+}
+
 fn count_of(value: &Value) -> Option<u64> {
     let n = value.as_f64()?;
     (n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_991.0)
@@ -97,6 +101,12 @@ pub struct FileMeta {
     pub at: Millis,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_count"
+    )]
+    pub ran: Option<u64>,
 }
 
 #[derive(Default)]
@@ -130,6 +140,7 @@ pub struct ScopeRuntime {
     rebases_finished: u64,
     stamps_refused: u64,
     retry_at: HashMap<String, Millis>,
+    pub(crate) running: super::tidy::RunningTime,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -1520,6 +1531,7 @@ pub fn note_file_health(
                     vv: None,
                     at: now,
                     b: None,
+                    ran: None,
                 },
             );
             state.damaged.shift_remove(id);
@@ -1633,6 +1645,7 @@ pub fn pull(
                         vv: Some(snapshot.vv.clone()),
                         at: snapshot.at,
                         b: Some(*b),
+                        ran: None,
                     },
                 );
             }
@@ -1651,6 +1664,7 @@ pub fn pull(
                         vv: None,
                         at: log.at,
                         b: Some(*b),
+                        ran: None,
                     },
                 );
             }
@@ -1685,7 +1699,7 @@ pub fn pull(
     Ok(changed)
 }
 
-fn dominates(vv: &BTreeMap<String, u64>, other: &BTreeMap<String, u64>) -> bool {
+pub(crate) fn dominates(vv: &BTreeMap<String, u64>, other: &BTreeMap<String, u64>) -> bool {
     other
         .iter()
         .all(|(d, s)| vv.get(d).copied().unwrap_or(0) >= *s)
@@ -1705,48 +1719,6 @@ pub fn newest_snapshot<'a>(
         }
     }
     newest
-}
-
-pub fn retired_by(
-    files: &IndexMap<String, FileMeta>,
-    snapshot_id: &str,
-    vv: &BTreeMap<String, u64>,
-    now: Millis,
-    prune_grace: Millis,
-    with_snapshots: bool,
-) -> Vec<String> {
-    files
-        .iter()
-        .filter(|(id, f)| {
-            if id.as_str() == snapshot_id || now.saturating_sub(f.at) < prune_grace {
-                return false;
-            }
-            match f.k {
-                FileKind::Log => covered(vv, (&f.d, f.s.unwrap_or(u64::MAX))),
-                FileKind::Snapshot => {
-                    with_snapshots && dominates(vv, f.vv.as_ref().unwrap_or(&BTreeMap::new()))
-                }
-                FileKind::Bad => false,
-            }
-        })
-        .map(|(id, _)| id.clone())
-        .collect()
-}
-
-fn prune(
-    state: &mut ScopeState,
-    transport: &dyn Transport,
-    scope: &str,
-    ids: Vec<String>,
-) -> Result<(), TransportError> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    transport.remove(scope, &ids)?;
-    for id in ids {
-        state.files.shift_remove(&id);
-    }
-    Ok(())
 }
 
 pub fn compaction_due(state: &ScopeState, now: Millis, options: &ScopeOptions) -> bool {
@@ -1789,18 +1761,8 @@ pub fn compact(
     options: &mut ScopeOptions,
     force: bool,
 ) -> Result<bool, TransportError> {
+    super::tidy::tidy(state, transport, scope, device, options);
     if !force && !compaction_due(state, now, options) {
-        if let Some((id, own)) = newest_snapshot(&state.files, Some(device)) {
-            let ids = retired_by(
-                &state.files,
-                id,
-                own.vv.as_ref().unwrap_or(&BTreeMap::new()),
-                now,
-                options.prune_grace,
-                false,
-            );
-            let _ = prune(state, transport, scope, ids);
-        }
         return Ok(false);
     }
     flush(state, transport, scope, device, &|| now, options)?;
@@ -1857,19 +1819,19 @@ pub fn compact(
         }
     }
     state.files.insert(
-        id.clone(),
+        id,
         FileMeta {
             d: device.to_owned(),
             k: FileKind::Snapshot,
             s: None,
-            vv: Some(vv.clone()),
+            vv: Some(vv),
             at: now,
             b: Some(utf16_len(&payload)),
+            ran: None,
         },
     );
     state.snapshot_at = now;
-    let ids = retired_by(&state.files, &id, &vv, now, options.prune_grace, true);
-    prune(state, transport, scope, ids)?;
+    state.runtime.running.start_from((options.monotonic)());
     Ok(true)
 }
 
@@ -2231,6 +2193,9 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         ));
     }
     let compacted = compact(state, transport, scope, device, now(), &mut options, false)?;
+    if compacted || published > 0 || !changed.is_empty() {
+        state.keep_running_time();
+    }
     let snapshot_bytes = if compacted {
         newest_snapshot(&state.files, Some(device))
             .and_then(|(_, f)| f.b)
@@ -2281,6 +2246,7 @@ mod rest_value_tests {
                 vv: None,
                 at: 200,
                 b: Some(256),
+                ran: None,
             },
         );
         state.damaged.insert("bad".into(), 300);

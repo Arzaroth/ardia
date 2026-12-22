@@ -70,29 +70,6 @@ fn scope_ages_at_clock_extremes() {
                 1,
             );
             assert_eq!(state.files.contains_key("d"), age > 1);
-            state.files.insert(
-                "log".into(),
-                FileMeta {
-                    d: "d".into(),
-                    k: FileKind::Log,
-                    s: Some(1),
-                    vv: None,
-                    at,
-                    b: None,
-                },
-            );
-            assert_eq!(
-                !retired_by(
-                    &state.files,
-                    "s",
-                    &BTreeMap::from([("d".into(), 1)]),
-                    now,
-                    1,
-                    false
-                )
-                .is_empty(),
-                age >= 1
-            );
         }
     }
 }

@@ -9,6 +9,7 @@ pub mod order;
 mod outgoing;
 mod rest;
 pub mod scope;
+mod tidy;
 
 pub use ardia_sync_core as sync_core;
 pub use canon::{canonical, js_json};

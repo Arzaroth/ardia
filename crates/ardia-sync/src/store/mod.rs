@@ -20,7 +20,7 @@ pub use durable::{Durable, RealFs, write_atomic};
 pub use effects::{EffectOutcome, Outside};
 pub use model::{
     CommitError, Effect, EffectId, Entry, Generation, Head, HeadId, Listed, OpenError, Owed,
-    Scopes, SetupId, Sgen, Txn, new_setup, new_sgen,
+    Scopes, SetupId, Sgen, Txn, new_setup, new_sgen, with_running_time,
 };
 pub use writer::{SyncStore, read_head_doc, store_root};
 

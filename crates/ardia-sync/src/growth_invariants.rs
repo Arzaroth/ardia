@@ -15,10 +15,12 @@ use ardia_state::sync_api::SyncState;
 use ardia_state::sync_engine::apply_batches::{ApplyBatch, NATIVE_SAVE_MS, Step, chunks_of};
 use ardia_state::sync_engine::scope::{
     Adapter, ApplyRecords, ExtractContext, Extraction, ScopeOptions, ScopeState, SyncRecord,
-    SyncScopeArgs, sync_scope,
+    SyncScopeArgs, log_payload, sync_scope,
 };
 use ardia_state::sync_engine::sync_core::SyncKeys;
-use ardia_state::sync_engine::{Clock, IndexMap, IndexSet, canonical};
+use ardia_state::sync_engine::{
+    Clock, FileKind, IndexMap, IndexSet, LogFile, Op, Transport, canonical, format_hlc,
+};
 use ardia_state::{BookmarkId, BrowserState, BrowserStore, ProfileId};
 use base64::Engine;
 use parking_lot::Mutex;
@@ -2344,4 +2346,69 @@ fn growth_bound_invariant_catches_single_duplicate_batch_per_cycle() {
         invariants::next_snapshot_len_of(&head).unwrap()
             >= invariants::snapshot_len_of(&head).unwrap()
     );
+}
+
+#[test]
+fn a_snapshots_running_time_is_saved_with_other_changes_and_at_quit_but_never_alone() {
+    reset_monotonic();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_string_lossy().into_owned();
+    let a = node("Count A");
+    a.engine.turn_on(&path).unwrap();
+    install_fake(&a.engine, a.fake.clone());
+    let saves_in = |cycles: usize| {
+        let before = head_of(&a.engine).id.n;
+        for _ in 0..cycles {
+            advance_monotonic(15_000.0);
+            a.engine.run_cycle_now(false, false);
+        }
+        head_of(&a.engine).id.n - before
+    };
+    let device = a.engine.doc.lock().device_id.clone().unwrap();
+    let saved = |engine: &SyncEngine| {
+        let head = head_of(engine);
+        let mut files = head.scopes[APP_SCOPE].files.values();
+        let own = files.find(|file| file.k == FileKind::Snapshot && file.d == device);
+        own.expect("its own snapshot").ran.unwrap_or(0)
+    };
+    saves_in(4);
+    let quiet = saves_in(8);
+
+    let vault = a.engine.vault(&path).unwrap();
+    super::reseed_one(&mut a.engine.inner.lock(), APP_SCOPE, &vault, &device).unwrap();
+    saves_in(4);
+    let before = saved(&a.engine);
+    assert_eq!(saves_in(8), quiet, "counting time saved the state");
+    assert_eq!(saved(&a.engine), before);
+
+    let other = log_payload(&LogFile {
+        v: 1,
+        kind: "log".into(),
+        device: "other".into(),
+        seq: 1,
+        at: 1_795_000_000_000,
+        ops: vec![Op {
+            k: "later:k".into(),
+            h: format_hlc(1_795_000_000_000, 0, "other"),
+            v: json!(1),
+        }],
+    });
+    vault.write(APP_SCOPE, &other).unwrap();
+    saves_in(1);
+    let with_a_change = saved(&a.engine);
+    assert!(with_a_change >= before + 8 * 15_000);
+
+    saves_in(3);
+    assert_eq!(saved(&a.engine), with_a_change);
+    a.engine.shutdown();
+    let (again, _) = reopen_node(
+        a.dir.path(),
+        a.store.clone(),
+        a.data.clone(),
+        "Count A",
+        "launch-2",
+        &[],
+        &[],
+    );
+    assert!(saved(&again) >= with_a_change + 3 * 15_000);
 }

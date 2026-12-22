@@ -381,6 +381,7 @@ mod tests {
                 vv: None,
                 at: 1,
                 b: None,
+                ran: None,
             },
         );
         scopes.insert("app".into(), state);

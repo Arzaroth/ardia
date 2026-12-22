@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub type Scopes = ardia_state::sync_engine::IndexMap<String, ScopeState>;
+
+pub fn with_running_time(scopes: &mut Scopes) -> Vec<String> {
+    let kept = scopes.iter_mut().map(|(name, state)| {
+        state.keep_running_time();
+        name.clone()
+    });
+    kept.collect()
+}
 pub type SetupId = String;
 pub type Sgen = String;
 pub type EffectId = String;
