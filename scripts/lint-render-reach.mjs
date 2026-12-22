@@ -4,11 +4,15 @@
 // waits, block_on, sleeps) that main-thread code reaches through calls into any crate under crates/. Main-thread code
 // is render bodies, window-open paths, functions taking &mut App, &mut Window or &mut Context<..>, every method of the
 // UiHost (coordinator/ui_host.rs) and every AppCoordinator method that isn't only called from background closures.
-// Accepted calls live in tools/lint-rules/reach-allow.txt as "<file>::<function> <calls> <reason>", where <calls> is
-// every blocking call in that function, such as "metadata+read_dir*2". On a full scan the list has to match exactly:
-// a new call fails, and so does an entry or a call that is gone, so the list only shrinks.
+// A call to one of the shared file, state and secret helpers (sharedHelpers below) counts as a blocking call itself, so
+// it is reported in the function that uses the helper and never inside the helper.
+// Accepted calls live in tools/lint-rules/reach-allow.txt as "<file>::<function> from <caller> <calls> <reason>", one
+// line per direct caller. <caller> is a function in the same file, "<file>::<function>" elsewhere, or "main" for a
+// function that is itself main-thread code. <calls> is every blocking call in the function, such as
+// "metadata+read_dir*2". On a full scan the list has to match exactly: a new call or caller fails, and so does one that
+// is gone, so the list only shrinks.
 // --depth N stops after N calls; the default follows every call. --from FUNCTION starts from the functions with that
-// name instead and reports everything they reach, accepted or not.
+// name instead and reports everything they reach, inside the shared helpers too, accepted or not.
 
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -23,6 +27,8 @@ const rootName = /^(render|render_root|open_(\w+_)?window(_\w+)?)$/;
 const uiParameter = /^&\s*(?:'\w+\s+)?(?:mut\s+)?(?:gpui::)?(?:App|Window|Context<.*>)$/s;
 const hostImplementation = "crates/ardia-app/src/coordinator/ui_host.rs";
 const mainThreadType = "crates/ardia-app#AppCoordinator";
+const sharedHelpers =
+  /^crates\/(ardia-fs\/src|ardia-state\/src\/persistence|ardia-sync\/src\/store\/durable|ardia-app\/src\/(state_files|private_folder|secrets|os_secrets|spawn|plugins\/(secrets|folders|os_fs)))[/.]/;
 const maxCandidates = 4;
 const standardMethods = new Set(
   "all any append apply as_bytes as_mut as_ref as_str borrow borrow_mut build bytes call chars clear clone close cloned collect contains contains_key copied count default drain drop entry enter eq err exists expect extend filter find finish first flush fmt from get get_mut get_or_init hash id insert into is_empty is_file is_dir is_none is_some iter iter_mut join key keys kill last len load lock map metadata name new next notify ok open output parse path pop position push read recv remove replace reset resize retain run seek send set size sort spawn split start state status stop store swap sync take text then title to_string trim try_lock update url value values wait wake with write".split(" "),
@@ -67,7 +73,7 @@ async function scan(paths) {
     const rule = ruleField.exec(line)?.[1];
     if (file === undefined || rule === undefined) continue;
     total += 1;
-    if (!files.has(file)) files.set(file, { file, call: [], item: [], module: [], background: [], "blocking-site": [], "named-closure": [], "background-call": [] });
+    if (!files.has(file)) files.set(file, { file, call: [], item: [], module: [], background: [], foreground: [], "blocking-site": [], "named-closure": [], "background-call": [] });
     files.get(file)[rule].push({ start: Number(start), end: Number(end), line: Number(row) + 1 });
   }
   const code = await closed;
@@ -447,7 +453,7 @@ class Workspace {
 
   readCalls(entry) {
     entry.background.push(...this.namedBackground(entry));
-    entry.background.sort((a, b) => a.start - b.start);
+    const threads = [...entry.background.map((closure) => ({ ...closure, main: false })), ...entry.foreground.map((closure) => ({ ...closure, main: true }))].sort((a, b) => a.start - b.start);
     entry.call.sort((a, b) => a.start - b.start);
     entry.callByEnd = new Map();
     for (const call of entry.call) {
@@ -456,7 +462,9 @@ class Workspace {
       call.fn = innermost(entry.functions, call.start);
       entry.callByEnd.set(call.end, call);
       if (!call.fn) continue;
-      call.background = innermost(entry.background, call.start) !== null;
+      const around = innermost(threads, call.start);
+      call.background = around !== null && !around.main;
+      call.posted = Boolean(around?.main);
       call.fn.calls.push(call);
       lookup(this.callsByName, call.name, () => []).push(call);
     }
@@ -487,7 +495,11 @@ class Workspace {
     const beside = segments.length === 1 && !imported ? this.firstIn(entry.paths.map((own) => [entry.crate, ...own]), name, true) : [];
     if (beside.length > 0) return beside;
     const path = this.expand(entry, segments);
-    if (/^[A-Z]/.test(path.at(-2) ?? "")) return this.methods([this.typeId(entry, segments.length > 1 ? segments.at(-2) : path.at(-2))], name);
+    if (/^[A-Z]/.test(path.at(-2) ?? "")) {
+      const named = path.length > 2 ? (path[0] === "crate" ? entry.crate : this.crateNamed(path[0])) : null;
+      if (named && this.declared.get(path.at(-2))?.has(named)) return this.methods([`${named}#${path.at(-2)}`], name);
+      return this.methods([this.typeId(entry, segments.length > 1 ? segments.at(-2) : path.at(-2))], name);
+    }
     if (/^(std|core|alloc)$/.test(path[0])) return [];
     const wanted = path.at(-1);
     const inner = path.slice(0, -1);
@@ -674,11 +686,12 @@ class Workspace {
     }
     const types = this.typesOf(fn, ...receiver);
     if (types.length > 0) return this.methods(types.filter(Boolean), name);
-    if (standardMethods.has(name)) return [];
     const open = entry.text.indexOf("(", call.end);
     const count = splitTop(entry.text.slice(open + 1, closeOf(entry.text, open))).length;
     const fitting = this.byName.get(name).filter((target) => target.takesSelf && target.arity === count);
-    return new Set(fitting.map((target) => target.owners[0])).size === 1 ? this.few(fitting) : [];
+    const followed = !standardMethods.has(name) && new Set(fitting.map((target) => target.owners[0])).size === 1 ? this.few(fitting) : [];
+    if (followed.length === 0) call.unknown = fitting;
+    return followed;
   }
 
   onlyInBackground(fn, seen = new Set()) {
@@ -722,7 +735,7 @@ function reallyBlocks(workspace, fn, site, call) {
   const { entry } = fn;
   if (call.background || /^\s*\.await\b/.test(entry.text.slice(site.end, site.end + 40))) return false;
   const receiver = workspace.receiver(call);
-  if (receiver === null) return true;
+  if (receiver === null) return call.name !== "keychain";
   const bound = boundText(fn, entry.text.slice(...receiver).trim(), call.start).replace(/"(?:[^"\\]|\\.)*"/g, '""');
   if (/^is_(file|dir|symlink)$/.test(call.name)) return !/metadata\(|Metadata\b|file_type\(|FileType\b|^(?:[\w.]*\.)?(?:meta|metadata|file_type)\b(?!\()/.test(bound);
   if (/^(status|output)$/.test(call.name)) return /Command|\b(cmd|command)\b/.test(bound);
@@ -731,18 +744,73 @@ function reallyBlocks(workspace, fn, site, call) {
   return /options/i.test(bound) || Boolean(builder && workspace.targets(builder).some((target) => /\bOpenOptions\b/.test(target.returns)));
 }
 
-function blockingSites(workspace, reached) {
-  const groups = new Map();
+function directSites(workspace) {
+  const sites = new Map();
   for (const entry of workspace.entries) {
     for (const site of entry["blocking-site"]) {
       const fn = innermost(entry.functions, site.start);
-      const hit = fn && reached.get(fn.key)?.[0];
-      const call = hit && siteCall(entry, fn, site);
-      if (!call || !reallyBlocks(workspace, fn, site, call)) continue;
-      const chain = [];
-      for (let step = hit, line = fn.line; step; line = step.line, step = step.via) chain.unshift(`${step.fn.name} (${step.fn.file}:${line})`);
-      const text = entry.text.slice(site.start, site.end).split("\n")[0].trim();
-      lookup(groups, `${fn.file}::${fn.name}`, () => []).push({ file: fn.file, line: call.line, call: text, name: call.name, function: fn.name, chain });
+      const call = fn && siteCall(entry, fn, site);
+      if (call && reallyBlocks(workspace, fn, site, call)) lookup(sites, fn, () => []).push({ call, text: entry.text.slice(site.start, site.end) });
+    }
+  }
+  return sites;
+}
+
+function blockingHelpers(workspace, sites) {
+  const helpers = workspace.entries.filter((entry) => sharedHelpers.test(entry.file)).flatMap((entry) => entry.functions);
+  const blocking = new Set(helpers.filter((fn) => sites.has(fn)));
+  for (let before = -1; before !== blocking.size; ) {
+    before = blocking.size;
+    for (const fn of helpers) if ([...workspace.callees(fn).keys()].some((target) => blocking.has(target))) blocking.add(fn);
+  }
+  return blocking;
+}
+
+function helperSites(workspace, fn, helpers) {
+  return fn.calls
+    .filter((call) => !call.background && workspace.targets(call).some((target) => helpers.has(target)))
+    .map((call) => ({ call, text: fn.entry.text.slice(backOver(wordOrColon, fn.entry.text, call.start), closeOf(fn.entry.text, fn.entry.text.indexOf("(", call.end)) + 1) }));
+}
+
+function callersOf(workspace, reached) {
+  const callers = new Map();
+  const note = (target, step, line) => {
+    const name = step.fn.file === target.file ? step.fn.name : `${step.fn.file}::${step.fn.name}`;
+    const known = lookup(callers, target.key, () => new Map());
+    if (!known.has(name)) known.set(name, { step, line });
+  };
+  for (const steps of reached.values()) {
+    for (const step of steps) {
+      if (step.via) note(step.fn, step.via, step.line);
+      else lookup(callers, step.fn.key, () => new Map()).set("main", null);
+      for (const [target, line] of workspace.callees(step.fn)) if ((step.platform & target.entry.platform) !== 0) note(target, step, line);
+    }
+  }
+  return callers;
+}
+
+function chainTo(fn, caller) {
+  const chain = [];
+  let line = fn.line;
+  if (caller) chain.push(`${fn.name} (${fn.file}:${line})`);
+  for (let step = caller ? caller.step : { fn, via: null }, at = caller ? caller.line : line; step; at = step.line, step = step.via) chain.unshift(`${step.fn.name} (${step.fn.file}:${at})`);
+  return chain;
+}
+
+function blockingSites(workspace, reached, insideHelpers) {
+  const groups = new Map();
+  const direct = directSites(workspace);
+  const helpers = insideHelpers ? new Set() : blockingHelpers(workspace, direct);
+  const callers = callersOf(workspace, reached);
+  for (const steps of reached.values()) {
+    const fn = steps[0]?.fn;
+    if (!fn || (!insideHelpers && sharedHelpers.test(fn.file))) continue;
+    const sites = [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers)];
+    if (sites.length === 0) continue;
+    for (const [name, caller] of callers.get(fn.key)) {
+      const chain = chainTo(fn, caller);
+      const found = sites.map(({ call, text }) => ({ file: fn.file, line: call.line, call: text.split("\n")[0].trim(), name: call.name, function: fn.name, caller: name, chain }));
+      lookup(groups, `${fn.file}::${fn.name} from ${name}`, () => []).push(...found);
     }
   }
   return groups;
@@ -762,6 +830,10 @@ function reach(workspace, { depth: limit, from }) {
     for (const fn of entry.functions) {
       const starts = from ? fn.name === from : isMainThread(fn) || (fn.owners[0] === mainThreadType && !workspace.onlyInBackground(fn));
       if (starts) visit(frontier, fn, everyPlatform, null, 0);
+      if (from) continue;
+      for (const call of fn.calls) {
+        if (call.posted) for (const target of workspace.targets(call)) visit(frontier, target, fn.entry.platform, { fn, platform: fn.entry.platform, via: null, line: fn.line }, call.line);
+      }
     }
   }
   for (let depth = 1; depth <= limit && frontier.length > 0; depth += 1) {
@@ -770,6 +842,28 @@ function reach(workspace, { depth: limit, from }) {
     frontier = next;
   }
   return reached;
+}
+
+function ableToBlock(workspace) {
+  const callers = new Map();
+  for (const entry of workspace.entries) {
+    for (const fn of entry.functions) for (const target of workspace.callees(fn).keys()) lookup(callers, target, () => []).push(fn);
+  }
+  const able = new Set(directSites(workspace).keys());
+  for (const fn of able) for (const caller of callers.get(fn) ?? []) able.add(caller);
+  return able;
+}
+
+function skippedCalls(workspace, reached) {
+  const able = ableToBlock(workspace);
+  let skipped = 0;
+  for (const steps of reached.values()) {
+    const fn = steps[0]?.fn;
+    for (const call of fn?.calls ?? []) {
+      if (!call.background && call.unknown?.some((target) => able.has(target) && call.entry.platform & target.entry.platform)) skipped += 1;
+    }
+  }
+  return skipped;
 }
 
 function tally(names) {
@@ -784,9 +878,9 @@ function loadAllowed() {
   const allowed = new Map();
   const path = join(root, allowPath);
   for (const line of existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((text) => text.trim()) : []) {
-    const [, key, calls, reason] = /^(\S+::\w+)\s+([\w*+]+)\s+(\S.*)$/.exec(line.trim()) ?? [];
+    const [, key, calls, reason] = /^(\S+::\w+ from \S+) ([\w*+]+) (\S.*)$/.exec(line.trim()) ?? [];
     if (!reason || allowed.has(key)) {
-      process.stderr.write(`lint-render-reach: ${allowPath} needs "<file>::<function> <calls> <reason>", once per function: ${line}\n`);
+      process.stderr.write(`lint-render-reach: ${allowPath} needs "<file>::<function> from <caller> <calls> <reason>", once per caller: ${line}\n`);
       process.exit(2);
     }
     allowed.set(key, new Map(calls.split("+").map((call) => [call.split("*")[0], Number(call.split("*")[1] ?? 1)])));
@@ -800,7 +894,7 @@ async function main() {
   const allowed = options.from ? new Map() : loadAllowed();
   const workspace = new Workspace(await scan(options.paths));
   const reached = reach(workspace, options);
-  const groups = blockingSites(workspace, reached);
+  const groups = blockingSites(workspace, reached, Boolean(options.from));
   const findings = [];
   const stale = [];
   const fullScan = options.paths.join() === "crates" && options.depth === Infinity && !options.from;
@@ -814,14 +908,15 @@ async function main() {
   for (const key of allowed.keys()) if (!groups.has(key)) stale.push(`${key} matches nothing; remove it`);
   if (!fullScan) stale.length = 0;
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+  const skipped = skippedCalls(workspace, reached);
   const ms = Date.now() - started;
-  if (options.json) process.stdout.write(JSON.stringify({ findings, stale, reached: reached.size, ms }, null, 2) + "\n");
+  if (options.json) process.stdout.write(JSON.stringify({ findings, stale, reached: reached.size, skipped, ms }, null, 2) + "\n");
   else {
     for (const finding of findings) {
-      process.stdout.write(`error[render-reaches-blocking]: ${finding.call}\n  --> ${finding.file}:${finding.line}\n  reached from ${finding.chain.join(" -> ")}\n  all of this function's blocking calls: ${finding.entry}\n\n`);
+      process.stdout.write(`error[render-reaches-blocking]: ${finding.call}\n  --> ${finding.file}:${finding.line}\n  reached from ${finding.chain.join(" -> ")}\n  this caller's entry: ${finding.entry}\n\n`);
     }
     for (const entry of stale) process.stdout.write(`error[render-reach-allow]: ${allowPath}: ${entry}\n\n`);
-    process.stdout.write(`render reach: ${findings.length} blocking call(s) reachable from main-thread code and not accepted; ${stale.length} outdated entries; ${reached.size} functions reached; ${ms} ms\n`);
+    process.stdout.write(`render reach: ${findings.length} blocking call(s) reachable from main-thread code and not accepted; ${stale.length} outdated entries; ${reached.size} functions reached; ${skipped} method calls not followed that may block (unknown type); ${ms} ms\n`);
   }
   process.exitCode = findings.length > 0 || stale.length > 0 ? 1 : 0;
 }
