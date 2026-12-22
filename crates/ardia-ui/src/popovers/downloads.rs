@@ -84,9 +84,23 @@ fn closes_on_press_away(
     if !enabled {
         return panel;
     }
+    panel.on_mouse_down_out(close_on_press(c))
+}
+
+pub fn press_away_while_waiting(c: &Chrome) -> AnyElement {
+    div()
+        .absolute()
+        .size_0()
+        .on_mouse_down_out(close_on_press(c))
+        .into_any_element()
+}
+
+fn close_on_press(
+    c: &Chrome,
+) -> impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
     let window_id = c.window.id.clone();
-    panel.on_mouse_down_out(move |event, window, cx| {
+    move |event, window, cx| {
         note_pressed_away(&window_id, event);
         emit.send(Msg::Count("downloads_panel_press_closes"), window, cx);
         emit.send(
@@ -97,7 +111,7 @@ fn closes_on_press_away(
             window,
             cx,
         );
-    })
+    }
 }
 
 pub fn human_bytes(bytes: f64) -> String {

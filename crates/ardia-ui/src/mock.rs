@@ -483,7 +483,7 @@ pub struct MockUiHost {
     display: Mutex<HashMap<TabId, crate::media::share::DisplayRequest>>,
     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
     unlock_refused: Mutex<bool>,
-    native_popovers: Mutex<bool>,
+    native_popovers: Mutex<Option<bool>>,
 }
 
 thread_local! {
@@ -747,7 +747,7 @@ impl MockUiHost {
             display: Mutex::new(HashMap::new()),
             shares: Mutex::new(HashMap::new()),
             unlock_refused: Mutex::new(false),
-            native_popovers: Mutex::new(false),
+            native_popovers: Mutex::new(None),
         })
     }
 
@@ -1112,10 +1112,6 @@ impl MockUiHost {
 
     pub fn set_downloads(&self, downloads: Option<crate::host::DownloadSettings>) {
         self.recorded.lock().downloads = downloads;
-    }
-
-    pub fn set_native_popovers(&self, on: bool) {
-        *self.native_popovers.lock() = on;
     }
 
     pub fn popover_event(&self, event: crate::native_popover::PopoverEvent) {
@@ -2726,7 +2722,11 @@ impl UiHost for MockUiHost {
     }
 
     fn native_popovers(&self) -> bool {
-        *self.native_popovers.lock()
+        self.native_popovers.lock().is_some()
+    }
+
+    fn prepare_native_popovers(&self) -> bool {
+        *self.native_popovers.lock() == Some(true)
     }
 
     fn show_popover(
@@ -2734,7 +2734,7 @@ impl UiHost for MockUiHost {
         json: String,
     ) -> Option<futures::channel::mpsc::UnboundedReceiver<crate::native_popover::PopoverEvent>>
     {
-        if !*self.native_popovers.lock() {
+        if self.native_popovers.lock().is_none() {
             return None;
         }
         let mut recorded = self.recorded.lock();
