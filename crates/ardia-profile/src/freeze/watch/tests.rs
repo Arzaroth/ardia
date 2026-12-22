@@ -618,7 +618,7 @@ fn a_freeze_whose_culprit_starts_after_the_first_samples_still_names_it_in_its_l
     let event = crate::report::freeze_event(&hang, std::time::Duration::from_secs(60));
     assert_eq!(event["freeze_frames"], "A100");
     assert_eq!(event["freeze_late_frames"], "A300 A400 A500");
-    assert_eq!(event["leaf_samples"], 1);
+    assert_eq!(event["leaf_samples"], 2);
     assert_eq!(event["cause"], "app_code");
 }
 
