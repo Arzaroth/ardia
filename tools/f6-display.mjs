@@ -12,7 +12,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const say = (text) => console.log(`${label}: ${text}`);
 const data = mkdtempSync(join(homedir(), ".f6d-"));
 const port = 9400 + Math.floor(Math.random() * 400);
-mkdirSync(join(data, "watch"), { mode: 0o700 });
+const watch = join(out, `${label}-watch`);
+mkdirSync(watch, { recursive: true });
 writeFileSync(join(data, "session.json"), JSON.stringify(buildSessionSeed({ scenario: { route: "about:blank" }, mode: "light" })));
 writeFileSync(join(data, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
 writeFileSync(join(data, "telemetry.json"), JSON.stringify({ sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 }));
@@ -29,7 +30,7 @@ const logPath = join(data, "f6-app.log");
 const log = openSync(logPath, "w");
 const child = spawn(join(app, "Contents/MacOS", executable), ["--no-onboarding", "--use-mock-keychain", "--data-dir", data, ...(hidden ? ["--background"] : [])], {
   stdio: ["ignore", log, log],
-  env: { ...process.env, ARDIA_DATA_DIR: data, ARDIA_TEST_INPUT: "1", ARDIA_REMOTE_DEBUGGING_PORT: String(port), DYLD_INSERT_LIBRARIES: watcher, F6_WATCH: join(data, "watch"), ...(hidden ? { ARDIA_BACKGROUND: "1" } : {}), ...(framework ? { ARDIACORE_FRAMEWORK: framework } : {}) },
+  env: { ...process.env, ARDIA_DATA_DIR: data, ARDIA_TEST_INPUT: "1", ARDIA_REMOTE_DEBUGGING_PORT: String(port), DYLD_INSERT_LIBRARIES: watcher, F6_WATCH: watch, ...(hidden ? { ARDIA_BACKGROUND: "1" } : {}), ...(framework ? { ARDIACORE_FRAMEWORK: framework } : {}) },
 });
 let exited = null, lock = null, failed = 0;
 child.once("exit", (code, signal) => { exited = `${code ?? signal}`; });
@@ -44,17 +45,24 @@ async function until(what, probe, ms = 30_000) {
   }
   throw new Error(`${what}: not within ${ms} ms ${last}`);
 }
-const counts = () => { const bytes = readFileSync(join(data, "watch/counts")); return { builds: Number(bytes.readBigUInt64LE(0)), notices: Number(bytes.readBigUInt64LE(8)) }; };
+const counts = () => { const bytes = readFileSync(join(watch, "counts")); return { builds: Number(bytes.readBigUInt64LE(0)), notices: Number(bytes.readBigUInt64LE(8)) }; };
 const middle = ({ x, y, w, h }) => ({ x: x + w / 2, y: y + h / 2 });
 const holds = (screen, at) => at.x >= screen.x && at.x < screen.x + screen.w && at.y >= screen.y && at.y < screen.y + screen.h;
 
+let finishing = false;
 async function finish() {
-  screens.stdin.end();
+  if (finishing) return;
+  finishing = true;
+  if (screens.exitCode === null) {
+    display("remove").catch(() => {});
+    screens.stdin.end();
+    for (let i = 0; i < 50 && screens.exitCode === null; i += 1) await wait(100);
+    if (screens.exitCode === null) screens.kill("SIGKILL");
+  }
   if (exited === null) child.kill("SIGTERM");
   for (let i = 0; i < 80 && exited === null; i += 1) await wait(100);
   if (exited === null) child.kill("SIGKILL");
   await wait(500);
-  writeFileSync(join(out, `${label}-notes.txt`), readFileSync(join(data, "watch/notes.txt")));
   writeFileSync(join(out, `${label}-app.log`), readFileSync(logPath));
   say(readFileSync(logPath, "utf8").split("\n").find((line) => line.includes("Chromium from"))?.replace(/^.*Chromium from/, "engine:") ?? "engine: not named in the log");
   if (lock && /^(com|dev)\.ardia\.browser\.\w{6}$/.test(basename(lock))) {
@@ -64,6 +72,16 @@ async function finish() {
   rmSync(data, { recursive: true, force: true });
   server.close();
 }
+
+async function stop(why) {
+  say(`FAILED ${why}`);
+  await finish();
+  process.exit(1);
+}
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => stop(signal));
+setTimeout(() => stop("gave up after 400 s"), 400_000).unref();
+screens.stdin.on("error", () => {});
+screens.once("exit", (code, signal) => { if (!finishing) stop(`the display helper ended (${code ?? signal})`); });
 
 try {
   if (!(await display("check")).class) throw new Error("macOS has no CGVirtualDisplay");
@@ -88,7 +106,13 @@ try {
   const mainThread = async () => (await ask("profile")).main_thread;
   const frames = async () => (await ask("profile")).frames.main.frames;
   const problem = (round, what) => { failed += 1; say(`WRONG round ${round}: ${what}`); };
+  const askedBefore = (await display("asking")).length;
   async function sound(round, step, { onOurs } = {}) {
+    const asking = await display("asking");
+    if (asking.length > askedBefore) {
+      writeFileSync(join(out, "macos-asked"), asking.join("\n"));
+      throw new Error(`macOS is asking something (${asking.join(", ")}); stopped without touching it`);
+    }
     try {
       const where = await until(`${step}: window on a visible screen`, async () => {
         const list = await display("list");

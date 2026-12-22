@@ -106,6 +106,18 @@ static std::string Windows(int pid) {
   return out.str();
 }
 
+static std::string Asking() {
+  NSArray* askers = @[ @"UserNotificationCenter", @"SecurityAgent", @"coreautha", @"universalAccessAuthWarn", @"CoreServicesUIAgent", @"tccd" ];
+  NSArray* all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+  std::string found;
+  for (NSDictionary* one in all) {
+    NSString* owner = one[(id)kCGWindowOwnerName];
+    if (![askers containsObject:owner]) continue;
+    found += (found.empty() ? "\"" : ",\"") + std::string(owner.UTF8String) + "\"";
+  }
+  return "[" + found + "]";
+}
+
 static std::string Answer(const std::string& line) {
   std::istringstream in(line);
   std::string what;
@@ -116,6 +128,7 @@ static std::string Answer(const std::string& line) {
   if (what == "remove") { @autoreleasepool { display = nil; } return "{\"ok\":true}"; }
   if (what == "list") return List();
   if (what == "windows") { int pid; in >> pid; return Windows(pid); }
+  if (what == "asking") return Asking();
   if (what == "check") return NSClassFromString(@"CGVirtualDisplay") ? "{\"class\":true}" : "{\"class\":false}";
   return "{\"error\":\"unknown\"}";
 }

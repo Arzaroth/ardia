@@ -16,6 +16,6 @@ status=0
 there="$folder/new/$(basename "$new")"
 run() { ssh -o BatchMode=yes "$host" "cd \"$folder\" && PATH=/opt/homebrew/bin:/usr/local/bin:\$PATH $1" 2>&1 | tee "$out/$2.txt"; return "${PIPESTATUS[0]}"; }
 run "tools/f6-screens-both.sh \"$there\"" screenshots || status=1
-run "tools/f6-display-both.sh \"$there\" $seen \"$folder/display\"" display || status=1
+run "scripts/agent/locked pointer --wait 300 -- tools/f6-display-both.sh \"$there\" $seen \"$folder/display\"" display || status=1
 rsync -a "$host:$folder/display/" "$out/display/" || true
 exit "$status"
