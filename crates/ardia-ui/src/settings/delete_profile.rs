@@ -74,7 +74,7 @@ mod tests {
         for (platform, containers) in [
             (Platform::Mac, DeletedData::OnlyContainers),
             (Platform::Linux, DeletedData::OnlyContainers),
-            (Platform::Windows, DeletedData::Nothing),
+            (Platform::Windows, DeletedData::OnlyContainers),
         ] {
             for default_folder in [false, true] {
                 let decide =
