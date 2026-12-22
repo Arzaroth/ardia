@@ -360,6 +360,35 @@ void AWaitingQuestionEndsWithItsPage() {
   assert(gone.dialog == false && Dialogs::FromWebContents(&gone.contents)->shown == before);
 }
 
+void AQuestionWhoseFrameIsGoneNeverStaysOpen() {
+  Page page;
+  page.contents.visibility = content::Visibility::HIDDEN;
+  page.Ask();
+  g_ardia_leave_dialog_manager(&page.contents)
+      ->RunBeforeUnloadDialog(&page.contents, &page.frame, false, [](bool, const std::u16string&) {});
+  *page.frame.alive = false;
+  assert(base::OneShotTimer::last->Fire());
+  Settle();
+  assert(!page.answer && Question::Asking(&page.contents));
+  assert(base::OneShotTimer::last->delay_ == 1 && base::OneShotTimer::last->Fire());
+  Settle();
+  assert(page.answer == true && !Question::Asking(&page.contents));
+
+  Page answered;
+  answered.contents.visibility = content::Visibility::HIDDEN;
+  answered.Ask();
+  answered.ShowsDialog();
+  *answered.frame.alive = false;
+  assert(base::OneShotTimer::last->Fire());
+  Settle();
+  assert(answered.answer == false);
+  answered.answer.reset();
+  answered.Ask();
+  assert(!base::OneShotTimer::last->Fire());
+  Settle();
+  assert(!answered.answer && Question::Asking(&answered.contents));
+}
+
 void ACrashedOrDestroyedPageCanClose() {
   Page crashed;
   crashed.Ask();
@@ -422,6 +451,7 @@ int main() {
   AHiddenPageComesForwardBeforeItsQuestion();
   APageThatNeverShowsStillAsks();
   AWaitingQuestionEndsWithItsPage();
+  AQuestionWhoseFrameIsGoneNeverStaysOpen();
   ACrashedOrDestroyedPageCanClose();
   APageCannotCloseItselfUnderItsQuestion();
   AnotherCloseStillRunsAsBefore();

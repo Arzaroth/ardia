@@ -27,6 +27,7 @@ namespace {
 
 constexpr base::TimeDelta kApprovalLifetime = base::Seconds(5);
 constexpr base::TimeDelta kLongestWaitForThePage = base::Seconds(1);
+constexpr base::TimeDelta kLongestWaitForOtherFrames = base::Seconds(1);
 
 bool ClosesWithItsWindow(content::WebContents* contents) {
   Browser* browser = DesktopHostCore::BrowserOf(contents);
@@ -102,6 +103,7 @@ bool DesktopLeaveQuestion::HoldsClose(content::WebContents* contents) {
 }
 
 void DesktopLeaveQuestion::Start(base::OnceCallback<void(bool)> answer) {
+  waiting_timer_.Stop();
   answer_ = std::move(answer);
   only_answered_ = false;
   approved_until_ = base::TimeTicks();
@@ -210,6 +212,9 @@ void DesktopLeaveQuestion::ShowWaitingDialog() {
   content::RenderFrameHost* frame = waiting_frame_.AsRenderFrameHostIfValid();
   if (!frame) {
     DropWaitingDialog();
+    waiting_timer_.Start(FROM_HERE, kLongestWaitForOtherFrames,
+                         base::BindOnce(&DesktopLeaveQuestion::Answer,
+                                        base::Unretained(this), true));
     return;
   }
   javascript_dialogs::TabModalDialogManager::FromWebContents(web_contents())
