@@ -168,9 +168,7 @@ impl Manager {
         ));
         let (shown, asked) = shown::Shown::new(super::official::read_receipts(&config.data_dir));
         #[cfg(test)]
-        let tree_hashes_before = crate::plugins::official::tree_hashes_beneath(
-            &discovery::roots(&config.data_dir, &config.config_dir)[1].0,
-        );
+        let tree_hashes_before = crate::plugins::official::tree_hashes_so_far();
         let manager = Arc::new(Manager {
             config,
             env,
@@ -276,9 +274,9 @@ impl Manager {
                 log::warn!(target: "ardia_app::plugins::v3", "{id} didn't start: {problem}");
             }
         }
+        self.look_at_officials();
         self.watch_folders();
         self.start_hot_reload();
-        self.look_at_officials();
         self.env.changed();
         self.update_plugins_for_browser(crate::cli::app_version());
     }

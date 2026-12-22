@@ -373,7 +373,7 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
     let first = fresh.official_plugins();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].state, OfficialPluginState::Installed);
-    assert_eq!(fresh.intact_hash_passes(), 1);
+    assert_eq!(fresh.intact_hash_passes_on_any_thread(), 1);
 
     for _ in 0..10 {
         let listed = fresh.official_plugins();
@@ -389,7 +389,7 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
         );
     }
     assert_eq!(
-        fresh.intact_hash_passes(),
+        fresh.intact_hash_passes_on_any_thread(),
         1,
         "steady-state UI queries must reuse the cached verification"
     );
@@ -400,7 +400,7 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
     fresh.settle_shown();
     let after_tamper = fresh.official_plugins();
     assert_eq!(after_tamper[0].state, OfficialPluginState::Available);
-    assert_eq!(fresh.intact_hash_passes(), 2);
+    assert_eq!(fresh.intact_hash_passes_on_any_thread(), 2);
 
     let detail = fresh.official_detail("cli").expect("v3 detail");
     assert!(
@@ -413,13 +413,13 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
         let listed = fresh.official_plugins();
         assert_eq!(listed[0].state, OfficialPluginState::Available);
     }
-    assert_eq!(fresh.intact_hash_passes(), 2);
+    assert_eq!(fresh.intact_hash_passes_on_any_thread(), 2);
 
     std::fs::remove_dir_all(fresh.official_root().join("cli")).unwrap();
     fresh.settle_shown();
     let after_remove = fresh.official_plugins();
     assert_eq!(after_remove[0].state, OfficialPluginState::Available);
-    assert_eq!(fresh.intact_hash_passes(), 2);
+    assert_eq!(fresh.intact_hash_passes_on_any_thread(), 2);
 }
 
 fn relaunched_with_cli(turned_on: bool) -> (Bench, Arc<Manager>) {
@@ -546,6 +546,7 @@ fn programs_link_from_a_fresh_hash_when_the_folder_changes_after_launch_verifica
     bench.manager.reset_intact_hash_passes();
     let changed = bench.manager.link_programs_after_launch_check("cli", || {
         std::fs::write(&program, "#!/bin/sh\necho changed after the launch check\n").unwrap();
+        bench.manager.settle_shown();
     });
     assert_eq!(
         changed,
@@ -553,5 +554,9 @@ fn programs_link_from_a_fresh_hash_when_the_folder_changes_after_launch_verifica
         "a folder that changed after the launch check is hashed again and refused"
     );
     assert_eq!(bench.manager.intact_hash_passes(), 2);
+    assert!(
+        bench.manager.intact_hash_passes_on_any_thread() > 2,
+        "the background check hashed the changed folder too, and linking didn't rely on it"
+    );
     bench.manager.shutdown();
 }
