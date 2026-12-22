@@ -161,6 +161,35 @@ fn an_empty_config_folder_never_hides_a_chromium_profile() {
     }
 }
 
+#[test]
+fn an_import_by_name_reads_a_profile_that_is_there() {
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let places = Places {
+        config: Some(elsewhere.path().to_path_buf()),
+        ..Places::on(Platform::Linux, home.path())
+    };
+    let chrome = definition("chrome").unwrap();
+    let named = || profile_to_import(chrome, chrome.data_dir_in(&places).unwrap());
+    let profile_in = |root: &Path, profile: &str, at: u64| {
+        std::fs::create_dir_all(root.join(profile)).unwrap();
+        std::fs::write(root.join(profile).join("Bookmarks"), "{}").unwrap();
+        std::fs::File::create(root.join("Local State"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    let usual = home.path().join(".config/google-chrome");
+    let configured = elsewhere.path().join("google-chrome");
+    assert!(named().ends_with("google-chrome/Default"));
+    profile_in(&usual, "Default", 100);
+    assert_eq!(named(), usual.join("Default"));
+    profile_in(&configured, "Profile 1", 200);
+    assert_eq!(named(), configured.join("Profile 1"));
+    profile_in(&configured, "Default", 200);
+    assert_eq!(named(), configured.join("Default"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_folder_never_lists_the_same_profile_twice() {
