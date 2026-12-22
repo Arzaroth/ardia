@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -70,6 +70,9 @@ function makeSnapshot(warmRoot, profile = "test", meta = {}) {
 function envFor(base) {
   return {
     ...process.env,
+    HOME: base,
+    CARGO_HOME: process.env.CARGO_HOME ?? path.join(homedir(), ".cargo"),
+    RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(homedir(), ".rustup"),
     ARDIA_WARM_ROOT: path.join(base, "warm"),
     ARDIA_WARM_MAIN_APP: path.join(base, "warm-app", "main.app"),
     ARDIA_WARM_WORKTREE: path.join(base, "warm-worktree"),
@@ -1084,4 +1087,14 @@ test("a sync won't build over a folder it didn't make, and leaves no record behi
   fs.rmSync(staging, { recursive: true });
   assert.deepEqual(sync().built, ["test"]);
   assert.deepEqual(fs.readdirSync(env.ARDIA_WARM_ROOT), ["test"]);
+});
+
+test("the CLI and every build these tests start see a home of their own, never the real build folders", () => {
+  const base = fresh("home");
+  const seen = spawnSync(process.execPath, ["-p", "os.homedir()"], { env: envFor(base), encoding: "utf8" }).stdout.trim();
+  assert.equal(seen, base);
+  const source = fs.readFileSync(fileURLToPath(import.meta.url), "utf8");
+  const envs = [...source.matchAll(/\[cli, "--sync"[^\n]*?\], \{([^\n]*?)encoding/g)].map((match) => match[1]);
+  assert.ok(envs.length >= 3);
+  for (const options of envs) assert.match(options, /\benv\b/, "each --sync run passes envFor's environment");
 });
