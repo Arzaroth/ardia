@@ -251,6 +251,19 @@ fn choose(core: &Core, id: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reopened_core_already_knows_the_saved_engines() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let saved = save_engine(&core.omnibox(), None, "docs", "https://docs.example/?q=%s");
+    assert!(matches!(saved, SiteSearchSave::Saved { .. }));
+    core.close().await.unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let again = save_engine(&core.omnibox(), None, "docs", "https://other.example/?q=%s");
+    assert!(matches!(again, SiteSearchSave::Refused { .. }), "{again:?}");
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_saved_engine_is_announced_once_it_is_in_the_list() {
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(config(dir.path(), None)).await.unwrap();
