@@ -1,0 +1,95 @@
+A click on a dialog button is ignored for 500 ms after the dialog appears, and any tracked browser window moving,
+resizing or closing starts that wait again. Ardia gives every tab on Linux a browser window of its own, which stays
+unshown until the tab is put on screen, and the ad blocker's page is never put on screen. Closing it dropped a
+click on Cancel in "Confirm It's You".
+
+A window that was never shown can't move anything under the pointer, so the monitor ignores its moves, resizes and
+closing. Its first show starts the wait, and from then on it counts as before, hidden or not: closing a window
+hides it first.
+
+--- a/ui/views/input_protection/widget_stationarity_monitor.cc
++++ b/ui/views/input_protection/widget_stationarity_monitor.cc
+@@ -27,19 +27,35 @@
+     return;
+   }
+   widget_observations_.AddObservation(&widget);
++  if (!widget.IsVisible()) {
++    never_shown_widgets_.insert(&widget);
++  }
+ }
+ 
+ void WidgetStationarityMonitor::OnWidgetBoundsChanged(
+     Widget* widget,
+     const gfx::Rect& new_bounds) {
++  if (never_shown_widgets_.contains(widget)) {
++    return;
++  }
+   NotifyStationaryStateChanged();
+ }
+ 
+ void WidgetStationarityMonitor::OnWidgetDestroying(Widget* widget) {
+   widget_observations_.RemoveObservation(widget);
++  if (never_shown_widgets_.erase(widget)) {
++    return;
++  }
+   NotifyStationaryStateChanged();
+ }
+ 
++void WidgetStationarityMonitor::OnWidgetVisibilityChanged(Widget* widget,
++                                                          bool visible) {
++  if (visible && never_shown_widgets_.erase(widget)) {
++    NotifyStationaryStateChanged();
++  }
++}
++
+ base::CallbackListSubscription
+ WidgetStationarityMonitor::RegisterStationarityChangedCallback(
+     base::PassKey<InputEventActivationProtector>,
+--- a/ui/views/input_protection/widget_stationarity_monitor.h
++++ b/ui/views/input_protection/widget_stationarity_monitor.h
+@@ -5,8 +5,11 @@
+ #ifndef UI_VIEWS_INPUT_PROTECTION_WIDGET_STATIONARITY_MONITOR_H_
+ #define UI_VIEWS_INPUT_PROTECTION_WIDGET_STATIONARITY_MONITOR_H_
+ 
++#include <set>
++
+ #include "base/callback_list.h"
+ #include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
+ #include "base/no_destructor.h"
+ #include "base/scoped_multi_source_observation.h"
+ #include "base/types/pass_key.h"
+@@ -67,6 +70,7 @@
+   void OnWidgetBoundsChanged(Widget* widget,
+                              const gfx::Rect& new_bounds) override;
+   void OnWidgetDestroying(Widget* widget) override;
++  void OnWidgetVisibilityChanged(Widget* widget, bool visible) override;
+ 
+  private:
+   friend class base::NoDestructor<WidgetStationarityMonitor>;
+@@ -76,6 +80,7 @@
+   void NotifyStationaryStateChanged();
+ 
+   StationarityChangedCallbackList stationarity_changed_callbacks_;
++  std::set<raw_ptr<Widget, SetExperimental>> never_shown_widgets_;
+   base::ScopedMultiSourceObservation<Widget, WidgetObserver>
+       widget_observations_{this};
+ };
+--- a/ui/views/window/dialog_client_view_unittest.cc
++++ b/ui/views/window/dialog_client_view_unittest.cc
+@@ -719,6 +719,7 @@
+   // old widget should be ignored.
+   auto* widget1 = CreateTopLevelNativeWidget();
+   WidgetStationarityMonitor::GetInstance().TrackWidget(*widget1);
++  widget1->Show();
+   widget1->SetBounds(gfx::Rect(50, 50, 100, 100));
+   ui::MouseEvent mouse_event(ui::EventType::kMousePressed, gfx::Point(),
+                              gfx::Point(), ui::EventTimeForNow(), ui::EF_NONE,
+@@ -750,6 +751,7 @@
+   // widget should be ignored.
+   auto* widget1 = CreateTopLevelNativeWidget();
+   WidgetStationarityMonitor::GetInstance().TrackWidget(*widget1);
++  widget1->Show();
+   widget1->CloseNow();
+   ui::MouseEvent mouse_event(ui::EventType::kMousePressed, gfx::Point(),
+                              gfx::Point(), ui::EventTimeForNow(), ui::EF_NONE,
