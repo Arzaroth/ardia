@@ -11,19 +11,22 @@ const BOOKMARK_ID: &str = "00000000-0000-4000-8000-000000000001";
 const KINDS: [&str; 7] = ["pin:", "pinn:", "prof:", "pth:", "bm:", "set:", "otab:t:"];
 
 fn chromium_has_read(m: &Mac, bookmarked: bool) {
-    let mut next = (*m.store.snapshot()).clone();
-    let engine = next.engine_profile(&default_profile());
-    let nodes = bookmarked
-        .then_some((
-            BOOKMARK_ID,
-            "bar@default",
-            Some("https://kept.example/"),
-            "Kept",
-        ))
-        .into_iter()
-        .collect();
-    Arc::make_mut(&mut next.bookmarks).insert(engine, Arc::new(bookmark_tree(nodes)));
-    m.store.replace(next);
+    let read = m.store.edit(|state| {
+        let mut next = state.clone();
+        let engine = next.engine_profile(&default_profile());
+        let nodes = bookmarked
+            .then_some((
+                BOOKMARK_ID,
+                "bar@default",
+                Some("https://kept.example/"),
+                "Kept",
+            ))
+            .into_iter()
+            .collect();
+        Arc::make_mut(&mut next.bookmarks).insert(engine, Arc::new(bookmark_tree(nodes)));
+        Some((next, ()))
+    });
+    assert!(read.is_some(), "the bookmarks weren't written");
 }
 
 fn synced(m: &Mac) -> BTreeSet<String> {
