@@ -6484,3 +6484,11 @@ test("the app renames the very file in which Windows' launch guard counts starts
   assert.equal(app.match(/UNFINISHED_STARTS: &str = "([^"]+)"/)?.[1], counted);
   assert.match(guard, /int ReadUnfinishedStarts\([^)]*\) \{\s*FILE\* file = nullptr;\s*if \(_wfopen_s\(&file, path\.c_str\(\), L"rb"\) != 0 \|\| !file\) \{\s*return 0;/);
 });
+
+test("an open Little Search takes on an edited theme file (#11866)", () => {
+  const search = production(read(`${ui}/little_search.rs`));
+  const link = /\bHostLink::new\(\s*host\.host_signal\(\),([^;]*?),\s*window,\s*cx,\s*Self::(\w+),?\s*\)/.exec(search);
+  assert.ok(link, "Little Search listens to the host signal");
+  assert.match(link[1], /\bHostTopics::PLUGINS\b/, "a theme file edit is announced only as PLUGINS");
+  assert.match(functionBody(search, link[2]) ?? "", /\bself\.restyle\(/, `${link[2]} refreshes the look and the field style`);
+});

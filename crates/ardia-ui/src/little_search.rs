@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use crate::host::UiHost;
+use crate::host_data::{HostLink, HostTopics};
 use crate::look::{Look, ui_font};
 use crate::omnibox::labels::{clip_row_text, suggestion_labels};
 use crate::omnibox::provider_queries::{
@@ -174,6 +175,7 @@ pub struct LittleSearchView {
     window_id: WindowId,
     was_active: bool,
     dismissed: bool,
+    _plugins: HostLink,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,6 +192,13 @@ impl LittleSearchView {
             cx.observe_window_activation(window, Self::on_activation),
             cx.observe_window_appearance(window, |this, window, cx| this.restyle(window, cx)),
         ];
+        let plugins_link = HostLink::new(
+            host.host_signal(),
+            HostTopics::PLUGINS,
+            window,
+            cx,
+            Self::on_host_data,
+        );
         let mut view = LittleSearchView {
             host,
             state,
@@ -198,6 +207,7 @@ impl LittleSearchView {
             window_id,
             was_active: false,
             dismissed: false,
+            _plugins: plugins_link,
             _subscriptions: subscriptions,
         };
         view.start(window, cx);
@@ -225,6 +235,10 @@ impl LittleSearchView {
             cx,
         );
         cx.notify();
+    }
+
+    fn on_host_data(&mut self, _: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        self.restyle(window, cx);
     }
 
     fn restyle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
