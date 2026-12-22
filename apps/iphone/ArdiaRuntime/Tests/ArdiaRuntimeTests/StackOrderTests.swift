@@ -66,7 +66,7 @@ struct StackOrderTests {
     await runtime.close()
   }
 
-  @Test("Closing the newest tab of a group leaves the other cards where they are")
+  @Test("Grouping tabs and then closing the newest one leaves the other cards where they are")
   func closingAGroupsNewestTab() async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
@@ -78,10 +78,12 @@ struct StackOrderTests {
         try runtime.apply(.open(url: "https://\(at).example/", isPrivate: false, fromAnotherApp: false), nowMs: Int64(at)).selectedId)
     }
     app.refreshTabs()
-    #expect(source.perform(.createGroup(name: "G", tabIDs: [ids[0], ids[2]])))
     let deck = DeckModel(source: source, app: app)
     deck.enter(focusing: ids[2])
     let mine = { deck.tabs.map(\.id).filter(ids.contains) }
+    #expect(mine() == ids)
+    #expect(source.perform(.createGroup(name: "G", tabIDs: [ids[0], ids[2]])))
+    deck.refresh()
     #expect(mine() == [ids[1], ids[0], ids[2]])
 
     deck.close(ids[2])

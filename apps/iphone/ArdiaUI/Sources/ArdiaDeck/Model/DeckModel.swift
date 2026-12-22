@@ -26,7 +26,7 @@ public final class DeckModel {
     didSet {
       guard layout != oldValue else { return }
       app.swipesByUse = layout == .stack
-      readStackOrder()
+      startStackOrder()
       refresh()
     }
   }
@@ -75,9 +75,9 @@ public final class DeckModel {
     spaceShift = SpringAnimator(scale: SpringAnimator.pointScale, now: now)
     liftOffset = SpringAnimator(0, scale: SpringAnimator.pointScale, now: now)
     gapClosing = SpringAnimator(0, scale: 1, now: now)
-    let current = source.snapshot
-    stackOrder = Self.stackOrder(of: current)
-    snapshot = layout == .stack ? current.arranged(by: stackOrder) : current
+    snapshot = source.snapshot
+    startStackOrder()
+    snapshot = shownSnapshot()
     app.swipesByUse = layout == .stack
     tabs = filtered()
     publishScope()
@@ -238,24 +238,22 @@ public final class DeckModel {
 
   private func shownSnapshot() -> DeckSnapshot {
     let current = source.snapshot
-    return layout == .stack ? current.arranged(by: stackOrder) : current
+    guard layout == .stack, !current.stack.isEmpty else { return current }
+    let kept = current.arranged(by: stackOrder)
+    stackOrder = TabGroupLayout.arranged(kept.tabs.map(\.id), groups: kept.groups, atLastMember: true).map(\.tabID)
+    return kept.arranged(by: stackOrder)
   }
 
-  private static func stackOrder(of snapshot: DeckSnapshot) -> [String] {
-    TabGroupLayout.arranged(snapshot.stack, groups: snapshot.groups, atLastMember: true).map(\.tabID)
-  }
-
-  private func readStackOrder() {
-    let order = Self.stackOrder(of: source.snapshot)
-    guard order != stackOrder else { return }
-    stackOrder = order
-    guard layout == .stack else { return }
+  private func startStackOrder() {
+    let current = source.snapshot
+    guard layout == .stack, !current.stack.isEmpty else { return }
+    stackOrder = current.stack
     savedScroll = [:]
     spaceScroll = [:]
   }
 
   public func enter(focusing selectedID: String?) {
-    readStackOrder()
+    startStackOrder()
     if !gapClosing.isAnimating {
       gapClosing.set(0)
       gapOffsets = [:]
@@ -609,7 +607,7 @@ public final class DeckModel {
 
   private func closing(_ id: String) -> DeckAction {
     guard layout == .stack, id == snapshot.selectedId,
-      let next = snapshot.tabs(on: side).last(where: { $0.id != id })
+      let next = tabs.last(where: { $0.id != id })
     else { return .close(ids: [id]) }
     return .closeCurrent(id: id, next: next.id)
   }

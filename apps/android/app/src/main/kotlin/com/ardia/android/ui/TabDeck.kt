@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.ardia.android.browse.Browser
+import com.ardia.android.browse.StackOrder
 import com.ardia.android.browse.TabGroupLayout
 import com.ardia.android.browse.TabGroupWords
 import com.ardia.android.browse.parseTone
@@ -269,20 +270,18 @@ fun TabDeck(
     var lastDeck by remember { mutableStateOf<Pair<List<Tab>, String?>?>(null) }
     val visits = remember { DeckVisits() }
     val visit = visits.current(leaving = exiting)
-    val keptOrder = remember(visit, incognito, grid) {
-        TabGroupLayout.stacked(browser.visibleTabs(incognito), browser.store.groups.value).map { it.tab.id }
-    }
+    val stackOrder = remember { StackOrder() }
+    val allGroups by browser.store.groups.collectAsState()
     val (all, selectedId) = if (exiting && lastDeck != null) {
         requireNotNull(lastDeck)
     } else {
-        val current = remember(snapshot, incognito, grid, keptOrder) {
+        val current = remember(snapshot, incognito, grid, visit, allGroups) {
             val live = browser.visibleTabs(incognito)
-            (if (grid) live else TabGroupLayout.kept(live, keptOrder)) to snapshot.selectedId
+            (if (grid) live else stackOrder.arrange(visit to incognito, live, allGroups)) to snapshot.selectedId
         }
         androidx.compose.runtime.SideEffect { lastDeck = current }
         current
     }
-    val allGroups by browser.store.groups.collectAsState()
     var naming by remember { mutableStateOf<GroupNaming?>(null) }
     val backEnabled = !exiting && !overlayVisible && naming == null
     val ordered = remember(all, grid) { if (grid) all.sortedBy { it.position } else all }
@@ -415,8 +414,13 @@ private fun DeckCards(
     val reduceMotion = LocalReduceMotion.current
     val count = tabs.size
     val last = (count - 1).coerceAtLeast(0).toFloat()
-    val scroll = remember(visit) { Animatable(tabs.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }?.toFloat() ?: last) }
+    val scroll = remember { Animatable(tabs.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }?.toFloat() ?: last) }
     val lifts = remember { mutableMapOf<String, State<Float>>() }
+    val latestTabs by rememberUpdatedState(tabs)
+    LaunchedEffect(visit) {
+        val current = latestTabs.indexOfFirst { it.id == selectedId }
+        if (current >= 0) scroll.snapTo(current.toFloat())
+    }
     BackHandler(enabled = backEnabled) {
         browser.back { tab ->
             val index = tabs.indexOfFirst { it.id == tab.id }
@@ -465,7 +469,7 @@ private fun DeckCards(
                     onClose = {
                         if (canClose) {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            browser.closeTab(tab.id, next = tabs.lastOrNull { it.id != tab.id }?.id)
+                            browser.closeTab(tab.id, next = latestTabs.lastOrNull { it.id != tab.id }?.id)
                         }
                     },
                 )

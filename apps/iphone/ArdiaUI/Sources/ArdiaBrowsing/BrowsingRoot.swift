@@ -403,6 +403,11 @@ public struct BrowsingRoot: View {
     select(target, keeping: line)
   }
 
+  private func step(to target: CoreTab, line: [CoreTab]) {
+    pager.reset()
+    select(target, keeping: line)
+  }
+
   private func select(_ target: CoreTab, keeping line: [CoreTab]) {
     drag.committedID = target.id
     model.selectTab(id: target.id)
@@ -464,8 +469,8 @@ public struct BrowsingRoot: View {
         session.downloads.markFailuresSeen()
         model.present(.library(.downloads), from: .downloads)
       },
-      previousTab: { if let previous = neighbour(line: line, index: index, step: -1) { select(previous, keeping: line) } },
-      nextTab: { if let next = neighbour(line: line, index: index, step: 1) { select(next, keeping: line) } }
+      previousTab: { if let previous = neighbour(line: line, index: index, step: -1) { step(to: previous, line: line) } },
+      nextTab: { if let next = neighbour(line: line, index: index, step: 1) { step(to: next, line: line) } }
     )
   }
 
