@@ -186,8 +186,8 @@ pub fn email_page_link(title: Option<&str>, url: &str) -> Option<String> {
         return None;
     }
     let clean = ardia_state::omnibox::url::clean_url(url);
-    let subject = crate::context_menu_share::clean_link_title(title, url)
-        .filter(|title| !title.is_empty())
+    let subject = title
+        .and_then(|title| ardia_state::omnibox::copied_link::clean_link_title(title, url))
         .unwrap_or_else(|| clean.clone());
     Some(format!(
         "mailto:?subject={}&body={}",
@@ -1963,6 +1963,14 @@ mod tests {
             menu(&app, cx, "copyUrl");
             assert_eq!(taken(), 0);
             mock.set_awaiting_first_document(app.engine_tab(&tab).expect("a live tab"), true);
+            menu(&app, cx, "copyUrl");
+            assert_eq!(
+                taken(),
+                0,
+                "Copy Link answers from what the app already knows, never asking the engine"
+            );
+            app.resync();
+            settle(&app, cx);
             menu(&app, cx, "copyUrl");
             assert_eq!(taken(), 1);
         }

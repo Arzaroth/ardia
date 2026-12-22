@@ -1270,6 +1270,107 @@ test("the playing element's volume rides along with now playing, and a page's ow
   }
 });
 
+function captionPage(overrides = {}) {
+  const env = loadPageScript({ top: false, overrides });
+  const target = (props) => Object.assign(new env.sandbox.EventTarget(), props);
+  const tracks = target({ items: [], [Symbol.iterator]() { return this.items.values(); } });
+  const video = target({ tagName: "VIDEO", textTracks: tracks });
+  const command = (action, session) => env.receive("media", JSON.stringify({ action: action + "PictureInPictureCaptions", session }));
+  const reports = () => env.messages.filter((m) => m.kind === "pipCaptions").map((m) => m.data);
+  return { env, target, tracks, video, command, reports };
+}
+
+test("PiP captions wait for the actual video, follow showing cues and detach on exit", () => {
+  const { env, target, tracks, video, command, reports } = captionPage();
+  const track = target({ kind: "subtitles", mode: "showing", activeCues: [{ getCueAsHTML: () => ({ textContent: "Hello" }) }, { text: "World" }] });
+  tracks.items.push(track, target({ kind: "metadata", mode: "showing", activeCues: [{ text: "private" }] }));
+  command("watch", "a");
+  assert.deepEqual(reports(), []);
+  env.document.pictureInPictureElement = video;
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("enterpictureinpicture", video));
+  track.dispatchEvent({ type: "cuechange" });
+  track.mode = "hidden";
+  tracks.dispatchEvent({ type: "change" });
+  const next = target({ kind: "captions", mode: "showing", activeCues: [{ text: "Bonjour" }] });
+  tracks.items.push(next);
+  tracks.dispatchEvent({ type: "addtrack" });
+  next.activeCues = [];
+  next.dispatchEvent({ type: "cuechange" });
+  assert.deepEqual(reports().map((m) => m.text), ["Hello\nWorld", "", "Bonjour", ""]);
+  command("watch", "b");
+  command("stop", "a");
+  next.activeCues = [{ text: "x".repeat(2000) }];
+  next.dispatchEvent({ type: "cuechange" });
+  assert.deepEqual(reports().at(-1), { session: "b", text: "x".repeat(1024) });
+  tracks.items.pop();
+  tracks.dispatchEvent({ type: "removetrack" });
+  video.dispatchEvent({ type: "leavepictureinpicture" });
+  tracks.items.push(next);
+  tracks.dispatchEvent({ type: "addtrack" });
+  assert.equal(reports().at(-1).text, "");
+});
+
+test("PiP caption handoff clears the previous video and follows only the new video's cues", () => {
+  const { env, target, tracks, video, command, reports } = captionPage();
+  const first = target({ kind: "subtitles", mode: "showing", activeCues: [{ text: "First" }] });
+  tracks.items.push(first);
+  env.document.pictureInPictureElement = video;
+  command("watch", "same");
+  env.document.pictureInPictureElement = null;
+  video.dispatchEvent({ type: "leavepictureinpicture" });
+  const second = target({ kind: "captions", mode: "showing", activeCues: [{ text: "Second" }] });
+  const replacement = target({ tagName: "VIDEO", textTracks: target({ [Symbol.iterator]: () => [second].values() }) });
+  env.document.pictureInPictureElement = replacement;
+  env.dispatchAlong([env.sandbox, env.document, replacement], mediaEvent("enterpictureinpicture", replacement));
+  first.dispatchEvent({ type: "cuechange" });
+  second.activeCues = [{ text: "Next" }];
+  second.dispatchEvent({ type: "cuechange" });
+  command("stop", "same");
+  env.document.pictureInPictureElement = video;
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("enterpictureinpicture", video));
+  assert.deepEqual(reports().map((m) => m.text), ["First", "", "Second", "Next"]);
+});
+
+test("YouTube PiP follows replacement lines in the video player, CC state and native cue priority", () => {
+  let observer;
+  class MutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+    }
+    observe(root, options) {
+      observer = { root, options, mutate: this.callback };
+    }
+    disconnect() {
+      observer = null;
+    }
+  }
+  const { env, target, tracks, video, command, reports } = captionPage({ MutationObserver });
+  env.sandbox.location.hostname = "www.youtube.com";
+  let lines = ["one", "two"];
+  let off = false;
+  const player = {
+    querySelector: () => off ? {} : null,
+    querySelectorAll: (selector) => selector === "#ytp-caption-window-container .caption-visual-line" ? lines.map((textContent) => ({ textContent })) : [],
+  };
+  video.closest = () => player;
+  env.document.pictureInPictureElement = video;
+  command("watch", "yt");
+  assert.equal(observer.root, player);
+  const { options, mutate } = observer;
+  assert.ok(options.subtree && options.childList && options.characterData);
+  lines = ["trois"];
+  mutate();
+  off = true;
+  mutate();
+  off = false;
+  tracks.items.push(target({ kind: "captions", mode: "showing", activeCues: [{ text: "native" }] }));
+  tracks.dispatchEvent({ type: "addtrack" });
+  mutate();
+  command("stop", "yt");
+  assert.equal(observer, null);
+  assert.deepEqual(reports().map((m) => m.text), ["one two", "trois", "", "native"]);
+});
+
 test("the sidebar's volume command sets the playing element's volume and unmutes it, and refuses anything outside 0 to 1", () => {
   const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
   const video = playingVideo(env);
@@ -1370,6 +1471,13 @@ test("a video paused and hidden but kept on the page stays in the player as paus
 });
 
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];
+const TOP_FRAME_ONLY_LISTENERS = ["scroll", "transitionend", "resize"];
+
+test("the top frame does listen for scroll, transitionend and resize, so the subframe check below can fail", () => {
+  const env = loadPageScript({ idle: true });
+  const types = env.listenerTypes(env.sandbox);
+  for (const type of TOP_FRAME_ONLY_LISTENERS) assert.ok(types.includes(type), type);
+});
 
 test("a subframe runs none of the top frame's theme, scroll, selection or pinch work", () => {
   const env = loadPageScript({ top: false, idle: true });
@@ -1382,11 +1490,23 @@ test("a subframe runs none of the top frame's theme, scroll, selection or pinch 
   assert.deepEqual(env.pendingDelays().filter((ms) => ms >= 300), []);
   assert.equal(env.listenerTypes(env.document).includes("selectionchange"), false);
   assert.equal(env.listenerTypes(env.sandbox).includes("load"), false);
+  for (const target of [env.sandbox, env.document]) {
+    assert.deepEqual(env.listenerTypes(target).filter((type) => TOP_FRAME_ONLY_LISTENERS.includes(type)), []);
+  }
   env.flushTimers();
   env.runIdle();
   env.runFrames();
   assert.equal(env.layoutReads(), 0);
   assert.deepEqual(env.messages.filter((m) => TOP_FRAME_ONLY_MESSAGES.includes(m.kind)), []);
+});
+
+test("a subframe with login fields on adds only the key placement's scroll and resize listeners, never the theme's", () => {
+  const counts = (env, target) => Object.fromEntries(TOP_FRAME_ONLY_LISTENERS.map((type) => [type, env.listenerTypes(target).filter((t) => t === type).length]));
+  const env = loadPageScript({ top: false, idle: true });
+  env.receive("fieldProvider", JSON.stringify({ login: true, generation: 1 }));
+  env.flushTimers();
+  assert.deepEqual(counts(env, env.sandbox), { scroll: 1, transitionend: 0, resize: 1 });
+  assert.deepEqual(counts(env, env.document), { scroll: 0, transitionend: 0, resize: 0 });
 });
 
 test("the top frame reports its theme right after its first paint and watches the page for changes", () => {

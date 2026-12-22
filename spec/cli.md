@@ -76,7 +76,8 @@ runtime's `lib/ardia/ardia-launch` through `ProgramsV3/cli/.browser-launcher`. M
 managed link. An isolated `cliBinDir` links directly to its own CLI. Both PATH orders and shells that cached the old path reach the same launcher.
 A different system program named `ardia` still blocks linking. Systems without Ardia's launcher keep a direct CLI link.
 
-Bare launches, URLs, files, `--incognito` and `--new-window` open the browser. A command such as `ardia tabs`
+Bare launches, URLs, files, `--incognito` and `--new-window` open the browser. The command answers its own flags
+`ardia --help`, `ardia -h` and `ardia --version`, alone or after shared options, as on macOS. A command such as `ardia tabs`
 checks `$ARDIA_CLI_HOME/current/bin/ardia` first when `ARDIA_CLI_HOME` is set, then
 `$ARDIA_DATA_DIR/ProgramsV3/cli/current/bin/ardia` when `ARDIA_DATA_DIR` is set, then the legacy
 `${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/current/bin/ardia` (when `ARDIA_CLI_HOME` is unset), and finally
@@ -191,6 +192,12 @@ While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, 
     once (more are refused), each has 3 s, one stops with an error if the page or the frame at the point navigates
     meanwhile, and one still running when its session detaches or its connection closes is called off.
 
+  A background tab lays out at its window's page area, the size it has when the person opens it, so a screenshot or
+  layout read from it matches what they'll see. On macOS the app keeps every tab bound to a window and not shown
+  (opened by the app, by `Target.createTarget` or in another profile's space) on a hidden shelf that follows the shown
+  page's slot as the window, sidebar or split changes (`hidden_pages/macos.rs`, #12388). Linux and Windows size a
+  hosted page only when it's shown (#10841, #12393).
+
   Background tabs the command attaches to keep drawing while its session is attached (`ac_cli_visible_tabs.cc`), and
   every engine-side state of a connection (sessions, visible holds, running hit tests, pending `Ardia.*` replies)
   goes the moment the connection closes, so a command that crashes or is killed leaves nothing behind. The control socket's
@@ -212,7 +219,10 @@ While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, 
   site's sign-in approval) and answers when they press Done or Cancel, so an agent that refuses CAPTCHAs waits for
   the person instead of failing (`spec/control-socket.md` › Handing a tab to the person). `tabs.challenge` names a
   bot challenge on a tab without touching it, so the agent knows when to hand over (`spec/control-socket.md` › Seeing a
-  bot challenge).
+  bot challenge). `tabs.clone` forks the person's tab into a background copy the agent owns, with its history,
+  session storage and scroll, so `ardia browse tab clone --background` can try a form or page through results while
+  the person keeps reading, and `tabs.closeClone` closes only that copy (`spec/control-socket.md` › Forking a tab into
+  a background clone).
 
 ## The contract
 

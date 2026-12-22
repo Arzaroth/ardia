@@ -10,6 +10,8 @@
 #import "bridge.h"
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
+#import "sheets/instant_sheets.h"
+#import "tab_adopt.h"
 
 @interface ACPageCover : NSView
 @property(nonatomic, readonly) uint64_t serial;
@@ -1209,7 +1211,7 @@ ABScrollObserver *ScrollObserver() {
 uint64_t TabIdent(ArdiaCoreTab *tab) {
   if (!tab) return 0;
   const uint64_t ident = [Tabs() idFor:tab];
-  if (tab.delegate != (id)TabDelegate()) tab.delegate = TabDelegate();
+  ardia_tab_adopt::Adopt(tab, TabDelegate());
   return ident;
 }
 
@@ -1843,6 +1845,10 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
                     frame:(NSString *)frameId
                      main:(BOOL)main
                    origin:(NSString *)origin {
+  if ([kind isEqualToString:@"pipCaptions"]) {
+    [[ACPiPSource existingForTab:tab] receiveCaptions:json frame:frameId ?: @"" main:main];
+    return;
+  }
   if ([kind isEqualToString:@"nowPlaying"]) ardia_pip::NoteMediaFrame(tab, frameId ?: @"", main);
   Emit(@{
     @"event" : @"pageMessage",
@@ -2643,6 +2649,7 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
         }
         return nil;
       },
+      @"setPipCaptionStyle" : ENGINE_VOID(ardia_pip::SetCaptionPreferences(a)),
       @"setVideoUpscaling" : ENGINE_VOID([E setVideoUpscaling:Flag(a, @"enabled")]),
       @"setVideoUpscalingTestConditions" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
         NSMutableDictionary<NSString *, NSNumber *> *conditions = [NSMutableDictionary dictionary];
@@ -3009,6 +3016,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_install(const ArdiaBridgeHost *host) {
   if (Hosted()) return memcmp(&gHost, host, sizeof(ArdiaBridgeHost)) == 0 ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_ALREADY_RUNNING;
   gHost = *host;
   gHostInstalled.store(true, std::memory_order_release);
+  instant_sheets::Install();
   armed_panels::Install();
   return ARDIA_BRIDGE_OK;
 }
@@ -3972,6 +3980,7 @@ ABMenuTarget *MenuTarget() {
 }
 
 struct MenuRoles {
+  NSMenu *edit = nil;
   NSMenu *services = nil;
   NSMenu *windows = nil;
   NSMenu *help = nil;
@@ -4050,7 +4059,8 @@ NSMenu *BuildMenu(NSDictionary *spec, MenuRoles &roles) {
   for (id item in List(spec, @"items"))
     if ([item isKindOfClass:NSDictionary.class]) [menu addItem:BuildItem(item, roles)];
   NSString *role = OptStr(spec, @"role");
-  if ([role isEqualToString:@"services"]) roles.services = menu;
+  if ([role isEqualToString:@"edit"]) roles.edit = menu;
+  else if ([role isEqualToString:@"services"]) roles.services = menu;
   else if ([role isEqualToString:@"windows"]) roles.windows = menu;
   else if ([role isEqualToString:@"help"]) roles.help = menu;
   return menu;
@@ -4060,7 +4070,7 @@ const void *const kMenuSpecs = &kMenuSpecs;
 
 NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles, NSMenu *existing = nil) {
   NSArray *previous = objc_getAssociatedObject(existing, kMenuSpecs);
-  NSMenu *bar = previous ? existing : [[NSMenu alloc] initWithTitle:@"Main Menu"];
+  NSMenu *source = previous ? existing : nil;
   NSMutableArray<NSDictionary *> *specs = [NSMutableArray array];
   NSMutableArray<NSMenu *> *menus = [NSMutableArray array];
   NSMutableIndexSet *reused = [NSMutableIndexSet indexSet];
@@ -4071,18 +4081,19 @@ NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles, NSMenu *existing = ni
       index = [previous indexOfObject:menuSpec];
     }
     NSMenu *menu = nil;
-    if (index < (NSUInteger)bar.numberOfItems && ![reused containsIndex:index]) {
-      menu = [bar itemAtIndex:index].submenu;
+    if (index < (NSUInteger)source.numberOfItems && ![reused containsIndex:index]) {
+      menu = [source itemAtIndex:index].submenu;
       [reused addIndex:index];
     }
     [menus addObject:menu ?: BuildMenu(menuSpec, roles)];
     [specs addObject:menuSpec];
   }
+  NSMenu *bar = source && !roles.edit ? source : [[NSMenu alloc] initWithTitle:@"Main Menu"];
   for (NSUInteger index = 0; index < menus.count; ++index) {
     NSMenuItem *root = index < (NSUInteger)bar.numberOfItems ? [bar itemAtIndex:index] : nil;
     NSMenu *menu = menus[index];
     if (root.submenu == menu) continue;
-    if (menu.supermenu) [bar itemAtIndex:[bar indexOfItemWithSubmenu:menu]].submenu = nil;
+    if (NSMenu *holder = menu.supermenu) [holder itemAtIndex:[holder indexOfItemWithSubmenu:menu]].submenu = nil;
     if (!root) root = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""];
     root.title = OptStr(specs[index], @"title") ?: @"";
     root.submenu = menu;
@@ -4232,6 +4243,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_menu_build_describe(const char *json, 
       [menus addObject:@{@"title" : root.title ?: @"", @"items" : DescribeMenu(root.submenu)}];
     SetOut(out_json, @{
       @"menus" : menus,
+      @"edit" : @(roles.edit != nil),
       @"services" : @(roles.services != nil),
       @"windows" : @(roles.windows != nil),
       @"help" : @(roles.help != nil)
@@ -4860,6 +4872,7 @@ extern "C" uint64_t ardia_bridge_hosted_window_count(void) {
 
 @interface ABTestPopupTab : NSObject
 @property(nonatomic, weak) id delegate;
+@property(nonatomic) BOOL loading;
 @end
 
 @implementation ABTestPopupTab

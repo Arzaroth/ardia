@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, chmodSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, chmodSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const archive = join(root, "scripts/release/gpui-archive.sh");
@@ -53,6 +55,20 @@ test("the port is built from its own checkout, where rustup reads its toolchain 
   assert.equal(readFileSync(join(tree, "built-from"), "utf8").trim(), tree, result.stderr);
   assert.match(result.stderr, /error\[E0658\]: the reason the build failed/);
   assert.match(result.stderr, /the GPUI app didn't build/);
+});
+
+test("a failed Metal install stops the release before the port bundler runs", (t) => {
+  const tree = fakePort();
+  t.after(() => rmSync(tree, { recursive: true, force: true }));
+  mkdirSync(join(tree, "prep"));
+  writeFileSync(join(tree, "prep/metal.rc"), "1");
+  const result = spawnSync("bash", [archive, tree, "/unused", join(tree, "target"), "0.2.50", "143", "stable", "14.0"], {
+    cwd: root, encoding: "utf8", timeout: 5000,
+    env: { ...process.env, GPUI_TREE: tree, RUNNER_TEMP: tree, ARDIA_WAIT_FOR_METAL: "1" },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /metal failed/);
+  assert.throws(() => statSync(join(tree, "built-from")), { code: "ENOENT" });
 });
 
 test("release archives build the port with release branding, never the dev build's name and icon", () => {
@@ -123,7 +139,10 @@ test("release archives strip Ardia after capturing dSYM and preserve UUID and co
     ["-arch", "arm64"],
   );
   compileMachO(releaseDir, "engine-stub", "int main(void) { return 0; }\n", ["-arch", "arm64"]);
-  runTool("dsymutil", [ardiaBin, "-o", join(releaseDir, "ardia.dSYM")]);
+  mkdirSync(join(releaseDir, "deps"), { recursive: true });
+  runTool("dsymutil", [ardiaBin, "-o", join(releaseDir, "deps/ardia-0123456789abcdef.dSYM")]);
+  rmSync(join(releaseDir, "ardia.dSYM"), { recursive: true, force: true });
+  symlinkSync("deps/ardia-0123456789abcdef.dSYM", join(releaseDir, "ardia.dSYM"));
   const unstrippedArdiaSize = statSync(ardiaBin).size;
   assert.match(runTool("nm", ["-a", ardiaBin]), /helper_symbol_for_strip_test/);
 

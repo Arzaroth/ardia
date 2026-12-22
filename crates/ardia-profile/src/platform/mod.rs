@@ -1,9 +1,18 @@
 #[path = "../freeze"]
 pub(super) mod freeze {
-    #[path = "platform.rs"]
+    #[path = "cause.rs"]
+    pub(crate) mod cause;
+    #[path = "lazy_timer.rs"]
+    mod lazy_timer;
+    #[path = "load.rs"]
+    pub(crate) mod load;
+    #[cfg_attr(windows, path = "windows.rs")]
+    #[cfg_attr(not(windows), path = "linux.rs")]
     mod platform;
-    #[cfg_attr(test, path = "watch/portable.rs")]
-    #[cfg_attr(not(test), path = "inactive.rs")]
+    #[cfg(test)]
+    #[path = "stacks.rs"]
+    mod stacks;
+    #[path = "watch/active.rs"]
     mod watch;
 
     include!("../freeze/mod.rs");
@@ -13,8 +22,7 @@ pub(super) mod freeze {
 pub(super) mod record {
     mod cadence;
     mod frames;
-    #[cfg_attr(test, path = "hangs/active.rs")]
-    #[cfg_attr(not(test), path = "hangs/inactive.rs")]
+    #[path = "hangs/active.rs"]
     mod hangs;
     #[cfg(test)]
     mod test_support;

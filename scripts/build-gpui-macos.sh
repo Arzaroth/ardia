@@ -56,6 +56,10 @@ Options:
                        fails, unless the build is strict (see --strict-engine), so a shipped build never
                        compiles its shaders at launch (GPUI_CHECKS_RUNTIME_SHADERS=1|0 forces it, as in
                        scripts/gpui-checks.sh)
+  --require-ubo-seed   Fail unless the bundled uBlock Origin carries a precompiled filter seed the loader in
+                       js/start.js takes (scripts/ubo/seed.mjs --check), so a new profile's first page
+                       never waits for every default list to compile; ARDIA_REQUIRE_UBO_SEED=1 does the
+                       same. Release CI restores the seed Linux CI makes (.github/actions/ubo-seed-restore)
   --test-build         Build with the test-build feature, so a scratch copy honours test answers
                        such as ARDIA_TEST_REFUSAL_ANSWER; never for a copy anyone installs
   --out <dir>          Put Ardia.app in <dir> (default: target/gpui-app)
@@ -143,10 +147,12 @@ bundle_framework=1
 skip_build=0
 dry=0
 strict_engine=0
+require_ubo_seed="${ARDIA_REQUIRE_UBO_SEED:-0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --release) release=1 ;;
+    --require-ubo-seed) require_ubo_seed=1 ;;
     --profile)
       [[ $# -ge 2 && ( "$2" == dev-hot || "$2" == dev-fast ) ]] || fail "--profile needs dev-hot or dev-fast"
       cargo_profile="$2"
@@ -355,7 +361,7 @@ download_prebuilt() {
     rm -rf "$partial"
     fail "$asset doesn't match its SHA-256 in $prebuilt_table"
   fi
-  if ! tar -xJf "$partial/$asset" -C "$partial" || [[ ! -x "$partial/$framework_name/Chromium Framework" ]]; then
+  if ! extract_mac_engine "$partial/$asset" "$partial" || [[ ! -x "$partial/$framework_name/Chromium Framework" ]]; then
     rm -rf "$partial"
     fail "$asset holds no $framework_name"
   fi
@@ -449,7 +455,7 @@ if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
       if [[ -n "$engine_key" ]] && framework="$(resolve_prebuilt "$engine_key")"; then
         if [[ $keyed_by_table -eq 1 ]]; then
           engine_match="nearest"
-        else
+        elif [[ $print_framework -eq 0 ]]; then
           engine_match="$(prebuilt_match)"
         fi
       elif engine_strict; then
@@ -530,6 +536,14 @@ build_icon() {
   rm -rf "$(dirname "$iconset")"
 }
 
+stop_cargo() {
+  if [[ -n "${cargo_pid:-}" ]]; then
+    kill -TERM "$cargo_pid" 2>/dev/null || true
+    wait "$cargo_pid" 2>/dev/null || true
+    cargo_pid=""
+  fi
+}
+
 cleanup() {
   [[ $dry -eq 1 ]] && return 0
   wait
@@ -538,6 +552,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'stop_cargo; exit 130' INT
+trap 'stop_cargo; exit 143' TERM
 
 ubol_command=(env UBOL_VENDOR_DIR="$ubol_vendor" bash "$crate/resources/ubol-webkit.sh")
 ubol_pid=""
@@ -556,6 +572,7 @@ wait_or_prepare() {
   fi
 }
 
+cargo_pid=""
 if [[ $skip_build -eq 0 ]]; then
   say "building ardia-app ($profile${rust_target:+, $rust_target})"
   . "$repo/scripts/lib/cargo-path.sh"
@@ -597,32 +614,59 @@ if [[ $skip_build -eq 0 ]]; then
     "${ubo_command[@]}" &
     ubo_pid=$!
   fi
-  run ${slot[@]+"${slot[@]}"} env ${empty_rustflags_unset[@]+"${empty_rustflags_unset[@]}"} CARGO_TARGET_DIR="$target_dir" ${release_rustflags[@]+"${release_rustflags[@]}"} ARDIA_LINK_CHROMIUM_FRAMEWORK="$link_fw" MACOSX_DEPLOYMENT_TARGET="$deployment_target" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
-fi
-if [[ $dry -eq 0 && ! -x "$binary" ]]; then
-  fail "$binary isn't built; drop --skip-build"
-fi
-has_arch_slice() {
-  [[ " $(lipo -archs "$1" 2>/dev/null) " == *" $2 "* ]]
-}
-if [[ $dry -eq 0 && -n "$arch" ]]; then
-  has_arch_slice "$binary" "$arch" || fail "$binary has no $arch slice ($(lipo -archs "$binary" 2>/dev/null || echo "not Mach-O"))"
-  if [[ $bundle_framework -eq 1 && -x "$framework/Chromium Framework" ]]; then
-    has_arch_slice "$framework/Chromium Framework" "$arch" || fail "$framework has no $arch slice: pass the $engine_cpu engine"
-  fi
-fi
-if [[ $dry -eq 0 && $dev_fast -eq 0 ]]; then
-  if command -v node >/dev/null; then
-    premain_status=0
-    node "$repo/scripts/release/gpui-premain-dylibs.mjs" "$binary" || premain_status=$?
-    [[ $premain_status -ne 1 ]] ||
-      fail "$binary loads a library from outside the OS before main(), which stalls a cold launch (scripts/release/gpui-premain-dylibs.mjs)"
-    [[ $premain_status -eq 0 ]] ||
-      printf 'build-gpui-macos: warning: the pre-main library check could not read %s (exit %s)\n' "$binary" "$premain_status" >&2
+  build_app() (
+    if [[ -n "${ARDIA_SWIFT_SHIMS:-}" ]]; then
+      export PATH="$ARDIA_SWIFT_SHIMS:$PATH"
+    fi
+    if [[ $dry -eq 0 && -n "${GPUI_BUNDLE_MESSAGES:-}" ]]; then
+      cargo_flags+=(--locked --message-format=json-render-diagnostics)
+      exec >"$GPUI_BUNDLE_MESSAGES"
+    fi
+    run ${slot[@]+"${slot[@]}"} env ${empty_rustflags_unset[@]+"${empty_rustflags_unset[@]}"} CARGO_TARGET_DIR="$target_dir" ${release_rustflags[@]+"${release_rustflags[@]}"} ARDIA_LINK_CHROMIUM_FRAMEWORK="$link_fw" MACOSX_DEPLOYMENT_TARGET="$deployment_target" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
+  )
+  if [[ $dry -eq 0 && ( ( $release -eq 1 && $brand == release && ${ARDIA_DEFER_SIGNING:-0} == 1 ) || ( $release -eq 0 && -n "${CI:-}" && "${CI}" != false && "${CI}" != 0 ) ) ]]; then
+    build_app &
+    cargo_pid=$!
   else
-    printf 'build-gpui-macos: warning: no node, so the pre-main library check (scripts/release/gpui-premain-dylibs.mjs) was skipped\n' >&2
+    build_app
   fi
 fi
+
+stage_binary() {
+  if [[ $dry -eq 0 && ! -x "$binary" ]]; then
+    fail "$binary isn't built; drop --skip-build"
+  fi
+  has_arch_slice() {
+    [[ " $(lipo -archs "$1" 2>/dev/null) " == *" $2 "* ]]
+  }
+  if [[ $dry -eq 0 && -n "$arch" ]]; then
+    has_arch_slice "$binary" "$arch" || fail "$binary has no $arch slice ($(lipo -archs "$binary" 2>/dev/null || echo "not Mach-O"))"
+    if [[ $bundle_framework -eq 1 && -x "$framework/Chromium Framework" ]]; then
+      has_arch_slice "$framework/Chromium Framework" "$arch" || fail "$framework has no $arch slice: pass the $engine_cpu engine"
+    fi
+  fi
+  if [[ $dry -eq 0 && $dev_fast -eq 0 ]]; then
+    if command -v node >/dev/null; then
+      premain_status=0
+      node "$repo/scripts/release/gpui-premain-dylibs.mjs" "$binary" || premain_status=$?
+      [[ $premain_status -ne 1 ]] ||
+        fail "$binary loads a library from outside the OS before main(), which stalls a cold launch (scripts/release/gpui-premain-dylibs.mjs)"
+      [[ $premain_status -eq 0 ]] ||
+        printf 'build-gpui-macos: warning: the pre-main library check could not read %s (exit %s)\n' "$binary" "$premain_status" >&2
+    else
+      printf 'build-gpui-macos: warning: no node, so the pre-main library check (scripts/release/gpui-premain-dylibs.mjs) was skipped\n' >&2
+    fi
+  fi
+  if [[ $dry -eq 1 ]] || ! cp -c "$binary" "$contents/MacOS/ardia" 2>/dev/null; then
+    run cp "$binary" "$contents/MacOS/ardia"
+  fi
+  for shim in libardia_translate.dylib libardia_popovers.dylib; do
+    shim_dylib="$(dirname "$binary")/$shim"
+    if [[ -f "$shim_dylib" ]]; then
+      run cp "$shim_dylib" "$contents/Frameworks/$shim"
+    fi
+  done
+}
 
 swap_lock_for() {
   local canonical="$1"
@@ -649,15 +693,9 @@ fi
 staging="$staging_root/Ardia.app"
 contents="$staging/Contents"
 run mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
-if [[ $dry -eq 1 ]] || ! cp -c "$binary" "$contents/MacOS/ardia" 2>/dev/null; then
-  run cp "$binary" "$contents/MacOS/ardia"
+if [[ -z "$cargo_pid" ]]; then
+  stage_binary
 fi
-for shim in libardia_translate.dylib libardia_popovers.dylib; do
-  shim_dylib="$(dirname "$binary")/$shim"
-  if [[ -f "$shim_dylib" ]]; then
-    run cp "$shim_dylib" "$contents/Frameworks/$shim"
-  fi
-done
 embed_webkit_rules() {
   if ! wait_or_prepare "$ubol_pid" "${ubol_command[@]}"; then
     printf 'build-gpui-macos: warning: the WebKit content rules could not be built; WebKit tabs have no ad blocking\n' >&2
@@ -739,12 +777,21 @@ fi
 embed_ublock() {
   local extensions="$contents/Resources/Extensions"
   if ! wait_or_prepare "$ubo_pid" "${ubo_command[@]}"; then
+    [[ "$require_ubo_seed" != 1 ]] || fail "uBlock Origin could not be prepared, and --require-ubo-seed needs a seeded content blocker"
     printf 'build-gpui-macos: warning: uBlock Origin could not be prepared; the app has no content blocker\n' >&2
     return 0
   fi
-  [[ -f "$ubo_vendor/ubo/ext/manifest.json" ]] || return 0
+  if [[ ! -f "$ubo_vendor/ubo/ext/manifest.json" ]]; then
+    [[ "$require_ubo_seed" != 1 ]] || fail "$ubo_vendor/ubo/ext is not a prepared uBlock Origin, and --require-ubo-seed needs a seeded content blocker"
+    return 0
+  fi
   mkdir -p "$extensions"
   rsync -a --delete "$ubo_vendor/ubo/ext/" "$extensions/ublock/"
+  if [[ "$require_ubo_seed" == 1 ]]; then
+    command -v node >/dev/null || fail "--require-ubo-seed checks the seed with node, and node is not on PATH"
+    node "$repo/scripts/ubo/seed.mjs" --check --blocker "$extensions/ublock" >/dev/null \
+      || fail "the bundled uBlock Origin has no seed for this build; restore the seeded directory Linux CI saves (.github/actions/ubo-seed-restore) or seed it with scripts/ubo/seed.mjs"
+  fi
   (cd "$extensions/ublock" && find . -type f ! -path './_metadata/*' -print0 | LC_ALL=C sort -z \
     | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1) >"$extensions/ublock.fingerprint"
   rsync -a --delete "$ubo_settings/" "$extensions/ublock-lite-settings/"
@@ -777,6 +824,12 @@ if [[ $bundle_framework -eq 1 ]]; then
       done
     fi
   fi
+fi
+
+if [[ -n "$cargo_pid" ]]; then
+  wait "$cargo_pid"
+  cargo_pid=""
+  stage_binary
 fi
 
 if [[ $dry -eq 1 ]] || ! otool -l "$contents/MacOS/ardia" | grep "@executable_path/../Frameworks" >/dev/null; then

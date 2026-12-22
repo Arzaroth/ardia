@@ -1,11 +1,16 @@
+pub mod expect;
 mod hist;
 mod names;
+#[cfg(test)]
+mod parity;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod platform;
 pub mod report;
 use platform::{freeze, record, runloop};
 pub mod strict;
 pub mod trace;
+
+pub use expect::gate;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
+pub use freeze::cause::{WaitKind, cause_names};
+pub use freeze::load::Load;
 pub use freeze::{
     Frame, Image, MAX_FRAMES, RAW_FIELDS as FREEZE_RAW_FIELDS, Stack, set_app_active,
 };
@@ -31,6 +38,31 @@ pub use record::{
 };
 
 pub const ENV: &str = "ARDIA_PROFILE";
+
+#[derive(Clone, Copy, Debug)]
+pub struct MainLoopHooks {
+    pub woke: fn(),
+    pub waiting: fn(),
+}
+
+pub fn host_main_loop_hooks() -> Option<MainLoopHooks> {
+    (ENABLED && runloop::attach_host()).then_some(MainLoopHooks {
+        woke: main_loop_woke,
+        waiting: main_loop_waiting,
+    })
+}
+
+pub fn main_loop_woke() {
+    if ENABLED && record::on_main() {
+        record::main_busy_began_reading(now_ns, |_| now_ns());
+    }
+}
+
+pub fn main_loop_waiting() {
+    if ENABLED && record::on_main() {
+        record::main_busy_ended(now_ns());
+    }
+}
 pub const TELEMETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +157,9 @@ pub fn start(mode: Mode, data_dir: Option<&Path>) -> bool {
     if mode == Mode::Trace {
         trace::start(trace::CAPACITY);
     }
+    if let Some(dir) = data_dir {
+        expect::launched(dir, wall_ms());
+    }
     if strict::enabled() {
         log::info!(target: "ardia::strict", "strict mode on: main-thread blocking, frames over {} ms and allocation-heavy frames are logged (ARDIA_STRICT=0 silences)", strict::FRAME_LIMIT_US / 1_000);
     }
@@ -133,7 +168,9 @@ pub fn start(mode: Mode, data_dir: Option<&Path>) -> bool {
     let _ = report_wake();
     let spawned = std::thread::Builder::new()
         .name("ardia-profile".into())
-        .spawn(move || report_loop(mode, at));
+        .spawn(ardia_platform::scheduling::background(move || {
+            report_loop(mode, at)
+        }));
     if let Err(problem) = spawned {
         log::warn!("profiling can't report: {problem}");
     }
@@ -190,6 +227,7 @@ fn write_trace(write: fn(&Path) -> std::io::Result<usize>) {
 
 pub fn stop() {
     STOPPING.store(true, Ordering::SeqCst);
+    expect::quitting(wall_ms(), current_epoch().as_deref());
     freeze::stop_watching();
     wake_reporter();
     write_trace(trace::finish);
@@ -204,6 +242,48 @@ pub(crate) fn reset_telemetry_for_tests() {
     if let Ok(mut slot) = TELEMETRY.lock() {
         *slot = None;
     }
+}
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+fn sooner(wait: Option<Duration>, due_ns: Option<u64>) -> Option<Duration> {
+    match (wait, due_ns.map(Duration::from_nanos)) {
+        (Some(wait), Some(due)) => Some(wait.min(due)),
+        (wait, due) => wait.or(due),
+    }
+}
+
+fn current_epoch() -> Option<String> {
+    let (consent, _) = TELEMETRY.lock().ok().and_then(|slot| slot.clone())?;
+    consent().filter(|epoch| !epoch.is_empty())
+}
+
+fn send_expectations(now_ns: u64) -> usize {
+    let wired = TELEMETRY.lock().ok().and_then(|slot| slot.clone());
+    let epoch = wired
+        .as_ref()
+        .and_then(|(consent, _)| consent())
+        .filter(|epoch| !epoch.is_empty());
+    let delivery = match (&wired, epoch.as_deref()) {
+        (None, _) => expect::Delivery::Unwired,
+        (Some(_), None) => expect::Delivery::Off,
+        (Some(_), Some(epoch)) => expect::Delivery::On(epoch),
+    };
+    let events = expect::drain(now_ns, delivery);
+    let (Some((_, sink)), Some(epoch)) = (wired, epoch) else {
+        return 0;
+    };
+    let sent = events.len();
+    for (name, fields) in events {
+        sink(name, fields, &epoch);
+    }
+    sent
 }
 
 fn wait_report_wake(timeout: Option<Duration>) -> bool {
@@ -235,10 +315,11 @@ fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
                 Some(mode.tick().saturating_sub(last_diagnostic.elapsed()))
             }
         };
-        let woken = wait_report_wake(wait);
+        let woken = wait_report_wake(sooner(wait, expect::due_in_ns(now_ns())));
         if STOPPING.load(Ordering::Acquire) {
             break;
         }
+        send_expectations(now_ns());
         let diagnostic_due = last_diagnostic.elapsed() >= mode.tick();
         if diagnostic_due {
             last_diagnostic = Instant::now();
@@ -862,10 +943,7 @@ pub(crate) mod tests {
         let events = telemetry.tick(Some("a"), on_at + TELEMETRY_INTERVAL, TELEMETRY_INTERVAL);
         let names: Vec<_> = events.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, ["app_freeze", "perf_gpui", "perf_omnibox"]);
-        check_fields(
-            &events[0].1,
-            json!({ "freeze_duration": "400ms_1s", "activity": "omnibox_query" }),
-        );
+        check_fields(&events[0].1, json!({ "activity": "omnibox_query" }));
         check_fields(
             &events[1].1,
             json!({ "main_stall_500ms_1s": 1, "main_stall_250_500ms": 0 }),
