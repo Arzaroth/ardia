@@ -2,6 +2,8 @@ use super::services::{HISTORY_BATCH, saved_origin};
 use super::*;
 use crate::import_readers::fixture;
 
+mod secrets;
+
 pub(crate) fn coordinator(
     setup: impl FnOnce(&ardia_engine::MockBrowserEngine),
 ) -> Arc<AppCoordinator> {

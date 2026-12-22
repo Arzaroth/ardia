@@ -415,7 +415,7 @@ fn notice_examples(p: &Palette) -> Div {
         Notice::new(
             "gallery-notice-info",
             NoticeTone::Info,
-            "Safari has no data to import yet: open it once, or pick another browser.",
+            "Ardia found no Safari data to import. Pick another browser.",
             p,
         ),
         Notice::new(

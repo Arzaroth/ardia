@@ -75,11 +75,13 @@ fn undecryptable_secrets_fail_the_kind_or_leave_a_note() {
     let none: Outcome<u8> = Outcome {
         items: Vec::new(),
         undecryptable: 3,
+        app_only: 0,
     };
     assert!(read::chromium::decrypted(none, "password", "Chrome", &mut read).is_err());
     let some = Outcome {
         items: vec![1u8],
         undecryptable: 1,
+        app_only: 0,
     };
     assert_eq!(
         read::chromium::decrypted(some, "cookie", "Chrome", &mut read).unwrap(),
@@ -87,7 +89,10 @@ fn undecryptable_secrets_fail_the_kind_or_leave_a_note() {
     );
     assert_eq!(
         read.notes,
-        vec!["1 cookie couldn't be decrypted.".to_owned()]
+        [
+            "3 passwords from Chrome couldn't be decrypted.",
+            "1 cookie from Chrome couldn't be decrypted."
+        ]
     );
     assert_eq!(read.secrets_left, 2);
 
@@ -109,7 +114,7 @@ fn undecryptable_secrets_fail_the_kind_or_leave_a_note() {
     assert!(
         read[0]
             .notes
-            .contains(&"1 password couldn't be decrypted.".to_owned()),
+            .contains(&"1 password from chrome couldn't be decrypted.".to_owned()),
         "{:?}",
         read[0].notes
     );

@@ -240,17 +240,33 @@ fn local_state_aes_key(user_data: Option<&Path>) -> Result<Key, String> {
 }
 
 #[cfg(windows)]
-pub fn unlock(_browser: &str, user_data: Option<&Path>) -> Result<Key, String> {
+pub fn unlock(_browser: &str, user_data: Option<&Path>) -> Result<Key, KeyProblem> {
     Ok(local_state_aes_key(user_data).unwrap_or_else(|problem| {
         log::warn!("[import] {problem}; only values sealed by DPAPI alone can be read");
         Key::LocalState(None)
     }))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProblem {
+    Absent,
+    Refused,
+}
+
 #[derive(Debug)]
 pub struct Outcome<T> {
     pub items: Vec<T>,
     pub undecryptable: usize,
+    pub app_only: usize,
+}
+
+impl<T> Outcome<T> {
+    fn leave(&mut self, value: &[u8], key: &Key) {
+        self.undecryptable += 1;
+        if matches!(key, Key::LocalState(_)) && value.starts_with(APP_BOUND_PREFIX) {
+            self.app_only += 1;
+        }
+    }
 }
 
 impl<T> Default for Outcome<T> {
@@ -258,6 +274,7 @@ impl<T> Default for Outcome<T> {
         Outcome {
             items: Vec::new(),
             undecryptable: 0,
+            app_only: 0,
         }
     }
 }
@@ -292,7 +309,7 @@ fn logins_in(
             return true;
         };
         let Some(password) = decrypt(&blob, key) else {
-            out.undecryptable += 1;
+            out.leave(&blob, key);
             return true;
         };
         if password.is_empty() {
@@ -336,6 +353,7 @@ pub fn logins(
     for file in files {
         let found = logins_in(&file, key, cancel)?;
         out.undecryptable += found.undecryptable;
+        out.app_only += found.app_only;
         for credential in found.items {
             let identity = format!(
                 "{}\u{0}{}",
@@ -497,7 +515,7 @@ pub fn cookies(
                 match decrypt_secret(&encrypted, key, host_hashed.then_some(host.as_str())) {
                     Some(value) => value,
                     None => {
-                        out.undecryptable += 1;
+                        out.leave(&encrypted, key);
                         return true;
                     }
                 }
@@ -918,5 +936,29 @@ mod tests {
         assert!(matches!(keyless, Key::LocalState(None)));
         assert_eq!(decrypt(&legacy, &keyless).unwrap().as_str(), "legacy");
         assert!(decrypt(&password, &keyless).is_none());
+    }
+
+    #[test]
+    fn passwords_only_their_own_app_can_open_are_counted_apart() {
+        let raw = [9u8; 32];
+        let key = local_state_key(&raw).unwrap();
+        let blob =
+            |bytes: Vec<u8>| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+        let dir = tempfile::tempdir().unwrap();
+        crate::sqlite::write_database(
+            &dir.path().join("Login Data"),
+            &[
+                "CREATE TABLE logins(origin_url TEXT, username_value TEXT, password_value BLOB, signon_realm TEXT, blacklisted_by_user INTEGER);".to_owned(),
+                format!("INSERT INTO logins VALUES ('https://a.example/', 'a', X'{}', 'https://a.example/', 0);", blob(gcm_sealed(PREFIX, &raw, [1; 12], b"hunter2"))),
+                format!("INSERT INTO logins VALUES ('https://b.example/', 'b', X'{}', 'https://b.example/', 0);", blob(gcm_sealed(APP_BOUND_PREFIX, &raw, [2; 12], b"hunter2"))),
+                format!("INSERT INTO logins VALUES ('https://c.example/', 'c', X'{}', 'https://c.example/', 0);", blob(gcm_sealed(PREFIX, &[1; 32], [3; 12], b"hunter2"))),
+            ]
+            .concat(),
+        );
+        let found = logins(dir.path(), &key, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            (found.items.len(), found.undecryptable, found.app_only),
+            (1, 2, 1)
+        );
     }
 }

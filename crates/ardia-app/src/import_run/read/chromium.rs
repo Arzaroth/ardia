@@ -1,4 +1,5 @@
 use super::*;
+use crate::import_readers::chromium_secrets::KeyProblem;
 
 pub(crate) fn decrypted<T>(
     outcome: crate::import_readers::chromium_secrets::Outcome<T>,
@@ -18,20 +19,36 @@ pub(crate) fn decrypted<T>(
         },
         outcome.undecryptable as u64,
     );
+    let left = plural(outcome.undecryptable, word);
+    let said = if outcome.app_only == outcome.undecryptable {
+        format!(
+            "{left} from {browser} couldn't be decrypted: on Windows, only {browser} itself can do that."
+        )
+    } else {
+        format!("{left} from {browser} couldn't be decrypted.")
+    };
+    read.notes.push(said.clone());
     if outcome.items.is_empty() {
-        return Err(format!("The {browser} key didn't decrypt any {word}s"));
+        return Err(said);
     }
-    read.notes.push(format!(
-        "{} couldn't be decrypted.",
-        plural(outcome.undecryptable, word)
-    ));
     Ok(outcome.items)
 }
 
-pub(super) fn read_secrets(
+fn without_key<T>(
+    secrets: &str,
+    browser: &str,
+    problem: KeyProblem,
+    read: &mut ReadProfile,
+) -> Result<Vec<T>, String> {
+    let said = platform::secrets_left_behind(browser, secrets, problem);
+    read.notes.push(said.clone());
+    Err(said)
+}
+
+pub(crate) fn read_secrets(
     plan: &ImportPlan,
     profile: &ImportBrowserProfile,
-    key: &Result<crate::import_readers::chromium_secrets::Key, String>,
+    key: &Result<crate::import_readers::chromium_secrets::Key, KeyProblem>,
     cancel: &AtomicBool,
     read: &mut ReadProfile,
 ) {
@@ -46,7 +63,7 @@ pub(super) fn read_secrets(
             || match key {
                 Ok(key) => chromium_secrets::logins(path, key, cancel)
                     .and_then(|outcome| decrypted(outcome, "password", &browser, read)),
-                Err(problem) => Err(problem.clone()),
+                Err(problem) => without_key("passwords", &browser, *problem, read),
             },
         );
         read.passwords = found;
@@ -57,7 +74,7 @@ pub(super) fn read_secrets(
             || match key {
                 Ok(key) => chromium_secrets::cookies(path, key, now, cancel)
                     .and_then(|outcome| decrypted(outcome, "cookie", &browser, read)),
-                Err(problem) => Err(problem.clone()),
+                Err(problem) => without_key("cookies", &browser, *problem, read),
             },
         );
         read.cookies = found;
@@ -82,9 +99,9 @@ pub(super) fn read_autofill(
         Ok(outcome) => {
             if outcome.locked_cards > 0 {
                 read.notes.push(format!(
-                    "Unlock {} to import {}.",
-                    plan.source_name,
-                    plural(outcome.locked_cards, "saved card")
+                    "{} from {} weren't imported: their numbers are encrypted, and Ardia didn't have the key.",
+                    plural(outcome.locked_cards, "saved card"),
+                    plan.source_name
                 ));
             }
             if outcome.undecryptable > 0 {

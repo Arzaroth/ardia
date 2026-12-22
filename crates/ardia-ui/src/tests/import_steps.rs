@@ -639,7 +639,7 @@ fn every_found_by_app_browser_without_data_says_so_instead_of_picking_another(
         assert!(!shows(cx, handle, "import-data:bookmarks"), "{id}");
         assert_eq!(
             crate::import::missing_note(name),
-            format!("{name} has no data to import yet: open it once, or pick another browser.")
+            format!("Ardia found no {name} data to import. Pick another browser.")
         );
         click(cx, handle, "import-start");
         assert_eq!(stage(cx, handle), Stage::Choosing, "{id}");

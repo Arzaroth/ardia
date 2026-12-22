@@ -13,7 +13,10 @@ pub fn needs_unlock(plan: &ImportPlan) -> bool {
 
 pub(super) fn unlock_key(
     plan: &ImportPlan,
-) -> Result<crate::import_readers::chromium_secrets::Key, String> {
+) -> Result<
+    crate::import_readers::chromium_secrets::Key,
+    crate::import_readers::chromium_secrets::KeyProblem,
+> {
     crate::import_readers::chromium_secrets::unlock(
         &plan.source_id,
         plan.profiles
@@ -70,8 +73,8 @@ impl AppCoordinator {
                         Ok(())
                     }
                     Err(problem) => {
-                        log::info!("{browser} didn't unlock: {problem}");
-                        Err(platform::unlock_refused(&name))
+                        log::info!("{browser} didn't unlock: {problem:?}");
+                        Err(platform::unlock_problem(&name, problem))
                     }
                 };
                 let _ = answer.send(outcome);

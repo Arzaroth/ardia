@@ -860,7 +860,7 @@ pub fn starting_source<'a>(
 
 pub fn missing_note(name: &str) -> String {
     crate::i18n::tf(
-        "{name} has no data to import yet: open it once, or pick another browser.",
+        "Ardia found no {name} data to import. Pick another browser.",
         &[("name", name)],
     )
 }
@@ -1649,17 +1649,16 @@ fn done_body(
     let summary = summary(progress);
     let failed = failures(progress);
     if !failed.is_empty() {
+        let (title, subtitle) = if summary.is_empty() {
+            ("Import failed", "None of your data came over.")
+        } else {
+            (
+                "Partially imported",
+                "Some of your data didn't come over. The rest is in Ardia.",
+            )
+        };
         return div()
-            .child(title_block(
-                if summary.is_empty() {
-                    "Import failed".to_owned()
-                } else {
-                    "Partially imported".to_owned()
-                },
-                Some("Only some of your data imported. Please try again!"),
-                false,
-                p,
-            ))
+            .child(title_block(title.to_owned(), Some(subtitle), false, p))
             .child(
                 TextRole::Label
                     .apply(div())
