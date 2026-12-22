@@ -302,12 +302,22 @@ test("check accepts multiple image/PDB pairs in one invocation and fails if any 
   assert.equal(odd.status, 2);
 });
 
-test("every Windows app build links /DEBUG and keeps a matching PDB", () => {
-  assert.match(WINDOWS_WORKFLOW, /profile_env=\$\(printf '%s' "\$APP_PROFILE" \| tr 'a-z-' 'A-Z_'\)\n\s+export "CARGO_PROFILE_\$\{profile_env\}_STRIP=none"\n\s+cargo build --locked --profile "\$APP_PROFILE" -p ardia-app-host/);
-  assert.match(WINDOWS_WORKFLOW, /stage_bin "target\/\$TARGET\/\$APP_PROFILE\/ardia_app_host\.pdb" "\$bins\/ardia_app_host\.pdb"\n\s+node scripts\/windows\/app-symbols\.mjs check "\$bins\/ardia-update-verify\.exe" "\$bins\/ardia_update_verify\.pdb" "\$bins\/ardia_app_host\.dll" "\$bins\/ardia_app_host\.pdb"/);
+test("every full or release Windows app build links /DEBUG and keeps a matching PDB while fast smoke never ships", () => {
+  assert.match(WINDOWS_WORKFLOW, /let full = context\.eventName === "workflow_call" \|\| context\.eventName === "workflow_dispatch";/);
+  assert.match(WINDOWS_WORKFLOW, /profile_env=\$\(printf '%s' "\$APP_PROFILE" \| tr 'a-z-' 'A-Z_'\)\n\s+export "CARGO_PROFILE_\$\{profile_env\}_STRIP=none"\n\s+if \[\[ "\$\{FULL:-false\}" == true \]\]; then\n\s+cargo build --locked --profile "\$APP_PROFILE" -p ardia-app-host --target "\$TARGET" --message-format=json-render-diagnostics[^\n]+\n\s+else\n\s+cargo rustc --locked --profile "\$APP_PROFILE" -p ardia-app-host --lib --target "\$TARGET" --message-format=json-render-diagnostics -- -C link-arg=\/DEBUG:NONE/);
+  assert.match(WINDOWS_WORKFLOW, /if \[\[ "\$\{FULL:-false\}" == true \]\]; then\n\s+stage_bin "\$RUNNER_TEMP\/win-verify\/ardia_update_verify\.pdb" "\$bins\/ardia_update_verify\.pdb"\n\s+stage_bin "target\/\$TARGET\/\$APP_PROFILE\/ardia_app_host\.pdb" "\$bins\/ardia_app_host\.pdb"\n\s+node scripts\/windows\/app-symbols\.mjs check "\$bins\/ardia-update-verify\.exe" "\$bins\/ardia_update_verify\.pdb" "\$bins\/ardia_app_host\.dll" "\$bins\/ardia_app_host\.pdb"\n\s+fi/);
   assert.match(WINDOWS_WORKFLOW, /zstd -T0 -1 ardia_app_host\.dll ardia_app_host\.pdb ardia-update-verify\.exe ardia_update_verify\.pdb\n/);
   assert.match(WINDOWS_WORKFLOW, /zstd -d ardia_app_host\.dll\.zst ardia_app_host\.pdb\.zst ardia-update-verify\.exe\.zst ardia_update_verify\.pdb\.zst\n/);
   assert.match(WINDOWS_WORKFLOW, /-Include "ardia_app_host\*\.dll", "ardia_app_host\*\.pdb"/);
+  const installers = WINDOWS_WORKFLOW.match(/id: installer\n\s+if: [^\n]+/g);
+  assert.equal(installers?.length, 2);
+  for (const step of installers) assert.match(step, /env\.FULL == 'true'/);
+  const installerChecks = WINDOWS_WORKFLOW.match(/id: installer-check\n\s+if: [^\n]+/g);
+  assert.equal(installerChecks?.length, 2);
+  for (const step of installerChecks) assert.match(step, /env\.FULL == 'true'/);
+  const shipUploads = WINDOWS_WORKFLOW.match(/- if: [^\n]+\n\s+uses: actions\/upload-artifact@[^\n]+\n\s+with:\n\s+name: (?:Ardia-Setup-|windows-release-)[^\n]+/g);
+  assert.equal(shipUploads?.length, 4);
+  for (const upload of shipUploads) assert.match(upload, /steps\.installer-check\.outcome == 'success'/);
   const releaseFiles = WINDOWS_WORKFLOW.match(/scripts\/windows\/release-files\.ps1 [^\n]+/g);
   assert.equal(releaseFiles.length, 2);
   for (const call of releaseFiles) assert.match(call, /-AppDll "\$\{\{ runner\.temp \}\}\/win-bins\/ardia_app_host\.dll" -AppPdb "\$\{\{ runner\.temp \}\}\/win-bins\/ardia_app_host\.pdb" -VerifierExe "\$\{\{ runner\.temp \}\}\/win-bins\/ardia-update-verify\.exe" -VerifierPdb "\$\{\{ runner\.temp \}\}\/win-bins\/ardia_update_verify\.pdb"/);

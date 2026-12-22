@@ -202,7 +202,9 @@ test("Linux engine fixtures scope a pull request's run to the modules it reaches
   assert.ok(scopeJob, "the workflow has its scope job");
   assert.match(scopeJob, /^          persist-credentials: false\n          fetch-depth: 2$/m, "the merge commit's first parent is there to diff against");
   assert.match(scopeJob, /^    permissions:\n      contents: read\n      pull-requests: read$/m, "a re-run can read the pull request's labels as they are now");
-  const jobs = YAML.parse(text).jobs;
+  const doc = YAML.parse(text);
+  assert.equal(doc.concurrency["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}");
+  const jobs = doc.jobs;
   assert.equal(jobs.checks["runs-on"], "ubuntu-24.04");
   const checkout = jobs.scope.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
   const paths = checkout.with["sparse-checkout"].trim().split("\n");
