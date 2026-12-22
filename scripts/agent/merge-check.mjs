@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,10 +11,22 @@ const HELP = `Test a pull request against today's main just before it merges, so
   node scripts/agent/merge-check.mjs <commit> [--main <ref>] [--remote <name>] [--jobs <n>]
 
 Merges <commit> into <ref> (default origin/main, fetched first) in a scratch checkout, then runs the tests that
-scan the whole repository and that either side changed since they parted, and the conventions tests. It needs no GitHub API and writes nothing
-to the branch. --jobs is how many test files run at once (default 2). Exits 0 when they pass, 1 when one fails, 2 on a usage error and 3 when the two sides conflict.`;
+scan the whole repository and that either side changed since they parted, and the conventions tests. It needs no
+GitHub API and writes nothing to the branch. --jobs is how many test files run at once (default 2).
+
+It runs the pull request's own code on this machine, like checking it out and testing it. Use it only for authors you
+trust. The tests get an empty home folder and none of your environment's tokens, which is not a sandbox.
+
+Exits 0 when they pass, 1 when one fails, 2 on a usage error, 3 when the two sides conflict and 4 when the merged code
+needs other npm packages than this checkout has: bring this checkout up to date, or let CI test it.`;
 const ALWAYS = ["apps/browser/src/conventions.test.mjs"];
-const SCANS_REPOSITORY = /\bls-files\b|\bglobSync\b|\bgit grep\b|\breadRootTestGlobs\b|\btrackedFiles\b/;
+const SCANS_REPOSITORY = /\bls-files\b|\bglobSync\b|\bgit grep\b|\breadRootTestGlobs\b|\btrackedFiles\b|\breaddirSync\((?:workflows\b|(?:path\.)?join\((?:repo|root)\b|(?:fileURLToPath\()?new URL\()/i;
+export const PACKAGE_INPUTS = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"];
+const PASSED_ON = ["PATH", "TMPDIR", "LANG", "CI"];
+
+export function testEnvironment(env, home) {
+  return { ...Object.fromEntries(PASSED_ON.filter((name) => env[name]).map((name) => [name, env[name]])), HOME: home, RUSTUP_HOME: env.RUSTUP_HOME || join(env.HOME || "", ".rustup") };
+}
 
 export function testsToRun({ changed, globs, read }) {
   const patterns = globs.map(globToRegExp);
@@ -51,25 +63,30 @@ export function mergeCheck({ repo, commit, main = "origin/main", scratchRoot = h
   try {
     const joined = must("-c", "user.name=merge-check", "-c", "user.email=merge-check@localhost", "commit-tree", merged.stdout, "-p", base, "-p", head, "-m", "merge check");
     must("worktree", "add", "--quiet", "--detach", checkout, joined);
+    const contents = (root, file) => (existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : "");
+    const outdated = PACKAGE_INPUTS.filter((file) => contents(repo, file) !== contents(checkout, file));
+    if (outdated.length) {
+      log(`the merged code changes ${outdated.join(", ")}, so the packages in ${repo} may not fit it`);
+      return 4;
+    }
     if (existsSync(join(repo, "node_modules"))) symlinkSync(realpathSync(join(repo, "node_modules")), join(checkout, "node_modules"));
     const files = testsToRun({
       changed: [...since(head), ...since(base)],
       globs: readRootTestGlobs(join(checkout, "package.json")),
-      read: (file) => (existsSync(join(checkout, file)) ? readFileSync(join(checkout, file), "utf8") : ""),
+      read: (file) => contents(checkout, file),
     });
     log(`${head.slice(0, 10)} merged into ${base.slice(0, 10)}: ${files.length} rule test files`);
-    return runTests(checkout, files) === 0 ? 0 : 1;
+    const home = join(scratch, "home");
+    mkdirSync(home);
+    return runTests(checkout, files, testEnvironment(process.env, home)) === 0 ? 0 : 1;
   } finally {
     git("worktree", "remove", "--force", checkout);
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-const runNodeTests = (jobs) => (cwd, files) => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  return spawnSync(process.execPath, ["--no-warnings", "--test", "--test-reporter=dot", `--test-concurrency=${jobs}`, ...files], { cwd, env, stdio: "inherit" }).status;
-};
+const runNodeTests = (jobs) => (cwd, files, env) =>
+  spawnSync(process.execPath, ["--no-warnings", "--test", "--test-reporter=dot", `--test-concurrency=${jobs}`, ...files], { cwd, env, stdio: "inherit" }).status;
 
 export function parse(argv) {
   const options = { commit: "", main: "", remote: "origin", jobs: "2" };

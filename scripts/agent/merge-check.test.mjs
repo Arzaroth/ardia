@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { mergeCheck, parse, testsToRun } from "./merge-check.mjs";
+import { PACKAGE_INPUTS, mergeCheck, parse, testEnvironment, testsToRun } from "./merge-check.mjs";
 
 const RULE = 'execFileSync("git", ["ls-files"])';
 
@@ -68,6 +68,33 @@ test("only changed tests that scan the repository run, beside the conventions te
   const sources = { "scripts/a.test.mjs": RULE, "scripts/b.test.mjs": "one fixture", "scripts/a.mjs": RULE, "apps/browser/src/conventions.test.mjs": RULE };
   const changed = ["scripts/a.test.mjs", "scripts/b.test.mjs", "scripts/a.mjs", "scripts/deleted.test.mjs"];
   assert.deepEqual(testsToRun({ changed, globs: ["scripts/**/*.test.mjs"], read: (file) => sources[file] || "" }), ["apps/browser/src/conventions.test.mjs", "scripts/a.test.mjs"]);
+});
+
+test("tests that list a repository folder count as rules, and ones that list a scratch folder don't", () => {
+  const picked = (source) => testsToRun({ changed: ["scripts/a.test.mjs"], globs: ["scripts/**/*.test.mjs"], read: (file) => (file === "scripts/a.test.mjs" ? source : "") }).length === 1;
+  for (const source of ["readdirSync(WORKFLOWS)", 'readdirSync(join(REPO, "crates"))', "fs.readdirSync(path.join(repo, top))", 'readdirSync(new URL(".", import.meta.url))']) assert.ok(picked(source), source);
+  for (const source of ["readdirSync(scratch)", "fs.readdirSync(env.ARDIA_WARM_ROOT)", "one fixture"]) assert.ok(!picked(source), source);
+});
+
+test("a merge that changes the packages stops before any test, whichever side changed them", (t) => {
+  const { git, branch, check, scratch } = repository(t);
+  const other = { [PACKAGE_INPUTS[1]]: "other\n" };
+  branch("main", { "main.txt": "x\n" });
+  const changing = branch("pull", other);
+  git("checkout", "-q", "main");
+  assert.equal(check(changing, () => assert.fail("ran")), 4);
+  const pull = branch("pull", { "pull.txt": "x\n" });
+  branch("main", other);
+  git("checkout", "-q", pull);
+  assert.equal(check(pull, () => assert.fail("ran")), 4);
+  assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("a pull request's tests get no tokens and an empty home folder", (t) => {
+  assert.deepEqual(testEnvironment({ PATH: "/bin", GH_TOKEN: "x", SSH_AUTH_SOCK: "y", HOME: "/me" }, "/empty"), { PATH: "/bin", HOME: "/empty", RUSTUP_HOME: "/me/.rustup" });
+  const { branch, check, scratch } = repository(t);
+  const pull = branch("pull", { "pull.txt": "x\n" });
+  assert.equal(check(pull, (cwd, files, env) => { assert.ok(env.HOME.startsWith(scratch)); assert.deepEqual(readdirSync(env.HOME), []); return 0; }), 0);
 });
 
 test("a commit is required and unknown flags are refused", () => {
