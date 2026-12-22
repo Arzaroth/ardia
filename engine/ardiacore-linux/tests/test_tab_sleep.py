@@ -168,6 +168,24 @@ class TabSleepTests(unittest.TestCase):
             self.assertNotIn('Sticky', source)
             self.assertNotIn('ArdiaFrameHasLiveConnection', source)
 
+    def test_the_mac_keeps_a_page_for_a_beforeunload_handler_only_once_the_page_had_a_user_activation(self):
+        mac_source = ROOT.parent / 'ardiacore/src'
+        veto = mac_source / 'ardia/core/ac_discard_veto'
+        windows = (ROOT.parent.parent / 'scripts/windows/engine/src/ardia/win/kept_pages.cc').read_text()
+        for call in ('page->GetMainFrameNodes()', 'frame->GetChildFrameNodes()', 'frame->HadUserActivation()'):
+            self.assertIn(call, windows)
+        chromium_headers = {line.split('"')[1] for suffix in ('.h', '.mm') for line in veto.with_suffix(suffix).read_text().splitlines()
+                            if line.startswith('#include "') and not (mac_source / line.split('"')[1]).exists()}
+        with tempfile.TemporaryDirectory(prefix='ardia-mac-discard-veto-') as directory:
+            include = pathlib.Path(directory) / 'include'
+            for name in chromium_headers:
+                (include / name).parent.mkdir(parents=True, exist_ok=True)
+                (include / name).write_text('#pragma once\n')
+            output = compile_and_run(self, 'mac-discard-veto', [
+                ROOT / 'tests/fixtures/mac_discard_veto_scenarios.cc',
+            ], extra_includes=[include, mac_source])
+        self.assertIn('mac discard veto scenarios passed', output)
+
     def test_the_mac_checks_and_sleeps_an_unused_tab_in_one_call(self):
         mac = (ROOT.parent / 'ardiacore/src/ardia/core/ardiacore_tab.mm').read_text()
         body = mac[mac.index('- (NSArray<NSNumber*>*)sleepIfUnusedFor:(NSTimeInterval)seconds {'):]
