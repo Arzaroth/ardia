@@ -40,6 +40,7 @@ mod groups;
 mod library;
 mod logging;
 mod omnibox;
+mod ranked_tabs;
 mod remote;
 mod remote_suggestions;
 mod site_searches;
