@@ -63,6 +63,22 @@ fn a_file_is_taken_from_the_first_folder_that_has_it_and_the_others_are_counted(
 }
 
 #[test]
+fn only_a_file_that_is_surely_missing_gives_way_to_the_next_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let [endless, file, next] = ["endless", "file", "next"].map(|name| root.path().join(name));
+    std::os::unix::fs::symlink(&endless, &endless).unwrap();
+    std::fs::write(&file, "").unwrap();
+    std::fs::create_dir(&next).unwrap();
+    std::fs::write(next.join("hooks.json"), "{}").unwrap();
+    let chosen = |first: &Path| {
+        first_present("hooks.json", [first.to_owned(), next.clone()].into_iter())
+            .map(|found| found.path)
+    };
+    assert_eq!(chosen(&file), Some(next.join("hooks.json")));
+    assert_eq!(chosen(&endless), Some(endless.join("hooks.json")));
+}
+
+#[test]
 fn the_account_home_comes_from_the_system_when_home_is_unset() {
     let home = account_home().expect("the test account has a home folder");
     assert!(home.is_absolute());

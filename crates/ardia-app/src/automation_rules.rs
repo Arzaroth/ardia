@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
+use crate::plugins::folders::FoundFile;
 
 const MAX_HOOKS_BYTES: u64 = 1 << 20;
 const MAX_APPROVALS_BYTES: u64 = 16 << 20;
@@ -48,6 +49,17 @@ struct Loaded {
     refreshed_at: Option<Instant>,
     generation: u64,
     folders_stale: bool,
+}
+
+impl Loaded {
+    fn sources(&self) -> (bool, PathBuf, Stamp, Stamp) {
+        (
+            self.read,
+            self.hooks_path.clone(),
+            self.hooks_stamp,
+            self.approvals_stamp,
+        )
+    }
 }
 
 #[derive(Default)]
@@ -135,9 +147,9 @@ fn refresh_detached(slot: &Mutex<Option<Loaded>>, config_dir: &Path, data_dir: &
 
 fn reread(mut copy: Loaded, config_dir: &Path, data_dir: &Path) -> (Loaded, u64, bool) {
     let generation = copy.generation;
-    let before = (copy.read, copy.hooks_stamp, copy.approvals_stamp);
+    let before = copy.sources();
     refresh(&mut copy, config_dir, data_dir);
-    let changed = before != (copy.read, copy.hooks_stamp, copy.approvals_stamp);
+    let changed = before != copy.sources();
     (copy, generation, changed)
 }
 
@@ -202,6 +214,10 @@ fn read_approvals(path: &Path) -> Approvals {
 
 fn refresh(loaded: &mut Loaded, config_dir: &Path, data_dir: &Path) {
     let found = crate::plugins::folders::hooks_file(config_dir, data_dir);
+    refresh_from(loaded, found, data_dir);
+}
+
+fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
     let hooks_path = found.path;
     let hooks_stamp = stamp_of(&hooks_path);
     if !loaded.read || hooks_stamp != loaded.hooks_stamp || hooks_path != loaded.hooks_path {
@@ -209,6 +225,13 @@ fn refresh(loaded: &mut Loaded, config_dir: &Path, data_dir: &Path) {
             log::warn!(
                 "[automation] more than one {HOOKS_FILE}; only the first one is used, see spec/config.md"
             );
+        }
+        if hooks_path != loaded.hooks_path {
+            if !loaded.hooks.is_empty() {
+                crate::control_decide::cancel_all();
+            }
+            loaded.hooks.clear();
+            loaded.problems.clear();
         }
         loaded.hooks_stamp = hooks_stamp;
         loaded.hooks_path.clone_from(&hooks_path);
@@ -328,12 +351,11 @@ impl AppCoordinator {
         let (result, changed) = {
             let mut guard = slot.loaded.lock();
             let loaded = guard.get_or_insert_with(Loaded::default);
-            let before = (loaded.read, loaded.hooks_stamp, loaded.approvals_stamp);
+            let before = loaded.sources();
             refresh(loaded, &config, &data);
             loaded.generation += 1;
             let folders_stale = std::mem::take(&mut loaded.folders_stale);
-            let changed = folders_stale
-                || before != (loaded.read, loaded.hooks_stamp, loaded.approvals_stamp);
+            let changed = folders_stale || before != loaded.sources();
             (read(loaded), changed.then(|| download_folders(loaded)))
         };
         if let Some(folders) = changed {
@@ -736,38 +758,54 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn hooks_where_the_command_line_put_them_on_linux_are_used_until_the_apps_folder_has_its_own() {
+    fn hooks_follow_the_first_folder_that_has_them_and_never_outlive_their_file() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let home = tempfile::tempdir().expect("dir");
-        let config = home.path().join(".config/ardia");
-        let data = home.path().join(".local/share/ardia-gpui");
-        let hooks = |names: &[&str]| {
-            let hooks: Vec<Value> = names
-                .iter()
-                .map(|name| serde_json::json!({"name": name, "on": "link.opening", "route": {"profile": "Work"}}))
-                .collect();
-            serde_json::json!({ "hooks": hooks }).to_string()
+        let dir = tempfile::tempdir().expect("dir");
+        let own = dir.path().join("own");
+        let inner = own.join("config");
+        std::fs::create_dir_all(&inner).expect("folders");
+        let written = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let write = |folder: &Path, text: &str| {
+            let path = folder.join(HOOKS_FILE);
+            std::fs::write(&path, text).expect("write");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(written))
+                .expect("same time");
         };
-        let names = |loaded: &Loaded| -> Vec<String> {
-            loaded.hooks.iter().map(|hook| hook.name.clone()).collect()
+        let hook = |name: &str| {
+            serde_json::json!({"hooks": [{"name": name, "on": "link.opening", "route": {"profile": "Work"}}]})
+                .to_string()
         };
-        std::fs::create_dir_all(config.join("config")).expect("config");
-        std::fs::write(config.join("config").join(HOOKS_FILE), hooks(&["nested"])).expect("write");
         let mut loaded = Loaded::default();
-        refresh(&mut loaded, &config, &data);
-        let nested: &[&str] =
-            if crate::plugins::folders::command_line_config_dir(&config, None).is_some() {
-                &["nested"]
-            } else {
-                &[]
-            };
-        assert_eq!(names(&loaded), nested);
-        std::fs::write(config.join(HOOKS_FILE), hooks(&["direct"])).expect("write");
-        refresh(&mut loaded, &config, &data);
-        assert_eq!(names(&loaded), ["direct"]);
-        std::fs::remove_file(config.join(HOOKS_FILE)).expect("remove");
-        refresh(&mut loaded, &config, &data);
-        assert_eq!(names(&loaded), nested);
+        let mut look = || {
+            let before = loaded.sources();
+            let found = crate::plugins::folders::first_present(
+                HOOKS_FILE,
+                [own.clone(), inner.clone()].into_iter(),
+            )
+            .expect("a hooks file");
+            refresh_from(&mut loaded, found, dir.path());
+            let names: Vec<String> = loaded.hooks.iter().map(|hook| hook.name.clone()).collect();
+            (names, before != loaded.sources(), loaded.problems.len())
+        };
+        write(&inner, &hook("inner"));
+        assert_eq!(look(), (vec!["inner".to_owned()], true, 0));
+        write(&own, &hook("owned"));
+        assert_eq!(
+            look(),
+            (vec!["owned".to_owned()], true, 0),
+            "the same time and size in another folder is still another file"
+        );
+        assert_eq!(look(), (vec!["owned".to_owned()], false, 0));
+        write(&inner, "{");
+        std::fs::remove_file(own.join(HOOKS_FILE)).expect("remove");
+        assert_eq!(
+            look(),
+            (Vec::new(), true, 1),
+            "a broken file never keeps the hooks of another one"
+        );
     }
 
     #[test]

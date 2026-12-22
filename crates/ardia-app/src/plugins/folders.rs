@@ -292,10 +292,19 @@ pub fn hooks_file(config_dir: &Path, data_dir: &Path) -> FoundFile {
     })
 }
 
-fn first_present(name: &str, folders: impl Iterator<Item = PathBuf>) -> Option<FoundFile> {
+fn is_absent(path: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    std::fs::symlink_metadata(path)
+        .is_err_and(|error| matches!(error.kind(), NotFound | NotADirectory))
+}
+
+pub(crate) fn first_present(
+    name: &str,
+    folders: impl Iterator<Item = PathBuf>,
+) -> Option<FoundFile> {
     let mut present: Vec<PathBuf> = Vec::new();
     for path in folders.map(|folder| folder.join(name)) {
-        if !present.contains(&path) && std::fs::symlink_metadata(&path).is_ok() {
+        if !present.contains(&path) && !is_absent(&path) {
             present.push(path);
         }
     }
