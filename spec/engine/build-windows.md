@@ -362,6 +362,7 @@ a Windows build needs.
 | `chromium-device-emulation-size-reset.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
 | `chromium-devtools-find-detach-keeps-selection.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-devtools-device-mode-first-fit.patch` | applies | OS-neutral | Shared; nothing more |
+| `chromium-devtools-screenshot-encoded-on-worker.patch` | applies | OS-neutral | Shared: `page_handler.cc` encodes screenshots on the UI thread on Windows too |
 | `chromium-extension-install-prompt-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-action-popup-hook.patch` | applies | OS-neutral | `g_ardia_open_action_popup` stays null on Windows, so `chrome.action.openPopup()` opens Chrome's own popup |
 | `chromium-linux-settings-overrides.patch` | applies (`linux,win`) | OS-neutral | The manifest feature list gains `linux`; its `!IS_LINUX` blocks keep Windows exactly as stock |
