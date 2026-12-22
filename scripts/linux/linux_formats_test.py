@@ -1,5 +1,6 @@
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,16 @@ class CompressionTest(unittest.TestCase):
         self.assertNotIn('--fast', release)
         self.assertIn('--flatpak "$out/$flatpak_name"', release)
         self.assertIn('--defer-flatpak-bundle', release)
+
+
+class FlatpakImportFoldersTest(unittest.TestCase):
+    def test_every_firefox_and_zen_folder_import_reads_is_granted(self):
+        browsers = (pathlib.Path(__file__).resolve().parents[2] / 'crates/ardia-app/src/import/browsers.rs').read_text()
+        read = set(re.findall(r'"((?:\.|snap/)[^"]*(?:firefox|zen))"', browsers))
+        self.assertGreaterEqual(len(read), 4)
+        for folder in read:
+            granted = 'xdg-config/' + folder.removeprefix('.config/') if folder.startswith('.config/') else '~/' + folder
+            self.assertIn(granted, linux_formats.FLATPAK_IMPORT_FOLDERS)
 
 
 class FlatpakExportTest(unittest.TestCase):

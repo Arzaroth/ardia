@@ -1,6 +1,7 @@
 use super::*;
 
 mod arc_gone;
+mod linux_folders;
 
 #[cfg(unix)]
 mod unix;
