@@ -57,7 +57,7 @@ impl SuggestFailure {
 
     fn of(status: u64, net_error: i64) -> Self {
         match (status, net_error) {
-            (300..=399, _) | (_, -310) => SuggestFailure::Redirect,
+            (300..=399, _) | (_, -303 | -310 | -311) => SuggestFailure::Redirect,
             (400..=499, _) => SuggestFailure::Refused,
             (500..=599, _) => SuggestFailure::Server,
             (_, -106 | -21) => SuggestFailure::Offline,
