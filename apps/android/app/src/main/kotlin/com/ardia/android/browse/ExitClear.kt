@@ -33,6 +33,6 @@ internal class ExitClear(
     }
 
     companion object {
-        const val LONGEST_LAUNCH_MILLIS = 15_000L
+        const val LONGEST_LAUNCH_MILLIS = 5_000L
     }
 }

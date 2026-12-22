@@ -788,7 +788,7 @@ class Browser(
 
     fun setClearsDataOnExit(on: Boolean) {
         store.setFlag(SettingKey.CLEAR_DATA_ON_EXIT, on)
-        exitClear.changed(on)
+        exitClear.changed(store.flag(SettingKey.CLEAR_DATA_ON_EXIT))
     }
 
     suspend fun clearLeftFromLastSession() = exitClear.launched()

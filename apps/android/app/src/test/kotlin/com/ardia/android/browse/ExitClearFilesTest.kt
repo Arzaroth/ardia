@@ -57,4 +57,21 @@ class ExitClearFilesTest {
         assertTrue(resets.all { it >= 0 } && waits.all { it > resets.max() })
         assertTrue("return tabsGone && picturesGone && dataGone" in clear)
     }
+
+    @Test
+    fun aStuckLaunchClearLeavesTheShareSheetTimeToSend() {
+        val share = File("src/main/kotlin/com/ardia/android/share/ShareActivity.kt").readText()
+        val waits = Regex("""OPEN_TIMEOUT_MILLIS = ([0-9_]+)L""").find(share)!!.groupValues[1].replace("_", "").toLong()
+        assertTrue(ExitClear.LONGEST_LAUNCH_MILLIS * 2 <= waits)
+    }
+
+    @Test
+    fun peopleAndTheExitClearHearWhatReallyHappened() {
+        val browser = File("src/main/kotlin/com/ardia/android/browse/Browser.kt").readText()
+        val turned = browser.substringAfter("fun setClearsDataOnExit(on: Boolean) {").substringBefore("\n    }\n")
+        assertTrue(turned.indexOf("store.setFlag(") in 0 until turned.indexOf("exitClear.changed(store.flag(SettingKey.CLEAR_DATA_ON_EXIT))"))
+        val settings = File("src/main/kotlin/com/ardia/android/ui/SettingsPanes.kt").readText()
+        assertTrue("val cleared = browser.clearBrowsingData(" in settings)
+        assertTrue("""browser.notice(if (cleared) "Cleared Browsing Data" else """ in settings)
+    }
 }

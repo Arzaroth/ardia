@@ -648,10 +648,10 @@ internal fun ClearDataPane(browser: Browser, syncOffered: Boolean, done: () -> U
                     clearing = true
                     val from = range.since(System.currentTimeMillis())
                     scope.launch {
-                        browser.clearBrowsingData(from, choice.history, choice.cookies, choice.cache)
+                        val cleared = browser.clearBrowsingData(from, choice.history, choice.cookies, choice.cache)
                         if (choice.archive) browser.clearArchive()
                         clearing = false
-                        browser.notice("Cleared Browsing Data")
+                        browser.notice(if (cleared) "Cleared Browsing Data" else "Some browsing data couldn’t be cleared")
                         done()
                     }
                 }) { Text("Clear Data", color = scheme.error) }
