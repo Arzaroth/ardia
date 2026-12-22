@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,21 @@ test("a Peek is a real Shift-click on the page, and a list scroll is a real mous
   assert.match(recorder, /Say "window \$\(\$rect\.Left\),\$\(\$rect\.Top\) to \$\(\$rect\.Right\),\$\(\$rect\.Bottom\) on a \$\(\$screen\.Width\)x\$\(\$screen\.Height\) desktop/);
 });
 
+test("a step the recorder could only half do is refused", () => {
+  for (const modifiers of [4, 5]) assert.throws(() => realSteps({ method: "tabs.click", params: { x: 1, y: 2, modifiers } }), /can't hold every key/);
+  assert.deepEqual(realSteps({ method: "tabs.click", params: { x: 1, y: 2, modifiers: 10 } }), ["keydown ctrl+shift", "click page:1,2 left", "keyup ctrl+shift"]);
+  const scroll = { type: "scroll", native: true, x: 1, y: 2, dy: -3 };
+  assert.throws(() => realSteps({ method: "input", params: { actions: [scroll, { type: "click", x: 1, y: 2 }] } }), /can't mix a real scroll/);
+  assert.deepEqual(realSteps({ method: "input", params: { actions: [scroll] } }), ["wheel window:1,2 down"]);
+});
+
+test("cleaning up lets go of the keys first, and a recorder that already ended can't stop it", () => {
+  const cleanup = recorder.slice(recorder.lastIndexOf("} finally {"));
+  assert.match(cleanup, /^\} finally \{\n  try \{ \[FilmInput\]::LetGo\(\) \} catch/);
+  assert.match(cleanup, /StandardInput\.Close\(\);[^\n]*\n  \} catch \{/);
+  assert.match(cleanup, /Remove-Item -LiteralPath \$dataDir -Recurse/);
+});
+
 test("only a swipe is refused, because Windows has none to film", () => {
   const refused = Object.keys(SCENARIOS).filter((name) => {
     try {
@@ -63,11 +78,12 @@ test("the recorder refuses a data folder that could be a real profile, and shari
   const [temp, app] = [join(root, "temp"), join(root, "app")];
   const made = (path) => (mkdirSync(path, { recursive: true }), path);
   made(app);
+  const own = made(join(root, "own"));
   writeFileSync(join(root, "plan.json"), "{}");
   writeFileSync(join(root, "steps.txt"), 'setting appearance "light"\n');
   const refusal = (data, endpoint = "", runnerTemp = temp) => {
     const args = ["-NoProfile", "-File", fileURLToPath(new URL("../windows/film-gpui.ps1", import.meta.url)), "-App", app, "-Plan", join(root, "plan.json"), "-Scenario", join(root, "steps.txt"), "-Side", "before", "-Out", join(root, "out"), "-Data", data];
-    const done = spawnSync("pwsh", args, { encoding: "utf8", env: { ...process.env, RUNNER_TEMP: runnerTemp, ARDIA_TEST_TELEMETRY_ENDPOINT: endpoint } });
+    const done = spawnSync("pwsh", args, { encoding: "utf8", env: { ...process.env, TMPDIR: own, TMP: own, TEMP: own, RUNNER_TEMP: runnerTemp, ARDIA_TEST_TELEMETRY_ENDPOINT: endpoint } });
     assert.notEqual(done.status, 0);
     return done.stderr.replace(/\x1b\[[\d;]*m/g, "").replace(/\s*\n[\s|]*/g, " ");
   };
@@ -81,7 +97,8 @@ test("the recorder refuses a data folder that could be a real profile, and shari
   assert.match(refusal(good), /put the settings in there/);
   const sharing = made(join(temp, "sharing"));
   writeFileSync(join(sharing, "telemetry.json"), '{"sharing":true}');
-  for (const endpoint of ["", "https://ardia.dev/t", "http://127.0.0.1.example.com/", "http://localhost:1@example.com/"]) assert.match(refusal(sharing, endpoint), /must be a local http address/, endpoint);
+  for (const endpoint of ["", "https://ardia.dev/t", "http://127.0.0.1.example.com/", "http://localhost:1@example.com/", "http://LOCALHOST:9000/otel"]) assert.match(refusal(sharing, endpoint), /must be a local http address/, endpoint);
+  assert.deepEqual(readdirSync(own).filter((name) => name.startsWith("ardia-film-")), [], "a refused folder leaves no copy");
 });
 
 test("the recording is cropped to the part of Ardia's window that is on the desktop", () => {

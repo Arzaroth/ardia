@@ -25,6 +25,7 @@ export function filmsMainWindow(windowKind = "main") {
 
 export function realSteps({ method, params }) {
   if (method === "tabs.click" && params.modifiers) {
+    if (params.modifiers & ~HELD.reduce((known, [bit]) => known | bit, 0)) throw new Error(`the Windows recorder can't hold every key in tabs.click modifiers ${params.modifiers}`);
     const keys = HELD.filter(([bit]) => params.modifiers & bit).map(([, key]) => key).join("+");
     return [`keydown ${keys}`, `click page:${params.x},${params.y} left`, `keyup ${keys}`];
   }
@@ -33,6 +34,7 @@ export function realSteps({ method, params }) {
   if (native.some(({ type, dx }) => type !== "scroll" || dx)) {
     throw new Error("Ardia has no swipe between pages on Windows yet (#12394), and a hosted runner has no touchpad to swipe on, so this would film something else");
   }
+  if (native.length !== params.actions.length) throw new Error("the Windows recorder can't mix a real scroll with other input in one step; give each its own");
   return native.filter(({ dy }) => dy).map(({ x, y, dy }) => `wheel window:${x},${y} ${dy < 0 ? "down" : "up"}`);
 }
 

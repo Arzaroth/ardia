@@ -20,16 +20,16 @@ if ($Data) {
   if ($links -or -not $env:RUNNER_TEMP -or -not $folder.PSIsContainer -or $folder.Parent.FullName -ne (Get-Item -LiteralPath $env:RUNNER_TEMP -Force).FullName) {
     throw "the data folder must sit directly in RUNNER_TEMP and hold no links, so a real profile is never opened: $Data"
   }
+  if ((Test-Path -LiteralPath (Join-Path $folder.FullName "session.json")) -and ($steps | Where-Object { $_[0] -eq "setting" })) { throw "the data folder has its own session.json, so put the settings in there" }
+  $choice = Join-Path $folder.FullName "telemetry.json"
+  if ((Test-Path -LiteralPath $choice) -and (Get-Content -LiteralPath $choice -Raw | ConvertFrom-Json).sharing -and "$env:ARDIA_TEST_TELEMETRY_ENDPOINT" -cnotmatch "^http://(127\.0\.0\.1|localhost)(:\d+)?(/|\z)") {
+    throw "telemetry sharing is on, so ARDIA_TEST_TELEMETRY_ENDPOINT must be a local http address"
+  }
 }
 $dataDir = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-film-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $dataDir | Out-Null
 if ($Data) { Get-ChildItem -LiteralPath $folder.FullName -Force | Copy-Item -Destination $dataDir -Recurse }
 $sessionFile = Join-Path $dataDir "session.json"
-if ((Test-Path -LiteralPath $sessionFile) -and ($steps | Where-Object { $_[0] -eq "setting" })) { throw "the data folder has its own session.json, so put the settings in there" }
-$choice = Join-Path $dataDir "telemetry.json"
-if ((Test-Path -LiteralPath $choice) -and (Get-Content -LiteralPath $choice -Raw | ConvertFrom-Json).sharing -and "$env:ARDIA_TEST_TELEMETRY_ENDPOINT" -notmatch "^http://(127\.0\.0\.1|localhost)(:\d+)?(/|\z)") {
-  throw "telemetry sharing is on, so ARDIA_TEST_TELEMETRY_ENDPOINT must be a local http address"
-}
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $log = [System.Collections.Generic.List[string]]::new()
 
@@ -249,12 +249,17 @@ try {
   Say "stopped: $failure"
   Shot "stopped"
 } finally {
-  if ($recorder) { Rest 800; $recorder.StandardInput.Write("q"); $recorder.StandardInput.Close(); if (-not $recorder.WaitForExit(20000)) { $recorder.Kill() } }
-  if ($script:proc -and -not $script:proc.HasExited) { $script:proc.Kill($true) }
+  try { [FilmInput]::LetGo() } catch { Say "couldn't let go of the keys: $_" }
+  try {
+    if ($recorder) { Rest 800; $recorder.StandardInput.Write("q"); $recorder.StandardInput.Close(); if (-not $recorder.WaitForExit(20000)) { $recorder.Kill() } }
+  } catch {
+    if (-not $failure) { $failure = "ffmpeg ended before the film did: $_" }
+  }
+  if ($script:proc -and -not $script:proc.HasExited) { $script:proc.Kill($true); $null = $script:proc.WaitForExit(5000) }
   $note.Close()
   $backdrop.Close()
   [System.IO.File]::WriteAllLines((Join-Path $outRoot "steps.txt"), $log, $utf8)
   Copy-Item (Join-Path $dataDir "logs") (Join-Path $outRoot "logs") -Recurse -ErrorAction SilentlyContinue
-  [FilmInput]::LetGo()
+  Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($failure) { throw $failure }
