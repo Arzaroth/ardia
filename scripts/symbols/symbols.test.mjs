@@ -699,3 +699,11 @@ test("a naming run without its secrets says in its summary that nothing was name
   const ready = step({ CLICKHOUSE_URL: "https://example.test", CLICKHOUSE_PASSWORD: "a", TRIAGE_CLICKHOUSE_PASSWORD: "b" });
   assert.deepEqual([ready.status, ready.output, ready.summary, ready.stdout], [0, "ready=true\n", "", ""]);
 });
+
+test("a run that only learned which archives lack a build still saves what it learned", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/symbolicate.yml", import.meta.url), "utf8");
+  const [, save] = workflow.split(/uses: actions\/cache\/save@/);
+  const condition = workflow.match(/if: (always\(\).*hashFiles.*)/)?.[1] ?? "";
+  for (const text of [condition, save]) assert.deepEqual(text.match(/hashFiles\('[^']*'\)/g), ["hashFiles('dist/frame-symbols/maps/*')"]);
+  assert.match(readFileSync(new URL("./releases.mjs", import.meta.url), "utf8"), /join\(this\.cache, "maps", `\$\{tag\}--\$\{archive\}\.ids`\)/);
+});

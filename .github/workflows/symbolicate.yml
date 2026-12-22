@@ -70,8 +70,8 @@ jobs:
         run: |
           command -v swift-demangle >/dev/null || echo "::notice::no swift-demangle on this runner: Swift names stay mangled"
           node scripts/symbolicate-frames.mjs --days "$DAYS" $DRY_RUN
-      - if: always() && steps.secrets.outputs.ready == 'true' && hashFiles('dist/frame-symbols/maps/*.map.gz') != ''
+      - if: always() && steps.secrets.outputs.ready == 'true' && hashFiles('dist/frame-symbols/maps/*') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: dist/frame-symbols/maps
-          key: frame-symbols-${{ hashFiles('dist/frame-symbols/maps/*.map.gz') }}
+          key: frame-symbols-${{ hashFiles('dist/frame-symbols/maps/*') }}
