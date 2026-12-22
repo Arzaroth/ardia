@@ -182,6 +182,11 @@ test("every way input reaches a GPUI window runs the frame-stall recovery once i
   const platform = production(read(`${gpui}/platform.rs`));
   const handler = platform.slice(platform.indexOf("impl PlatformInputHandler {"));
   const methods = rustFns(handler.slice(0, handler.indexOf("\n}\n")));
+  const menu = production(read(`${gpui}/platform/app_menu.rs`));
+  assert.match(menu, /on_app_menu_action[\s\S]*?\.dispatch_menu_action\(/, "a menu command never reaches the window as input, so it dispatches through dispatch_menu_action");
+  assert.doesNotMatch(menu, /on_app_menu_action[\s\S]*?\.dispatch_action\(/, "a menu command that dispatches with dispatch_action skips recover_stalled_frames");
+  const app = rustFns(production(read(`${gpui}/app.rs`))).find((fn) => fn.name === "dispatch_menu_action")?.body ?? "";
+  assert.match(app, /\.dispatch_action\([\s\S]*\brecover_stalled_frames\s*\(/, "dispatch_menu_action checks every window for a stalled frame after the command");
   for (const name of ["replace_text_in_range", "replace_and_mark_text_in_range", "unmark_text", "paste"]) {
     const method = methods.find((fn) => fn.name === name);
     assert.ok(method, `PlatformInputHandler::${name}`);
@@ -1448,7 +1453,6 @@ test("app and UI files that spawn threads keep their thread::sleep budget", () =
     "shutdown_watchdog.rs": 1,
     "symbols/mod.rs": 1,
     "crates/ardia-sync/src/engine_thread.rs": 1,
-    "crates/ardia-sync/src/lib.rs": 1,
     "crates/ardia-webkit/src/page_safety.rs": 1,
   }, "use counted::schedule_under or counted::sleep_under instead of a sleeping thread");
 });
@@ -4268,6 +4272,16 @@ test("the window classes match the packaged desktop entries and the Chromium hos
   assert.deepEqual([...host, "ardia"].sort(), classes, "GPUI and the Chromium host give the same windows the same class");
 });
 
+test("Ardia's Flatpak may read every Firefox and Zen folder that Import looks in", () => {
+  const granted = matches(block(read("scripts/linux/linux_formats.py"), /^FLATPAK_IMPORT_FOLDERS = \(([\s\S]*?)^\)/m, "FLATPAK_IMPORT_FOLDERS"), /'([^']+)'/g);
+  const folders = matches(read(`${app}/import/browsers.rs`), /"((?:\.|snap\/)[^"]*(?:firefox|zen))"/g);
+  assert.ok(folders.length >= 4, `Import looks in ${folders.join(", ")}`);
+  for (const folder of folders) {
+    const grant = folder.startsWith(".config/") ? folder.replace(".config/", "xdg-config/") : `~/${folder}`;
+    assert.ok(granted.includes(grant), `the Flatpak can't read ${folder}, so Import finds nothing there`);
+  }
+});
+
 test("the window app id rule rejects a hardcoded, missing or bundle app id", () => {
   const titled = (field) => `fn options() -> WindowOptions {\n    WindowOptions {\n        titlebar: Some(TitlebarOptions::default()),\n${field}        ..WindowOptions::default()\n    }\n}\n`;
   assert.deepEqual(unclassedWindows(titled('        app_id: Some("dev.ardia.browser".into()),\n')), ["WindowOptions {", 'app_id: Some("dev.ardia.browser"']);
@@ -6375,4 +6389,18 @@ test("shipped code changes the browser state from the state it read, never over 
   for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
     assert.equal(call.match(writesStateUnchecked), null, call);
   }
+});
+
+test("the app, its launcher and its installer agree on which Windows errors are app-control blocks", () => {
+  const codes = (path, pattern) => {
+    const list = pattern.exec(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"))?.[0];
+    assert.ok(list, `${path} lists its app-control errors`);
+    return [...new Set(list.match(/\b\d{3,4}(?=u?\b)/g))].sort();
+  };
+  const app = codes("crates/ardia-app/src/windows_updates/blocks.rs", /fn block_of\([\s\S]*?\n}/);
+  assert.ok(app.includes("4551"));
+  const launcher = readFileSync(new URL("../scripts/windows/engine/src/ardia/win/start_failure.h", import.meta.url), "utf8");
+  const blocked = /BlockedByPolicy\(uint32_t error\)[\s\S]*?\n}/.exec(launcher)?.[0].match(/(?<=case )\w+/g) ?? [];
+  assert.deepEqual(blocked.map((name) => new RegExp(`${name} = (\\d+);`).exec(launcher)?.[1]).sort(), app);
+  assert.deepEqual(codes("scripts/windows/installer/Ardia.iss", /function IsAppControlBlock\([\s\S]*?\nend;/), app);
 });
