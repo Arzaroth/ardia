@@ -12,6 +12,7 @@ use crate::settings::SettingsWindowView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leaves {
+    TabbedButtonHides,
     RenamedTabCloses,
     ProfileSwitchCutsRenameShort,
     SearchTabsCloses,
@@ -24,7 +25,8 @@ enum Leaves {
     WindowLeavesAndReturns,
 }
 
-const LEAVES: [Leaves; 10] = [
+const LEAVES: [Leaves; 11] = [
+    Leaves::TabbedButtonHides,
     Leaves::RenamedTabCloses,
     Leaves::ProfileSwitchCutsRenameShort,
     Leaves::SearchTabsCloses,
@@ -113,6 +115,23 @@ impl Walked {
     fn happen(&self, cx: &mut TestAppContext, leaves: Leaves) {
         let browser = &self.browser;
         match leaves {
+            Leaves::TabbedButtonHides => {
+                browser.update(cx, |view, window, cx| {
+                    let root = view.focus.clone();
+                    window.focus(&root, cx);
+                });
+                assert!(
+                    browser.tab_to_app_menu(cx, "tab"),
+                    "Tab reaches the menu button"
+                );
+                browser.toggle_sidebar(cx);
+                crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(1));
+                frames(browser, cx, 3);
+                assert!(
+                    browser.bounds(cx, "app-menu").is_none(),
+                    "hiding the sidebar takes the button away"
+                );
+            }
             Leaves::RenamedTabCloses => {
                 let spare = browser.dispatch_new_tab("https://spare.example/");
                 frames(browser, cx, 1);
@@ -125,7 +144,17 @@ impl Walked {
                 self.rename(cx, &browser.active());
                 let shown = browser.profile();
                 let next = self.profiles.iter().find(|profile| **profile != shown);
-                browser.switch_profile(cx, next.expect("two profiles"));
+                let next = next.expect("two profiles").clone();
+                send(
+                    browser,
+                    cx,
+                    Msg::Store(ardia_state::Action::SwitchProfile {
+                        window: browser.window.clone(),
+                        profile: next.clone(),
+                    }),
+                );
+                assert_eq!(browser.profile(), next);
+                assert!(browser.view(cx, |view| view.ui().rename.is_none()));
             }
             Leaves::SearchTabsCloses => {
                 browser.run(cx, "searchTabs");
@@ -140,10 +169,20 @@ impl Walked {
             Leaves::FindCloses => {
                 send(browser, cx, Msg::Find(FindMsg::Open));
                 frames(browser, cx, 2);
+                assert!(
+                    browser.update(cx, |view, window, cx| {
+                        view.find_input.focus_handle(cx).is_focused(window)
+                    }),
+                    "find takes the keyboard"
+                );
                 browser.keys(cx, "escape");
             }
             Leaves::AddressBarCloses => {
-                browser.keys(cx, "cmd-l");
+                send(browser, cx, Msg::command("focusCommandBar"));
+                assert!(
+                    super::support::bar_open(browser, cx),
+                    "the address bar opens"
+                );
                 browser.keys(cx, "escape");
                 browser.keys(cx, "escape");
             }
@@ -156,11 +195,18 @@ impl Walked {
                         point(px(60.), px(80.)),
                     ))),
                 );
+                assert!(browser.view(cx, |view| view.ui().menu.is_some()));
                 browser.keys(cx, "escape");
+                assert!(browser.view(cx, |view| view.ui().menu.is_none()));
             }
-            Leaves::FocusIsDropped => browser.update(cx, |_, window, cx| window.blur(cx)),
+            Leaves::FocusIsDropped => browser.update(cx, |_, window, cx| {
+                window.blur(cx);
+                assert!(window.focused(cx).is_none());
+            }),
             Leaves::FocusedControlIsGone => browser.update(cx, |_, window, cx| {
-                window.focus(&cx.focus_handle(), cx);
+                let gone = cx.focus_handle();
+                window.focus(&gone, cx);
+                assert!(!gone.is_rendered(window));
             }),
             Leaves::TabSwitches => browser.activate_tab(cx, &self.other_tab()),
             Leaves::WindowLeavesAndReturns => {
@@ -169,6 +215,14 @@ impl Walked {
             }
         }
         frames(browser, cx, 1);
+    }
+
+    fn tidy(&self, cx: &mut TestAppContext, leaves: Leaves) {
+        if leaves == Leaves::TabbedButtonHides {
+            self.browser.toggle_sidebar(cx);
+            crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(1));
+            frames(&self.browser, cx, 3);
+        }
     }
 
     fn focus_is_on_nothing(&self, cx: &mut TestAppContext) -> bool {
@@ -234,18 +288,13 @@ fn every_run_of_three_ways_to_lose_focus_leaves_shortcuts_running(cx: &mut TestA
                 window.focus(&root, cx);
             });
         }
+        walked.tidy(cx, leaves);
     }
     eprintln!("focus ended on nothing after: {on_nothing:?}");
     assert!(
         failures.is_empty(),
         "shortcuts died: {failures:#?}\nfocus ended on nothing after: {on_nothing:?}"
     );
-    for synthetic in [Leaves::FocusIsDropped, Leaves::FocusedControlIsGone] {
-        assert!(
-            on_nothing.contains_key(&format!("{synthetic:?}")),
-            "{synthetic:?} no longer leaves focus on nothing, so this walk proves nothing"
-        );
-    }
 }
 
 #[gpui::test]
@@ -262,6 +311,7 @@ fn a_new_tab_opens_after_every_way_to_lose_focus(cx: &mut TestAppContext) {
         if !opened {
             dead.push(leaves);
         }
+        walked.tidy(cx, leaves);
         walked.browser.keys(cx, "escape");
         walked.browser.keys(cx, "escape");
         let page = walked.other_tab();
@@ -272,6 +322,28 @@ fn a_new_tab_opens_after_every_way_to_lose_focus(cx: &mut TestAppContext) {
         Vec::<Leaves>::new(),
         "Ctrl+T does nothing after these"
     );
+}
+
+#[gpui::test]
+fn the_page_gets_the_keyboard_back_when_focus_is_left_on_nothing(cx: &mut TestAppContext) {
+    let walked = Walked::open(cx);
+    let mut silent = Vec::new();
+    for leaves in [
+        Leaves::TabbedButtonHides,
+        Leaves::RenamedTabCloses,
+        Leaves::ProfileSwitchCutsRenameShort,
+        Leaves::FocusIsDropped,
+    ] {
+        let before = walked.browser.host.page_focus_asks().len();
+        walked.happen(cx, leaves);
+        frames(&walked.browser, cx, 4);
+        let asks = walked.browser.host.page_focus_asks().split_off(before);
+        if asks.last() != Some(&walked.browser.active()) {
+            silent.push((leaves, asks));
+        }
+        walked.tidy(cx, leaves);
+    }
+    assert!(silent.is_empty(), "typing goes nowhere after {silent:?}");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,6 +405,14 @@ impl WalkedSettings {
         cx.run_until_parked();
     }
 
+    fn assert_on_nothing(&self, cx: &mut TestAppContext, leaves: SettingsLeaves) {
+        let focused = self
+            .handle
+            .update(cx, |_, window, cx| window.focused(cx).is_some())
+            .expect("open");
+        assert!(!focused, "{leaves:?} leaves focus on nothing");
+    }
+
     fn happen(&self, cx: &mut TestAppContext, leaves: SettingsLeaves) {
         match leaves {
             SettingsLeaves::SelectClosesWithNothingToReturnTo | SettingsLeaves::SelectCloses => {
@@ -342,6 +422,14 @@ impl WalkedSettings {
                 }
                 self.click(cx, "checklist:general.askBefore", MouseButton::Left);
                 cx.simulate_keystrokes(self.handle.into(), "escape");
+                cx.run_until_parked();
+                if matches!(
+                    leaves,
+                    SettingsLeaves::SelectClosesWithNothingToReturnTo
+                        | SettingsLeaves::PopupClosesWithNothingToReturnTo
+                ) {
+                    self.assert_on_nothing(cx, leaves);
+                }
             }
             SettingsLeaves::PopupClosesWithNothingToReturnTo | SettingsLeaves::PopupCloses => {
                 self.pane(cx, crate::settings::rows::Pane::Profiles);
@@ -351,6 +439,14 @@ impl WalkedSettings {
                 let pill = format!("profile-pill:{}", self.profile);
                 self.click(cx, &pill, MouseButton::Right);
                 cx.simulate_keystrokes(self.handle.into(), "escape");
+                cx.run_until_parked();
+                if matches!(
+                    leaves,
+                    SettingsLeaves::SelectClosesWithNothingToReturnTo
+                        | SettingsLeaves::PopupClosesWithNothingToReturnTo
+                ) {
+                    self.assert_on_nothing(cx, leaves);
+                }
             }
             SettingsLeaves::FocusIsDropped => self.drop_focus(cx),
             SettingsLeaves::FocusedControlIsGone => {

@@ -414,11 +414,8 @@ impl BrowserWindowView {
         let focus = cx.focus_handle();
         let mut subscriptions = vec![
             cx.observe_global::<keybindings::ActiveShiftLayer>(|this, cx| this.sync_shortcuts(cx)),
-            cx.on_focus(&focus, window, |_, window, cx| {
-                cx.defer_in(window, |this, window, cx| {
-                    this.return_focus_to_page(window, cx)
-                })
-            }),
+            Self::page_follows_root_focus(&focus, window, cx),
+            Self::root_takes_focus_left_on_nothing(&focus, window, cx),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.subscribe_in(&find_input, window, Self::on_find_input),
@@ -1974,7 +1971,7 @@ impl BrowserWindowView {
         window.is_window_active() && !overlay_holds_keys && keys_free
     }
 
-    fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_chrome_control = window.focused(cx).is_some_and(|focused| focused.tab_stop)
             && self.focus.contains_focused(window, cx);
         if (self.focus.is_focused(window) || on_chrome_control)
