@@ -691,7 +691,7 @@ fn a_failed_save_deletes_nothing_says_so_once_and_tries_again() {
             run.app.store().release_saves();
             run.delete();
             run.wait_for("the message", || !run.toasts().is_empty());
-            run.app.store().flush_soon();
+            assert!(!run.app.store().flush(WAIT));
             run.pump();
             assert_eq!(run.toasts(), [told]);
             assert!(computer.is_whole());
