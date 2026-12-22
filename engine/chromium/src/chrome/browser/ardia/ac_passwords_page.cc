@@ -21,6 +21,7 @@
 #include "base/types/expected.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_known_args.h"
 #include "chrome/browser/ardia/ac_reauth.h"
 #include "chrome/browser/ardia/ac_sensitive_args.h"
 #include "chrome/browser/browser_process.h"
@@ -476,6 +477,9 @@ AC_PROFILE_CALL(ac_passwords_page_submitted,
 
 AC_PROFILE_CALL(ac_passwords_page_update,
                 ardia::Sensitive{ardia::kMaxSecretArgsBytes}) {
+  if (!ardia::HasOnly(call.args(), {"url", "username"}, {"password"})) {
+    return call.TakeReply().Error(ardia::kUnknownArgument);
+  }
   std::optional<ardia::Page> page = ardia::PageAt(call.String("url"));
   std::optional<password_manager::PasswordString> password =
       ardia::PasswordArg(call);

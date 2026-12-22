@@ -20,6 +20,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate.h"
 #include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate_factory.h"
+#include "chrome/browser/ardia/ac_known_args.h"
 #include "chrome/browser/ardia/ac_passwords_internal.h"
 #include "chrome/browser/ardia/ac_reauth.h"
 #include "chrome/browser/ardia/ac_sensitive_args.h"
@@ -405,6 +406,9 @@ AC_PROFILE_CALL(ac_passwords_reveal) {
 
 AC_PROFILE_CALL(ac_passwords_add,
                 ardia::Sensitive{ardia::kMaxSecretArgsBytes}) {
+  if (!ardia::HasOnly(call.args(), {"origin", "username"}, {"password"})) {
+    return call.TakeReply().Error(ardia::kUnknownArgument);
+  }
   std::optional<Session> session = ardia::Open(call);
   std::optional<ardia::Secret> password =
       session ? ardia::NewPassword(call) : std::nullopt;
@@ -419,13 +423,20 @@ AC_PROFILE_CALL(ac_passwords_add,
 
 AC_PROFILE_CALL(ac_passwords_update,
                 ardia::Sensitive{ardia::kMaxSecretArgsBytes}) {
-  std::optional<Session> session = ardia::Open(call);
-  if (!session) {
-    return;
+  if (!ardia::HasOnly(call.args(), {"origin", "username", "newUsername"},
+                      {"newPassword"})) {
+    return call.TakeReply().Error(ardia::kUnknownArgument);
   }
   std::optional<ardia::Secret> new_password = call.SecretAt("newPassword");
   if (!new_password) {
     return call.TakeReply().Error("bad arguments");
+  }
+  if (!new_password->present() && !call.args().FindString("newUsername")) {
+    return call.TakeReply().Error("newPassword or newUsername required");
+  }
+  std::optional<Session> session = ardia::Open(call);
+  if (!session) {
+    return;
   }
   ardia::WithList(
       std::move(*session), call.TakeReply(),

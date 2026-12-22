@@ -2,7 +2,9 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/strings/string_number_conversions.h"
@@ -11,6 +13,7 @@
 #include "base/uuid.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_autofill_internal.h"
+#include "chrome/browser/ardia/ac_known_args.h"
 #include "chrome/browser/ardia/ac_sensitive_args.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
@@ -27,6 +30,14 @@ AC_PROFILE_CALL(ac_autofill_save_address) {
   const base::DictValue* address = call.args().FindDict("address");
   if (!address) {
     return call.TakeReply().Error("address required");
+  }
+  std::vector<std::string_view> names = {"id"};
+  for (const auto& [name, type] : ardia::autofill_internal::kAddressFields) {
+    names.push_back(name);
+  }
+  if (!ardia::HasOnly(call.args(), {"address"}) ||
+      !ardia::HasOnly(*address, names)) {
+    return call.TakeReply().Error(ardia::kUnknownArgument);
   }
   ardia::autofill_internal::Load(
       call,
@@ -96,6 +107,10 @@ AC_PROFILE_CALL(ac_autofill_save_card,
   const base::DictValue* card = call.args().FindDict("card");
   if (!card) {
     return call.TakeReply().Error("card required");
+  }
+  if (!ardia::HasOnly(call.args(), {"card"}, {"number"}) ||
+      !ardia::HasOnly(*card, {"id", "name", "expMonth", "expYear"})) {
+    return call.TakeReply().Error(ardia::kUnknownArgument);
   }
   std::optional<ardia::Secret> number = call.SecretAt("number");
   if (!number) {

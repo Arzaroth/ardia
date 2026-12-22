@@ -89,6 +89,7 @@ class DictValue {
   }
   DictValue&& Set(std::string_view key, std::string value) && { return std::move(*this).Set(key, Value(std::move(value))); }
   DictValue& Set(std::string_view key, std::string value) & { return Set(key, Value(std::move(value))); }
+  DictValue& Set(std::string_view key, const std::u16string& value) & { return Set(key, std::string(value.begin(), value.end())); }
   DictValue&& Set(std::string_view key, std::string_view value) && { return std::move(*this).Set(key, Value(std::string(value))); }
   DictValue& Set(std::string_view key, std::string_view value) & { return Set(key, Value(std::string(value))); }
   DictValue&& Set(std::string_view key, const char* value) && { return std::move(*this).Set(key, Value(value)); }
