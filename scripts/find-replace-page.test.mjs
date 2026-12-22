@@ -150,6 +150,18 @@ const ALONE = {
     },
     gives: [{ field: false, count: 0 }, TEXT],
   },
+  "a focused form with a field named matches doesn't stop the replacement": {
+    html: `<form id="form" tabindex="0"><textarea id="a">${TEXT}</textarea><input name="matches"></form>`,
+    run({ call, blur }) {
+      const a = document.getElementById("a");
+      a.focus();
+      call("remember");
+      blur();
+      document.getElementById("form").focus();
+      return [call("replace", "away", "here", true), a.value];
+    },
+    gives: [{ field: true, count: 2 }, HERE],
+  },
   "a field in the legend of a disabled group still works": {
     html: `<fieldset disabled><legend><input id="a" value="${TEXT}"></legend></fieldset>`,
     run({ call, blur }) {
