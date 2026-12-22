@@ -183,11 +183,10 @@ impl LaunchProgress {
                     .window(window.as_str())
                     .filter(|w| w.kind == kind)
                     .ok_or_else(|| ControlError::new("no_window", "The launch window closed."))?;
-                let after = self
-                    .tabs
-                    .iter()
-                    .rev()
-                    .find(|id| destination.tab_ids.contains(id));
+                let after = self.tabs.iter().rev().find(|id| {
+                    destination.tab_ids.contains(id)
+                        && state.tabs.get(*id).is_some_and(|tab| tab.pin.is_none())
+                });
                 Action::NewTab {
                     window: window.clone(),
                     tab: NewTab {
