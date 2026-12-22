@@ -28,9 +28,10 @@ nonisolated public enum PageScripts {
     };
     let last = 0;
     const heard = new WeakSet();
-    let heardAny = false;
+    let lastHeard = null;
     let heardVideo = false;
     let silentFloater = null;
+    const audible = (element) => !element.muted && element.volume > 0;
     const floating = (element) => {
       try { return element.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === element; } catch (error) { return false; }
     };
@@ -38,9 +39,9 @@ nonisolated public enum PageScripts {
       (element.webkitSupportsPresentationMode?.('picture-in-picture') ||
        (document.pictureInPictureEnabled && typeof element.requestPictureInPicture === 'function'));
     const report = (target, given, force) => {
-      if (!target.muted && target.volume > 0) {
+      if (audible(target)) {
         heard.add(target);
-        heardAny = true;
+        lastHeard = target;
         if (target instanceof HTMLVideoElement) heardVideo = true;
       }
       if (!heardVideo && !silentFloater && !heard.has(target) && !floating(target)) return;
@@ -71,7 +72,7 @@ nonisolated public enum PageScripts {
         rate: Number.isFinite(element.playbackRate) ? element.playbackRate : 1,
         video: element instanceof HTMLVideoElement,
         pip,
-        sound: !silent || (pip && heardAny),
+        sound: !silent || (pip && !!lastHeard && !lastHeard.paused && audible(lastHeard)),
         canPip: !!supportsPiP(element),
         autoPip: pip && request?.video === element ? request.id : null
       });

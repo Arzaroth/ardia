@@ -162,9 +162,12 @@ import Testing
       fire('webkitpresentationmodechanged', clip);
       fire('playing', song);
       fire('playing', clip);
+      song.paused = true;
+      fire('ended', song);
+      fire('playing', clip);
       """)
-    #expect(shown.map { $0?.inPictureInPicture } == [true, true, true])
-    #expect(shown.map { $0?.playsSound } == [false, true, true])
+    #expect(shown.map { $0?.inPictureInPicture } == [true, true, true, true, true])
+    #expect(shown.map { $0?.playsSound } == [false, true, true, false, false])
   }
 
   @Test func onlyTrustedVideoExitsRequestAnInlinePageEvenWhenMuted() throws {
