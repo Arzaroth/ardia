@@ -1,0 +1,101 @@
+use std::collections::{BTreeMap, HashSet};
+use std::time::SystemTime;
+
+use ardia_state::sync_engine::scope::TransportError;
+
+use super::drive;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Entry {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub(super) modified: SystemTime,
+}
+
+impl Entry {
+    pub fn age(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(self.modified)
+            .map_or(0, |age| age.as_millis().min(i64::MAX as u128) as i64)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RemoteError {
+    #[error(transparent)]
+    Drive(#[from] drive::Problem),
+}
+
+impl RemoteError {
+    pub fn marker_not_visible(&self) -> bool {
+        matches!(self, RemoteError::Drive(drive::Problem::MarkerNotVisible))
+    }
+}
+
+impl From<RemoteError> for std::io::Error {
+    fn from(value: RemoteError) -> Self {
+        match value {
+            RemoteError::Drive(problem) => problem.into(),
+        }
+    }
+}
+
+impl From<RemoteError> for TransportError {
+    fn from(value: RemoteError) -> Self {
+        match value {
+            RemoteError::Drive(problem) => problem.into(),
+        }
+    }
+}
+
+pub(super) trait RemoteStore: Send + Sync {
+    fn sealed_limit(&self) -> usize;
+    fn chains(&self) -> Result<HashSet<String>, RemoteError>;
+    fn state(&self, chain: &str) -> Result<bool, RemoteError>;
+    fn create_chain(&self, chain: &str) -> Result<(), RemoteError>;
+    fn delete_chain(&self, chain: &str) -> Result<(), RemoteError>;
+    fn scope(&self, chain: &str, scope: &str) -> Result<BTreeMap<String, Vec<Entry>>, RemoteError>;
+    fn candidates(&self, chain: &str, scope: &str, id: &str) -> Result<Vec<Entry>, RemoteError>;
+    fn write(&self, chain: &str, scope: &str, id: &str, data: &[u8]) -> Result<(), RemoteError>;
+    fn download(&self, row: &Entry) -> Result<Option<Vec<u8>>, RemoteError>;
+    fn delete(&self, row: &Entry) -> Result<(), RemoteError>;
+
+    fn begin_read(&self) {}
+
+    fn prioritize(
+        &self,
+        _scope: &str,
+        by_name: BTreeMap<String, Vec<Entry>>,
+    ) -> Vec<(String, Vec<Entry>)> {
+        by_name.into_iter().collect()
+    }
+
+    fn has_read_time(&self) -> bool {
+        false
+    }
+
+    fn admit_read(&self, _scope: &str, _id: &str, _size: u64) -> bool {
+        true
+    }
+
+    fn finish_read(&self, _scope: &str) {}
+
+    fn rejected(&self, _row: &Entry) -> bool {
+        false
+    }
+
+    fn reject_copy(&self, _row: Entry) {}
+}
+
+pub(super) fn is_remote_location(location: &str) -> bool {
+    ardia_state::sync_api::google_drive_account(location).is_some()
+}
+
+impl crate::SyncEngine {
+    pub(super) fn remote_store(&self, location: &str) -> Option<Box<dyn RemoteStore>> {
+        ardia_state::sync_api::google_drive_account(location).map(|account| {
+            Box::new(drive::Drive::new(self.drive_credentials(account))) as Box<dyn RemoteStore>
+        })
+    }
+}

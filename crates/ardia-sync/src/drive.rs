@@ -1,4 +1,5 @@
 pub(crate) mod oauth;
+mod store;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +18,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
+pub(super) use super::remote::Entry;
+use super::remote::{RemoteError, RemoteStore};
 pub(super) use oauth::{Credentials, configured};
 
 const API: &str = "https://www.googleapis.com/";
@@ -161,22 +164,6 @@ fn endpoint(path: &str, params: &[(&str, &str)]) -> Url {
         url.query_pairs_mut().extend_pairs(params);
     }
     url
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) struct Entry {
-    pub id: String,
-    pub name: String,
-    pub size: u64,
-    modified: SystemTime,
-}
-
-impl Entry {
-    pub fn age(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(self.modified)
-            .map_or(0, |age| age.as_millis().min(i64::MAX as u128) as i64)
-    }
 }
 
 #[derive(Default)]
