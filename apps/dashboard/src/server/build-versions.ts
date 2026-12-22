@@ -51,17 +51,19 @@ export function publishedBuildReader({ tags, text, now }: Sources) {
         tagsAt = now();
       }
       const signal = AbortSignal.timeout(FILES_MS);
-      const waiting = toAsk().slice(0, FILES_PER_LOAD);
+      const asked = ({ name }: BuildFile) => Number(missingSince.has(name));
+      const waiting = toAsk().sort((a, b) => asked(a) - asked(b)).slice(0, FILES_PER_LOAD);
+      const failures: unknown[] = [];
       const read = async (file: BuildFile) => {
         const found = await text(buildFileUrl(REPO, file), signal);
         if (found == null) missingSince.set(file.name, now());
         else texts.set(file.name, { version: file.version, text: found });
       };
       const worker = async () => {
-        for (let file = waiting.shift(); file; file = waiting.shift()) await read(file);
+        for (let file = waiting.shift(); file; file = waiting.shift()) await read(file).catch((error: unknown) => failures.push(error));
       };
-      const failed = (await Promise.allSettled(Array.from({ length: AT_ONCE }, worker))).find((result) => result.status === "rejected");
-      if (failed) throw failed.reason;
+      await Promise.all(Array.from({ length: AT_ONCE }, worker));
+      if (failures.length) throw failures[0];
     } catch (error) {
       restUntil = now() + REST_AFTER_FAILURE_MS;
       console.warn(`[crashes] published build IDs unavailable: ${error instanceof Error ? error.message : error}`);

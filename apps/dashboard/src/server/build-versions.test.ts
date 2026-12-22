@@ -82,6 +82,32 @@ test("one load reads a limited number of files, newest version first, and the ne
   assert.equal(state.tagsAsked, 1);
 });
 
+test("asking again for missing lists never keeps an older version's list from being read", async () => {
+  const versions = Array.from({ length: FILES_PER_LOAD * 2 }, (_, n) => `0.3.${n}`);
+  const { state, read } = releases({ "Ardia-0.3.0-uuids.txt": list(1) }, versions.map((v) => `v${v}`));
+  for (let load = 0; load < 4; load++) {
+    await read();
+    state.at += 61 * MINUTE;
+  }
+  assert.deepEqual([...(await read()).builds], [[id(1), "0.3.0"]]);
+});
+
+test("files that fail don't keep the others in the same load from being read", async () => {
+  console.warn = () => {};
+  const read = publishedBuildReader({
+    now: () => 0,
+    tags: async () => Array.from({ length: 20 }, (_, n) => `v0.3.${n}`),
+    text: async (url) => {
+      const n = Number(/Ardia-0\.3\.(\d+)/.exec(url)![1]);
+      if (n >= 10) throw new Error("offline");
+      return url.includes("x86_64") ? null : list(n);
+    },
+  });
+  const { builds, problem } = await read();
+  assert.equal(builds.size, 10);
+  assert.match(problem, /build IDs/);
+});
+
 test("when GitHub doesn't answer, what was read stays, the page is told, and it isn't asked again for a minute", async () => {
   console.warn = () => {};
   const { state, read } = releases({ "Ardia-0.2.52-uuids.txt": list(1) }, ["v0.2.52"]);
