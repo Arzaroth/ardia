@@ -2857,7 +2857,7 @@ export async function runSmoke(options) {
       results.push(`PASS  pages ran natively on Wayland (${sway.name})`);
     }
     if (options.launchWork) {
-      const skipped = skipReason(options);
+      const skipped = skipReason({ ...options, browser: info.chrome });
       if (skipped) results.push(`SKIP  launch work: ${skipped}`);
       else {
         if (family) await family.stop();

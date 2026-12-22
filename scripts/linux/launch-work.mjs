@@ -70,7 +70,8 @@ export function verdict(found, ceilings) {
 
 export const readCeilings = () => JSON.parse(readFileSync(new URL("./launch-work.json", import.meta.url), "utf8")).ceilings;
 
-export function skipReason({ wayland = false, xvfb = true }, env = process.env, arch = process.arch) {
+export function skipReason({ wayland = false, xvfb = true, browser = PACKAGED_BROWSER }, env = process.env, arch = process.arch) {
+  if (basename(browser) !== PACKAGED_BROWSER) return `its ceilings are for the packaged app, not a build named ${basename(browser)}`;
   if (wayland || !xvfb) return "it finds the first window on Xvfb only";
   if (arch !== "x64") return `its ceilings were measured on x64, not ${arch}`;
   if (env.CI && env.RELEASE_MODE !== "false") return "only linux.yml's verify job counts it on CI, never a release";
