@@ -5,7 +5,6 @@ on:
     paths: &linux
       - "apps/browser/assets/**"
       - "apps/browser/official-plugins.json"
-      - "version.env"
       - "apps/cli/install.sh"
       - "apps/site/src/content/release-notes/**"
       - "packages/core/src/**"
@@ -65,14 +64,34 @@ on:
       - "scripts/windows/engine/02-gn-args.sh"
       - "scripts/ci/tsx-test-loader.mjs"
       - "scripts/ci/linux-fixture-scope.mjs"
-      - "scripts/linux/**"
+      - "scripts/linux/arch/**"
+      - "scripts/linux/ardia-launch"
+      - "scripts/linux/ardia-update"
+      - "scripts/linux/ardia.apparmor"
+      - "scripts/linux/deb/**"
+      - "scripts/linux/dev.ardia.linux.policy"
+      - "scripts/linux/elf_fixture.py"
+      - "scripts/linux/fetch-engine.sh"
+      - "scripts/linux/flathub/**"
+      - "scripts/linux/glibc_baseline.py"
+      - "scripts/linux/install.sh"
+      - "scripts/linux/linux-port.md"
+      - "scripts/linux/linux-update.pem"
+      - "scripts/linux/linux_formats.py"
+      - "scripts/linux/package.py"
+      - "scripts/linux/publish-engine.sh"
+      - "scripts/linux/publish_engine.py"
+      - "scripts/linux/rpm/**"
+      - "scripts/linux/runtime_files.py"
+      - "scripts/linux/smoke.mjs"
+      - "scripts/linux/symbolize.py"
+      - "scripts/linux/wayland_dispatch_probe.py"
       - "apps/site/public/rpm/**"
       - "infra/site/nginx.conf"
       - "scripts/lib/**"
       - "scripts/agent/locked"
       - "scripts/release/official-plugins.py"
       - ".claude/skills/release/scripts/publish.sh"
-      - "scripts/linux/linux-port.md"
       - "spec/engine/build.md"
       - "spec/engine/build-windows.md"
       - "scripts/windows/engine/series-win"
@@ -172,19 +191,36 @@ jobs:
             engine/chromium/src/chrome/browser/ardia/tests
       - id: scope
         name: Fixture modules this change reaches
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BEFORE: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
         run: |
-          labels=$LABELS
-          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
-            labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
+          if [ "$EVENT_NAME" = pull_request ]; then
+            labels=$LABELS
+            if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+              labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
+            fi
+            case "$labels" in *'"full-ci"'*) echo "::notice::full-ci runs every Linux engine fixture"; exit 0 ;; esac
+            base=HEAD^1
+          else
+            base=""
+            if [ -n "${BEFORE:-}" ] && [[ ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              base=$BEFORE
+            elif [ -z "${BEFORE:-}" ] && [ "${FORCED:-false}" != true ] && git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              base=HEAD~1
+            fi
+            if [ -z "$base" ]; then
+              echo "::notice::push base commit unavailable, running every Linux engine fixture"
+              exit 0
+            fi
           fi
-          case "$labels" in *'"full-ci"'*) echo "::notice::full-ci runs every Linux engine fixture"; exit 0 ;; esac
-          node scripts/ci/linux-fixture-scope.mjs --base HEAD^1
+          node scripts/ci/linux-fixture-scope.mjs --base "$base"
       - id: shards
         env:
           ONLY: ${{ steps.scope.outputs.only }}

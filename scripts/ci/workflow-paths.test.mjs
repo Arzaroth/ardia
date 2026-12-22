@@ -140,14 +140,40 @@ test("every Checks job runs when its filter matches, when the filter can't tell 
 });
 
 test("Linux engine fixtures start on every repository file its fixture suites read", () => {
-  const suites = [...SUITES, "scripts/linux"];
-  const files = suites.flatMap((dir) => filesUnder(dir, (name) => /\.(?:py|mjs|sh)$/.test(name)));
+  const suiteFilesList = SUITES.flatMap((dir) => filesUnder(dir, (name) => /\.(?:py|mjs|sh)$/.test(name)));
   const triggers = triggerPaths(workflow("linux-engine-fixtures.yml"), "pull_request");
-  const named = repoPathsNamedIn(files);
+  const importedLinux = new Set();
+  for (const file of suiteFilesList) {
+    const text = readFileSync(join(REPO, file), "utf8");
+    const hasLinuxRoot = text.includes("REPO / 'scripts/linux'") || text.includes('REPO / "scripts/linux"');
+    for (const [, target] of text.matchAll(/['"`](scripts\/linux\/[A-Za-z0-9_./-]+)['"`]/g)) {
+      const clean = target.replace(/\/+$/, "");
+      if (existsSync(join(REPO, clean))) importedLinux.add(clean);
+    }
+    if (hasLinuxRoot) {
+      for (const [, rootName, rel] of text.matchAll(/\b(LINUX|ARCH)\s*\/\s*['"]([A-Za-z0-9_./-]+)['"]/g)) {
+        const clean = posix.join(rootName === "ARCH" ? "scripts/linux/arch" : "scripts/linux", rel).replace(/\/+$/, "");
+        if (existsSync(join(REPO, clean))) importedLinux.add(clean);
+      }
+    }
+  }
+  assert.ok(importedLinux.size > 5, "the suites still read scripts/linux files");
+  for (const path of importedLinux) {
+    const probe = statSync(join(REPO, path)).isDirectory() ? `${path}/any` : path;
+    assert.ok(matched(triggers, probe), `a change to ${path} starts linux-engine-fixtures.yml`);
+  }
+  const importedLinuxScripts = [...importedLinux].flatMap((path) =>
+    statSync(join(REPO, path)).isDirectory()
+      ? filesUnder(path, (name) => /\.(?:py|mjs|sh)$/.test(name))
+      : /\.(?:py|mjs|sh)$/.test(path) ? [path] : []);
+  const named = repoPathsNamedIn([...suiteFilesList, ...importedLinuxScripts]);
   assert.ok(named.length > 20, "the suites still name the files they read");
   for (const path of named) {
     const probe = path.endsWith("/") ? `${path}any` : path;
     assert.ok(matched(triggers, probe), `a change to ${path} starts linux-engine-fixtures.yml`);
+  }
+  for (const ignored of ["version.env", "scripts/linux/smoke-gpui.mjs", "scripts/linux/reauth-check.mjs", "scripts/linux/apt-install.sh"]) {
+    assert.ok(!matched(triggers, ignored), `${ignored} leaves linux-engine-fixtures.yml alone`);
   }
   assert.match(workflow("linux-engine-fixtures.yml"), /^  push:\n    branches: \[main\]\n    paths: \*linux$/m);
 });
@@ -192,7 +218,7 @@ test("Linux engine fixtures scope a pull request's run to the modules it reaches
   }
   const step = scopeJob.match(/^      - id: scope\n((?: {8}[^\n]*\n)+)/m)?.[1];
   assert.ok(step, "the scope job has a scope step");
-  assert.match(step, /^        if: github\.event_name == 'pull_request'\n        continue-on-error: true\n/m);
+  assert.match(step, /^        if: github\.event_name == 'pull_request' \|\| github\.event_name == 'push'\n        continue-on-error: true\n/m);
   const script = step.match(/^        run: \|\n((?: {10}[^\n]*\n)+)/m)?.[1].replace(/^ {10}/gm, "");
   assert.ok(script, "the scope step runs a script");
   const scope = (env) => {
@@ -202,11 +228,12 @@ test("Linux engine fixtures scope a pull request's run to the modules it reaches
       writeFileSync(output, "");
       const stubs = [
         'gh() { printf "%s\\n" "gh $*" >>"$CALLS"; printf "%s\\n" "$LIVE_LABELS"; }',
+        'git() { printf "%s\\n" "git $*" >>"$CALLS"; if [ "$1" = cat-file ]; then [ "$GIT_BEFORE_OK" = 1 ]; return; fi; if [ "$1" = rev-parse ]; then [ "$GIT_HEAD1_OK" = 1 ]; return; fi; return 1; }',
         'node() { printf "%s\\n" "node $*" >>"$CALLS"; echo "only=engine/ardiacore-linux/tests/test_cast.py" >>"$GITHUB_OUTPUT"; }',
       ].join("\n");
       const calls = join(dir, "calls");
       writeFileSync(calls, "");
-      const run = spawnSync("bash", ["-c", `${stubs}\n${script}`], { encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: output, CALLS: calls, GITHUB_REPOSITORY: "o/r", PR: "7", ...env } });
+      const run = spawnSync("bash", ["-c", `${stubs}\n${script}`], { encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: output, CALLS: calls, GITHUB_REPOSITORY: "o/r", PR: "7", EVENT_NAME: "pull_request", GIT_BEFORE_OK: "0", GIT_HEAD1_OK: "0", ...env } });
       assert.equal(run.status, 0, run.stdout + run.stderr);
       return { only: readFileSync(output, "utf8").trim(), calls: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean) };
     } finally {
@@ -218,6 +245,10 @@ test("Linux engine fixtures scope a pull request's run to the modules it reaches
   assert.deepEqual(scope({ GITHUB_RUN_ATTEMPT: "1", LABELS: '["full-ci"]', LIVE_LABELS: "[]" }), { only: "", calls: [] }, "full-ci in the event runs everything");
   assert.deepEqual(scope({ GITHUB_RUN_ATTEMPT: "2", LABELS: '["bug"]', LIVE_LABELS: '["bug","full-ci"]' }), { only: "", calls: ["gh api repos/o/r/pulls/7 --jq [.labels[].name]"] }, "full-ci added before a re-run runs everything");
   assert.equal(scope({ GITHUB_RUN_ATTEMPT: "2", LABELS: '["full-ci"]', LIVE_LABELS: '["bug"]' }).only, "only=engine/ardiacore-linux/tests/test_cast.py", "full-ci taken off before a re-run scopes again");
+  assert.deepEqual(scope({ EVENT_NAME: "push", BEFORE: "a".repeat(40), GIT_BEFORE_OK: "1" }), { only: "only=engine/ardiacore-linux/tests/test_cast.py", calls: [`git cat-file -e ${"a".repeat(40)}^{commit}`, `node scripts/ci/linux-fixture-scope.mjs --base ${"a".repeat(40)}`] }, "push with reachable before scopes against before");
+  assert.deepEqual(scope({ EVENT_NAME: "push", BEFORE: "0".repeat(40), GIT_BEFORE_OK: "1", GIT_HEAD1_OK: "1" }), { only: "", calls: [] }, "push with zero before falls back to full shards");
+  assert.deepEqual(scope({ EVENT_NAME: "push", BEFORE: "b".repeat(40), GIT_BEFORE_OK: "0", GIT_HEAD1_OK: "1" }), { only: "", calls: [`git cat-file -e ${"b".repeat(40)}^{commit}`] }, "push with unreachable before falls back to full shards");
+  assert.deepEqual(scope({ EVENT_NAME: "push", BEFORE: "", FORCED: "false", GIT_HEAD1_OK: "1" }), { only: "only=engine/ardiacore-linux/tests/test_cast.py", calls: ["git rev-parse --verify HEAD~1", "node scripts/ci/linux-fixture-scope.mjs --base HEAD~1"] }, "push without before falls back to HEAD~1");
   const job = text.match(/^  checks:\n((?: {4}[^\n]*\n|\n)+)/m)?.[1];
   assert.ok(job, "the workflow has its checks job");
   assert.match(job, /^    name: Linux engine fixtures$/m, "the check keeps its name");
@@ -1518,7 +1549,7 @@ test("Mac release builds hand each unsigned archive to its matching signing job"
 test("Linux binary uploads join the writer and propagate record, prune and timeout failures", (t) => {
   const { steps } = YAML.parse(workflow("linux.yml")).jobs["gpui-x64"];
   const script = steps.find((step) => step.id === "build").run;
-  const start = script.slice(script.indexOf('if [[ "$STICKY_WRITER"'), script.indexOf('tar -C "$bins"'));
+  const start = script.slice(script.indexOf('if [[ "$STICKY_WRITER"'), script.indexOf('if [[ "$RELEASE_MODE" == true ]]; then\n  tar -C "$bins"'));
   const finish = steps.find((step) => step.name === "Wait for sticky disk maintenance")?.run;
   assert.ok(start && finish, "the writer starts and joins sticky disk maintenance");
   const dir = mkdtempSync(join(tmpdir(), "linux writer "));
@@ -1605,7 +1636,10 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
     assert.equal(upload.with.name, "linux-ci-bins-${{ env.CPU }}");
     assert.equal(upload.with.path, "${{ runner.temp }}/linux-bins-archive/linux-bins.tar.zst");
     assert.equal(upload.with["compression-level"], 0);
-    assert.match(build.steps.find((step) => step.id === "build").run, /tar -C "\$bins" -I 'zstd -T0 -3' -cf "\$RUNNER_TEMP\/linux-bins-archive\/linux-bins\.tar\.zst" libardia_app_host\.so libardia_app_host\.so\.debug ardia-update-verify/);
+    const buildRun = build.steps.find((step) => step.id === "build").run;
+    assert.match(buildRun, /if \[\[ "\$RELEASE_MODE" == true \]\]; then\n\s+cp "\$app_lib\.debug" "\$bins\/libardia_app_host\.so\.debug"\nfi/);
+    assert.match(buildRun, /tar -C "\$bins" -I 'zstd -T0 -3' -cf "\$RUNNER_TEMP\/linux-bins-archive\/linux-bins\.tar\.zst" libardia_app_host\.so libardia_app_host\.so\.debug ardia-update-verify/);
+    assert.match(buildRun, /tar -C "\$bins" -I 'zstd -T0 -1' -cf "\$RUNNER_TEMP\/linux-bins-archive\/linux-bins\.tar\.zst" libardia_app_host\.so ardia-update-verify/);
     assert.doesNotMatch(upload.if, /RELEASE_MODE/);
     const packages = jobs[`release-packages-${cpu}`];
     const flatpak = jobs[`release-flatpak-${cpu}`];
@@ -2612,7 +2646,7 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
         VERIFIER_READY=$(sed -n 's/^ready=//p' "$GITHUB_OUTPUT")
       `;
       const result = spawnSync("bash", ["-eo", "pipefail", "-c", stub + build.run], {
-        cwd: dir, encoding: "utf8", env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir,
+        cwd: dir, encoding: "utf8", env: { ...process.env, ...env, FULL: "true", APP_PROFILE: "ci-package", RUNNER_TEMP: dir,
           GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") },
       });
       assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -2623,6 +2657,36 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
       assert.ok(existsSync(join(dir, "win-bins/ardia_app_host.dll")));
       assert.ok(existsSync(join(dir, "win-bins/ardia_app_host.pdb")));
       assert.ok(existsSync(join(dir, "symbols-checked")));
+      if (cpu === "x64" && cached === "cached" && cachedPdb === "symbols" && cachedMatches) {
+        const fastDir = mkdtempSync(join(tmpdir(), "windows verifier fast "));
+        t.after(() => rmSync(fastDir, { recursive: true, force: true }));
+        const [fastBin, fastPdb] = restore.with.path.trim().split("\n").map((path) => path.replace("${{ runner.temp }}", fastDir));
+        mkdirSync(dirname(fastBin), { recursive: true });
+        writeFileSync(fastBin, "cached");
+        writeFileSync(fastPdb, "symbols");
+        const fastStub = `
+          cargo() {
+            [[ \${CARGO_PROFILE_CI_PACKAGE_STRIP:-} == none ]] || return 44
+            [[ "$1" == rustc && "$*" == *"--lib"* && "$*" == *"-C link-arg=/DEBUG:NONE"* ]] || return 45
+            mkdir -p "target/$TARGET/$APP_PROFILE"
+            echo host > "target/$TARGET/$APP_PROFILE/ardia_app_host.dll"
+          }
+          node() {
+            [[ "$*" == *"win-verify"* ]] || return 46
+          }
+          touch "$GITHUB_OUTPUT"
+          ${check.run}
+          VERIFIER_READY=$(sed -n 's/^ready=//p' "$GITHUB_OUTPUT")
+        `;
+        const fast = spawnSync("bash", ["-eo", "pipefail", "-c", fastStub + build.run], {
+          cwd: fastDir, encoding: "utf8", env: { ...process.env, ...env, FULL: "false", APP_PROFILE: "ci-package", RUNNER_TEMP: fastDir,
+            GITHUB_OUTPUT: join(fastDir, "output"), GITHUB_STEP_SUMMARY: join(fastDir, "summary") },
+        });
+        assert.equal(fast.status, 0, fast.stdout + fast.stderr);
+        assert.ok(existsSync(join(fastDir, "win-bins/ardia_app_host.dll")));
+        assert.ok(!existsSync(join(fastDir, "win-bins/ardia_app_host.pdb")));
+        assert.ok(!existsSync(join(fastDir, "win-bins/ardia_update_verify.pdb")));
+      }
     }
   }
 });
@@ -2635,7 +2699,7 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
   const dir = mkdtempSync(join(tmpdir(), "windows binaries "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "win-bins"));
-  const checkZstd = (step, args) => {
+  const checkZstd = (step, args, full = "true") => {
     const stub = `
       PATH=/missing
       choco() {
@@ -2644,20 +2708,22 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
       }
     `;
     const result = spawnSync("bash", ["-ec", stub + step.run], {
-      encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir },
+      encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, FULL: full },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), args);
   };
   assert.equal(build[upload].with.path, "${{ runner.temp }}/win-bins/*.zst");
   assert.equal(build[upload].with["compression-level"], 0);
-  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
+  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb", "true");
+  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe", "false");
   for (const id of ["gpui-x64", "gpui-x64-smoke"]) {
     const { steps } = jobs[id];
     const download = artifact(steps);
     assert.equal(steps[download].with.path, "${{ runner.temp }}/win-bins");
     assert.equal(steps[download + 1].if, steps[download].if);
-    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
+    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst", "true");
+    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst", "false");
     assert.ok(download + 1 < steps.findIndex((step) => step.id === "assemble"));
   }
   const armBuild = jobs["gpui-arm64-build"].steps;
@@ -2666,12 +2732,12 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
     "${{ runner.temp }}/win-bins/*.zst", "${{ runner.temp }}/win-bins/vc-redist",
   ]);
   assert.equal(armBuild[armUpload].with["compression-level"], 0);
-  checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
+  checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb", "true");
   const armPackage = jobs["gpui-arm64"].steps;
   const armDownload = armPackage.findIndex((step) => step.with?.name === "windows-arm64-bins");
   assert.equal(armPackage[armDownload].with.path, "${{ runner.temp }}/win-bins");
   assert.equal(armPackage[armDownload + 1].if, armPackage[armDownload].if);
-  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
+  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst", "true");
   assert.ok(armDownload + 1 < armPackage.findIndex((step) => step.id === "assemble"));
 });
 
@@ -3645,7 +3711,7 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.match(steps[start].run, /Get-Service WinDefend.*Status -ne "Running"/);
     assert.match(steps[start].run, /GITHUB_JOB -like "gpui-\*-build"[^}]+CARGO_HOME[^}]+RUSTUP_HOME[^}]+git\.exe[^}]+rustc\.exe[^}]+lld-link\.exe/);
     const build = steps.findIndex((step) => step.id === "build");
-    assert.match(steps[build].run, /if \[\[ -f "\$profile\/deps\/ardia_app_host\.dll" && ! -s "\$profile\/ardia_app_host\.pdb" \]\]; then[\s\S]*Remove-Item[\s\S]*fi\nprofile_env=/);
+    assert.match(steps[build].run, /if \[\[ "\$\{FULL:-false\}" == true && -f "\$profile\/deps\/ardia_app_host\.dll" && ! -s "\$profile\/ardia_app_host\.pdb" \]\]; then[\s\S]*Remove-Item[\s\S]*fi\nprofile_env=/);
     assert.doesNotMatch(JSON.stringify(steps.slice(build + 1, save)), /ardia_app_host\*\.dll/);
     assert.match(steps[build].run, /--profile "\$APP_PROFILE".*--message-format=json-render-diagnostics/);
     assert.equal(steps[save].with.save, "${{ steps.env.outputs.save }}");
@@ -3814,7 +3880,8 @@ test("Windows main push narrows arm64 builds to ARM64-impacting paths", async ()
   assert.equal((await run(["scripts/windows/assemble-gpui.ps1"], { full: true, build: true })).arm64_build, "true");
   assert.equal((await run(["scripts/windows/app-symbols.mjs"], { full: true, build: true })).arm64_build, "true");
   assert.equal((await run([".github/workflows/windows.yml"], { full: true, build: true })).arm64_build, "true");
-  assert.equal((await run(["engine/chromium/src/chrome/browser/ardia/ac_downloads.cc"], { full: true, build: true })).arm64_build, "true");
+  assert.equal((await run(["engine/chromium/src/chrome/browser/ardia/ac_downloads.cc"], { full: true, build: true })).arm64_build, "false");
+  assert.equal((await run(["version.env"], { full: true, build: true })).arm64_build, "false");
   assert.equal((await run(["crates/ardia-engine/src/lib.rs"], { full: false, build: true })).arm64_build, "false");
 });
 

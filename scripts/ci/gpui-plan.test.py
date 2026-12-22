@@ -93,7 +93,11 @@ class MacosLintTest(unittest.TestCase):
             self.assertFalse(planner.package_depth(platform, paths)["build"])
             self.assertTrue(planner.package_depth(platform, paths + ["crates/ardia-engine/src/lib.rs"])["build"])
             linux = ["engine/ardiacore-linux/src/view.cc"]
-            self.assertEqual(planner.package_depth(platform, linux)["full"], platform == "linux")
+            self.assertFalse(planner.package_depth(platform, linux)["full"])
+            self.assertEqual(planner.package_depth(platform, linux)["build"], platform == "linux")
+            favicon = ["engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"]
+            self.assertEqual(planner.package_depth(platform, favicon)["full"], False)
+            self.assertEqual(planner.package_depth(platform, favicon)["build"], True)
 
     def test_every_scripts_lib_helper_a_package_workflow_triggers_on_is_a_package_build_input(self):
         for platform in ("linux", "windows"):
@@ -106,22 +110,98 @@ class MacosLintTest(unittest.TestCase):
         self.assertTrue(planner.package_depth("linux", ["scripts/lib/cargo-path.sh"])["build"])
 
     def test_engine_service_registration_is_a_shared_build_input(self):
-        with tempfile.TemporaryDirectory() as directory:
-            script = Path(directory) / "scripts/ci/gpui-plan.py"
-            script.parent.mkdir(parents=True)
-            script.write_bytes(Path(planner.__file__).read_bytes())
-            path = "engine/chromium/src/chrome/browser/ardia/service.mm"
-            source = Path(directory) / path
-            source.parent.mkdir(parents=True)
-            subprocess.run(["git", "init", "-q"], cwd=directory, check=True)
-            for line in ("one", "two", "AC_ENGINE_CALL(ac_service)"):
-                source.write_text(line + "\n")
-                subprocess.run(["git", "add", "."], cwd=directory, check=True)
-                subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=t@example.com",
-                                "commit", "--no-gpg-sign", "-qm", line], cwd=directory, check=True)
-                if line != "one":
-                    depth = subprocess.check_output([sys.executable, "-IB", script, "--package", "windows", "--base", "HEAD^"])
-                    self.assertEqual(json.loads(depth)["full"], line.startswith("AC_"))
+        for ext in ("mm", "cc"):
+            with self.subTest(ext=ext), tempfile.TemporaryDirectory() as directory:
+                script = Path(directory) / "scripts/ci/gpui-plan.py"
+                script.parent.mkdir(parents=True)
+                script.write_bytes(Path(planner.__file__).read_bytes())
+                path = f"engine/chromium/src/chrome/browser/ardia/service.{ext}"
+                source = Path(directory) / path
+                source.parent.mkdir(parents=True)
+                subprocess.run(["git", "init", "-q"], cwd=directory, check=True)
+                for line in ("one", "two", "AC_ENGINE_CALL(ac_service)"):
+                    source.write_text(line + "\n")
+                    subprocess.run(["git", "add", "."], cwd=directory, check=True)
+                    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=t@example.com",
+                                    "commit", "--no-gpg-sign", "-qm", line], cwd=directory, check=True)
+                    if line != "one":
+                        depth = subprocess.check_output([sys.executable, "-IB", script, "--package", "windows", "--base", "HEAD^"])
+                        self.assertEqual(json.loads(depth)["full"], line.startswith("AC_"))
+
+    def test_tooling_scripts_stay_scoped_without_full_three_os_builds(self):
+        packages = planner.cargo_packages()
+        for path in ("scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh", "scripts/lib/current-copy.sh"):
+            for land in (False, True):
+                scope = planner.plan(packages, [path], land=land)
+                self.assertFalse(scope["full"], (path, land))
+                self.assertTrue(scope["run_lint"] and scope["run_linux_clippy"] and scope["run_macos_lint"], (path, land))
+                self.assertEqual(scope["run_macos_bundle"], land, (path, land))
+                for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_windows_lint", "run_windows_tests"):
+                    self.assertFalse(scope[flag], (path, land, flag))
+        for land in (False, True):
+            rel = planner.plan(packages, ["scripts/lib/releases.sh"], land=land)
+            self.assertFalse(rel["full"], land)
+            self.assertTrue(rel["run_macos"] and rel["run_macos_lint"] and rel["run_lint"], land)
+            self.assertEqual(rel["run_macos_bundle"], land, land)
+            for flag in ("run_linux_clippy", "run_linux_portable", "run_linux_os", "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(rel[flag], (land, flag))
+            cp = planner.plan(packages, ["scripts/lib/cargo-path.sh"], land=land)
+            self.assertFalse(cp["full"], land)
+            self.assertEqual(cp["run_macos_bundle"], land, land)
+            for flag in ("run_lint", "run_linux_clippy", "run_linux_portable", "run_linux_os", "run_macos", "run_macos_lint", "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(cp[flag], (land, flag))
+            fd = planner.plan(packages, ["scripts/ci/free-disk.sh"], land=land)
+            self.assertFalse(fd["full"], land)
+            self.assertTrue(fd["run_lint"], land)
+            for flag in ("run_linux_clippy", "run_linux_portable", "run_linux_os", "run_macos", "run_macos_lint", "run_macos_bundle", "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(fd[flag], (land, flag))
+
+    def test_platform_engine_globs_windows_engine_exclusions_and_verify_only_scripts(self):
+        for path in (
+            "engine/chromium/src/chrome/browser/ardia/ac_reauth_linux.cc",
+            "engine/chromium/src/chrome/browser/ardia/ac_reauth_linux.h",
+            "engine/chromium/src/chrome/browser/ardia/ac_reauth_linux_policy.h",
+            "engine/chromium/src/chrome/browser/ardia/pip/ac_pip_hyprland.cc",
+            "engine/patches/chromium-linux-wayland-hosted-pages.patch",
+        ):
+            self.assertEqual(planner.platform_path(path), "linux", path)
+            self.assertEqual(planner.package_depth("windows", [path]), {"full": False, "build": False}, path)
+            self.assertFalse(planner.package_depth("linux", [path])["full"], path)
+        for path in (
+            "engine/chromium/src/chrome/browser/ardia/ac_memory_mac.h",
+            "engine/patches/chromium-mac-window-restoration.patch",
+        ):
+            self.assertEqual(planner.platform_path(path), "macos", path)
+            self.assertEqual(planner.package_depth("windows", [path]), {"full": False, "build": False}, path)
+            self.assertEqual(planner.package_depth("linux", [path]), {"full": False, "build": False, "arm64": False}, path)
+        for path in (
+            "engine/chromium/src/chrome/browser/ardia/ac_memory_mac.cc",
+            "engine/chromium/src/chrome/browser/ardia/ac_reauth.cc",
+        ):
+            self.assertEqual(planner.package_depth("windows", [path]), {"full": False, "build": False}, path)
+            self.assertEqual(planner.package_depth("linux", [path]), {"full": False, "build": False, "arm64": False}, path)
+        for path in (
+            "scripts/windows/engine/05-build.sh",
+            "scripts/windows/engine/check_inputs_test.py",
+            "scripts/linux/linux_formats_test.py",
+        ):
+            self.assertEqual(planner.package_depth("windows", [path]), {"full": False, "build": False}, path)
+            self.assertEqual(planner.package_depth("linux", [path]), {"full": False, "build": False, "arm64": False}, path)
+        for path in ("scripts/windows/engine/prebuilt.json", "scripts/windows/engine/inputs/Ardia.ico"):
+            self.assertEqual(planner.package_depth("windows", [path]), {"full": True, "build": True}, path)
+        for path in ("scripts/windows/smoke-gpui.ps1", "scripts/windows/peek-clicks-gpui.ps1"):
+            self.assertEqual(planner.package_depth("windows", [path]), {"full": False, "build": True}, path)
+        for path in (
+            "scripts/linux/smoke-gpui.mjs",
+            "scripts/linux/smoke-gpui-fixtures.mjs",
+            "scripts/linux/reauth-check.mjs",
+            "scripts/linux/drm-check.mjs",
+            "scripts/linux/keyring-session",
+            "scripts/linux/x11_click.py",
+            "scripts/linux/wayland_dispatch_probe.py",
+            "scripts/linux/wayland_tab_switch.py",
+        ):
+            self.assertEqual(planner.package_depth("linux", [path]), {"full": False, "build": True, "arm64": False}, path)
 
     def test_full_scope_lints_only_native_clippy_crates(self):
         scope = planner.plan(planner.cargo_packages(), [], full=True)

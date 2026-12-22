@@ -307,12 +307,16 @@ export function embeddedInputs(root = REPO) {
     }
     if (posix.basename(file) !== "build.rs") continue;
     const extensions = [...text.matchAll(/\bext\s*==\s*"(\w+)"/g)].map((found) => found[1]);
+    const skippedDirs = [...text.matchAll(/\bfile_name\(\)[^\n]*==\s*"([^"]+)"/g)].map((found) => found[1]);
     for (const found of text.matchAll(/"([\w.@-]+(?:\/[\w.@-]+)+)"/g)) {
       const path = [posix.join(crate, found[1]), posix.normalize(found[1])].find(exists);
       if (!path) continue;
       const probe = known.has(path) ? path : `${path}/any`;
-      const reads = known.has(path) ? [path] : files.filter((tracked) => tracked.startsWith(`${path}/`) && (!extensions.length || extensions.includes(posix.extname(tracked).slice(1))));
-      inputs.push({ file, crate, path: probe, reads, test: false, build: true, macos: macos(found.index) });
+      const reads = known.has(path) ? [path] : files.filter((tracked) =>
+        tracked.startsWith(`${path}/`)
+        && !skippedDirs.some((dir) => tracked.slice(path.length + 1).split("/").includes(dir))
+        && (!extensions.length || extensions.includes(posix.extname(tracked).slice(1))));
+      inputs.push({ file, crate, path: probe, reads, extensions: known.has(path) ? [] : extensions, test: false, build: true, macos: macos(found.index) });
     }
   }
   return { inputs, members, packages: lockedDependencies(root, names) };
@@ -366,7 +370,10 @@ export function unwatchedEmbeds({ inputs, members, packages }, workflows = { gpu
     for (const platform of ["linux", "windows"]) {
       if (!matched(workflows[platform], input.file)) continue;
       const excluded = (path) => workflows[platform].some((glob) => glob.startsWith("!") && globPattern(glob.slice(1)).test(path));
-      if (!excluded(input.path) && !matched(workflows[platform], input.path)) misses.add(`${from}, but a change to it doesn't start ${platform}.yml`);
+      const probes = input.extensions?.length ? input.extensions.map((ext) => `${input.path}.${ext}`) : [input.path];
+      for (const probe of probes) {
+        if (!excluded(probe) && !matched(workflows[platform], probe)) misses.add(`${from}, but a change to it doesn't start ${platform}.yml`);
+      }
       if (!offMacos || input.macos) continue;
       for (const read of input.reads.filter((read) => !matched(workflows[platform], read) && (read !== input.path || excluded(read)))) {
         misses.add(`${input.file} reads ${read} on Linux and Windows, but a change to it doesn't start ${platform}.yml`);

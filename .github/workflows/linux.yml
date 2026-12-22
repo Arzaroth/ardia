@@ -9,7 +9,6 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
-      - "version.env"
       - "packages/core-rs/Cargo.toml"
       - "packages/core-rs/Cargo.lock"
       - "packages/core-rs/rust-toolchain.toml"
@@ -24,8 +23,11 @@ on:
       - "apps/browser/official-plugins.json"
       - "packages/core/src/tlds.ts"
       - "packages/core/src/bangList.json"
-      - "engine/chromium/src/chrome/browser/ardia/**"
-      - "engine/ardiacore/src/ardia/core/**"
+      - "engine/chromium/src/chrome/browser/ardia/**/*.cc"
+      - "engine/chromium/src/chrome/browser/ardia/**/*.mm"
+      - "!engine/chromium/src/chrome/browser/ardia/tests/**"
+      - "engine/ardiacore/src/ardia/core/**/*.cc"
+      - "engine/ardiacore/src/ardia/core/**/*.mm"
       - "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
       - "apps/cli/install.sh"
       - "scripts/linux/**"
@@ -481,7 +483,9 @@ jobs:
           bins="$RUNNER_TEMP/linux-bins"
           mkdir -p "$bins" "$RUNNER_TEMP/linux-bins-archive"
           cp "$app_lib" "$bins/libardia_app_host.so"
-          cp "$app_lib.debug" "$bins/libardia_app_host.so.debug"
+          if [[ "$RELEASE_MODE" == true ]]; then
+            cp "$app_lib.debug" "$bins/libardia_app_host.so.debug"
+          fi
           cp "$update_verify" "$bins/ardia-update-verify"
           if [[ "$STICKY_WRITER" == success ]]; then
             rm -f "$work/sticky.status"
@@ -508,7 +512,11 @@ jobs:
           EOF
             echo "maintenance=started" >> "$GITHUB_OUTPUT"
           fi
-          tar -C "$bins" -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/linux-bins-archive/linux-bins.tar.zst" libardia_app_host.so libardia_app_host.so.debug ardia-update-verify
+          if [[ "$RELEASE_MODE" == true ]]; then
+            tar -C "$bins" -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/linux-bins-archive/linux-bins.tar.zst" libardia_app_host.so libardia_app_host.so.debug ardia-update-verify
+          else
+            tar -C "$bins" -I 'zstd -T0 -1' -cf "$RUNNER_TEMP/linux-bins-archive/linux-bins.tar.zst" libardia_app_host.so ardia-update-verify
+          fi
       - name: Start discarding local sticky disk writes during upload
         if: steps.sticky_reader.outcome == 'success'
         run: scripts/ci/gpui-linux-sticky.sh start-discard "$STICKY_ROOT"

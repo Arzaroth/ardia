@@ -116,6 +116,10 @@ export function scope(paths, files, globs) {
       const readers = readersOf(path, files);
       if (!readers || !readers.size) return null;
       readers.forEach((reader) => selected.add(reader));
+    } else if (path.startsWith("apps/site/src/content/release-notes/")) {
+      const target = "engine/patches/build/tests/test_linux_distro_packages.py";
+      if (!files.has(target)) return null;
+      selected.add(target);
     } else {
       return null;
     }
