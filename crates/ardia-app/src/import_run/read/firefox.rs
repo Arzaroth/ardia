@@ -34,7 +34,7 @@ pub(super) fn read_firefox(
     let zen_sidebar = definition(&plan.source_id)
         .is_some_and(|d| d.sidebar == ardia_ui::host_data::ImportSidebar::Zen);
     let sidebar = (by_spaces(plan) || (zen_sidebar && wants(plan, "favorites")))
-        .then(|| zen::load_with_icons(&dir, &profile.id, crate::favicons::rasterize_png));
+        .then(|| zen::load(&dir, &profile.id, crate::favicons::rasterize_png));
     let mut session_icons = Vec::new();
     match sidebar {
         Some(Ok(sidebar)) if !sidebar.spaces.is_empty() => {

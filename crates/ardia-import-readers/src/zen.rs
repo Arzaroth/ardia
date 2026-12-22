@@ -50,11 +50,7 @@ pub fn session_files(profile: &Path) -> Vec<PathBuf> {
 
 pub const NO_SESSION: &str = "No Zen session in this profile";
 
-pub fn load(profile: &Path, profile_id: &str) -> Result<ZenSidebar, String> {
-    load_with_icons(profile, profile_id, |_| None)
-}
-
-pub fn load_with_icons(
+pub fn load(
     profile: &Path,
     profile_id: &str,
     rasterize: fn(&[u8]) -> Option<Vec<u8>>,
@@ -72,7 +68,7 @@ pub fn load_with_icons(
             let read = crate::read_regular(file, crate::PROFILE_FILE_BYTES)
                 .map_err(|e| e.to_string())
                 .and_then(|data| decompress_mozlz4(&data))
-                .and_then(|json| parse_with_icons(&json, profile_id, &stored, rasterize));
+                .and_then(|json| parse(&json, profile_id, &stored, rasterize));
             match read {
                 Ok(mut sidebar) => {
                     parsed = true;
@@ -298,11 +294,7 @@ fn space_of(
         })
 }
 
-pub fn parse(json: &[u8], profile_id: &str, stored: &[Value]) -> Result<ZenSidebar, String> {
-    parse_with_icons(json, profile_id, stored, |_| None)
-}
-
-fn parse_with_icons(
+pub fn parse(
     json: &[u8],
     profile_id: &str,
     stored: &[Value],
@@ -396,14 +388,8 @@ fn parse_with_icons(
     let mut seen_tabs = HashSet::new();
     let mut essential_pages = HashSet::new();
     let mut icon_pages: HashSet<String> = HashSet::new();
-    let mut conversions = 0;
-    let mut convert = |bytes: &[u8]| {
-        if conversions >= super::favicons::MAXIMUM_PAGES {
-            return None;
-        }
-        conversions += 1;
-        rasterize(bytes)
-    };
+    let mut conversions = 0..super::favicons::MAXIMUM_PAGES;
+    let mut convert = |bytes: &[u8]| conversions.next().and_then(|_| rasterize(bytes));
     let mut root_pins: HashMap<usize, Vec<Entry>> = HashMap::new();
     let mut folder_pins: HashMap<String, Vec<Entry>> = HashMap::new();
     let mut folder_space: HashMap<String, String> = HashMap::new();
@@ -569,10 +555,10 @@ fn icon_png(
     if subtype.starts_with(';') || subtype.is_empty() || payload.len() > limit.div_ceil(3) * 4 {
         return None;
     }
-    let data = STANDARD.decode(payload).ok()?;
-    if data.is_empty() || data.len() > limit {
-        return None;
-    }
+    let data = STANDARD
+        .decode(payload)
+        .ok()
+        .filter(|d| !d.is_empty() && d.len() <= limit)?;
     if data.starts_with(&super::favicons::PNG_SIGNATURE) {
         return Some(payload.to_owned());
     }
@@ -706,7 +692,7 @@ mod tests {
                 pin("https://large.example/", &large)
             ]
         });
-        let sidebar = parse_with_icons(session.to_string().as_bytes(), "zen", &[], |bytes| {
+        let sidebar = parse(session.to_string().as_bytes(), "zen", &[], |bytes| {
             assert!(bytes.len() <= crate::favicons::MAXIMUM_PNG_BYTES);
             (bytes == svg).then(|| crate::favicons::PNG_SIGNATURE.to_vec())
         })

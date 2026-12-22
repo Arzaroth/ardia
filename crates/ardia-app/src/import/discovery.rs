@@ -354,7 +354,7 @@ pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<Impo
                 .collect();
             let mut spaces = Vec::new();
             if definition.sidebar == ImportSidebar::Zen
-                && let Ok(sidebar) = zen::load(&dir, &p.path)
+                && let Ok(sidebar) = zen::load(&dir, &p.path, |_| None)
                 && !sidebar.spaces.is_empty()
             {
                 let containers = zen::container_names(&dir);
