@@ -113,6 +113,11 @@ function entriesOf(text, known) {
   return entries;
 }
 
+export function testCopyLaunch(base, { env = {}, args = [], cast = false } = {}) {
+  const merged = mergeLaunchEnv(base, env);
+  return { env: merged, args: testCopyArgs(args, { cast, env: merged }) };
+}
+
 const readsLaunchConfig = new Map();
 function binaryReadsLaunchConfig(binary) {
   const debugDylib = `${binary}.debug.dylib`;
