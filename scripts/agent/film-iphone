@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+import argparse
+import base64
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+HELP = """Films an iPhone change before and after on a simulator, with no Xcode here: the builds, the simulator and the recording
+run on the iPhone app's CI Mac (.github/workflows/film-iphone.yml). The two recordings come back and are stitched side by
+side, before in red on the left, after in green on the right. Stretches where nothing moves are cut to two seconds.
+
+  scripts/agent/film-iphone --scenario FILE --out VIDEO.mp4 [--after REF] [--before REF] [--dry-run]
+
+Both sides are commits that are on GitHub, so push first. --after defaults to HEAD and --before to its merge base with
+origin/main. Each side starts from a fresh install with onboarding finished. Takes 20 to 30 minutes on a paid runner;
+start one at a time. Needs ffmpeg here to stitch.
+
+A scenario is a text file with one step per line:
+  setting KEY    turn on a setting by its stored name before filming, such as privacy.clearDataOnExit
+  launch ARGS    start Ardia again, with test arguments from apps/iphone/AGENTS.md such as -ArdiaSurface deck
+  open URL       open a web address in Ardia, as another app would
+  tap LABEL      tap a thing whose accessibility label starts with LABEL, a control before plain text. Tapping a
+                 switch fails unless it flips
+  expect LABEL   fail unless such a thing is on screen; absent LABEL fails if one is
+  type TEXT      type into the focused field; enter presses Return
+  swipe up|down|left|right
+  home, return   leave Ardia for the Home Screen, or come back to it
+  stop           end Ardia where it is, as iOS would
+  wait SECONDS   hold still
+  shot NAME      save a screenshot beside the video
+
+The first step is usually launch. Ardia reopens the sheet it last showed, so close a sheet before you launch with another.
+A step that fails on the after side fails the run. On the before side it is only reported, since the bug may be what
+stops it. --dry-run checks the scenario and prints the plan without starting anything."""
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+OUT = ROOT / "target/film-iphone"
+PACKAGE = "com.shivamhwp.ardiarust"
+REPOSITORY = "ardia-browser/ardia"
+WORKFLOW = "film-iphone.yml"
+STEPS_SOURCE = pathlib.Path(__file__).resolve().parent / "film-iphone-steps.swift"
+ALONE = {"enter", "home", "return", "stop"}
+OPTIONAL = {"launch"}
+WITH_VALUE = {"setting", "open", "tap", "expect", "absent", "type", "swipe", "wait", "shot"}
+VALUES = {
+    "setting": r"[a-z][A-Za-z]*(\.[A-Za-z]+)+",
+    "launch": r"(-[A-Za-z]+( [A-Za-z0-9:/._?=&%-]+)?( |$))*",
+    "open": r"https?://[^\s'\"\\$`;&|<>()]+",
+    "swipe": r"up|down|left|right",
+    "wait": r"\d+(\.\d+)?",
+    "shot": r"[a-z0-9-]+",
+}
+LONGEST_STILL = 2.0
+PROJECT = """
+name: Film
+options: {createIntermediateGroups: true}
+settings: {base: {SWIFT_VERSION: "5.0", IPHONEOS_DEPLOYMENT_TARGET: "26.0", GENERATE_INFOPLIST_FILE: "YES", CODE_SIGN_IDENTITY: "-"}}
+targets:
+  FilmHost: {type: application, platform: iOS, sources: [Host], settings: {base: {PRODUCT_BUNDLE_IDENTIFIER: dev.ardia.film.host}}}
+  FilmTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{target: FilmHost}]
+    settings: {base: {PRODUCT_BUNDLE_IDENTIFIER: dev.ardia.film.tests, TEST_TARGET_NAME: FilmHost}}
+schemes: {Film: {build: {targets: {FilmHost: all, FilmTests: [test]}}, test: {targets: [FilmTests]}}}
+"""
+HOST = "import SwiftUI\n@main struct FilmHost: App { var body: some Scene { WindowGroup { Color.white } } }\n"
+
+
+class ScenarioError(ValueError):
+    pass
+
+
+def parse_scenario(text):
+    settings, steps = [], []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        verb, _, value = line.strip().partition(" ")
+        value = value.strip()
+        if verb not in ALONE | OPTIONAL | WITH_VALUE:
+            raise ScenarioError(f"line {number}: unknown step {verb!r}")
+        if verb not in OPTIONAL and (verb in ALONE) == bool(value):
+            raise ScenarioError(f"line {number}: {verb} takes {'nothing' if verb in ALONE else 'a value'}")
+        if verb in VALUES and not re.fullmatch(VALUES[verb], value):
+            raise ScenarioError(f"line {number}: {verb} can't take {value!r}")
+        if verb == "setting":
+            if steps:
+                raise ScenarioError(f"line {number}: settings come before the first step")
+            settings.append(value)
+        else:
+            steps.append((verb, value))
+    if not steps:
+        raise ScenarioError("the scenario has no steps")
+    return settings, steps
+
+
+def moving_parts(starts, ends, length):
+    kept, at = [], 0.0
+    for start, end in zip(starts, ends + [length] * (len(starts) - len(ends))):
+        cut = start + LONGEST_STILL
+        if end <= at or end - cut < 0.2:
+            continue
+        if cut > at:
+            kept.append((at, cut))
+        at = max(at, end)
+    if at < length:
+        kept.append((at, length))
+    return kept
+
+
+def problems_in(log):
+    problems = [line.partition("FILM-PROBLEM ")[2] for line in log.splitlines() if "FILM-PROBLEM " in line]
+    if not problems and "FILM-DONE" not in log:
+        problems.append("the steps never finished:\n" + "\n".join(log.splitlines()[-20:]))
+    return problems
+
+
+def run(command, log=None, **options):
+    print("+", " ".join(map(str, command))[:200], flush=True)
+    if log is None:
+        return subprocess.run(list(map(str, command)), check=True, **options)
+    with open(log, "w") as out:
+        ran = subprocess.run(list(map(str, command)), stdout=out, stderr=subprocess.STDOUT, **options)
+    if ran.returncode:
+        lines = pathlib.Path(log).read_text(errors="replace").splitlines()
+        raise RuntimeError(f"{command[0]} failed:\n" + "\n".join(([line for line in lines if "error:" in line] or lines[-30:])[:30]))
+    return ran
+
+
+def simctl(*command, **options):
+    return subprocess.run(["xcrun", "simctl", *map(str, command)], capture_output=True, text=True, **options).stdout.strip()
+
+
+def pick_simulator():
+    phones = [phone for runtime, found in json.loads(simctl("list", "devices", "available", "-j"))["devices"].items() if "iOS" in runtime for phone in found if phone["name"].startswith("iPhone")]
+    if not phones:
+        raise RuntimeError("the runner has no iPhone simulator")
+    device = next((phone for phone in phones if phone["name"] == "iPhone 17"), phones[0])["udid"]
+    simctl("boot", device)
+    return device
+
+
+def build(side, commit, work):
+    source = work / "source"
+    run(["git", "fetch", "--depth", "1", "origin", commit], cwd=ROOT)
+    if source.exists():
+        run(["git", "checkout", "--force", "--detach", "--quiet", commit], cwd=source)
+    else:
+        run(["git", "worktree", "add", "--detach", source, commit], OUT / "worktree.log", cwd=ROOT)
+    run(["rustup", "target", "add", "aarch64-apple-ios-sim"], OUT / f"{side}-rustup.log", cwd=source)
+    run([source / "scripts/mobile/build-core.sh", "--sim-only", "--profile", "mobile-ci"], OUT / f"{side}-core.log", cwd=source)
+    products = work / "app"
+    run(["xcodebuild", "build", "-project", "apps/iphone/Ardia.xcodeproj", "-scheme", "Ardia", "-configuration", "Debug", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", products, "-quiet", "ARCHS=arm64", "CODE_SIGN_IDENTITY=-", "CODE_SIGNING_REQUIRED=NO", "COMPILER_INDEX_STORE_ENABLE=NO"], OUT / f"{side}-app.log", cwd=source)
+    kept = work / f"{side}.app"
+    shutil.copytree(products / "Build/Products/Debug-iphonesimulator/Ardia.app", kept, symlinks=True)
+    return kept
+
+
+def build_steps(work, source, device):
+    project = work / "film"
+    for name, text in (("Host/App.swift", HOST), ("Tests/Steps.swift", source), ("project.yml", PROJECT)):
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text(text)
+    if not shutil.which("xcodegen"):
+        run(["brew", "install", "xcodegen"], OUT / "xcodegen.log", env={**os.environ, "HOMEBREW_NO_AUTO_UPDATE": "1"})
+    run(["xcodegen", "generate", "--quiet"], OUT / "xcodegen.log", cwd=project)
+    simctl("bootstatus", device, "-b")
+    run(["xcodebuild", "build-for-testing", "-project", "Film.xcodeproj", "-scheme", "Film", "-destination", f"id={device}", "-derivedDataPath", work / "steps", "-quiet"], OUT / "steps.log", cwd=project)
+
+
+def take_steps(work, device, steps, shots, log):
+    environment = {**os.environ, "TEST_RUNNER_FILM_STEPS": base64.b64encode(json.dumps(steps).encode()).decode(), "TEST_RUNNER_FILM_SHOTS": str(shots)}
+    with open(log, "w") as out:
+        subprocess.run(["xcodebuild", "test-without-building", "-project", "Film.xcodeproj", "-scheme", "Film", "-destination", f"id={device}", "-derivedDataPath", str(work / "steps")], cwd=work / "film", env=environment, stdout=out, stderr=subprocess.STDOUT)
+    return problems_in(pathlib.Path(log).read_text(errors="replace"))
+
+
+def film(side, app, work, device, settings, steps):
+    simctl("uninstall", device, PACKAGE)
+    simctl("install", device, app)
+    problems = take_steps(work, device, [("launch", ""), ("wait", "6"), ("stop", "")], OUT / side, OUT / f"{side}-first-launch.log")
+    database = next(pathlib.Path(simctl("get_app_container", device, PACKAGE, "data")).rglob("browser.sqlite"), None)
+    if problems or not database:
+        return problems or ["Ardia made no database on its first launch"]
+    for key in ("settings.finishedOnboarding", *settings):
+        run(["sqlite3", database, f"INSERT INTO settings (key, value) VALUES ('{key}', 'true') ON CONFLICT(key) DO UPDATE SET value = excluded.value"])
+    told = OUT / f"{side}-recorder.log"
+    with open(told, "w") as out:
+        recorder = subprocess.Popen(["xcrun", "simctl", "io", device, "recordVideo", "--codec", "h264", "--force", str(OUT / f"{side}.mp4")], stdout=out, stderr=subprocess.STDOUT)
+    for _ in range(100):
+        if "Recording started" in told.read_text():
+            break
+        time.sleep(0.2)
+    problems = take_steps(work, device, steps, OUT / side, OUT / f"{side}-steps.log")
+    recorder.send_signal(signal.SIGINT)
+    recorder.wait(timeout=60)
+    return problems
+
+
+def on_a_ci_virtual_mac():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or sys.platform != "darwin":
+        return False
+    return subprocess.run(["sysctl", "-n", "kern.hv_vmm_present"], capture_output=True, text=True).stdout.strip() == "1"
+
+
+def on_runner(options):
+    if not on_a_ci_virtual_mac():
+        print("film-iphone: --on-runner installs tools and takes over a simulator, so it only runs on a CI runner's virtual Mac. Use --scenario and --out here; that starts one.", file=sys.stderr)
+        return 2
+    settings, steps = parse_scenario(base64.b64decode(options.steps).decode())
+    shutil.rmtree(OUT, ignore_errors=True)
+    OUT.mkdir(parents=True)
+    result = {"before": [], "after": [], "failed": None}
+    try:
+        xcode = max(pathlib.Path("/Applications").glob("Xcode_27*.app"), key=lambda path: [int(part) for part in re.findall(r"\d+", path.name)], default=None)
+        if not xcode:
+            raise RuntimeError("the runner has no Xcode 27")
+        os.environ.update(DEVELOPER_DIR=str(xcode / "Contents/Developer"), PATH=f"{pathlib.Path.home() / '.cargo/bin'}:{os.environ['PATH']}", ARDIA_MOBILE_PREBUILT="1", CARGO_TARGET_DIR=str(ROOT / "target"))
+        work = pathlib.Path(os.environ["RUNNER_TEMP"]) / "film-iphone"
+        work.mkdir()
+        source, device = STEPS_SOURCE.read_text(), pick_simulator()
+        apps = {side: build(side, commit, work) for side, commit in (("after", options.after), ("before", options.before))}
+        build_steps(work, source, device)
+        simctl("status_bar", device, "override", "--time", "9:41", "--batteryState", "charged", "--batteryLevel", "100")
+        for side in ("before", "after"):
+            result[side] = film(side, apps[side], work, device, settings, steps)
+    except Exception as error:
+        result["failed"] = str(error)
+    (OUT / "result.json").write_text(json.dumps(result, indent=2))
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def length_of(path):
+    return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)], check=True, capture_output=True, text=True).stdout)
+
+
+def without_stillness(path):
+    told = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-vf", f"fps=30,scale=300:-1,freezedetect=n=-38dB:d={LONGEST_STILL}", "-f", "null", "-"], capture_output=True, text=True).stderr
+    starts, ends = ([float(at) for at in re.findall(rf"freeze_{edge}: ([\d.]+)", told)] for edge in ("start", "end"))
+    kept = moving_parts(starts, ends, length_of(path))
+    return "+".join(f"between(t,{start:.3f},{end:.3f})" for start, end in kept), sum(end - start for start, end in kept)
+
+
+def stitch(before, after, video):
+    sides, longest = [], 0
+    for path in (before, after):
+        kept, length = without_stillness(path)
+        sides.append(kept)
+        longest = max(longest, length + 1)
+    side = "fps=30,select='{}',setpts=N/30/TB,scale=-2:1080,pad=iw+20:ih+70:10:60:color={},tpad=stop_mode=clone:stop_duration={:.1f}"
+    graph = f"[0:v]{side.format(sides[0], '0xB3261E', longest)}[a];[1:v]{side.format(sides[1], '0x1B7F37', longest)}[b];[a][b]hstack,trim=end={longest:.1f}"
+    run(["ffmpeg", "-v", "error", "-y", "-i", before, "-i", after, "-filter_complex", graph, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", video])
+
+
+def github(*command):
+    return subprocess.run(["gh", *command], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def on_github(commit):
+    return subprocess.run(["git", "fetch", "--quiet", "--no-write-fetch-head", "origin", commit], cwd=ROOT, capture_output=True).returncode == 0
+
+
+def started_run(nonce):
+    for _ in range(20):
+        time.sleep(3)
+        found = github("api", f"repos/{REPOSITORY}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=10", "--jq", f'.workflow_runs[]|select(.display_title=="film-iphone {nonce}")|.id')
+        if found:
+            return found
+    return None
+
+
+def on_this_machine(options):
+    settings, steps = parse_scenario(pathlib.Path(options.scenario).read_text())
+    git = lambda *command: subprocess.run(["git", *command], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    after = git("rev-parse", "--verify", f"{options.after}^{{commit}}")
+    before = git("rev-parse", "--verify", f"{options.before}^{{commit}}") if options.before else git("merge-base", after, "origin/main")
+    encoded = base64.b64encode(pathlib.Path(options.scenario).read_bytes()).decode()
+    nonce = f"{after[:10]}-{int(time.time())}-{os.getpid()}"
+    command = ["workflow", "run", WORKFLOW, "--repo", REPOSITORY, "--ref", options.workflow_ref, "-f", f"nonce={nonce}", "-f", f"after={after}", "-f", f"before={before}", "-f", f"steps={encoded}"]
+    print(f"before {before[:10]}, after {after[:10]}, {len(steps)} steps, settings {', '.join(settings) or 'none'}")
+    if options.dry_run:
+        print("+ gh", " ".join(command))
+        return 0
+    if not shutil.which("ffmpeg"):
+        print("film-iphone needs ffmpeg to stitch the two sides", file=sys.stderr)
+        return 2
+    for commit in (after, before):
+        if not on_github(commit):
+            print(f"{commit[:10]} isn't on GitHub; push it first", file=sys.stderr)
+            return 2
+    github(*command)
+    started = started_run(nonce)
+    if not started:
+        print("the run didn't start", file=sys.stderr)
+        return 1
+    print(f"filming: https://github.com/{REPOSITORY}/actions/runs/{started}", flush=True)
+    subprocess.run([str(ROOT / "scripts/agent/ci-status"), "--run", started, "--wait", "--deadline", "7200"], cwd=ROOT)
+    shutil.rmtree(OUT, ignore_errors=True)
+    subprocess.run(["gh", "run", "download", started, "--repo", REPOSITORY, "-n", "film-iphone", "-D", str(OUT)])
+    if not (OUT / "result.json").is_file():
+        print("the run sent nothing back", file=sys.stderr)
+        return 1
+    result = json.loads((OUT / "result.json").read_text())
+    for side in ("before", "after"):
+        for problem in result[side]:
+            print(f"{side}: {problem}", file=sys.stderr)
+    if result["failed"]:
+        print(result["failed"], file=sys.stderr)
+        return 1
+    stitch(OUT / "before.mp4", OUT / "after.mp4", pathlib.Path(options.out).resolve())
+    print(f"wrote {options.out}; screenshots and logs are in {OUT.relative_to(ROOT)}")
+    return 1 if result["after"] else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--scenario")
+    parser.add_argument("--out")
+    parser.add_argument("--after", default="HEAD")
+    parser.add_argument("--before")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--on-runner", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--steps", help=argparse.SUPPRESS)
+    parser.add_argument("--workflow-ref", default="main", help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    if not options.on_runner and not (options.scenario and (options.out or options.dry_run)):
+        parser.error("--scenario and --out are needed")
+    try:
+        return on_runner(options) if options.on_runner else on_this_machine(options)
+    except ScenarioError as error:
+        print(f"{options.scenario}: {error}", file=sys.stderr)
+        return 2
+    except subprocess.CalledProcessError as error:
+        print(f"{pathlib.Path(error.cmd[0]).name} failed: {(error.stderr or '').strip() or error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const script = join(root, "scripts/agent/film-iphone");
+
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), "film-iphone-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function plan(t, scenario) {
+  const file = join(scratch(t), "scenario.txt");
+  writeFileSync(file, scenario);
+  return spawnSync("python3", ["-I", "-B", script, "--scenario", file, "--before", "HEAD", "--dry-run"], { encoding: "utf8" });
+}
+
+function python(body) {
+  const load = `import importlib.machinery, importlib.util, sys\nloader = importlib.machinery.SourceFileLoader("film", sys.argv[1])\nfilm = importlib.util.module_from_spec(importlib.util.spec_from_loader("film", loader))\nloader.exec_module(film)\n`;
+  const ran = spawnSync("python3", ["-I", "-B", "-c", load + body, script], { encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  return ran.stdout.trim();
+}
+
+test("a scenario becomes one run on the iPhone app's CI Mac that carries its own steps", (t) => {
+  const scenario = "setting privacy.clearDataOnExit\nlaunch -ArdiaPageURL https://example.com/?a=1 -ArdiaColorScheme light\ntap Tabs\nhome\nreturn\nwait 2.5\nlaunch\nshot end\n";
+  const ran = plan(t, scenario);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /7 steps, settings privacy\.clearDataOnExit/);
+  assert.match(ran.stdout, /gh workflow run film-iphone\.yml --repo ardia-browser\/ardia --ref main .* after=[0-9a-f]{40} .* before=[0-9a-f]{40} /);
+  assert.equal(Buffer.from(/ steps=(\S+)/.exec(ran.stdout)[1], "base64").toString(), scenario);
+});
+
+test("a mistake in a scenario is named by line before any run starts", (t) => {
+  const wrong = {
+    "launch\nback": /line 2: unknown step 'back'/,
+    "home now": /line 1: home takes nothing/,
+    tap: /line 1: tap takes a value/,
+    "launch\nsetting tabs.deckGrid": /line 2: settings come before the first step/,
+    "setting CLEAR_DATA_ON_EXIT": /line 1: setting can't take/,
+    "launch https://a.example": /line 1: launch can't take/,
+    "swipe sideways": /line 1: swipe can't take/,
+    "\n\n": /no steps/,
+  };
+  for (const [scenario, said] of Object.entries(wrong)) {
+    const ran = plan(t, scenario);
+    assert.equal(ran.status, 2, scenario);
+    assert.match(ran.stderr, said);
+  }
+});
+
+test("a setting can't carry SQL, and an address or a screenshot name can't leave its place", (t) => {
+  for (const step of ["setting a.b', 'x'); DROP TABLE tabs; --", "open https://a.example/'$(id)'", "open file:///etc/hosts", "shot ../../x", "launch -A $(id)"]) {
+    assert.equal(plan(t, step).status, 2, step);
+  }
+});
+
+test("only stretches where nothing moves are cut, down to two seconds", () => {
+  assert.equal(python("print(film.moving_parts([1.0, 12.0], [9.0], 20.0))"), "[(0.0, 3.0), (9.0, 14.0)]");
+  assert.equal(python("print(film.moving_parts([], [], 5.0))"), "[(0.0, 5.0)]");
+  assert.equal(python("print(film.moving_parts([1.0], [3.1], 6.0))"), "[(0.0, 6.0)]");
+});
+
+test("the workflow takes what the script sends and refuses anything else", (t) => {
+  const workflow = readFileSync(join(root, ".github/workflows/film-iphone.yml"), "utf8");
+  const check = workflow.match(/- name: Inputs\n        run: \|\n((?: {10}.*\n)+)/)[1];
+  for (const [, most] of check.matchAll(/\{\d+,(\d+)\}/g)) assert.ok(Number(most) <= 255, "macOS's bash refuses a repeat count over 255");
+  const command = plan(t, "launch\nwait 1\n").stdout;
+  const sent = Object.fromEntries([...command.matchAll(/-f (\w+)=(\S+)/g)].map(([, name, value]) => [name.toUpperCase(), value]));
+  const answer = (changed) => spawnSync("bash", ["-c", check], { encoding: "utf8", env: { PATH: process.env.PATH, ...sent, ...changed } }).status;
+  assert.equal(answer({}), 0);
+  for (const changed of [{ NONCE: "a b" }, { AFTER: "main" }, { BEFORE: "$(id)" }, { STEPS: "" }, { STEPS: "a;b" }, { STEPS: "A".repeat(16001) }]) assert.equal(answer(changed), 1, JSON.stringify(changed).slice(0, 80));
+});
+
+test("a failed step is reported, and so are steps that never finished", () => {
+  assert.equal(python(`print(film.problems_in("FILM-STEP tap Tabs\\nFILM-PROBLEM tap Tabs: not on screen"))`), "['tap Tabs: not on screen']");
+  assert.equal(python(`print(film.problems_in("FILM-STEP launch\\nFILM-DONE"))`), "[]");
+  assert.match(python(`print(film.problems_in("Testing failed: crashed"))`), /the steps never finished/);
+});
+
+test("the XCUITest takes every step the scenario allows", () => {
+  const steps = readFileSync(join(root, "scripts/agent/film-iphone-steps.swift"), "utf8");
+  const verbs = JSON.parse(python("import json\nprint(json.dumps(sorted((film.ALONE | film.OPTIONAL | film.WITH_VALUE) - {'setting', 'tap', 'expect'})))"));
+  for (const verb of verbs) assert.ok(steps.includes(`case "${verb}"`), verb);
+  assert.ok(steps.includes(python("print(film.PACKAGE)")));
+});
+
+test("the runner's half refuses any machine but a CI runner's virtual Mac and changes nothing there", (t) => {
+  const dir = scratch(t);
+  for (const file of ["scripts/agent/film-iphone", "scripts/agent/film-iphone-steps.swift"]) cpSync(join(root, file), join(dir, file));
+  mkdirSync(join(dir, "target/film-iphone"), { recursive: true });
+  writeFileSync(join(dir, "target/film-iphone/kept.mp4"), "an earlier recording");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  for (const tool of ["git", "xcrun", "xcodebuild", "brew", "rustup", "sqlite3"]) {
+    writeFileSync(join(bin, tool), `#!/bin/bash\necho "${tool} $*" >> "${dir}/called"\n`);
+    chmodSync(join(bin, tool), 0o755);
+  }
+  const sysctl = (answer) => {
+    writeFileSync(join(bin, "sysctl"), `#!/bin/bash\n${answer}\n`);
+    chmodSync(join(bin, "sysctl"), 0o755);
+  };
+  const state = () => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name !== "sysctl").map((entry) => join(entry.parentPath, entry.name)).sort().map((path) => [path, readFileSync(path, "utf8")]);
+  const before = state();
+  const interpreter = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
+  const { GITHUB_ACTIONS: _actions, ...elsewhere } = process.env;
+  const machines = [[{}, "echo 0"], [{}, "echo 1"], [{ GITHUB_ACTIONS: "true" }, "echo 0"], [{ GITHUB_ACTIONS: "true" }, "exit 1"], [{ GITHUB_ACTIONS: "false" }, "echo 1"]];
+  for (const [machine, answer] of machines) {
+    sysctl(answer);
+    const steps = Buffer.from("launch").toString("base64");
+    const ran = spawnSync(interpreter, ["-I", "-B", join(dir, "scripts/agent/film-iphone"), "--on-runner", "--after", "HEAD", "--before", "HEAD", "--steps", steps], { cwd: dir, encoding: "utf8", env: { ...elsewhere, RUNNER_TEMP: dir, ...machine, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(ran.status, 2, JSON.stringify([machine, answer]));
+    assert.match(ran.stderr, /only runs on a CI runner's virtual Mac/);
+    assert.deepEqual(state(), before, JSON.stringify([machine, answer]));
+  }
+});

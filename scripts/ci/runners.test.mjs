@@ -23,6 +23,7 @@ const BLACKSMITH_ALLOWED = {
   "engine-seed-mac.yml": { chunk: "blacksmith-12vcpu-macos-27" },
   "engine-series-base.yml": { "pack-linux": "blacksmith-32vcpu-ubuntu-2404", "pack-mac": "blacksmith-12vcpu-macos-27" },
   "engine-seed-tree.yml": { chunk: "blacksmith-32vcpu-ubuntu-2404" },
+  "film-iphone.yml": { film: "blacksmith-6vcpu-macos-27" },
   "gpui.yml": {
     lint: "blacksmith-4vcpu-ubuntu-2404",
     linux: "blacksmith-8vcpu-ubuntu-2404",
