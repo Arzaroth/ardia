@@ -598,6 +598,9 @@ macOS, Linux and Windows all build. Tracing is the example to copy.
 4. **Test the rules** in that folder's `tests/`. `test_tracing.py` compiles `ac_tracing.cc` against small stubs with a
    clock the test moves, and CI runs every `test_*.py` there.
 
+`scripts/engine/op-coverage.test.mjs` fails when a service isn't built for macOS, Linux and Windows. If an OS really
+goes without one, list it as `service.<name>` in `engine/desktop-unsupported-ops.json`, with the reason or an open issue.
+
 Good to know:
 
 - Services run on Chromium's UI thread and reply there. Do file work on `base::ThreadPool`.

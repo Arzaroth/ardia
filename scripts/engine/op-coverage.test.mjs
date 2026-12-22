@@ -767,6 +767,42 @@ function extractWindowsHandledOps(routing, shared) {
   return { apiVersion, handled };
 }
 
+const SERVICE_LAYER = "engine/chromium/src/chrome/browser/ardia";
+const MAC_CORE = "engine/ardiacore/src/ardia/core";
+
+const servicesIn = (dir, files) =>
+  files
+    .filter((file) => /\.(?:cc|mm)$/.test(file))
+    .flatMap((file) => [...read(`${dir}/${file}`).matchAll(/^AC_(?:ENGINE|PROFILE|ARGS)_CALL\(\s*(ac_\w+)/gm)])
+    .map((match) => `service.${match[1]}`);
+
+const layerSources = (build, os) => {
+  const lists = [
+    ...build.matchAll(/^(?:if \((!?)is_(mac|linux|win)\) \{\n  ardia_sources \+=|ardia_sources =) \[([^\]]*)\]/gm),
+  ];
+  assert.equal(
+    lists.length,
+    [...build.matchAll(/\bardia_sources\s*[-+]?=/g)].length,
+    `${SERVICE_LAYER}/BUILD.gn has a source list this check can't read; keep each one directly under a single is_mac, is_linux or is_win`,
+  );
+  return lists
+    .filter(([, not, only]) => !only || (only === os) === !not)
+    .flatMap(([, , , names]) => [...names.matchAll(/"([^"]+)"/g)].map((name) => name[1]));
+};
+
+export function extractServices() {
+  const layer = read(`${SERVICE_LAYER}/BUILD.gn`);
+  const core = read(`${MAC_CORE}/BUILD.gn`);
+  const coreFiles = readdirSync(join(ROOT, MAC_CORE));
+  const builtOn = (os) => servicesIn(SERVICE_LAYER, layerSources(layer, os));
+  return {
+    declared: [...servicesIn(SERVICE_LAYER, readdirSync(join(ROOT, SERVICE_LAYER))), ...servicesIn(MAC_CORE, coreFiles)],
+    mac: [...builtOn("mac"), ...servicesIn(MAC_CORE, coreFiles.filter((file) => core.includes(`"${file}"`)))],
+    linux: builtOn("linux"),
+    windows: builtOn("win"),
+  };
+}
+
 function validatePlatformCoverage(platform, declared, handled, entries) {
   const missing = [...declared.keys()].filter((op) => !handled.has(op)).sort();
   const missingSet = new Set(missing);
@@ -790,7 +826,7 @@ function validatePlatformCoverage(platform, declared, handled, entries) {
   assert.deepEqual(
     unknownAllowlisted,
     [],
-    `${platform} allowlist names ops no longer declared in Rust: ${unknownAllowlisted.join(", ")}`,
+    `${platform} allowlist names ops or services that no longer exist: ${unknownAllowlisted.join(", ")}`,
   );
 
   for (const [op, entry] of Object.entries(entries)) {
@@ -817,7 +853,7 @@ function validatePlatformCoverage(platform, declared, handled, entries) {
   }
 }
 
-test("DesktopEngine ops stay covered on macOS, Linux, and Windows with a ratcheted allowlist", () => {
+test("DesktopEngine ops and engine services stay covered on macOS, Linux, and Windows with a ratcheted allowlist", () => {
   const declared = extractDeclaredOps();
   const macHandled = extractMacHandledOps();
   const routing = extractRustRouting();
@@ -825,7 +861,13 @@ test("DesktopEngine ops stay covered on macOS, Linux, and Windows with a ratchet
   const linux = extractLinuxHandledOps(routing, shared);
   const windows = extractWindowsHandledOps(routing, shared);
   const allowlist = JSON.parse(read("engine/desktop-unsupported-ops.json"));
+  const services = extractServices();
+  for (const service of services.declared) declared.set(service, "AC_*_CALL");
+  for (const service of services.mac) macHandled.add(service);
+  for (const service of services.linux) linux.handled.add(service);
+  for (const service of services.windows) windows.handled.add(service);
 
+  assert.ok(services.declared.length >= 100, `expected >=100 engine services, found ${services.declared.length}`);
   assert.ok(declared.size >= 100, `expected >=100 declared ops, found ${declared.size}`);
   assert.ok(macHandled.size >= 100, `expected >=100 macOS ops, found ${macHandled.size}`);
   assert.ok(routing.tabMethodMap.size >= 15, `expected >=15 tab_method routes, found ${routing.tabMethodMap.size}`);
@@ -860,7 +902,7 @@ test("DesktopEngine ops stay covered on macOS, Linux, and Windows with a ratchet
   assert.deepEqual(
     macMissing,
     [],
-    `ops declared in Rust are unhandled in macOS bridge.mm / macos/mod.rs: ${macMissing.join(", ")}`,
+    `macOS has no bridge.mm / macos/mod.rs handler or built source for: ${macMissing.join(", ")}`,
   );
 
   validatePlatformCoverage("linux", declared, linux.handled, allowlist.linux);
