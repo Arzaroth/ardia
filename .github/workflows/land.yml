@@ -44,7 +44,7 @@ permissions: {}
 
 jobs:
   evaluate:
-    name: judge every waiting PR
+    name: evaluate
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

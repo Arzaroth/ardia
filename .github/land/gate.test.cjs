@@ -651,10 +651,11 @@ const finishedElsewhere = { repo: REPO, eventName: "workflow_run", payload: { wo
 test("one job writes every verdict, and a run that replaces another reads all the PRs the lost event could have changed", async () => {
   const doc = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
   assert.deepEqual(doc.jobs.evaluate.concurrency, { group: "land-gate", "cancel-in-progress": false });
+  assert.ok(fs.readFileSync(path.join(WORKFLOWS, "release.yml"), "utf8").includes(`"${doc.jobs.evaluate.name}"`), "the release preflight skips the shared job by name");
   assert.deepEqual(Object.entries(doc.jobs).filter(([, job]) => job.permissions.checks === "write").map(([name]) => name), ["evaluate"]);
   assert.ok(doc.jobs.evaluate["timeout-minutes"] * 60_000 > gate.PASS_LIMIT_MS);
   const clock = serveClock();
-  const updatedAt = new Date(clock.now() - 30 * 60_000).toISOString();
+  const updatedAt = new Date(clock.now() - 15 * 60_000).toISOString();
   const ready = graphNode({ number: 1 });
   const unlabelled = graphNode({ number: 2, defaultLabels: ["vouch:trusted"], updatedAt, contexts: [conventionsNode, greenGate()] });
   const github = fakeGithub({ queue: [ready], sweepPages: [{ nodes: [unlabelled] }, { nodes: [] }, { nodes: [] }], pulls: { 1: ready, 2: unlabelled } });
@@ -691,15 +692,16 @@ test("a request that hangs ends the whole run, so a late answer can't write afte
   const armed = [];
   const clock = { ...serveClock(), watchdog: (ms) => { const timer = { ms, on: true }; armed.push(timer); return () => { timer.on = false; }; } };
   await gate.serve({ github: fakeGithub({ sweepPages: [{ nodes: [] }, { nodes: [] }] }), context: finishedElsewhere, core: null, ...clock });
-  assert.deepEqual(armed, Array.from({ length: 3 }, () => ({ ms: gate.PASS_DEADLINE_MS, on: false })));
+  assert.ok(armed.length > 3);
+  assert.deepEqual(armed.filter(({ ms, on }) => on || ms !== gate.SILENCE_LIMIT_MS), []);
   const script = `const gate = require(${JSON.stringify(path.join(__dirname, "gate.cjs"))});
     const keepAlive = setInterval(() => {}, 1000);
     const { setTimeout: real } = globalThis;
-    globalThis.setTimeout = (run, ms) => real(run, ms / 10_000);
+    globalThis.setTimeout = (run, ms) => real(run, ms / 1_000);
     gate.serve({ github: { graphql: () => new Promise(() => {}) }, context: { repo: { owner: "o", repo: "r" }, eventName: "schedule", payload: {} }, core: null });`;
   const hung = require("node:child_process").spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 20_000 });
   assert.equal(hung.status, 1);
-  assert.match(hung.stdout, /::error::A Land gate pass took over 5 minutes/);
+  assert.match(hung.stdout, /::error::GitHub answered nothing for 2 minutes/);
 });
 
 test("two PRs on one settled head count as nothing changed, still wait when it waits, and a bad dispatch input fails", async () => {
@@ -712,8 +714,24 @@ test("two PRs on one settled head count as nothing changed, still wait when it w
     assert.deepEqual([result, writes(github)], [{ changed: [], waiting: waits }, []]);
   }
   const dispatch = { repo: REPO, eventName: "workflow_dispatch", payload: {} };
+  const unread = fakeGithub({ sweepPages: [{ nodes: [] }, { nodes: [] }], pullError: new Error("Server Error") });
+  await assert.rejects(gate.serve({ github: unread, context: dispatch, core: null, sha: sha(4), numbers: "4", ...serveClock() }), /Server Error/);
+  assert.deepEqual(written(unread), ["4:in_progress"]);
   await assert.rejects(gate.serve({ github: fakeGithub(), context: dispatch, core: null, sha: "main; echo", ...serveClock() }), /isn't a commit id/);
   await assert.rejects(gate.serve({ github: fakeGithub(), context: dispatch, core: null, sha: sha(1), numbers: "x", ...serveClock() }), /isn't a list of PR numbers/);
+});
+
+test("only a scheduled or manual run looks back three days, once, and events look back twenty minutes", async () => {
+  const day = 24 * 60 * 60_000;
+  for (const [eventName, found] of [["schedule", true], ["workflow_dispatch", true], ["workflow_run", false]]) {
+    const clock = serveClock();
+    const at = (age) => new Date(clock.now() - age).toISOString();
+    const settled = { defaultLabels: ["vouch:trusted"], contexts: [conventionsNode, greenGate()] };
+    const old = graphNode({ number: 2, updatedAt: at(2 * day), ...settled });
+    const github = fakeGithub({ sweepPages: [{ nodes: [old] }, { nodes: [old] }, { nodes: [old] }], pulls: { 2: old } });
+    await gate.serve({ github, context: { ...finishedElsewhere, eventName }, core: null, ...clock });
+    assert.deepEqual(written(github), found ? ["2:failure"] : [], eventName);
+  }
 });
 
 test("a run stops at its limit while a PR still waits, and a pass that failed is tried again", async () => {

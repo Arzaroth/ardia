@@ -87,11 +87,10 @@ const SWEEP_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const PASS_EVERY_MS = MINUTE_MS;
-const PASS_WINDOW_MS = 60 * MINUTE_MS;
+const PASS_WINDOW_MS = 20 * MINUTE_MS;
 const PASS_OVERLAP_MS = 2 * MINUTE_MS;
 const PASS_LIMIT_MS = 50 * MINUTE_MS;
-const FULL_PASS_EVERY_MS = 15 * MINUTE_MS;
-const PASS_DEADLINE_MS = 5 * MINUTE_MS;
+const SILENCE_LIMIT_MS = 2 * MINUTE_MS;
 const STATE_ORDER = { success: 0, pending: 1, failure: 2 };
 
 const CONTEXT_FIELDS = `
@@ -1256,7 +1255,7 @@ async function sweep(github, repo, core, { now = Date.now(), since = now - SWEEP
 
 function endRunAfter(ms) {
   const timer = setTimeout(() => {
-    console.log(`::error::A Land gate pass took over ${ms / MINUTE_MS} minutes, so this run ends and the next one reads everything again`);
+    console.log(`::error::GitHub answered nothing for ${ms / MINUTE_MS} minutes, so this run ends and the next one reads everything again`);
     process.exit(1);
   }, ms);
   return () => clearTimeout(timer);
@@ -1264,46 +1263,58 @@ function endRunAfter(ms) {
 
 async function serve({ github, context, core, sha = "", numbers = "", watchdog = endRunAfter, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   github = tolerateIpAllowList(github, (message) => core && core.warning(message));
+  const answers = github;
+  let disarm = () => {};
+  const arm = () => {
+    disarm();
+    disarm = watchdog(SILENCE_LIMIT_MS);
+  };
+  github = Object.create(answers);
+  github.graphql = async (query, variables) => {
+    const data = await answers.graphql(query, variables);
+    arm();
+    return data;
+  };
   const repo = context.repo;
   requireTarget(sha, numbers);
   const started = now();
   const everything = !sha && Boolean(eventTargets(context.eventName, context.payload).sweep);
+  let eventFailure = null;
   let failure = null;
   if (!everything) {
-    const finished = watchdog(PASS_DEADLINE_MS);
+    arm();
     try {
       await run({ github, context, core, sha, numbers });
     } catch (error) {
-      failure = error;
+      eventFailure = error;
     } finally {
-      finished();
+      disarm();
     }
   }
   const write = (head, known) => gateHead(github, repo, head, known, core);
   let since = started - PASS_WINDOW_MS;
-  let fullAt = everything ? -Infinity : started;
+  let full = everything;
   for (;;) {
     const at = now();
-    const full = at - fullAt >= FULL_PASS_EVERY_MS;
     let settled = false;
-    const finished = watchdog(PASS_DEADLINE_MS);
+    arm();
     try {
       const { changed, waiting } = await sweep(github, repo, core, { now: at, since: full ? at - SWEEP_DAYS * DAY_MS : since, autoMerge: full, write });
       settled = !changed.length && !waiting;
       since = at - PASS_OVERLAP_MS;
       failure = null;
-      if (full) fullAt = at;
+      full = false;
     } catch (error) {
       failure = error;
       if (core) core.warning(error.message);
     } finally {
-      finished();
+      disarm();
     }
     const age = now() - started;
     if (age >= PASS_LIMIT_MS || (settled && age >= PASS_EVERY_MS)) break;
     await sleep(PASS_EVERY_MS);
   }
-  if (failure) throw failure;
+  if (eventFailure || failure) throw eventFailure || failure;
 }
 
 function eventTargets(eventName, payload) {
@@ -1431,6 +1442,5 @@ module.exports = {
   PASS_EVERY_MS,
   PASS_WINDOW_MS,
   PASS_LIMIT_MS,
-  FULL_PASS_EVERY_MS,
-  PASS_DEADLINE_MS,
+  SILENCE_LIMIT_MS,
 };
