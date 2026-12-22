@@ -318,6 +318,9 @@ test("a GitHub read is tried three times, then the command stops", async () => {
   const flaky = world({ github: (line, turn) => (line.includes("/commits/main") && turn < 3 ? { status: 1, stdout: "", stderr: "HTTP 502" } : null) });
   assert.equal((await flaky.run()).code, 0);
   assert.deepEqual(flaky.sleeps, [2000, 4000]);
+  const limited = world({ github: (line, turn) => (line.includes("/commits/main") && turn < 3 ? { status: 1, stdout: "", stderr: "gh: API rate limit exceeded for user ID 1." } : null) });
+  assert.equal((await limited.run()).code, 0);
+  assert.deepEqual(limited.sleeps, [20_000, 40_000]);
   const blip = world({ plan: [...redPlan("couldn't read the checks of the port commit: HTTP 503"), { status: 0, stdout: "", stderr: "" }] });
   assert.match((await blip.run()).text, /next +dry run/);
   const down = world({ plan: redPlan("couldn't ask GitHub whether it is published: HTTP 503") });

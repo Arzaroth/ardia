@@ -71,7 +71,7 @@ async function survey(io, wanted, issue) {
       const { problem, value } = await attempt();
       if (!problem) return value;
       if (turn === 3) throw new Stop(`no answer after 3 tries, so this stops rather than guess: ${problem}`);
-      await io.sleep(turn * 2000);
+      await io.sleep(turn * (/rate limit/i.test(problem) ? 20_000 : 2000));
     }
   };
   const github = (path, jq, { missing = false, all = false } = {}) => retried(() => {
@@ -330,7 +330,7 @@ async function survey(io, wanted, issue) {
   const current = versionIn(mainEnv);
   const upcoming = nextNightly(current);
   const published = (await github(`${API}/releases/tags/v${current}`, "{id}", { missing: true })).length > 0;
-  const pulls = await github(`${API}/pulls?state=open&per_page=100`, ".[] | {number, title, ref: .head.ref}", { all: true });
+  const pulls = await github(`${API}/pulls?state=open&sort=created&direction=desc&per_page=100`, ".[] | {number, title, ref: .head.ref}");
   const begun = channelOf(current) === "stable" || versionIn(io.readFile("version.env")) === upcoming || pulls.some(({ ref }) => ref === `release/prep-${upcoming}`);
   const version = wanted ?? (published && begun ? upcoming : current);
   if (channelOf(version) !== "nightly") throw new Stop(`main is at ${version}, a stable that isn't published: follow .agents/skills/release/SKILL.md`);
