@@ -906,6 +906,7 @@ fn declared_queue(line: &str) -> Option<String> {
     let kept = line
         .trim_start()
         .trim_start_matches("pub(crate) ")
+        .trim_start_matches("pub(super) ")
         .trim_start_matches("pub ");
     if kept.starts_with("let ") || kept.contains("fn ") || kept.starts_with("//") {
         return None;
@@ -1024,6 +1025,12 @@ fn an_injected_queue_without_a_token_is_caught_and_a_carried_one_is_not() {
             "injected.rs queued_fetches".to_owned(),
             "injected.rs pending_queue".to_owned()
         ]
+    );
+    let shared =
+        "pub(super) struct Disk {\n    pub(super) pending_wipes: Arc<Mutex<Vec<String>>>,\n}\n";
+    assert_eq!(
+        raw_queues("injected.rs", shared),
+        vec!["injected.rs pending_wipes".to_owned()]
     );
     let aliased = "type Unbound =\n    std::collections::VecDeque<(u64, Vec<Event>)>;\ntype Carried = std::collections::VecDeque<(\n    u64,\n    Vec<crate::counted::Counted<Event>>,\n)>;\n";
     assert_eq!(
