@@ -87,8 +87,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "callPage": {
@@ -112,8 +112,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "close": {
@@ -211,8 +211,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "devToolsCall": {
@@ -624,8 +624,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "hasLiveFrame": {
