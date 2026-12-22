@@ -449,7 +449,7 @@ fn no_recent_freeze(longest_us: u64) -> Option<String> {
     let longest = longest_us / 1_000;
     if longest_us >= record::HANG_EVENT_FLOOR_US {
         return Some(format!(
-            "No freeze among the latest pauses. The longest since Ardia started was {longest} ms."
+            "No freeze in the recent record. The longest pause since Ardia started was {longest} ms."
         ));
     }
     (longest_us > 0)
@@ -462,7 +462,7 @@ pub fn last_freeze_text() -> Option<String> {
         .iter()
         .find(|hang| hang.us >= record::HANG_EVENT_FLOOR_US)
     else {
-        return no_recent_freeze(LONGEST_STALL_US.load(Relaxed));
+        return no_recent_freeze(record::LONGEST_PAUSE_US.load(Relaxed));
     };
     let ago = Duration::from_nanos(now_ns().saturating_sub(freeze.at_ns));
     let fields = freeze_event(freeze, Duration::from_nanos(freeze.at_ns));

@@ -342,11 +342,23 @@ fn copy_last_freeze_copies_what_was_recorded() {
             _ => None,
         })
         .expect("copied text");
-    assert!(copied.starts_with("Ardia "), "{copied}");
-    assert!(
-        copied.contains("No freeze") || copied.contains("The main thread froze for"),
-        "{copied}"
+    let (version, report) = copied.split_once('\n').expect("a version, then a report");
+    assert_eq!(
+        version,
+        format!("Ardia {}", crate::cli::current_app_version())
     );
+    let whole = match report.split_once('\n') {
+        Some((froze, fields)) => {
+            froze.starts_with("The main thread froze for ")
+                && froze.ends_with(" s ago")
+                && serde_json::from_str::<serde_json::Value>(fields).is_ok()
+        }
+        None => {
+            report == crate::app_commands::NO_FREEZES
+                || (report.starts_with("No freeze ") && report.ends_with(" ms."))
+        }
+    };
+    assert!(whole, "{copied}");
 }
 
 #[test]

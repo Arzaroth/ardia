@@ -23,6 +23,7 @@ pub const STALL_NAMES: [&str; 6] = ["250_500ms", "500ms_1s", "1_2s", "2_5s", "5_
 
 pub(crate) static STALLS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 pub(crate) static LONGEST_STALL_US: AtomicU64 = AtomicU64::new(0);
+pub(crate) static LONGEST_PAUSE_US: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BUSY_SINCE_NS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +103,7 @@ pub(super) fn blocked_main(
     name: &'static str,
     period: Option<u64>,
 ) {
+    LONGEST_PAUSE_US.fetch_max(us, Relaxed);
     if start_ns < REPORTED_UNTIL_NS.load(Relaxed) {
         return;
     }
@@ -142,6 +144,7 @@ fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
         .position(|limit| us < *limit)
         .unwrap_or(STALL_LIMITS_US.len());
     LONGEST_STALL_US.fetch_max(us, Relaxed);
+    LONGEST_PAUSE_US.fetch_max(us, Relaxed);
     let eventful = us >= HANG_EVENT_FLOOR_US;
     let action_in_flight = if eventful { action_in_flight() } else { "none" };
     let captured = eventful.then(|| freeze::take(at_ns));

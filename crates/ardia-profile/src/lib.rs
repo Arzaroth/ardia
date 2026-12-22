@@ -944,7 +944,23 @@ pub(crate) mod tests {
         }
         assert_eq!(
             report::last_freeze_text().as_deref(),
-            Some("No freeze among the latest pauses. The longest since Ardia started was 900 ms.")
+            Some(
+                "No freeze in the recent record. The longest pause since Ardia started was 900 ms."
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_pause_around_a_shorter_recorded_one_still_counts_as_the_longest() {
+        let _guard = setup();
+        mark_main_thread();
+        busy(900, || span(S::OmniboxQuery).end_after(ms(300)));
+        assert_eq!(recent_hangs()[0].us, 300_000);
+        assert_eq!(
+            report::last_freeze_text().as_deref(),
+            Some(
+                "No freeze in the recent record. The longest pause since Ardia started was 900 ms."
+            )
         );
     }
 
