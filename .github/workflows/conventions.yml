@@ -104,11 +104,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           git fetch --quiet --depth=1 --filter=blob:none origin "$BASE_SHA"
           if git diff --quiet "$BASE_SHA" HEAD -- spec/feature-matrix.json spec/desktop-stubs engine/desktop-unsupported-ops.json; then
-            echo "no parity table changed"
-            exit 0
+            export TABLES_CHANGED=false
           fi
           node scripts/parity-open-issues.mjs
