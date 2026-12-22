@@ -370,7 +370,8 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   off by default and with no Settings row, as `pressMotion: "bounce"` in `config.json` (`spec/config.md`).
   A New Tab card's lift and a finished live item's check mark settle on `springs.snappy` too. Since 2026-11-19,
   pressing Reload highlights the toolbar plate while the glyph stays the same size. `springs.bouncy` stays for rare, larger moves: an unread or
-  live badge appearing, import's check mark, and the sidebar's edge springing back from a resize past its limit.
+  live badge appearing and import's check mark. The sidebar's edge stretches past its limit during a resize and returns
+  at once when let go, with no animation, by the owner's choice (2026-12-22, #13920).
 - **Toast.** Every toast (Copied Current URL, New Tab Created, Undo, warnings) sits in one stack at the top centre
   of the page, `POPOVER_MARGIN` (8 pt) under the toolbar, as in Dia (`popovers/toast.rs`, 2026-12-03, #6427). The oldest
   is on top and a new one joins at the bottom, so nothing already shown moves when one arrives while there is room. At
