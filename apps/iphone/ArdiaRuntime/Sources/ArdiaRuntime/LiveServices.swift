@@ -35,13 +35,13 @@ public final class LiveServices {
   private let web: WebSession
   private let offersDefaultBrowser: Bool
   private var started = false
+  private var unlistedIconsWatch: Task<Void, Never>?
   private var widgetWrite: Task<Void, Never>?
   private var widgetSnapshot: SystemSnapshot?
   private var reloadsAllWidgets = false
   private var recentTabsWatch: Task<Void, Never>?
   private var privateBrowsingWatch: Task<Void, Never>?
   private var lookWatch: Task<Void, Never>?
-  private var unlistedIconsWatch: Task<Void, Never>?
 
   static weak var current: LiveServices?
 
@@ -201,14 +201,11 @@ public final class LiveServices {
 
   private func watchUnlistedIcons() {
     guard unlistedIconsWatch == nil else { return }
-    unlistedIconsWatch = Task { [runtime, sync] in await Self.dropUnlistedIcons(runtime: runtime, sync: sync) }
-  }
-
-  static func dropUnlistedIcons(runtime: CoreRuntime, sync: SyncCoordinator) async {
-    for await event in runtime.events() where event == .iconsUnlisted || event == .resync {
-      await FaviconLoader.shared.dropUnlisted {
-        let bookmarks = sync.view?.profiles.flatMap(\.bookmarks) ?? []
-        return try? await runtime.client?.history.listedIcons(syncedBookmarks: bookmarks, syncedHistory: []).sites
+    unlistedIconsWatch = Task { [runtime, sync] in
+      for await event in runtime.events() where event == .iconsUnlisted || event == .resync {
+        await FaviconLoader.shared.dropUnlisted {
+          try? await runtime.client?.history.listedIcons(synced: sync.view?.profiles ?? [], otherPages: []).sites
+        }
       }
     }
   }

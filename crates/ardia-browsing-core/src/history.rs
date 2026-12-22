@@ -98,19 +98,6 @@ pub enum HistoryChange {
     Reset,
 }
 
-impl HistoryChange {
-    #[must_use]
-    pub const fn removes_visits(&self) -> bool {
-        match self {
-            Self::Added { .. } | Self::Amended { .. } => false,
-            Self::RemovedVisits { .. }
-            | Self::RemovedUrls { .. }
-            | Self::RemovedRange { .. }
-            | Self::Reset => true,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VisitCursor {
     pub visited_ms: i64,

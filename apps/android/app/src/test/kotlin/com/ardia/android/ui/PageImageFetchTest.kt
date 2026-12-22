@@ -1,9 +1,16 @@
 package com.ardia.android.ui
 
 import androidx.compose.ui.graphics.ImageBitmap
+import com.ardia.android.core.CoreStore
+import com.ardia.android.core.ExpoDatabase
+import com.ardia.android.core.ExpoUpgradeReport
 import com.ardia.design.FaviconAnswer
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
+import com.ardia.mobile.Core
+import com.ardia.mobile.CoreConfig
+import com.ardia.mobile.Transition
+import com.ardia.mobile.VisitInput
 import java.io.File
 import java.io.IOException
 import java.lang.reflect.Proxy
@@ -22,10 +29,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Cache
@@ -179,32 +191,33 @@ class PageImageFetchTest {
 
     @Test
     fun onlyListedIconsAndWhatTheyRedirectToStayStored() {
-        val folder = Files.createTempDirectory("icons").toFile()
-        try {
-            Cache(folder, 1L shl 20).use { cache ->
-                for (name in listOf("listed", "gone")) {
-                    web.redirect("icons.example/$name.png", "http://cdn.example/$name.png", status = "301 Moved Permanently")
-                    web.serve("cdn.example/$name.png", icon)
-                    answer("http://icons.example/$name.png", cache)
+        val redirects = listOf(
+            "301 Moved Permanently",
+            "301 Moved Permanently\r\nCache-Control: public, max-age=0, must-revalidate",
+            "301 Moved Permanently\r\nCache-Control: no-store",
+            "302 Found",
+            "302 Found\r\nCache-Control: no-cache",
+            "307 Temporary Redirect",
+        )
+        for (status in redirects) {
+            val folder = Files.createTempDirectory("icons").toFile()
+            try {
+                Cache(folder, 1L shl 20).use { cache ->
+                    for (name in listOf("listed", "gone")) {
+                        web.redirect("icons.example/$name.png", "//cdn.example/$name.png", status)
+                        web.serve("cdn.example/$name.png", icon)
+                        answer("http://icons.example/$name.png", cache)
+                    }
+                    val asked = web.requested.toList()
+                    val fetcher = HttpFaviconFetcher(names = web.names, sockets = web.sockets, cache = cache)
+                    runBlocking { fetcher.dropStored(setOf("http://ICONS.example/listed.png", "http://icons.example/never-stored.png", "not an address")) }
+                    assertEquals(status, setOf("http://icons.example/listed.png", "http://cdn.example/listed.png"), cache.urls().asSequence().toSet())
+                    assertEquals("the sweep asks no site", asked, web.requested)
                 }
-                val asked = web.requested.toList()
-                val fetcher = HttpFaviconFetcher(names = web.names, sockets = web.sockets, cache = cache)
-                runBlocking { fetcher.dropStored(setOf("http://ICONS.example/listed.png", "http://icons.example/never-stored.png", "not an address")) }
-                assertEquals(setOf("http://icons.example/listed.png", "http://cdn.example/listed.png"), cache.urls().asSequence().toSet())
-                assertEquals("the sweep asks no site", asked, web.requested)
+            } finally {
+                folder.deleteRecursively()
             }
-        } finally {
-            folder.deleteRecursively()
         }
-    }
-
-    @Test
-    fun deletedHistoryReachesTheStoredIcons() {
-        val store = File("src/main/kotlin/com/ardia/android/core/CoreStore.kt").readText()
-        assertTrue("is CoreEvent.IconsUnlisted -> unlistedIconsState.value += 1" in store)
-        assertTrue("unlistedIconsState.value += 1" in store.substringAfter("private fun refreshAll() {").substringBefore("\n    }"))
-        val app = File("src/main/kotlin/com/ardia/android/ArdiaRustApp.kt").readText()
-        assertTrue("dropUnlistedIcons(store, sync)" in app.substringAfter("private suspend fun settle(").substringBefore("\n    }"))
     }
 
     @Test
@@ -291,6 +304,40 @@ class PageImageCacheTest {
         assertNull(withTimeout(5_000) { cache.load(url, 96) })
         whileDecoding = {}
         assertSame(image, cache.load(url, 96))
+    }
+
+    @Test
+    fun aDeletedVisitDropsItsStoredIcon() = runBlocking {
+        val folder = Files.createTempDirectory("icons").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val core = Core.open(CoreConfig(dataDir = folder.resolve("core").apply { mkdirs() }.path, appGroupDir = null, legacyExpoDb = null, workerThreads = 2u, checkIntegrity = false))
+        try {
+            Cache(folder.resolve("favicons"), 1L shl 20).use { stored ->
+                val store = CoreStore(core, scope, ExpoUpgradeReport(ExpoDatabase.NoExpoData, 0, 0))
+                val icons = PageImageCache({ _, _ -> image }) { HttpFaviconFetcher(names = web.names, sockets = web.sockets, timeoutMillis = 30_000, cache = stored) }
+                suspend fun keepsOnly(vararg hosts: String) = withTimeout(10_000) {
+                    while (stored.urls().asSequence().toSet() != hosts.mapTo(HashSet()) { "http://$it/favicon.ico" }) delay(10)
+                }
+                val visits = listOf("icons.example", "cdn.example").associateWith { host ->
+                    web.serve("$host/favicon.ico", icon)
+                    assertSame(image, icons.load("http://$host/favicon.ico", 96))
+                    store.history.recordVisit(VisitInput("http://$host/page", "", Transition.LINK, null, 1L, isPrivate = false))!!.id
+                }
+                store.start()
+                val sweeps = AtomicInteger()
+                scope.launch { icons.followDeletes(store.unlistedIconsRevision) { store.history.listedIcons(emptyList(), emptyList()).also { sweeps.incrementAndGet() } } }
+                withTimeout(10_000) { while (sweeps.get() == 0) delay(10) }
+                keepsOnly("icons.example", "cdn.example")
+                store.history.deleteVisits(listOf(visits.getValue("icons.example")))
+                keepsOnly("cdn.example")
+                store.history.clear()
+                keepsOnly()
+            }
+        } finally {
+            scope.cancel()
+            core.shutdown()
+            folder.deleteRecursively()
+        }
     }
 
     @Test

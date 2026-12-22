@@ -8,16 +8,15 @@ import com.ardia.research.ResearchDns
 import com.ardia.research.ResearchFetch
 import com.ardia.research.ResponseTooLarge
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import javax.net.SocketFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
-import okhttp3.CacheControl
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -82,12 +81,13 @@ class HttpFaviconFetcher(
     private val httpsOnly: Boolean = false,
     builder: () -> OkHttpClient.Builder = { SystemTrust.client() },
 ) {
-    private val publicWeb = ResearchFetch(ResearchDns(names), sockets, cache, MAX_BYTES.toLong(), builder)
+    private val publicWeb = ResearchFetch(ResearchDns(names), sockets, cache, MAX_BYTES.toLong()) { builder().addNetworkInterceptor(::keepingRedirects) }
 
     suspend fun fetch(url: String): ByteArray? = (answer(url) as? FaviconAnswer.Found)?.bytes
 
     suspend fun answer(url: String): FaviconAnswer {
-        val request = requestFor(url) ?: return FaviconAnswer.Gone
+        val icon = address(url) ?: return FaviconAnswer.Gone
+        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").header("Accept-Encoding", "identity").build() }.getOrNull() ?: return FaviconAnswer.Gone
         return try {
             publicWeb.exchange(request, timeoutMillis, ::isPublicWeb, ::read)
         } catch (cancelled: CancellationException) {
@@ -100,24 +100,22 @@ class HttpFaviconFetcher(
     }
 
     suspend fun dropStored(listed: Set<String>) = withContext(Dispatchers.IO) {
-        val stored = cache ?: return@withContext
-        val requests = listed.mapNotNull(::requestFor).associateBy { it.url.toString() }
-        val kept = requests.keys.toHashSet()
-        for (url in stored.urls().asSequence().toList()) {
-            val request = requests[url]?.newBuilder()?.cacheControl(CacheControl.FORCE_CACHE)?.build() ?: continue
-            try {
-                publicWeb.exchange(request, timeoutMillis, { hop -> isPublicWeb(hop).also { kept.add(hop.toString()) } }) {}
-            } catch (_: IOException) {
-                continue
-            }
+        val cache = cache ?: return@withContext
+        val stored = cache.urls().asSequence().toSet()
+        val kept = HashSet<String>()
+        for (url in listed) {
+            var hop = address(url)
+            while (hop != null && kept.add(hop.toString())) hop = if (hop.toString() in stored) storedRedirect(cache, hop) else null
         }
-        val urls = stored.urls()
+        val urls = cache.urls()
         while (urls.hasNext()) if (urls.next() !in kept) urls.remove()
     }
 
-    private fun requestFor(url: String): Request? = runCatching {
-        url.toHttpUrlOrNull()?.let { Request.Builder().url(it).header("User-Agent", userAgent).header("Accept", "image/*").header("Accept-Encoding", "identity").build() }
-    }.getOrNull()
+    private fun storedRedirect(cache: Cache, from: HttpUrl): HttpUrl? = runCatching {
+        cache.directory.resolve("${Cache.key(from)}.0").useLines { lines -> lines.firstOrNull { it.startsWith("Location:", ignoreCase = true) } }
+    }.getOrNull()?.let { from.resolve(it.substringAfter(':').trim()) }
+
+    private fun address(url: String): HttpUrl? = runCatching { url.toHttpUrlOrNull() }.getOrNull()
 
     private fun isPublicWeb(url: HttpUrl): Boolean =
         (url.scheme == "https" || (url.scheme == "http" && !httpsOnly)) && url.username.isEmpty() && url.password.isEmpty() && ResearchAddressPolicy.allowsHost(url.host)
@@ -140,7 +138,14 @@ class HttpFaviconFetcher(
         }
     }
 
+    private fun keepingRedirects(chain: Interceptor.Chain): Response {
+        val response = chain.proceed(chain.request())
+        val storedAnyway = response.code in PERMANENT && !response.cacheControl.noStore
+        return if (!response.isRedirect || storedAnyway) response else response.newBuilder().header("Cache-Control", "private, no-cache").build()
+    }
+
     companion object {
+        private val PERMANENT = setOf(301, 308)
         const val TIMEOUT_MILLIS = 8_000L
         const val MAX_BYTES = 1_048_576
         private val RETRYABLE = setOf(408, 425, 429)

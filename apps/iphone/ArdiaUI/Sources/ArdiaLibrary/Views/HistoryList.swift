@@ -9,6 +9,7 @@ struct HistoryList: View {
   @Environment(AppModel.self) private var app
   @Environment(LibraryStore.self) private var store
   @State private var visits: [HistoryVisit]?
+  @State private var changes = 0
 
   var body: some View {
     Group {
@@ -36,7 +37,10 @@ struct HistoryList: View {
         Color.clear
       }
     }
-    .task(id: query) {
+    .task {
+      for await event in app.core.events() where event == .historyChanged { changes += 1 }
+    }
+    .task(id: [query, String(changes)]) {
       if !query.isEmpty {
         do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
       }

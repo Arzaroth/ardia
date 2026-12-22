@@ -37,12 +37,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ardia.android.core.CoreStore
 import com.ardia.browser.BrowserUrl
 import com.ardia.browser.ImageTrim
 import com.ardia.design.FaviconAnswer
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
-import com.ardia.mobile.CoreException
 import com.ardia.mobile.ListedIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,11 +55,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import androidx.compose.ui.platform.LocalDensity
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import com.ardia.design.Corners
 
@@ -147,6 +147,15 @@ class PageImageCache(
         session = Session(newFetcher)
         ended.scope.cancel()
         trimImages(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
+
+    suspend fun followDeletes(deletes: Flow<Long>, listed: suspend () -> ListedIcons) = deletes.collect {
+        try {
+            dropUnlisted { listed().run { sites.mapNotNullTo(icons.toHashSet(), ::fallbackFavicon) } }
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.w("ArdiaIcons", "unlisted icons stay stored: ${error.javaClass.simpleName}")
+        }
     }
 
     suspend fun dropUnlisted(listed: suspend () -> Set<String>) {
@@ -253,15 +262,7 @@ object FaviconCache {
         return withContext(Dispatchers.IO) { runCatching { disk()?.evictAll() }.isSuccess }
     }
 
-    suspend fun dropUnlisted(listed: suspend () -> ListedIcons) {
-        try {
-            regular.dropUnlisted { listed().run { sites.mapNotNullTo(icons.toHashSet(), ::fallbackFavicon) } }
-        } catch (error: CoreException) {
-            Log.w("ArdiaIcons", "unlisted icons stay stored: $error")
-        } catch (error: IOException) {
-            Log.w("ArdiaIcons", "unlisted icons stay stored: ${error.javaClass.simpleName}")
-        }
-    }
+    suspend fun followDeletes(store: CoreStore, listed: suspend () -> ListedIcons) = regular.followDeletes(store.unlistedIconsRevision, listed)
 
     fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)
 

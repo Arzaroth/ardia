@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ardia_mobile_store::history::{HistoryChange, Transition, VisitInput};
 use ardia_mobile_store::{OpenRequest, TabAction, TabOrigin, TabSpaces};
-use ardia_mobile_sync::companion::view::{ViewBookmark, ViewHistory};
+use ardia_mobile_sync::companion::view::ViewProfile;
 
 use super::*;
 use crate::delivery_tests::{Rig, count_ops};
@@ -213,44 +213,67 @@ async fn every_history_delete_says_icons_may_be_unlisted_and_a_visit_does_not() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn synced_rows_the_phone_shows_list_their_icons_at_any_depth() {
+async fn every_synced_row_the_phones_show_lists_its_icon() {
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(config(dir.path(), None)).await.unwrap();
-    let row = |url: Option<&str>, children| ViewBookmark {
-        key: String::new(),
-        title: String::new(),
-        url: url.map(str::to_owned),
-        added: 0.0,
-        root: None,
-        children,
+    let pin = |name: &str| {
+        serde_json::json!({
+            "key": name, "title": "", "url": format!("https://{name}.example/a"),
+            "icon": format!("https://{name}.example/icon.png"), "folder": null,
+        })
     };
-    let nested = row(
+    let mut tile = pin("tile");
+    tile["folder"] = serde_json::json!([pin("tile-folder")]);
+    let bookmark = |url: Option<&str>, children: serde_json::Value| {
+        serde_json::json!({
+            "key": "", "title": "", "url": url, "added": 0.0, "root": null, "children": children,
+        })
+    };
+    let folder = bookmark(
         None,
-        Some(vec![row(Some("https://nested.example/a"), None)]),
+        serde_json::json!([bookmark(
+            Some("https://bookmark.example/a"),
+            serde_json::Value::Null
+        )]),
     );
-    let bookmarks = vec![
-        row(Some("https://top.example/a"), None),
-        row(None, Some(vec![nested])),
-    ];
-    let visited = ViewHistory {
-        url: "https://mac.example/a".to_owned(),
-        title: String::new(),
-        visits: 1.0,
-        last_visit: 1.0,
-    };
+    let profile: ViewProfile = serde_json::from_value(serde_json::json!({
+        "syncId": "home", "name": "Home", "color": null, "icon": null, "isDefault": true,
+        "theme": null, "sendTargets": [], "loginsOwner": "",
+        "deviceTabs": [{
+            "deviceId": "mac", "deviceName": "Mac", "kind": "mac", "lastSeen": null,
+            "tabs": [{ "url": "https://mac-tab.example/a", "title": "" }],
+        }],
+        "pinned": {
+            "tiles": [tile],
+            "sections": [{ "group": {
+                "key": "", "name": "", "icon": null, "color": null,
+                "items": [{ "tab": pin("nested-pin") }],
+            }}],
+        },
+        "bookmarks": [folder],
+        "history": [{
+            "url": "https://not-shown.example/", "title": "", "visits": 1.0, "lastVisit": 1.0,
+        }],
+    }))
+    .unwrap();
     let mut listed = core
         .history()
-        .listed_icons(bookmarks, vec![visited])
+        .listed_icons(
+            vec![profile],
+            vec!["https://allowed.example?a://b".to_owned()],
+        )
         .await
         .unwrap();
     listed.sites.sort();
-    assert_eq!(
-        listed.sites,
-        [
-            "https://mac.example",
-            "https://nested.example",
-            "https://top.example"
-        ]
-    );
-    assert_eq!(listed.icons, Vec::<String>::new());
+    listed.icons.sort();
+    let of = |names: &[&str], path: &str| -> Vec<String> {
+        names
+            .iter()
+            .map(|name| format!("https://{name}.example{path}"))
+            .collect()
+    };
+    let pins = ["nested-pin", "tile-folder", "tile"];
+    let pages = [&["allowed", "bookmark", "mac-tab"][..], &pins].concat();
+    assert_eq!(listed.sites, of(&pages, ""));
+    assert_eq!(listed.icons, of(&pins, "/icon.png"));
 }

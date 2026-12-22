@@ -140,23 +140,22 @@ class ArdiaRustApp : Application(), SyncOwner {
         syncState.value = sync
         SyncProcessWatch(sync).attach()
         SystemEntryPoints.watch(this, store, sync, scope)
+        scope.launch(Dispatchers.Default) { dropUnlistedIcons(browser, sync) }
         scope.launch {
             sync.received.collect { notices -> browser.notice(if (notices.size == 1) "Tab from ${notices[0].device}" else "${notices.size} tabs from your devices") }
         }
-        scope.launch(Dispatchers.Default) { dropUnlistedIcons(store, sync) }
         scope.launch { store.maintain() }
         scope.launch(Dispatchers.IO) { browser.runAutoArchive() }
         browser.engine.prepareNewWebView()
         AppUpdates.start(this, scope, browser::openSettings)
     }
 
-    private suspend fun dropUnlistedIcons(store: CoreStore, sync: AndroidSync) {
+    private suspend fun dropUnlistedIcons(browser: Browser, sync: AndroidSync) {
         combine(sync.loaded, sync.state) { loaded, state -> loaded || state.view != null }.first { it }
-        store.unlistedIconsRevision.collect {
-            FaviconCache.dropUnlisted {
-                val profiles = sync.state.value.view?.profiles.orEmpty()
-                store.history.listedIcons(profiles.flatMap { it.bookmarks }, profiles.flatMap { it.history })
-            }
+        FaviconCache.followDeletes(browser.store) {
+            val profiles = sync.state.value.view?.profiles.orEmpty()
+            val shownHere = profiles.flatMap { it.history }.map { it.url } + browser.sitePermissions.grants.value.map { it.origin }
+            browser.store.history.listedIcons(profiles, shownHere)
         }
     }
 

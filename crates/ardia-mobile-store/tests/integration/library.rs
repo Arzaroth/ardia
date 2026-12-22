@@ -7,7 +7,7 @@ use ardia_mobile_store::downloads::{
 };
 use ardia_mobile_store::history::{HistoryChange, Transition, VisitCursor, VisitInput, day_start};
 use ardia_mobile_store::{
-    ListedIcons, OpenRequest, Store, StoreEvent, TabAction, TabOrigin, TabPatch, TabSpaces,
+    OpenRequest, Store, StoreEvent, TabAction, TabOrigin, TabPatch, TabSpaces,
 };
 use parking_lot::Mutex;
 
@@ -511,7 +511,7 @@ fn legacy_removals_are_scoped_and_roll_back_with_their_receipt() {
 }
 
 #[test]
-fn only_open_tabs_bookmarks_and_remaining_visits_list_an_icon() {
+fn only_rows_the_phone_still_shows_list_an_icon() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = watched_store(dir.path());
     let with_icon = |url: &str, is_private: bool| {
@@ -551,6 +551,9 @@ fn only_open_tabs_bookmarks_and_remaining_visits_list_an_icon() {
         updated_ms: 1,
     };
     store.replace_bookmarks(None, vec![bookmark]).unwrap();
+    store
+        .add_to_reading_list("https://reading.example/later", "", 1)
+        .unwrap();
     for page in ["https://visited.example/a", "https://visited.example/b"] {
         store.record_visit(&visit(page, 1)).unwrap();
     }
@@ -558,28 +561,25 @@ fn only_open_tabs_bookmarks_and_remaining_visits_list_an_icon() {
         .record_visit(&visit("https://gone.example/secret", 1))
         .unwrap()
         .unwrap();
-    let listed = || {
-        let mut listed = store
-            .listed_icons(["https://synced.example/page", "about:blank"])
+    let shown = || {
+        let mut shown = Vec::new();
+        store
+            .for_each_shown_page(|url, icon| shown.push((url.to_owned(), icon.is_some())))
             .unwrap();
-        listed.sites.sort();
-        listed
+        shown.sort();
+        shown
     };
-    assert!(listed().sites.contains(&"https://gone.example".to_owned()));
+    let gone_row = ("https://gone.example/secret".to_owned(), false);
+    assert!(shown().contains(&gone_row));
 
     store.delete_visits(vec![gone.id]).unwrap();
-    assert_eq!(
-        listed(),
-        ListedIcons {
-            sites: [
-                "http://bookmarked.example",
-                "https://open.example:8443",
-                "https://synced.example",
-                "https://visited.example",
-            ]
-            .map(str::to_owned)
-            .to_vec(),
-            icons: vec!["https://open.example:8443/icon.png".to_owned()],
-        }
-    );
+    let rows = [
+        ("http://bookmarked.example?from=here", false),
+        ("https://closed.example/", true),
+        ("https://open.example:8443/", true),
+        ("https://reading.example/later", false),
+        ("https://visited.example/a", false),
+        ("https://visited.example/b", false),
+    ];
+    assert_eq!(shown(), rows.map(|(url, icon)| (url.to_owned(), icon)));
 }

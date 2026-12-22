@@ -13,16 +13,10 @@ use ardia_mobile_store::rows::ArchiveCursor;
 use ardia_mobile_store::tab_groups::{TabGroup, TidyOutcome};
 use ardia_mobile_store::tabs::Received;
 use ardia_mobile_store::{
-    AutoArchiveInterval, ListedIcons, OpenRequest, SettingKey, SettingValue, Tab, TabAction,
-    TabOrigin, TabPatch, TabSpaces, TabsDeck, TabsSnapshot,
+    AutoArchiveInterval, OpenRequest, SettingKey, SettingValue, Tab, TabAction, TabOrigin,
+    TabPatch, TabSpaces, TabsDeck, TabsSnapshot,
 };
 use ardia_omnibox::safety::{DisplayUrl, UrlKind, UrlSource, ValidatedUrl};
-
-#[uniffi::remote(Record)]
-pub struct ListedIcons {
-    pub sites: Vec<String>,
-    pub icons: Vec<String>,
-}
 
 #[uniffi::remote(Enum)]
 pub enum TabOrigin {

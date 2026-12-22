@@ -78,8 +78,9 @@ its own icon to another host, such as its image host, and Ardia follows that, as
   Incognito the app requests no icon and stores none. It shows an icon regular tabs already loaded in this run, or a letter.
 - Android (`apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt`): the icon the page names, or
   `/favicon.ico` on its host, with no cookies. Incognito icons stay in memory.
-- When history is deleted on the phone, by sync or by age, and at each launch, both apps delete the stored icons that no
-  open regular tab, bookmark or remaining visit lists (`crates/ardia-mobile-store/src/listed_icons.rs`).
+- When history is deleted on the phone, by sync or by age, and at each launch, both apps delete the stored icons of sites
+  they no longer show: no remaining visit, open regular or archived tab, bookmark, Reading List item, synced pin or tab,
+  or site permission (`crates/ardia-mobile/src/listed_icons.rs`).
 
 ### Private windows and other profiles
 

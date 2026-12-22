@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ardia_mobile_store::downloads::{DownloadCursor, DownloadRecord};
 use ardia_mobile_store::history::{HistoryDays, VisitCursor};
 use ardia_mobile_store::outbox::{self, OutboxAction};
-use ardia_mobile_store::{ListedIcons, SettingKey, SettingValue, Tab, TabSpaces, now_ms};
-use ardia_mobile_sync::companion::view::{View, ViewBookmark, ViewHistory};
+use ardia_mobile_store::{SettingKey, SettingValue, Tab, TabSpaces, now_ms};
+use ardia_mobile_sync::companion::view::View;
 use parking_lot::Mutex;
 
 use crate::core::{Bookmarks, Downloads, History, Inner, MOST_PAGE, OutboxReport, Tabs};
@@ -175,27 +175,6 @@ impl History {
         self.inner
             .worker
             .run(move || Ok(store.delete_visits(ids)?))
-            .await
-    }
-
-    pub async fn listed_icons(
-        &self,
-        synced_bookmarks: Vec<ViewBookmark>,
-        synced_history: Vec<ViewHistory>,
-    ) -> CoreResult<ListedIcons> {
-        let store = Arc::clone(&self.inner.store);
-        self.inner
-            .worker
-            .run(move || {
-                let mut pages: Vec<&str> =
-                    synced_history.iter().map(|row| row.url.as_str()).collect();
-                let mut waiting: Vec<&ViewBookmark> = synced_bookmarks.iter().collect();
-                while let Some(bookmark) = waiting.pop() {
-                    pages.extend(bookmark.url.as_deref());
-                    waiting.extend(bookmark.children.iter().flatten());
-                }
-                Ok(store.listed_icons(pages)?)
-            })
             .await
     }
 }
