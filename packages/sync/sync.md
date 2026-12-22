@@ -256,6 +256,41 @@ Drive objects in place. The Mac's stop dialog separately offers to delete the sh
 records connection, access and oversized record counts. Cross-client visibility in one Cloud project still needs a
 paired real-account check.
 
+### S3-compatible storage
+
+Any S3-compatible bucket is a sync location on every desktop platform: Cloudflare R2, Backblaze B2,
+MinIO, Garage or AWS. It needs no Ardia account and no build-time secrets. Settings › General › Sync ›
+More › Use S3 Storage… asks for the endpoint, region, bucket, an optional folder in the bucket and a key
+pair. Ardia lists the bucket with those keys before it saves anything, so a typo is caught at once, and
+the sheet outlines the fields it's about.
+The endpoint must be `https`, except on this computer (`localhost`, `127.0.0.1`, `::1`).
+
+The location is `ardia-s3:<id>`. Endpoint, region, bucket, folder and access key ID are saved in
+`sync-s3-<id>.json` in the data folder. The secret key goes to the same secret store as the sync keys
+(Keychain, Secret Service or the sealed Windows store). Choosing another location or turning sync off
+deletes both. The bucket holder sees what a cloud folder's host sees: opaque names, sizes and times.
+
+A cycle spends at most 24 seconds on the bucket and starts no download in the last 13. Files it didn't
+get to stay pending, and the next cycle carries on from there, so joining a large sync over a slow
+connection takes a few cycles. Removing sync data deletes up to 16 objects at a time, the marker last.
+
+While the keyring is locked, S3 sync is offline and says so; it never counts as missing sync data.
+Turning sync off saves a `ForgetS3` step after `DeleteChain`. If the bucket can't be reached or the
+keyring is locked, both wait and run again later, at the latest when Ardia next starts, and the keys
+stay until the data is gone. A waiting removal leaves the data alone if this computer has joined it
+again since, at the same endpoint, bucket and folder with the same phrase.
+
+| Logical path | Object key | Content |
+| --- | --- | --- |
+| `<chain>/` | `<folder>/ardia-sync-v1/<chain>/chain` | Chain marker |
+| `<chain>/<scope>/<id>.nns` | `<folder>/ardia-sync-v1/<chain>/<scope>/<id>` | Original NNS1 sealed file |
+
+Requests are path-style and signed with Signature V4. A PUT publishes a whole object, and records are
+never rewritten, so a reader never sees half a file. A listing pages through continuation tokens. A
+listing that fails, or says it is truncated without a token, stalls the cycle and never reads as an
+empty scope. Objects are at most 64 MB. A download whose size differs from the listing never reaches
+merge. Wrong keys, a missing bucket, a wrong region and throttling each have their own message.
+
 ## Merge
 
 Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq] }`.
