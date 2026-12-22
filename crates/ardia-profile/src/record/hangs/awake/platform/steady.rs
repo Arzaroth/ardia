@@ -6,14 +6,22 @@ pub(in crate::platform::record::hangs) const fn slept_ns() -> u64 {
 mod tests {
     use std::time::Instant;
 
-    #[cfg(target_os = "macos")]
-    const STOPS_IN_SLEEP: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
-    #[cfg(not(target_os = "macos"))]
-    const STOPS_IN_SLEEP: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    const MAC_UPTIME_RAW: libc::clockid_t = 8;
+
+    fn stops_in_sleep() -> libc::clockid_t {
+        if ardia_platform::OsKind::current().is_mac() {
+            MAC_UPTIME_RAW
+        } else {
+            libc::CLOCK_MONOTONIC
+        }
+    }
 
     fn read() -> (i64, i64) {
         let mut time: libc::timespec = unsafe { std::mem::zeroed() };
-        assert_eq!(unsafe { libc::clock_gettime(STOPS_IN_SLEEP, &mut time) }, 0);
+        assert_eq!(
+            unsafe { libc::clock_gettime(stops_in_sleep(), &mut time) },
+            0
+        );
         (time.tv_sec, time.tv_nsec)
     }
 
