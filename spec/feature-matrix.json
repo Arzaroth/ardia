@@ -143,7 +143,7 @@
       "title": "Link Peek overlay",
       "core": "platform-native",
       "macos": "implemented",
-      "windows": "tracked:#7281",
+      "windows": "implemented",
       "linux": "tracked:#7265",
       "iphone": "implemented",
       "android": "implemented"
@@ -227,12 +227,11 @@
       "title": "Spaces / Profiles",
       "core": "ardia-sync-merge, ardia-mobile-store",
       "macos": "shared",
-      "windows": "tracked:#7540",
-      "linux": "tracked:#6645",
+      "windows": "tracked:#13142",
+      "linux": "tracked:#13142",
       "iphone": "shared",
       "android": "shared",
       "needs": [
-        "op:profile.delete",
         "op:profile.unloadIdleProfile"
       ]
     },
@@ -905,7 +904,7 @@
     },
     "openLinksInLittleArdia": {
       "macos": "implemented",
-      "windows": "tracked:#12471",
+      "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:desktop-little-ardia",
       "android": "desktop-only:desktop-little-ardia"
@@ -965,7 +964,7 @@
     },
     "peekLinksToOtherSites": {
       "macos": "implemented",
-      "windows": "tracked:#7281",
+      "windows": "implemented",
       "linux": "tracked:#7265",
       "iphone": "implemented",
       "android": "implemented",
@@ -1668,7 +1667,7 @@
     "closeTab": {
       "macos": "shared",
       "windows": "tracked:#6739",
-      "linux": "tracked:#10135",
+      "linux": "tracked:#6739",
       "iphone": "shared",
       "android": "shared",
       "mobileAction": "Close",
@@ -1692,9 +1691,9 @@
       "android": "tracked:#11987"
     },
     "copyLastFreeze": {
-      "macos": "tracked:#13140",
-      "windows": "tracked:#13140",
-      "linux": "tracked:#13140",
+      "macos": "implemented",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-specific-command",
       "android": "desktop-only:desktop-specific-command"
     },
@@ -1965,7 +1964,7 @@
     },
     "newLittleArdia": {
       "macos": "implemented",
-      "windows": "tracked:#12471",
+      "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:desktop-little-ardia",
       "android": "desktop-only:desktop-little-ardia"
@@ -2201,7 +2200,7 @@
     },
     "searchWithLittleArdia": {
       "macos": "implemented",
-      "windows": "tracked:#12471",
+      "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:desktop-little-ardia",
       "android": "desktop-only:desktop-little-ardia"
@@ -2508,7 +2507,7 @@
     },
     "toggleOpenLinksInLittleArdia": {
       "macos": "implemented",
-      "windows": "tracked:#12471",
+      "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:desktop-little-ardia",
       "android": "desktop-only:desktop-little-ardia"
@@ -2594,14 +2593,11 @@
       "android": "desktop-only:desktop-specific-command"
     },
     "videoTour": {
-      "macos": "implemented",
-      "windows": "tracked:#13140",
-      "linux": "tracked:#13140",
+      "macos": "tracked:#13182",
+      "windows": "tracked:#13182",
+      "linux": "tracked:#13182",
       "iphone": "desktop-only:desktop-specific-command",
-      "android": "desktop-only:desktop-specific-command",
-      "needs": [
-        "stub:ardia-app.app_commands#info_string"
-      ]
+      "android": "desktop-only:desktop-specific-command"
     },
     "viewSource": {
       "macos": "implemented",

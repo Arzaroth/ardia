@@ -1868,6 +1868,53 @@ class RunnerTest(unittest.TestCase):
         self.assertLess(output.index("waiting for pipe"), output.index("FAILED"))
         self.assertIn("timed out", str(caught.exception))
 
+    def test_a_harness_that_prints_a_hint_and_tests_nothing_fails_on_ci(self):
+        hints = (
+            "shots rendered nothing: set ARDIA_GOLDENS=check",
+            "attached_linux: skipped, DISPLAY is not set",
+            "skipping: no display",
+        )
+        worked = ("golden sidebar-dark-1x-wide-glass: same", "attached_linux: opacity checks skipped, this X server has no alpha visual")
+        for ci, line, fails in [
+            *(("true", hint, True) for hint in hints),
+            *(("", hint, False) for hint in hints),
+            *(("true", line, False) for line in worked),
+        ]:
+            with self.subTest(ci=ci, line=line), patch.dict(os.environ, {"CI": ci}), \
+                    patch.object(gpui, "run_logged", return_value=(0, f"starting\n{line}\n")):
+                run = lambda: gpui.run_harness_binary(self.scratch / "shots", self.scratch, capture_output=True)
+                if fails:
+                    with self.assertRaisesRegex(ValueError, "passed without testing anything"):
+                        run()
+                else:
+                    self.assertIn(line, run())
+
+    def test_only_a_listed_harness_may_test_nothing_and_it_warns(self):
+        self.assertEqual(gpui.IDLE_HARNESSES, {"framework_load": "#13277"}, "this list only shrinks")
+        said = "framework_load: skipped, pass --ignored to load the real Chromium Framework"
+        with patch.dict(os.environ, {"CI": "true"}), patch.object(gpui, "run_logged", return_value=(0, f"{said}\n")):
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                gpui.run_harness_binary(self.scratch / "framework_load-c19e7d43f71f9075", self.scratch, capture_output=True)
+            self.assertIn("::warning::harness framework_load-c19e7d43f71f9075 tested nothing (#13277)", log.getvalue())
+            with self.assertRaisesRegex(ValueError, "without testing anything"):
+                gpui.run_harness_binary(self.scratch / "window_zoom-1", self.scratch, capture_output=True)
+
+    def test_linux_draws_the_reference_images_only_when_asked(self):
+        shots = gpui.GOLDEN_IMAGES
+        self.assertNotIn(shots, gpui.linux_harnesses({"ardia-ui", "ardia-app"}, run_harnesses=True))
+        self.assertEqual(gpui.linux_harnesses({"ardia-ui", "ardia-app"}, run_visual=True), [shots])
+        self.assertEqual(gpui.linux_harnesses({"ardia-app"}, run_visual=True), [])
+
+    def test_the_shots_harness_always_compares_its_reference_images(self):
+        with patch.dict(os.environ, {"RUNNER_TEMP": str(self.scratch)}), \
+                patch.object(gpui, "run_harness_binary", return_value="") as run:
+            gpui.harness_job({("ardia-ui", "shots"): ("exe", "dir"), ("ardia-ui", "scale"): ("exe", "dir")}, ("ardia-ui", "shots"))()
+            env = run.call_args.kwargs["env_extra"]
+            self.assertEqual((env["ARDIA_GOLDENS"], env["ARDIA_GOLDENS_OUT"]), ("check", str(self.scratch / "ui-goldens")))
+            self.assertTrue(Path(env["FONTCONFIG_FILE"]).is_file())
+            gpui.harness_job({("ardia-ui", "scale"): ("exe", "dir")}, ("ardia-ui", "scale"), env_extra={"ARDIA_SCALE_PART": "owner"})()
+            self.assertEqual(run.call_args.kwargs["env_extra"], {"ARDIA_SCALE_PART": "owner"})
+
     def test_windows_harness_timeout_kills_the_tree_and_falls_back_if_taskkill_fails(self):
         exe = self.scratch / "attached_windows.exe"
         for failure in (None, subprocess.CalledProcessError(1, "taskkill"), OSError(), subprocess.TimeoutExpired("taskkill", 10)):
@@ -2532,6 +2579,26 @@ class RunnerTest(unittest.TestCase):
             gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, run_job=lambda job: set(job.names))
         self.assertNotIn("slow_one", out.getvalue())
 
+    def test_recalibrated_linux_singletons_prioritize_pinned_peers_and_isolate_slow_tail_tests(self):
+        weights = dict(gpui.LIBTEST_SINGLETON_WEIGHTS)
+        self.assertEqual(gpui.LIBTEST_SINGLETON_WEIGHTS[0], ("stateright_adapters::model::pinned_peers", 2000))
+        self.assertGreater(weights["stateright_adapters::model::pinned_peers"], weights[gpui.CONTROL_WRITE_ORDERINGS])
+        for name in (
+            "tests::peek_glass::command_t_on_a_new_tab_page_draws_one_search_box_without_nested_glass",
+            "tests::peek_glass::chip_glass_and_its_shadow_cut_out_follow_the_chip_on_every_frame_of_a_sidebar_toggle",
+            "tests::peek_glass::pinned_tiles_on_the_hover_sidebar_are_the_same_native_glass_as_when_docked",
+            "tests::top_app_popout::background_tile_in_top_strip",
+            "tests::profile_swipe_backdrop::raster_top_strip_light_colour",
+            "tests::motion_check::folds_keep_drawing_when_only_their_own_frame_requests_drive_them",
+            "drain_store_stuck::a_save_stuck_past_the_deadline_fails_the_drain_on_time_and_never_lands",
+            "hosted_desktop::tests::a_stuck_write_ends_a_linux_or_windows_quit_at_the_drain_deadline",
+            "logging::tests::stalled_stderr_drops_records_instead_of_blocking_the_logger",
+            "store::migrate::tests::every_recorded_crash_under_a_weak_data_dir_flush_and_real_fs_cut_converges",
+            "gpu_access::tests::without_a_bundle_the_notice_says_to_reopen_and_times_out",
+        ):
+            self.assertTrue(gpui.is_singleton_libtest(name), name)
+            self.assertGreaterEqual(gpui.libtest_test_weight(name, "ardia-app"), 170, name)
+
     def test_windows_fails_when_a_listed_test_never_passes(self):
         jobs = [gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, ["a"])]
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
@@ -2573,7 +2640,7 @@ class RunnerTest(unittest.TestCase):
             stack.enter_context(patch.object(gpui, "run_doctests", side_effect=doctests))
             stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=self.harness()))
             gpui.run_linux(["ardia-app", "ardia-app-host", "gpui_platform"], output, run_harnesses=True, shard=shard)
-        self.assertEqual(built.call_args.args[1], list(gpui.LINUX_HARNESSES))
+        self.assertEqual(built.call_args.args[1], [pair for pair in gpui.LINUX_HARNESSES if pair != gpui.GOLDEN_IMAGES])
         self.assertEqual(listed.call_args.kwargs["partition"], f"count:{shard[0]}/{shard[1]}")
         return json.loads(output.read_text())
 
@@ -2591,7 +2658,7 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(all(report["listed"] == names for report in reports))
         self.assertEqual([report["ignored"] for report in reports], [[skipped], []])
         self.assertEqual([report["doctests"] for report in reports], [5, 0])
-        self.assertEqual([len(report["harnesses"]) for report in reports], [0, len(gpui.LINUX_HARNESSES)])
+        self.assertEqual([len(report["harnesses"]) for report in reports], [0, len(gpui.LINUX_HARNESSES) - 1])
         self.assertEqual([e for e in self.events if e[0] == "doctests"], [("doctests", (1, 2))])
         self.assertEqual(sorted(e[2] for e in self.events if e[0] == "start"), [99, 100, 101])
         paths = sorted(self.scratch.glob("linux-*.json"))

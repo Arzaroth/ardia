@@ -70,6 +70,11 @@ class MacosLintTest(unittest.TestCase):
         self.assertTrue(mixed["run_macos"])
         self.assertFalse(mixed["macos_visual"])
 
+    def test_linux_draws_the_reference_images_for_every_shared_ui_change(self):
+        for path in ("crates/ardia-ui/src/sidebar/mod.rs", "crates/ardia-theme/src/lib.rs", "crates/ardia-ui/tests/shots/golden.rs"):
+            self.assertTrue(planner.plan(self.packages, [path])["linux_visual"], path)
+        self.assertFalse(planner.plan(self.packages, ["crates/ardia-app/src/view_mac.rs"])["linux_visual"])
+
     def test_only_desktop_assets_select_macos_or_bundle(self):
         for path in ("apps/iphone/View.swift", "apps/phone/View.mm", "apps/iphone/App.xcassets/icon.png",
                      "packages/phone/resources/file", "apps/site/icons/test.svg", "apps/iphone/app.icns"):
@@ -309,6 +314,39 @@ class MacosLintTest(unittest.TestCase):
         self.assertTrue(pushed_clippy["run_macos_lint"] and pushed_clippy["run_windows_lint"])
         for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle", "run_windows_tests"):
             self.assertFalse(pushed_clippy[flag], flag)
+
+        for path in ("scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh"):
+            pr_checks = planner.plan(packages, [path])
+            self.assertFalse(pr_checks["full"], path)
+            self.assertTrue(pr_checks["run_lint"] and pr_checks["run_linux_clippy"] and pr_checks["run_macos_lint"], path)
+            self.assertEqual(pr_checks["crates_csv"], pr_checks["main_lint_crates_csv"], path)
+            self.assertEqual(pr_checks["macos_lint_crates_csv"], pr_checks["main_macos_lint_crates_csv"], path)
+            for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle",
+                         "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(pr_checks[flag], (path, flag))
+
+            land_checks = planner.plan(packages, [path], land=True)
+            self.assertFalse(land_checks["full"], path)
+            self.assertTrue(
+                land_checks["run_lint"] and land_checks["run_linux_clippy"]
+                and land_checks["run_macos_lint"] and land_checks["run_macos_bundle"],
+                path,
+            )
+            for flag in ("run_linux_portable", "run_linux_os", "run_macos",
+                         "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(land_checks[flag], (path, flag))
+
+        mixed_checks = planner.plan(packages, ["scripts/gpui-checks.sh", "crates/ardia-state/src/lib.rs"])
+        self.assertFalse(mixed_checks["full"])
+        self.assertTrue(
+            mixed_checks["run_lint"] and mixed_checks["run_linux_clippy"]
+            and mixed_checks["run_linux_portable"] and mixed_checks["run_macos_lint"],
+        )
+        self.assertEqual(mixed_checks["crates_csv"], mixed_checks["main_lint_crates_csv"])
+        self.assertEqual(mixed_checks["macos_lint_crates_csv"], mixed_checks["main_macos_lint_crates_csv"])
+        self.assertIn("ardia-state", mixed_checks["linux_crates_csv"].split(","))
+        for flag in ("run_linux_os", "run_macos", "run_macos_bundle", "run_windows_lint", "run_windows_tests"):
+            self.assertFalse(mixed_checks[flag], flag)
 
         non_mac_with_rule = planner.plan(
             packages,
