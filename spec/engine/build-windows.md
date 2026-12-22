@@ -21,8 +21,9 @@ which it leaves as they were. It hashes what `scripts/windows/engine/key-inputs.
 patches it applies, in order (the lines of `engine/patches/series` for every platform or naming `win`, then
 `series-win`'s own; a commit from before platform sets, whose `key-inputs.json` still tags `mac` and whose `series-win`
 skips and takes, is keyed as it was then), `engine/chromium/src`, `engine/patches/build` and `series.py`, the ArdiaCore headers and launch
-switches it copies, the offline game, `scripts/windows/engine` (less `check_inputs.py`, `*_test.py` and
-`prebuilt.json`), the app's `EngineApi.h` and the files the resource lists brand with. A Linux-only line, the Linux
+switches it copies, the offline game, `scripts/windows/engine` (less `check_inputs.py` and its `accepted-*.txt`,
+`syntax_check.py`, `*_test.py` and `prebuilt.json`, which no build step reads), the app's `EngineApi.h` and the files
+the resource lists brand with, less what `engine/engine-key.test-paths` lists for every key. A Linux-only line, the Linux
 layer or the rest of `engine/ardiacore` leaves it alone. The resource lists themselves are required and can't be
 excluded. `check_inputs.py` proves the declaration covers the build by watching it. Under an audit hook that records
 every repository file opened, folder listed and path handed to a subprocess, in a scratch tree it removes afterwards,
@@ -41,9 +42,27 @@ points at. The key covers the toolchain's recipe (`toolchain.sh`, `env.sh`), not
 toolchain itself: the Visual Studio tools and Windows SDK it downloads from Microsoft can change under the same
 recipe, so two builds under one key can still differ in the compiler they used. `prebuilt.json` pins it as `key` beside `source`, the commit the engine was built
 from (the release source archive still follows `source`); `prebuilt_test.py` checks that `key` is the Windows key of
-`source`. A new engine release sets both: `source` to the commit built and `key` to
-`engine/engine-key.sh --platform win <source>`. HEAD's key differing from the pinned one means the prebuilt is older
-than this tree's Windows inputs.
+`source` as keyed with this checkout's `engine/engine-key.test-paths` and `source`'s own `key-inputs.json`, and that
+`source` is the one pinned where HEAD meets the base branch, in HEAD's parents and, on a push, at the commit the push
+replaced, or a commit after them, so a stale or mis-merged pull request that moves the pin back fails. On a push the
+check runs after the branch has moved, so it reports a rollback rather than preventing it, and only from a run that
+completes: a later push cancels an earlier push's run, and compares only against its own `before` commit. A pin whose
+`key` is HEAD's own Windows key passes either way, as `commit-tables.sh` pins a reused release by that rule. A new
+engine release sets both: `source` to the commit built and `key` to `engine/engine-key.sh --platform win <source>`. A
+new test path moves `key` and keeps the release; a change to `key-inputs.json` moves HEAD's key but never the pin's,
+since that file is itself a Windows input. HEAD's key differing from the pinned one means the prebuilt is older than
+this tree's Windows inputs. The key `prebuilt_test.py` expects is `source`'s tree with this checkout's test paths put
+in, keyed as a tree. The subshell drops its scratch index on exit, so the shell it runs in keeps its own index:
+
+```sh
+(
+  export GIT_INDEX_FILE=$(mktemp -u)
+  trap 'rm -f "$GIT_INDEX_FILE"' EXIT
+  git read-tree <source>
+  git update-index --add --cacheinfo 100644,$(git hash-object -w engine/engine-key.test-paths),engine/engine-key.test-paths
+  engine/engine-key.sh --platform win "$(git write-tree)"
+)
+```
 
 **State on 2026-11-10/11 (MacBook Pro, M5 Pro, 24 GB).** Proven: the toolchain zip is accepted by the cross build,
 Helium and our series apply, `gn gen` passes, and `base_unittests.exe` and `chrome` link. `chrome.exe` (3.1 MB) and
@@ -335,12 +354,14 @@ a Windows build needs.
 | `chromium-drag-start-event-id.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-devtools-control-token.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-drag-always-ends.patch` | applies | Mac and shared | OS-neutral; applies as on the Mac |
+| `chromium-promised-file-drops.patch` | left out (`mac`) | Mac only | Changes only `WebContentsViewCocoa`; Windows already takes virtual-file drops (`FileGroupDescriptor`/`FileContents`) through `OSExchangeDataProviderWin` |
 | `chromium-widget-presentation-callback.patch` | applies | OS-neutral | Shared; `ac_cli_screenshot_frames.cc` builds on Windows and calls `ForceRedrawAndNotifyPresentation`, and sharing it keeps `platform_widget.mojom`, `widget_base.*`, `render_widget_host*`, and `mock_widget.*` aligned for `chromium-blink-page-snapshot.patch` with zero hunk offsets |
 | `chromium-copy-popup-output-scale.patch` | left out (`mac,linux`) | OS-neutral | Its fix places a popup or unbounded window in a copy whose output is scaled away from the device pixels, which only `tabs.screenshot`'s `maxEdge` asks for, and the Windows layer doesn't compile `ac_cli_screenshot.cc`, so taking it would move the Windows key and change nothing |
 | `chromium-capture-wake-lock-awake-only.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-fullscreen-ignores-own-capture.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-device-emulation-size-reset.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
 | `chromium-devtools-find-detach-keeps-selection.patch` | applies | OS-neutral | Shared; nothing more |
+| `chromium-devtools-device-mode-first-fit.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-extension-install-prompt-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-action-popup-hook.patch` | applies | OS-neutral | `g_ardia_open_action_popup` stays null on Windows, so `chrome.action.openPopup()` opens Chrome's own popup |
 | `chromium-linux-settings-overrides.patch` | applies (`linux,win`) | OS-neutral | The manifest feature list gains `linux`; its `!IS_LINUX` blocks keep Windows exactly as stock |
@@ -432,6 +453,7 @@ a Windows build needs.
 | `chromium-apple-passwords-host-skipped.patch` | left out (`mac`) | Mac only | Gates Apple Passwords on an Apple entitlement in the POSIX launcher. Windows builds a separate launcher |
 | `chromium-extension-renderer-relaunch.patch` | left out (`mac`) | OS-neutral | Its only change is an `#elif BUILDFLAG(IS_MAC)` branch in `RendererStartupHelper::OnRenderProcessLaunched`, so on Windows it would do nothing but move the engine key; Windows keeps Chromium's CHECK there |
 | `chromium-extension-tab-move-closing-window.patch` | applies | OS-neutral | Shared; nothing more |
+| `chromium-extension-app-windows.patch` | left out (`linux`) | OS-neutral | Linux only for now; the Windows host has one `Browser` per tab too and can take the same registry once it reports parents and sends `extensionWindow` |
 | `chromium-webstore-icon-optional.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
 | `chromium-enterprise-context-info.patch` | applies | OS-neutral | Shared; `getContextInfo` answers with the device's context in a build without cloud content analysis, which Windows is too (`enterprise_cloud_content_analysis` defaults to false in its tree), so Endpoint Verification gets an answer there as well. Applies strictly to the Windows tree's copy of the file (checked 2026-11-16) |
 | `chromium-password-store-conditional-writes.patch` | applies | OS-neutral | Shared; `chromium-win-strict-login-list.patch` lands after it in two of the same files, at an offset |
@@ -468,14 +490,18 @@ a Windows build needs.
 | `chromium-linux-floating-windows.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-hosted-browser-windows.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-wayland-hosted-pages.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-wayland-tab-drag.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-accessibility-check-never-blocks.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-blink-page-snapshot.patch` | applies | OS-neutral | Shared; adds `CaptureArdiaPageSnapshot` and `RunArdiaHitProbe` to `blink.mojom.Widget` and `RenderWidgetHost` so Windows compiles the Blink Mojo patch and `ac_cli_mojo_hit_probe.{cc,h}`, while browser-side `ac_cli_mojo_snapshot.{cc,h}` follows `ac_cli_page_reader.cc` (`!is_win`) |
 | `chromium-agent-tab-interceptors.patch` | applies | OS-neutral | Shared; hooks `BrowserWebContentsDelegate` and `WebContentsImpl::RunFileChooser` for `ac_cli_tab_interceptors.cc`, which Windows builds and registers in `ardia/win/main.cc` |
 | `chromium-lean-mode-loader-hook.patch` | applies | OS-neutral | Shared; hooks `ChromeContentBrowserClient::WillCreateURLLoaderFactory` for `kDocumentSubResource` so `ardia/win/main.cc` installs `ardia::MaybeProxyLeanURLLoaderFactory` for `Ardia.setLeanMode` |
 | `chromium-page-window-drag-listeners.patch` | left out (`mac`) | OS-neutral | The macOS GPUI shell uses this Blink listener check to classify blank page-header presses |
-| `chromium-ardia-container-partitions.patch` | applies | OS-neutral | Shared; Windows refuses container tabs (`Unsupported`), so no `ardia-container-*` partition exists there and every check this patch adds is false |
+| `chromium-ardia-container-partitions.patch` | applies | OS-neutral | Shared; the Windows host advertises `tabContainers` through the shared `BuildHostInfo` and opens, restores and duplicates tabs into `ardia-container-*` partitions through the shared desktop handler, as Linux does |
 | `chromium-adaptive-dark-web-content.patch` | applies | OS-neutral | Shared; `ac_adaptive_dark.cc` is a shared `chrome/browser/ardia` source Windows builds, and the app's `ac_adaptive_dark_set` engine service sets the hook there as on the Mac and Linux |
 | `chromium-hidden-document-pip-focus.patch` | applies | OS-neutral | The shared navigator shows Document Picture-in-Picture from hidden tabs without activating its window on Windows too (#9219). |
 | `chromium-extension-tab-opener.patch` | applies | OS-neutral | Windows reads the opener from the same strip at insertion. |
+| `chromium-extension-tab-activation.patch` | left out (`linux`) | OS-neutral | Linux only; the Windows host would need to set `g_ardia_show_tab_for_extension` and send the `activation` bridge event to use it |
+| `chromium-user-script-listener-per-profile.patch` | applies | OS-neutral | Windows holds a navigation only for its own profile's content scripts, at the request as Linux does. |
 | `chromium-hidden-window-navigate.patch` | applies | OS-neutral | Shared; keeps external navigations out of hidden internal windows when `g_ardia_hidden_from_extensions` is set (#8906), and stays a no-op while both hooks are null on Windows. |
 | `chromium-hosted-link-preview.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-idle-timers-off.patch` | left out (`mac,linux`) | OS-neutral | `TerminationTargetPolicy` reads the process memory metrics the notifier's interest token keeps fresh, and Windows' HTTP cache is blockfile, so Windows keeps these timers |

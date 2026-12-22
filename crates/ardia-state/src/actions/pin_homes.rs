@@ -50,7 +50,7 @@ pub fn left_home(tab: &Tab) -> bool {
 
 pub fn away_from_home(tab: &Tab) -> bool {
     tab.pinned_url.as_deref().is_some_and(|home| {
-        !home.is_empty() && !tab.url.is_empty() && !same_address(&tab.url, home)
+        !crate::tabs::is_blank_address(home) && !tab.url.is_empty() && !same_address(&tab.url, home)
     })
 }
 
@@ -62,10 +62,7 @@ pub fn pin_home_of(tab: &Tab, housed: bool) -> Option<String> {
     if !housed {
         return None;
     }
-    tab.pinned_url
-        .clone()
-        .filter(|u| !u.is_empty())
-        .or_else(|| Some(tab.url.clone()).filter(|u| !u.is_empty()))
+    Some(tab.pin_home().to_owned()).filter(|u| !u.is_empty())
 }
 
 #[derive(Clone, Copy, PartialEq)]

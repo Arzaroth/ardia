@@ -589,7 +589,7 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
         "general.separateDownloadFolders" if settings.separate_download_folders => Some("Turning this off uses the default profile’s folder for all profiles.".to_owned()),
         "tabs.newTabUrl" if invalid_tab_address(&view.new_tab_typed) => Some("Enter a valid address, such as example.com. Your previous address is still in use.".to_owned()),
         "tabs.buttons" if top_tabs(&view.state) => Some("Hide Tabs in the toolbar.".to_owned()),
-        "tabs.newTabOpens" if settings.minimalism_mode => Some(
+        "tabs.newTabOpens" | "appearance.newTabOpens" if settings.minimalism_mode => Some(
             "Minimalism mode opens the command bar. Your choice here comes back when you turn it off."
                 .to_owned(),
         ),
@@ -1199,7 +1199,11 @@ fn toggle_in(
 }
 
 pub(crate) fn setting_toggle(view: &SettingsWindowView, key: &'static str) -> AnyElement {
-    let on = bool_value(&view.state.settings, key);
+    let settings = &view.state.settings;
+    let on = match key {
+        "commandBarShowPinned" => settings.command_bar_shows_pinned(),
+        _ => bool_value(settings, key),
+    };
     toggle_in(
         view,
         key,
@@ -1372,6 +1376,7 @@ fn card_picture(
         "tabs.tabSwitcherView" => mw::switcher_view(p, value),
         "tabs.afterClosingTab" => mw::after_closing(p, value, top, right),
         "appearance.addressBar" => mw::address_bar(p, value),
+        "appearance.newTabCommandBar" => mw::new_tab_command_bar(p, value == "expanded"),
         "appearance.commandBarPlacement" => {
             let address = if top {
                 "toolbar".to_owned()
@@ -1454,39 +1459,17 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     else {
         return div().into_any_element();
     };
-    let preset = target.preset;
-    let detail = target.detail();
-    let chosen = Some(preset);
-    let edited = target
-        .stored
-        .as_deref()
-        .map(|theme| crate::primitives::theme_bridge::hsla(theme.accent()));
-    let swatch_row = div()
-        .debug_selector(move || format!("setting:{}", row.id))
-        .child(
-            FormRow::new(SharedString::from(format!("setting:{}", row.id)), &p)
-                .title(rows::shown_keys(row.title))
-                .description(detail)
-                .reveal(view.flash_glow(row.id))
-                .child(te::swatches(&view.emit, &profile_id, chosen, edited)),
-        )
-        .into_any_element();
-    let editor = div()
-        .p(px(space::L))
-        .child(te::editor(
-            &view.emit,
-            &view.host,
-            target,
-            view.theme_stop,
-            &p,
-        ))
-        .into_any_element();
+    let editor = div().child(te::editor(
+        &view.emit,
+        &view.host,
+        target,
+        view.theme_stop,
+        &p,
+        te::arc_button(view, profile_id),
+    ));
     div()
-        .child(
-            crate::primitives::list::group_header(&p, "Theme", None)
-                .child(te::arc_button(view, profile_id)),
-        )
-        .child(group(&p, vec![swatch_row, editor]))
+        .child(crate::primitives::list::group_header(&p, "Theme", None))
+        .child(revealed_block(view, row, editor))
         .into_any_element()
 }
 
@@ -2272,7 +2255,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             crate::keybindings::mouse_chord(stored).map(|chord| (id.as_str(), chord))
         })
         .collect();
-    let mut listed: Vec<ListedShortcut> = command_rows()
+    let mut listed: Vec<ListedShortcut> = command_rows(platform)
         .filter(|(_, id, _)| {
             paths.contains_key(menu_anchor(id)) || (paths.is_empty() && !id.starts_with("std:"))
         })
@@ -3466,7 +3449,13 @@ fn standalone(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             };
             let is_bool = matches!(settings.get(key), Some(Value::Bool(_)));
             cards(view, row, true, &current, options, move |value| {
-                if is_bool {
+                if key == "newTabCommandBar" && value == "expanded" {
+                    patch(
+                        SettingsPatch::new()
+                            .set(key, value.to_owned())
+                            .set("commandBarShowPinned", Value::Null),
+                    )
+                } else if is_bool {
                     set(key, value == "true")
                 } else {
                     set(key, value.to_owned())
@@ -3896,7 +3885,7 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     );
     let keys = combo.format(platform);
     let paths = menu_paths();
-    command_rows()
+    command_rows(platform)
         .chain(expanded_rows(&view.state))
         .map(|(_, id, title)| (id, title))
         .filter(|(id, _)| {

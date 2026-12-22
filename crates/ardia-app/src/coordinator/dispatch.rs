@@ -45,6 +45,7 @@ impl AppCoordinator {
             Ok(outcome) => {
                 self.prune_reloads();
                 self.cancel_ended_downloads(&outcome);
+                self.remove_engine_downloads(&outcome);
                 self.retire_unloaded(&closing.unloaded);
                 self.follow_through(intent, &outcome);
                 Some(outcome)
@@ -56,7 +57,40 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn conditional_dispatcher(&self) -> ardia_ui::host::ConditionalDispatch {
+        let me = self.weak();
+        Box::new(move |action, commits| {
+            me.upgrade()
+                .is_some_and(|me| me.dispatch_quietly_if(action, commits).is_some())
+        })
+    }
+
+    pub(crate) fn dispatch_quietly_if(
+        &self,
+        action: Action,
+        commits: impl FnOnce(&ardia_state::BrowserState) -> bool,
+    ) -> Option<Outcome> {
+        let outcome = self.store.dispatch_if(action, commits).ok().flatten()?;
+        self.cancel_ended_downloads(&outcome);
+        self.remove_engine_downloads(&outcome);
+        Some(outcome)
+    }
+
     pub fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
+        use ardia_profile::trace::flight::{ActionKind, EventKind, note};
+        let kind = match &action {
+            Action::NewTab { .. } => ActionKind::Open,
+            Action::ActivateTab { .. } | Action::SelectTabAt { .. } | Action::CycleTab { .. } => {
+                ActionKind::Select
+            }
+            Action::CloseTabs { .. } => ActionKind::Close,
+            Action::Navigate { .. } => ActionKind::Navigate,
+            Action::UpdatePage { .. } => ActionKind::Update,
+            Action::SwitchProfile { .. } => ActionKind::SwitchProfile,
+            Action::SetCommandBar { .. } => ActionKind::CommandBar,
+            _ => ActionKind::Other,
+        };
+        note(EventKind::Action, kind as u16, 0);
         self.note_close_request(&action);
         match &action {
             Action::SetPopover {
@@ -67,7 +101,7 @@ impl AppCoordinator {
             _ => {}
         }
         if let Action::ActivateTab { tab } = &action
-            && self.hands_off_pin(tab)
+            && self.hands_off_pin(tab, None)
         {
             return Ok(Outcome::default());
         }
@@ -77,7 +111,7 @@ impl AppCoordinator {
             other => other,
         };
         let action = match self.gate_opening_action(action) {
-            crate::control_decide::Gated::Proceed(action) => action,
+            crate::control_decide::Gated::Proceed(action) => *action,
             crate::control_decide::Gated::Done(outcome) => return Ok(*outcome),
             crate::control_decide::Gated::Fail(err) => return Err(err),
         };
@@ -176,6 +210,7 @@ impl AppCoordinator {
             self.clear_profile_failures(&profile);
         }
         self.cancel_ended_downloads(&outcome);
+        self.remove_engine_downloads(&outcome);
         for (field, by) in counted.into_iter().chain(outcome.counts.iter().copied()) {
             ardia_telemetry::counts::add(field, by);
         }
@@ -390,6 +425,7 @@ impl AppCoordinator {
         let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             return false;
         };
+        self.announce_extension_window_closing(window, engine_window, engine.as_ref());
         self.bridge
             .lock()
             .closing_windows

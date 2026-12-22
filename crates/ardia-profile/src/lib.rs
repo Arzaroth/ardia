@@ -1,6 +1,8 @@
 pub mod expect;
 mod hist;
 mod names;
+#[cfg(test)]
+mod parity;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod platform;
 pub mod report;
@@ -17,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
+pub use freeze::cause::{WaitKind, cause_names};
+pub use freeze::load::Load;
 pub use freeze::{
     Frame, Image, MAX_FRAMES, RAW_FIELDS as FREEZE_RAW_FIELDS, Stack, set_app_active,
 };
@@ -34,6 +38,31 @@ pub use record::{
 };
 
 pub const ENV: &str = "ARDIA_PROFILE";
+
+#[derive(Clone, Copy, Debug)]
+pub struct MainLoopHooks {
+    pub woke: fn(),
+    pub waiting: fn(),
+}
+
+pub fn host_main_loop_hooks() -> Option<MainLoopHooks> {
+    (ENABLED && runloop::attach_host()).then_some(MainLoopHooks {
+        woke: main_loop_woke,
+        waiting: main_loop_waiting,
+    })
+}
+
+pub fn main_loop_woke() {
+    if ENABLED && record::on_main() {
+        record::main_busy_began_reading(now_ns, |_| now_ns());
+    }
+}
+
+pub fn main_loop_waiting() {
+    if ENABLED && record::on_main() {
+        record::main_busy_ended(now_ns());
+    }
+}
 pub const TELEMETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +168,9 @@ pub fn start(mode: Mode, data_dir: Option<&Path>) -> bool {
     let _ = report_wake();
     let spawned = std::thread::Builder::new()
         .name("ardia-profile".into())
-        .spawn(move || report_loop(mode, at));
+        .spawn(ardia_platform::scheduling::background(move || {
+            report_loop(mode, at)
+        }));
     if let Err(problem) = spawned {
         log::warn!("profiling can't report: {problem}");
     }
@@ -889,6 +920,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_last_freeze_is_the_newest_real_one_and_says_what_was_running() {
+        let _guard = setup();
+        assert_eq!(report::last_freeze_text(), None);
+        let clock = record::freeze_clock(60_000_000_000);
+        record::note_stall(now_ns(), 300_000, "session.save");
+        assert!(report::last_freeze_text().is_some_and(|text| text.contains("300 ms")));
+        record::note_stall(now_ns(), 900_000, "sync.cycle");
+        clock.advance(ms(5_000));
+        record::note_stall(now_ns(), 300_000, "session.save");
+        clock.advance(ms(7_000));
+        let text = report::last_freeze_text().expect("a freeze");
+        assert!(
+            text.starts_with("The main thread froze for 900 ms, 12 s ago\n"),
+            "{text}"
+        );
+        assert!(text.contains("\"activity\": \"sync_cycle\""), "{text}");
+    }
+
+    #[test]
     fn telemetry_consent_gating_and_period_rotation() {
         let _guard = setup();
         let started = Instant::now();
@@ -912,10 +962,7 @@ pub(crate) mod tests {
         let events = telemetry.tick(Some("a"), on_at + TELEMETRY_INTERVAL, TELEMETRY_INTERVAL);
         let names: Vec<_> = events.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, ["app_freeze", "perf_gpui", "perf_omnibox"]);
-        check_fields(
-            &events[0].1,
-            json!({ "freeze_duration": "400ms_1s", "activity": "omnibox_query" }),
-        );
+        check_fields(&events[0].1, json!({ "activity": "omnibox_query" }));
         check_fields(
             &events[1].1,
             json!({ "main_stall_500ms_1s": 1, "main_stall_250_500ms": 0 }),

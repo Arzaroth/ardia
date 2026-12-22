@@ -467,6 +467,7 @@ pub enum DownloadCommand {
     Pause,
     Resume,
     Keep,
+    Remove,
 }
 
 impl DownloadCommand {
@@ -476,6 +477,7 @@ impl DownloadCommand {
             Self::Pause => "pause",
             Self::Resume => "resume",
             Self::Keep => "keep",
+            Self::Remove => "remove",
         }
     }
 }
@@ -485,11 +487,6 @@ mod extensions;
 impl<E: BrowserEngine + ?Sized> Search<'_, E> {
     pub fn engines(&self) -> Reply<Value> {
         self.0.call("ac_search_engines_list", json!({}))
-    }
-
-    pub fn suggest(&self, url: &str, id: u32) -> Reply<Value> {
-        self.0
-            .call("ac_search_suggest", json!({ "url": url, "id": id }))
     }
 }
 

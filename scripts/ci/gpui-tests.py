@@ -112,6 +112,7 @@ LINUX_HARNESSES = (
     ("gpui_platform", "attached_linux"),
     ("ardia-app", "refusal_dialog_attached"),
     ("ardia-app-host", "fake_engine"),
+    ("ardia-ui", "shots"),
 )
 WINDOWS_ATTACHED = ("gpui_platform", "attached_windows")
 WINDOWS_HARNESSES = (
@@ -178,44 +179,61 @@ LIBTEST_RACE_CHUNK_TESTS = 1
 CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest"
 WINDOWS_RACE_WEIGHTS = {CONTROL_WRITE_ORDERINGS: 5400}
 LIBTEST_SINGLETON_WEIGHTS = (
+    ("stateright_adapters::model::pinned_peers", 2000),
+    (CONTROL_WRITE_ORDERINGS, 1420),
     ("race_lab::cold_init::class3_sync_cold_init", 1320),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 1150),
     ("tests::top_apps_boundary::a_row_swept_across_balanced_", 1050),
     ("tests::titlebar_double_click_targets::double_clicking_any_top_bar_control_high_or_centred_never_zooms", 1000),
     ("tests::top_apps_boundary::a_row_swept_across_", 1000),
-    ("stateright_adapters::model::pinned_peers", 990),
     ("store::writer_tests::stateright_store::stateright_store", 960),
-    (CONTROL_WRITE_ORDERINGS, 900),
+    ("tests::peek_glass::command_t_on_a_new_tab_page_", 930),
     ("groups_placement_io_scale::scale_benchmarks_groups_placement_cycle_pin_unload_and_bookmarks", 870),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 740),
+    ("tests::peek_glass::chip_glass_and_its_shadow_cut_out_", 680),
+    ("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_", 650),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_top_strip", 630),
+    ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_settles_from_below", 580),
     ("tests::top_apps_scale::top_apps_keep_their_columns_on_1x_and_3x_displays", 540),
     ("gpui_chaos_isolation::seeded_shared_top_apps_and_link_isolation", 520),
     ("adopt::tests::backup_manifest_scan_and_partial_limits_are_enforced", 500),
     ("store::a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost", 500),
+    ("tests::peek_glass::pinned_tiles_on_the_hover_sidebar_", 480),
     ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_", 480),
+    ("tests::top_app_popout::background_tile_in_top_strip", 460),
+    ("tests::top_apps_scale::top_apps_keep_their_columns_at_every_fractional_scale", 450),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_reveal_in_the_sidebar", 440),
+    ("tests::profile_swipe_backdrop::raster_top_strip_light_colour", 410),
     ("stateright_sync", 410),
+    ("tests::peek_split_find::peek_commands_close_promote_zoom_mute_and_find_", 410),
     ("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write", 400),
+    ("tests::motion_check::folds_keep_drawing_when_only_their_own_frame_requests_drive_them", 390),
+    ("shutdown_exit::a_", 350),
+    ("shutdown_exit::stalled_sync_", 350),
+    ("platform::backend::notifications::freedesktop::tests::an_unanswered_", 350),
+    ("drain_store_stuck::", 340),
+    ("hosted_desktop::tests::a_stuck_write_", 340),
+    ("logging::tests::stalled_stderr_", 340),
+    ("tests::sidebar_mouse_buttons::the_side_buttons_slide_the_pages_like_a_swipe", 340),
     ("reduce_scale::a_page_update_and_a_tab_switch_cost_at_scale", 340),
-    ("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_", 320),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_top_strip", 330),
     ("tests::toast_frames::copying_again_keeps_the_shown_toast_", 320),
-    ("shutdown_exit::a_", 300),
-    ("shutdown_exit::stalled_sync_", 300),
-    ("platform::backend::notifications::freedesktop::tests::an_unanswered_", 300),
     ("store::harness::scenarios::migrating_each_legacy_shape_keeps_the_safety_invariants_at_every_crash_point", 300),
     ("model_check::bookmarks::bookmarks", 280),
     ("stateright_adapters::model::bookmark_peers", 260),
+    ("tests::peek_glass::", 260),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_", 250),
     ("tests::top_apps_scale::top_apps_keep_their_columns_", 240),
     ("model_check::panes::mirrors", 240),
     ("stateright_adapters::model::settings_and_tabs_peers", 240),
-    ("tests::peek_split_find::peek_commands_close_promote_zoom_mute_and_find_", 230),
     ("tests::window_forget::a_closed_browser_window_leaves_no_per_window_state_", 230),
+    ("store::migrate::tests::every_recorded_crash_", 230),
     ("fast::tests::layers_oracle::frames_drawn_through_scroll_layers_", 220),
     ("fast::tests::layers_oracle::list_frames_drawn_through_scroll_layers_", 220),
     ("fast::tests::layers_oracle::accessibility_trees_built_through_scroll_layers_", 220),
     ("tests::titlebar_double_click_targets::right_clicking_top_bar_controls_does_not_open_the_window_menu", 200),
     ("action_sequences::any_sequence_of_actions_keeps_the_state_consistent", 200),
+    ("gpu_access::tests::without_a_bundle_the_notice_says_to_reopen_and_times_out", 170),
     ("model_check::profiles::layouts", 170),
     ("model_check::panes::panes", 170),
     ("fast::tests::oracle::incremental_", 150),
@@ -242,9 +260,9 @@ WINDOWS_HARNESS_WEIGHTS = {
     ("ardia-app-host", "fake_engine"): 120,
 }
 WINDOWS_CHECKS_WEIGHT = 360
-WINDOWS_TWO_SHARD_TESTS_PER_SECOND = 18
+WINDOWS_TWO_SHARD_TESTS_PER_SECOND = 12
 WINDOWS_TWO_SHARD_HARNESS_SECONDS = {
-    ("gpui_platform", "attached_windows"): 23,
+    ("gpui_platform", "attached_windows"): 50,
     ("ardia-app", "refusal_dialog_attached"): 5,
     ("ardia-app-host", "fake_engine"): 5,
 }
@@ -259,7 +277,24 @@ UTF8_OUTPUT = {"encoding": "utf-8", "errors": "replace"}
 LIBTEST_LIST_SUMMARY = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.MULTILINE)
 MACOS_APP_HARNESS = ("ardia-app", "macos_harnesses")
 MACOS_ATTACHED_HARNESSES = frozenset({("gpui_platform", "attached_macos")})
-MACOS_ONLY_TEST_CRATES = frozenset({"gpui_macos", "gpui_apple", "ardia-webkit", "ardia-hotpatch"})
+MACOS_RENDERER_FREE_SCALE = ("ardia-ui", "scale")
+MACOS_ATTACHED_COMPATIBLE_TARGETS = frozenset({
+    ("ardia-fs", "ardia_fs"),
+    ("ardia-hotpatch", "ardia-hotpatch"),
+    ("ardia-import-readers", "ardia_import_readers"),
+    ("ardia-platform", "ardia_platform"),
+    ("ardia-profile", "ardia_profile"),
+    ("ardia-sync", "ardia_sync"),
+    ("gpui", "gpui"),
+})
+MACOS_ATTACHED_COMPATIBLE_MODULES = (
+    "ardia-app/integration/platform::bundle_script::",
+    "ardia-app/ardia_app/platform::adversarial_tests::macos::",
+    "ardia-app/ardia_app/platform::folder_watch::tests::",
+    "ardia-app/ardia_app/platform::update_prewarm::tests::",
+)
+MACOS_ONLY_TEST_CRATES = frozenset({"gpui_macos", "gpui_apple", "ardia-webkit", "ardia-hotpatch", "ardia-platform"})
+WINDOWS_ONLY_TEST_CRATES = frozenset({"gpui_windows", "ardia-platform"})
 LINUX_TESTS_MANIFEST = "manifest.json"
 LINUX_TESTS_ARCHIVE = "linux-tests.tar.zst"
 LINUX_ZSTD_WINDOW = "--long=30"
@@ -270,7 +305,7 @@ HASHED_EXECUTABLE = re.compile(r"^(.+)-([0-9a-f]{16})(\.exe)?$")
 GPUI_WINDOWS_CHECKS = (
     ("window icon", "window_icon::", (), 7),
     ("foreign window shade", "foreign_window_shade::", ("--test-threads=1",), 11),
-    ("window frame", "window_frame::", ("--test-threads=1",), 9),
+    ("window frame", "window_frame::", ("--test-threads=1",), 14),
     ("taskbar icon", "taskbar_icon::", ("--test-threads=1",), 7),
     ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 13),
     ("shadow knockout", "fast::layers::tests::a_knocked_out_shadow", (), 1),
@@ -350,12 +385,15 @@ def workspace_manifest_names(workspace=None):
     return {Path(item["manifest_path"]).resolve(): name for name, item in workspace.items()}
 
 
-def cargo_profile_flags(*, focused_macos=False):
+def cargo_profile_flags(*, focused_macos=False, focused=False):
     if os.environ.get("CARGO_PROFILE_TEST_OPT_LEVEL") == "0":
         flags = [
             "--config", "profile.test.package.gpui.opt-level=1",
         ]
-        if not focused_macos:
+        if focused or focused_macos:
+            for package in ("ardia-state", "ardia-storage", "ardia-sync", "ardia-sync-merge"):
+                flags += ["--config", f"profile.test.package.{package}.opt-level=0"]
+        else:
             flags += [
                 "--config", "profile.test.package.ardia-state.opt-level=2",
                 "--config", "profile.test.package.ardia-sync.opt-level=2",
@@ -409,7 +447,9 @@ def prune_stale_executables(active_executables):
     return pruned, reclaimed
 
 
-LEGACY_ARTIFACT = re.compile(r"-([0-9a-f]{16})(?:\.(?:rlib|rmeta|d|dylib|so|a|exe|dll|(?:dll\.)?lib|(?:.+\.)?rcgu\.o))?$")
+LEGACY_ARTIFACT = re.compile(
+    r"-([0-9a-f]{16})(?:\.(?:rlib|rmeta|d|dylib|so|a|exe|dll|pdb|exp|ilk|(?:dll\.)?lib|(?:.+\.)?rcgu\.o(?:bj)?))?$"
+)
 
 
 TEST_TARGETS = ("test-lib-", "test-bin-", "test-integration-test-")
@@ -433,14 +473,14 @@ def workspace_executable_targets():
 
 def cargo_units(directory, active, *, test_cache=False):
     outputs = {path if path.name == "out" else path.parent for path in active}
-    promoted = {
-        "lib-" + path.stem.removeprefix("lib"): path for path in active
-        if path.parent == directory and path.suffix == ".rlib"
-    }
-    promoted.update({
-        "bin-" + path.stem: path for path in active
-        if path.parent == directory and path.suffix in ("", ".exe")
-    })
+    promoted = {}
+    for path in active:
+        if path.parent != directory:
+            continue
+        if path.suffix in (".rlib", ".so", ".dylib", ".dll", ".a", ".lib"):
+            promoted.setdefault("lib-" + path.stem.removeprefix("lib"), []).append(path)
+        elif path.suffix in ("", ".exe"):
+            promoted.setdefault("bin-" + path.stem, []).append(path)
     deps = {
         match[1] for path in active
         if path.parent == directory / "deps" and (match := LEGACY_ARTIFACT.search(path.name))
@@ -452,7 +492,7 @@ def cargo_units(directory, active, *, test_cache=False):
                 unit = folder.parent
                 package, digest = unit.parent.name, unit.name
                 selected = unit / "out" in outputs
-                if artifact := promoted.get(path.stem):
+                for artifact in promoted.get(path.stem, ()):
                     copy = unit / "out" / artifact.name.replace("-", "_")
                     if copy.is_file() and (
                         copy.samefile(artifact) or filecmp.cmp(copy, artifact, shallow=False)
@@ -468,6 +508,18 @@ def cargo_units(directory, active, *, test_cache=False):
                     or directory / "build" / folder.name in outputs
                     or directory / "build" / folder.name / "out" in outputs
                 )
+                if not selected:
+                    for artifact in promoted.get(path.stem, ()):
+                        candidates = (
+                            directory / "deps" / f"{artifact.stem.replace('-', '_')}-{digest}{artifact.suffix}",
+                            directory / "deps" / artifact.name.replace("-", "_"),
+                        )
+                        if any(
+                            copy.is_file() and (copy.samefile(artifact) or filecmp.cmp(copy, artifact, shallow=False))
+                            for copy in candidates
+                        ):
+                            selected = True
+                            break
             if not package or not re.fullmatch("[0-9a-f]{16}", digest):
                 continue
             if path.resolve() != path:
@@ -549,7 +601,7 @@ def propagate_stale_dependencies(units, providers, current, reasons, variants):
                 pending.append(unit)
 
 
-def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, full_windows=False, test_cache=False):
+def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, complete_graph=False, test_cache=False):
     declared = workspace_executable_targets() if test_cache else {}
     units = {}
     variants = {}
@@ -576,8 +628,8 @@ def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, 
         current.update(unit for _, unit in newest.values())
         replaced.update(newest)
 
-    if full_windows and not current:
-        raise ValueError("no active Windows Cargo units found")
+    if complete_graph and not current:
+        raise ValueError("no active Cargo units found")
     providers = {}
     reasons = {}
     for unit, (key, fingerprint, dependencies) in units.items():
@@ -587,9 +639,9 @@ def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, 
                    and target not in declared[package])
         unused = package in focused_packages and target.startswith(TEST_TARGETS)
         superseded = key in replaced or (test_cache and unit != newest[key][1])
-        if (full_windows or superseded or unused or deleted) and unit not in current:
+        if (complete_graph or superseded or unused or deleted) and unit not in current:
             reasons[unit] = "deleted targets" if deleted else "superseded" if superseded else "unselected"
-    native_cache = test_cache and not full_windows and cutoff is None
+    native_cache = test_cache and not complete_graph and cutoff is None
     if native_cache:
         propagate_stale_dependencies(units, providers, current, reasons, variants)
     live = cargo_dependency_closure(units, providers, units.keys() - reasons.keys())
@@ -600,13 +652,13 @@ def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, 
     return stale
 
 
-def prune_stale_artifacts(active, directories=None, *, focused_packages=(), cutoff=None, full_windows=False, test_cache=False):
+def prune_stale_artifacts(active, directories=None, *, focused_packages=(), cutoff=None, complete_graph=False, test_cache=False):
     if not active and cutoff is None:
         return
     debug = target_root() / "debug"
     try:
         stale = stale_cargo_units(
-            directories or [debug], active, focused_packages, cutoff=cutoff, full_windows=full_windows,
+            directories or [debug], active, focused_packages, cutoff=cutoff, complete_graph=complete_graph,
             test_cache=test_cache,
         )
         removed = Counter()
@@ -662,16 +714,28 @@ def sticky_children(directory):
                 yield path
 
 
+def stage_clippy_incremental():
+    root = target_root()
+    entries = list(sticky_children(root / "debug" / "incremental"))
+    saved = root / "clippy-incremental"
+    shutil.rmtree(saved, ignore_errors=True)
+    for prefix, count in (("ardia_app-", 2), ("ardia_ui-", 1)):
+        candidates = [path for path in entries if path.name.startswith(prefix) and path.is_dir()]
+        for path in sorted(candidates, key=lambda path: path.stat().st_mtime_ns, reverse=True)[:count]:
+            saved.mkdir(exist_ok=True)
+            path.rename(saved / path.name)
+
+
 def prune_orphaned_build_units(profile, cutoff):
     fingerprints = profile / ".fingerprint"
-    if fingerprints.is_symlink() or not fingerprints.is_dir():
+    if fingerprints.is_symlink():
         return
     removed = 0
     for package in sticky_children(profile / "build"):
         if not package.is_dir() or os.path.lexists(fingerprints / package.name):
             continue
         units = [path for path in package.iterdir() if re.fullmatch("[0-9a-f]{16}", path.name)]
-        if not units and re.fullmatch(".+-[0-9a-f]{16}", package.name) and package.stat().st_mtime < cutoff:
+        if not units and fingerprints.is_dir() and re.fullmatch(".+-[0-9a-f]{16}", package.name) and package.stat().st_mtime < cutoff:
             shutil.rmtree(package)
             removed += 1
         for unit in units:
@@ -701,10 +765,12 @@ def report_build_sizes(build):
         print(f"==> {size / 1024:.1f} MiB in {build / name}", flush=True)
 
 
-def evict_sticky_entries(root, profiles, budget):
+def evict_sticky_entries(root, profiles, budget, protected=()):
     entries = {}
     for profile in profiles:
         for name in ("incremental", "deps", ".fingerprint", "build"):
+            if profile in protected and name != "incremental":
+                continue
             for path in sticky_children(profile / name):
                 match = LEGACY_ARTIFACT.search(path.name)
                 if name == "build" and not match and path.is_dir():
@@ -719,7 +785,8 @@ def evict_sticky_entries(root, profiles, budget):
 
     groups = sorted(entries.values(), key=priority)
     for profile in profiles:
-        groups.extend([path] for path in sticky_children(profile) if path.is_file() or path.name == "examples")
+        if profile not in protected:
+            groups.extend([path] for path in sticky_children(profile) if path.is_file() or path.name == "examples")
     for group in groups:
         if shutil.disk_usage(root).used <= budget:
             return
@@ -730,14 +797,42 @@ def evict_sticky_entries(root, profiles, budget):
                 path.unlink()
 
 
-def prune_sticky(root, *, budget=20 * 2**30):
+def sticky_package_graph(messages, targets, artifact):
+    targets = (targets,) if isinstance(targets, Path) else tuple(targets)
+    active = build_artifacts(messages)
+    directories = {
+        path.parent for path in active if path.name == artifact and path.is_file()
+        and path.parent.parent.parent in targets and path.parent.name in ("release", "ci-package")
+        and path.resolve() == path
+    }
+    if len(directories) != 1:
+        expected = " or ".join(str(target) for target in targets)
+        raise ValueError(f"expected one built {artifact} under {expected} in {messages}")
+    directory = directories.pop()
+    target = directory.parent.parent
+    return active, (target / directory.name, directory)
+
+
+def prune_sticky(root, *, budget=20 * 2**30, package_messages=()):
     root = root.resolve()
+    protected = set()
+    if package_messages:
+        app, verifier = package_messages
+        graphs = (
+            sticky_package_graph(app, (root / "target", root / "target-zigbuild"), "libardia_app_host.rlib"),
+            sticky_package_graph(verifier, root / "core-rs-target", "ardia-update-verify"),
+        )
+        for active, trees in graphs:
+            prune_package_profiles(active, trees, linux=True)
+            protected.update(trees)
+    package_bases = {profile.parent for profile in protected}
     cutoff = time.time() - 86400
     profiles = []
-    for target in (root / "target", root / "core-rs-target"):
+    for target in (root / "target", root / "target-zigbuild", root / "core-rs-target"):
         if not target.is_dir() or target.is_symlink():
             continue
-        triples = [path for path in sticky_children(target) if "-unknown-linux-" in path.name or "-pc-windows-" in path.name]
+        triples = [path for path in sticky_children(target)
+                   if path in package_bases or "-unknown-linux-" in path.name or "-pc-windows-" in path.name]
         for base in [target, *triples]:
             if not base.is_dir():
                 continue
@@ -755,17 +850,21 @@ def prune_sticky(root, *, budget=20 * 2**30):
                 for path in profile.glob("*.dSYM"):
                     if path.is_dir() and not path.is_symlink():
                         shutil.rmtree(path)
-    if profiles:
-        prune_stale_artifacts(set(), profiles, cutoff=cutoff)
+    inactive = [profile for profile in profiles if profile not in protected]
+    if inactive:
+        prune_stale_artifacts(set(), inactive, cutoff=cutoff)
+    for profile in protected:
+        prune_orphaned_build_units(profile, cutoff)
     if root.is_mount() and shutil.disk_usage(root).used > budget:
         print(f"==> trimming sticky disk to {budget / 2**30:.1f} GiB", flush=True)
-        evict_sticky_entries(root, profiles, budget)
+        evict_sticky_entries(root, profiles, budget, protected)
         if shutil.disk_usage(root).used > budget:
             print("::warning::Sticky disk exceeds budget after Cargo eviction", flush=True)
     subprocess.run(["df", "-h", root], check=True, timeout=60)
     if profiles:
         subprocess.run(["du", "-h", "-d", "1", *profiles], check=True, timeout=bounded(COMMAND_TIMEOUT, "du"))
-        report_build_sizes(root / "target/debug/build")
+        for profile in profiles:
+            report_build_sizes(profile / "build")
 
 
 def orphan_executable(path, directory, live_hashes):
@@ -783,16 +882,16 @@ def orphan_executable(path, directory, live_hashes):
     return not os.path.lexists(fingerprint) or (fingerprint.is_dir() and not any(fingerprint.iterdir()))
 
 
-def prune_compiler_outputs(directory, package_artifacts=None, *, test_artifacts=None, macos=False):
+def prune_compiler_outputs(directory, package_artifacts=None, *, test_artifacts=None, macos=False, linux=False):
     if macos and not test_artifacts:
         return
-    platform = "macOS" if macos else "Windows"
-    executable = "executables" if macos else ".exe"
+    platform = "macOS" if macos else "Linux" if linux else "Windows"
+    executable = "executables" if macos or linux else ".exe"
     promoted = {
         path.name: path for path in package_artifacts or ()
         if path.parent == directory and path.suffix in {".dll", ".lib", ".rlib", ".so", ".dylib"}
     }
-    sizes = {suffix: 0 for suffix in (executable, ".dylib" if macos else ".dll", ".rlib", ".rmeta", "other")}
+    sizes = {suffix: 0 for suffix in (executable, ".dylib" if macos else ".so" if linux else ".dll", ".rlib", ".rmeta", "other")}
     reclaimed = 0
     folders = [directory / "deps", *directory.glob("build/*/*/out")]
     other = Counter()
@@ -850,7 +949,7 @@ def prune_compiler_outputs(directory, package_artifacts=None, *, test_artifacts=
                 suffix = os.path.splitext(entry.name)[1]
                 stat = entry.stat()
                 size = stat.st_size
-                if macos and not suffix and stat.st_mode & 0o111:
+                if (macos or linux) and not suffix and stat.st_mode & 0o111:
                     suffix = executable
                 if test_artifacts and suffix == executable:
                     path = Path(entry.path)
@@ -923,24 +1022,53 @@ def collect_artifacts(message, active):
         active.add(Path(message["out_dir"]))
 
 
-def prune_package(messages, target, profile):
-    root = target_root()
-    directory = root / target / profile
+def build_artifacts(messages):
     active = set()
     with messages.open(encoding="utf-8") as stream:
         for line in stream:
             message = json.loads(line)
             if message["reason"] == "build-finished" and message["success"]:
-                prune_stale_artifacts(active, [root / profile, directory])
-                for tree in (root / profile, directory):
-                    prune_compiler_outputs(tree, active)
-                return
+                return active
             collect_artifacts(message, active)
     raise ValueError("missing successful Cargo build")
 
 
-def cargo_test_command(flags, *options, focused_macos=False):
-    return ["cargo", "test", "--locked", *options, *cargo_profile_flags(focused_macos=focused_macos), *flags]
+def prune_bundle(messages):
+    active = build_artifacts(messages)
+    debug = target_root() / "debug"
+    if not any(path in active and path.is_file() for path in (debug / "ardia", debug / "ardia.exe")):
+        raise ValueError("missing built Ardia executable")
+    prune_stale_artifacts(active, complete_graph=True)
+    prune_compiler_outputs(debug, active, test_artifacts=active, macos=True)
+
+
+def prune_release(messages, target_dir, profile):
+    active = build_artifacts(messages)
+    root = Path(target_dir).resolve()
+    profile_dir = (root / profile).resolve()
+    if not (profile_dir / "ardia" in active and (profile_dir / "ardia").is_file()):
+        raise ValueError("missing built Ardia release executable")
+    directories = []
+    for candidate in (root / "release", profile_dir):
+        resolved = candidate.resolve()
+        if resolved.is_dir() and resolved not in directories:
+            directories.append(resolved)
+    prune_stale_artifacts(active, directories, complete_graph=True)
+
+
+def prune_package(messages, target, profile):
+    root = target_root()
+    prune_package_profiles(build_artifacts(messages), (root / profile, root / target / profile))
+
+
+def prune_package_profiles(active, trees, *, linux=False):
+    prune_stale_artifacts(active, trees, complete_graph=True)
+    for tree in trees:
+        prune_compiler_outputs(tree, active, linux=linux)
+
+
+def cargo_test_command(flags, *options, focused_macos=False, focused=False):
+    return ["cargo", "test", "--locked", *options, *cargo_profile_flags(focused=focused or focused_macos), *flags]
 
 
 def stream_cargo(command, consume, cancelled):
@@ -1042,9 +1170,12 @@ def build_all_tests(
     cancelled=None,
     package_bins=None,
     focused_macos=False,
+    focused=False,
 ):
     command = [
-        *cargo_test_command(flags, "--no-run", "--message-format=json-render-diagnostics", focused_macos=focused_macos),
+        *cargo_test_command(
+            flags, "--no-run", "--message-format=json-render-diagnostics", focused=focused or focused_macos,
+        ),
         *target_flags,
     ]
     print("+", *(str(part) for part in command[:14]), flush=True)
@@ -1362,6 +1493,24 @@ def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancel
         return code, read_log(log)
 
 
+DID_NOTHING = re.compile(r"^(?:[\w-]+: )?(?:skipped\b|skipping\b|[\w-]+ rendered nothing\b).*$", re.MULTILINE)
+IDLE_HARNESSES = {"framework_load": "#13277"}
+GOLDEN_IMAGES = ("ardia-ui", "shots")
+
+
+def golden_images_env():
+    out = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / "ui-goldens"
+    fonts = REPO / "third_party/gpui/gpui_linux/src/linux/test-fonts.conf"
+    return {"ARDIA_GOLDENS": "check", "ARDIA_GOLDENS_OUT": str(out), "FONTCONFIG_FILE": str(fonts)}
+
+
+def linux_harnesses(packages, *, run_harnesses=False, run_visual=False):
+    return [
+        pair for pair in LINUX_HARNESSES
+        if pair[0] in packages and (run_visual if pair == GOLDEN_IMAGES else run_harnesses)
+    ]
+
+
 def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, capture_output=False, env_extra=None, cancelled=None):
     env = os.environ.copy()
     env["CARGO_MANIFEST_DIR"] = str(manifest_dir)
@@ -1381,6 +1530,11 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     )
     if returncode != 0:
         raise ValueError(f"{label} failed (exit {returncode}):\n{output}")
+    if os.environ.get("CI") and (hint := DID_NOTHING.search(output or "")):
+        issue = IDLE_HARNESSES.get(exe.name.split("-")[0].removesuffix(".exe"))
+        if issue is None:
+            raise ValueError(f"{label} passed without testing anything: {hint.group(0)}")
+        print(f"::warning::{label} tested nothing ({issue}): {hint.group(0)}", flush=True)
     return f"+ {' '.join(command)}\n{output}" if capture_output else ""
 
 
@@ -1728,6 +1882,7 @@ def scan_source_tree(root, platform):
             for base in bases:
                 yield "::".join(filter(None, (base, *parts, *suffix)))
 
+        facade_platform_mod = False
         if "cfg_attr" in text and "path" in text:
             for match in PATH_MOD_DECL.finditer(text):
                 attrs, name = match.groups()
@@ -1736,6 +1891,8 @@ def scan_source_tree(root, platform):
                 paths = planner.module_paths(attrs, test_only=platform == "windows")
                 if any(targets != planner.ALL_OS and selects_platform(targets, platform) for _, targets in paths):
                     prefixes.update(f"{owner}::" for owner in owners(match.start(), name))
+                    if any(bases) and "test" not in attrs:
+                        facade_platform_mod = True
         for match in cfg_attr.finditer(text):
             inner, conditional, condition = match.groups()
             if conditional:
@@ -1751,10 +1908,25 @@ def scan_source_tree(root, platform):
                 break
             followed = mod_after.match(text, match.end())
             if followed:
+                if any(bases) and followed[0].endswith(";") and "test" not in condition:
+                    facade_platform_mod = True
                 for owner in owners(match.start(), followed.group(1)):
                     prefixes.add(f"{owner}::")
                     if platform == "windows" and followed[0].endswith("{"):
                         inline.append((owner, preceding_outer_attrs(text, match.start()) + followed[0][:-1] + brace_body(text, followed.end() - 1)))
+        if platform == "windows" and facade_platform_mod:
+            for match in re.finditer(r'#\[cfg\([^]]*\btest\b[^]]*\)\]', text):
+                followed = mod_after.match(text, match.end())
+                if not followed:
+                    continue
+                mod_pos = match.end() + re.search(r'(?:pub(?:\([^)]*\))?\s+)?mod\b', followed.group(0)).start()
+                attrs = preceding_outer_attrs(text, match.start()) + text[match.start():mod_pos]
+                if ("windows", True) not in planner.attr_builds(attrs):
+                    continue
+                for owner in owners(match.start(), followed.group(1)):
+                    prefixes.add(f"{owner}::")
+                    if followed[0].endswith("{"):
+                        inline.append((owner, attrs + followed[0][mod_pos - match.end():-1] + brace_body(text, followed.end() - 1)))
         if "macro_rules!" in text and f'cfg!(target_os = "{platform}")' in text:
             prefixes.update(f"{base}::" if base else "" for base in bases)
         for match in TEST_FN.finditer(text):
@@ -1779,8 +1951,15 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
     src_prefixes, src_tests = scan_source_tree(crate_dir / "src", platform)
     if platform == "macos" and package == "ardia-fs":
         src_prefixes.update({"atomic::", "beneath::", "file_coordination::", "opened_file::", "posix::"})
+    if platform == "windows" and package == "ardia-fs":
+        src_prefixes.update({"atomic::", "beneath::", "opened_file::"})
     if platform == "macos" and package == "ardia-sync":
         src_tests.add(("tests", "vault_creation_write_and_read_safety_guards"))
+    if platform in ("macos", "windows") and package == "ardia-app":
+        src_tests.update({
+            ("host_window::conformance", "native_bridge_conforms_for_absent_windows_and_current_capabilities"),
+            ("popup_host::conformance", "native_host_matches_the_current_desktop"),
+        })
     targets = {package.replace("-", "_"): (src_prefixes, src_tests)}
     tests_dir = crate_dir / "tests"
     if tests_dir.exists():
@@ -1966,14 +2145,14 @@ def package_has_doctests(package, root=REPO):
     return False
 
 
-def run_doctests(pkg_flags, packages, *, root=REPO):
+def run_doctests(pkg_flags, packages, *, root=REPO, focused=False):
     selected = {pkg for pkg in packages if package_has_doctests(pkg, root)}
     if not selected:
         return 0, 0
     built = {pkg_flags[i + 1] for i, arg in enumerate(pkg_flags) if arg == "-p"}
     if not selected <= built:
         raise ValueError(f"doctest packages missing from the library build: {sorted(selected - built)}")
-    command = [*cargo_test_command(pkg_flags, "--no-fail-fast"), "--doc"]
+    command = [*cargo_test_command(pkg_flags, "--no-fail-fast", focused=focused), "--doc"]
     if selected == built:
         doc_log = capture(command, show=True)
     else:
@@ -2035,6 +2214,8 @@ def run_lanes(lanes, *, beside=None, reserved=0):
 
 
 def harness_job(executables, pair, **options):
+    if pair == GOLDEN_IMAGES:
+        options["env_extra"] = {**golden_images_env(), **(options.get("env_extra") or {})}
     return lambda: run_harness_binary(*executables[pair], capture_output=True, **options)
 
 
@@ -2173,11 +2354,16 @@ def linux_libtest_jobs(standard, packages):
     return unix_libtest_jobs(standard, packages, macos=False)
 
 
-def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, cancelled=None):
+def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, cancelled=None, filter_inventory=False):
     if focused and selectors is None:
         selectors = focused_selectors(packages, "macos", MACOS_ONLY_TEST_CRATES)
     jobs, expected, ignored = unix_libtest_jobs(
-        standard, packages, macos=True, selectors=selectors if focused else None, cancelled=cancelled,
+        standard,
+        packages,
+        macos=True,
+        selectors=selectors if focused else None,
+        cancelled=cancelled,
+        filter_inventory=filter_inventory,
     )
     for job in jobs:
         if job.identity(job.names[0]).startswith(MACOS_ENGINE_PROBES):
@@ -2191,28 +2377,46 @@ def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, can
     return jobs, expected, ignored
 
 
-def unix_libtest_jobs(standard, packages, *, macos, selectors=None, cancelled=None):
+def list_binaries_parallel(binaries, *, cancelled=None):
+    options = {"cancelled": cancelled} if cancelled is not None else {}
+
+    def list_one(entry):
+        exe, manifest_dir = entry
+        skipped = set(list_libtests(exe, manifest_dir, ignored=True, **options))
+        names = [name for name in list_libtests(exe, manifest_dir, **options) if name not in skipped]
+        return skipped, names
+
+    if len(binaries) <= 1:
+        return [list_one(entry) for entry in binaries]
+    with ThreadPoolExecutor(max_workers=min(len(binaries), os.cpu_count() or 4)) as pool:
+        return list(pool.map(list_one, binaries))
+
+
+def unix_libtest_jobs(standard, packages, *, macos, selectors=None, cancelled=None, filter_inventory=False):
     serial_patterns = nextest_serial_groups(serial_bundle_script=macos).values()
     chunk_size = LIBTEST_MACOS_CHUNK_TESTS if macos else LIBTEST_CHUNK_TESTS
     allowed = set(packages)
     integrations = {pkg for pkg, _, kinds, *_ in standard if "test" in kinds and pkg in allowed}
     custom = {(pkg, target) for pkg in integrations for target in manifest_custom_harnesses(pkg)}
     jobs, expected, ignored = [], set(), set()
-    runnable = 0
     binaries_by_name = sorted(standard, key=lambda entry: (entry[0], entry[1], entry[2], entry[3].name))
+    selected = []
     for pkg, target, kinds, exe, manifest_dir in binaries_by_name:
         if pkg not in allowed or ("test" in kinds and (pkg, target) in custom):
             continue
         selection = selectors[pkg] if selectors is not None else None
         if not focused_target(selection, target):
             continue
-        runnable += 1
-        options = {"cancelled": cancelled} if cancelled is not None else {}
-        skipped = set(list_libtests(exe, manifest_dir, ignored=True, **options))
-        names = [name for name in list_libtests(exe, manifest_dir, **options) if name not in skipped]
+        selected.append((pkg, target, kinds, exe, manifest_dir, selection))
+    runnable = len(selected)
+    listings = list_binaries_parallel([(exe, manifest_dir) for _, _, _, exe, manifest_dir, _ in selected], cancelled=cancelled)
+    for (pkg, target, kinds, exe, manifest_dir, selection), (skipped, names) in zip(selected, listings):
+        if selection is not None and filter_inventory:
+            names = [name for name in names if is_selected(selection, target, name)]
+            skipped = {name for name in skipped if is_selected(selection, target, name)}
         ignored |= {f"{pkg}/{target}/{name}" for name in skipped}
         expected |= {f"{pkg}/{target}/{name}" for name in names}
-        if selection is not None:
+        if selection is not None and not filter_inventory:
             names = [name for name in names if is_selected(selection, target, name)]
         serial = [name for name in names if any(pattern in name for pattern in serial_patterns)]
         serial_set = set(serial)
@@ -2239,21 +2443,22 @@ def unix_libtest_jobs(standard, packages, *, macos, selectors=None, cancelled=No
 
 
 def windows_libtest_jobs(standard, packages, *, focused=False, portable_packages=()):
-    unfiltered = {"gpui_windows", *portable_packages}
+    unfiltered = WINDOWS_ONLY_TEST_CRATES | set(portable_packages)
     selectors = {
         pkg: discover_selectors(pkg, platform="windows") for pkg in packages if focused and pkg not in unfiltered
     }
     allowed = set(packages)
     custom = {(pkg, target) for pkg in packages for target in manifest_custom_harnesses(pkg)}
     jobs, expected, ignored = [], set(), set()
-    runnable = 0
     binaries_by_name = sorted(standard, key=lambda entry: (entry[0], entry[1], entry[2], entry[3].name))
-    for pkg, target, kinds, exe, manifest_dir in binaries_by_name:
-        if pkg not in allowed or ("test" in kinds and (pkg, target) in custom):
-            continue
-        runnable += 1
-        skipped = set(list_libtests(exe, manifest_dir, ignored=True))
-        names = [name for name in list_libtests(exe, manifest_dir) if name not in skipped]
+    selected = [
+        (pkg, target, kinds, exe, manifest_dir)
+        for pkg, target, kinds, exe, manifest_dir in binaries_by_name
+        if pkg in allowed and not ("test" in kinds and (pkg, target) in custom)
+    ]
+    runnable = len(selected)
+    listings = list_binaries_parallel([(exe, manifest_dir) for _, _, _, exe, manifest_dir in selected])
+    for (pkg, target, kinds, exe, manifest_dir), (skipped, names) in zip(selected, listings):
         if pkg in selectors:
             names = [name for name in names if is_selected(selectors[pkg], target, name)]
             skipped = {name for name in skipped if is_selected(selectors[pkg], target, name)}
@@ -2452,13 +2657,14 @@ def linux_build_harnesses(packages, harnesses, unify_packages):
     return [pair for pair in LINUX_HARNESSES if pair[0] in scope]
 
 
-def pack_with_doctests(pack, files, archive, base, flags, packages, root):
+def pack_with_doctests(pack, files, archive, base, flags, packages, root, *, focused=False):
     if not packages:
         print(pack(files, archive, base), end="", flush=True)
         return 0, 0
+    kwargs = {"focused": True} if focused else {}
     with ThreadPoolExecutor(max_workers=1) as pool:
         packed = pool.submit(pack, files, archive, base)
-        counts = run_doctests(flags, packages, root=root)
+        counts = run_doctests(flags, packages, root=root, **kwargs)
         print(packed.result(), end="", flush=True)
         return counts
 
@@ -2468,11 +2674,12 @@ def build_linux_tests(
     out_dir,
     *,
     run_harnesses=False,
+    run_visual=False,
     root=REPO,
     unify_packages=None,
     prune_stale=False,
 ):
-    harnesses = [pair for pair in LINUX_HARNESSES if run_harnesses and pair[0] in packages]
+    harnesses = linux_harnesses(packages, run_harnesses=run_harnesses, run_visual=run_visual)
     allowed = set(packages)
     build_harnesses = linux_build_harnesses(packages, harnesses, unify_packages)
     pkg_flags = package_flags(allowed | set(unify_packages or ()), build_harnesses)
@@ -2548,6 +2755,7 @@ def run_linux(
     output,
     *,
     run_harnesses=False,
+    run_visual=False,
     shard=(1, 1),
     unify_packages=None,
     prune_stale=False,
@@ -2555,7 +2763,7 @@ def run_linux(
 ):
     index, count = shard
     first, last = index == 1, index == count
-    harnesses = [pair for pair in LINUX_HARNESSES if run_harnesses and pair[0] in packages]
+    harnesses = linux_harnesses(packages, run_harnesses=run_harnesses, run_visual=run_visual)
     partition = f"count:{index}/{count}" if count > 1 else None
     if archive is not None:
         executables, standard, counted = load_linux_tests(archive, packages, harnesses)
@@ -2713,7 +2921,7 @@ def linux_staging(out_dir, target_base, allowed):
     if not strip_bin:
         yield None, pack_linux_tests
         return
-    with tempfile.TemporaryDirectory(prefix="gpui-stage-", dir=out_dir) as tmp, ThreadPoolExecutor(max_workers=2) as pool:
+    with tempfile.TemporaryDirectory(prefix="gpui-stage-", dir=out_dir) as tmp, ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
         stage = Path(tmp)
         pending = {}
 
@@ -2900,7 +3108,7 @@ def focused_selectors(packages, platform, native, *, root=REPO):
 def build_focused_windows_tests(packages, harnesses, *, unify_packages=(), portable_packages=(), root=REPO, **options):
     workspace = workspace_packages()
     manifest_names = workspace_manifest_names(workspace)
-    selectors = focused_selectors(packages, "windows", {"gpui_windows", *portable_packages}, root=root)
+    selectors = focused_selectors(packages, "windows", WINDOWS_ONLY_TEST_CRATES | set(portable_packages), root=root)
     standard = []
     executables = {}
     allowed = set(packages)
@@ -2917,7 +3125,8 @@ def build_focused_windows_tests(packages, harnesses, *, unify_packages=(), porta
         if not targets or "--lib" in targets:
             library_packages.update(batch)
         built, entries = build_all_tests(
-            flags, list(cargo_harnesses.values()), target_flags=targets, manifest_names=manifest_names, **options,
+            flags, list(cargo_harnesses.values()), target_flags=targets, manifest_names=manifest_names,
+            focused=not portable_packages, **options,
         )
         for pair, cargo_pair in cargo_harnesses.items():
             exe, folder = built[cargo_pair]
@@ -2949,7 +3158,7 @@ def windows_test_scope(packages, run_harnesses, portable_packages, root=REPO):
 
 
 def portable_windows_tests(standard, packages, root):
-    selectors = focused_selectors(packages, "windows", {"gpui_windows"}, root=root)
+    selectors = focused_selectors(packages, "windows", WINDOWS_ONLY_TEST_CRATES, root=root)
     return {
         exe for pkg, target, _, exe, _ in standard
         if pkg in selectors and not focused_target(selectors[pkg], target)
@@ -3001,7 +3210,10 @@ def build_windows_tests(
     files = runtime_files(runtime | {exe for exe, _ in executables.values()} | {entry[3] for entry in standard})
     out_dir.mkdir(parents=True, exist_ok=True)
     archive = out_dir / WINDOWS_TESTS_ARCHIVE
-    doctests = pack_with_doctests(pack_windows_tests, files, archive, root, pkg_flags, doc_packages, root)
+    doctests = pack_with_doctests(
+        pack_windows_tests, files, archive, root, pkg_flags, doc_packages, root,
+        focused=focused and not portable_packages,
+    )
     if prune_stale:
         active.update(path for path in files if path.suffix == ".exe")
         focused_packages = set(runtime_pkgs) if focused else set()
@@ -3016,7 +3228,7 @@ def build_windows_tests(
             focused_packages.update(portable)
         prune_stale_artifacts(
             active, [target_root(root) / "debug"], focused_packages=focused_packages,
-            full_windows=full_windows and run_harnesses == "focused", test_cache=True,
+            complete_graph=full_windows and run_harnesses == "focused", test_cache=True,
         )
         try:
             prune_compiler_outputs(target_root(root) / "debug", test_artifacts=active)
@@ -3118,7 +3330,11 @@ def run_windows(packages, output, *, run_harnesses=False, shard=(1, 1), archive=
         else:
             pkg_flags = package_flags(packages, harnesses)
             executables, standard = build_all_tests(pkg_flags, harnesses)
-        doctests = lambda: run_doctests(pkg_flags, doc_packages)
+        doctests = (
+            (lambda: run_doctests(pkg_flags, doc_packages, focused=True))
+            if focused and not portable_packages
+            else (lambda: run_doctests(pkg_flags, doc_packages))
+        )
     else:
         executables, standard, counted = load_windows_tests(
             archive, packages, harnesses, require_doctests=bool(doc_packages), portable_packages=portable_packages,
@@ -3238,7 +3454,7 @@ def split_macos_harnesses(harnesses):
 def headless_lanes(executables, headless, **options):
     lanes = []
     for pair in headless:
-        if pair == ("ardia-ui", "scale") and "ARDIA_SCALE_SESSION_DIR" not in os.environ:
+        if pair == MACOS_RENDERER_FREE_SCALE and "ARDIA_SCALE_SESSION_DIR" not in os.environ:
             lanes += [
                 [harness_job(executables, pair, env_extra={"ARDIA_SCALE_PART": part}, **options)]
                 for part in MACOS_SCALE_PARTS
@@ -3297,18 +3513,26 @@ def build_macos_tests(packages, harnesses, all_tests, unify_packages, active, st
     return executables, standard, selectors
 
 
+def can_overlap_attached(job, kinds):
+    if kinds in (("lib",), ("bin",)) and (job.package, job.target) in MACOS_ATTACHED_COMPATIBLE_TARGETS:
+        return True
+    return all(job.identity(name).startswith(MACOS_ATTACHED_COMPATIBLE_MODULES) for name in job.names)
+
+
 class MacosTests:
-    def __init__(self, pool, listing, workers, packages, targets):
+    def __init__(self, pool, listing, workers, native, packages, targets, *, filter_inventory=False):
+        self.native = native
         self.pool = pool
         self.listing = listing
         self.workers = workers
         self.packages = packages
         self.targets = targets
+        self.filter_inventory = filter_inventory
         self.cancelled = threading.Event()
         self.errors = []
         self.executables = {}
         self.attached = None
-        self.deferred = []
+        self.deferred = [] if MACOS_ATTACHED_HARNESSES.intersection(targets) else None
         self.lanes = {}
         self.visual = {}
         self.selectors = None
@@ -3336,11 +3560,24 @@ class MacosTests:
 
     def run_attached(self, pair):
         wait_for_ffmpeg(self.cancelled)
-        return run_harness_binary(*self.executables[pair], capture_output=True, cancelled=self.cancelled)
+        output = run_harness_binary(*self.executables[pair], capture_output=True, cancelled=self.cancelled)
+        self.listing.submit(self.run, self.release_deferred).result()
+        return output
+
+    def release_deferred(self):
+        pending, self.deferred = self.deferred, None
+        for task, *args in pending:
+            task(*args)
+
+    def enqueue(self, jobs):
+        if jobs:
+            self.queue.add(jobs)
+            self.early.extend(self.workers.submit(self.run, self.queue.work) for _ in range(min(2, len(jobs))))
 
     def start(self, pair, executable, kinds):
-        if self.attached:
-            self.attached.result()
+        if self.deferred is not None and "test" in kinds and pair in self.targets and pair != MACOS_RENDERER_FREE_SCALE:
+            self.deferred.append((self.start, pair, executable, kinds))
+            return
         if "test" in kinds and pair in self.targets and pair in MACOS_HEADLESS_HARNESSES:
             for lane in headless_lanes(self.executables, [pair], cancelled=self.cancelled):
                 self.visual.setdefault(pair, []).append((lane, self.pool.submit(self.run, run_lane, lane)))
@@ -3353,12 +3590,23 @@ class MacosTests:
         else:
             entry = (*pair, kinds, *executable)
             result = macos_libtest_jobs(
-                [entry], [pair[0]], focused=self.selectors is not None, selectors=self.selectors, cancelled=self.cancelled,
+                [entry],
+                [pair[0]],
+                focused=self.selectors is not None,
+                selectors=self.selectors,
+                cancelled=self.cancelled,
+                filter_inventory=self.filter_inventory,
             )
             jobs = result[0]
-            if jobs:
-                self.queue.add(jobs)
-                self.early.extend(self.workers.submit(self.run, self.queue.work) for _ in range(min(2, len(jobs))))
+            if self.deferred is None:
+                self.enqueue(jobs)
+            else:
+                ready, blocked = [], []
+                for job in jobs:
+                    (ready if can_overlap_attached(job, kinds) else blocked).append(job)
+                self.enqueue(ready)
+                if blocked:
+                    self.deferred.append((self.enqueue, blocked))
             return result
 
     def linked(self, pair, executable, kinds=("test",)):
@@ -3370,21 +3618,12 @@ class MacosTests:
                 return
             self.executables[pair] = executable
             if pair in MACOS_ATTACHED_HARNESSES:
-                self.attached = self.pool.submit(self.run, self.run_attached, pair)
-                for task in self.deferred:
-                    self.schedule(*task)
-                self.deferred.clear()
+                self.attached = self.native.submit(self.run, self.run_attached, pair)
                 return
             if pair != MACOS_APP_HARNESS and pair not in MACOS_HEADLESS_HARNESSES:
                 return
         elif pair[0] not in self.packages:
             return
-        if MACOS_ATTACHED_HARNESSES.intersection(self.targets) and not self.attached:
-            self.deferred.append((pair, executable, kinds))
-        else:
-            self.schedule(pair, executable, kinds)
-
-    def schedule(self, pair, executable, kinds):
         key = (*pair, kinds)
         if self.binaries.setdefault(key, executable) != executable:
             raise ValueError(f"conflicting test binaries for {key}")
@@ -3397,7 +3636,15 @@ class MacosTests:
         if self.errors:
             raise self.errors[0]
         remaining = [entry for entry in standard if entry not in self.listed]
-        jobs, expected, ignored = macos_libtest_jobs(remaining, packages, focused=not all_tests, selectors=selectors)
+        jobs, expected, ignored = macos_libtest_jobs(
+            remaining,
+            packages,
+            focused=not all_tests,
+            selectors=selectors,
+            filter_inventory=self.filter_inventory,
+        )
+        if self.attached:
+            print(self.attached.result(), end="", flush=True)
         if self.early:
             self.queue.add(jobs)
         for result in results:
@@ -3431,14 +3678,29 @@ class MacosTests:
         return jobs
 
 
-def run_macos(packages, output, *, run_visual=False, run_attached=False, **options):
+def macos_prune_packages(packages, targets, *, all_tests=False):
+    if all_tests:
+        return set(packages)
+    target_set = set(targets)
+    prunable = set(packages)
+    if "ardia-ui" in prunable and not all(("ardia-ui", name) in target_set for name in MACOS_HARNESSES["ardia-ui"]):
+        prunable.discard("ardia-ui")
+    if "gpui_platform" in prunable and not MACOS_ATTACHED_HARNESSES.issubset(target_set):
+        prunable.discard("gpui_platform")
+    return prunable
+
+
+def run_macos(packages, output, *, run_visual=False, run_attached=False, all_tests=False, focused_only=False, **options):
+    if all_tests and focused_only:
+        raise ValueError("macos: --all-tests and --focused-only cannot both be set")
     targets = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     cpus = os.cpu_count() or 4
     with ThreadPoolExecutor(max_workers=min(3, max(1, cpus // 2))) as pool, \
-            ThreadPoolExecutor(max_workers=min(2, cpus)) as workers, ThreadPoolExecutor(max_workers=1) as listing:
-        streaming = MacosTests(pool, listing, workers, packages, targets)
+            ThreadPoolExecutor(max_workers=min(2, cpus)) as workers, ThreadPoolExecutor(max_workers=1) as listing, \
+            ThreadPoolExecutor(max_workers=1) as native:
+        streaming = MacosTests(pool, listing, workers, native, packages, targets, filter_inventory=focused_only)
         try:
-            run_macos_tests(packages, output, streaming, **options)
+            run_macos_tests(packages, output, streaming, all_tests=all_tests, **options)
         except BaseException:
             streaming.cancelled.set()
             stop_active_processes()
@@ -3481,6 +3743,9 @@ def run_macos_tests(
         finish_clippy(start_clippy(packages, clippy_target_dir))
     if streaming.errors:
         raise streaming.errors[0]
+    if streaming.listed and not streaming.attached:
+        for pair in MACOS_ATTACHED_HARNESSES.intersection(targets):
+            streaming.linked(pair, executables[pair])
     jobs, expected, ignored = streaming.inventory(standard, packages, all_tests, selectors)
     selected = {job.identity(name) for job in jobs for name in job.names}
 
@@ -3489,8 +3754,6 @@ def run_macos_tests(
         expected.add(f"{package}/{target}/@harness")
 
     headless, own_lane, serial, attached = split_macos_harnesses(harnesses)
-    if streaming.attached:
-        print(streaming.attached.result(), end="", flush=True)
 
     clippy_crates = planner_cfg_helpers().macos_clippy_crates(packages) if macos_clippy and clippy_target_dir is None else []
     macos_linting = None
@@ -3538,7 +3801,9 @@ def run_macos_tests(
                         raise
 
     if prune_stale:
-        prune_stale_artifacts(active, focused_packages=set(packages) if all_tests else set(), test_cache=True)
+        prune_stale_artifacts(
+            active, focused_packages=macos_prune_packages(packages, targets, all_tests=all_tests), test_cache=True,
+        )
         try:
             prune_compiler_outputs(target_root() / "debug", test_artifacts=active, macos=True)
         except OSError as error:
@@ -3615,7 +3880,13 @@ def main():
     subparsers.add_parser("prune-lint")
     sticky_cmd = subparsers.add_parser("prune-sticky")
     sticky_cmd.add_argument("root", type=Path)
+    sticky_cmd.add_argument("--package-messages", type=Path, nargs=2, default=(), metavar=("APP", "VERIFY"))
 
+    subparsers.add_parser("prune-bundle").add_argument("messages", type=Path)
+    release_cmd = subparsers.add_parser("prune-release")
+    release_cmd.add_argument("messages", type=Path)
+    release_cmd.add_argument("target_dir", type=Path)
+    release_cmd.add_argument("profile")
     package_cmd = subparsers.add_parser("prune-package")
     package_cmd.add_argument("messages", type=Path)
     package_cmd.add_argument("target", choices=("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"))
@@ -3625,6 +3896,7 @@ def main():
     linux_cmd.add_argument("report", type=Path)
     linux_cmd.add_argument("--crates", required=True)
     linux_cmd.add_argument("--harnesses", action="store_true")
+    linux_cmd.add_argument("--visual", action="store_true")
     linux_cmd.add_argument("--shard", type=parse_shard, default=(1, 1))
     linux_cmd.add_argument("--unify-crates", default="")
     linux_cmd.add_argument("--prune-stale-executables", action="store_true")
@@ -3634,6 +3906,7 @@ def main():
     linux_build_cmd.add_argument("out_dir", type=Path)
     linux_build_cmd.add_argument("--crates", required=True)
     linux_build_cmd.add_argument("--harnesses", action="store_true")
+    linux_build_cmd.add_argument("--visual", action="store_true")
     linux_build_cmd.add_argument("--unify-crates", default="")
     linux_build_cmd.add_argument("--prune-stale-executables", action="store_true")
 
@@ -3662,7 +3935,9 @@ def main():
     macos_cmd = subparsers.add_parser("macos")
     macos_cmd.add_argument("report", type=Path)
     macos_cmd.add_argument("--crates", required=True)
-    macos_cmd.add_argument("--all-tests", action="store_true")
+    macos_mode = macos_cmd.add_mutually_exclusive_group()
+    macos_mode.add_argument("--all-tests", action="store_true")
+    macos_mode.add_argument("--focused-only", action="store_true")
     macos_cmd.add_argument("--visual", action="store_true")
     macos_cmd.add_argument("--attached", action="store_true")
     macos_cmd.add_argument("--clippy-target-dir", type=Path)
@@ -3688,8 +3963,13 @@ def main():
 def dispatch(args):
     if args.command == "prune-lint":
         prune_stale_artifacts(set(), cutoff=time.time() - 86400)
+        stage_clippy_incremental()
     elif args.command == "prune-sticky":
-        prune_sticky(args.root)
+        prune_sticky(args.root, package_messages=args.package_messages)
+    elif args.command == "prune-bundle":
+        prune_bundle(args.messages)
+    elif args.command == "prune-release":
+        prune_release(args.messages, args.target_dir, args.profile)
     elif args.command == "prune-package":
         prune_package(args.messages, args.target, args.profile)
     elif args.command == "linux":
@@ -3697,6 +3977,7 @@ def dispatch(args):
             [c for c in args.crates.split(",") if c],
             args.report.resolve(),
             run_harnesses=args.harnesses,
+            run_visual=args.visual,
             shard=args.shard,
             unify_packages=[c for c in args.unify_crates.split(",") if c] or None,
             prune_stale=args.prune_stale_executables,
@@ -3707,6 +3988,7 @@ def dispatch(args):
             [c for c in args.crates.split(",") if c],
             args.out_dir.resolve(),
             run_harnesses=args.harnesses,
+            run_visual=args.visual,
             unify_packages=[c for c in args.unify_crates.split(",") if c] or None,
             prune_stale=args.prune_stale_executables,
         )
@@ -3741,6 +4023,7 @@ def dispatch(args):
             [c for c in args.crates.split(",") if c],
             args.report.resolve(),
             all_tests=args.all_tests,
+            focused_only=args.focused_only,
             run_visual=args.visual,
             run_attached=args.attached,
             clippy_target_dir=args.clippy_target_dir.resolve() if args.clippy_target_dir else None,

@@ -141,7 +141,7 @@ fn displays() -> (u32, f64) {
     (count, scale)
 }
 
-pub(crate) fn cpu_and_wakeups() -> Option<(f64, f64)> {
+pub(crate) fn wakeups() -> Option<u64> {
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     let read = unsafe {
         libc::proc_pid_rusage(
@@ -150,38 +150,21 @@ pub(crate) fn cpu_and_wakeups() -> Option<(f64, f64)> {
             (&mut info as *mut libc::rusage_info_v4).cast(),
         )
     };
-    if read == 0 {
-        let (numer, denom) = timebase();
-        if denom == 0 {
-            return None;
-        }
-        let ticks = (info.ri_user_time + info.ri_system_time) as f64;
-        let cpu_ms = ticks * f64::from(numer) / f64::from(denom) / 1_000_000.0;
-        let wakeups = (info.ri_pkg_idle_wkups + info.ri_interrupt_wkups) as f64;
-        return Some((cpu_ms, wakeups));
-    }
-    None
-}
-
-#[allow(deprecated)]
-fn timebase() -> (u32, u32) {
-    let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
-    unsafe { libc::mach_timebase_info(&mut timebase) };
-    (timebase.numer, timebase.denom)
+    (read == 0).then(|| {
+        info.ri_pkg_idle_wkups
+            .saturating_add(info.ri_interrupt_wkups)
+    })
 }
 
 #[test]
-fn freeze_and_suggest_mappings_match_the_old_tables() {
-    use crate::telemetry_events::{suggest_outcome, tabs_floor};
+fn freeze_mappings_match_the_old_tables() {
+    use crate::telemetry_events::tabs_floor;
 
     assert_eq!(tabs_floor(0), 0);
     assert_eq!(tabs_floor(24), 10);
     assert_eq!(tabs_floor(2000), 1000);
     assert_eq!(thermal_label(2), Some("serious"));
     assert_eq!(thermal_label(9), None);
-    assert_eq!(suggest_outcome(200, false), 0);
-    assert_eq!(suggest_outcome(429, true), 1);
-    assert_eq!(suggest_outcome(500, false), 2);
     assert!(running_image_uuid().is_some_and(|id| id.len() == 36));
 }
 
