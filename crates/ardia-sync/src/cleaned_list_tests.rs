@@ -143,7 +143,11 @@ fn empty_recently_cleaned(store: &BrowserStore) {
 }
 
 fn listed(m: &Mac, tab: &TabId) -> bool {
-    let doc = m.engine.doc.lock();
+    lists(&m.engine, tab)
+}
+
+fn lists(engine: &SyncEngine, tab: &TabId) -> bool {
+    let doc = engine.doc.lock();
     let list = doc.extra.get(LIST).map(Value::to_string);
     list.is_some_and(|list| list.contains(&format!("\"{tab}\"")))
 }
@@ -226,13 +230,20 @@ fn a_profile_renamed_while_sync_was_off_keeps_its_cleaned_tab_away() {
     assert_eq!(sync_id_of(&pair.here, &work), first, "its old data again");
 }
 
-fn bring_back_and_close_the_window(store: &BrowserStore) {
-    let state = store.snapshot();
-    let id = state.closed.cleaned_tabs[0].id.clone();
-    let window = state.window_order[0].clone();
+fn bring_back(store: &BrowserStore) {
+    let id = store.snapshot().closed.cleaned_tabs[0].id.clone();
     let restore = Action::RestoreClosed { id, window: None };
     store.dispatch(restore).unwrap();
+}
+
+fn close_the_window(store: &BrowserStore) {
+    let window = store.snapshot().window_order[0].clone();
     store.dispatch(Action::CloseWindow { window }).unwrap();
+}
+
+fn bring_back_and_close_the_window(store: &BrowserStore) {
+    bring_back(store);
+    close_the_window(store);
 }
 
 #[test]
@@ -814,6 +825,17 @@ fn noting_what_is_already_known_saves_nothing_and_warns_about_nothing() {
     assert!(head() == before, "it saved");
 }
 
+fn park(store: &BrowserStore, tab: &TabId) {
+    let mut next = (*store.snapshot()).clone();
+    let mut pin = json!(next.closed.cleaned_tabs[0].tab);
+    pin["id"] = json!(tab.as_str());
+    let pins = json!({ "tabs": [pin], "groups": [] });
+    let pins = serde_json::from_value(pins).unwrap();
+    let saved = Arc::make_mut(&mut next.persisted);
+    saved.parked_pins.insert(default_profile(), pins);
+    store.replace(next);
+}
+
 fn listed_at_a_locked_launch(change: impl FnOnce(&UpdateLaunch)) -> bool {
     let after = first_launch_after_the_update(0);
     change(&after);
@@ -841,16 +863,94 @@ fn a_tab_open_or_parked_at_launch_is_not_noted_from_an_older_entry() {
     });
     assert!(!open_again, "its tab is open");
     let parked = listed_at_a_locked_launch(|after| {
-        let mut next = (*after.store.snapshot()).clone();
-        let mut pin = json!(next.closed.cleaned_tabs[0].tab);
-        pin["id"] = json!(after.tab.as_str());
-        let pins = json!({ "tabs": [pin], "groups": [] });
-        let pins = serde_json::from_value(pins).unwrap();
-        let saved = Arc::make_mut(&mut next.persisted);
-        saved.parked_pins.insert(default_profile(), pins);
-        after.store.replace(next);
+        park(&after.store, &after.tab);
     });
     assert!(!parked, "its pin is parked");
+}
+
+fn opens_again_after(
+    locked: bool,
+    back: impl FnOnce(&BrowserStore, &TabId),
+    gone_again: impl FnOnce(&BrowserStore),
+) {
+    let pair = Pair::new();
+    let tab = pair.open_everywhere();
+    clean(&pair.here.store, &tab);
+    pair.settle();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    pair.here.engine.shutdown_by(deadline);
+    let data = pair.here.data.path();
+    if locked {
+        lose_the_key(data);
+    }
+    let store = launched_later(&pair.here.store, 0, "next-launch");
+    let again = open_engine(data, store.clone(), &pair.here.name);
+    let state = again.published().status.state;
+    assert_eq!(state == SyncState::Locked, locked);
+    back(&store, &tab);
+    assert!(lists(&again, &tab), "the watcher hasn't started yet");
+    again.schedule.lock().due = None;
+    again.drop_open_cleaned_tabs();
+    assert!(!lists(&again, &tab), "it is here again");
+    assert!(again.schedule.lock().due.is_some(), "a sync is asked for");
+    gone_again(&store);
+    if locked {
+        let path = pstr(pair.folder.path());
+        again.enter_phrase(&path, &pair.words).unwrap();
+    }
+    for _ in 0..4 {
+        pair.there.cycles(1);
+        again.run_cycle_now(false, false);
+    }
+    assert!(holds(&pair.there, &tab), "still open there");
+    assert!(open_in(&store, &tab), "it opens here again");
+}
+
+fn close_and_open_a_new_window(store: &BrowserStore) {
+    close_the_window(store);
+    open_win(store, &default_profile(), Some("file:///home.html"));
+}
+
+#[test]
+fn a_tab_restored_before_the_watcher_started_leaves_the_list() {
+    opens_again_after(
+        false,
+        |store, _| bring_back(store),
+        close_and_open_a_new_window,
+    );
+}
+
+#[test]
+fn a_tab_restored_before_the_watcher_started_while_locked_leaves_the_list() {
+    opens_again_after(
+        true,
+        |store, _| bring_back(store),
+        close_and_open_a_new_window,
+    );
+}
+
+#[test]
+fn a_pin_parked_before_the_watcher_started_leaves_the_list() {
+    let unpark = |store: &BrowserStore| {
+        let mut next = (*store.snapshot()).clone();
+        Arc::make_mut(&mut next.persisted).parked_pins.clear();
+        Arc::make_mut(&mut next.closed).cleaned_tabs.clear();
+        store.replace(next);
+    };
+    opens_again_after(false, park, unpark);
+}
+
+#[test]
+fn a_cleaned_tab_that_is_not_open_stays_listed_when_the_watcher_starts() {
+    let pair = Pair::new();
+    let tab = pair.open_everywhere();
+    clean(&pair.here.store, &tab);
+    pair.settle();
+    pair.here.engine.schedule.lock().due = None;
+    pair.here.engine.drop_open_cleaned_tabs();
+    assert!(listed(&pair.here, &tab));
+    let due = pair.here.engine.schedule.lock().due;
+    assert_eq!(due, None, "nothing changed, so nothing is scheduled");
 }
 
 #[test]

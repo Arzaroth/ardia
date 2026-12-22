@@ -771,64 +771,112 @@ mod deferred_choice_tests {
         assert!(watch.watched().is_none());
     }
 
+    struct CleanedTab {
+        store: Arc<ardia_state::BrowserStore>,
+        engine: Arc<SyncEngine>,
+        app: Arc<AppCoordinator>,
+        window: ardia_state::WindowId,
+        tab: ardia_state::TabId,
+        _data: tempfile::TempDir,
+        _scope: crate::control_scope::Entered,
+    }
+
+    impl CleanedTab {
+        fn with_sync_off(name: &str) -> CleanedTab {
+            use ardia_state::{Action, NewTab};
+
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let data = tempfile::tempdir().unwrap();
+            let ids = IdGen::with_launch(name);
+            let store = Arc::new(crate::test_fixtures::fresh_store(ids));
+            let engine = SyncEngine::with_parts(
+                data.path(),
+                true,
+                store.clone(),
+                None,
+                Box::new(FileKeyStore::new(data.path())),
+                Arc::new(ardia_sync::vault::PlainFolders),
+                name.into(),
+                Default::default(),
+            );
+            engine.prepare();
+            let app = AppCoordinator::new(
+                store.clone(),
+                Arc::new(ardia_engine::MockBrowserEngine::started()),
+                crate::CoordinatorConfig::default(),
+            );
+            let open = Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://home.test/".into()),
+                frame: None,
+            };
+            let window = store.dispatch(open).unwrap().window.unwrap();
+            let tab = NewTab {
+                url: Some("https://cleaned.test/".into()),
+                background: true,
+                ..NewTab::default()
+            };
+            let into = window.clone();
+            let opened = store.dispatch(Action::NewTab { window: into, tab });
+            let tab = opened.unwrap().tab.unwrap();
+            let profile = store.snapshot().tabs[&tab].profile_id.to_string();
+            let tabs = vec![tab.clone()];
+            store.dispatch(Action::CleanUpTabs { tabs }).unwrap();
+            let list = serde_json::json!({ profile: { tab.as_str(): 7 } });
+            engine.edit_doc(|doc, _| {
+                doc.extra.insert("tabsCleaned".into(), list);
+                true
+            });
+            assert!(!engine.enabled());
+            CleanedTab {
+                _scope,
+                _data: data,
+                store,
+                engine,
+                app,
+                window,
+                tab,
+            }
+        }
+
+        fn restore(&self) {
+            let id = self.store.snapshot().closed.cleaned_tabs[0].id.clone();
+            let restore = ardia_state::Action::RestoreClosed { id, window: None };
+            self.store.dispatch(restore).unwrap();
+        }
+
+        fn listed(&self) -> bool {
+            let mut listed = false;
+            self.engine.edit_doc(|doc, _| {
+                let list = doc.extra["tabsCleaned"].to_string();
+                listed = list.contains(&format!("\"{}\"", self.tab));
+                false
+            });
+            listed
+        }
+    }
+
     #[test]
     fn the_store_watcher_hears_an_undo_while_sync_is_off() {
-        use ardia_state::{Action, NewTab};
+        let cleaned = CleanedTab::with_sync_off("undo-off");
+        watch_store(&cleaned.app, &cleaned.engine);
+        assert!(cleaned.listed());
+        cleaned.restore();
+        assert!(!cleaned.listed(), "Undo counts while sync is off");
+    }
 
-        let _scope = crate::control_scope::ControlScope::isolated();
-        let data = tempfile::tempdir().unwrap();
-        let ids = IdGen::with_launch("undo-off");
-        let store = Arc::new(crate::test_fixtures::fresh_store(ids));
-        let engine = SyncEngine::with_parts(
-            data.path(),
-            true,
-            store.clone(),
-            None,
-            Box::new(FileKeyStore::new(data.path())),
-            Arc::new(ardia_sync::vault::PlainFolders),
-            "undo-off".into(),
-            Default::default(),
-        );
-        engine.prepare();
-        let app = AppCoordinator::new(
-            store.clone(),
-            Arc::new(ardia_engine::MockBrowserEngine::started()),
-            crate::CoordinatorConfig::default(),
-        );
-        watch_store(&app, &engine);
-        let open = Action::OpenWindow {
-            kind: ardia_state::windows::WindowKind::Main,
-            profile: None,
-            url: Some("https://home.test/".into()),
-            frame: None,
-        };
-        let window = store.dispatch(open).unwrap().window.unwrap();
-        let tab = NewTab {
-            url: Some("https://cleaned.test/".into()),
-            background: true,
-            ..NewTab::default()
-        };
-        let opened = store.dispatch(Action::NewTab { window, tab }).unwrap();
-        let tab = opened.tab.unwrap();
-        let profile = store.snapshot().tabs[&tab].profile_id.to_string();
-        let tabs = vec![tab.clone()];
-        store.dispatch(Action::CleanUpTabs { tabs }).unwrap();
-        let list = serde_json::json!({ profile: { tab.as_str(): 7 } });
-        engine.edit_doc(|doc, _| {
-            doc.extra.insert("tabsCleaned".into(), list);
-            true
-        });
-        assert!(!engine.enabled());
-        let id = store.snapshot().closed.cleaned_tabs[0].id.clone();
-        let restore = Action::RestoreClosed { id, window: None };
-        store.dispatch(restore).unwrap();
-        let mut listed = true;
-        engine.edit_doc(|doc, _| {
-            let list = doc.extra["tabsCleaned"].to_string();
-            listed = list.contains(&format!("\"{tab}\""));
-            false
-        });
-        assert!(!listed, "Undo counts while sync is off");
+    #[test]
+    fn the_store_watcher_takes_a_tab_restored_before_it_started_off_the_list() {
+        let cleaned = CleanedTab::with_sync_off("restored-early");
+        cleaned.restore();
+        assert!(cleaned.listed(), "nobody was listening yet");
+        watch_store(&cleaned.app, &cleaned.engine);
+        assert!(!cleaned.listed(), "its tab is open");
+        let window = cleaned.window.clone();
+        let close = ardia_state::Action::CloseWindow { window };
+        cleaned.store.dispatch(close).unwrap();
+        assert!(!cleaned.listed(), "closing the window doesn't list it");
     }
 
     #[test]
