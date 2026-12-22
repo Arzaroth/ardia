@@ -267,8 +267,6 @@ fn with_the_setting_off_only_an_extension_popup_joins_a_pinned_little_ardia(
     let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let desk = Desk::open(cx);
     desk.app
-        .register_gpui_window(desk.little.clone(), desk.handle);
-    desk.app
         .dispatch_action(Action::UpdateSettings {
             patch: SettingsPatch::new().set("littleArdiaStaysOnTop", false),
             from_sync: false,
@@ -289,6 +287,8 @@ fn with_the_setting_off_only_an_extension_popup_joins_a_pinned_little_ardia(
         !kept_on_top(next, cx),
         "a new Little Ardia opens as a normal window even while another is pinned"
     );
+    cx.update(|cx| popup.update(cx, |_, window, _| window.remove_window()))
+        .expect("the popup closes");
     assert_eq!(toggle(&desk, cx), Some(false));
     let popup = desk.engine_popup(cx);
     let popup = open_little(&desk.app, &popup, cx);

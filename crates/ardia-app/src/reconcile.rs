@@ -2984,6 +2984,7 @@ impl AppCoordinator {
         let mut bridge = self.bridge.lock();
         bridge.app_windows.remove(window);
         bridge.engine_made.remove(window);
+        bridge.opening_extension_popups.remove(window);
         bridge.toolbar_snapshots.remove(window);
         bridge.snapshots_pending.remove(window);
         bridge.pin_dialogs.remove(window);
