@@ -7,8 +7,8 @@ HELP='Crashes a published Linux Ardia for real and checks that each crash become
   ssh <machine> "sudo bash -s -- --version 0.2.53-nightly.5" < scripts/linux/crash-report-test.sh
 
 Works on a bare Ubuntu 22.04 or later (x64 or arm64): installs what it needs, downloads the release, checks its sha256
-and runs every case at once under Xvfb. The app runs as a throwaway user in a network namespace that has only a loopback
-address, so nothing can reach the real collector. It gets a local receiver instead. Without that namespace it refuses to run.
+and runs every case at once under Xvfb. The app runs as a throwaway user, with its own unlocked
+keyring, in a network namespace that has only a loopback address, so nothing can reach the real collector. It gets a local receiver instead. Without that namespace it refuses to run.
 
   --version V    the release to test                  --app DIR      test an unpacked build instead of downloading
   --out DIR      where the results go (default ./crash-report-results)
@@ -31,7 +31,7 @@ install_packages() {
   local wanted=() name
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
   apt-get update -qq
-  for name in ca-certificates curl xz-utils python3 iproute2 util-linux xvfb xauth dbus dbus-x11 procps \
+  for name in ca-certificates curl xz-utils python3 iproute2 util-linux xvfb xauth dbus dbus-x11 gnome-keyring procps \
     libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri libegl1 fonts-dejavu-core libnss3 libnspr4 libatk1.0-0t64 \
     libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdbus-1-3 libx11-6 libx11-xcb1 libxcb1 libxcb-xinput0 \
     libxcb-xkb1 libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxinerama1 libxrandr2 libxtst6 \
@@ -150,6 +150,13 @@ for number, (method, params) in enumerate([("hello", {"protocol": 4}), ("new_tab
         sys.exit(1)
 """
 
+UNLOCKED = """
+if command -v gnome-keyring-daemon >/dev/null; then
+  printf throwaway | gnome-keyring-daemon --unlock --components=secrets >/dev/null || exit 70
+fi
+exec "$@"
+"""
+
 
 class Blocked(Exception):
     pass
@@ -197,7 +204,7 @@ class Names:
 class Receiver:
     def __init__(self):
         self.token = "crashpage" + secrets.token_hex(8)
-        self.events, self.bodies, self.pages, self.unread = [], [], 0, 0
+        self.events, self.bodies, self.asked, self.shown, self.unread = [], [], 0, 0, 0
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -209,8 +216,8 @@ class Receiver:
                 self.wfile.write(body)
 
             def do_GET(self):
-                if self.path == f"/{outer.token}/shown":
-                    outer.pages += 1
+                outer.asked += self.path == f"/{outer.token}"
+                outer.shown += self.path == f"/{outer.token}/shown"
                 self.answer(f"<title>title{outer.token}</title><img src='/{outer.token}/shown'>".encode(), "text/html")
 
             def do_POST(self):
@@ -266,7 +273,7 @@ class App:
             "XDG_CACHE_HOME": f"{lab.home}/cache", "XDG_SESSION_TYPE": "x11", "DISPLAY": lab.display, "ARDIA_BACKGROUND": "1",
             "ARDIA_DATA_DIR": folder, "ARDIA_TEST_TELEMETRY_ENDPOINT": f"http://127.0.0.1:{lab.receiver.port}/otel/v1/logs",
         }
-        command = ["dbus-run-session", "--", options.launcher, "--no-onboarding", "--ozone-platform=x11"]
+        command = ["dbus-run-session", "--", "bash", "-c", UNLOCKED, "unlocked", options.launcher, "--no-onboarding", "--ozone-platform=x11"]
         self.child = lab.spawn(command, env)
 
     def tree(self):
@@ -380,7 +387,8 @@ class Lab:
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, user=USER.pw_uid, group=USER.pw_gid, extra_groups=[])
             if opened.returncode:
                 raise Blocked("the app refused to open the test page")
-            wait_for(lambda: self.receiver.pages and app.page_processes(), options.patience, "the test page didn't load")
+            wait_for(lambda: self.receiver.asked, options.patience, "the app didn't ask for the test page")
+            wait_for(lambda: self.receiver.shown and app.page_processes(), options.patience, "the test page was sent but didn't load")
         return app
 
     def start_silent(self, path):
