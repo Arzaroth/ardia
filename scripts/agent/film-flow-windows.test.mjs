@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { SCENARIOS, UsageError, buildSessionSeed, checkAppPath, filmSeconds } from "./film-flow-lib.mjs";
-import { FILMING, checkPublishedSum, onHostedRunner, recorderSteps, windowOnDesktop, windowsDeps } from "./film-flow-windows.mjs";
+import { SCENARIOS, UsageError, buildSessionSeed, checkAppPath } from "./film-flow-lib.mjs";
+import { FILMING, checkPublishedSum, onHostedRunner, prepareData, realSteps, windowOnDesktop, windowsDeps } from "./film-flow-windows.mjs";
 
 const recorder = readFileSync(new URL("../windows/film-gpui.ps1", import.meta.url), "utf8");
-const DECIDED = { sharing: false, installId: null, decidedAt: 1 };
-const sideOf = (name, extra = {}) => ({ sessionSeed: buildSessionSeed({ scenario: SCENARIOS[name], mode: "light" }), telemetrySeed: DECIDED, ...extra });
+const realStepsOf = (name) => SCENARIOS[name].actions.filter(({ type }) => type === "rpc").flatMap((action) => realSteps(action) ?? []);
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), "film-windows-"));
@@ -17,57 +18,75 @@ function scratch(t) {
   return dir;
 }
 
-test("a scenario's settings, page and hidden sidebar reach the recorder before it says it is filming", () => {
-  const steps = recorderSteps(sideOf("sidebar-peek-corners"), [], 12.2);
-  const filming = steps.indexOf(`note ${FILMING}`);
-  for (const step of ['setting appearance "light"', "setting cliControl true", "setting pageFrame 5", "open https://example.com/", 'control input {"actions":[{"type":"key","key":"ctrl-s"}]}']) {
-    assert.ok(steps.indexOf(step) >= 0 && steps.indexOf(step) < filming, step);
-  }
-  assert.deepEqual(steps.slice(filming), [`note ${FILMING}`, "wait 13"]);
-  assert.ok(!recorderSteps(sideOf("peek"), [], 5).some((step) => /^(open|control) /.test(step)));
+test("the recorder starts from the scenario's own files, in a window the desktop can hold", (t) => {
+  const [dataDir, data] = [scratch(t), scratch(t)];
+  const session = buildSessionSeed({ scenario: SCENARIOS["sidebar-outer-edge"], mode: "light" });
+  writeFileSync(join(dataDir, "session.json"), JSON.stringify(session));
+  writeFileSync(join(dataDir, "telemetry.json"), '{"sharing":false}');
+  writeFileSync(join(dataDir, "app.log"), "");
+  prepareData({ dataDir }, data);
+  const written = JSON.parse(readFileSync(join(data, "session.json"), "utf8"));
+  assert.deepEqual(written.profiles.default.theme, SCENARIOS["sidebar-outer-edge"].seed.profileTheme);
+  assert.deepEqual(written.windows[0].frame, [8, 8, 1296, 808]);
+  assert.deepEqual({ ...written, windows: [] }, { ...session, windows: [] });
+  assert.equal(readFileSync(join(data, "telemetry.json"), "utf8"), '{"sharing":false}');
+  assert.ok(!existsSync(join(data, "app.log")) && !existsSync(join(data, "release-notes.json")));
 });
 
-test("the recorder knows every step it is sent and still prints what film-flow reads", () => {
-  for (const step of recorderSteps(sideOf("sidebar-peek-corners"), [], 5)) assert.match(recorder, new RegExp(`^ +"${step.split(" ")[0]}" \\{`, "m"));
+test("a Peek is a real Shift-click on the page, and a list scroll is a real mouse wheel", () => {
+  const peek = realStepsOf("peek");
+  assert.deepEqual(peek.slice(0, 3), ["keydown shift", "click page:120,70 left", "keyup shift"]);
+  assert.equal(peek.length, 6);
+  const wheel = realStepsOf("media-marquee");
+  assert.deepEqual([...new Set(wheel)], ["wheel window:130,360 down", "wheel window:130,360 up"]);
+  for (const step of [...peek, ...wheel, `note ${FILMING}`, "wait 2"]) assert.match(recorder, new RegExp(`^ +"${step.split(" ")[0]}" \\{`, "m"));
+  assert.match(recorder, /Write-Host "step done"/);
   assert.match(recorder, /Say "window \$\(\$rect\.Left\),\$\(\$rect\.Top\) to \$\(\$rect\.Right\),\$\(\$rect\.Bottom\) on a \$\(\$screen\.Width\)x\$\(\$screen\.Height\) desktop/);
-  assert.match(recorder, /Say "\$method \$json  ->  \$\(if \(\$reply\.error\)/);
-  assert.match(recorder, /"ardia-film-\$/);
-  assert.match(recorder, /GetTempPath\(\)/);
 });
 
-test("a scenario whose starting state the recorder can't set is refused", () => {
-  assert.throws(() => recorderSteps(sideOf("sidebar-outer-edge"), [], 5), /seeds a theme/);
-  assert.throws(() => recorderSteps(sideOf("peek", { telemetrySeed: { sharing: false } }), [], 5), /telemetry/);
-  assert.throws(() => recorderSteps(sideOf("peek", { seesReleaseNotes: true }), [], 5), /release notes/);
-});
-
-test("a scenario that needs a real pointer is refused instead of filmed doing nothing", () => {
-  const refused = Object.values(SCENARIOS).filter(({ name, actions }) => {
+test("only a swipe is refused, because Windows has none to film", () => {
+  const refused = Object.keys(SCENARIOS).filter((name) => {
     try {
-      recorderSteps(sideOf("sidebar"), actions, 5);
+      realStepsOf(name);
       return false;
     } catch (error) {
-      assert.match(error.message, /film-windows/, name);
+      assert.match(error.message, /no swipe between pages on Windows yet \(#12394\)/, name);
       return true;
     }
   });
-  assert.deepEqual(refused.map(({ name }) => name).sort(), ["media-marquee", "peek", "swipe-history"]);
+  assert.deepEqual(refused, ["swipe-history"]);
+});
+
+test("the recorder refuses a data folder that could be a real profile, and sharing that could leave the machine", { skip: spawnSync("pwsh", ["-v"]).error && "needs pwsh" }, (t) => {
+  const [root, other] = [scratch(t), scratch(t)];
+  const [temp, app] = [join(root, "temp"), join(root, "app")];
+  const made = (path) => (mkdirSync(path, { recursive: true }), path);
+  made(app);
+  writeFileSync(join(root, "plan.json"), "{}");
+  writeFileSync(join(root, "steps.txt"), 'setting appearance "light"\n');
+  const refusal = (data, endpoint = "", runnerTemp = temp) => {
+    const args = ["-NoProfile", "-File", fileURLToPath(new URL("../windows/film-gpui.ps1", import.meta.url)), "-App", app, "-Plan", join(root, "plan.json"), "-Scenario", join(root, "steps.txt"), "-Side", "before", "-Out", join(root, "out"), "-Data", data];
+    const done = spawnSync("pwsh", args, { encoding: "utf8", env: { ...process.env, RUNNER_TEMP: runnerTemp, ARDIA_TEST_TELEMETRY_ENDPOINT: endpoint } });
+    assert.notEqual(done.status, 0);
+    return done.stderr.replace(/\x1b\[[\d;]*m/g, "").replace(/\s*\n[\s|]*/g, " ");
+  };
+  const good = made(join(temp, "good"));
+  writeFileSync(join(good, "session.json"), "{}");
+  const linked = made(join(temp, "linked"));
+  symlinkSync(other, join(linked, "Chromium"), "junction");
+  symlinkSync(other, join(temp, "link"), "junction");
+  for (const data of [other, temp, join(temp, "..", "app"), made(join(temp, "a", "b")), linked, join(temp, "link")]) assert.match(refusal(data), /directly in RUNNER_TEMP/, data);
+  assert.match(refusal(good, "", ""), /directly in RUNNER_TEMP/);
+  assert.match(refusal(good), /put the settings in there/);
+  const sharing = made(join(temp, "sharing"));
+  writeFileSync(join(sharing, "telemetry.json"), '{"sharing":true}');
+  for (const endpoint of ["", "https://ardia.dev/t", "http://127.0.0.1.example.com/", "http://localhost:1@example.com/"]) assert.match(refusal(sharing, endpoint), /must be a local http address/, endpoint);
 });
 
 test("the recording is cropped to the part of Ardia's window that is on the desktop", () => {
   assert.deepEqual(windowOnDesktop("[before] window 8,8 to 1433,829 on a 1440x900 desktop, in front: True"), { x: 16, y: 10, width: 1408, height: 810 });
   assert.deepEqual(windowOnDesktop("window -7,0 to 1447,907 on a 1440x900 desktop"), { x: 1, y: 2, width: 1438, height: 896 });
   assert.throws(() => windowOnDesktop("starting"), /never said where/);
-  const ready = "window 8,8 to 1433,829 on a 1440x900 desktop\n";
-  assert.ok(windowOnDesktop(`${ready}[after] input {"a":1}  ->  {"queued":2}\n`));
-  assert.throws(() => windowOnDesktop(`${ready}[after] input {"a":1}  ->  refused: not here\n`), /refused a step/);
-});
-
-test("the recorder outlasts the scenario it films", () => {
-  for (const scenario of Object.values(SCENARIOS)) {
-    const waits = scenario.actions.reduce((sum, action) => sum + (action.ms ?? 0), 0) / 1000;
-    assert.ok(filmSeconds(scenario.actions) >= waits + 5, scenario.name);
-  }
 });
 
 test("an installer runs only when it matches its published checksum", (t) => {
