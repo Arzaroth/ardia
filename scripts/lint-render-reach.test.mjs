@@ -75,9 +75,9 @@ test("blind spot: calls into other crates are followed, through re-exports and p
   finds({
     [`crates/${"ardia-fs"}/src/lib.rs`]: `pub mod text;\n#[cfg_attr(target_os = "macos", path = "macos.rs")]\nmod platform;\npub use platform::sync;\npub mod backend;\npub use backend::*;\n`,
     [`crates/${"ardia-fs"}/src/backend/keys.rs`]: `pub fn secret() { ${reads} }\n`,
-    [`crates/${"ardia-fs"}/src/backend.rs`]: "use crate::platform as host;\npub use host::*;\npub mod nested {\n    pub use super::host::folder::*;\n}\npub mod keys;\ninclude!(\"shared/extra.rs\");\nuse crate::platform::folder::flush_private;\n",
+    [`crates/${"ardia-fs"}/src/backend.rs`]: "use crate::platform as host;\npub use host::*;\npub mod nested {\n    pub use super::host::folder::*;\n}\npub mod keys;\ninclude!(\"shared/extra.rs\");\npub fn uses_included() { beside() }\nuse crate::platform::folder::flush_private;\n",
     [`crates/${"ardia-fs"}/src/backend/child.rs`]: "use super::*;\npub fn borrows() { flush_private() }\n",
-    [`crates/${"ardia-fs"}/src/shared/extra.rs`]: "pub fn included() { host::folder::flush_included() }\n",
+    [`crates/${"ardia-fs"}/src/shared/extra.rs`]: `pub fn included() { host::folder::flush_included() }\npub fn beside() { ${reads} }\n`,
     [`crates/${"ardia-fs"}/src/text.rs`]: `pub fn read_lossy() { ${reads} }\n`,
     [`crates/${"ardia-fs"}/src/platform.rs`]: "pub fn sync() {}\n",
     [`crates/${"ardia-fs"}/src/macos.rs`]: `#[path = "folder/macos.rs"]\npub mod folder;\npub fn sync() { ${reads} }\n`,
@@ -86,8 +86,8 @@ test("blind spot: calls into other crates are followed, through re-exports and p
     [`crates/${"ardia-app"}/Cargo.toml`]: "[dependencies]\nardia-fs.workspace = true\n",
     [`crates/${"ardia-fs"}/src/engine.rs`]: `pub struct Engine;\nimpl Engine { pub fn stop(&self) { ${reads} } }\n`,
     [`crates/${"ardia-phone"}/src/lib.rs`]: "pub struct Engine;\nimpl Engine { pub fn stop(&self) {} }\n",
-    [`${app}/view.rs`]: "use ardia_fs::text;\nfn on_click(cx: &mut App, engine: &crate::shared::Engine) {\n    text::read_lossy();\n    ardia_fs::sync();\n    ardia_fs::user::tidy();\n    ardia_fs::keys::secret();\n    ardia_fs::backend::folder::flush_again();\n    ardia_fs::included();\n    ardia_fs::backend::child::borrows();\n    ardia_fs::backend::nested::flush_nested();\n    engine.stop();\n}\n",
-  }, ["flush", "flush_again", "flush_included", "flush_nested", "flush_private", "read_lossy", "secret", "stop", "sync"]);
+    [`${app}/view.rs`]: "use ardia_fs::text;\nfn on_click(cx: &mut App, engine: &crate::shared::Engine) {\n    text::read_lossy();\n    ardia_fs::sync();\n    ardia_fs::user::tidy();\n    ardia_fs::keys::secret();\n    ardia_fs::backend::folder::flush_again();\n    ardia_fs::included();\n    ardia_fs::uses_included();\n    ardia_fs::backend::child::borrows();\n    ardia_fs::backend::nested::flush_nested();\n    engine.stop();\n}\n",
+  }, ["beside", "flush", "flush_again", "flush_included", "flush_nested", "flush_private", "read_lossy", "secret", "stop", "sync"]);
 });
 
 test("blind spot: a call more than four deep is reported with every step", () => {
@@ -166,7 +166,7 @@ test("guard: work handed to another thread is not main-thread work", () => {
         cx.background_spawn(async move { slow() });
     }`) + `fn slow() { ${reads} }\n`,
   }, []);
-  finds({ [`${app}/worker.rs`]: `fn on_click(cx: &mut App) {\n    let executor = cx.foreground_executor().clone();\n    executor.spawn(async move { ${reads} });\n}\nfn runs_first(cx: &mut App) {\n    let job = || { ${reads} };\n    job();\n    std::thread::spawn(job);\n}\n` }, ["on_click", "runs_first"]);
+  finds({ [`${app}/worker.rs`]: `fn on_click(cx: &mut App) {\n    let executor = cx.foreground_executor().clone();\n    executor.spawn(async move { ${reads} });\n}\nfn runs_first(cx: &mut App) {\n    let job = || { ${reads} };\n    job();\n    std::thread::spawn(job);\n}\nfn previews(cx: &mut App, engine: &SyncEngine) {\n    engine.queue_setting_edit(move |shown| { ${reads} }, move |engine, ack| true, None);\n}\n` }, ["on_click", "previews", "runs_first"]);
   finds({
     [`${app}/worker.rs`]: coordinator(`    fn on_both(&self) { ${reads} }\n    fn starts(&self) {\n        std::thread::spawn(move || self.on_both());\n        self.on_both();\n    }`),
   }, ["on_both"]);

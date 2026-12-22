@@ -62,6 +62,7 @@ crates/ardia-app/src/ipc/unix/folder.rs::identity symlink_metadata prepares the 
 crates/ardia-app/src/ipc/unix/folder.rs::only_owner_can_read metadata prepares the control socket's folder or pipe once at launch (#13501)
 crates/ardia-app/src/ipc/unix/folder.rs::open_lock_file open prepares the control socket's folder or pipe once at launch (#13501)
 crates/ardia-app/src/ipc/unix/macos.rs::repair_owned_lock_mode symlink_metadata prepares the control socket's folder or pipe once at launch (#13501)
+crates/ardia-app/src/ipc_pipe.rs::publish_slots create_new+remove_file+rename+write_all prepares the control socket's folder or pipe once at launch (#13501)
 crates/ardia-app/src/meadow/mod.rs::write_page create_dir_all+read_to_string+write writes the bundled page once, when the user opens it
 crates/ardia-app/src/menu_test.rs::answer read_to_string+remove_file+rename+write the scripted answer file exists only in scratch test instances that set the appDialog test key
 crates/ardia-app/src/menu_test.rs::confirm_answer_titled read_to_string+remove_file+rename+write the scripted confirm answer file exists only in scratch test instances that set the appDialog test key
@@ -226,6 +227,7 @@ crates/ardia-state/src/persistence/mod.rs::publish_staged_new_with remove_file*2
 crates/ardia-state/src/persistence/mod.rs::read read_to_end small draft files of the problem report the person is writing (#13501)
 crates/ardia-state/src/persistence/mod.rs::write_atomic open+remove_file+rename+sync_all+write_all prepares the control socket's folder or pipe once at launch (#13501)
 crates/ardia-state/src/persistence/sync_folder.rs::sync_dir open+sync_all prepares the control socket's folder or pipe once at launch (#13501)
+crates/ardia-sync/src/host.rs::answer_unless_quitting recv_timeout a false match: only reached through the edit closure of queue_setting_edit, which runs on the sync settings thread
 crates/ardia-sync/src/lib.rs::shutdown_by sleep runs at quit, with a time limit, so nothing saved is lost
 crates/ardia-sync/src/store/durable.rs::acquire create_dir_all+open locks the sync store when the person changes what syncs while sync isn't running (#13501)
 crates/ardia-sync/src/store/durable.rs::create_dir create_dir_all the keychain or network wait of connecting a live account; nothing in the app sends that command today (#13501)
@@ -255,6 +257,7 @@ crates/ardia-telemetry/src/client.rs::enqueue_by sleep runs at quit, with a time
 crates/ardia-telemetry/src/client.rs::persist_now recv_timeout runs at quit, with a time limit, so nothing saved is lost
 crates/ardia-telemetry/src/client.rs::shutdown_by recv_timeout runs at quit, with a time limit, so nothing saved is lost
 crates/ardia-telemetry/src/client.rs::shutdown_within recv_timeout runs at quit, with a time limit, so nothing saved is lost
+crates/ardia-telemetry/src/native_crash/runs.rs::note_still_running open updates one small file's time when a page's process crashes (#13501)
 crates/ardia-ui/src/import/mod.rs::import_safari_export is_dir one stat of the path the user just picked in the open panel, before the import moves to its worker
 crates/ardia-ui/src/onboarding/mod.rs::refresh_tiles exists a stat per known browser bundle when the import source list changes, at most once per host import signal
 crates/ardia-ui/src/settings/extras.rs::password_app_needs_pairing exists looks for the password app and its small list of allowed browsers (#13501)

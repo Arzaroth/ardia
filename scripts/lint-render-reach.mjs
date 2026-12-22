@@ -484,6 +484,8 @@ class Workspace {
     const local = segments.length === 1 ? entry.functions.filter((fn) => fn.name === name && fn.owners.length === 0) : [];
     if (local.length > 0) return local;
     const imported = entry.uses.names.get(segments[0]);
+    const beside = segments.length === 1 && !imported ? this.firstIn(entry.paths.map((own) => [entry.crate, ...own]), name, true) : [];
+    if (beside.length > 0) return beside;
     const path = this.expand(entry, segments);
     if (/^[A-Z]/.test(path.at(-2) ?? "")) return this.methods([this.typeId(entry, segments.length > 1 ? segments.at(-2) : path.at(-2))], name);
     if (/^(std|core|alloc)$/.test(path[0])) return [];

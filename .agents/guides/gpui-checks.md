@@ -132,6 +132,8 @@ node --test scripts/lint-render-reach.test.mjs              # small fixture crat
 - A new main-thread caller of a function that is already accepted. The entry covers the function, whoever calls it.
 - Calls inside macros, such as `format!(.., read(path))`.
 - Functions passed by name, such as `.map(load)`, and work done by a `Drop`.
+- Jobs that `run_off_main` runs on the caller's thread, which it does only when no worker thread can be started or the app
+  has no spawner yet.
 - A method whose receiver has an unknown type, if several types share its name or it is a common name such as `get` or
   `load` (`standardMethods` in the script).
 - Main-thread entry points outside the list above, such as Objective-C delegate methods.
