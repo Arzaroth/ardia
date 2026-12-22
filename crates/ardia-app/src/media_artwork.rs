@@ -59,7 +59,8 @@ impl ArtworkCache {
     }
 
     pub fn reported(&mut self, tab: &TabId, message: &PageMessage) {
-        let origin = message.origin.clone().unwrap_or_default();
+        let web_origin = message.origin.clone().filter(|o| favicons::is_remote(o));
+        let origin = web_origin.unwrap_or_default();
         let origins = &mut self.visit(tab).origins;
         origins.insert(message.frame_id.clone(), origin);
     }
@@ -576,6 +577,19 @@ mod tests {
         page_says(&world, "nowPlaying", PLAYING, "http://nas");
         assert!(shown(&world).is_some());
         assert_eq!(world.engine.artwork_fetches().len(), 1);
+    }
+
+    #[test]
+    fn a_page_without_a_web_origin_asks_as_a_page_with_no_origin() {
+        for origin in ["file://", "null", "chrome-extension://id"] {
+            let world = World::new(1);
+            set_cover(&world);
+            page_says(&world, "nowPlaying", PLAYING, origin);
+            assert!(shown(&world).is_none());
+            let tab = world.engine_tab(&world.hidden[0]);
+            let asked = vec![(tab, String::new(), COVER.to_owned())];
+            assert_eq!(world.engine.artwork_fetches(), asked, "{origin}");
+        }
     }
 
     #[test]

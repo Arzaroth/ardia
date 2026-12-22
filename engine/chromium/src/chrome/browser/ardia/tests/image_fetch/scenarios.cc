@@ -227,6 +227,10 @@ void PageNetwork() {
   Tab tab;
   Web cover = kCover;
   ExpectAnswer("artwork without a reporting origin", Fetch(tab.profile, cover, "http://nas/cover.png", tab.Page("")), false, cover, 0);
+  Tab file("file://", kLocal);
+  Web open = {{"https://cdn/cover.png", {kPublic, ""}}};
+  ExpectAnswer("a file's public artwork, without a reporting origin",
+               Fetch(file.profile, open, "https://cdn/cover.png", file.Page("")), true, open, 1);
   for (const auto& [page, artwork] : {std::pair(kLocal, kLoopback), std::pair(kLoopback, kLocal)}) {
     Tab here("http://here", page);
     Web direct = {{"http://there/a.png", {artwork, ""}}};
