@@ -47,6 +47,9 @@ class ProfileDeletionTests(unittest.TestCase):
                     file = root / folder / name
                     file.parent.mkdir(parents=True, exist_ok=True)
                     file.write_bytes(body + folder.encode())
+            shortcut = self.data.parent / "apps" / folder
+            shortcut.parent.mkdir(exist_ok=True)
+            shortcut.touch()
         self.record("Default", "Profile work", "Profile work2")
         self.others = self.neighbours()
 
@@ -75,17 +78,18 @@ class ProfileDeletionTests(unittest.TestCase):
         self.assertEqual(self.run_app("delete", "Profile work"), ["gone", "after kept shut"])
         self.assert_only_work_is_gone()
         self.assertIn("last_used=Default", self.state())
+        self.assertEqual(sorted(path.name for path in (self.data.parent / "apps").iterdir()), ["Default", "Profile work2"])
 
     def test_a_loaded_profile_is_deleted_and_nothing_else(self):
-        self.assertEqual(self.run_app("loaded", "Profile work"), ["gone", "after kept shut"])
+        self.assertEqual(self.run_app("loaded", "Profile work"), ["released", "gone", "after kept shut"])
         self.assert_only_work_is_gone()
 
     def test_a_profile_still_loading_is_deleted_once_it_has_loaded(self):
-        self.assertEqual(self.run_app("loading", "Profile work"), ["early loaded", "gone", "after kept shut"])
+        self.assertEqual(self.run_app("loading", "Profile work"), ["early loaded", "released", "gone", "after kept shut"])
         self.assert_only_work_is_gone()
 
     def test_a_page_that_stays_open_leaves_the_data_for_the_next_launch(self):
-        self.assertEqual(self.run_app("loaded", "Profile work", FAKE_PAGE_STAYS="1"), ["left", "after kept shut"])
+        self.assertEqual(self.run_app("loaded", "Profile work", FAKE_PAGE_STAYS="1"), ["released", "left", "after kept shut"])
         self.assertTrue((self.data / "Profile work/Cookies").exists())
         self.run_app("launch")
         self.assert_only_work_is_gone()
@@ -130,20 +134,53 @@ class ProfileDeletionTests(unittest.TestCase):
     def test_a_profile_that_was_never_opened_has_nothing_to_delete(self):
         self.assertEqual(self.run_app("delete", "Profile new")[0], "gone")
 
-    def test_asking_twice_deletes_once(self):
-        self.assertEqual(self.run_app("twice", "Profile work"), ["left", "gone", "after kept shut"])
+    def test_without_a_host_every_deletion_is_refused(self):
+        self.assertEqual(self.run_app("hostless", "Profile work")[0], "refused")
+        self.assertTrue((self.data / "Profile work/Cookies").exists())
+        self.assertFalse([line for line in self.state() if line.startswith("deleted=")])
+
+    def test_asking_again_says_what_happened_and_never_that_data_stayed(self):
+        self.assertEqual(self.run_app("twice", "Profile work"), ["gone", "gone", "gone", "after kept shut"])
         self.assert_only_work_is_gone()
 
 
 class ProfileDeletionWiringTests(unittest.TestCase):
-    def test_every_host_resumes_deletions_and_loads_profiles_through_the_check(self):
-        repo = ROOT.parents[5]
-        core = repo / "engine/ardiacore/src/ardia/core"
-        windows = repo / "scripts/windows/engine/src/ardia/win"
-        self.assertIn("AddParts(std::make_unique<ardia::ProfileDeletionParts>())", (core / "ac_main_delegate.cc").read_text())
-        self.assertEqual((windows / "main.cc").read_text().count("  AddProfileDeletionParts(main_parts);"), 2)
-        retired = repo / "engine/ardiacore-linux/src/ardia/linux/ac_linux_profile_service.cc"
-        for folder in (core, windows, repo / "engine/ardiacore-desktop/src", repo / "engine/ardiacore-linux/src", ROOT):
+    def setUp(self):
+        self.repo = ROOT.parents[5]
+        self.core = self.repo / "engine/ardiacore/src/ardia/core"
+        self.linux = self.repo / "engine/ardiacore-linux/src/ardia/linux"
+        self.windows = self.repo / "scripts/windows/engine/src/ardia/win"
+
+    def assert_in_order(self, text, *parts):
+        at = 0
+        for part in parts:
+            found = text.find(part, at)
+            self.assertGreaterEqual(found, 0, part)
+            at = found + len(part)
+
+    def test_the_mac_installs_its_host_before_startup(self):
+        self.assert_in_order((self.core / "ac_main_delegate.cc").read_text(), "CreateBrowserMainParts(is_integration_test)",
+                             "AddParts(std::make_unique<ardia::ProfileDeletionParts>(", "MacProfileDeletionHost()")
+        self.assert_in_order((self.core / "ardiacore_engine.mm").read_text(), "class MacDeletionHost : public ardia::ProfileDeletionHost",
+                             "NoteProfileDeleting(profile);", "WindowHost::ReleaseProfileKeepAlives(profile);")
+
+    def test_windows_installs_its_host_for_both_shells(self):
+        main = (self.windows / "main.cc").read_text()
+        self.assertEqual(main.count("  AddProfileDeletionParts(main_parts);"), 2)
+        self.assert_in_order(main, "class WindowsProfileDeletionHost : public ardia::ProfileDeletionHost",
+                             "Host::Get()->ForgetProfile(profile);", "std::make_unique<WindowsProfileDeletionHost>()")
+
+    def test_linux_installs_its_host_before_chromiums_own_clean_up(self):
+        patch = (self.repo / "engine/patches/chromium-ardia-linux-layer.patch").read_text()
+        self.assert_in_order(patch, " void ChromeBrowserMainParts::PreProfileInit() {", "+  ardia::AddLinuxParts(this);", "@@ ")
+        self.assert_in_order((self.linux / "ac_linux_host.cc").read_text(), "void AddLinuxParts(ChromeBrowserMainParts* parts) {",
+                             "std::make_unique<ProfileDeletionParts>(", "ardiacore::LinuxProfileDeletionHost()")
+        self.assert_in_order((self.linux / "ac_linux_app_host.cc").read_text(), "class LinuxDeletionHost : public ardia::ProfileDeletionHost",
+                             "TheHost().ForgetProfile(profile);")
+
+    def test_every_host_loads_profiles_through_the_check(self):
+        retired = self.linux / "ac_linux_profile_service.cc"
+        for folder in (self.core, self.windows, self.repo / "engine/ardiacore-desktop/src", self.linux, ROOT):
             for source in [*folder.rglob("*.cc"), *folder.rglob("*.mm")]:
                 if source not in (SOURCE, retired) and TESTS not in source.parents:
                     self.assertNotRegex(source.read_text(), r"CreateProfileAsync\(|MaybeScheduleProfileForDeletion\(", str(source))

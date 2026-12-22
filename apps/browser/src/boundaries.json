@@ -3303,7 +3303,7 @@
         "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#LoadProfileUnlessDeleted",
         "engine/chromium/src/chrome/browser/ardia/tests/test_profile_deletion.py#test_the_default_profile_links_and_unrecorded_folders_are_refused",
         "engine/chromium/src/chrome/browser/ardia/tests/test_profile_deletion.py#test_a_locked_folder_is_retried_at_every_launch_and_never_loads",
-        "crates/ardia-app/src/idle_profiles.rs#deleting_an_unopened_profile_asks_for_its_own_folder_and_says_when_data_stays"
+        "crates/ardia-app/src/idle_profiles.rs#deleting_an_unopened_profile_asks_for_its_own_folder_and_says_what_stays"
       ],
       "detected": false
     },

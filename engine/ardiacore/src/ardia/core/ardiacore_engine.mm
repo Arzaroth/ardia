@@ -181,6 +181,26 @@ void NotifyShutdownWillBegin(BOOL session_ending) {
 
 namespace ardiacore {
 
+namespace {
+
+class MacDeletionHost : public ardia::ProfileDeletionHost {
+ public:
+  std::optional<std::string> FolderOnDisk(
+      std::string_view app_folder) override {
+    return std::string(app_folder);
+  }
+  void ReleaseProfile(Profile* profile) override {
+    NoteProfileDeleting(profile);
+    WindowHost::ReleaseProfileKeepAlives(profile);
+  }
+};
+
+}
+
+std::unique_ptr<ardia::ProfileDeletionHost> MacProfileDeletionHost() {
+  return std::make_unique<MacDeletionHost>();
+}
+
 void OnEngineStarted() {
   StartApplyingProfilePrefs();
   for (Profile* profile :
@@ -401,30 +421,6 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
 
 + (void)resolveExtensionInstallPrompt:(NSString*)requestId accepted:(BOOL)accepted {
   ardiacore::ResolveExtensionInstallPrompt(base::SysNSStringToUTF8(requestId), accepted);
-}
-
-- (void)deleteProfile:(ArdiaCoreProfile*)profile completion:(void (^)(BOOL deleted))completion {
-  Profile* chrome_profile = profile.chromeProfile;
-  ProfileManager* manager = g_browser_process->profile_manager();
-  if (!chrome_profile || !chrome_profile->IsRegularProfile() ||
-      chrome_profile->GetPath() ==
-          manager->user_data_dir().Append(ProfileManager::GetInitialProfileDir())) {
-    if (completion) {
-      completion(NO);
-    }
-    return;
-  }
-  ardiacore::NoteProfileDeleting(chrome_profile);
-  ardiacore::WindowHost::ReleaseProfileKeepAlives(chrome_profile);
-  ardia::DeleteProfileData(
-      chrome_profile->GetPath().BaseName(),
-      base::BindOnce(
-          [](void (^completion)(BOOL), ardia::ProfileDeletion result) {
-            if (completion) {
-              completion(result == ardia::ProfileDeletion::kGone);
-            }
-          },
-          completion));
 }
 
 - (void)releaseProfile:(ArdiaCoreProfile*)profile {

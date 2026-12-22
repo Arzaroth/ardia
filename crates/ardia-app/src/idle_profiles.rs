@@ -1804,12 +1804,17 @@ mod tests {
     }
 
     #[test]
-    fn deleting_an_unopened_profile_asks_for_its_own_folder_and_says_when_data_stays() {
+    fn deleting_an_unopened_profile_asks_for_its_own_folder_and_says_what_stays() {
         let _scope = ControlScope::isolated();
+        let later = "Some data of “cold” will be deleted when you restart Ardia";
+        let refused = "Ardia couldn't delete the data of “cold”. It's still on this computer";
         for (answer, told) in [
-            (Ok(json!({ "deleted": true })), 0),
-            (Ok(json!({ "deleted": false })), 1),
-            (Err(ardia_engine::EngineError::bad_argument("refused")), 1),
+            (Ok(json!({ "deleted": true })), None),
+            (Ok(json!({ "deleted": false })), Some(later)),
+            (
+                Err(ardia_engine::EngineError::bad_argument("refused")),
+                Some(refused),
+            ),
         ] {
             let mut state = BrowserState::from_session(SessionData::fresh(Default::default()), 0);
             Arc::make_mut(&mut state.settings).load_profiles_when_opened = true;
@@ -1840,15 +1845,14 @@ mod tests {
                 frame: None,
             })
             .unwrap();
-            let toasts = || {
+            let toasts = || -> Vec<String> {
                 let snap = app.store().snapshot();
                 snap.windows
                     .values()
                     .flat_map(|window| window.chrome.toasts.iter())
-                    .filter(|toast| {
-                        toast.message == "Some data of “cold” is still on this computer"
-                    })
-                    .count()
+                    .map(|toast| toast.message.clone())
+                    .filter(|message| message.contains("“cold”"))
+                    .collect()
             };
             assert!(app.engine_profile(&cold).is_none());
 
@@ -1859,7 +1863,7 @@ mod tests {
             delete_profiles(&app, vec![cold]);
             pump_parked(&app);
             assert_eq!(*asked.lock(), [json!({ "folder": "Profile separate" })]);
-            assert_eq!(toasts(), told);
+            assert_eq!(toasts(), Vec::from_iter(told));
         }
     }
 

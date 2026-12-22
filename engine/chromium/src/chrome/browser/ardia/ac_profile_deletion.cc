@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profiles_state.h"
+#include "chrome/browser/web_applications/os_integration/web_app_shortcut.h"
 #include "chrome/common/chrome_paths_internal.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
@@ -39,10 +41,15 @@ constexpr base::TaskTraits kDiskTask = {
     base::MayBlock(), base::TaskPriority::USER_VISIBLE,
     base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN};
 
+enum class ProfileDeletion { kGone, kLeftForNextLaunch, kRefused };
+
+using ProfileDeletionDone = base::OnceCallback<void(ProfileDeletion)>;
+
 struct Deletions {
+  std::unique_ptr<ProfileDeletionHost> host;
+  std::set<base::FilePath> checking;
   std::set<base::FilePath> pending;
   std::map<base::FilePath, std::vector<base::OnceClosure>> loading;
-  ProfileFolderNames folder_names;
 };
 
 Deletions& State() {
@@ -95,6 +102,12 @@ void Forget(const base::FilePath& path) {
   ScopedListPrefUpdate(g_browser_process->local_state(),
                        prefs::kProfilesDeleted)
       ->EraseValue(base::FilePathToValue(path.BaseName()));
+}
+
+void RemoveAppShortcuts(const base::FilePath& path) {
+  web_app::internals::GetShortcutIOTaskRunner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&web_app::internals::DeleteAllShortcutsForProfile, path));
 }
 
 base::FilePath CacheOf(const base::FilePath& path) {
@@ -152,32 +165,33 @@ void RemoveUntilGone(base::FilePath path,
 
 void DeleteSaved(base::FilePath path, ProfileDeletionDone done) {
   ProfileManager* manager = Manager();
-  if (!manager) {
+  if (!manager || !State().host) {
     std::move(done).Run(ProfileDeletion::kLeftForNextLaunch);
     return;
   }
   ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
+  if (Profile* loaded = manager->GetProfileByPath(path)) {
+    State().host->ReleaseProfile(loaded);
+  }
   if (manager->GetProfileByPath(path)) {
     manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
         path, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
   } else if (storage.GetProfileAttributesWithPath(path) &&
              ScheduleProfileDirectoryForDeletion(path)) {
     MarkProfileDirectoryForDeletion(path);
+    RemoveAppShortcuts(path);
     storage.RemoveProfile(path);
   }
   RemoveUntilGone(std::move(path), 0, false, std::move(done));
 }
 
 void SaveUnlessLink(base::FilePath path, ProfileDeletionDone done, bool link) {
-  if (!Manager()) {
+  State().checking.erase(path);
+  if (link || !Manager()) {
     std::move(done).Run(ProfileDeletion::kRefused);
     return;
   }
-  if (link) {
-    Forget(path);
-    std::move(done).Run(ProfileDeletion::kRefused);
-    return;
-  }
+  State().pending.insert(path);
   PrefService* local_state = g_browser_process->local_state();
   List(path);
   if (local_state->GetFilePath(prefs::kProfileLastUsed) == path.BaseName()) {
@@ -217,8 +231,6 @@ void KeepUntilGone() {
   }
 }
 
-}
-
 void DeleteProfileData(const base::FilePath& folder, ProfileDeletionDone done) {
   ProfileManager* manager = Manager();
   if (!manager || !IsPlainFolder(folder)) {
@@ -231,8 +243,14 @@ void DeleteProfileData(const base::FilePath& folder, ProfileDeletionDone done) {
         base::BindOnce(&DeleteProfileData, folder, std::move(done)));
     return;
   }
-  if (IsProfileDeletionPending(asked)) {
-    std::move(done).Run(ProfileDeletion::kLeftForNextLaunch);
+  if (State().checking.contains(asked)) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(&DeleteProfileData, folder, std::move(done)),
+        base::Seconds(1));
+    return;
+  }
+  if (State().pending.contains(asked)) {
+    RemoveUntilGone(asked, 0, false, std::move(done));
     return;
   }
   const base::FilePath path = RecordedPath(*manager, folder);
@@ -247,14 +265,16 @@ void DeleteProfileData(const base::FilePath& folder, ProfileDeletionDone done) {
             std::move(done)));
     return;
   }
-  State().pending.insert(path);
+  State().checking.insert(path);
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, kDiskTask, base::BindOnce(&base::IsLink, path),
       base::BindOnce(&SaveUnlessLink, path, std::move(done)));
 }
 
+}
+
 bool IsProfileDeletionPending(const base::FilePath& path) {
-  return State().pending.contains(path) ||
+  return State().checking.contains(path) || State().pending.contains(path) ||
          IsProfileDirectoryMarkedForDeletion(path);
 }
 
@@ -269,8 +289,9 @@ void LoadProfileUnlessDeleted(const base::FilePath& path,
       path, base::BindOnce(&FinishLoading, path, std::move(done)));
 }
 
-ProfileDeletionParts::ProfileDeletionParts(ProfileFolderNames folder_names) {
-  State().folder_names = std::move(folder_names);
+ProfileDeletionParts::ProfileDeletionParts(
+    std::unique_ptr<ProfileDeletionHost> host) {
+  State().host = std::move(host);
 }
 
 ProfileDeletionParts::~ProfileDeletionParts() = default;
@@ -290,6 +311,7 @@ void ProfileDeletionParts::PreProfileInit() {
       continue;
     }
     State().pending.insert(path);
+    RemoveAppShortcuts(path);
     if (storage.GetProfileAttributesWithPath(path)) {
       storage.RemoveProfile(path);
     }
@@ -301,15 +323,15 @@ void ProfileDeletionParts::PreProfileInit() {
 
 void ProfileDeletionParts::PostMainMessageLoopRun() {
   deleted_profiles_.Reset();
+  State().host.reset();
 }
 
 }
 
 AC_ARGS_CALL(ac_profile_data_delete) {
-  std::optional<std::string> folder = call.String("folder");
-  if (const auto& names = ardia::State().folder_names) {
-    folder = names.Run(*folder);
-  }
+  const auto& host = ardia::State().host;
+  const std::optional<std::string> folder =
+      host ? host->FolderOnDisk(call.String("folder")) : std::nullopt;
   ardia::DeleteProfileData(
       ardia::PathFromUTF8(folder.value_or("")),
       base::BindOnce(

@@ -1,6 +1,5 @@
 use ardia_engine::EngineProfileId;
 use ardia_state::windows::ToastKind;
-use futures::future::Either;
 
 use crate::coordinator::AppCoordinator;
 
@@ -23,40 +22,40 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        let deletion = match engine_profile {
-            Some(profile) => Either::Left(engine.delete_profile(profile)),
-            None => {
-                let args = serde_json::json!({ "folder": folder }).to_string();
-                let reply = engine.call_service("ac_profile_data_delete", "", &args);
-                Either::Right(async move {
-                    reply
-                        .await
-                        .map(|answer| answer["deleted"].as_bool() == Some(true))
-                })
-            }
-        };
+        let args = serde_json::json!({ "folder": folder }).to_string();
+        let reply = engine.call_service("ac_profile_data_delete", "", &args);
         let me = self.weak();
         let consent = crate::counted::token();
         self.spawn(async move {
-            let result = deletion.await;
-            let removed = matches!(result, Ok(true));
+            let left = match reply.await {
+                Ok(answer) if answer["deleted"] == true => None,
+                Ok(_) => Some((
+                    ToastKind::Info,
+                    format!("Some data of “{name}” will be deleted when you restart Ardia"),
+                )),
+                Err(problem) => {
+                    log::warn!("the engine kept a deleted profile's data: {problem}");
+                    Some((
+                        ToastKind::Error,
+                        format!(
+                            "Ardia couldn't delete the data of “{name}”. It's still on this computer"
+                        ),
+                    ))
+                }
+            };
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),
-                if removed {
+                if left.is_none() {
                     "profile_data_removed"
                 } else {
                     "profile_data_left"
                 },
                 1,
             );
-            if let Err(problem) = result {
-                log::warn!("the engine kept a deleted profile's data: {problem}");
-            }
-            if !removed && let Some(me) = me.upgrade() {
-                me.notify(
-                    ToastKind::Error,
-                    format!("Some data of “{name}” is still on this computer"),
-                );
+            if let Some((kind, message)) = left
+                && let Some(me) = me.upgrade()
+            {
+                me.notify(kind, message);
             }
         });
         if let Some(profile) = engine_profile {

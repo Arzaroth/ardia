@@ -192,6 +192,9 @@ class SequencedTaskRunner {
     static SequencedTaskRunner runner;
     return &runner;
   }
+  void PostTask(int, OnceClosure task) {
+    PostDelayedTask(0, task, Seconds(0));
+  }
   void PostDelayedTask(int, OnceClosure task, Seconds delay) {
     fake::Post(delay.value, [task]() mutable { task.Run(); });
   }
@@ -352,6 +355,14 @@ inline BrowserProcess* g_browser_process = nullptr;
 namespace profiles {
 inline void SetLastUsedProfile(const base::FilePath& folder) {
   g_browser_process->state->last_used = folder;
+}
+}
+namespace web_app::internals {
+inline base::SequencedTaskRunner* GetShortcutIOTaskRunner() {
+  return base::SequencedTaskRunner::GetCurrentDefault();
+}
+inline void DeleteAllShortcutsForProfile(const base::FilePath& path) {
+  std::filesystem::remove(path.DirName().DirName().value() + "/apps/" + path.BaseName().value());
 }
 }
 namespace chrome {

@@ -3,6 +3,7 @@
 #ifndef CHROME_BROWSER_ARDIA_AC_PROFILE_DELETION_H_
 #define CHROME_BROWSER_ARDIA_AC_PROFILE_DELETION_H_
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,20 +17,21 @@ class Profile;
 
 namespace ardia {
 
-enum class ProfileDeletion { kGone, kLeftForNextLaunch, kRefused };
+class ProfileDeletionHost {
+ public:
+  virtual ~ProfileDeletionHost() = default;
+  virtual std::optional<std::string> FolderOnDisk(
+      std::string_view app_folder) = 0;
+  virtual void ReleaseProfile(Profile* profile) = 0;
+};
 
-using ProfileDeletionDone = base::OnceCallback<void(ProfileDeletion)>;
-using ProfileFolderNames =
-    base::RepeatingCallback<std::optional<std::string>(std::string_view)>;
-
-void DeleteProfileData(const base::FilePath& folder, ProfileDeletionDone done);
 bool IsProfileDeletionPending(const base::FilePath& path);
 void LoadProfileUnlessDeleted(const base::FilePath& path,
                               base::OnceCallback<void(Profile*)> done);
 
 class ProfileDeletionParts : public ChromeBrowserMainExtraParts {
  public:
-  explicit ProfileDeletionParts(ProfileFolderNames folder_names = {});
+  explicit ProfileDeletionParts(std::unique_ptr<ProfileDeletionHost> host);
   ~ProfileDeletionParts() override;
 
   void PreProfileInit() override;

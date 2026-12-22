@@ -11,7 +11,6 @@
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "ardia/win/ac_calls.h"
-#include "ardia/win/host.h"
 #include "ardia/win/private_sessions.h"
 #include "ardia/win/profile_op_policy.h"
 #include "ardia/win/profiles.h"
@@ -102,8 +101,6 @@ void RunProfileOp(base::DictValue args, Reply reply) {
     PrivateSessions::Get()->Release(std::string(profile), true,
                                     ProfileDirectoryMapping());
   });
-  options.forget_profile = base::BindRepeating(
-      [](Profile* profile) { Host::Get()->ForgetProfile(profile); });
   options.service_call = base::BindRepeating(
       [](std::shared_ptr<Reply> shared_reply, std::string_view service,
          const std::string& directory, const std::string& arguments) {

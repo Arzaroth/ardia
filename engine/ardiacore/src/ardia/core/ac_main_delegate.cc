@@ -304,7 +304,8 @@ class ACContentBrowserClient : public ChromeContentBrowserClient {
     std::unique_ptr<content::BrowserMainParts> chrome =
         ChromeContentBrowserClient::CreateBrowserMainParts(is_integration_test);
     auto* parts = static_cast<ChromeBrowserMainParts*>(chrome.get());
-    parts->AddParts(std::make_unique<ardia::ProfileDeletionParts>());
+    parts->AddParts(std::make_unique<ardia::ProfileDeletionParts>(
+        MacProfileDeletionHost()));
     parts->AddParts(std::make_unique<ACBrowserMainExtraParts>());
     return std::make_unique<ACBrowserMainParts>(std::move(chrome));
   }

@@ -113,6 +113,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
 #include "chrome/browser/ardia/ac_page_commands.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_tab_info_shared.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
@@ -1416,6 +1417,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void DeleteClosedTab(content::WebContents* contents) {
     core_.DeleteClosedTab(contents);
+  }
+
+  void ForgetProfile(Profile* profile) {
+    profile_names_.erase(profile);
   }
 
  private:
@@ -2932,13 +2937,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
           ardia::desktop::DesktopPrivateSessions::Get()->Release(
               std::string(profile), true);
         });
-    options.forget_profile = base::BindRepeating(
-        [](base::WeakPtr<LinuxAppHost> host, Profile* profile) {
-          if (host) {
-            host->ForgetProfile(profile);
-          }
-        },
-        weak_factory_.GetWeakPtr());
     options.is_shutting_down = base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host) {
           return !host || host->library_stopped_ || host->quit_committed_;
@@ -3409,10 +3407,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     reply.SendError("unsupported");
   }
 
-  void ForgetProfile(Profile* profile) {
-    profile_names_.erase(profile);
-  }
-
   std::string NameOfProfile(Browser* browser,
                             TabStripModel* model,
                             int index) const {
@@ -3628,6 +3622,17 @@ LinuxAppHost& TheHost() {
   return *host;
 }
 
+class LinuxDeletionHost : public ardia::ProfileDeletionHost {
+ public:
+  std::optional<std::string> FolderOnDisk(
+      std::string_view app_folder) override {
+    return std::string(app_folder);
+  }
+  void ReleaseProfile(Profile* profile) override {
+    TheHost().ForgetProfile(profile);
+  }
+};
+
 void PageShortcutHandler::OnKeyEvent(ui::KeyEvent* event) {
   TheHost().OfferPageShortcut(event);
 }
@@ -3645,6 +3650,10 @@ void PrepareLinuxAppHost() {
     return;
   }
   TheHost().Prepare();
+}
+
+std::unique_ptr<ardia::ProfileDeletionHost> LinuxProfileDeletionHost() {
+  return std::make_unique<LinuxDeletionHost>();
 }
 
 bool StartLinuxAppHost() {

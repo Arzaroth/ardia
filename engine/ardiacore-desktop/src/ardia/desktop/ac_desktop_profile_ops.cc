@@ -447,39 +447,6 @@ void RunDesktopProfileService(
           pending));
 }
 
-void DeleteDesktopProfileData(
-    std::string_view name,
-    DesktopProfileOpReply done,
-    const ProfileDirectoryFn& profile_directory,
-    const base::RepeatingCallback<void(Profile*)>& forget_profile) {
-  const std::optional<ParsedDesktopProfile> parsed =
-      ParseDesktopProfile(name, profile_directory);
-  if (!parsed || parsed->off_the_record || parsed->directory.empty() ||
-      parsed->directory == "Default") {
-    std::move(done).Run(ErrorDict("this profile's data can't be deleted"));
-    return;
-  }
-  ProfileManager* manager =
-      g_browser_process ? g_browser_process->profile_manager() : nullptr;
-  Profile* loaded = manager ? manager->GetProfileByPath(
-                                  DesktopProfilePath(manager, *parsed))
-                            : nullptr;
-  if (loaded && forget_profile) {
-    forget_profile.Run(loaded);
-  }
-  ardia::DeleteProfileData(
-      ardia::desktop_paths::FromText<base::FilePath>(parsed->directory),
-      base::BindOnce(
-          [](DesktopProfileOpReply done, ardia::ProfileDeletion result) {
-            std::move(done).Run(
-                result == ardia::ProfileDeletion::kRefused
-                    ? ErrorDict("this profile's data can't be deleted")
-                    : base::DictValue().Set(
-                          "deleted", result == ardia::ProfileDeletion::kGone));
-          },
-          std::move(done)));
-}
-
 std::optional<uint64_t> IssuedPrivateToken(std::string_view name) {
   constexpr std::string_view kPrefix = "private-";
   if (!name.starts_with(kPrefix)) {
@@ -1362,12 +1329,6 @@ void DispatchDesktopProfileOp(const base::DictValue& args,
                        std::move(options.profile_directory),
                        std::move(options.is_shutting_down),
                        std::move(options.same_path)));
-    return;
-  }
-  if (op == "delete") {
-    DeleteDesktopProfileData(profile, std::move(done),
-                             options.profile_directory,
-                             options.forget_profile);
     return;
   }
   std::move(done).Run(ErrorDict("unsupported"));

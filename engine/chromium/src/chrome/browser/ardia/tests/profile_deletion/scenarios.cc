@@ -1,10 +1,25 @@
 #include <cstdio>
 #include <string>
+#include <type_traits>
 
 #include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "fake_chromium.h"
 
 void ac_profile_data_delete(ardia::ArgsCall& call);
+
+struct NamesFolders : ardia::ProfileDeletionHost {
+  std::optional<std::string> FolderOnDisk(std::string_view app_folder) override {
+    return std::string(app_folder);
+  }
+};
+struct ReleasesProfiles : ardia::ProfileDeletionHost {
+  void ReleaseProfile(Profile*) override {}
+};
+struct Host : NamesFolders {
+  void ReleaseProfile(Profile*) override { std::puts("released"); }
+};
+static_assert(std::is_abstract_v<NamesFolders> && std::is_abstract_v<ReleasesProfiles>);
+static_assert(!std::is_default_constructible_v<ardia::ProfileDeletionParts>);
 
 int main(int argc, char** argv) {
   const base::FilePath data(argv[1]);
@@ -16,7 +31,7 @@ int main(int argc, char** argv) {
   BrowserProcess process{&state, &manager};
   g_browser_process = &process;
 
-  ardia::ProfileDeletionParts parts;
+  ardia::ProfileDeletionParts parts(step == "hostless" ? nullptr : std::make_unique<Host>());
   parts.PreProfileInit();
   manager.GetDeleteProfileHelper().CleanUpDeletedProfiles();
 
@@ -46,6 +61,8 @@ int main(int argc, char** argv) {
     ardia::ArgsCall call{folder.value()};
     ac_profile_data_delete(call);
     if (step == "twice") {
+      ac_profile_data_delete(call);
+      fake::RunUntilIdle();
       ac_profile_data_delete(call);
     }
     fake::RunUntilIdle();

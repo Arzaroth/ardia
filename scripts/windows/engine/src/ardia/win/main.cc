@@ -687,9 +687,20 @@ class MainParts : public ChromeBrowserMainExtraParts {
   }
 };
 
+class WindowsProfileDeletionHost : public ardia::ProfileDeletionHost {
+ public:
+  std::optional<std::string> FolderOnDisk(
+      std::string_view app_folder) override {
+    return DirectoryOfAppFolder(app_folder);
+  }
+  void ReleaseProfile(Profile* profile) override {
+    Host::Get()->ForgetProfile(profile);
+  }
+};
+
 void AddProfileDeletionParts(ChromeBrowserMainParts* main_parts) {
-  main_parts->AddParts(
-      std::make_unique<ardia::ProfileDeletionParts>(AppFolderMapping()));
+  main_parts->AddParts(std::make_unique<ardia::ProfileDeletionParts>(
+      std::make_unique<WindowsProfileDeletionHost>()));
 }
 
 void AddMainParts(ChromeBrowserMainParts* main_parts) {
