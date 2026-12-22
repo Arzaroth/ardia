@@ -1,0 +1,76 @@
+package com.ardia.browser
+
+import android.content.Context
+import android.webkit.WebView
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class WebViewPageTitleTest {
+    private class TitledWebView(context: Context) : WebView(context) {
+        var shownUrl: String? = null
+        var shownTitle: String? = null
+
+        override fun getUrl(): String? = shownUrl
+
+        override fun getTitle(): String? = shownTitle
+    }
+
+    @Test
+    fun aTitleIsShownOnlyWithTheAddressItBelongsTo() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val article = "https://e.example/article"
+        val untitled = "https://e.example/untitled"
+        val page = WebViewPage("tab-1", false, DevelopmentWebViewEngine(context), PageSetup.fresh(article, VisitKind.Typed), null)
+        val web = TitledWebView(context)
+        WebViewPage::class.java.getDeclaredField("webView").apply { isAccessible = true }.set(page, web)
+        val seen = mutableListOf<Pair<String, String>>()
+        fun step(name: String, run: () -> Unit) {
+            run()
+            seen += name to page.state.value.title
+        }
+        fun commit(url: String, title: String) {
+            web.shownUrl = url
+            web.shownTitle = title
+            page.historyUpdated(web, url, false)
+        }
+        try {
+            page.pageStarted(web, article)
+            commit(article, "")
+            step("title arrives") { page.titleReceived(web, "Article") }
+            step("reload starts") { page.pageStarted(web, article) }
+            step("fragment changes") { commit("$article#notes", "Article") }
+            step("page moves itself to another address") { commit("$article/2", "Article") }
+            step("next page starts") { page.pageStarted(web, untitled) }
+            step("next page is stopped") { page.stop() }
+            assertEquals("$article/2", page.state.value.url)
+            page.pageStarted(web, untitled)
+            step("untitled page finishes") {
+                commit(untitled, untitled)
+                page.titleReceived(web, untitled)
+                page.pageFinished(web, untitled)
+            }
+            step("load fails") { page.failed(web, "https://down.example/", NetworkFailure.HostNotFound) }
+            step("error page starts") { page.pageStarted(web, "https://down.example/") }
+        } finally {
+            page.discard()
+        }
+        val expected = listOf(
+            "title arrives" to "Article",
+            "reload starts" to "Article",
+            "fragment changes" to "Article",
+            "page moves itself to another address" to "Article",
+            "next page starts" to "",
+            "next page is stopped" to "Article",
+            "untitled page finishes" to "",
+            "load fails" to "down.example",
+            "error page starts" to "down.example",
+        )
+        assertEquals(expected.joinToString("\n"), seen.joinToString("\n"))
+    }
+}
