@@ -357,7 +357,8 @@ impl Device {
             removed_device_keys: Default::default(),
             keys: None,
         };
-        pinned::prepare_scope(&cx, &profile(), &mut self.scope, self.now());
+        let started = self.now();
+        pinned::prepare_scope(&cx, &profile(), &mut self.scope, started);
         let mut adapters = pinned::adapters(&cx, &profile(), true);
         let wall = Arc::clone(&self.now);
         let now = move || wall.load(Ordering::SeqCst);

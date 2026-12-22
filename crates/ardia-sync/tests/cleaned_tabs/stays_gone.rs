@@ -526,10 +526,8 @@ fn of_two_waiting_tabs_the_one_cleaned_long_ago_is_not_joined() {
     pair.settle();
     let other = Keys::from([other.as_str().to_owned()]);
     assert_eq!(on_page(&pair.here), other);
-    assert_eq!(
-        on_page(&pair.there),
-        long_ago.union(&other).cloned().collect()
-    );
+    let both: Keys = long_ago.union(&other).cloned().collect();
+    assert_eq!(on_page(&pair.there), both);
 }
 
 fn joins_when_cleaned_at(time: impl Fn(i64) -> Value) -> bool {
