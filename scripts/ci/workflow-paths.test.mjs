@@ -614,7 +614,12 @@ test("gpui.yml uploads a dmg of the selected macOS bundle and GPUI crates requir
   assert.match(bundle, /^            "\/Volumes\/\$volume\/Ardia\.app\/Contents\/MacOS\/ardia" --data-dir ~\/ardia-pr-\$PR --mock-engine$/m, "the dmg says how to start the mock-engine build on a scratch folder, the only way it starts");
   assert.match(bundle, /^            gh run download \$GITHUB_RUN_ID -R \$GITHUB_REPOSITORY -n \$ARTIFACT$/m);
   assert.match(bundle, /^            cat "\$readme"$/m, "the job summary repeats the dmg's README");
-  assert.match(bundle, /^          hdiutil verify -quiet "\$DMG"$/m, "a corrupt dmg fails the job instead of being uploaded");
+  assert.match(bundle, /^          hdiutil verify -quiet "\$DMG" &$/m, "a corrupt dmg fails the job instead of being uploaded");
+  assert.match(
+    bundle,
+    /wait "\$verify_pid" \|\| verify_rc=\$\?\n\s+if \[ "\$attach_rc" != 0 \]; then exit "\$attach_rc"; fi\n\s+if \[ "\$verify_rc" != 0 \]; then exit "\$verify_rc"; fi/,
+    "parallel dmg verification joins both branches and explicitly exits on failure",
+  );
   assert.match(bundle, /^          name: Ardia-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-macos-dmg$/m);
   assert.match(bundle, /^          if-no-files-found: error\n          overwrite: true\n          compression-level: 0\n          retention-days: 14$/m, "a re-run replaces the first attempt's dmg instead of failing on its name");
   assert.equal(bundle.match(/^      - (?:name: (?:Start|Finish) packaging the app as a dmg\n {8})?if: github\.event_name == 'pull_request'$/gm)?.length, 3, "only a pull request packages, joins and uploads the dmg");
@@ -625,6 +630,55 @@ test("gpui.yml uploads a dmg of the selected macOS bundle and GPUI crates requir
   const finishDmg = steps.findIndex((s) => s.name === "Finish packaging the app as a dmg");
   const upload = steps.findIndex((s) => s.uses?.startsWith("actions/upload-artifact@"));
   assert.ok(startDmg >= 0 && startDmg < prune && prune < save && save < finishDmg && finishDmg < upload, "DMG packaging overlaps with cache pruning and saving and joins before upload");
+  const scriptMatch = steps[startDmg].run.match(/cat > "\$RUNNER_TEMP\/package-dmg\.sh" <<'SCRIPT'\n([\s\S]+?)\nSCRIPT/);
+  assert.ok(scriptMatch, "Start packaging the app as a dmg embeds package-dmg.sh");
+  const dir = mkdtempSync(join(tmpdir(), "gpui-dmg-join-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), "#!/usr/bin/env bash\necho deadbeef\n", { mode: 0o755 });
+    writeFileSync(
+      join(bin, "hdiutil"),
+      [
+        "#!/usr/bin/env bash",
+        'sub="$1"; shift',
+        'case "$sub" in',
+        '  create) touch "${@: -1}" ;;',
+        '  verify) [ "${FAIL_MODE:-}" = verify ] && exit 11 || exit 0 ;;',
+        '  attach) [ "${FAIL_MODE:-}" = attach ] && exit 12; while [ $# -gt 0 ]; do if [ "$1" = -mountpoint ]; then mnt="$2"; break; fi; shift; done; mkdir -p "$mnt/Ardia.app"; printf ok > "$mnt/README.txt" ;;',
+        "  detach) exit 0 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    writeFileSync(join(bin, "cmp"), '#!/usr/bin/env bash\n[ "${FAIL_MODE:-}" = cmp ] && exit 13 || exit 0\n', { mode: 0o755 });
+    writeFileSync(join(bin, "codesign"), '#!/usr/bin/env bash\n[ "${FAIL_MODE:-}" = codesign ] && exit 14 || exit 0\n', { mode: 0o755 });
+    const scriptPath = join(dir, "package-dmg.sh");
+    writeFileSync(scriptPath, scriptMatch[1], { mode: 0o755 });
+    for (const [mode, expectedRc] of [["ok", 0], ["verify", 11], ["attach", 12], ["cmp", 13], ["codesign", 14]]) {
+      const runTemp = join(dir, `run-${mode}`);
+      mkdirSync(join(runTemp, "gpui-app", "Ardia.app"), { recursive: true });
+      const res = spawnSync("bash", ["--norc", scriptPath], {
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          RUNNER_TEMP: runTemp,
+          DMG: join(runTemp, "out.dmg"),
+          ARTIFACT: "test-dmg",
+          PR: "1",
+          HEAD_SHA: "abc123",
+          GITHUB_RUN_ID: "1",
+          GITHUB_REPOSITORY: "ardia-browser/ardia",
+          FAIL_MODE: mode,
+        },
+        encoding: "utf8",
+      });
+      assert.equal(res.status, expectedRc, `${mode}: ${res.stderr}`);
+      assert.equal(readFileSync(join(runTemp, "dmg.status"), "utf8").trim(), String(expectedRc), `${mode} status file`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("gpui.yml builds GPUI Linux once on an 8-vCPU Blacksmith runner with mold and a sticky disk, runs free shards and gates GPUI crates", () => {
@@ -1370,15 +1424,42 @@ test("Mac release checkouts omit unrelated media and skip release videos before 
     "scripts/ci/rustup.sh", "scripts/ci/xcode-cache-build.sh", "scripts/ci/metal-inputs.py",
     "scripts/ci/metal-toolchain.sh", "scripts/ci/metal-fallback/xcrun",
     "packages/ardiacore/prebuilt-engines.tsv", "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
-    ...tracked().filter((path) => path.startsWith("engine/")).flatMap((path) => path.endsWith("/copies.tsv")
-      ? [path, ...repoFile(path).trim().split("\n").map((line) => line.split("\t")[0])] : [path]),
+    ...tracked().filter((path) => (
+      (path.startsWith("engine/") && !path.startsWith("engine/ardiacore-linux/") && !path.startsWith("engine/ardiacore-desktop/"))
+      || ((path.startsWith("engine/") || path.startsWith("scripts/windows/engine/")) && /(?:^|\/)(?:BUILD\.gn|[^/]+\.gni|copies\.tsv)$/.test(path))
+    )),
   ];
-  const required = ["Cargo.toml", "rust-toolchain.toml", ".github/release/pack-build.sh", "scripts/release.sh", "apps/site/src/content/release-notes/0.2.46.md", "apps/browser/official-plugins.json", ...embeddedInputs().inputs.flatMap((input) => input.reads)];
+  const engineMetadata = tracked().filter((path) => (
+    (path.startsWith("engine/") || path.startsWith("scripts/windows/engine/"))
+    && /(?:^|\/)(?:BUILD\.gn|[^/]+\.gni|copies\.tsv)$/.test(path)
+  ));
+  const required = ["Cargo.toml", "rust-toolchain.toml", ".github/release/pack-build.sh", "scripts/release.sh", "apps/site/src/content/release-notes/0.2.46.md", "apps/browser/official-plugins.json", ...engineMetadata, ...embeddedInputs().inputs.flatMap((input) => input.reads)];
   for (const id of ["build", "intel-build"]) {
-    const excluded = ["apps/videos/test.mp4", "apps/iphone/project.yml", "apps/site/public/release-videos/release-0246.mp4"];
+    const excluded = [
+      "apps/videos/test.mp4",
+      "apps/iphone/project.yml",
+      "apps/site/public/release-videos/release-0246.mp4",
+      "apps/site/public/og.png",
+      "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_status.cc",
+      "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_crash.h",
+      "scripts/dmg/background.tiff",
+      "scripts/linux/release.sh",
+      "scripts/windows/release.ps1",
+      "packages/shaders/glass.wgsl",
+      "packages/import/fixtures/bookmarks.html",
+      "packages/sync/sync.md",
+      "scripts/benchmarks/desktop/speedometer.mjs",
+      "scripts/agent/run",
+      "spec/example.md",
+      "infra/example.md",
+    ];
     assert.deepEqual(bootstrap(id, [...setup, "crates/ardia-app/src/control_ops/features.rs", ...excluded]), setup);
     assert.deepEqual(selected(id, [...required, ...excluded]), required);
     const { steps } = jobs[id];
+    const portCheckout = steps.find((s) => s.uses?.startsWith("actions/checkout@") && s.with?.path === "gpui");
+    assert.equal(portCheckout.with.filter, "blob:none");
+    assert.equal(portCheckout.with["sparse-checkout-cone-mode"], false);
+    assert.equal(portCheckout.with["sparse-checkout"], steps.find((s) => s.env?.RELEASE_SOURCES).env.RELEASE_SOURCES);
     const start = steps.findIndex((s) => s.env?.RELEASE_SOURCES);
     const finish = steps.findIndex((s) => s.run?.includes("wait_bg sources"));
     const video = steps.findIndex((s) => s.run === jobs["sign-package"].steps[2].run);
