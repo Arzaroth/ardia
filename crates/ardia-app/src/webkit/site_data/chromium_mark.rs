@@ -9,7 +9,6 @@ use crate::coordinator::AppCoordinator;
 
 pub(super) const MARK_ORIGIN: &str = "https://ardia-save.invalid";
 pub(super) const MARK_KEY: &str = "ardia-save";
-const STORAGE_LOST: &str = "site_data_chromium_storage_lost";
 
 static SETTLED: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
@@ -95,7 +94,6 @@ impl AppCoordinator {
             return true;
         }
         if known.is_some() && found.is_none() {
-            ardia_telemetry::counts::count(STORAGE_LOST);
             log::warn!(
                 "Chromium's page storage was empty at the start, so nothing in it counts as removed"
             );
