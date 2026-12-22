@@ -13,11 +13,16 @@ pub fn clean_link_title(title: &str, url: &str) -> Option<String> {
     if one_line.is_empty() {
         return None;
     }
-    Some(clean_url(if one_line == url.trim() {
-        url
-    } else {
-        &one_line
-    }))
+    if one_line == url.trim() {
+        return Some(clean_url(url));
+    }
+    let clean = clean_url(url);
+    let label = ["://", "://www."].into_iter().find_map(|start| {
+        let (_, shown) = url.trim().split_once(start)?;
+        let same = shown.trim_end_matches('/') == one_line.trim_end_matches('/');
+        same.then(|| clean.trim().split_once(start))?
+    });
+    Some(label.map_or_else(|| clean_url(&one_line), |(_, label)| label.to_owned()))
 }
 
 #[must_use]
@@ -88,4 +93,51 @@ fn starts_entity(after: &str) -> bool {
         .is_some_and(|(name, _)| {
             !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_that_is_the_address_without_its_scheme_loses_its_trackers() {
+        for (title, url, label) in [
+            (
+                "menu.example/?utm_source=mail",
+                "https://menu.example/?utm_source=mail",
+                "menu.example/",
+            ),
+            (
+                "menu.example/a?utm_source=mail",
+                "https://www.menu.example/a?utm_source=mail",
+                "menu.example/a",
+            ),
+            (
+                "menu.example/a?id=1&fbclid=2",
+                "http://menu.example/a?id=1&fbclid=2",
+                "menu.example/a?id=1",
+            ),
+            (
+                "menu.example/a",
+                "https://menu.example/a/?utm_source=x",
+                "menu.example/a",
+            ),
+            (
+                "Menu ?utm_source=mail",
+                "https://menu.example/?utm_source=mail",
+                "Menu ?utm_source=mail",
+            ),
+            (
+                "other.example",
+                "https://menu.example/?utm_source=mail",
+                "other.example",
+            ),
+        ] {
+            assert_eq!(
+                clean_link_title(title, url).as_deref(),
+                Some(label),
+                "{title}"
+            );
+        }
+    }
 }

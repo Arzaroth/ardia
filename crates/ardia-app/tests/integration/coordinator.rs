@@ -1138,9 +1138,13 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     assert!((h.state().tab(tab.as_str()).unwrap().zoom - 1.1).abs() < 1e-9);
     h.effects();
     h.app.run_command("copyUrl", None).unwrap();
+    h.app.run_command("copyUrlAsMarkdown", None).unwrap();
     h.app.run_command("openSettings", None).unwrap();
     let effects = h.effects();
     assert!(effects.contains(&ShellEffect::Copy("https://menu.example/".into())));
+    assert!(effects.contains(&ShellEffect::Copy(
+        "[menu.example](https://menu.example/)".into()
+    )));
     assert!(effects.contains(&ShellEffect::OpenUtility(UtilityWindowKind::Settings)));
 
     h.app.run_command("newTab", None).unwrap();
