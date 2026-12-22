@@ -1,0 +1,316 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { PINS, historyWith, nextNightly, nightly, planScript } from "./nightly.mjs";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const repoFile = (path) => readFileSync(join(root, path), "utf8");
+const MAIN = "a".repeat(40);
+const OLD = "b".repeat(40);
+const V4 = "0.2.53-nightly.4";
+const V5 = "0.2.53-nightly.5";
+const NOTES = `apps/site/src/content/release-notes/${V5}.md`;
+const GATE = `dist/${V5}-gate/gate.json`;
+const versionEnv = (version, build) => `ARDIA_VERSION=${version}\nARDIA_BUILD=${build}\nARDIA_MIN_MACOS=14.0\n`;
+const pins = (version) => [JSON.stringify({ version: "0.2.52", linux: version, windows: version }), JSON.stringify({ version })];
+const feedOf = (version) => `<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><sparkle:version>171</sparkle:version><sparkle:shortVersionString>${version}</sparkle:shortVersionString><sparkle:channel>nightly</sparkle:channel></item></channel></rss>`;
+const dryRun = (fields = {}) => ({ id: 77, title: "macOS release dry run", status: "completed", conclusion: "success", sha: MAIN, branch: "main", ...fields });
+const publishRun = (fields = {}) => dryRun({ id: 88, title: `Publish macOS release ${V5}`, ...fields });
+const passed = (fields = {}) => JSON.stringify({ run: 77, artifact: 900, exit: 0, ...fields });
+
+function world(changes = {}) {
+  const w = {
+    main: MAIN, head: MAIN, mainVersion: V5, mainBuild: 171, published: [V4], pulls: [], runs: [], gpui: { id: 5, status: "completed", sha: MAIN },
+    keys: "published", artifacts: [{ id: 900, expired: false }], jobs: [{ name: "build", conclusion: "success" }], plan: [{ status: 0, stdout: "", stderr: "" }],
+    cask: V5, pins: V5, feed: V5, page: 200, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, ...changes,
+    files: { "version.env": versionEnv(V5, 171), [NOTES]: "---\ndate: 2026-12-22\nheadline: Fine.\n---\n\n## Fixed\n\n- **It works.**\n", ...changes.files },
+  };
+  const writes = [];
+  const reads = [];
+  const said = [];
+  const sleeps = [];
+  const plans = [];
+  const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
+  const lines = (list) => ok(list.map((entry) => JSON.stringify(entry)).join("\n"));
+  const answer = (line) => {
+    const refusal = w.github(line, reads.filter((read) => read === line).length);
+    if (refusal) return refusal;
+    if (line.includes("/commits/main")) return lines([{ sha: w.main }]);
+    if (line.includes("/releases/tags/v")) return w.published.some((version) => line.includes(`/tags/v${version} `)) ? lines([{ id: 1 }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+    if (line.includes("/pulls?state=open")) return lines(w.pulls);
+    if (line.includes("workflows/release.yml/runs")) return lines(w.runs);
+    if (line.includes("workflows/gpui.yml/runs")) return lines([w.gpui]);
+    if (line.includes("/artifacts?name=release-dmg")) return lines(w.artifacts);
+    if (line.includes("/jobs?")) return lines(w.jobs);
+    if (line.includes("homebrew-tap")) return lines([{ content: Buffer.from(`cask "ardia@nightly" do\n  version "${w.cask}"\nend\n`).toString("base64") }]);
+    return null;
+  };
+  const io = {
+    exec(argv, { write = false } = {}) {
+      const line = argv.join(" ");
+      if (write) {
+        writes.push(line);
+        w.onWrite?.(line, w);
+        return { status: w.exits[argv[0]] ?? 0, stdout: "", stderr: "" };
+      }
+      reads.push(line);
+      const reply = argv[0] === "gh" ? answer(line) : null;
+      if (reply) return reply;
+      if (line === `git cat-file -e ${w.main}^{commit}`) return ok();
+      if (line === "git rev-parse HEAD") return ok(w.head);
+      if (line === `git show ${MAIN}:version.env`) return ok(versionEnv(w.mainVersion, w.mainBuild));
+      if (line === `git show ${OLD}:version.env`) return ok(versionEnv(w.oldVersion ?? V5, 171));
+      if (line.startsWith("engine/engine-key.sh --platform ")) return ok(`key-${argv[2]}\n`);
+      if (line.startsWith("git show ") && line.endsWith(".tsv")) return ok(`${w.keys === "published" ? `key-macos\tengine\tsha\nkey-linux\tengine\tsha` : "older\tengine\tsha"}\n`);
+      if (line.endsWith("windows/engine/prebuilt.json")) return ok(JSON.stringify({ key: "key-win" }));
+      if (line.endsWith("release.json")) return ok(pins(w.pins)[0]);
+      if (line.endsWith("nightly.json")) return ok(pins(w.pins)[1]);
+      if (line.startsWith("git status --porcelain --untracked-files=no")) return ok(w.dirty);
+      if (line.startsWith("git status --porcelain -- ")) return ok(" M version.env");
+      if (line.startsWith("git diff --name-only")) return ok(w.changedFiles);
+      if (line.startsWith("scripts/release/preflight.mjs")) return { stdout: "", ...w.preflight };
+      assert.fail(`the fake world has no answer for: ${line}`);
+    },
+    plan(script, env) {
+      plans.push(env);
+      return w.plan[Math.min(plans.length, w.plan.length) - 1];
+    },
+    fetch: async (url) => (url.endsWith("appcast.xml") ? { status: 200, text: feedOf(w.feed) } : { status: w.page, text: "" }),
+    sleep: async (ms) => void sleeps.push(ms),
+    say: (text) => said.push(text),
+    today: () => "2026-12-23",
+    exists: (path) => path in w.files,
+    readFile: (path) => w.files[path] ?? repoFile(path),
+    writeFile(path, text) {
+      writes.push(`write ${path}`);
+      w.files[path] = text;
+    },
+  };
+  return { w, io, writes, reads, sleeps, plans, run: async (...argv) => ({ code: await nightly(argv, io), text: said.splice(0).join("\n") }) };
+}
+
+const fresh = { mainVersion: V4, mainBuild: 170, files: { "version.env": versionEnv(V4, 170) }, cask: V4, pins: V4, feed: V4 };
+const withoutNotes = (changes) => {
+  const made = world(changes);
+  delete made.w.files[NOTES];
+  return made;
+};
+const redPlan = (error) => [{ status: 1, stdout: `::error::${error}\n`, stderr: "" }];
+
+const STATES = {
+  "engines missing": [{ ...fresh, keys: "missing" }, 75, /waiting +engines .*prebuilt-engines\.tsv.*Engine CI.*\n +later +notes and bump, bump PR, main's checks/, [V5]],
+  "an engine-tables PR is open": [{ ...fresh, pulls: [{ number: 9, ref: "engine-tables/abc" }] }, 75, /waiting +engines +PR #9/, [V5]],
+  "the bump can be written": [fresh, 0, /next +notes and bump[\s\S]*owner's word[\s\S]*Next: \S+nightly\.mjs 0\.2\.53-nightly\.5 --go/, [V5]],
+  "the notes are still a skeleton": [{ ...fresh, files: { "version.env": versionEnv(V5, 171), [NOTES]: "- **REPLACE ME: x**" } }, 1, /blocked +notes and bump .*still the skeleton/],
+  "preflight.mjs refuses the bump": [{ ...fresh, files: {}, preflight: { status: 1, stderr: "FAIL  the build number (170) must be above" } }, 1, /blocked +notes and bump +FAIL {2}the build number/],
+  "the bump PR can be opened": [{ ...fresh, files: {} }, 0, /next +bump PR/],
+  "the bump PR is open": [{ ...fresh, pulls: [{ number: 12, ref: `release/prep-${V5}` }] }, 75, /waiting +bump PR +PR #12/],
+  "main's GPUI run is going": [{ gpui: { id: 5, status: "in_progress", sha: OLD } }, 75, /waiting +main's checks +main's GPUI run for bbbbbbbbbb hasn't finished\n.*\nRun: scripts\/agent\/ci-status --run 5 --wait/],
+  "other checks are running": [{ plan: redPlan(`the port commit ${MAIN} still has checks running: in_progress null kani;`) }, 75, /waiting +main's checks .*kani/],
+  "a check failed": [{ plan: redPlan(`the port commit ${MAIN} has failed checks: completed failure lint;`) }, 1, /blocked +main's checks .*failure lint/],
+  "the checkout isn't at main": [{ head: OLD }, 1, /blocked +main's checks[\s\S]*Run: git checkout --detach a{40}/],
+  "another release is live": [{ runs: [publishRun({ id: 66, title: "Publish macOS release 0.2.52", status: "queued", conclusion: null })] }, 75, /waiting +dry run +Release run 66 /],
+  "the dry run can start": [{}, 0, /next +dry run[\s\S]*It will run: gh workflow run release\.yml/],
+  "the dry run is building": [{ runs: [dryRun({ status: "in_progress", conclusion: null })], artifacts: [] }, 75, /waiting +dry run +run 77 is building/],
+  "the dry run failed": [{ runs: [dryRun({ conclusion: "failure" })], jobs: [{ name: "gpui-smoke", conclusion: "failure" }, { name: "dmg", conclusion: "success" }] }, 1, /blocked +dry run +run 77 ended failure: gpui-smoke \(failure\)\.[\s\S]*Run: gh run rerun 77 -R ardia-browser\/ardia --failed/],
+  "the gate can start beside the build": [{ runs: [dryRun({ status: "in_progress", conclusion: null })] }, 0, /running +dry run[\s\S]*next +speed gate[\s\S]*nightly-gate\.sh 0\.2\.53-nightly\.5 77/],
+  "the gate passed before the build ended": [{ runs: [dryRun({ status: "in_progress", conclusion: null })], files: { [GATE]: passed() } }, 75, /waiting +dry run +the speed gate passed/],
+  "the gate failed": [{ runs: [dryRun()], files: { [GATE]: passed({ exit: 1 }) } }, 1, /blocked +speed gate .*owner has to decide/],
+  "the gate passed another run": [{ runs: [dryRun()], files: { [GATE]: passed({ run: 70 }) } }, 0, /next +speed gate +the last verdict is for another candidate \(run 70\)/],
+  "the gate passed an earlier DMG of this run": [{ runs: [dryRun()], files: { [GATE]: passed({ artifact: 899 }) } }, 0, /next +speed gate +the last verdict is for another candidate/],
+  "the nightly can be published": [{ runs: [dryRun()], files: { [GATE]: passed() } }, 0, /next +publish[\s\S]*-f dry_run=false .*-f from_run=77[\s\S]*Next: .* --publish$/],
+  "another release is live at publish": [{ runs: [dryRun({ id: 78, status: "queued", conclusion: null, branch: "side" }), dryRun()], files: { [GATE]: passed() } }, 75, /waiting +publish +Release run 78 /],
+  "it is being published": [{ runs: [publishRun({ status: "in_progress", conclusion: null }), dryRun()] }, 75, /waiting +publish +run 88 is publishing/],
+  "the publish run failed": [{ published: [V4, V5], runs: [publishRun({ conclusion: "failure" })], jobs: [{ name: "publish", conclusion: "failure" }] }, 1, /blocked +publish +run 88 ended failure: publish \(failure\)/],
+  "the tap is behind": [{ published: [V4, V5], runs: [publishRun()], cask: V4 }, 0, /next +Homebrew tap[\s\S]*update-tap\.sh 0\.2\.53-nightly\.5/],
+  "the site pins are behind": [{ published: [V4, V5], runs: [publishRun()], pins: V4 }, 0, /next +site downloads/],
+  "the site PR is open": [{ published: [V4, V5], runs: [publishRun()], pins: V4, pulls: [{ number: 14, ref: `release/site-${V5}` }] }, 75, /waiting +site downloads +PR #14/],
+  "the feed lacks it": [{ published: [V4, V5], runs: [publishRun()], feed: V4 }, 1, /blocked +live site .*doesn't list/],
+  "the notes page isn't up": [{ published: [V4, V5], runs: [publishRun()], page: 404 }, 75, /waiting +live site .*answers 404/],
+  "GitHub is unreachable": [{ github: () => ({ status: 1, stdout: "", stderr: "error connecting to api.github.com" }) }, 1, /^Stopped: no answer after 3 tries.*error connecting/],
+  "everything is done": [{ published: [V4, V5], runs: [publishRun()] }, 0, /done +live site[\s\S]*published and checked\. 0\.2\.53-nightly\.6 needs the owner's word/],
+};
+
+for (const [name, [changes, code, text, args = []]] of Object.entries(STATES)) {
+  test(`status says what comes next and writes nothing: ${name}`, async () => {
+    for (const argv of [args, ["status", ...args]]) {
+      const { run, writes, reads } = world(changes);
+      const result = await run(...argv);
+      assert.match(result.text, text);
+      assert.equal(result.code, code, result.text);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(reads.filter((line) => /^gh (?!api )|^gh api .*(-X|-f|--method|--input)/.test(line)), [], "status only reads GitHub");
+    }
+  });
+
+  test(`--go and --publish write nothing while waiting or stopped, and never take each other's step: ${name}`, async () => {
+    for (const flag of ["--go", "--publish"]) {
+      const { run, writes } = world(changes);
+      const publishing = name === "the nightly can be published";
+      if (code === 0 && name !== "everything is done" && publishing === (flag === "--publish")) continue;
+      const result = await run(...args, flag);
+      assert.deepEqual(writes, [], `${flag}: ${result.text}`);
+    }
+  });
+}
+
+test("--go writes the bump, a plugin row and a notes skeleton on a new branch, then refuses the skeleton", async () => {
+  const { w, run, writes } = withoutNotes(fresh);
+  const { code, text } = await run(V5, "--go");
+  assert.equal(code, 0, text);
+  assert.ok(text.indexOf("owner's word") < text.indexOf("$ git switch"));
+  assert.deepEqual(writes, [`git switch -c release/prep-${V5} ${MAIN}`, "write version.env", "write apps/browser/official-plugins-history.json", `write ${NOTES}`]);
+  assert.equal(w.files["version.env"], versionEnv(V5, 171));
+  assert.match(w.files[NOTES], /^---\ndate: 2026-12-23\nheadline: /);
+  writes.length = 0;
+  const again = await run("--go");
+  assert.equal(again.code, 1);
+  assert.match(again.text, /still the skeleton/);
+  assert.deepEqual(writes, []);
+});
+
+test("the bump starts from a clean checkout and keeps notes somebody already wrote", async () => {
+  const dirty = world({ ...fresh, dirty: " M a.rs" });
+  assert.match((await dirty.run(V5, "--go")).text, /uncommitted changes/);
+  assert.deepEqual(dirty.writes, []);
+  const written = world(fresh);
+  await written.run(V5, "--go");
+  assert.ok(!written.writes.includes(`write ${NOTES}`));
+});
+
+test("the bump PR needs an issue, holds only the bump, and never pushes to main, merges or labels", async () => {
+  const bump = { ...fresh, files: {} };
+  const none = world(bump);
+  assert.match((await none.run("--go")).text, /every PR closes an issue/);
+  assert.deepEqual(none.writes, []);
+  const stray = world({ ...bump, changedFiles: "version.env\nengine/x.cc" });
+  assert.match((await stray.run("--go", "--issue", "7")).text, /also changes engine\/x\.cc/);
+  assert.ok(!stray.writes.some((line) => line.startsWith("git push")));
+  const { run, writes } = world({ ...bump, changedFiles: "version.env" });
+  assert.equal((await run("--go", "--issue", "7")).code, 0);
+  assert.ok(writes.includes(`git push origin HEAD:refs/heads/release/prep-${V5}`));
+  assert.match(writes.at(-1), /^gh api repos\/ardia-browser\/ardia\/pulls [\s\S]*base=main[\s\S]*Closes #7$/);
+  assert.doesNotMatch(writes.join("\n"), /label|merge|--admin|ALLOW_PUSH/);
+});
+
+test("the dry run is dispatched once, printed first, and only while no Release run is live and main stands still", async () => {
+  const command = `gh workflow run release.yml -R ardia-browser/ardia --ref main -f version=${V5} -f dry_run=true -f windows=true -f linux=true`;
+  const { run, writes, plans } = world();
+  assert.match((await run("--go")).text, new RegExp(`\\$ ${command.replaceAll(".", "\\.")}`));
+  assert.deepEqual(writes, [command]);
+  assert.equal(plans[0].DRY_RUN, "true");
+  assert.equal(plans[0].GITHUB_SHA, MAIN);
+  assert.equal(plans[0].RELEASE_PREFLIGHT_WAIT_BUDGET, "0");
+  const live = JSON.stringify(dryRun({ id: 79, status: "queued", conclusion: null, branch: "side" }));
+  const raced = world({ github: (line, turn) => (line.includes("release.yml/runs") && turn === 2 ? { status: 0, stdout: live, stderr: "" } : null) });
+  assert.match((await raced.run("--go")).text, /Release run 79 .* is live: nothing was dispatched/);
+  assert.deepEqual(raced.writes, []);
+  const moved = world({ github: (line, turn) => (line.includes("/commits/main") && turn === 2 ? { status: 0, stdout: JSON.stringify({ sha: OLD }), stderr: "" } : null) });
+  assert.match((await moved.run("--go")).text, /main moved/);
+  assert.deepEqual(moved.writes, []);
+});
+
+test("a cancelled dry run, one of another version and one that failed on an older commit all lead to a new one", async () => {
+  for (const [runs, oldVersion] of [[[dryRun({ conclusion: "cancelled" })]], [[dryRun({ sha: OLD })], V4], [[dryRun({ sha: OLD, conclusion: "failure" })]]]) {
+    const { code, text } = await world({ runs, oldVersion }).run();
+    assert.equal(code, 0, text);
+    assert.match(text, /next +dry run/);
+  }
+});
+
+test("the gate's verdict is kept with the run and DMG it judged, and only a pass leads on to publishing", async () => {
+  const runs = [dryRun()];
+  const good = world({ runs });
+  assert.equal((await good.run("--go")).code, 0);
+  assert.deepEqual(JSON.parse(good.w.files[GATE]), { run: 77, artifact: 900, exit: 0 });
+  assert.match((await good.run()).text, /next +publish/);
+  const gate = ".claude/skills/release/scripts/nightly-gate.sh";
+  const bad = world({ runs, exits: { [gate]: 1 } });
+  assert.match((await bad.run("--go")).text, /owner has to decide/);
+  bad.writes.length = 0;
+  assert.equal((await bad.run("--publish")).code, 1);
+  assert.deepEqual(bad.writes, []);
+  const invalid = world({ runs, exits: { [gate]: 2 } });
+  assert.equal((await invalid.run("--go")).code, 1);
+  assert.equal(invalid.w.files[GATE], undefined);
+});
+
+test("--publish promotes exactly the gated dry run, after release.yml's own checks in publish mode", async () => {
+  const ready = { runs: [dryRun()], files: { [GATE]: passed() } };
+  const { run, writes, plans } = world(ready);
+  assert.equal((await run("--publish")).code, 0);
+  assert.deepEqual(writes, [`gh workflow run release.yml -R ardia-browser/ardia --ref main -f version=${V5} -f dry_run=false -f windows=true -f linux=true -f from_run=77`]);
+  assert.equal(plans[0].DRY_RUN, "false");
+  assert.equal(plans[0].FROM_RUN, "77");
+  const go = world(ready);
+  assert.match((await go.run("--go")).text, /Nothing was done: the next step is publish, which needs --publish/);
+  assert.deepEqual(go.writes, []);
+  const refused = world({ ...ready, plan: redPlan("source run 77's publish job didn't pass") });
+  assert.equal((await refused.run("--publish")).code, 1);
+  assert.deepEqual(refused.writes, []);
+});
+
+test("publishing doesn't wait for engines that reached main after the dry run", async () => {
+  assert.match((await world({ keys: "missing", runs: [dryRun()], files: { [GATE]: passed() } }).run()).text, /next +publish/);
+});
+
+test("a GitHub read is tried three times, then the command stops", async () => {
+  const flaky = world({ github: (line, turn) => (line.includes("/commits/main") && turn < 3 ? { status: 1, stdout: "", stderr: "HTTP 502" } : null) });
+  assert.equal((await flaky.run()).code, 0);
+  assert.deepEqual(flaky.sleeps, [2000, 4000]);
+  const blip = world({ plan: [...redPlan("couldn't read the checks of the port commit: HTTP 503"), { status: 0, stdout: "", stderr: "" }] });
+  assert.match((await blip.run()).text, /next +dry run/);
+  const down = world({ plan: redPlan("couldn't ask GitHub whether it is published: HTTP 503") });
+  const { code, text } = await down.run("--go");
+  assert.equal(code, 1);
+  assert.match(text, /no answer after 3 tries/);
+  assert.equal(down.plans.length, 3);
+  assert.deepEqual(down.writes, []);
+});
+
+test("after publishing, --go updates the tap, then opens the downloads PR", async () => {
+  const out = { published: [V4, V5], runs: [publishRun()] };
+  const tap = world({ ...out, cask: V4 });
+  await tap.run("--go");
+  assert.deepEqual(tap.writes, [`.claude/skills/release/scripts/update-tap.sh ${V5}`]);
+  const site = world({ ...out, pins: V4, onWrite: (line, w) => line.includes("site-version") && PINS.forEach((file, i) => (w.files[file] = pins(V5)[i])) });
+  const { code, text } = await site.run("--go", "--issue", "7");
+  assert.equal(code, 0, text);
+  assert.ok(site.writes.includes(`git push origin HEAD:refs/heads/release/site-${V5}`));
+  assert.match(site.writes.at(-1), /Closes #7$/);
+});
+
+test("only the nightly on main or the next one is taken, and a stable goes to the release skill", async () => {
+  for (const argv of [["0.2.53"], ["0.2.53", "--go"], ["nonsense"], ["status", "--go"], ["--go", "--publish"], ["--issue", "x"], ["--force"]]) {
+    const { run, writes, reads } = world();
+    assert.equal((await run(...argv)).code, 64, argv.join(" "));
+    assert.deepEqual([...writes, ...reads], []);
+  }
+  assert.match((await world({ mainVersion: "0.2.53" }).run("--go")).text, /a stable that isn't published/);
+  assert.match((await world().run("0.2.53-nightly.9", "--go")).text, /neither main's version/);
+  assert.match((await world().run("0.2.53-nightly.6", "--go")).text, /isn't published yet: finish that one first/);
+  assert.equal(nextNightly("0.2.53-nightly.9"), "0.2.53-nightly.10");
+  assert.equal(nextNightly("0.2.53"), "0.2.54-nightly.1");
+});
+
+test("the plugin history gains one row and keeps the file's layout", () => {
+  const text = repoFile("apps/browser/official-plugins-history.json");
+  const pin = JSON.parse(repoFile("apps/browser/official-plugins.json"));
+  const next = historyWith(text, pin, "9.9.9-nightly.1");
+  const added = next.split("\n").filter((line) => !text.split("\n").includes(line));
+  assert.ok(added.some((line) => line.includes('"release": "v9.9.9-nightly.1"')));
+  assert.equal(JSON.parse(next).plugins.cli.at(-1).artifact, pin.plugins.find(({ name }) => name === "cli").artifacts["macos-arm64"].sha256);
+  assert.throws(() => historyWith(JSON.stringify(JSON.parse(text)), pin, "9.9.9-nightly.1"), /isn't laid out/);
+});
+
+test("release.yml's plan step is read whole, still parses, and still says the words this command sorts by", () => {
+  const script = planScript(repoFile(".github/workflows/release.yml"));
+  assert.match(script, /^set -euo pipefail\n/);
+  assert.match(script, /GITHUB_STEP_SUMMARY"\n+$/);
+  assert.doesNotMatch(script, /\$\{\{/);
+  assert.equal(spawnSync("bash", ["-n"], { input: script }).status, 0);
+  for (const words of ["still has checks running", "couldn't read the checks", "couldn't ask GitHub", "RELEASE_PREFLIGHT_WAIT_BUDGET", 'fail() { echo "::error::$*"; exit 1; }']) assert.ok(script.includes(words), words);
+});
