@@ -128,6 +128,60 @@ fn serialize_seen_theme<S: Serializer>(
     serialize_theme(theme.as_ref().unwrap_or(&None), serializer)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileDataToDelete {
+    pub profile: ProfileId,
+    pub data: String,
+    #[serde(deserialize_with = "json::lenient", default)]
+    pub name: String,
+    #[serde(default)]
+    pub containers: Vec<ContainerId>,
+    #[serde(
+        default,
+        skip_serializing_if = "json::is_false",
+        serialize_with = "json::serialize_true",
+        deserialize_with = "json::true_flag"
+    )]
+    pub chromium_done: bool,
+    #[serde(flatten)]
+    pub extra: Fields,
+}
+
+impl Profile {
+    pub fn data_to_delete(&self, data: String) -> ProfileDataToDelete {
+        ProfileDataToDelete {
+            profile: self.id.clone(),
+            data,
+            name: self.name.clone(),
+            containers: self.containers.iter().map(|c| c.id.clone()).collect(),
+            chromium_done: false,
+            extra: Fields::new(),
+        }
+    }
+}
+
+impl ProfileDataToDelete {
+    pub(crate) fn rows(saved: Option<Value>) -> Vec<Self> {
+        let Some(Value::Array(rows)) = saved else {
+            return Vec::new();
+        };
+        let usable = |left: &Self| {
+            let id = left.profile.as_str();
+            crate::ids::is_own_id(id) && !id.contains('@') && !left.data.contains('@')
+        };
+        rows.into_iter()
+            .filter_map(|row| serde_json::from_value(row).ok())
+            .filter(usable)
+            .collect()
+    }
+
+    pub(crate) fn entry(left: &[Self]) -> Option<(String, Value)> {
+        let rows = serde_json::to_value(left).ok()?;
+        (!left.is_empty()).then(|| ("profileDataToDelete".to_owned(), rows))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Container {

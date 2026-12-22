@@ -123,6 +123,7 @@ struct SaveQueue {
     download_progress_saved: u64,
     download_history: DownloadHistoryWrites,
     pin_backups: PinBackupStats,
+    session_waiters: session_saves::SessionWaiters,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -918,6 +919,7 @@ struct SaveOutcome {
 mod download_progress;
 mod flush;
 mod save;
+mod session_saves;
 use save::save_dirty;
 
 fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
@@ -928,6 +930,7 @@ fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
     queue.stopped = true;
     queue.saving = false;
     queue.flush_done = queue.flush_requested;
+    queue.session_waiters = Default::default();
     drop(queue);
     if ended.is_err() {
         *shared.last_error.lock() = Some("the save thread stopped".to_owned());
@@ -962,6 +965,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
             }
             queue.due = None;
             queue.saving = queue.dirty.any();
+            queue.session_waiters.save_started();
             (
                 std::mem::take(&mut queue.dirty),
                 queue.flush_requested,
@@ -1051,6 +1055,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         }
         let finished = stopping && (!queue.dirty.any() || outcome.failed.any());
         drop(queue);
+        shared.tell_session_waiters(!outcome.failed.session);
         shared.saved.notify_all();
         if finished {
             return;

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use ardia_engine::{EngineProfileId, EngineTabId, TabAction};
+use ardia_engine::{EngineError, EngineProfileId, EngineResult, EngineTabId, TabAction};
 use ardia_state::model::Millis;
 use ardia_state::settings::Settings;
 use ardia_state::{BrowserState, ProfileId, TabId};
@@ -11,7 +11,7 @@ use crate::coordinator::AppCoordinator;
 mod deletion;
 mod folders;
 
-pub(crate) use deletion::DELETE_PROFILE_DATA;
+pub(crate) use deletion::{DELETE_PROFILE_DATA, DeletedProfile};
 #[cfg(test)]
 use folders::dir_identity_match;
 pub(crate) use folders::{ContainerWork, folder_known_missing, same_folder, same_profile_folder};
@@ -565,7 +565,10 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn delete_container_data(&self, container: crate::coordinator::ContainerData) {
+    pub(crate) fn delete_container_data(
+        &self,
+        container: crate::coordinator::ContainerData,
+    ) -> futures::channel::oneshot::Receiver<EngineResult<()>> {
         let crate::coordinator::ContainerData {
             container,
             folder,
@@ -579,7 +582,7 @@ impl AppCoordinator {
                 }
             }
         }
-        drop(self.container_work(ContainerWork::Delete, folder, engine_profile, container));
+        self.container_work(ContainerWork::Delete, folder, engine_profile, container)
     }
 
     pub(crate) fn container_work(
@@ -588,14 +591,14 @@ impl AppCoordinator {
         folder: String,
         engine_profile: Option<EngineProfileId>,
         container: ardia_state::ContainerId,
-    ) -> futures::channel::oneshot::Receiver<bool> {
+    ) -> futures::channel::oneshot::Receiver<EngineResult<()>> {
         let (answer, reply) = futures::channel::oneshot::channel();
         let Some(engine) = self.engine() else {
-            let _ = answer.send(false);
+            let _ = answer.send(Err(EngineError::NotStarted));
             return reply;
         };
         if engine_profile.is_none() && folder_known_missing(engine.as_ref(), &folder) {
-            let _ = answer.send(true);
+            let _ = answer.send(Ok(()));
             return reply;
         }
         let me = self.weak();
@@ -611,7 +614,7 @@ impl AppCoordinator {
                 Ok(engine_profile) => engine_profile,
                 Err(problem) => {
                     log::warn!("a container's profile couldn't be opened: {problem}");
-                    let _ = answer.send(false);
+                    let _ = answer.send(Err(problem));
                     return;
                 }
             };
@@ -642,7 +645,7 @@ impl AppCoordinator {
             if cleanup_only && let Some(me) = me.upgrade() {
                 me.leave_to_idle_sweep(folder, engine_profile);
             }
-            let _ = answer.send(done.is_ok());
+            let _ = answer.send(done);
         });
         reply
     }
