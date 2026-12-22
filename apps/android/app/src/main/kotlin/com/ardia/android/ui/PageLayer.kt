@@ -509,7 +509,7 @@ fun BrowsingBar(
                                 recentTabs = recent,
                                 onTabs = browser::showDeck,
                                 onPickTab = browser::showTab,
-                                onNewTab = browser::newTab,
+                                onNewTab = { browser.newTabLike(tab) },
                                 onCloseTab = { browser.closeTab(tab.id) },
                                 onAddress = browser::editAddress,
                                 onMenu = browser::openPageMenu,
