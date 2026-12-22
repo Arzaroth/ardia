@@ -17,14 +17,9 @@ impl BrowserState {
             extra: Default::default(),
         })
     }
-}
 
-impl Tx<'_> {
-    pub(super) fn note_data_to_delete(&mut self, id: &ProfileId) {
-        let Some(mut new) = self.s.data_to_delete_with(id) else {
-            return;
-        };
-        let notes = &mut Arc::make_mut(&mut self.s.persisted).data_to_delete;
+    pub(crate) fn note_deletion(&mut self, mut new: ProfileDataToDelete) {
+        let notes = &mut Arc::make_mut(&mut self.persisted).data_to_delete;
         if let Some(at) = notes.iter().position(|old| old.is_same_deletion(&new)) {
             let mut old = notes.remove(at);
             old.containers.retain(|id| !new.containers.contains(id));
@@ -33,6 +28,14 @@ impl Tx<'_> {
         }
         if new.whole_folder || !new.containers.is_empty() || !new.extra.is_empty() {
             notes.push(new);
+        }
+    }
+}
+
+impl Tx<'_> {
+    pub(super) fn note_data_to_delete(&mut self, id: &ProfileId) {
+        if let Some(new) = self.s.data_to_delete_with(id) {
+            self.s.note_deletion(new);
         }
     }
 
@@ -269,6 +272,24 @@ mod tests {
                     assert_eq!(noted(&store), expected, "{case}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_caller_decides_what_a_deletion_notes() {
+        let side = ProfileId::new("side");
+        for (whole, with_containers) in [(true, true), (false, true), (false, false)] {
+            let store = with_notes(json!([]));
+            let mut note = store.snapshot().data_to_delete_with(&side).unwrap();
+            assert!(note.whole_folder && !note.containers.is_empty());
+            note.whole_folder = whole;
+            if !with_containers {
+                note.containers.clear();
+            }
+            store.delete_profile_noting(note.clone()).unwrap();
+            assert!(!store.snapshot().profiles.contains_key(&side));
+            let expected = if with_containers { vec![note] } else { vec![] };
+            assert_eq!(reloaded(&store).persisted.data_to_delete, expected);
         }
     }
 

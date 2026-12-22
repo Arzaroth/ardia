@@ -12,6 +12,7 @@ use ardia_state::profiles::Profile;
 use ardia_state::{BrowserState, BrowserStore, ContainerId, ProfileId};
 use ardia_theme::ProfileColor;
 use ardia_ui::popovers::tab_menu_extras::TAB_CONTAINERS;
+use ardia_ui::settings::DeletedData;
 use serde_json::json;
 
 use super::DELETE_PROFILE_DATA;
@@ -417,6 +418,152 @@ fn shared_data_we_said_stays_is_kept_after_its_last_user_moves_away() {
         let saved = computer.saved();
         assert_eq!(saved.engine_profile(&ProfileId::new("work")), "");
         assert!(saved.persisted.data_to_delete.is_empty());
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Disk {
+    AsItIs,
+    #[cfg(unix)]
+    OneFolder,
+    Empty,
+}
+
+impl Disk {
+    const ALL: &[Self] = &[
+        Self::AsItIs,
+        #[cfg(unix)]
+        Self::OneFolder,
+        Self::Empty,
+    ];
+
+    fn hold_two_spellings(self, computer: &Computer) -> bool {
+        let folder = |name: &str| computer.path("Chromium").join(name);
+        let (upper, lower) = (folder("Profile Shared"), folder("Profile shared"));
+        match self {
+            Self::Empty => return true,
+            Self::AsItIs => {
+                std::fs::create_dir_all(&upper).unwrap();
+                std::fs::create_dir_all(&lower).unwrap();
+            }
+            #[cfg(unix)]
+            Self::OneFolder => {
+                std::fs::create_dir_all(&upper).unwrap();
+                if !lower.exists() {
+                    std::os::unix::fs::symlink(&upper, &lower).unwrap();
+                }
+            }
+        }
+        std::fs::write(upper.join("seen"), "").unwrap();
+        lower.join("seen").exists()
+    }
+}
+
+fn with_two_spellings(disk: Disk) -> (Computer, bool) {
+    let computer = Computer::new(true);
+    let store = computer.open();
+    for id in ["Shared", "shared"] {
+        store
+            .dispatch(Action::CreateProfileAs {
+                id: ProfileId::new(id),
+                name: id.into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap();
+    }
+    assert!(store.flush(WAIT));
+    let one_folder = disk.hold_two_spellings(&computer);
+    (computer, one_folder)
+}
+
+fn launch_and_record(computer: &Computer) -> (Run, Arc<parking_lot::Mutex<Vec<String>>>) {
+    let engine = Arc::new(MockBrowserEngine::started());
+    engine.set_profile_root(computer.path("Chromium").to_str().unwrap());
+    let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    engine.set_service_handler(DELETE_PROFILE_DATA, move |_, args| {
+        seen.lock()
+            .push(args["folder"].as_str().unwrap().to_owned());
+        Ok(json!({ "deleted": true }))
+    });
+    let store = computer.open();
+    store.hold_saves();
+    let app = AppCoordinator::new(store, engine.clone(), CoordinatorConfig::default());
+    app.start();
+    (Run { app, engine }, asked)
+}
+
+#[test]
+fn a_note_always_says_what_the_question_said() {
+    let _scope = ControlScope::isolated();
+    for &disk in Disk::ALL {
+        for id in ["Shared", "shared", "side", "work", "default"] {
+            let (computer, one_folder) = with_two_spellings(disk);
+            let (run, _) = launch_and_record(&computer);
+            let id = ProfileId::new(id);
+            let said = futures::executor::block_on(run.app.data_deleted_with(&id)).unwrap();
+            run.app
+                .dispatch_action(Action::DeleteProfile {
+                    profile: id.clone(),
+                })
+                .unwrap();
+            let state = run.app.store().snapshot();
+            let notes = &state.persisted.data_to_delete;
+            let note = notes.iter().find(|note| note.profile == id);
+            let noted = match note {
+                None => DeletedData::Nothing,
+                Some(note) if note.whole_folder => DeletedData::Everything,
+                Some(note) => {
+                    assert!(!note.containers.is_empty());
+                    DeletedData::OnlyContainers
+                }
+            };
+            assert_eq!(noted, said, "{disk:?} {id}");
+            if id.as_str().eq_ignore_ascii_case("shared") {
+                assert_eq!(said == DeletedData::Everything, !one_folder, "{disk:?}");
+            }
+            run.die();
+        }
+    }
+}
+
+#[test]
+fn a_folder_with_two_spellings_goes_only_where_they_are_two_folders() {
+    let _scope = ControlScope::isolated();
+    for &disk in Disk::ALL {
+        let (computer, one_folder) = with_two_spellings(disk);
+        let (run, asked) = launch_and_record(&computer);
+        run.app
+            .dispatch_action(Action::DeleteProfile {
+                profile: ProfileId::new("Shared"),
+            })
+            .unwrap();
+        let store = run.app.store();
+        store.release_saves();
+        let deadline = Instant::now() + WAIT;
+        while store.has_unsaved_changes() {
+            assert!(Instant::now() < deadline, "the session never settled");
+            store.flush_soon();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(asked.lock().is_empty());
+        run.die();
+        computer.edit(|state| {
+            let lower = ProfileId::new("shared");
+            let last = Arc::make_mut(&mut state.profiles).get_mut(&lower);
+            Arc::make_mut(last.unwrap()).data_id = Some("work".into());
+        });
+
+        let (run, asked) = launch_and_record(&computer);
+        run.pump();
+        let expected = if one_folder {
+            vec![]
+        } else {
+            vec!["Profile Shared"]
+        };
+        assert_eq!(*asked.lock(), expected, "{disk:?}");
+        run.die();
     }
 }
 

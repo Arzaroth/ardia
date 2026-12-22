@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use ardia_engine::{EngineError, EngineProfileId};
+use ardia_state::actions::{Action, ActionError, Outcome};
 use ardia_state::platform::Platform;
 use ardia_state::profiles::ProfileDataToDelete;
 use ardia_state::windows::ToastKind;
@@ -88,18 +89,17 @@ impl FolderUse {
                 .find(|(folder, _)| same(folder, &self.name))
                 .cloned(),
         };
-        let in_use = self.others.iter().any(|(folder, engine)| {
+        let shared = self.others.iter().any(|(folder, engine)| {
             same(folder, &self.name)
                 || owner
                     .as_ref()
                     .is_some_and(|(owned, id)| *engine == Some(*id) || same(folder, owned))
         });
-        let shared = in_use || self.said_to_stay;
         ProfileFolder {
             deletes: DeletedData::decide(
                 Platform::current(),
                 self.name == "Default",
-                shared,
+                shared || self.said_to_stay,
                 self.has_containers,
             ),
             current_engine: owner.map(|(_, id)| id),
@@ -155,6 +155,30 @@ impl AppCoordinator {
                 .is_some_and(|profile| !profile.containers.is_empty()),
             state.profiles.keys().filter(|other| *other != profile),
         )
+    }
+
+    pub(crate) fn note_for_deleting(
+        &self,
+        state: &BrowserState,
+        profile: &ProfileId,
+    ) -> Option<ProfileDataToDelete> {
+        let mut note = state.data_to_delete_with(profile)?;
+        let folder = self.listed_folder_use(state, profile).compare_on_disk();
+        note.whole_folder = folder.deletes == DeletedData::Everything;
+        if folder.deletes == DeletedData::Nothing {
+            note.containers.clear();
+        }
+        Some(note)
+    }
+
+    pub(crate) fn commit_action(&self, action: Action) -> Result<Outcome, ActionError> {
+        let store = self.store();
+        if let Action::DeleteProfile { profile } = &action
+            && let Some(note) = self.note_for_deleting(&store.snapshot(), profile)
+        {
+            return store.delete_profile_noting(note);
+        }
+        store.dispatch(action)
     }
 
     #[cfg(test)]
@@ -258,6 +282,7 @@ impl AppCoordinator {
             Some(engine) => {
                 self.close_blocker_for_profile(engine);
                 self.release_hidden_of_profile(engine);
+                self.leave_to_idle_sweep(folder.name, engine);
             }
             None => {}
         }

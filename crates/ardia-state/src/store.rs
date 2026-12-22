@@ -874,6 +874,7 @@ struct SaveOutcome {
 
 mod download_progress;
 mod flush;
+mod noted_deletion;
 mod published;
 mod save;
 mod session_saves;
