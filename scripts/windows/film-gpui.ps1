@@ -224,6 +224,7 @@ try {
   Rest 1500
   foreach ($step in $steps) {
     $verb, $rest = $step
+    if ($script:proc.HasExited -and $verb -in "open", "tabs", "control", "press", "answers", "key", "type", "click", "asksession") { Say "$verb $rest  ->  not possible, Ardia has ended"; continue }
     switch ($verb) {
       "setting" { }
       "note" { Say $rest }
@@ -271,6 +272,12 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $script:dataDir "session.json"), ($seed | ConvertTo-Json -Depth 12), $utf8)
         $env:ARDIA_DATA_DIR = $script:dataDir
         Start-Ardia
+      }
+      "answers" {
+        $page = @((Ask "tabs.list" @{}).result) | Where-Object { $_.url -like "https://*" } | Select-Object -Last 1
+        $reply = Ask "tabs.snapshot" @{ tab = $page.id }
+        $text = $reply | ConvertTo-Json -Depth 20 -Compress
+        Say "$rest  ->  page $($page.url): $(if ($reply.error) { "NO ANSWER, $($reply.error.message)" } elseif ($text -match "documentation examples") { "answers with its text" } else { "answered, $($text.Length) characters: $($text.Substring(0, [Math]::Min(200, $text.Length)))" })"
       }
       "asksession" { Say "$([FilmInput]::AskAndCancel([uint32]$script:proc.Id, $rest -eq "app-only"))  ->  $(Rest 700; State)" }
       "start" {

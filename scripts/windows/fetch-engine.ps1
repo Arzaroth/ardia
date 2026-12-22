@@ -18,8 +18,15 @@ if (Test-Path -LiteralPath $Out) {
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("ardia-engine-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $scratch -Force | Out-Null
 try {
-  & gh release download $prebuilt.release --repo $Repository --pattern $entry.asset --dir $scratch
-  if ($LASTEXITCODE -ne 0) { throw "gh could not download $($entry.asset) from the release $($prebuilt.release) of $Repository" }
+  $engine = (Get-Content -Raw film-windows/plan.json | ConvertFrom-Json).$env:SIDE.engine
+  if ($engine) {
+    & gh run download $engine.run --repo $Repository --name $engine.artifact --dir $scratch
+    if ($LASTEXITCODE -ne 0) { throw "run $($engine.run) has no $($engine.artifact)" }
+    $entry = [pscustomobject]@{ asset = $engine.file; sha256 = $engine.sha256 }
+  } else {
+    & gh release download $prebuilt.release --repo $Repository --pattern $entry.asset --dir $scratch
+    if ($LASTEXITCODE -ne 0) { throw "gh could not download $($entry.asset) from the release $($prebuilt.release) of $Repository" }
+  }
   $archive = Join-Path $scratch $entry.asset
   $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($hash -ne $entry.sha256.ToLowerInvariant()) { throw "$($entry.asset) has SHA-256 $hash, not $($entry.sha256)" }
