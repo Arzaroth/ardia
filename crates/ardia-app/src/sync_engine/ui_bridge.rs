@@ -406,7 +406,7 @@ pub fn shutdown_saving_choices_by(
     }
     let built_in_time =
         cold_start_finished_by(cold_start.as_deref(), choices_by.min(deadline), false).finished;
-    let (mut choices_saved, unretried_error) = {
+    let (mut choices_saved, mut unretried_error) = {
         let _serial = drain_save.lock();
         let held = take_choices(coordinator);
         let saved = save_choices_then(coordinator, held, true);
@@ -423,6 +423,7 @@ pub fn shutdown_saving_choices_by(
             let pending = take_choices(coordinator);
             let saved = save_choices_then(coordinator, pending, true);
             restore_choices(coordinator, saved.remaining);
+            unretried_error |= saved.unretried_error;
             choices_saved = !unretried_error && saved.ok;
         }
         late
