@@ -18,7 +18,7 @@ use crate::webkit::page_file::InspectorPanel;
 
 pub const IDC_DEV_TOOLS_CONSOLE: i32 = 40005;
 pub const IDC_DEV_TOOLS_INSPECT: i32 = 40023;
-pub const NO_FREEZE_RECORDS: &str = "Freeze records aren't kept on this platform.";
+pub const NO_FREEZES: &str = "No freezes since Ardia started.";
 pub const REPOSITORY: &str = "https://github.com/ardia-browser/ardia";
 pub const ABOUT_NOTICE: &str = "© 2026 Mantra Patel. Ardia is free software under the GNU General Public License v3, with ABSOLUTELY NO WARRANTY. Its source is at the link below. It's built on Chromium and uBlock Origin, each under its own license.";
 
@@ -79,20 +79,13 @@ pub fn about_links(version: &str) -> [(&'static str, String); 3] {
 }
 
 pub const RELEASE_NOTES_KEY: &str = "ACReleaseNotesURL";
-pub const VIDEO_TOUR_KEY: &str = "ACVideoTourURL";
 
-pub fn video_tour_url_of(raw: Option<&str>) -> Option<String> {
-    let url = raw?.trim();
-    let lower = url.to_ascii_lowercase();
-    let scheme_ends = lower.find("://")?;
-    (lower[..scheme_ends].starts_with("http") && url.len() > scheme_ends + 3)
-        .then(|| url.to_owned())
-}
-
-pub fn video_tour_url() -> Option<String> {
-    static URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    URL.get_or_init(|| video_tour_url_of(info_string(VIDEO_TOUR_KEY).as_deref()))
-        .clone()
+pub fn last_freeze() -> String {
+    format!(
+        "Ardia {}\n{}",
+        crate::cli::current_app_version(),
+        ardia_profile::report::last_freeze_text().unwrap_or_else(|| NO_FREEZES.to_owned())
+    )
 }
 
 pub fn configured_release_notes_page() -> Option<String> {
@@ -186,8 +179,8 @@ pub fn email_page_link(title: Option<&str>, url: &str) -> Option<String> {
         return None;
     }
     let clean = ardia_state::omnibox::url::clean_url(url);
-    let subject = crate::context_menu_share::clean_link_title(title, url)
-        .filter(|title| !title.is_empty())
+    let subject = title
+        .and_then(|title| ardia_state::omnibox::copied_link::clean_link_title(title, url))
         .unwrap_or_else(|| clean.clone());
     Some(format!(
         "mailto:?subject={}&body={}",
@@ -362,6 +355,10 @@ impl AppCoordinator {
             self.save_release_notes_in_background(plan);
             return;
         }
+        if self.holds_windows() {
+            self.note_release_notes_launch(plan);
+            return;
+        }
         self.after_first_windows(move |coordinator| {
             coordinator.open_release_notes_after_update(plan);
         });
@@ -437,8 +434,8 @@ impl AppCoordinator {
         &self,
         window: Option<WindowId>,
     ) -> Result<CommandOutcome, String> {
-        let url = video_tour_url().ok_or("there's no video tour for this build")?;
-        self.open_in_tab_of(window, &url)?;
+        let url = ardia_state::commands::VIDEO_TOUR_URL.ok_or("there's no video tour yet")?;
+        self.open_in_tab_of(window, url)?;
         Ok(CommandOutcome::Ran)
     }
 
@@ -726,6 +723,52 @@ mod tests {
             .map(|tab| tab.url.clone())
             .collect();
         assert_eq!(relaunch_urls, vec!["https://restored.example/".to_owned()]);
+    }
+
+    #[test]
+    fn release_notes_after_an_update_wait_until_a_private_launch_shows_a_regular_window() {
+        let dir = tempfile::tempdir().expect("dir");
+        let data = ardia_state::DataDir::new(dir.path());
+        save_tracked_release_notes(&data, "0.2.50-nightly.2");
+        let (app, wakes) = build_release_notes_coordinator(
+            dir.path(),
+            "0.2.50-nightly.3",
+            true,
+            "https://restored.example/",
+            crate::CoordinatorConfig {
+                dev_build: false,
+                launch_window: Some(crate::launch_open::LaunchWindow::Private),
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        let shown = |app: &AppCoordinator| -> Vec<String> {
+            let state = app.store().snapshot();
+            let window = state.main_window_for(None).expect("the saved window");
+            let tabs = state.view_tabs(window.as_str(), None);
+            tabs.into_iter().map(|tab| tab.url.clone()).collect()
+        };
+        app.take_launch(&["--incognito".to_owned()], Vec::new());
+        app.start();
+        settle_release_notes(&app, &wakes);
+        app.pump();
+        assert!(
+            app.holds_windows(),
+            "release notes showed the saved windows"
+        );
+        assert_eq!(shown(&app), vec!["https://restored.example/".to_owned()]);
+        assert_eq!(marker(&data).as_deref(), Some("0.2.50-nightly.2"));
+        app.open_home_window_now(None);
+        settle_release_notes(&app, &wakes);
+        app.pump();
+        assert!(!app.holds_windows());
+        assert_eq!(
+            shown(&app),
+            vec![
+                "https://restored.example/".to_owned(),
+                "https://ardia.dev/release-notes#0.2.50-nightly.3".to_owned(),
+            ]
+        );
+        wait_for_marker(&data, "0.2.50-nightly.3");
     }
 
     #[test]
@@ -1628,23 +1671,6 @@ mod tests {
                 .unwrap_or(0),
             0
         );
-    }
-
-    #[test]
-    fn the_video_tour_shows_only_for_a_web_address_like_the_old_menu() {
-        assert_eq!(
-            video_tour_url_of(Some("https://diabrowser.com/tour")).as_deref(),
-            Some("https://diabrowser.com/tour")
-        );
-        assert_eq!(
-            video_tour_url_of(Some(" HTTP://ardia.dev/tour ")).as_deref(),
-            Some("HTTP://ardia.dev/tour")
-        );
-        assert_eq!(video_tour_url_of(Some("")), None);
-        assert_eq!(video_tour_url_of(None), None);
-        assert_eq!(video_tour_url_of(Some("file:///tmp/tour.mp4")), None);
-        assert_eq!(video_tour_url_of(Some("javascript:alert(1)")), None);
-        assert_eq!(video_tour_url_of(Some("https://")), None);
     }
 
     #[test]

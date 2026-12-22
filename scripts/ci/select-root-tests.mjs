@@ -1,11 +1,30 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
-import { availableParallelism } from "node:os";
-import { posix } from "node:path";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
 
+const SKIP_REPORTER = new URL("./skip-reporter.mjs", import.meta.url).href;
+const NEEDS_A_MAC = /\b(?:macos|mac|appkit|mach-o|plutil|plistbuddy|lipo|codesign|bsd stat)\b|\/applications\b/i;
+const RUN_BY_ANOTHER_WORKFLOW = [
+  /^needs [\w, -]+ \(the Linux workflow installs them\)$/,
+  /^runs only as root$/,
+  /^root never hands over$/,
+  /^requires cargo, rustc, git, tar, zstd and python3$/,
+  /^needs the history back to [0-9a-f]+ \(fetch-depth: 0\)$/,
+  /^needs clang with its profile runtime and llvm-profdata$/,
+  /^needs Clang and llvm-profdata$/,
+  /^needs lsof and (?:flock|lockf|a user who can be refused)$/,
+  /^needs origin\/main$/,
+];
+const RUN_BY_NO_JOB_YET = [
+  /^no v\* tags in this clone$/,
+  /^needs cargo and this workspace's dependencies already fetched$/,
+  /^pnpm isn't installed$/,
+  /^needs lld-link$/,
+];
 const FULL_RUN_SHARDS = [1, 2, 3, 4];
 const SMALL_SUBSET_FILE_LIMIT = 20;
 const HEAVY_WEIGHT_THRESHOLD = 150;
@@ -20,13 +39,8 @@ const HEAVY_SECONDS = {
   "scripts/linux/smoke-gpui-wayland.test.mjs": 40,
   "scripts/ci/workflow-paths.test.mjs": 33,
   "scripts/release/appcast.test.mjs": 33,
-  "scripts/agent/guard-git.test.mjs": 32,
   "scripts/linux/smoke-gpui.test.mjs": 30,
-  "scripts/agent/guard-git-ci.test.mjs": 24,
   "scripts/agent/locked.test.mjs": 21,
-  "scripts/agent/guard-git-stack.test.mjs": 20,
-  "scripts/agent/guard-git-checks.test.mjs": 19,
-  "scripts/agent/guard-git-stack-rebase.test.mjs": 16,
   "engine/engine-key.test.mjs": 16,
   "scripts/ci/workflow-embeds.test.mjs": 13,
   "scripts/ci/linux-fixture-scope.test.mjs": 13,
@@ -35,10 +49,11 @@ const HEAVY_SECONDS = {
   "scripts/linux/drm-check.test.mjs": 12,
   "scripts/gpui-checks.test.mjs": 12,
   "scripts/agent/warm-main.test.mjs": 11,
-  "scripts/agent/guard-git-main.test.mjs": 11,
   "scripts/gpui-invariants.test.mjs": 11,
   "scripts/benchmarks/desktop/processes.test.mjs": 10,
+  "scripts/gpui-checks-touched.test.mjs": 15,
   "scripts/agent/deadline.test.mjs": 10,
+  "scripts/agent/guard-git.test.mjs": 10,
   "packages/ardiacore/tests/mac-crash-guards-wiring.test.mjs": 10,
   "scripts/release/smoke-harness.test.mjs": 9,
   "scripts/build-gpui-macos-engine-fallback.test.mjs": 9,
@@ -86,6 +101,7 @@ const CARGO_PATH_CONSUMERS = new Set([
   "scripts/linux/update-verify.sh",
 ]);
 const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift))$/s;
+const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
 const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:ardia-app\/resources\/ubo\.sh|ardia-app\/src\/content_blocker\/|ardia-ui\/src\/settings\/data\.rs)/;
 const MOBILE_OR_CLI_PATTERN = /^apps\/(?:phone|android|iphone|cli)\//;
@@ -126,6 +142,7 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     }
     if (pipefailLintScans(file)) selected.add("scripts/lint-pipefail-readers.test.mjs");
     if (GPUI_INVARIANTS_SCAN_PATTERN.test(file)) selected.add("scripts/gpui-invariants.test.mjs");
+    if (PRIVACY_SCAN_PATTERN.test(file)) selected.add("scripts/privacy-endpoints.test.mjs");
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
@@ -369,22 +386,39 @@ export function partitionFiles(files, totalShards, penalty = 0) {
   return buckets;
 }
 
+export function skipExpected(reason, platform = process.platform) {
+  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
+}
+
 function runTestFile(file) {
   return new Promise((resolve) => {
     const started = Date.now();
     const chunks = [];
-    const child = spawn(process.execPath, ["--no-warnings", "--test", file], {
+    const reports = mkdtempSync(join(tmpdir(), "root-test-"));
+    const skipped = join(reports, "skipped");
+    const child = spawn(process.execPath, [
+      "--no-warnings", "--test",
+      "--test-reporter=spec", "--test-reporter-destination=stdout",
+      `--test-reporter=${SKIP_REPORTER}`, `--test-reporter-destination=${skipped}`,
+      file,
+    ], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
     child.on("close", (code, signal) => {
+      const output = Buffer.concat(chunks).toString("utf8");
+      const skips = code === 0 && existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+      rmSync(reports, { recursive: true, force: true });
+      const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason)) : [];
       resolve({
         file,
-        code: code ?? 1,
+        code: (code ?? 1) || Number(surprises.length > 0),
         signal,
         durationMs: Date.now() - started,
-        output: Buffer.concat(chunks).toString("utf8"),
+        output,
+        skips,
+        surprises,
       });
     });
   });
@@ -406,6 +440,8 @@ async function runPool(files, concurrency) {
         console.error(`FAIL ${file} (${seconds}s, exit=${outcome.code}${outcome.signal ? `, signal=${outcome.signal}` : ""})`);
         if (outcome.output) process.stderr.write(outcome.output.endsWith("\n") ? outcome.output : `${outcome.output}\n`);
       }
+      for (const { name, reason } of outcome.skips) console.log(`  SKIP ${name}: ${reason || "no reason given"}`);
+      for (const { name, reason } of outcome.surprises) console.error(`::error file=${file}::"${name}" didn't run in CI: ${reason || "no reason given"}. Give this job what the test needs, or list the reason in scripts/ci/select-root-tests.mjs`);
     }
   });
   await Promise.all(workers);

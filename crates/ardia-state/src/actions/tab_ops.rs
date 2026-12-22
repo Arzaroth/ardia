@@ -391,13 +391,12 @@ impl Tx<'_> {
             self.sidebar_moves.insert(id.clone());
         }
         if from != *window {
-            self.settle_peeks(&HashSet::from([id.clone()]));
-            let gone = HashSet::from([id.clone()]);
-            let (mut carried, dissolved) = self.detach_from_splits(&gone);
-            if let Some(origin) = carried.shift_remove(id) {
-                self.restore_origin_pin(id, &origin);
+            if self.move_lone_pin(id, window, index)? {
+                return Ok(());
             }
-            self.restore_dissolved_origins(dissolved);
+            let gone = HashSet::from([id.clone()]);
+            self.settle_peeks(&gone);
+            self.leave_splits(id, &gone);
             let left = groups::leave_groups(&self.s.groups, &gone);
             self.set_groups(left);
             let source = self.require_window(&from)?;
@@ -801,9 +800,8 @@ impl Tx<'_> {
             if let Some(v) = update.can_go_forward {
                 live.can_go_forward = v;
             }
-            if let Some(v) = update.audible {
-                live.audible = v;
-            }
+            live.audible = update.audible.unwrap_or(live.audible);
+            live.in_use = update.in_use.unwrap_or(live.in_use);
             if let Some(v) = update.discarded {
                 live.discarded = v;
             }

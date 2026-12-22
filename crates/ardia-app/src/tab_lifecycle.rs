@@ -1195,7 +1195,7 @@ impl AppCoordinator {
             return;
         };
         let count = recent_reload_count(&system);
-        let state = self.store().snapshot();
+        let state = self.shown_state();
         if count == 0 || state.settings.on_launch() == OnLaunch::KeepTabsUnloaded {
             return;
         }
@@ -1971,19 +1971,6 @@ impl AppCoordinator {
             self.schedule_unused_sweep_continuation(now, budget.saturating_sub(processed), consent);
         }
         slept
-    }
-
-    pub(crate) fn tab_in_use(&self, tab: &Tab) -> bool {
-        let bridge = self.bridge.lock();
-        tab.live.audible
-            || bridge
-                .media
-                .book
-                .sessions
-                .get(&tab.id)
-                .is_some_and(|session| session.now.is_playing())
-            || bridge.media.book.pip_open.contains(&tab.id)
-            || bridge.runtime(&tab.id).capturing()
     }
 
     pub(crate) fn sleep_when_asked(

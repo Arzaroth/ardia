@@ -1,4 +1,5 @@
 mod extensions;
+pub(crate) mod keyboard;
 mod menus;
 
 use std::collections::{HashMap, HashSet};
@@ -30,6 +31,7 @@ use crate::pages::reader::ReaderStatus;
 
 mod find;
 mod new_tab;
+mod plugins;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
     0.25,
@@ -306,7 +308,7 @@ pub enum HostCall {
     },
 }
 
-type PopupRecord = (String, String, usize, (f32, f32), Option<f32>, bool);
+use extensions::PopupRecord;
 type SidePanelRecord = (String, String, Option<Arc<Image>>, usize, u64);
 
 pub struct HookAsk {
@@ -397,6 +399,7 @@ struct Recorded {
     devtools_sizes: Vec<[f32; 2]>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_focus_asks: Vec<TabId>,
+    keyboard: keyboard::KeyboardHolder,
     pages_to_refocus: Vec<(WindowId, TabId)>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
     page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
@@ -408,6 +411,7 @@ struct Recorded {
     extension_new_tab_page: Option<String>,
     extension_new_tab_tabs: HashMap<TabId, String>,
     popups: HashMap<WindowId, PopupRecord>,
+    last_extension_anchor: Option<crate::window::layout::Rect>,
     side_panels: HashMap<WindowId, SidePanelRecord>,
     casts: HashMap<TabId, CastPanel>,
     import: Option<ImportProgress>,
@@ -815,42 +819,6 @@ impl MockUiHost {
         self.recorded.lock().staged.clone()
     }
 
-    pub fn set_plugin_details(&self, details: Vec<crate::host::PluginDetail>) {
-        self.recorded.lock().plugin_details = details;
-    }
-
-    pub fn set_plugin_programs(&self, programs: Vec<crate::plugins::model::PluginPrograms>) {
-        self.recorded.lock().plugin_programs = programs;
-    }
-
-    pub fn set_access_disclosures(
-        &self,
-        disclosures: Vec<crate::plugins::disclosure::AccessDisclosure>,
-    ) {
-        self.recorded.lock().access_disclosures = disclosures;
-    }
-
-    pub fn set_official_plugins(
-        &self,
-        plugins: Option<Vec<crate::host::OfficialPlugin>>,
-        failure: Option<String>,
-    ) {
-        {
-            let mut recorded = self.recorded.lock();
-            recorded.official_plugins = plugins;
-            recorded.official_failure = failure;
-        }
-        self.signal.emit(crate::host_data::HostTopics::PLUGINS);
-    }
-
-    pub fn official_plugins_calls(&self) -> usize {
-        self.recorded.lock().official_plugins_calls
-    }
-
-    pub fn reset_official_plugins_calls(&self) {
-        self.recorded.lock().official_plugins_calls = 0;
-    }
-
     pub fn fresh() -> Arc<Self> {
         Self::new(Arc::new(BrowserStore::in_memory(
             fresh_state(),
@@ -875,6 +843,11 @@ impl MockUiHost {
 
     pub fn set_live(&self, live: ardia_state::live::LiveState) {
         self.stage(|staged| staged.live = Some(Arc::new(live)));
+    }
+
+    pub fn sync_live(&self, live: ardia_state::live::LiveState) {
+        self.recorded.lock().staged.live = Some(Arc::new(live));
+        self.signal.emit(crate::host_data::HostTopics::PEOPLE);
     }
 
     #[cfg(test)]
@@ -2029,6 +2002,7 @@ impl UiHost for MockUiHost {
     }
 
     fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
+        self.recorded.lock().keyboard = keyboard::KeyboardHolder::Ardia;
         self.record(HostCall::TakeKeyboardFromPage(window.window_id()));
     }
 
@@ -2036,6 +2010,7 @@ impl UiHost for MockUiHost {
         let (page, refused) = {
             let mut recorded = self.recorded.lock();
             recorded.page_focus_asks.push(tab_id.clone());
+            recorded.keyboard = keyboard::KeyboardHolder::Page;
             let (page, _) = *recorded.views.get(&tab_id)?;
             (page, recorded.page_focus_refused.contains(&tab_id))
         };
@@ -2062,7 +2037,12 @@ impl UiHost for MockUiHost {
     fn extension_command(&self, command: crate::host::ExtensionCommand) {
         use crate::host::ExtensionCommand;
         match command {
-            ExtensionCommand::ExecuteAction { tab, extension_id } => {
+            ExtensionCommand::ExecuteAction {
+                tab,
+                extension_id,
+                anchor,
+            } => {
+                self.recorded.lock().last_extension_anchor = anchor;
                 self.record(HostCall::Extension {
                     tab,
                     extension: extension_id,
@@ -2171,13 +2151,13 @@ impl UiHost for MockUiHost {
     fn search_suggestions(
         &self,
         _profile_id: ardia_state::ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        self.recorded
-            .lock()
-            .suggestion_asks
-            .push(SuggestionAsk { url, answer });
+        self.recorded.lock().suggestion_asks.push(SuggestionAsk {
+            url: request.into_url(),
+            answer,
+        });
         reply
     }
 
@@ -2291,16 +2271,7 @@ impl UiHost for MockUiHost {
     }
 
     fn extension_popup(&self, window_id: &WindowId) -> Option<ExtensionPopupView> {
-        let (extension_id, name, view, size, content_scale, sized) =
-            self.recorded.lock().popups.get(window_id).cloned()?;
-        Some(ExtensionPopupView {
-            extension_id,
-            name,
-            view: (view != 0).then_some(NativeViewHandle(view as *mut c_void)),
-            size,
-            content_scale,
-            sized,
-        })
+        self.extension_popup_view(window_id)
     }
 
     fn side_panel(&self, window_id: &WindowId) -> Option<crate::host_data::SidePanelView> {
@@ -2592,6 +2563,12 @@ impl UiHost for MockUiHost {
         let (answer, receiver) = futures::channel::oneshot::channel();
         let _ = answer.send(reply.unwrap_or_else(|| Ok(serde_json::json!({}))));
         receiver
+    }
+
+    fn profile_data_stays(&self, profile: &ProfileId) -> futures::channel::oneshot::Receiver<bool> {
+        let (answer, reply) = futures::channel::oneshot::channel();
+        let _ = answer.send(self.store.snapshot().engine_profile(profile).is_empty());
+        reply
     }
 
     fn confirm_attached(

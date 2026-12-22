@@ -145,17 +145,31 @@ jobs:
               - ".config/nextest.toml"
               - "scripts/lib/cargo-path.sh"
             core_macos:
-              - "packages/core-rs/**"
+              - "packages/core-rs/Cargo.*"
+              - "packages/core-rs/rust-toolchain.toml"
+              - "packages/core-rs/.cargo/**"
+              - "packages/core-rs/include/**"
+              - "packages/core-rs/crates/*/Cargo.toml"
+              - "packages/core-rs/crates/ardia-apple-ffi/**"
+              - "packages/core-rs/crates/ardia-ffi/**"
+              - "packages/core-rs/crates/ardia-crypto/**"
+              - "packages/core-rs/crates/ardia-sync-core/**"
+              - "packages/core-rs/crates/ardia-import-ffi/**"
+              - "packages/core-rs/crates/ardia-import-core/**"
+              - "packages/core-rs/tests/c/smoke.c"
+              - "packages/core-rs/tests/c/import_smoke.c"
+              - "packages/core-rs/tests/import-netscape/**"
+              - "packages/core-rs/tests/import-netscape-vectors.json"
+              - "packages/core-rs/tests/import-bookmarks/**"
+              - "packages/core-rs/tests/import-bookmarks-vectors.json"
               - "packages/import/ios/Core/**"
-              - "packages/sync/tests/fixtures/**"
-              - "packages/sync/ios/Core/Wordlist.swift"
-              - "scripts/security/hostile-inputs.mjs"
               - ".github/workflows/rust.yml"
               - ".github/actions/tune-runner/**"
               - "scripts/ci/core-smoke.sh"
               - "scripts/ci/gpui-cache-times.py"
               - "scripts/ci/rustup.sh"
               - "scripts/ci/tune-runner.sh"
+              - "scripts/lib/cargo-path.sh"
             core_windows:
               - "packages/core-rs/**"
               - "packages/sync/tests/fixtures/**"
@@ -178,6 +192,7 @@ jobs:
               - ".github/actions/linux-update-verify/**"
               - ".github/workflows/rust.yml"
               - ".github/actions/tune-runner/**"
+              - "scripts/ci/linux-node24.sh"
               - "scripts/ci/rustup.sh"
               - "scripts/ci/tune-runner.sh"
               - "scripts/lib/cargo-path.sh"
@@ -195,6 +210,9 @@ jobs:
         shell: bash
         working-directory: packages/core-rs
     steps:
+      - name: Parallel checkout
+        working-directory: .
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         with:
@@ -343,10 +361,22 @@ jobs:
         with:
           path: ~/.cargo/bin/cargo-nextest${{ runner.os == 'Windows' && '.exe' || '' }}
           key: ${{ steps.nextest-cache.outputs.cache-primary-key }}
-      - name: Format
-        run: cargo fmt --check
-      - name: Clippy
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Format and Clippy
+        run: |
+          set -euo pipefail
+          fmt_log="$RUNNER_TEMP/core-rs-fmt.log"
+          fmt_pid=""
+          trap 'if [ -n "$fmt_pid" ]; then kill "$fmt_pid" 2>/dev/null || true; wait "$fmt_pid" 2>/dev/null || true; fi' EXIT
+          cargo fmt --check >"$fmt_log" 2>&1 &
+          fmt_pid=$!
+          clippy_rc=0
+          cargo clippy --locked --all-targets --all-features -- -D warnings || clippy_rc=$?
+          fmt_rc=0
+          wait "$fmt_pid" || fmt_rc=$?
+          fmt_pid=""
+          [ ! -s "$fmt_log" ] || cat "$fmt_log"
+          [ "$fmt_rc" -eq 0 ] || exit "$fmt_rc"
+          [ "$clippy_rc" -eq 0 ] || exit "$clippy_rc"
       - id: node
         run: bash ../../scripts/ci/linux-node24.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -364,12 +394,12 @@ jobs:
       - name: Static library smoke, sync keys, updater and import cross-checks
         run: bash ../../scripts/ci/core-smoke.sh linux
       - name: Record cached source timestamps
-        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
         working-directory: .
         run: |
           rm -rf packages/core-rs/target/debug/incremental packages/core-rs/target/doc packages/core-rs/target/debug/doc
           python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
-      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+      - if: ${{ github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -393,6 +423,9 @@ jobs:
         shell: bash
         working-directory: packages/core-rs
     steps:
+      - name: Parallel checkout
+        working-directory: .
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         with:
@@ -505,12 +538,12 @@ jobs:
           cargo build --locked --profile release-fast --workspace --all-targets --all-features
           python3 -I tests/check_exports.py --profile release-fast
       - name: Record cached source timestamps
-        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         working-directory: .
         run: |
           rm -rf packages/core-rs/target/debug/incremental packages/core-rs/target/doc packages/core-rs/target/debug/doc
           python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
-      - if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -532,6 +565,9 @@ jobs:
         shell: bash
         working-directory: packages/core-rs
     steps:
+      - name: Parallel checkout
+        working-directory: .
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         with:
@@ -664,6 +700,9 @@ jobs:
         shell: bash
         working-directory: packages/core-rs
     steps:
+      - name: Parallel checkout
+        working-directory: .
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         with:
@@ -673,9 +712,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/tune-runner/
-            /engine/ardiacore-linux/src/ardia/linux/ac_linux_import_formats.cc
-            /engine/ardiacore-linux/src/ardia/linux/ac_linux_import_formats.h
-            /engine/ardiacore-linux/tests/fixtures/import_base.h
             /packages/core-rs/
             /packages/import/ios/Core/
             /scripts/ci/core-smoke.sh
@@ -683,7 +719,6 @@ jobs:
             /scripts/ci/rustup.sh
             /scripts/ci/tune-runner.sh
             /scripts/lib/cargo-path.sh
-            /scripts/security/hostile-inputs.mjs
       - uses: ./.github/actions/tune-runner
       - id: rustup-key
         run: |
@@ -696,6 +731,21 @@ jobs:
           path: ${{ steps.rustup-key.outputs.path }}
           key: core-rs-rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml') }}
           restore-keys: rust-toolchain-v2-${{ runner.os }}-${{ runner.arch }}-host-${{ steps.rustup-key.outputs.channel }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml') }}
+      - name: Start Toolchain
+        env:
+          CHANNEL: ${{ steps.rustup-key.outputs.channel }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/core-rustup.log" "$RUNNER_TEMP/core-rustup.status" "$RUNNER_TEMP/core-rustup.status.part"
+          nohup bash -c '
+            rc=0
+            if ! RUSTUP_AUTO_INSTALL=0 rustup run "$CHANNEL" rustc -vV >/dev/null 2>&1; then
+              ../../scripts/ci/rustup.sh toolchain install --profile minimal || rc=$?
+            fi
+            [ "$rc" = 0 ] && rustc --version || rc=$?
+            printf "%s\n" "$rc" >"$RUNNER_TEMP/core-rustup.status.part"
+            mv "$RUNNER_TEMP/core-rustup.status.part" "$RUNNER_TEMP/core-rustup.status"
+          ' >"$RUNNER_TEMP/core-rustup.log" 2>&1 </dev/null &
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -712,33 +762,29 @@ jobs:
         working-directory: .
         run: python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
       - name: Toolchain
-        env:
-          CHANNEL: ${{ steps.rustup-key.outputs.channel }}
         run: |
           set -euo pipefail
-          if ! RUSTUP_AUTO_INSTALL=0 rustup run "$CHANNEL" rustc -vV >/dev/null 2>&1; then
-            ../../scripts/ci/rustup.sh toolchain install --profile minimal
-          fi
-          rustc --version
-      - if: ${{ !cancelled() && steps.rustup-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          status="$RUNNER_TEMP/core-rustup.status"
+          until [ -f "$status" ] || (( SECONDS >= 900 )); do sleep 0.2; done
+          [ -f "$RUNNER_TEMP/core-rustup.log" ] && cat "$RUNNER_TEMP/core-rustup.log"
+          [ -f "$status" ] || { echo "::error::Rust toolchain setup timed out"; exit 1; }
+          [ "$(cat "$status")" = 0 ] || { echo "::error::Rust toolchain setup failed"; exit 1; }
+      - if: ${{ steps.rustup-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ steps.rustup-key.outputs.path }}
           key: core-rs-rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml') }}
-      - name: Apple and import static libraries
-        run: cargo build --locked --release -p ardia-import-ffi -p ardia-apple-ffi
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-      - name: Apple smoke and Chromium/Netscape import cross-checks
+      - name: Apple static library
+        run: cargo build --locked --release -p ardia-apple-ffi
+      - name: Apple smoke and Swift import cross-checks
         run: bash ../../scripts/ci/core-smoke.sh macos
       - name: Record cached source timestamps
-        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
         working-directory: .
         run: |
           rm -rf packages/core-rs/target/debug/incremental packages/core-rs/target/doc packages/core-rs/target/debug/doc
           python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
-      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+      - if: ${{ github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -827,6 +873,21 @@ jobs:
           path: ${{ steps.rustup-key.outputs.path }}
           key: core-rs-rustup-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml') }}
           restore-keys: rust-toolchain-v2-${{ runner.os }}-${{ runner.arch }}-host-${{ steps.rustup-key.outputs.channel }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml') }}
+      - name: Start Toolchain
+        env:
+          CHANNEL: ${{ steps.rustup-key.outputs.channel }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/core-rustup.log" "$RUNNER_TEMP/core-rustup.status" "$RUNNER_TEMP/core-rustup.status.part"
+          nohup bash -c '
+            rc=0
+            if ! RUSTUP_AUTO_INSTALL=0 rustup run "$CHANNEL" rustc -vV >/dev/null 2>&1; then
+              ../../scripts/ci/rustup.sh toolchain install --profile minimal || rc=$?
+            fi
+            [ "$rc" = 0 ] && rustc --version || rc=$?
+            printf "%s\n" "$rc" >"$RUNNER_TEMP/core-rustup.status.part"
+            mv "$RUNNER_TEMP/core-rustup.status.part" "$RUNNER_TEMP/core-rustup.status"
+          ' >"$RUNNER_TEMP/core-rustup.log" 2>&1 </dev/null &
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -843,15 +904,14 @@ jobs:
         working-directory: .
         run: python -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
       - name: Toolchain
-        env:
-          CHANNEL: ${{ steps.rustup-key.outputs.channel }}
         run: |
           set -euo pipefail
-          if ! RUSTUP_AUTO_INSTALL=0 rustup run "$CHANNEL" rustc -vV >/dev/null 2>&1; then
-            ../../scripts/ci/rustup.sh toolchain install --profile minimal
-          fi
-          rustc --version
-      - if: ${{ !cancelled() && steps.rustup-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          status="$RUNNER_TEMP/core-rustup.status"
+          until [ -f "$status" ] || (( SECONDS >= 900 )); do sleep 0.2; done
+          [ -f "$RUNNER_TEMP/core-rustup.log" ] && cat "$RUNNER_TEMP/core-rustup.log"
+          [ -f "$status" ] || { echo "::error::Rust toolchain setup timed out"; exit 1; }
+          [ "$(cat "$status")" = 0 ] || { echo "::error::Rust toolchain setup failed"; exit 1; }
+      - if: ${{ steps.rustup-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ steps.rustup-key.outputs.path }}
@@ -875,17 +935,17 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: |
-          cargo nextest run --locked --all-features --no-run --config-file ../../.config/nextest.toml --profile ci
-          cargo nextest run --locked -p ardia-shell-migration -p ardia-update-verify --config-file ../../.config/nextest.toml --profile ci
-          cargo build --locked --release -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi
+          cargo check --locked --workspace --all-targets --all-features
+          cargo nextest run --locked --all-features -p ardia-shell-migration -p ardia-update-verify --config-file ../../.config/nextest.toml --profile ci
+          cargo build --locked --release -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi
       - name: Record cached source timestamps
-        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
         working-directory: .
         run: |
           rm -rf packages/core-rs/target/debug/incremental packages/core-rs/target/doc packages/core-rs/target/debug/doc
           find packages/core-rs/target -type f \( -name '*.pdb' -o -name '*.ilk' -o -name '*.exp' \) -delete 2>/dev/null || true
           python -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
-      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+      - if: ${{ github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -901,6 +961,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         with:
@@ -911,6 +973,7 @@ jobs:
           sparse-checkout: |
             /.github/actions/tune-runner/
             /.github/actions/linux-update-verify/
+            /scripts/ci/linux-node24.sh
             /scripts/ci/rustup.sh
             /scripts/ci/tune-runner.sh
             /scripts/linux/
@@ -920,9 +983,13 @@ jobs:
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
+      - id: node
+        run: bash scripts/ci/linux-node24.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: steps.node.outputs.ready != 'true'
         with:
           node-version: 24
+          package-manager-cache: false
       - uses: ./.github/actions/linux-update-verify
       - name: Packaging tools
         env:
