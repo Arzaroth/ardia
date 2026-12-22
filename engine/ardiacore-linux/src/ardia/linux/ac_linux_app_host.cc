@@ -2156,9 +2156,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string adopt = StringArg(args, "adopt");
-    const auto belongs_to_request = [&](content::WebContents* contents) {
-      return !names_partition ||
-             InPartition(contents, container);
+    const auto claim_for_request = [&](content::WebContents* contents) {
+      return !names_partition || ClaimPage(contents, container);
     };
     if (!adopt.empty()) {
       const std::optional<int> adopt_id = ParseOfferId(adopt);
@@ -2171,7 +2170,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
           reply.SendError("tab key already in use");
           return;
         }
-        if (!belongs_to_request(existing)) {
+        if (!claim_for_request(existing)) {
           reply.SendError("the tab belongs to another container");
           return;
         }
@@ -2189,7 +2188,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         reply.SendError("no such offered tab");
         return;
       }
-      if (!belongs_to_request(offered)) {
+      if (!claim_for_request(offered)) {
         reply.SendError("the offered tab belongs to another container");
         return;
       }
@@ -2221,7 +2220,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (content::WebContents* existing = FindTab(key)) {
-      if (!belongs_to_request(existing)) {
+      if (!claim_for_request(existing)) {
         reply.SendError("the tab belongs to another container");
         return;
       }
@@ -2242,10 +2241,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        std::move(reply)));
   }
 
-  static bool InPartition(content::WebContents* contents,
-                          const std::string& container) {
+  static bool ClaimPage(content::WebContents* contents,
+                        const std::string& container) {
     return contents &&
-           ardia::IsInRequestedPartition(
+           ardia::ClaimPageForContainer(
                Profile::FromBrowserContext(contents->GetBrowserContext()),
                container, contents);
   }
@@ -2277,7 +2276,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     profile_names_[profile] = profile_name;
     if (content::WebContents* existing = FindTab(key)) {
-      if (names_partition && !InPartition(existing, container)) {
+      if (names_partition && !ClaimPage(existing, container)) {
         reply.SendError("the tab belongs to another container");
         return;
       }

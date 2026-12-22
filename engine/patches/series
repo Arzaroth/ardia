@@ -178,6 +178,7 @@ chromium chromium-agent-tab-interceptors.patch
 chromium chromium-lean-mode-loader-hook.patch
 chromium chromium-page-window-drag-listeners.patch mac
 chromium chromium-ardia-container-partitions.patch
+chromium chromium-web-app-clean-up-keeps-containers.patch
 chromium chromium-adaptive-dark-web-content.patch
 chromium chromium-hidden-document-pip-focus.patch
 chromium chromium-pip-document-observer-ends-with-its-window.patch
