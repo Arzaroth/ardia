@@ -8,7 +8,6 @@ use serde_json::Value;
 
 use super::{IDLE_TIMEOUT, Open};
 use crate::control_doorbell::{Grant, refusal_line};
-use crate::control_events::stall::{STALL_CHECK, Stall};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 use crate::ipc::wire::{self, REQUESTS, answer_wire_parsed_with, read_line, reply};
@@ -118,32 +117,32 @@ pub struct ExpiringWriter {
     grant: SharedGrant,
     coordinator: Weak<AppCoordinator>,
     last_timeout: AppliedTimeout,
-    stall: Stall,
 }
 
 impl ExpiringWriter {
     pub fn new(stream: UnixStream, grant: Grant, coordinator: Weak<AppCoordinator>) -> Self {
         Self {
             stream,
-            stall: Stall::of(&coordinator),
             grant: Arc::new(parking_lot::Mutex::new(grant)),
             coordinator,
             last_timeout: AppliedTimeout::Unset,
         }
     }
 
-    fn cut(&self, reason: &'static str) -> io::Error {
+    fn cut(&self) -> io::Error {
+        ardia_telemetry::counts::count("cli_socket_writes_cut_at_expiry");
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
-        io::Error::new(io::ErrorKind::TimedOut, reason)
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the program's approval ran out while Ardia waited for it to read",
+        )
     }
 }
 
 impl Write for ExpiringWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.stall.waiting();
         loop {
-            let approved_for = read_timeout(&self.grant.lock(), now_seconds());
-            let timeout = Some(approved_for.map_or(STALL_CHECK, |left| left.min(STALL_CHECK)));
+            let timeout = read_timeout(&self.grant.lock(), now_seconds());
             if self.last_timeout != AppliedTimeout::Set(timeout) {
                 self.stream.set_write_timeout(timeout)?;
                 self.last_timeout = AppliedTimeout::Set(timeout);
@@ -153,11 +152,8 @@ impl Write for ExpiringWriter {
                     if matches!(
                         problem.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
+                    ) && timeout.is_some() =>
                 {
-                    if self.stall.given_up() {
-                        return Err(self.cut("the program stopped reading"));
-                    }
                     let mut grant = self.grant.lock();
                     if !expired(&grant, now_seconds())
                         || still_approved(&self.coordinator, &mut grant)
@@ -165,14 +161,9 @@ impl Write for ExpiringWriter {
                         continue;
                     }
                     drop(grant);
-                    ardia_telemetry::counts::count("cli_socket_writes_cut_at_expiry");
-                    return Err(self
-                        .cut("the program's approval ran out while Ardia waited for it to read"));
+                    return Err(self.cut());
                 }
-                other => {
-                    self.stall.moved();
-                    return other;
-                }
+                other => return other,
             }
         }
     }

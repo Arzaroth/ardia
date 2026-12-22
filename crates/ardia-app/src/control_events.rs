@@ -1448,7 +1448,6 @@ pub fn diff(
 
 mod bookmarks;
 mod outbox;
-pub(crate) mod stall;
 
 pub use bookmarks::bookmark_changes;
 use outbox::{Outbox, Sent};

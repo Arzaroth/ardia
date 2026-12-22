@@ -574,7 +574,7 @@ fn serve_connection(
 ) {
     let closer = pipe.clone();
     let writer: crate::control_events::Writer =
-        Arc::new(parking_lot::Mutex::new(Box::new(pipe.patient(coordinator))));
+        Arc::new(parking_lot::Mutex::new(Box::new(pipe.clone())));
     let permit: crate::control_events::Permit = {
         let coordinator = coordinator.clone();
         Arc::new(move || {
@@ -1106,53 +1106,6 @@ mod tests {
         slot.disconnect_once_read(&over);
         assert!(!over());
         leaving.join().unwrap();
-    }
-
-    #[test]
-    fn a_program_that_stops_reading_its_pipe_is_cut_off_and_a_slow_one_is_not() {
-        use std::io::Read as _;
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join(crate::control_protocol::SOCKET_NAME);
-        let sid = identity::sid_string(&identity::current_user().unwrap()).unwrap();
-        let name = own_pipe_name(&socket).unwrap();
-        let server = create_instance(&name, true, &owner_only(&sid).unwrap()).unwrap();
-        let mut client = Pipe::open(&name).unwrap();
-        assert!(wait_for_client(&server));
-        let clock = crate::clock::Clock::default();
-        let at = Arc::new(parking_lot::Mutex::new(Instant::now()));
-        clock.set({
-            let at = at.clone();
-            move || *at.lock()
-        });
-        let sent: Vec<u8> = (0..1_000_000_u32).map(|n| (n % 251) as u8).collect();
-        let write = || {
-            let mut writer = server.patient_by(clock.clone());
-            let sent = sent.clone();
-            std::thread::spawn(move || writer.write_all(&sent))
-        };
-        let writing = write();
-        client.set_deadline(Instant::now() + Duration::from_secs(20));
-        let mut got = Vec::new();
-        let mut piece = vec![0; 16 * 1024];
-        while got.len() < sent.len() {
-            *at.lock() += Duration::from_secs(5);
-            let read = client.read(&mut piece).unwrap();
-            assert_ne!(read, 0, "a slow program is not cut off");
-            got.extend_from_slice(&piece[..read]);
-        }
-        assert!(writing.join().unwrap().is_ok());
-        assert!(got == sent, "nothing is lost or sent twice");
-
-        let writing = write();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while !writing.is_finished() {
-            assert!(Instant::now() < deadline, "the stuck program was never cut");
-            *at.lock() += Duration::from_secs(61);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let problem = writing.join().unwrap().unwrap_err();
-        assert_eq!(problem.kind(), io::ErrorKind::TimedOut);
-        assert!(server.peer_left(), "the connection is closed");
     }
 
     #[test]

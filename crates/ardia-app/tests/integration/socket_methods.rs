@@ -4619,27 +4619,42 @@ fn say(n: u64) {
 }
 
 #[test]
-fn a_program_that_stops_reading_is_cut_off_while_another_keeps_every_event() {
+fn a_program_that_reads_nothing_for_hours_stays_connected_and_learns_what_it_missed() {
     let r = running();
     let mut programs = watching(&r, 2);
     let mut reading = programs.pop().unwrap();
-    let mut stuck = programs.pop().unwrap();
+    let mut paused = programs.pop().unwrap();
     for n in 0..60 {
         say(n);
         let event = reading.next_event();
-        assert_eq!(event["data"]["n"], n);
-        assert!(event.get("dropped").is_none(), "nothing was dropped");
+        assert_eq!(
+            event["data"]["n"], n,
+            "the paused program costs another nothing"
+        );
+        assert!(event.get("dropped").is_none());
     }
-    assert!(stuck.writer.write_all(b"\n").is_ok(), "still connected");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while stuck.writer.write_all(b"\n").is_ok() {
-        assert!(Instant::now() < deadline, "the stuck program was never cut");
-        r.advance(Duration::from_secs(61));
-        std::thread::sleep(Duration::from_millis(50));
+    for _ in 0..20 {
+        r.advance(Duration::from_secs(3600));
+        std::thread::sleep(Duration::from_millis(100));
+        paused.writer.write_all(b"\n").expect("still connected");
     }
+    let (mut next, mut missed) = (0, 0);
+    while next < 60 {
+        let event = paused.next_event();
+        let dropped = event["dropped"].as_u64().unwrap_or(0);
+        assert_eq!(event["data"]["n"], next + dropped, "the count is exact");
+        next += dropped + 1;
+        missed += dropped;
+    }
+    assert!(
+        missed >= 60 - 38,
+        "32 MiB and a line at most waited: {missed}"
+    );
     say(60);
-    assert_eq!(reading.next_event()["data"]["n"], 60);
-    let status = r.talk(move |_| reading.call("status", json!({})));
+    let event = paused.next_event();
+    assert_eq!(event["data"]["n"], 60);
+    assert!(event.get("dropped").is_none(), "each loss is told once");
+    let status = r.talk(move |_| paused.call("status", json!({})));
     assert!(status.get("error").is_none(), "{status}");
 }
 
@@ -4654,7 +4669,6 @@ fn a_slow_program_that_keeps_reading_gets_every_event() {
     let (mut text, mut lines) = (Vec::new(), 0);
     let mut piece = vec![0; 64 * 1024];
     while lines < 12 {
-        r.advance(Duration::from_secs(45));
         let read = slow.reader.read(&mut piece).unwrap();
         assert!(read > 0, "a program that reads slowly is not cut off");
         lines += piece[..read].iter().filter(|b| **b == b'\n').count();
@@ -4666,25 +4680,4 @@ fn a_slow_program_that_keeps_reading_gets_every_event() {
         assert_eq!(event["data"]["n"], n);
         assert!(event.get("dropped").is_none());
     }
-}
-
-#[test]
-fn a_program_that_fell_behind_is_told_how_many_events_it_missed() {
-    let r = running();
-    let mut behind = watching(&r, 1).pop().unwrap();
-    for n in 0..60 {
-        say(n);
-    }
-    let (mut next, mut missed) = (0, 0);
-    while next < 60 {
-        let event = behind.next_event();
-        let dropped = event["dropped"].as_u64().unwrap_or(0);
-        assert_eq!(event["data"]["n"], next + dropped);
-        next += dropped + 1;
-        missed += dropped;
-    }
-    assert!(
-        missed >= 60 - 38,
-        "32 MiB and a line at most waited: {missed}"
-    );
 }

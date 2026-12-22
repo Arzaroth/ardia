@@ -245,10 +245,8 @@ UI update still happens.
   - Replies don't use this queue. The thread that worked one out writes it: at most 32 at once on macOS and Linux, one
     on Windows.
   - Each connection has its own writer, so one program that doesn't read never holds up another or the app.
-- **A program that stops reading** (`control_events/stall.rs`). When a write moves nothing for 60 s, Ardia closes the
-  connection, so the program can see a cut line before the end of the stream; every shipped command reads that as a
-  dropped connection whose outcome is unknown, which is what it is. Any progress starts the 60 s again, so a slow
-  program that keeps reading is never closed. On Windows progress means taking the next 64 KiB.
+- **A program that stops reading stays connected**, for as long as it likes: paused in a debugger, stopped with Ctrl-Z or
+  just busy. When it reads again it gets the newest events that were kept and the number of those that weren't.
 - `cli_socket_lines_shrunk` counts replies, events and decide requests that went out shortened, and `cli_events_dropped`
   the events a full queue dropped.
 - **Telemetry.** Each call counts once in its method family (`cli_socket_calls_<family>`) and once in
