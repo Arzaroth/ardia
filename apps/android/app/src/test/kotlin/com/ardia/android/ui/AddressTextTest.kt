@@ -1,5 +1,7 @@
 package com.ardia.android.ui
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
@@ -26,20 +28,19 @@ class AddressTextTest {
                 if (asked.size > late) asked.removeFirst().let { text.complete(it, completionFor(it)) }
             }
             while (asked.isNotEmpty()) asked.removeFirst().let { text.complete(it, completionFor(it)) }
-            assertEquals("answers $late letters late", "example.org", text.typed)
-            assertEquals("answers $late letters late", "example.org", text.field.text)
+            assertEquals("answers $late letters late", "example.org", text.entered)
         }
     }
 
     @Test
-    fun anAnswerForTheCurrentTextCompletesItAndTheNextLetterReplacesTheCompletion() {
+    fun aCompletionIsKeptApartFromWhatWasTypedUntilItIsUsed() {
         val text = AddressText("")
         text.press('e')
         assertTrue(text.complete("e", "xample.com"))
-        assertEquals(TextFieldValue("example.com", TextRange(1, 11)), text.field)
+        assertEquals(TextFieldValue("e", TextRange(1)), text.field)
+        assertEquals("example.com", text.entered)
         text.press('x')
-        assertEquals("ex", text.field.text)
-        assertEquals("ex", text.typed)
+        assertEquals("ex", text.entered)
     }
 
     @Test
@@ -48,7 +49,7 @@ class AddressTextTest {
         text.press('e')
         text.replace("")
         assertFalse(text.complete("e", "xample.com"))
-        assertEquals("", text.field.text)
+        assertEquals("", text.entered)
     }
 
     @Test
@@ -60,6 +61,7 @@ class AddressTextTest {
         for (found in listOf("", ".com")) {
             assertTrue(text.complete("example", found))
             assertEquals(TextFieldValue("example", TextRange(3)), text.field)
+            assertEquals("example", text.entered)
         }
     }
 
@@ -73,12 +75,45 @@ class AddressTextTest {
     }
 
     @Test
-    fun deletingTheCompletionDoesNotBringItBack() {
+    fun backspaceRemovesOnlyTheCompletionAndDoesNotBringItBack() {
         val text = AddressText("")
         text.press('e')
-        text.complete("e", "xample.com")
+        text.press('x')
+        text.complete("ex", "ample.com")
         text.edit(TextFieldValue("e", TextRange(1)))
-        assertTrue(text.complete("e", "xample.com"))
-        assertEquals("e", text.field.text)
+        assertEquals("ex", text.entered)
+        assertTrue(text.complete("ex", "ample.com"))
+        assertEquals("ex", text.entered)
+        text.edit(TextFieldValue("e", TextRange(1)))
+        assertEquals("e", text.entered)
+    }
+
+    @Test
+    fun aKeywordStaysOutOfItsSearchAndBackspaceBringsItBack() {
+        val text = AddressText("")
+        text.startScope(TextFieldValue("yt ", TextRange(3)))
+        assertEquals("", text.typed)
+        text.press('c')
+        assertEquals("c", text.typed)
+        text.edit(text.field.copy(selection = TextRange(0, 4)))
+        text.press('d')
+        assertEquals("d", text.typed)
+        text.edit(TextFieldValue("yt ", TextRange(3)))
+        assertEquals("yt ", text.scopeKeyword)
+        text.edit(TextFieldValue("yt", TextRange(2)))
+        assertEquals("", text.scopeKeyword)
+        assertEquals("yt", text.typed)
+        assertTrue(text.preventInline)
+    }
+
+    @Test
+    fun theFieldShowsTheCompletionAndHidesTheKeyword() {
+        val completed = AddressLook(0, "ample.com", Color.Red).filter(AnnotatedString("ex"))
+        assertEquals("example.com", completed.text.text)
+        assertEquals(listOf(0, 1, 2, 2, 2), listOf(0, 1, 2, 3, 11).map(completed.offsetMapping::transformedToOriginal))
+        val scoped = AddressLook(3, "", Color.Red).filter(AnnotatedString("yt cats"))
+        assertEquals("cats", scoped.text.text)
+        assertEquals(listOf(0, 0, 0, 4), listOf(0, 2, 3, 7).map(scoped.offsetMapping::originalToTransformed))
+        assertEquals(listOf(3, 7), listOf(0, 4).map(scoped.offsetMapping::transformedToOriginal))
     }
 }

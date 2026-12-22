@@ -7,43 +7,48 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 
 internal class AddressText(start: String) {
-    var typed by mutableStateOf(start)
+    var field by mutableStateOf(TextFieldValue(start, TextRange(0, start.length)))
+        private set
+    var scopeKeyword by mutableStateOf("")
         private set
     var completion by mutableStateOf("")
         private set
     var preventInline by mutableStateOf(false)
         private set
-    var field by mutableStateOf(TextFieldValue(start, TextRange(0, start.length)))
-        private set
+
+    val typed get() = field.text.removePrefix(scopeKeyword)
+    val entered get() = typed + completion
 
     fun edit(next: TextFieldValue) {
-        if (next.text != field.text) {
-            preventInline = next.text.length < typed.length + completion.length && next.text.length <= typed.length
-            typed = next.text
+        if (completion.isNotEmpty() && next.text == field.text.dropLast(1)) {
             completion = ""
-        } else if (completion.isNotEmpty() && next.selection != field.selection) {
-            typed = next.text
-            completion = ""
+            preventInline = true
+            return
         }
-        field = next
+        if (next.text != field.text) {
+            preventInline = next.text.length < field.text.length + completion.length && next.text.length <= field.text.length
+        }
+        if (next.text != field.text || next.selection != field.selection) completion = ""
+        if (!next.text.startsWith(scopeKeyword)) scopeKeyword = ""
+        field = next.copy(selection = next.selection.coerceIn(scopeKeyword.length, next.text.length))
     }
 
     fun replace(text: String) {
-        typed = text
+        scopeKeyword = ""
         completion = ""
         field = TextFieldValue(text, TextRange(text.length))
     }
 
-    fun startScope(from: TextFieldValue = field) = replace("")
+    fun startScope(from: TextFieldValue = field) {
+        scopeKeyword = from.text
+        completion = ""
+        field = from.copy(selection = TextRange(from.text.length))
+    }
 
     fun complete(query: String, found: String): Boolean {
         if (query != typed) return false
-        val shown = if (preventInline || query.endsWith(' ')) "" else found
-        val cursorFollowsTyping = field.selection == TextRange(typed.length, typed.length + completion.length)
-        if (cursorFollowsTyping && shown != completion) {
-            completion = shown
-            field = TextFieldValue(query + shown, TextRange(query.length, query.length + shown.length))
-        }
+        val cursorAtEnd = field.selection == TextRange(field.text.length)
+        completion = if (!cursorAtEnd || preventInline || query.endsWith(' ')) "" else found
         return true
     }
 }

@@ -93,6 +93,19 @@ class AddressTypingTest {
     }
 
     @Test
+    fun typingGoesOnAfterBackspaceRemovesACompletion() {
+        openField()
+        type("ex") {}
+        assertTrue(address.complete("ex", "ample.com"))
+        settle()
+        checkNotNull(KeyboardConnection.current).deleteSurroundingText(1, 0)
+        settle()
+        assertEquals("ex", address.entered)
+        type("it") {}
+        assertEquals("exit", address.entered)
+    }
+
+    @Test
     fun lettersOnTheirWayWhenAKeywordOpensItsSearchAllArrive() {
         openField()
         type("yt") {}

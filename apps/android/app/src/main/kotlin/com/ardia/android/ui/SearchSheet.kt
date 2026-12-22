@@ -125,6 +125,7 @@ private suspend fun remoteSuggestions(browser: Browser, query: String): RemoteSu
 }
 
 private const val REMOTE_SUGGESTION_PAUSE_MS = 160L
+private val acceptKeys = setOf(Key.DirectionRight, Key.MoveEnd)
 
 @Composable
 fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<Float, *>, onVoiceSearch: () -> Unit = {}) {
@@ -200,6 +201,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
     }
     fun leaveScope() {
         searchScope = null
+        address.replace(address.typed)
         warm(address.typed)
     }
     LaunchedEffect(session.serial, typed, incognito, address.preventInline, searchScope) {
@@ -360,7 +362,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                     }
                     searchScope?.let { SearchScopePill(it, onExit = ::leaveScope) }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (address.field.text.isEmpty()) Text(SearchScopeRules.placeholder(searchScope), style = MaterialType.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1)
+                        if (address.typed.isEmpty()) Text(SearchScopeRules.placeholder(searchScope), style = MaterialType.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1)
                         AddressField(
                             address,
                             onEdit = { next ->
@@ -373,22 +375,23 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                                     }
                                 }
                                 address.edit(next)
+                                if (address.scopeKeyword.isEmpty()) searchScope = null
                             },
-                            onGo = { submit(address.field.text) },
+                            onGo = { submit(address.entered) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(focus)
                                 .onPreviewKeyEvent { event ->
                                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                     when {
-                                        event.key == Key.Backspace && SearchScopeRules.exitsOnBackspace(address.field.text, searchScope != null) -> { leaveScope(); true }
+                                        event.key in acceptKeys && address.completion.isNotEmpty() -> { address.replace(address.entered); true }
                                         event.key == Key.Tab && searchScope == null && offered != null -> { offered?.let { enterScope(it) }; true }
                                         else -> false
                                     }
                                 },
                         )
                     }
-                    if (address.field.text.isNotEmpty() || searchScope != null) {
+                    if (address.typed.isNotEmpty() || searchScope != null) {
                         BarIconButton(ArdiaSymbols.xmarkCircleFill, "Clear Text", {
                             searchScope = null
                             offered = null
