@@ -117,10 +117,13 @@ def moving_parts(starts, ends, length):
     return kept
 
 
-def problems_in(log):
+def problems_in(log, exit_code=0):
     problems = [line.partition("FILM-PROBLEM ")[2] for line in log.splitlines() if "FILM-PROBLEM " in line]
     if not problems and "FILM-DONE" not in log:
         problems.append("the steps never finished:\n" + "\n".join(log.splitlines()[-20:]))
+    if not problems and exit_code:
+        lines = log.splitlines()
+        problems.append(f"XCTest failed ({exit_code}):\n" + "\n".join(([line for line in lines if "error:" in line] or lines[-20:])[:20]))
     return problems
 
 
@@ -184,8 +187,8 @@ def build_steps(work, source, device):
 def take_steps(work, device, steps, shots, log):
     environment = {**os.environ, "TEST_RUNNER_FILM_STEPS": base64.b64encode(json.dumps(steps).encode()).decode(), "TEST_RUNNER_FILM_SHOTS": str(shots)}
     with open(log, "w") as out:
-        subprocess.run(["xcodebuild", "test-without-building", "-project", "Film.xcodeproj", "-scheme", "Film", "-destination", f"id={device}", "-derivedDataPath", str(work / "steps")], cwd=work / "film", env=environment, stdout=out, stderr=subprocess.STDOUT)
-    return problems_in(pathlib.Path(log).read_text(errors="replace"))
+        ran = subprocess.run(["xcodebuild", "test-without-building", "-project", "Film.xcodeproj", "-scheme", "Film", "-destination", f"id={device}", "-derivedDataPath", str(work / "steps")], cwd=work / "film", env=environment, stdout=out, stderr=subprocess.STDOUT)
+    return problems_in(pathlib.Path(log).read_text(errors="replace"), ran.returncode)
 
 
 def film(side, app, work, device, settings, steps):

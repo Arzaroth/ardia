@@ -136,6 +136,8 @@ test("a failed step is reported, and so are steps that never finished", () => {
   assert.equal(python(`print(film.problems_in("FILM-STEP tap Tabs\\nFILM-PROBLEM tap Tabs: not on screen"))`), "['tap Tabs: not on screen']");
   assert.equal(python(`print(film.problems_in("FILM-STEP launch\\nFILM-DONE"))`), "[]");
   assert.match(python(`print(film.problems_in("Testing failed: crashed"))`), /the steps never finished/);
+  assert.equal(python(`print(film.problems_in("Steps.swift:29: error: no keyboard focus\\nFILM-DONE", 65))`), "['XCTest failed (65):\\nSteps.swift:29: error: no keyboard focus']");
+  assert.equal(python(`print(film.problems_in("FILM-PROBLEM tap Tabs: not on screen", 65))`), "['tap Tabs: not on screen']");
 });
 
 test("the XCUITest takes every step the scenario allows", () => {
