@@ -96,6 +96,7 @@ public static class FilmInput {
   public static void Button(string button, bool up) { if (button == "") button = "left"; uint down = button == "middle" ? 0x20u : button == "right" ? 8u : 2u; Mouse(up ? down * 2 : down, 0, 0, 0); if (up) heldButtons.Remove(button); else heldButtons.Add(button); }
   public static void Hold(ushort[] keys, bool up) { foreach (var k in keys) { Vk(k, up); if (up) heldKeys.Remove(k); else heldKeys.Add(k); } }
   public static void Wheel(int notches) { for (int n = Math.Abs(notches); n > 0; n--) Mouse(0x800u, 0, 0, 120 * Math.Sign(notches)); }
+  public static void Triple() { for (int n = 0; n < 3; n++) { Mouse(2u, 0, 0, 0); Mouse(4u, 0, 0, 0); } }
   public static void LetGo() { foreach (var b in heldButtons.ToArray()) Button(b, true); Hold(heldKeys.ToArray(), true); }
 }
 "@
@@ -176,6 +177,13 @@ function Point([string]$at) {
   $x, $y = [int[]]($xy -split ",")
   ($x + $origin.X), ($y + $origin.Y)
 }
+function Read-Local([string]$url) {
+  if (([uri]$url).Scheme -ne "http" -or ([uri]$url).Host -ne "127.0.0.1") { throw "read only asks http://127.0.0.1, not $url" }
+  $answer = (Invoke-WebRequest -Uri $url -TimeoutSec 5 -MaximumRedirection 0).Content
+  if ($answer -is [byte[]]) { $answer = $utf8.GetString($answer) }
+  $line = ($answer -replace "\s+", " ").Trim()
+  $line.Substring(0, [Math]::Min(300, $line.Length))
+}
 function Next-Step {
   $steps
   if (-not $Live) { return }
@@ -238,6 +246,8 @@ try {
       "release" { [FilmInput]::Button("$rest", $true) }
       "wheel" { $at, $way, $notches = $rest -split "\s+"; $x, $y = Point $at; [FilmInput]::Move($x, $y); [FilmInput]::Wheel([Math]::Max(1, [int]$notches) * $(if ($way -eq "up") { 1 } else { -1 })) }
       "control" { $method, $json = $rest -split "\s+", 2; $reply = Ask $method ($json | ConvertFrom-Json -AsHashtable); Say "$method $json  ->  $(if ($reply.error) { "$($reply.error.code): $($reply.error.message)" } else { $reply.result | ConvertTo-Json -Depth 4 -Compress })" }
+      "triple" { $x, $y = Point $rest; [FilmInput]::Move($x, $y); Rest 120; [FilmInput]::Triple(); Rest 150 }
+      "read" { Say "$rest  ->  $(Read-Local $rest)" }
       "state" { Say "$rest  ->  $(State)" }
       "shot" { Shot $rest }
       default { throw "no step called $verb" }

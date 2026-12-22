@@ -29,10 +29,12 @@ A scenario is a text file with one step per line:
   key CHORD            press keys, such as ctrl+l, escape or f11
   type TEXT            type into whatever has the keyboard
   click X,Y [BUTTON]   click a point of the 1024x768 screen with the left, right or middle button
+  triple X,Y           click three times quickly there, which selects a paragraph
   press X,Y [BUTTON]   press and hold a button there; move X,Y drags it and release [BUTTON] lets it go
   wheel X,Y up|down [N] turn the wheel N notches there (default 1)
   keydown CHORD        hold keys, such as shift for a click; keyup CHORD lets them go
   control METHOD JSON  ask the control socket and show its answer
+  read URL             ask a test server on the runner, http://127.0.0.1 only, and show its answer
   note TEXT            show a line of text; state TEXT also says whether Ardia is still running
   wait SECONDS         hold still
   shot NAME            save a screenshot beside the video
@@ -50,7 +52,7 @@ KEYS = r"[A-Za-z0-9]+(\+[A-Za-z0-9]+)*"
 VALUES = {
     "setting": JSON, "control": JSON, "open": r"https?://\S+", "key": KEYS, "keydown": KEYS, "keyup": KEYS, "type": r".+",
     "click": f"{POINT}( +{BUTTON})?", "press": f"{POINT}( +{BUTTON})?", "move": POINT, "release": f"{BUTTON}?",
-    "wheel": POINT + r" +(up|down)( +\d+)?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
+    "triple": POINT, "read": r"http://127\.0\.0\.1(:\d+)?(/\S*)?", "wheel": POINT + r" +(up|down)( +\d+)?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
 }
 LONGEST_FILM = 180
 WORKFLOW = ".github/workflows/film-windows.yml"

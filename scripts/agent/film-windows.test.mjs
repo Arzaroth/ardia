@@ -30,7 +30,7 @@ else:
 };
 
 test("a scenario reads one step per line and keeps JSON and spaces whole", () => {
-  assert.deepEqual(parse('setting mouseShortcuts {"a b": ["mouse:middle"]}\n\nkey ctrl+shift+l\nclick 95,400 middle\ntype two words\npress page:4,5\nrelease\nwheel window:130,360 down 3\n'), [
+  assert.deepEqual(parse('setting mouseShortcuts {"a b": ["mouse:middle"]}\n\nkey ctrl+shift+l\nclick 95,400 middle\ntype two words\npress page:4,5\nrelease\nwheel window:130,360 down 3\ntriple page:210,120\nread http://127.0.0.1:8123/last?t=on\n'), [
     ["setting", 'mouseShortcuts {"a b": ["mouse:middle"]}'],
     ["key", "ctrl+shift+l"],
     ["click", "95,400 middle"],
@@ -38,6 +38,8 @@ test("a scenario reads one step per line and keeps JSON and spaces whole", () =>
     ["press", "page:4,5"],
     ["release", ""],
     ["wheel", "window:130,360 down 3"],
+    ["triple", "page:210,120"],
+    ["read", "http://127.0.0.1:8123/last?t=on"],
   ]);
 });
 
@@ -57,6 +59,14 @@ test("the Windows driver runs every step the script accepts, and no other", () =
   const block = driver.slice(driver.indexOf("switch ($verb) {"), driver.indexOf("default { throw"));
   const handled = [...block.matchAll(/^\s+"([a-z]+)" \{/gm)].map(([, verb]) => verb).sort();
   assert.deepEqual(handled, parse());
+});
+
+test("read asks only a server on the runner, in the script and again in the driver", () => {
+  for (const url of ["https://127.0.0.1/", "http://localhost/", "http://127.0.0.1.example.com/", "http://127.0.0.1@example.com/", "http://127.0.0.10/", "http://example.com/?http://127.0.0.1/"]) {
+    assert.match(parse(`read ${url}`), /^line 1: read can't take/, url);
+  }
+  assert.ok(driver.includes('if (([uri]$url).Scheme -ne "http" -or ([uri]$url).Host -ne "127.0.0.1") { throw'));
+  assert.match(driver, /-MaximumRedirection 0/);
 });
 
 test("each side runs the engine its own commit pins, read before the engine is fetched", () => {
