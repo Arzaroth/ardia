@@ -388,19 +388,25 @@ uint32_t FocusedX11Window() {
 #endif
 }
 
-bool X11WindowIsOnScreen(uint32_t window_xid) {
-  if (window_xid == 0) {
-    return false;
-  }
+bool AnotherProgramHasX11Keyboard(uint32_t app_window_xid) {
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
   x11::Connection* connection = ActiveX11Connection();
-  if (!connection) {
+  const uint32_t focused = FocusedX11Window();
+  constexpr uint32_t kPointerRoot = 1;
+  if (!connection || app_window_xid == 0 || focused <= kPointerRoot ||
+      focused == static_cast<uint32_t>(connection->default_root())) {
     return false;
   }
-  auto attrs =
-      connection->GetWindowAttributes({static_cast<x11::Window>(window_xid)})
-          .Sync();
-  return attrs && attrs->map_state == x11::MapState::Viewable;
+  const uint32_t program = ~connection->setup().resource_id_mask;
+  if ((focused & program) == (app_window_xid & program) ||
+      (focused & program) == connection->setup().resource_id_base) {
+    return false;
+  }
+  x11::Window active = x11::Window::None;
+  return !connection->GetPropertyAs(connection->default_root(),
+                                    connection->GetAtom("_NET_ACTIVE_WINDOW"),
+                                    &active) ||
+         active != x11::Window::None;
 #else
   return false;
 #endif

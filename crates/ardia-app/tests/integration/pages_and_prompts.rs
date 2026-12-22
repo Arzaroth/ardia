@@ -247,12 +247,14 @@ fn closing_a_background_tab_with_beforeunload_never_steals_focus_when_no_dialog_
 }
 
 #[test]
-fn a_question_in_the_front_window_leaves_the_keyboard_where_it_is() {
+fn a_question_shows_its_tab_and_asks_for_attention_without_taking_the_keyboard() {
     let h = Harness::new("pages");
     let window = h.window();
-    let tab = h.open(&window, "https://draft.example/");
-    let live = h.live(&tab);
-    let raises = |reason: &str| {
+    let draft = h.open(&window, "https://draft.example/");
+    let live = h.live(&draft);
+    let front = h.open(&window, "https://browsing.example/");
+    assert_eq!(h.active(&window), Some(front));
+    let effects = |reason: &str| {
         h.app.take_effects();
         h.engine.emit(EngineEvent::ActivationRequested {
             tab: live,
@@ -260,34 +262,19 @@ fn a_question_in_the_front_window_leaves_the_keyboard_where_it_is() {
             from_other_app: false,
         });
         h.pump();
-        h.app
-            .take_effects()
-            .iter()
-            .any(|effect| matches!(effect, ShellEffect::FocusWindow { .. }))
+        let effects = h.app.take_effects();
+        (
+            effects.contains(&ShellEffect::RequestAttention {
+                window: window.clone(),
+            }),
+            effects.contains(&ShellEffect::FocusWindow {
+                window: window.clone(),
+            }),
+        )
     };
-    assert!(!raises(QUESTION_ACTIVATION), "the page keeps the keyboard");
-    assert!(raises("page"), "a page can still bring its window forward");
-
-    let second = h
-        .app
-        .dispatch_action(Action::OpenWindow {
-            kind: WindowKind::Main,
-            profile: None,
-            url: None,
-            frame: None,
-        })
-        .unwrap()
-        .window
-        .unwrap();
-    h.pump();
-    h.app
-        .dispatch_action(Action::FocusWindow { window: second })
-        .unwrap();
-    h.pump();
-    assert!(
-        raises(QUESTION_ACTIVATION),
-        "a question in another window brings that window forward"
-    );
+    assert_eq!(effects(QUESTION_ACTIVATION), (true, false));
+    assert_eq!(h.active(&window), Some(draft));
+    assert_eq!(effects("page"), (false, true));
 }
 
 #[test]

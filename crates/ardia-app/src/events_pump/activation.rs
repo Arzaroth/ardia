@@ -136,15 +136,16 @@ impl AppCoordinator {
         if reason == EXTENSION_ACTIVATION {
             ardia_telemetry::counts::count("extension_tab_activations");
         } else if let Some(window) = window {
-            let in_front = self.store.read(|state| focused_already(state, &window));
-            if !in_front {
+            if reason == QUESTION_ACTIVATION {
+                self.effect(ShellEffect::RequestAttention { window });
+                return;
+            }
+            if !self.store.read(|state| focused_already(state, &window)) {
                 self.dispatch_quietly(Action::FocusWindow {
                     window: window.clone(),
                 });
             }
-            if !in_front || reason != QUESTION_ACTIVATION {
-                self.effect(ShellEffect::FocusWindow { window });
-            }
+            self.effect(ShellEffect::FocusWindow { window });
         }
     }
 }

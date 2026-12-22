@@ -56,6 +56,13 @@ impl Shell {
             ShellEffect::FocusWindowWithToken { window, token } => {
                 self.request_focus(window, Some(token), cx)
             }
+            ShellEffect::RequestAttention { window } => {
+                if !self.coordinator.config().background
+                    && let Some(handle) = self.coordinator.gpui_window(&window)
+                {
+                    let _ = handle.update(cx, |_, window, _| window.request_attention());
+                }
+            }
             ShellEffect::DockReopened => self.coordinator.reopen(cx),
             ShellEffect::ActivateNotification { window, token } => {
                 if !self.coordinator.config().background
