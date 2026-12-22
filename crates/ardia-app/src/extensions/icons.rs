@@ -68,11 +68,7 @@ impl ActionIconCache {
         Some(Arc::clone(existing))
     }
 
-    pub(super) fn insert_or_get(
-        &mut self,
-        url: &str,
-        image: Arc<gpui::Image>,
-    ) -> Arc<gpui::Image> {
+    pub(super) fn insert_or_get(&mut self, url: &str, image: Arc<gpui::Image>) -> Arc<gpui::Image> {
         self.insert_or_get_capped(url, image, MAX_ACTION_ICONS)
     }
 
@@ -104,6 +100,7 @@ impl ActionIconCache {
 #[derive(Default)]
 pub(crate) struct TabActions {
     states: ExtensionActionStates,
+    until_ready: HashMap<String, Arc<gpui::Image>>,
     icons: OnceLock<HashMap<String, Arc<gpui::Image>>>,
 }
 
@@ -118,8 +115,24 @@ impl TabActions {
 
     pub(super) fn merge(&self, items: &[ExtensionItem]) -> Vec<ExtensionItem> {
         merge_actions(items, &self.states, |id, _| {
-            self.icons.get()?.get(id).cloned()
+            self.icons
+                .get()
+                .unwrap_or(&self.until_ready)
+                .get(id)
+                .cloned()
         })
+    }
+}
+
+impl crate::coordinator::Bridge {
+    fn icons_on_screen(&self, tab: &TabId) -> HashMap<String, Arc<gpui::Image>> {
+        self.toolbar_snapshots
+            .values()
+            .find(|(shown, _)| shown.as_ref() == Some(tab))
+            .into_iter()
+            .flat_map(|(_, list)| list.items.iter())
+            .filter_map(|item| Some((item.id.clone(), item.icon.clone()?)))
+            .collect()
     }
 }
 
@@ -151,24 +164,31 @@ impl AppCoordinator {
                 log::debug!("{tab} has no extension action states: {problem}");
                 ExtensionActionStates::new()
             });
-        let icons = OnceLock::new();
         let mut needs_decode = false;
         let actions = {
-            let mut cached = HashMap::new();
             let mut bridge = self.bridge.lock();
+            let on_screen = bridge.icons_on_screen(tab);
+            let mut icons = HashMap::new();
             for (id, state) in &states {
-                if let Some(uri) = state.icon.as_deref().filter(|s| s.starts_with("data:")) {
-                    if let Some(image) = bridge.extension_action_icons.get(uri) {
-                        cached.insert(id.clone(), image);
-                    } else {
-                        needs_decode = true;
-                    }
+                let Some(uri) = state.icon.as_deref().filter(|s| s.starts_with("data:")) else {
+                    continue;
+                };
+                let known = bridge.extension_action_icons.get(uri);
+                needs_decode |= known.is_none();
+                if let Some(image) = known.or_else(|| on_screen.get(id).cloned()) {
+                    icons.insert(id.clone(), image);
                 }
             }
-            if !needs_decode && !cached.is_empty() {
-                let _ = icons.set(cached);
+            let mut actions = TabActions {
+                states,
+                ..TabActions::default()
+            };
+            if needs_decode {
+                actions.until_ready = icons;
+            } else if !icons.is_empty() {
+                actions.icons = OnceLock::from(icons);
             }
-            let actions = Arc::new(TabActions { states, icons });
+            let actions = Arc::new(actions);
             bridge.runtime_mut(tab).action_states = Some(actions.clone());
             actions
         };
@@ -298,5 +318,113 @@ mod tests {
         let _ = cache.insert_or_get_capped(&third, image_of(other).unwrap(), 2);
         assert!(cache.get(DOT).is_some());
         assert!(cache.get(other).is_none());
+    }
+
+    type IconIds = (Option<u64>, Option<u64>);
+
+    fn dot(colour: &str) -> String {
+        format!(
+            "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8' fill='%23{colour}'/></svg>"
+        )
+    }
+
+    #[test]
+    fn one_extension_changing_its_icon_never_shows_a_packaged_icon_in_between() {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let window = app.focused_window().expect("a window");
+        let (profile, _) = app.extension_profile(&window).expect("a profile");
+        let packaged = image_of(&dot("111111")).expect("a packaged icon");
+        let item = |id: &str| ExtensionItem {
+            id: id.into(),
+            icon: Some(packaged.clone()),
+            enabled: true,
+            has_action: true,
+            ..Default::default()
+        };
+        let items = vec![(item("quiet"), false), (item("busy"), false)];
+        app.bridge.lock().extension_lists.insert(profile, items);
+        world.engine.set_extension_icon("quiet", &dot("00aa00"));
+        world.engine.set_extension_icon("busy", &dot("aa0000"));
+
+        let shown = || {
+            app.pump();
+            app.poll_parked();
+            let list = app.extension_list(&window);
+            let icon = |id: &str| {
+                let item = list.items.iter().find(|item| item.id == id)?;
+                item.icon.as_ref().map(|image| image.id)
+            };
+            (icon("quiet"), icon("busy"))
+        };
+        let settle = |done: &dyn Fn(&IconIds) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut seen = vec![shown()];
+            while !seen.last().is_some_and(done) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "icons stalled: {seen:?}"
+                );
+                std::thread::yield_now();
+                let next = shown();
+                if seen.last() != Some(&next) {
+                    seen.push(next);
+                }
+            }
+            seen
+        };
+        let plain = Some(packaged.id);
+        let first = settle(&|(quiet, busy)| {
+            quiet.is_some() && *quiet != plain && busy.is_some() && *busy != plain
+        });
+        let (quiet, mut busy) = *first.last().unwrap();
+
+        let mut now = std::time::Instant::now();
+        for colour in ["0000aa", "aa00aa", "00aaaa"] {
+            world.engine.set_extension_icon("busy", &dot(colour));
+            now += std::time::Duration::from_secs(1);
+            app.extension_actions_changed_at(now);
+            let before = busy;
+            let seen = settle(&|(_, busy)| *busy != before);
+            assert!(
+                seen.iter().all(|(q, b)| *q == quiet && *b != plain),
+                "an icon blinked: packaged {plain:?}, quiet {quiet:?}, seen {seen:?}"
+            );
+            busy = seen.last().unwrap().1;
+        }
+
+        let known = app.extension_list(&window);
+        now += std::time::Duration::from_secs(1);
+        app.extension_actions_changed_at(now);
+        assert_eq!(settle(&|_| true), [(quiet, busy)]);
+        assert_eq!(app.extension_list(&window), known, "nothing changed");
+    }
+
+    #[test]
+    fn another_tab_shows_icons_prepared_for_the_first_at_once() {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let packaged = image_of(&dot("111111")).expect("a packaged icon");
+        let plain = Some(packaged.id);
+        world.engine.set_extension_icon("a", &dot("abcdef"));
+        let items = [ExtensionItem {
+            id: "a".into(),
+            icon: Some(packaged),
+            enabled: true,
+            has_action: true,
+            ..Default::default()
+        }];
+        let shown = |tab: &TabId| {
+            let merged = app.tab_action_states(tab, &items).merge(&items);
+            merged[0].icon.as_ref().map(|image| image.id)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while shown(&world.front) == plain {
+            assert!(std::time::Instant::now() < deadline, "the icon stalled");
+            app.poll_parked();
+            std::thread::yield_now();
+        }
+        let first = shown(&world.front);
+        assert_eq!(shown(&world.hidden[0]), first);
     }
 }

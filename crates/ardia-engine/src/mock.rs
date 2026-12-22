@@ -138,6 +138,7 @@ struct MockState {
     held_native_display_picks: VecDeque<Responder<Option<String>>>,
     tracing: bool,
     extension_popups: BTreeMap<String, String>,
+    extension_icons: BTreeMap<String, String>,
     side_panels_on_action_click: HashSet<String>,
     no_extension_views: bool,
     tabs_without_side_panels: HashSet<EngineTabId>,
@@ -649,6 +650,13 @@ impl MockBrowserEngine {
             .filter(|(_, t)| !t.info.closed)
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    pub fn set_extension_icon(&self, extension_id: &str, uri: &str) {
+        self.state
+            .lock()
+            .extension_icons
+            .insert(extension_id.to_owned(), uri.to_owned());
     }
 
     pub fn set_extension_popup(&self, extension_id: &str, url: Option<&str>) {
@@ -2408,6 +2416,7 @@ impl BrowserEngine for MockBrowserEngine {
                     ExtensionActionState {
                         enabled: true,
                         title: id.clone(),
+                        icon: state.extension_icons.get(id).cloned(),
                         popup: state.extension_popups.get(id).cloned().map(Value::String),
                         ..ExtensionActionState::default()
                     },
