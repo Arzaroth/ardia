@@ -13,7 +13,6 @@
 #include "ardia/core/ac_autofill_trigger.h"
 #include "ardia/core/ac_browser_internal.h"
 #include "ardia/core/ac_browser_window.h"
-#include "ardia/core/ac_password_prompt.h"
 #include "ardia/core/ac_video_upscaling.h"
 #import "ardia/core/ardiacore_internal.h"
 
@@ -120,24 +119,6 @@ void WindowHost::DevToolsDockChanged(content::WebContents* inspected,
   [delegate window:owner
       devToolsDidChangeForTab:TabBridge::GetOrCreate(inspected)->tab()
                          view:view];
-}
-
-bool WindowHost::OfferPasswordSave(content::WebContents* contents) {
-  ArdiaCoreWindow* owner = owner_;
-  id<ArdiaCoreWindowDelegate> delegate = owner.delegate;
-  if ([delegate respondsToSelector:@selector(window:passwordPrompt:forTab:)]) {
-    NSDictionary* prompt = PasswordPrompt(contents);
-    if (!prompt) {
-      return false;
-    }
-    PasswordPromptShown(contents);
-    [delegate window:owner
-        passwordPrompt:prompt
-                forTab:TabBridge::GetOrCreate(contents)->tab()];
-    PasswordConfirmationShown(contents);
-    return true;
-  }
-  return false;
 }
 
 void WindowHost::FullscreenChanged(content::WebContents* contents,

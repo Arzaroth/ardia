@@ -74,6 +74,8 @@ const EXPECTED_SCENARIOS = [
   "settings-strip-modes",
   "settings-filter-lists",
   "page-loading",
+  "permission-prompt",
+  "notification-block",
   "tab-clone",
   "close-last-tab-home",
   "settings-rule-drag",

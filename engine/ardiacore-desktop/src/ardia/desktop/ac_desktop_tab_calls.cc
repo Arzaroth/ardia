@@ -26,9 +26,11 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/ardia/ac_autofill_prompts.h"
 #include "chrome/browser/ardia/ac_devtools_call_shared.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_page_commands.h"
+#include "chrome/browser/ardia/ac_password_prompts.h"
 #include "chrome/browser/ardia/ac_tab_info_shared.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
@@ -72,6 +74,12 @@ void ReplyDict(DesktopTabCallReply& reply, base::DictValue result) {
 
 void ReplyOk(DesktopTabCallReply& reply) {
   ReplyDict(reply, OkDict());
+}
+
+void ReplyPrompt(DesktopTabCallReply& reply,
+                 std::optional<base::DictValue> prompt) {
+  std::move(reply).Run(prompt ? base::Value(std::move(*prompt))
+                              : base::Value());
 }
 
 void CallTabDevTools(content::WebContents* contents,
@@ -734,6 +742,32 @@ bool DispatchDesktopTabOp(content::WebContents* contents,
     const bool shown = ShowDesktopAutofillSuggestions(
         contents, args.FindBool("passwords").value_or(false));
     std::move(reply).Run(base::Value(shown));
+    return true;
+  }
+  if (op == "passwordPrompt") {
+    ReplyPrompt(reply, ardia::OpenPasswordPrompt(contents));
+    return true;
+  }
+  if (op == "resolvePasswordPrompt") {
+    ardia::ResolvePasswordPrompt(
+        contents, StringArg(args, "action"),
+        base::UTF8ToUTF16(StringArg(args, "username")), std::u16string());
+    ReplyOk(reply);
+    return true;
+  }
+  if (op == "autofillPrompt") {
+    ReplyPrompt(reply, ardia::OpenAutofillPrompt(contents));
+    return true;
+  }
+  if (op == "resolveAutofillPrompt") {
+    int prompt_id = 0;
+    if (!base::StringToInt(StringArg(args, "promptId"), &prompt_id)) {
+      ReplyDict(reply, ErrorDict("bad arguments"));
+      return true;
+    }
+    ardia::ResolveAutofillPrompt(contents, prompt_id,
+                                 StringArg(args, "action"));
+    ReplyOk(reply);
     return true;
   }
   return false;

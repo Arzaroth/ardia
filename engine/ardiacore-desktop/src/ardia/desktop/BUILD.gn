@@ -79,6 +79,8 @@ source_set("host") {
     "ac_desktop_pip.h",
     "ac_desktop_profile_ops.cc",
     "ac_desktop_profile_ops.h",
+    "ac_desktop_prompts.cc",
+    "ac_desktop_prompts.h",
     "ac_desktop_ruleset_hold.cc",
     "ac_desktop_ruleset_hold.h",
     "ac_desktop_clipboard.cc",

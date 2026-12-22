@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Notification request</title>
+<style>body { margin: 48px; background: #e8f4ff; color: #1c1c1f; font: 600 26px system-ui, sans-serif; }</style>
+<h1>This site asks to send notifications</h1>
+<p>Permission: <span id="state"></span></p>
+<script>
+  const show = (value) => { document.querySelector("#state").textContent = value; };
+  show(`${Notification.permission}, not asked yet`);
+  setTimeout(() => {
+    show("waiting for an answer");
+    Notification.requestPermission().then(show);
+  }, 1500);
+</script>

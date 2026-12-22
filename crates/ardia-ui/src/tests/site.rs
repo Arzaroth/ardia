@@ -191,43 +191,56 @@ fn external_app_remember_label_wraps_inside_the_prompt(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn device_chooser_selects_then_connects(cx: &mut TestAppContext) {
+fn device_chooser_connects_the_device_that_was_picked(cx: &mut TestAppContext) {
     let (browser, tab) = web_browser(cx);
-    browser.host.set_site_page(
-        tab,
-        Some(SitePage {
-            device: Some(DeviceAsk {
-                id: 4,
-                title: "news.example wants to pair".into(),
-                options: vec![
-                    DeviceOptionView {
-                        name: "Keyboard".into(),
-                        ..DeviceOptionView::default()
-                    },
-                    DeviceOptionView {
-                        name: "Mouse".into(),
-                        paired: true,
-                        ..DeviceOptionView::default()
-                    },
-                ],
-                can_refresh: true,
-                ..DeviceAsk::default()
+    let list = |devices: &[(i32, &str)]| {
+        let options = devices.iter().map(|(pick, name)| DeviceOptionView {
+            pick: *pick,
+            name: (*name).into(),
+            ..DeviceOptionView::default()
+        });
+        browser.host.set_site_page(
+            tab.clone(),
+            Some(SitePage {
+                device: Some(DeviceAsk {
+                    id: 4,
+                    title: "news.example wants to pair".into(),
+                    options: options.collect(),
+                    can_refresh: true,
+                    ..DeviceAsk::default()
+                }),
+                ..SitePage::default()
             }),
-            ..SitePage::default()
-        }),
-    );
+        );
+    };
+    list(&[(11, "Keyboard"), (12, "Mouse")]);
     browser.redraw(cx);
     browser.click(cx, "device-connect");
-    assert!(answers(&browser).is_empty());
-    browser.click(cx, "device:1");
+    browser.click(cx, "device:0");
+    list(&[(12, "Mouse")]);
+    browser.redraw(cx);
     browser.click(cx, "device-connect");
+    assert!(
+        answers(&browser).is_empty(),
+        "a device that took the picked row isn't connected"
+    );
+    list(&[(12, "Mouse"), (13, "Pen")]);
+    browser.redraw(cx);
+    browser.click(cx, "device:1");
+    list(&[(13, "Pen")]);
+    browser.redraw(cx);
     browser.click(cx, "device-rescan");
-    let answers = answers(&browser);
-    assert!(answers.contains(&SiteAnswer::ChooseDevice {
-        chooser: 4,
-        index: 1
-    }));
-    assert!(answers.contains(&SiteAnswer::RescanDevices(4)));
+    browser.click(cx, "device-connect");
+    assert_eq!(
+        answers(&browser),
+        [
+            SiteAnswer::RescanDevices(4),
+            SiteAnswer::ChooseDevice {
+                chooser: 4,
+                index: 13
+            }
+        ]
+    );
 }
 
 #[gpui::test]

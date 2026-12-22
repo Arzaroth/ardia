@@ -21,6 +21,7 @@
 #include "extensions/browser/extension_install_prompt_client.h"
 #include "extensions/common/extension_id.h"
 #include "ardia/core/ac_hooks.h"
+#include "ardia/core/ac_autofill_prompt.h"
 #include "ardia/core/ac_browser.h"
 #include "ardia/core/ac_cast_dialog.h"
 #include "ardia/core/ac_browser_window.h"
@@ -34,6 +35,7 @@
 #include "ardia/core/ac_installed_bubble.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/core/ac_main_delegate.h"
+#include "ardia/core/ac_password_prompt.h"
 #include "ardia/core/ac_profile_acquired.h"
 #include "ardia/core/ac_session_ending.h"
 #include "ardia/core/ac_windowless_page.h"
@@ -44,11 +46,6 @@
 namespace ardiacore {
 
 namespace {
-
-bool HandlePasswordBubble(content::WebContents* web_contents) {
-  WindowHost* host = WindowHost::ForContents(web_contents);
-  return host && host->OfferPasswordSave(web_contents);
-}
 
 bool HandleExtensionSidePanel(BrowserWindowInterface* browser_window,
                               content::WebContents* web_contents,
@@ -184,9 +181,10 @@ void InstallChromeHooks() {
   InstallRuleMatchedHook();
   InstallExtensionInstalledHook();
   InstallActionPopupHook();
-  g_ardia_password_bubble = &HandlePasswordBubble;
+  InstallPasswordPrompts();
+  InstallAutofillPrompts();
   g_ardia_extension_install_prompt = &HostExtensionInstallPrompt;
-  g_ardia_device_chooser = &HandleDeviceChooser;
+  InstallDeviceChoosers();
   g_ardia_media_access_request = &AnswerNativeDisplayCapture;
   g_ardia_wants_cast_dialog = &WantsCastDialog;
   g_ardia_cast_dialog = &HandleCastDialog;

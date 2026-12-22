@@ -10,6 +10,54 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 
 STUB_HEADERS = {
+    'chrome/browser/ardia/ac_password_prompts.h': r'''
+#pragma once
+#include <optional>
+#include <string>
+#include <string_view>
+#include "base/values.h"
+namespace content { class WebContents; }
+namespace ardia {
+inline bool password_open = false;
+inline std::string password_answer;
+inline std::optional<base::DictValue> OpenPasswordPrompt(content::WebContents*) {
+  if (!password_open) return std::nullopt;
+  return std::move(base::DictValue().Set("state", "save"));
+}
+inline void ResolvePasswordPrompt(content::WebContents*, std::string_view action, const std::u16string& username, const std::u16string& password) {
+  password_answer = std::string(action) + ":" + std::string(username.begin(), username.end()) + ":" + std::to_string(password.size());
+}
+}
+''',
+    'chrome/browser/ardia/ac_autofill_prompts.h': r'''
+#pragma once
+#include <optional>
+#include <string>
+#include <string_view>
+#include "base/values.h"
+namespace content { class WebContents; }
+namespace ardia {
+inline int autofill_open = 0;
+inline std::string autofill_answer;
+inline std::optional<base::DictValue> OpenAutofillPrompt(content::WebContents*) {
+  if (!autofill_open) return std::nullopt;
+  return std::move(base::DictValue().Set("id", autofill_open));
+}
+inline void ResolveAutofillPrompt(content::WebContents*, int id, std::string_view action) {
+  autofill_answer = std::to_string(id) + ":" + std::string(action);
+}
+}
+''',
+    'chrome/browser/ardia/ac_device_choosers.h': r'''
+#pragma once
+#include <string_view>
+namespace ardia { void SelectDevice(int chooser_id, int index); void ActOnDeviceChooser(int chooser_id, std::string_view action); }
+''',
+    'chrome/browser/ardia/ac_permission_prompts.h': r'''
+#pragma once
+#include <string>
+namespace ardia { void ResolvePermissionPrompt(const std::string& id, const std::string& result, bool remember); }
+''',
     'base/auto_reset.h': r'''
 #ifndef BASE_AUTO_RESET_H_
 #define BASE_AUTO_RESET_H_
@@ -2348,6 +2396,8 @@ TEST_MAIN = r'''
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
+#include "chrome/browser/ardia/ac_autofill_prompts.h"
+#include "chrome/browser/ardia/ac_password_prompts.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "ardia/desktop/ac_desktop_window_ops.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
@@ -2593,6 +2643,38 @@ void TestTabOps() {
   DesktopHostCore::Browsers()[tab1] = &browser;
 
   DesktopTabCallHooks hooks;
+
+  {
+    base::Value answer;
+    const auto run = [&](std::string_view op, const base::DictValue& args) -> const base::Value& {
+      DesktopTabCallReply reply = base::BindOnce([&](base::Value v) { answer = std::move(v); });
+      assert(DispatchDesktopTabOp(tab0, op, args, reply, hooks));
+      return answer;
+    };
+    assert(run("passwordPrompt", base::DictValue()).is_none());
+    assert(run("autofillPrompt", base::DictValue()).is_none());
+    ardia::password_open = true;
+    ardia::autofill_open = 4;
+    assert(*run("passwordPrompt", base::DictValue()).GetDict().FindString("state") == "save");
+    assert(*run("autofillPrompt", base::DictValue()).GetDict().FindInt("id") == 4);
+    base::DictValue args;
+    args.Set("action", "never");
+    assert(*run("resolvePasswordPrompt", args).GetDict().FindBool("ok"));
+    assert(ardia::password_answer == "never::0");
+    args.Set("action", "save");
+    args.Set("username", "sam");
+    assert(*run("resolvePasswordPrompt", args).GetDict().FindBool("ok"));
+    assert(ardia::password_answer == "save:sam:0");
+    args.Set("action", "accept");
+    for (const char* broken : {"", "x", "4294967297"}) {
+      args.Set("promptId", broken);
+      assert(run("resolveAutofillPrompt", args).GetDict().FindString("error"));
+    }
+    assert(ardia::autofill_answer.empty());
+    args.Set("promptId", "4");
+    assert(*run("resolveAutofillPrompt", args).GetDict().FindBool("ok"));
+    assert(ardia::autofill_answer == "4:accept");
+  }
 
   for (const bool muted : {true, false, true}) {
     base::DictValue args;
@@ -3284,6 +3366,21 @@ void TestEnterPipAndMediaCommands() {
 std::vector<std::string> g_search_engine_requests;
 std::optional<std::string> g_search_engine_error;
 
+std::vector<std::string> g_permission_answers;
+std::vector<std::string> g_chooser_answers;
+
+namespace ardia {
+void SelectDevice(int chooser_id, int index) {
+  g_chooser_answers.push_back(std::to_string(chooser_id) + "|" + std::to_string(index));
+}
+void ActOnDeviceChooser(int chooser_id, std::string_view action) {
+  g_chooser_answers.push_back(std::to_string(chooser_id) + "|" + std::string(action));
+}
+void ResolvePermissionPrompt(const std::string& id, const std::string& result, bool remember) {
+  g_permission_answers.push_back(id + "|" + result + "|" + (remember ? "remember" : "once"));
+}
+}
+
 namespace ardia::desktop {
 std::optional<std::string> SetDesktopDefaultSearchEngine(std::string name, std::string keyword, std::string url) {
   g_search_engine_requests.push_back(name + "|" + keyword + "|" + url);
@@ -3364,6 +3461,25 @@ void TestNativeViewReplyShape() {
 }
 
 void TestSharedEngineOpsServeEveryDesktopHost() {
+  {
+    base::DictValue answer;
+    answer.Set("requestId", "p7");
+    answer.Set("result", "deny");
+    answer.Set("remember", true);
+    auto answered = DispatchDesktopEngineOp("resolvePermission", answer, DesktopEngineOpHooks());
+    assert(answered && answered->GetDict().FindBool("ok") == true);
+    assert(g_permission_answers == std::vector<std::string>{"p7|deny|remember"});
+  }
+  {
+    base::DictValue pick;
+    pick.Set("chooserId", 4);
+    pick.Set("index", 2);
+    assert(DispatchDesktopEngineOp("selectDevice", pick, DesktopEngineOpHooks()));
+    pick.Set("action", "refresh");
+    assert(DispatchDesktopEngineOp("deviceChooserAction", pick, DesktopEngineOpHooks()));
+    assert((g_chooser_answers == std::vector<std::string>{"4|2", "4|refresh"}));
+  }
+
   base::DictValue args;
   args.Set("name", "Example");
   args.Set("keyword", "ex");

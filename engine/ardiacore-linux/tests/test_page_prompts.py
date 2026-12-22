@@ -71,6 +71,9 @@ class PagePromptPolicyTest(unittest.TestCase):
             subprocess.run([str(binary)], check=True)
 
 
+LEFT_TO_CHROMIUM = {'ShowSaveAddressProfileBubble', 'ShowUpdateAddressProfileBubble'}
+
+
 class PagePromptWiringTest(unittest.TestCase):
     def test_patches_hook_each_prompt(self):
         self.assertIn('chromium chromium-page-prompt-hooks.patch\n', SERIES)
@@ -85,8 +88,19 @@ class PagePromptWiringTest(unittest.TestCase):
                      'chrome/browser/ui/passwords/manage_passwords_ui_controller.cc'):
             self.assertIn(f'+++ b/{path}\n', PATCH)
         self.assertIn('+  if (!delegate && g_ardia_external_protocol_dialog &&\n', SHARED_PATCH)
-        forwarded = re.findall(r'^\+  if \(AutofillBubbleHandler\* ardia = ArdiaAutofillBubbleHandler\(web_contents\)\) \{$', PATCH, re.M)
-        self.assertEqual(len(forwarded), 18)
+
+    def test_chromium_keeps_every_autofill_offer_ardia_has_no_prompt_for(self):
+        core = (REPO / 'engine/chromium/src/chrome/browser/ardia/ac_autofill_prompts.cc').read_text()
+        handler = core[core.index('class PromptBubbles'):core.index('AutofillPromptHost::AutofillPromptHost()')]
+        bodies = dict(re.findall(r'AutofillBubbleBase\* (Show\w+)\(.*?override \{\n(.*?)\n  \}', handler, re.S))
+        prompts = {name for name, body in bodies.items() if re.search(r'Prompt\(|ShowSaveCard\(', body)}
+        forwarded = re.findall(r'^\+    return ardia->(\w+)\($', PATCH, re.M)
+        hooked = re.findall(r'^\+  if \(AutofillBubbleHandler\* ardia = ArdiaAutofillBubbleHandler\(web_contents\)\) \{$', PATCH, re.M)
+        self.assertGreater(len(bodies), len(prompts))
+        self.assertEqual(len(hooked), len(forwarded))
+        self.assertEqual(sorted(forwarded), sorted(prompts - LEFT_TO_CHROMIUM))
+        self.assertFalse({'ShowIbanBubble', 'ShowSaveIbanConfirmationBubble', 'ShowMandatoryReauthBubble'} & set(forwarded))
+        self.assertLessEqual({'ShowSaveCreditCardBubble', 'ShowSaveCardConfirmationBubble'}, set(forwarded))
 
     def test_every_hook_the_patch_defines_is_installed(self):
         for hook in ('g_ardia_create_permission_prompt', 'g_ardia_file_system_restore_prompt',

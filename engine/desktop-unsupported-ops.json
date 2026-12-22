@@ -24,11 +24,6 @@
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit system audio capture capability query"
     },
-    "engine.deviceChooserAction": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "WebUSB/Bluetooth/HID device chooser action op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
     "engine.holdTabsForCli": {
       "status": "tracked",
       "issue": 5077,
@@ -61,16 +56,6 @@
       "status": "tracked",
       "issue": 5077,
       "reason": "External app launch prompt resolution op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
-    "engine.resolvePermission": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Site permission prompt resolution op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
-    "engine.selectDevice": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Device chooser selection op is not wired in LinuxAppHost::DispatchEngineOp"
     },
     "engine.setPageScript": {
       "status": "tracked",
@@ -113,9 +98,8 @@
       "reason": "Media Router terminate cast route op is not wired in LinuxAppHost::DispatchEngineOp"
     },
     "engine.testChooserEvents": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Test chooser event log query is not wired in LinuxAppHost::DispatchEngineOp"
+      "status": "macOS-only",
+      "reason": "Test hook that returns an empty list on macOS too"
     },
     "engine.testExternalLaunches": {
       "status": "tracked",
@@ -155,11 +139,6 @@
       "status": "tracked",
       "issue": 6739,
       "reason": "beforeunload confirmation op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.autofillPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Autofill prompt query op is not wired in DispatchDesktopTabOp"
     },
     "tab.callFrame": {
       "status": "tracked",
@@ -202,21 +181,6 @@
     "tab.openPopupWindow": {
       "status": "macOS-only",
       "reason": "macOS ABPopupWindow AppKit popup sheet host"
-    },
-    "tab.passwordPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Password prompt query op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.resolveAutofillPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Autofill prompt resolution op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.resolvePasswordPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Password prompt resolution op is not wired in DispatchDesktopTabOp"
     },
     "tab.resolveUnresponsive": {
       "status": "tracked",
@@ -302,11 +266,6 @@
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit system audio capture capability query"
     },
-    "engine.deviceChooserAction": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "WebUSB/Bluetooth/HID device chooser action op is not wired in Windows Host::DispatchEngineOp"
-    },
     "engine.holdTabsForCli": {
       "status": "tracked",
       "issue": 5077,
@@ -343,16 +302,6 @@
       "status": "tracked",
       "issue": 13408,
       "reason": "External app launch prompt resolution op is not wired in Windows Host::DispatchEngineOp"
-    },
-    "engine.resolvePermission": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Site permission prompt resolution op is not wired in Windows Host::DispatchEngineOp"
-    },
-    "engine.selectDevice": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Device chooser selection op is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.setPageScript": {
       "status": "tracked",
@@ -400,9 +349,8 @@
       "reason": "Media Router terminate cast route op is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.testChooserEvents": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Test chooser event log query is not wired in Windows Host::DispatchEngineOp"
+      "status": "macOS-only",
+      "reason": "Test hook that returns an empty list on macOS too"
     },
     "engine.testExternalLaunches": {
       "status": "tracked",
@@ -495,11 +443,6 @@
       "issue": 6739,
       "reason": "beforeunload confirmation op is not wired in DispatchDesktopTabOp"
     },
-    "tab.autofillPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Autofill prompt query op is not wired in DispatchDesktopTabOp"
-    },
     "tab.callFrame": {
       "status": "tracked",
       "issue": 13138,
@@ -546,21 +489,6 @@
     "tab.openPopupWindow": {
       "status": "macOS-only",
       "reason": "macOS ABPopupWindow AppKit popup sheet host"
-    },
-    "tab.passwordPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Password prompt query op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.resolveAutofillPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Autofill prompt resolution op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.resolvePasswordPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Password prompt resolution op is not wired in DispatchDesktopTabOp"
     },
     "tab.setContentsBackgroundColor": {
       "status": "macOS-only",

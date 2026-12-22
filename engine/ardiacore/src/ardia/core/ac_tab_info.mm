@@ -7,8 +7,6 @@
 
 namespace ardiacore {
 
-namespace {
-
 NSDictionary* DictionaryFromValue(base::DictValue value) {
   const std::optional<std::string> json = base::WriteJson(value);
   if (!json) {
@@ -21,8 +19,6 @@ NSDictionary* DictionaryFromValue(base::DictValue value) {
   }
   id result = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   return [result isKindOfClass:NSDictionary.class] ? result : @{};
-}
-
 }
 
 NSDictionary* SecurityInfoFor(content::WebContents* contents) {
