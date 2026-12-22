@@ -15,11 +15,12 @@ const steady = (name) => name.replace(compilerMade, "").replace(moduleOnly, "").
 
 const loop = /^(ardia_app_host::|<ardia_app_host::)/;
 const generic = /^<gpui::/;
-const idle = [["g_main_context_iteration", "base::MessagePumpGlib::Run(base::MessagePump::Delegate*)"]];
 
 export function isIdle({ kind, stack }) {
-  const names = stack.filter(({ guessed }) => !guessed).map(({ name }) => name);
-  return kind === "poll" && idle.some((run) => run.every((name, index) => names[names.length - run.length + index] === name));
+  const known = stack.filter(({ guessed }) => !guessed);
+  const turn = known.findIndex(({ name }) => name === "g_main_context_iteration");
+  const inGlib = ({ name, module }) => (module ? /^libglib-/.test(module) : /^g_/.test(name));
+  return kind === "poll" && turn >= 0 && known[turn + 1]?.name === "base::MessagePumpGlib::Run(base::MessagePump::Delegate*)" && known.slice(0, turn).every(inGlib);
 }
 
 const ardia = /^(ardia|libardia_app.*)$/;

@@ -16,6 +16,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -161,6 +162,7 @@ struct code_range {
   uintptr_t end;
 };
 
+static atomic_int code_changed;
 static struct code_range code_ranges[TRIPWIRE_MAX_MODULES];
 static uint32_t code_range_count;
 
@@ -200,6 +202,7 @@ static uint32_t backtrace_here(uintptr_t *into, uint32_t room, uint32_t *unwound
   *unwound = walk.count;
   uintptr_t top = (uintptr_t)__libc_stack_end;
   if (this_thread() != this_process() || walk.frame >= top || top - walk.frame > (64u << 20)) return walk.count;
+  if (atomic_exchange(&code_changed, 0)) code_range_count = 0;
   if (!code_range_count) dl_iterate_phdr(add_code_range, NULL);
   uint32_t found = 0;
   const uintptr_t *word = (const uintptr_t *)(walk.frame & ~(uintptr_t)7);
@@ -213,12 +216,15 @@ static uint32_t backtrace_here(uintptr_t *into, uint32_t room, uint32_t *unwound
   return walk.count;
 }
 
+static void code_unloaded(void) { atomic_store(&code_changed, 1); }
+
 static const struct tripwire_platform linux_calls = {
   .thread = this_thread,
   .process = this_process,
   .module = find_module,
   .backtrace = backtrace_here,
   .map = map_table,
+  .unloaded = code_unloaded,
 };
 
 static int child_program(void) {
@@ -305,6 +311,10 @@ PATH_HOOK(int, stat64, (const char *path, struct stat64 *into), (path, into), pa
 PATH_HOOK(int, lstat64, (const char *path, struct stat64 *into), (path, into), path)
 AT_HOOK(int, fstatat64, (int folder, const char *path, struct stat64 *into, int flags), (folder, path, into, flags), folder, path)
 AT_HOOK(int, statx, (int folder, const char *restrict path, int flags, unsigned mask, struct statx *restrict into), (folder, path, flags, mask, into), folder, path)
+FD_HOOK(int, fstat64, (int fd, struct stat64 *into), (fd, into), fd)
+FD_HOOK(int, fstatfs64, (int fd, struct statfs64 *into), (fd, into), fd)
+FD_HOOK(int, fstatvfs64, (int fd, struct statvfs64 *into), (fd, into), fd)
+HOOK(struct dirent64 *, readdir64, (DIR *folder), (folder), note_fd("readdir64", dirfd(folder), 0))
 PATH_HOOK(int, statfs64, (const char *path, struct statfs64 *into), (path, into), path)
 PATH_HOOK(int, statvfs64, (const char *path, struct statvfs64 *into), (path, into), path)
 PATH_HOOK(ssize_t, __readlink_chk, (const char *path, char *into, size_t bytes, size_t room), (path, into, bytes, room), path)

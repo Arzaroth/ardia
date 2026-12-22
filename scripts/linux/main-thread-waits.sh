@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lists what a packaged Ardia's main thread waits on, and compares it with tools/tripwire/baseline-<display>.txt.
+# Lists what a packaged Ardia's main thread waits on, and compares it with scripts/tripwire/baseline-<display>.txt.
 #
 #   scripts/linux/main-thread-waits.sh --display x11|wayland --package FILE --app-library FILE --engine DIR --out DIR
 #                                      [-- <more smoke-gpui.mjs options>]
@@ -62,16 +62,21 @@ curl -fsSL --retry 3 -o "$work/$name.sha256" "$base/$name.sha256"
 (cd "$work" && sha256sum -c --quiet "$name.sha256")
 tar -xJf "$work/$name" -C "$work/symbols"
 
+smoke_status=0
 scripts/linux/keyring-session node scripts/ci/tripwire.mjs run --out "$work/waits" --program ardia -- \
-  node scripts/linux/smoke-gpui.mjs --package "$package" --out "$work/smoke" --no-features ${smoke[@]+"${smoke[@]}"} 2>&1 | tee "$out/$display.log"
+  node scripts/linux/smoke-gpui.mjs --package "$package" --out "$work/smoke" --no-features ${smoke[@]+"${smoke[@]}"} 2>&1 | tee "$out/$display.log" || smoke_status=$?
+node scripts/ci/tripwire.mjs report --out "$work/waits" --symbols "$work/symbols" --program ardia --top 0 --json "$out/$display.jsonl"
+node scripts/ci/tripwire.mjs check --baseline "$out/$display.txt" --write "$out/$display.jsonl"
+gzip -kf "$out/$display.jsonl"
+if (( smoke_status )); then
+  echo "::error::the recorded smoke run failed ($smoke_status). Its waits are in the artifact, but the list isn't compared"
+  exit "$smoke_status"
+fi
 if grep SystemPrompter "$out/$display.log" >/dev/null; then
   echo "::error::the keyring was locked, so Ardia took another path and this list can't be compared"
   exit 1
 fi
-node scripts/ci/tripwire.mjs report --out "$work/waits" --symbols "$work/symbols" --program ardia --top 0 --json "$out/$display.jsonl"
-node scripts/ci/tripwire.mjs check --baseline "$out/$display.txt" --write "$out/$display.jsonl"
-gzip -kf "$out/$display.jsonl"
-baseline="tools/tripwire/baseline-$display.txt"
+baseline="scripts/tripwire/baseline-$display.txt"
 if [[ ! -f "$baseline" ]]; then
   echo "::notice::There is no $baseline yet. This run's list is in the job's artifact."
   exit 0

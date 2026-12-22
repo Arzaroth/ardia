@@ -50,6 +50,8 @@ static void *read_elsewhere(void *path) {
 NAMED void wait_for_a_file(const char *path) {
   int fd = open(path, O_RDWR | O_CREAT, 0600);
   if (write(fd, "x", 1) != 1) abort();
+  struct stat info;
+  if (fstat(fd, &info)) abort();
   fsync(fd);
   close(fd);
 }
@@ -133,8 +135,15 @@ NAMED void wait_for_an_answer_that_never_comes(void) {
   if (recv(pair[1], &byte, 1, 0) != 1) abort();
 }
 
+static void call_library(const char *path, const char *site) {
+  void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  int (*call)(void) = library ? (int (*)(void))dlsym(library, site) : NULL;
+  if (!call || call()) abort();
+  dlclose(library);
+}
+
 int main(int count, char **arguments) {
-  if (count != 2) return 64;
+  if (count != 2 && count != 4) return 64;
   uint64_t (*mark)(void) = (uint64_t(*)(void))dlsym(RTLD_DEFAULT, "ardia_tripwire_mark");
   if (!mark) return 65;
   if (!strcmp(arguments[1], "--stuck")) wait_for_an_answer_that_never_comes();
@@ -155,6 +164,8 @@ int main(int count, char **arguments) {
   wait_for_a_program();
   wait_for_a_semaphore();
   if (stat("/no/such/file", &info) == 0) return 66;
+  call_library(arguments[2], "first_site");
+  call_library(arguments[3], "second_site");
   int pair[2] = {2, 1};
   qsort(pair, 2, sizeof pair[0], look_inside_a_callback);
   printf("%llu %llu %llu\n", (unsigned long long)before, (unsigned long long)after_worker, (unsigned long long)mark());

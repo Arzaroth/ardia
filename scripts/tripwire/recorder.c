@@ -12,6 +12,8 @@ static struct tripwire_table *table;
 static uint64_t owner;
 static int every_thread;
 static atomic_flag writing = ATOMIC_FLAG_INIT;
+static atomic_int unloaded;
+static uint8_t gone[TRIPWIRE_MAX_MODULES];
 static __thread int inside __attribute__((tls_model("initial-exec")));
 
 static void copy_text(char *into, size_t room, const char *from) {
@@ -51,15 +53,34 @@ void tripwire_start(const struct tripwire_platform *platform, const char *folder
   table = mapped;
 }
 
-int tripwire_watching(void) {
-  if (!table || inside) return 0;
+__attribute__((noinline)) static int watched_thread(void) {
+  if (inside) return 0;
   if (every_thread) return system_calls->process() == owner;
   return system_calls->thread() == owner;
 }
 
+int tripwire_watching(void) { return table && watched_thread(); }
+
+void tripwire_unloaded(void) {
+  if (!table) return;
+  if (system_calls->unloaded) system_calls->unloaded();
+  atomic_store(&unloaded, 1);
+}
+
+static void drop_unloaded(void) {
+  if (!atomic_exchange(&unloaded, 0)) return;
+  for (uint32_t index = 0; index < table->module_count; index += 1) {
+    const struct tripwire_module *known = &table->modules[index];
+    struct tripwire_module now;
+    if (gone[index]) continue;
+    memset(&now, 0, sizeof now);
+    gone[index] = !system_calls->module((uintptr_t)known->start, &now) || memcmp(known, &now, sizeof now) != 0;
+  }
+}
+
 static uint64_t locate(uintptr_t address) {
   uint32_t index = 0;
-  while (index < table->module_count && (address < table->modules[index].start || address >= table->modules[index].end)) index += 1;
+  while (index < table->module_count && (gone[index] || address < table->modules[index].start || address >= table->modules[index].end)) index += 1;
   if (index == table->module_count) {
     if (index == TRIPWIRE_MAX_MODULES || !system_calls->module(address, &table->modules[index])) return (UNKNOWN_MODULE << 48) | (address & FRAME_OFFSET_MASK);
     table->module_count = index + 1;
@@ -78,7 +99,12 @@ static void store(enum tripwire_kind kind, const char *call, const char *target,
   uint64_t hash = mix(0xcbf29ce484222325ull, (uint64_t)kind);
   for (const char *letter = call; *letter; letter += 1) hash = mix(hash, (uint8_t)*letter);
   for (const char *letter = target; *letter; letter += 1) hash = mix(hash, (uint8_t)*letter);
-  for (uint32_t index = 0; index < depth; index += 1) hash = mix(hash, stack[index]);
+  uint64_t frames[TRIPWIRE_MAX_FRAMES];
+  drop_unloaded();
+  for (uint32_t index = 0; index < depth; index += 1) {
+    frames[index] = locate(stack[index]);
+    hash = mix(hash, frames[index]);
+  }
   if (!hash) hash = 1;
   for (uint32_t probe = 0; probe < TRIPWIRE_MAX_ENTRIES; probe += 1) {
     uint32_t slot = (uint32_t)((hash + probe) % TRIPWIRE_MAX_ENTRIES);
@@ -96,7 +122,7 @@ static void store(enum tripwire_kind kind, const char *call, const char *target,
     entry->unwound = unwound;
     copy_text(entry->call, sizeof entry->call, call);
     copy_text(entry->target, sizeof entry->target, target);
-    for (uint32_t index = 0; index < depth; index += 1) entry->frames[index] = locate(stack[index]);
+    memcpy(entry->frames, frames, depth * sizeof *frames);
     table->entry_count += 1;
     entry->hash = hash;
     journal(slot);

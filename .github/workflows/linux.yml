@@ -31,7 +31,7 @@ on:
       - "scripts/linux/**"
       - "scripts/ci/tripwire*.mjs"
       - "scripts/lib/tripwire*.mjs"
-      - "tools/tripwire/**"
+      - "scripts/tripwire/**"
       - "scripts/verify-packaged-features.mjs"
       - "scripts/verify-packaged-features.test.mjs"
       - "scripts/verify-packaged-features-client.c"
@@ -1140,7 +1140,6 @@ jobs:
             /packages/core-rs/crates/*/src/main.rs
             /packages/**/*.sh
             /scripts/
-            /tools/tripwire/
             /third_party/gpui/*/Cargo.toml
             /third_party/gpui/*/src/gpui*.rs
             /third_party/gpui/*/src/lib.rs
@@ -1300,7 +1299,7 @@ jobs:
             /scripts/lib/launchEnv.mjs
             /scripts/lib/pid.mjs
             /scripts/lib/tripwire*.mjs
-            /tools/tripwire/
+            /scripts/tripwire/
             /scripts/verify-packaged-features.mjs
             /scripts/verify-packaged-features-client.c
             /version.env

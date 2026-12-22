@@ -169,7 +169,7 @@ Never ship a renderer-sharing default (`--process-per-site`, `--renderer-process
 
 ## What the main thread waits on
 
-`tools/tripwire/` records every blocking call the main thread enters in a test or a packaged app, without a rebuild: see [its README](../../tools/tripwire/README.md).
+`scripts/tripwire/` records every blocking call the main thread enters in a test or a packaged app, without a rebuild: see [its README](../../scripts/tripwire/README.md).
 
 ## Security Boundaries and Telemetry
 

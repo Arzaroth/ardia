@@ -4,6 +4,7 @@
 #include "recorder.h"
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -196,6 +197,11 @@ PATH_HOOK(int, chmod, (const char *path, mode_t mode), (path, mode), path)
 PATH_HOOK(int, truncate, (const char *path, off_t length), (path, length), path)
 PATH_HOOK(int, mkstemp, (char *path), (path), path)
 PATH_HOOK(char *, mkdtemp, (char *path), (path), path)
+FD_HOOK(int, fstat, (int fd, struct stat *into), (fd, into), fd)
+FD_HOOK(int, fstatfs, (int fd, struct statfs *into), (fd, into), fd)
+FD_HOOK(int, fstatvfs, (int fd, struct statvfs *into), (fd, into), fd)
+FD_HOOK(int, fchmod, (int fd, mode_t mode), (fd, mode), fd)
+HOOK(struct dirent *, readdir, (DIR *folder), (folder), note_fd("readdir", dirfd(folder), 0))
 FD_HOOK(int, ftruncate, (int fd, off_t length), (fd, length), fd)
 FD_HOOK(ssize_t, read, (int fd, void *into, size_t bytes), (fd, into, bytes), fd)
 FD_HOOK(ssize_t, pread, (int fd, void *into, size_t bytes, off_t at), (fd, into, bytes, at), fd)
@@ -206,6 +212,12 @@ FD_HOOK(ssize_t, writev, (int fd, const struct iovec *parts, int count), (fd, pa
 HOOK(int, flock, (int fd, int operation), (fd, operation), if (!(operation & (LOCK_NB | LOCK_UN))) note_fd("flock", fd, 0))
 HOOK(int, fsync, (int fd), (fd), note_flush("fsync", fd))
 HOOK(int, msync, (void *at, size_t bytes, int flags), (at, bytes, flags), if (flags & MS_SYNC) note(TRIPWIRE_FLUSH, "msync", ""))
+
+DEFINE(int, dlclose, (void *library)) {
+  int result = REAL(dlclose)(library);
+  tripwire_unloaded();
+  return result;
+}
 
 DEFINE(void, sync, (void)) {
   if (tripwire_watching()) note(TRIPWIRE_FLUSH, "sync", "");

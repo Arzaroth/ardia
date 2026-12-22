@@ -120,7 +120,7 @@ test("the recorder's own frames are left out, and frames it guessed are marked",
 });
 
 test("kinds and layout match the recorder's header", () => {
-  const header = readFileSync(new URL("../../tools/tripwire/recorder.h", import.meta.url), "utf8");
+  const header = readFileSync(new URL("../tripwire/recorder.h", import.meta.url), "utf8");
   const listed = [...header.matchAll(/^ {2}TRIPWIRE_([A-Z]+)(?: = 1)?,$/gm)].map(([, name]) => name.toLowerCase());
   assert.deepEqual(KINDS.slice(1), listed);
   assert.match(header, /TRIPWIRE_MAGIC 0x3230455249575254ull/);
@@ -192,6 +192,9 @@ test("the event loop waiting for work is idle, and the same wait inside a handle
   const run = ["g_io_channel_new_file", "g_main_context_iteration", "base::MessagePumpGlib::Run(base::MessagePump::Delegate*)"];
   assert.ok(isIdle({ kind: "poll", stack: frames(...run, "~main") }));
   assert.ok(!isIdle({ kind: "poll", stack: frames("xcb_wait_for_reply64", "ardia_ui::draw", ...run, "main") }));
+  assert.ok(!isIdle({ kind: "poll", stack: frames("xcb_wait_for_reply64", "ardia_ui::draw", ...run.slice(1), "~main") }));
+  assert.ok(!isIdle({ kind: "poll", stack: frames("g_dbus_send", "ardia_ui::draw", ...run) }));
+  assert.ok(!isIdle({ kind: "poll", stack: [{ name: "g_poll", module: "libgio-2.0.so.0" }, ...frames(...run.slice(1)).map((one) => ({ ...one, module: "x" }))] }));
   assert.ok(!isIdle({ kind: "file", stack: frames(...run) }));
   assert.equal(listOf([{ kind: "poll", target: "", count: 1, stack: frames(...run) }]).size, 0);
 });
@@ -263,4 +266,12 @@ test("a system library is named without its version, so a system update changes 
 
 test("a failure can name the graphics libraries that were loaded", () => {
   assert.deepEqual(graphicsLibraries(["/usr/lib/libEGL.so.1", "/usr/lib/libc.so.6", "libvulkan.so.1", "/usr/lib/libEGL_mesa.so.0", "/usr/lib/libEGL.so.1"]), ["libEGL.so.1", "libEGL_mesa.so.0", "libvulkan.so.1"]);
+});
+
+test("one stack that reads both memory and disk keeps the disk wait, in either order", () => {
+  const read = (target) => ({ kind: "file", call: "read", target, count: 1, stack: frames("ardia_app::read") });
+  for (const pair of [["/memfd:pool (deleted)", "/data/a"], ["/data/a", "/memfd:pool (deleted)"]]) {
+    const rows = group(pair.map(read)).map((row) => fromReport(JSON.stringify(row)));
+    assert.deepEqual([...listOf(rows).keys()], ["disk\tfile\tardia_app::read"]);
+  }
 });

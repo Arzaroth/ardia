@@ -85,10 +85,12 @@ struct tripwire_platform {
   int (*module)(uintptr_t address, struct tripwire_module *into);
   uint32_t (*backtrace)(uintptr_t *into, uint32_t room, uint32_t *unwound);
   struct tripwire_table *(*map)(const char *path, size_t bytes);
+  void (*unloaded)(void);
 };
 
 void tripwire_start(const struct tripwire_platform *platform, const char *folder, const char *program, int all_threads);
 int tripwire_watching(void);
+void tripwire_unloaded(void);
 void tripwire_note(enum tripwire_kind kind, const char *call, const char *target);
 
 #endif

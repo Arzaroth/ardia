@@ -200,7 +200,7 @@ function sharedCacheNames(path, offsets) {
   const work = mkdtempSync(join(tmpdir(), "ardia-names-"));
   try {
     const tool = join(work, "names");
-    run("cc", ["-O1", "-o", tool, fileURLToPath(new URL("../../tools/tripwire/macos_names.c", import.meta.url))]);
+    run("cc", ["-O1", "-o", tool, fileURLToPath(new URL("../tripwire/macos_names.c", import.meta.url))]);
     const names = run(tool, [], offsets.map((offset) => `${offset.toString(16)} ${path}\n`).join("")).split("\n");
     return new Map(offsets.map((offset, index) => [offset, names[index] ? `_${names[index]}` : ""]));
   } finally {

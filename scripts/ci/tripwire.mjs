@@ -10,7 +10,7 @@
 //   scripts/ci/tripwire.mjs count --at TEXT [--at TEXT]… FILE…
 //   scripts/ci/tripwire.mjs check --baseline FILE [--write] FILE
 //
-// build compiles tools/tripwire for this OS. selftest proves it sees one call of each kind, with its stack and in order.
+// build compiles scripts/tripwire for this OS. selftest proves it sees one call of each kind, with its stack and in order.
 // symbols keeps the function names of the test binaries gpui-tests.py strips, by build ID, for report's --symbols.
 // run preloads it into the command and every program it starts; --program keeps one executable's recordings.
 // report --under keeps programs whose path contains TEXT. compare takes report's --json files of the same commit and
@@ -31,7 +31,7 @@ import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
 import { checkBaseline, compareRuns, listOf, readBaseline, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { Namer, RECORDER, kindOf, namedWaits, openTripwire, readTripwire, recordings } from "../lib/tripwire.mjs";
 
-const source = resolve(dirname(fileURLToPath(import.meta.url)), "../../tools/tripwire");
+const source = resolve(dirname(fileURLToPath(import.meta.url)), "../tripwire");
 
 export class UsageError extends Error {}
 
@@ -71,6 +71,9 @@ export function selftestProblems(waits, [before, afterWorker, end], platform = p
   };
   expect("file", "open", "wait_for_a_file", "probe");
   expect("file", "write", "wait_for_a_file", "probe");
+  expect("file", "fstat", "wait_for_a_file", "probe");
+  expect("file", "stat", "first_site", "/no/such/first_site");
+  expect("file", "stat", "second_site", "/no/such/second_site");
   expect("flush", "fsync", "wait_for_a_file", "probe");
   expect("condition", "pthread_cond_wait", "wait_for_a_condition");
   expect("join", "pthread_join", "wait_for_a_condition");
@@ -121,9 +124,15 @@ async function selftest() {
     const program = join(work, "selftest");
     const compiled = spawnSync("cc", ["-O1", "-g", "-o", program, "selftest.c", ...thisSystem().libraries], { cwd: source, stdio: ["ignore", "inherit", "inherit"] });
     if (compiled.status !== 0) throw new Error("compiling the selftest failed");
+    const libraries = ["first_site", "second_site"].map((site) => {
+      const path = join(work, `${site}.${process.platform === "darwin" ? "dylib" : "so"}`);
+      const made = spawnSync("cc", ["-O1", "-g", "-fPIC", "-shared", `-DSITE=${site}`, "-o", path, "selftest_library.c"], { cwd: source, stdio: ["ignore", "inherit", "inherit"] });
+      if (made.status !== 0) throw new Error("compiling the selftest's library failed");
+      return path;
+    });
     const folder = join(work, "out");
     mkdirSync(folder);
-    const done = spawnSync(program, [join(work, "probe")], { env: recorderEnv(library, folder), encoding: "utf8" });
+    const done = spawnSync(program, [join(work, "probe"), ...libraries], { env: recorderEnv(library, folder), encoding: "utf8" });
     if (done.status !== 0) throw new Error(`the selftest ended ${done.status ?? done.signal}: ${done.stderr}`);
     const [path] = recordings(folder);
     if (!path) throw new Error("the selftest recorded nothing");
@@ -176,7 +185,7 @@ export function group(waits) {
   const groups = new Map();
   for (const wait of waits) {
     const stack = wait.stack.map(({ name, guessed }) => (guessed ? `~${name}` : name));
-    const key = JSON.stringify([wait.kind, wait.call, stack]);
+    const key = JSON.stringify([serviceOf(wait), wait.kind, wait.call, whyLeftOut(wait) ?? "", stack]);
     const held = groups.get(key) ?? { service: serviceOf(wait), kind: wait.kind, call: wait.call, count: 0, targets: [], stack, modules: wait.stack.map(({ module }) => module) };
     held.count += wait.count;
     if (held.targets.length < 5 && !held.targets.includes(wait.target)) held.targets.push(wait.target);
