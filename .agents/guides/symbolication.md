@@ -3,7 +3,8 @@
 Mac crashes (`$exception` from `native_crash` / `helper_crash`) and `app_freeze` events send their native frames as
 offsets: `Chromium Framework + 0x318e860`, `Ardia + 0x327180`. Each event also lists the UUID of every image it names
 (`crash_images`, `freeze_images`). The dashboard shows a function name instead of the offset wherever that build's
-symbols are published.
+symbols are published. Linux crashes (#13229) send the same fields, with a 40-digit GNU build ID as the UUID; see
+[Linux](#linux).
 
 ## Where a freeze's frames come from
 
@@ -66,6 +67,31 @@ the saved addresses and builds the event signature.
 The engine's dSYMs carry function names only (`symbol_level=0`, no line tables), so names have no file and line.
 For file and line in the app's own code, use `scripts/symbolicate-crash.sh` (atos) on a Mac.
 
+## Linux
+
+The same job, store, maps and table name Linux crash frames. Only the reading differs (`scripts/symbols/elf.mjs`):
+
+- **Images.** The app library arrives as `libardia app.so` (crash reports write `_` as a space) and the browser binary
+  as `ardia`. The archives call them `libardia_app_host.so` and `chrome`. Only the build ID links the two, so never
+  match by name. An offset counts from the image's lowest `PT_LOAD` address, which is Crashpad's module base.
+- **Where the symbols are.** The app library: `Ardia-<version>-linux-<cpu>-symbols.tar.xz` on `v<version>`, since
+  0.2.53-nightly.3. The browser binary, crash handler and GPU libraries: `ArdiaCore-<key:12>-linux-<cpu>-symbols.tar.xz`
+  on `engine-<key:12>`. Each holds `.build-id/<2>/<38>.debug` files.
+- **Finding a build ID.** Linux publishes no `-uuids.txt`. The job opens the archives of the newest release first, then
+  the last 2 engines in that release's own `prebuilt-engines-linux*.tsv`, at most 24 archives a run. It keeps the IDs
+  an archive holds in `maps/<tag>--<archive>.ids`, so an archive without the wanted ID isn't downloaded again.
+- **Untrusted archives.** Only entries with that exact path are read, through a pipe and never onto disk, up to 512 MB
+  each. The ELF file's own build ID must be the wanted one.
+- **Return addresses.** Every crash frame but the innermost is looked up one byte earlier, inside the call, as
+  `scripts/linux/symbolize.py` does. A call that never returns (a panic) can be a function's last instruction, and its
+  return address then belongs to the next function. Mac frames are still looked up as sent.
+- **What stays raw.** System libraries, whose build IDs aren't sent, and app libraries from before 0.2.53-nightly.3.
+- **The dashboard doesn't show these names yet.** Its two `UUID` patterns (`apps/dashboard/src/lib/native-frames.ts`,
+  `src/server/frame-symbols.ts`) only accept Mac and Windows UUIDs. Until they take a 40-digit build ID, read the names
+  with `--dry-run` or from the table.
+
+`scripts/linux/symbolize.py` names one report by hand when you already have the archive.
+
 ## Builds without a dSYM
 
 0.2.47 and 0.2.48 were built and published on a Mac before #2396 landed, and the build artifacts that held their
@@ -105,7 +131,7 @@ node scripts/symbolicate-frames.mjs --help
 The workflow needs three repository secrets: `TELEMETRY_CLICKHOUSE_URL` (the public ClickHouse HTTPS endpoint, as in
 `~/.config/ardia/telemetry.env`), `TELEMETRY_CLICKHOUSE_READER_PASSWORD` (the `reader` user) and
 `TELEMETRY_CLICKHOUSE_SANDBOX_PASSWORD` (the `sandbox` user, which can only write `sandbox.*`). Until all three are
-set, it logs a notice and does nothing.
+set, it names nothing: the run stays green, with a warning and a summary that list the missing secrets.
 
 The `sandbox` user doesn't have its own password yet. `infra/telemetry/hexclave.deploy.ts` sets
 `CLICKHOUSE_SANDBOX_PASSWORD`, and `infra/dashboard/hexclave.deploy.ts` sets `TRIAGE_CLICKHOUSE_PASSWORD`, both from
@@ -116,6 +142,6 @@ enabling the workflow:
 3. Store that same value as the repository secret. The job creates the table itself. Each run's summary lists how many frames it
 named by source and image, and which builds had no symbols.
 
-Tests: `node --test scripts/symbols/symbols.test.mjs`. It covers Mach-O parsing and offset math on generated
+Tests: `node --test scripts/symbols/symbols.test.mjs`. It covers Mach-O and ELF parsing and offset math on generated
 binaries, an end-to-end run against a generated release served by a fake GitHub, and, on macOS, a real clang +
 dsymutil dSYM checked against atos.
