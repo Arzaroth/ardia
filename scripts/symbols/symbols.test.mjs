@@ -655,6 +655,14 @@ test("end to end: Linux frames are named from the app's archive and the engine i
   assert.ok(!fetched.includes(app) && !fetched.includes(engine), "an archive known to lack a build ID isn't downloaded again");
 });
 
+test("Linux archives listed before a failed page are still used", { skip: !haveXz && "needs tar and xz" }, async () => {
+  const name = "Ardia-0.2.53-nightly.4-linux-x64-symbols.tar.xz";
+  const { fetch } = github([{ tag_name: "v0.2.53-nightly.4", assets: [{ name }] }], { [name]: pack("linux-page-one", { [debugPath(LINUX_APP)]: linuxLibrary() }) });
+  const failing = async (url) => (/[?&]page=2$/.test(String(url)) ? new Response("rate limited", { status: 403 }) : fetch(url));
+  const store = new SymbolStore({ cache: join(scratch, "linux-page-cache"), repo: "ardia-browser/ardia", fetch: failing });
+  assert.equal((await store.maps([LINUX_APP])).get(LINUX_APP)?.source, "dsym");
+});
+
 test("a Linux archive entry that escapes, links out, is oversized, mislabelled or cut off names nothing and leaves nothing behind", { skip: !haveXz && "needs tar and xz" }, async () => {
   assert.deepEqual(parseBuildIds([debugPath(LINUX_APP), `../${debugPath(LINUX_OTHER)}`, `/${debugPath(LINUX_OTHER)}`, `x/../${debugPath(LINUX_OTHER)}`, `.build-id/${LINUX_OTHER}.debug`, `${debugPath(LINUX_OTHER)}/x`].join("\n")), [{ uuid: LINUX_APP, rel: debugPath(LINUX_APP) }]);
   const outside = join(scratch, "outside.debug");

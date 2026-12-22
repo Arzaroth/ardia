@@ -117,8 +117,8 @@ export class SymbolStore {
       try {
         releases = await (await this.get(`https://api.github.com/repos/${this.repo}/releases?per_page=100&page=${page}`, true)).json();
       } catch (error) {
-        if (!index.size) throw error;
-        this.log(`release listing stopped at page ${page}, using the ${index.size} images found so far: ${error.message}`);
+        if (!index.size && !this.linuxReleases.length) throw error;
+        this.log(`release listing stopped at page ${page}, using the ${index.size} images and ${this.linuxReleases.length} Linux releases found so far: ${error.message}`);
         return index;
       }
       if (!Array.isArray(releases) || !releases.length) break;

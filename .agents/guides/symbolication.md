@@ -103,9 +103,11 @@ The same job, store, maps and table name Linux crash frames. Only the reading di
   `scripts/linux/symbolize.py` does. A call that never returns (a panic) can be a function's last instruction, and its
   return address then belongs to the next function. Mac frames are still looked up as sent.
 - **What stays raw.** System libraries, whose build IDs aren't sent, and app libraries from before 0.2.53-nightly.3.
-- **The dashboard doesn't show these names yet.** Its two `UUID` patterns (`apps/dashboard/src/lib/native-frames.ts`,
-  `src/server/frame-symbols.ts`) only accept Mac and Windows UUIDs. Until they take a 40-digit build ID, read the names
-  with `--dry-run` or from the table.
+- **One name per address.** A stored name belongs to a build ID and an offset, not to the frame's place in the stack. If
+  one build's crashes have the same offset both as the innermost frame and as a return address, and it is exactly where a
+  function starts, both show the same name. That is rare enough to accept (#13766).
+- **The dashboard shows these names** once the job has stored them. Its `IMAGE_ID` pattern
+  (`apps/dashboard/src/lib/native-frames.ts`) takes UUIDs and 40-digit build IDs.
 
 `scripts/linux/symbolize.py` names one report by hand when you already have the archive.
 
