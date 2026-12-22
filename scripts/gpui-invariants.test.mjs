@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import baseline from "./gpui-invariants-baseline.json" with { type: "json" };
+import windowReaders from "./gpui-window-readers.json" with { type: "json" };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const readCache = new Map();
@@ -5835,6 +5836,13 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
   assert.deepEqual(gpuiImages, engineImages, "GPUI forwards every image type the web view takes");
 });
 
+test("every sync cycle drains what Cocoa hands back to the sync thread (#13720)", () => {
+  const loop = functionBody(production(read("crates/ardia-sync/src/lib.rs")), "run_loop");
+  assert.match(loop, /ardia_platform::scheduling::drained\(\|\| me\.cycle\(false, job\)\);/);
+  assert.equal(matches(loop, /\b(cycle)\b/g).length, 1, "no cycle runs outside the pool, however it is called");
+  assert.match(functionBody(production(read("crates/ardia-platform/src/macos/mod.rs")), "drained"), /objc2::rc::autoreleasepool\(\|_\| work\(\)\)/);
+});
+
 test("typed text reaches a suggestion endpoint only as a SuggestRequest", () => {
   const callers = [...rust("crates")].filter((path) => /"ac_search_suggest"/.test(production(read(path))));
   assert.deepEqual(callers, [`${app}/ntp_extras.rs`], "one function talks to the engine's suggestion service");
@@ -5843,4 +5851,85 @@ test("typed text reaches a suggestion endpoint only as a SuggestRequest", () => 
   assert.match(type, /pub struct SuggestRequest\(String\);/, "the address stays private to the module that checks it");
   assert.doesNotMatch(type, /pub(?:\([^)]*\))?\s+fn new\b|impl\s+(?:From|FromStr|TryFrom|Deserialize)/, "nothing outside the module builds one from an address");
   assert.doesNotMatch(type, /\bDeserialize\b/);
+});
+
+const windowListRead = /(?<!\b(?:self|bridge|closed|held|update|changes|windows)\s*)\.(?:window_order|focus_order)\b|(?<!\b(?:self|bridge|closed|held|changes|content|engine)\s*)\.windows\s*\.\s*(?:values|keys|iter|is_empty|len)\(|(?<!\bfn |\.)\b(?:focused_window|primary_browser_window)\(|\.main_window_for\(|(?<!\b(?:self|bridge)\s*)\.tabs\s*\.\s*(?:values|iter)\(/g;
+const takesShownState = (fn) => /\bshown_state\(\)/.test(fn.body);
+const productionFns = (source) => {
+  const code = maskLiterals(production(source));
+  return { code, fns: fnBodies(code).filter((fn) => !/#\[test\]\s*(?:pub\s+)?$/.test(code.slice(0, fn.at))) };
+};
+
+function windowListReaders(source) {
+  const { code, fns } = productionFns(source);
+  const readers = [...code.matchAll(windowListRead)].map((match) => innermostFn(fns, match.index)).filter((fn) => fn && !takesShownState(fn));
+  return [...new Set(readers.map((fn) => fn.name))].sort();
+}
+
+function checkWindowReaders(paths, listed, source = read) {
+  const reasons = Object.values(listed);
+  const entries = (files) => Object.entries(files).flatMap(([path, names]) => names.map((name) => `${path}::${name}`));
+  const allowed = reasons.flatMap(entries);
+  const found = paths.flatMap((path) => windowListReaders(source(path)).map((name) => `${path}::${name}`));
+  const given = new Set(entries(listed.givenShownState).map((entry) => entry.split("::")[1]));
+  const calls = paths.flatMap((path) => {
+    const { code, fns } = productionFns(source(path));
+    return [...code.matchAll(/(?<!\bfn )\b(\w+)\(/g)].filter((call) => given.has(call[1]))
+      .map((call) => ({ path, name: call[1], caller: innermostFn(fns, call.index) })).filter((call) => call.caller);
+  });
+  const handedRawState = calls.filter(({ caller }) => !takesShownState(caller) && !given.has(caller.name)).map(({ path, name, caller }) => `${path}::${caller.name} calls ${name}`);
+  found.push(...new Set(calls.filter(({ caller }) => given.has(caller.name)).map(({ path, caller }) => `${path}::${caller.name}`).filter((entry) => !found.includes(entry))));
+  return {
+    unlisted: found.filter((entry) => !allowed.includes(entry)),
+    gone: allowed.filter((entry, at) => !found.includes(entry) || allowed.indexOf(entry) !== at),
+    handedRawState,
+  };
+}
+
+test("app code that shows, loads or acts on windows asks which ones the person can see (#12877)", () => {
+  const paths = crateRustPaths.filter((path) => path.startsWith(`${app}/`)
+    && !/\/(?:tests|race_lab|fixtures|regressions)\/|[/_](?:tests?|cases|conformance|regressions)\.rs$/.test(path)
+    && !/^\s*#!\[cfg\(test\)\]/.test(read(path)));
+  const { unlisted, gone, handedRawState } = checkWindowReaders(paths, windowReaders);
+  assert.deepEqual(unlisted, [], "a private launch keeps regular windows in the state but off screen: use AppCoordinator::shown_state(), or list the function in scripts/gpui-window-readers.json if it is right for a window nobody sees");
+  assert.deepEqual(handedRawState, [], "these functions act on what the person sees, so hand them shown_state()");
+  assert.deepEqual(gone, [], "delete these entries of scripts/gpui-window-readers.json: the function no longer reads the window list, or is listed twice");
+});
+
+test("the window reader check rejects raw reads and accepts the shown state", () => {
+  const check = (code, listed = {}) => checkWindowReaders(["a.rs"], { givenShownState: {}, ...listed }, () => code);
+  const raw = "fn load(&self) { for id in self.store().snapshot().window_order.iter() {} }";
+  assert.deepEqual(check(raw).unlisted, ["a.rs::load"]);
+  for (const read of ["state.focus_order.first()", "state\n.windows\n.values()", "focused_window(&state)", "state.main_window_for(None)", "state.tabs.values()"]) {
+    assert.deepEqual(check(`fn act(state: &BrowserState) { ${read}; }`).unlisted, ["a.rs::act"], read);
+  }
+  assert.deepEqual(check(raw.replace("self.store().snapshot()", "self.shown_state()")).unlisted, []);
+  assert.deepEqual(check("fn a() { bridge.windows.iter(); state.closed.windows.iter(); self.focused_window(); }\n#[cfg(test)]\nmod tests { fn b() { s.window_order.len(); } }").unlisted, []);
+  assert.deepEqual(check(raw, { rightWhileHeld: { "a.rs": ["load"] } }), { unlisted: [], gone: [], handedRawState: [] });
+  assert.deepEqual(check("fn load() {}", { rightWhileHeld: { "a.rs": ["load"] } }).gone, ["a.rs::load"]);
+  const given = { givenShownState: { "a.rs": ["open"] } };
+  const open = "fn open(state: &BrowserState) { state.window_order.len(); }\n";
+  assert.deepEqual(check(`${open}fn go(&self) { open(&self.store().snapshot()); }`, given).handedRawState, ["a.rs::go calls open"]);
+  assert.deepEqual(check(`${open}fn go(&self) { open(&self.shown_state()); }`, given).handedRawState, []);
+});
+
+test("nothing between the engine and the first window waits for the control pipe list or the crash guard to reach the disk (#13496)", () => {
+  const pipes = production(read(`${app}/ipc_pipe.rs`));
+  const publish = pipes.split("fn publish_slots(")[1]?.split("\n}\n")[0] ?? "";
+  assert.match(publish, /File::create_new\([\s\S]*std::fs::rename\(/, "the list is staged under a new name and renamed in");
+  assert.doesNotMatch(publish, /sync_(?:all|data)|write_atomic|durable/, "it is remade on every launch, so it is never flushed");
+  assert.doesNotMatch(pipes, /write_atomic\(/, "the pipe server publishes only through publish_slots");
+
+  const plugins = production(read(`${app}/plugins/v3/mod.rs`));
+  const decide = plugins.split("pub fn launch_safe_mode(")[1]?.split("\n}\n")[0] ?? "";
+  assert.match(decide, /safe_mode::decide_at_launch\(/);
+  assert.doesNotMatch(decide, /save_launch|\.save\(|schedule_under/, "deciding on Safe Mode writes nothing");
+  const start = plugins.split("pub fn start_in_background(")[1]?.split("\n}\n")[0] ?? "";
+  assert.match(start, /thread_under\([\s\S]*if !begin_launch\(&manager, decision\) \{\s*return;\s*\}\s*manager\.start\(\)/, "the launch is saved on the start thread, before any plugin starts");
+  const shutdown = production(read(`${app}/plugins/v3/manager_ops.rs`)).split("pub fn shutdown(")[1]?.split("\n    }\n")[0] ?? "";
+  assert.match(shutdown, /self\.clear_launches_by\(deadline\)/, "quitting waits for that save only within its own budget");
+  const visible = production(read(`${app}/coordinator/launch.rs`)).split("fn start_plugins_v3(")[1]?.split("\n    }\n")[0] ?? "";
+  assert.match(visible, /manager\.hold_until_launch_is_saved\(\);[\s\S]*\.replace\(Arc::clone\(&manager\)\)/, "no plugin can start before the launch is saved, however early the app reaches the manager (#13770)");
+  assert.match(start, /if spawned\.is_err\(\) \{\s*waiting\.release_launch\(\);/, "a start thread that never ran doesn't keep plugins waiting");
+  assert.match(plugins.split("fn begin_launch(")[1]?.split("\n}\n")[0] ?? "", /if !manager\.save_launch\(&launch\) \{\s*return false;/);
 });

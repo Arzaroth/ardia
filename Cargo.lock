@@ -660,6 +660,7 @@ name = "ardia-platform"
 version = "0.3.0"
 dependencies = [
  "libc",
+ "objc2 0.6.5",
  "windows-sys 0.61.2",
 ]
 
@@ -3252,7 +3253,9 @@ dependencies = [
  "calloop",
  "calloop-wayland-source",
  "collections",
+ "cosmic-text",
  "filedescriptor",
+ "fontconfig-parser",
  "futures",
  "gpui",
  "gpui_util",
@@ -3266,9 +3269,13 @@ dependencies = [
  "open",
  "parking_lot",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "smallvec",
  "smol",
  "strum",
+ "sys-locale",
+ "tempfile",
  "url",
  "uuid",
  "wayland-backend",
