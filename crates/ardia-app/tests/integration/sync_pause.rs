@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ardia_app::sync_engine::choices::{DRIVE_CLEANUP_PENDING, KEPT_WITHOUT_ITS_KEY};
+use ardia_app::sync_engine::choices::DRIVE_CLEANUP_PENDING;
 use ardia_app::sync_engine::phrase_entropy;
 use ardia_app::sync_engine::store::codec::LOCK;
 use ardia_app::sync_engine::store::migrate::current_doc;
@@ -19,7 +19,8 @@ use ardia_state::{Action, BrowserState, BrowserStore, ProfileId};
 use ardia_ui::UiHost;
 use ardia_ui::host::SyncCommand;
 use ardia_ui::sync_api::{
-    NOT_SYNCING, PAUSED_AFTER_CRASHES, PhraseText, SyncAction, SyncAnswer, SyncReply, SyncState,
+    KEPT_WHILE_PAUSED, NOT_SYNCING, PAUSED_AFTER_CRASHES, PhraseText, SyncAction, SyncAnswer,
+    SyncReply, SyncState,
 };
 use serde_json::json;
 
@@ -480,10 +481,10 @@ fn deleting_the_data_while_paused_never_loads_sync_and_takes_only_this_setup() {
 }
 
 #[test]
-fn deleting_the_data_without_its_key_fails_and_changes_nothing() {
+fn deleting_without_the_key_changes_nothing_until_sync_now_and_the_phrase() {
     let dir = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    set_up(dir.path(), folder.path());
+    let words = set_up(dir.path(), folder.path());
     for key in keys_in(dir.path()) {
         std::fs::remove_file(key).unwrap();
     }
@@ -492,14 +493,38 @@ fn deleting_the_data_without_its_key_fails_and_changes_nothing() {
     let before = [folder.path(), &store_root(dir.path())].map(contents);
     let refused = answer(&app, SyncAction::Stop { delete_data: true });
     assert!(
-        matches!(&refused, SyncAnswer::Failed(why) if why == KEPT_WITHOUT_ITS_KEY),
+        matches!(&refused, SyncAnswer::Failed(why) if why == KEPT_WHILE_PAUSED),
         "{refused:?}"
     );
     assert_eq!(app.sync_status().engine.state, SyncState::Paused);
-    app.begin_shutdown();
     let after = [folder.path(), &store_root(dir.path())].map(contents);
     assert_eq!(after, before);
     assert_eq!(unfinished(dir.path()), Some(2));
+
+    answer(&app, SyncAction::SyncNow);
+    pump_until(&app, |app| {
+        app.sync_status().engine.state == SyncState::Locked
+    });
+    let shared = folder.path().join("Ardia Sync");
+    let entered = answer(
+        &app,
+        SyncAction::EnterPhrase {
+            folder: shared.to_string_lossy().into_owned(),
+            phrase: PhraseText(words),
+        },
+    );
+    assert!(matches!(entered, SyncAnswer::Phrase(Ok(()))), "{entered:?}");
+    assert_eq!(setups_in(folder.path()).len(), 1);
+    let deleted = answer(&app, SyncAction::Stop { delete_data: true });
+    assert!(matches!(deleted, SyncAnswer::Done), "{deleted:?}");
+    assert_eq!(setups_in(folder.path()), BTreeSet::new());
+    pump_until(&app, |app| !app.sync_status().enabled);
+    app.begin_shutdown();
+    assert_eq!(
+        unfinished(dir.path()),
+        None,
+        "sync is off, so nothing pauses"
+    );
 }
 
 #[test]
@@ -582,17 +607,28 @@ fn a_pause_never_keeps_sync_that_is_off_from_being_turned_on() {
 }
 
 #[test]
-fn stop_syncing_while_paused_turns_sync_off_without_its_key() {
-    let dir = tempfile::tempdir().unwrap();
-    sync_is_on(dir.path());
-    after_two_crashes(dir.path());
-    let app = paused_start(dir.path());
-    let stopped = answer(&app, SyncAction::Stop { delete_data: false });
-    assert!(matches!(stopped, SyncAnswer::Done), "{stopped:?}");
-    pump_until(&app, |app| ui_bridge::running(app).is_some());
-    assert!(!app.sync_status().enabled);
-    assert_eq!(unfinished(dir.path()), None);
-    app.begin_shutdown();
+fn stop_syncing_without_the_key_ends_the_pause_even_after_sync_now() {
+    for resumed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        sync_is_on(dir.path());
+        after_two_crashes(dir.path());
+        let app = paused_start(dir.path());
+        if resumed {
+            answer(&app, SyncAction::SyncNow);
+            pump_until(&app, |app| {
+                app.sync_status().engine.state == SyncState::Locked
+            });
+            assert_eq!(unfinished(dir.path()), Some(2));
+        }
+        let stopped = answer(&app, SyncAction::Stop { delete_data: false });
+        assert!(matches!(stopped, SyncAnswer::Done), "{stopped:?}");
+        pump_until(&app, |app| ui_bridge::running(app).is_some());
+        pump_until(&app, |app| !app.sync_status().enabled);
+        let forgotten = poll_until(|| unfinished(dir.path()).is_none());
+        assert!(forgotten, "sync is off, but the next start would be paused");
+        app.begin_shutdown();
+        assert_eq!(unfinished(dir.path()), None);
+    }
 }
 
 #[cfg(unix)]

@@ -232,6 +232,13 @@ pub const NOT_SYNCING: &str = "Not syncing";
 
 pub const PAUSED_AFTER_CRASHES: &str = "Sync is paused because Ardia closed unexpectedly twice while sync was starting. To start it again, choose Sync Now under Advanced.";
 
+pub const KEPT_WITHOUT_ITS_KEY: &str =
+    "The synced data wasn't deleted, because Ardia couldn't find its sync key.";
+
+pub const KEPT_WHILE_LOCKED: &str = "The synced data wasn't deleted, because Ardia couldn't find its sync key. Enter your recovery phrase, then try again.";
+
+pub const KEPT_WHILE_PAUSED: &str = "The synced data wasn't deleted, because Ardia couldn't find its sync key. Choose Sync Now, enter your recovery phrase, then try again.";
+
 pub const WORDS: usize = 24;
 
 pub fn phrase_word_count(text: &str) -> usize {

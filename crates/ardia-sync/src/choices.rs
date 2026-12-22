@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ardia_state::ProfileId;
+use ardia_state::sync_api::{KEPT_WHILE_LOCKED, KEPT_WITHOUT_ITS_KEY, SyncState};
 
 pub struct ChoiceAck(Option<Box<dyn FnOnce(bool) + Send>>);
 
@@ -45,9 +46,6 @@ pub struct WriteChoices {
 pub const DRIVE_CLEANUP_PENDING: &str =
     "Sync is off. Google Drive cleanup is pending. Retry it in Settings.";
 
-pub const KEPT_WITHOUT_ITS_KEY: &str =
-    "The synced data wasn't deleted, because Ardia couldn't find its sync key.";
-
 pub fn has_its_key(key_store: &dyn super::keys::KeyStore, data_dir: &Path) -> bool {
     super::store::migrate::current_doc(&super::store::RealFs, data_dir)
         .ok()
@@ -66,7 +64,11 @@ impl super::SyncEngine {
         let device = self.doc.lock().device_id.clone();
         if delete_data && self.enabled() && !key_is_stored(self.key_store.as_ref(), device) {
             log::warn!("[sync] the sync data can't be deleted without its key, so nothing changed");
-            return Err(KEPT_WITHOUT_ITS_KEY.to_owned());
+            let why = match self.status().state {
+                SyncState::Locked => KEPT_WHILE_LOCKED,
+                _ => KEPT_WITHOUT_ITS_KEY,
+            };
+            return Err(why.to_owned());
         }
         self.turn_off(delete_data)
     }

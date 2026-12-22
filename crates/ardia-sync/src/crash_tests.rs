@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{fs, io, thread};
 
 use ardia_state::sync::{ProfileLink, SyncDoc};
-use ardia_state::sync_api::{PhraseProblem, SyncState};
+use ardia_state::sync_api::{KEPT_WHILE_LOCKED, KEPT_WITHOUT_ITS_KEY, PhraseProblem, SyncState};
 use ardia_state::{BrowserState, BrowserStore, ProfileId};
 use serde_json::Value;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
 use super::adapters::pinned::PIN_TAB;
-use super::choices::{KEPT_WITHOUT_ITS_KEY, SyncChoice, write_choices_on};
+use super::choices::{SyncChoice, write_choices_on};
 use super::keys::{FileKeyStore, KeyStore};
 use super::outside::EngineOutside;
 use super::rebase_tests::{
@@ -963,16 +963,19 @@ fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn deleting_without_the_key_changes_nothing_until_the_phrase_brings_it_back() {
     let rig = Rig::started("keyless-delete");
     let (chain, words) = (rig.chain_in(rig.folder.path()), rig.m.words());
-    let without_its_key = Err(KEPT_WITHOUT_ITS_KEY.to_owned());
     fs::remove_file(rig.key()).unwrap();
-    assert_eq!(rig.m.engine.stop_checked(true), without_its_key);
+    assert_eq!(
+        rig.m.engine.stop_checked(true),
+        Err(KEPT_WITHOUT_ITS_KEY.to_owned()),
+        "Settings has no phrase field while sync runs"
+    );
     assert!(rig.m.engine.enabled() && chain.exists());
     rig.m.engine.shutdown();
 
     let locked = rig.reopen(fresh_store("keyless-delete-2"));
     assert_eq!(locked.status().state, SyncState::Locked);
     let before = [rig.folder.path(), rig.dir()].map(contents);
-    assert_eq!(locked.stop_checked(true), without_its_key);
+    assert_eq!(locked.stop_checked(true), Err(KEPT_WHILE_LOCKED.to_owned()));
     assert!(locked.enabled() && locked.status().state == SyncState::Locked);
     assert_eq!([rig.folder.path(), rig.dir()].map(contents), before);
 

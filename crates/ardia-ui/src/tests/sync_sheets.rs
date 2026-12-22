@@ -11,9 +11,10 @@ use crate::host_data::{SyncDevice, SyncStatus, SyncedProfile};
 use crate::mock::{HostCall, MockUiHost};
 use crate::msg::Msg;
 use crate::settings::SettingsWindowView;
+use crate::settings::sync_sheets::advanced_menu_items_on;
 use crate::sync_api::{
-    DeviceKind, FolderInfo, PhraseProblem, RemoteProfile, SyncAction, SyncAnswer, SyncEngineView,
-    SyncState, SyncedDevice,
+    DeviceKind, FolderInfo, KEPT_WHILE_LOCKED, KEPT_WHILE_PAUSED, PAUSED_AFTER_CRASHES,
+    PhraseProblem, RemoteProfile, SyncAction, SyncAnswer, SyncEngineView, SyncState, SyncedDevice,
 };
 use crate::{UiHost, bind_global_keybindings};
 
@@ -1152,7 +1153,7 @@ fn a_pause_after_crashes_says_why_and_keeps_every_row(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     let handle = open(cx, &host);
     let mut status = on(SyncState::Paused);
-    status.engine.error = Some(crate::sync_api::PAUSED_AFTER_CRASHES.into());
+    status.engine.error = Some(PAUSED_AFTER_CRASHES.into());
     status.data_types = [("history".to_owned(), true)].into();
     host.set_sync_status(status);
     cx.run_until_parked();
@@ -1189,4 +1190,51 @@ fn a_pause_after_crashes_says_why_and_keeps_every_row(cx: &mut TestAppContext) {
             .iter()
             .any(|action| matches!(action, SyncAction::SyncNow))
     );
+}
+
+#[test]
+fn the_messages_name_sync_now_as_the_menu_does() {
+    use ardia_state::platform_copy::Platform;
+
+    for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+        for locked in [false, true] {
+            let items = advanced_menu_items_on(platform, locked, true);
+            let now = items.iter().find(|item| item.id == "now").unwrap();
+            assert!(now.enabled);
+            for (message, named) in [
+                (KEPT_WHILE_PAUSED, format!("Choose {},", now.title)),
+                (PAUSED_AFTER_CRASHES, format!("choose {} under", now.title)),
+            ] {
+                assert!(message.contains(&named), "{named:?} isn't in {message:?}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_refused_delete_leads_to_the_phrase_and_a_later_one_clears_the_message(
+    cx: &mut TestAppContext,
+) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    let delete = |cx: &mut TestAppContext, answer| {
+        for step in ["stop", "stopConfirm", "understood"] {
+            run(cx, handle, step);
+        }
+        host.queue_sync_answer(answer);
+        run(cx, handle, "deleteData");
+        assert_eq!(sheet(cx, handle), None);
+    };
+    host.set_sync_status(on(SyncState::Locked));
+    cx.run_until_parked();
+    delete(cx, SyncAnswer::Failed(KEPT_WHILE_LOCKED.into()));
+    assert!(shown(cx, handle, "sync-failure"));
+    click(cx, handle, "sync-phrase");
+    assert_eq!(sheet(cx, handle), Some("phrase"));
+    assert!(shown(cx, handle, "sync-phrase-field"));
+    run(cx, handle, "close");
+    host.set_sync_status(on(SyncState::Updated));
+    cx.run_until_parked();
+    delete(cx, SyncAnswer::Done);
+    assert!(!shown(cx, handle, "sync-failure"), "the old message stays");
 }

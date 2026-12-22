@@ -319,9 +319,10 @@ fn finish_stop(
         SyncAction::Stop { delete_data },
         cx,
         |view, answer, cx| {
-            if let SyncAnswer::Failed(problem) = answer {
-                view.sync.failure = Some(problem);
-            }
+            view.sync.failure = match answer {
+                SyncAnswer::Failed(problem) => Some(problem),
+                _ => None,
+            };
             view.sync.sheet = None;
             view.sync.seen = None;
             refresh(view, cx);
