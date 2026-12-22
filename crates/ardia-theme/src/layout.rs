@@ -606,8 +606,7 @@ pub mod panel {
 
 pub mod command_bar {
     pub const FOOTER_EDGE: f32 = 14.0;
-    pub const NTP_RADIUS: f32 =
-        crate::tokens::hairline::PANEL + FOOTER_EDGE + crate::tokens::pill_height::BAR / 2.0;
+    pub const NTP_RADIUS: f32 = 24.0;
     pub const NTP_HEIGHT: f32 = 112.0;
     pub const NTP_MIN_X: f32 = 14.0;
 }

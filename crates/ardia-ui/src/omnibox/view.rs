@@ -955,11 +955,9 @@ mod tests {
     }
 
     #[test]
-    fn go_and_command_bar_share_the_bottom_corner_center() {
+    fn command_bar_variants_use_twenty_four_pixel_corners() {
         for variant in [Variant::Hero, Variant::Panel, Variant::Floating] {
-            let inset = if variant.hero() { HERO_INSET } else { 0.0 };
-            let edge = HAIRLINE + inset + footer_edge(variant.hero());
-            assert_eq!(panel_radius(variant), edge + pill_height::BAR / 2.0);
+            assert_eq!(panel_radius(variant), 24.0);
         }
     }
 
