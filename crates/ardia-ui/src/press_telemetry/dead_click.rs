@@ -59,7 +59,7 @@ impl Surface {
     fn ready(&self, store: Option<&BrowserStore>) -> Option<&'static str> {
         match self {
             Self::Browser(id) => {
-                let state = store?.try_snapshot_for(Duration::ZERO)?;
+                let state = store?.snapshot();
                 let browser = state.window(id.as_str())?;
                 let active = state.active_tab(id.as_str());
                 if active.is_some_and(|tab| tab.live.loading) {
@@ -80,7 +80,7 @@ impl Surface {
             Self::Import => Some("import"),
             Self::Inspector => Some("inspector"),
             Self::LittleSearch => {
-                let state = store?.try_snapshot_for(Duration::ZERO)?;
+                let state = store?.snapshot();
                 Some(if state.last_active_profile().is_incognito() {
                     "private"
                 } else {
