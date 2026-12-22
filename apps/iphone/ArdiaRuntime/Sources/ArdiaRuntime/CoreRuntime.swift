@@ -474,6 +474,15 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     return result
   }
 
+  func fetchArchived(_ id: String) async throws(ArdiaShell.CoreError) {
+    guard let client else { throw .storage(code: .busy) }
+    do {
+      _ = try await client.tabs.fetchArchived(id: id)
+    } catch {
+      throw CoreMapping.error(folding: error)
+    }
+  }
+
   private func applyMobileWithSnapshot(
     _ action: TabAction, client: CoreClient, nowMs: Int64
   ) throws(ArdiaShell.CoreError) -> (change: TabsChange, snapshot: TabsSnapshot?) {

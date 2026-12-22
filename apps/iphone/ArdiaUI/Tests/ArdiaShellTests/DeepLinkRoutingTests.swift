@@ -143,22 +143,64 @@ struct DeepLinkRoutingTests {
     #expect(model.shell.surface == .browsing)
   }
 
-  @Test func `a tab link restores an archived tab`() throws {
+  @Test func `a tab link restores an archived tab`() async throws {
     var asked: [String] = []
     let core = core
-    model.restoreArchivedTab = { id in
+    model.fetchArchivedTab = { _ in true }
+    model.restoreArchivedTab = { id, selecting in
+      #expect(selecting)
       asked.append(id)
       return (try? core.apply(.open(url: "https://restored.example/", isPrivate: false, fromAnotherApp: false), nowMs: 9)) != nil
     }
+    model.send(.present(.archive))
     try open("ardiarust://tab/archived-7?sig=secret")
+    await model.restoring?.value
+    #expect(model.shell.sheet == nil)
     #expect(asked == ["archived-7"])
     #expect(model.selectedTab?.url == "https://restored.example/")
     #expect(model.shell.surface == .browsing)
   }
 
+  enum Went: CaseIterable, Sendable {
+    case link, tab, sheet, cover, search, deck
+  }
+
+  @Test(arguments: Went.allCases)
+  func `an archived tab that arrives late never takes the person away from where they went`(went: Went) async throws {
+    let (answers, answer) = AsyncStream.makeStream(of: Bool.self)
+    var selecting: [Bool] = []
+    model.fetchArchivedTab = { _ in
+      for await fetched in answers { return fetched }
+      return false
+    }
+    model.restoreArchivedTab = { _, selects in
+      selecting.append(selects)
+      return true
+    }
+    try open("ardiarust://tab/demo-1")
+    try open("ardiarust://tab/archived-7?sig=secret")
+    let restoring = try #require(model.restoring)
+    switch went {
+    case .link: try open("ardiarust://tab/demo-2")
+    case .tab: model.selectTab(id: "demo-2")
+    case .sheet: model.send(.present(.settings(page: nil)))
+    case .cover: model.send(.presentCover(.voiceSearch))
+    case .search: model.send(.openSearch(SearchSession(anchor: nil, incognito: false)))
+    case .deck: model.send(.openDeck)
+    }
+    let shell = model.shell
+    let selected = model.selectedTab?.id
+    answer.yield(true)
+    await restoring.value
+    #expect(selecting == [false])
+    #expect(model.shell == shell)
+    #expect(model.selectedTab?.id == selected)
+  }
+
   @Test func `an unsigned tab link cannot restore an archived tab or read the inbox`() async throws {
     var asked: [String] = []
-    model.restoreArchivedTab = { id in
+    model.fetchArchivedTab = { _ in true }
+    model.restoreArchivedTab = { id, _ in
       asked.append(id)
       return true
     }
