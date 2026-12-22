@@ -228,6 +228,8 @@ internal fun TabsPane(browser: Browser) {
     }
 }
 
+internal fun exportedTabs(urls: List<String>): String = urls.joinToString("\n") { cleanLink(it) }
+
 private fun exportOpenTabs(context: Context, browser: Browser) {
     val urls = browser.visibleTabs(privately = false).map { it.url }.filter { it.startsWith("https://") || it.startsWith("http://") }
     if (urls.isEmpty()) {
@@ -237,7 +239,7 @@ private fun exportOpenTabs(context: Context, browser: Browser) {
     val send = Intent(Intent.ACTION_SEND)
         .setType("text/plain")
         .putExtra(Intent.EXTRA_SUBJECT, "Open Tabs from Ardia")
-        .putExtra(Intent.EXTRA_TEXT, urls.joinToString("\n"))
+        .putExtra(Intent.EXTRA_TEXT, exportedTabs(urls))
     runCatching { context.startActivity(Intent.createChooser(send, "Open Tabs from Ardia")) }
 }
 

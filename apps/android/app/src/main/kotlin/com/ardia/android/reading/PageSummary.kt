@@ -3,6 +3,7 @@ package com.ardia.android.reading
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.ardia.android.ui.cleanLink
 import com.ardia.browser.ReadableContent
 import com.ardia.research.PageSummaryDigest
 import com.ardia.research.ResearchAnswer
@@ -136,7 +137,7 @@ class PageSummary(
             }.trim()
             line.takeIf { it.isNotEmpty() && it != "•" }
         }.joinToString("\n")
-        return listOfNotNull(title.takeIf { it.isNotBlank() }, cleaned.takeIf { it.isNotBlank() }, url.takeIf { it.isNotBlank() }).joinToString("\n\n")
+        return listOfNotNull(title.takeIf { it.isNotBlank() }, cleaned.takeIf { it.isNotBlank() }, cleanLink(url).takeIf { it.isNotBlank() }).joinToString("\n\n")
     }
 
     private suspend fun run() {
