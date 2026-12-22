@@ -60,6 +60,17 @@ impl AppCoordinator {
         }
     }
 
+    pub(super) fn resync_icon_left_behind(
+        &self,
+        tab: &TabId,
+        info: &TabInfo,
+        update: &mut PageUpdate,
+    ) {
+        if !info.discarded {
+            self.forget_icon_left_behind(tab, &info.url, update);
+        }
+    }
+
     pub(super) fn resync_icon(&self, tab: &TabId, info: &TabInfo) {
         if info.discarded || super::favicon_site_changed(&info.committed_url, &info.url) {
             return;

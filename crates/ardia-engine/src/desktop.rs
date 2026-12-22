@@ -44,6 +44,7 @@ mod hidden_windows;
 mod host_info;
 #[path = "desktop_ops.rs"]
 mod ops;
+mod page_chrome;
 #[path = "desktop_window_flags.rs"]
 mod window_flags;
 
@@ -1281,11 +1282,7 @@ impl DesktopShared {
                         matches!(prompt.state.as_str(), "save" | "update").then(|| prompt.clone());
                 }
             }
-            EngineEvent::DevToolsChanged { tab, open, .. } => {
-                if let Some(entry) = state.tabs.get_mut(tab) {
-                    entry.info.has_dev_tools = *open;
-                }
-            }
+            EngineEvent::DevToolsChanged { tab, open, .. } => state.note_dev_tools(*tab, *open),
             EngineEvent::AutofillPrompt { tab, prompt, .. } => {
                 if let Some(entry) = state.tabs.get_mut(tab) {
                     if !prompt.closed {
@@ -1511,11 +1508,7 @@ impl DesktopShared {
                         progress: entry.info.progress,
                     });
                 }
-                "favicon" => {
-                    let url = Some(text("url")).filter(|u| !u.is_empty());
-                    entry.info.favicon_url = url.clone();
-                    events.push(EngineEvent::FaviconChanged { tab, url });
-                }
+                "favicon" => events.push(entry.favicon_changed(tab, text("url"))),
                 "status" => events.push(EngineEvent::StatusText {
                     tab,
                     text: text("text"),

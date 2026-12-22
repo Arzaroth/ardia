@@ -483,9 +483,12 @@ test("the overflow resync names every TabInfo field and re-reads each engine val
   assert.match(resync, /self\.resync_icon\(&tab, &info\);/);
   assert.match(production(read(`${app}/events_pump/resync_page.rs`)), /info\.favicon_url\.as_deref\(\)/);
   const desktop = production(read("crates/ardia-engine/src/desktop.rs"));
-  assert.match(desktop, /entry\.info\.favicon_url = url\.clone\(\);/);
+  assert.match(desktop, /"favicon" => events\.push\(entry\.favicon_changed\(tab, text\("url"\)\)\)/);
+  assert.match(desktop, /DevToolsChanged \{ tab, open, \.\. \} => state\.note_dev_tools\(\*tab, \*open\)/);
+  const chrome = production(read("crates/ardia-engine/src/desktop/page_chrome.rs"));
+  assert.match(chrome, /self\.info\.favicon_url = url\.clone\(\);/);
   assert.match(desktop, /entry\.info\.fullscreen = Some\(fullscreen\);/);
-  assert.match(desktop, /entry\.info\.has_dev_tools = \*open;/);
+  assert.match(chrome, /entry\.info\.has_dev_tools = open;/);
   assert.match(pump, /EngineEvent::ZoomChanged \{ tab, zoom \} => \{\s*self\.note_engine_zoom\(tab, zoom, crate::engine_zoom::ZoomReport::Event\);/);
   const reconcile = production(read(`${app}/reconcile.rs`));
   assert.match(reconcile, /ardia_state::zoom::to_send\(listed\.zoom, applied\.zoom\)/);

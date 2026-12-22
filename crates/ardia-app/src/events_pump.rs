@@ -3428,9 +3428,7 @@ impl AppCoordinator {
                         .then(|| theme_color.as_deref().and_then(RgbaColor::parse)),
                     ..PageUpdate::default()
                 };
-                if !*discarded {
-                    self.forget_icon_left_behind(&tab, url, &mut update);
-                }
+                self.resync_icon_left_behind(&tab, &info, &mut update);
                 self.reconcile_home_page_update(&tab, &mut update);
                 self.dispatch_quietly(Action::UpdatePage {
                     tab: tab.clone(),
