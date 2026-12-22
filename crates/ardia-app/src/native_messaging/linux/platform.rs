@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 pub(crate) struct TargetDirectory {
     pub(crate) path: PathBuf,
@@ -43,7 +44,10 @@ impl Drop for LinuxHostWatch {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
         if let Some(watcher) = self.watcher.take() {
-            watcher.stop_by(std::time::Instant::now());
+            let deadline = crate::shutdown_watchdog::deadline().unwrap_or_else(Instant::now);
+            if !watcher.stop_by(deadline) {
+                log::warn!("the native messaging hosts were still being written at quit");
+            }
         }
     }
 }
