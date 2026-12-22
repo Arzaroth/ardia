@@ -1,4 +1,5 @@
 pub mod chosen;
+pub mod enter_keys;
 pub mod frame;
 pub mod hero;
 mod index;
@@ -255,6 +256,7 @@ pub struct CommandPanel {
     remote_sites: Vec<(String, String)>,
     remote_for: String,
     remote_round: u64,
+    remote_task: Option<gpui::Task<()>>,
     typed: String,
     edited: bool,
     completion: String,
@@ -363,11 +365,11 @@ fn needs_a_window(command: Command) -> bool {
     )
 }
 
-fn base_actions(incognito: bool) -> Vec<CommandAction> {
+fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<CommandAction> {
     COMMANDS
         .iter()
         .filter(|spec| !spec.command.id().starts_with("std:"))
-        .filter(|spec| !needs_a_window(spec.command))
+        .filter(|spec| spec.offered_on(platform) && !needs_a_window(spec.command))
         .filter(|spec| !incognito || spec.command != Command::ToggleAdaptiveDarkModeForSite)
         .filter(|spec| spec.variants.is_empty() || spec.chooses.is_some())
         .flat_map(|spec| {
@@ -416,7 +418,7 @@ impl CommandPanel {
                     .as_ref()
                     .is_none_or(|(seen, private, _)| *seen != key || *private != self.incognito)
                 {
-                    let actions = base_actions(self.incognito)
+                    let actions = base_actions(platform, self.incognito)
                         .into_iter()
                         .map(prepare)
                         .collect();
@@ -516,6 +518,7 @@ impl CommandPanel {
             remote_sites: Vec::new(),
             remote_for: String::new(),
             remote_round: 0,
+            remote_task: None,
             typed: String::new(),
             edited: false,
             completion: String::new(),
@@ -647,7 +650,7 @@ impl CommandPanel {
         self.provider_enter = None;
         self.remote_sites.clear();
         self.remote_for.clear();
-        self.remote_round = self.remote_round.wrapping_add(1);
+        self.cancel_remote();
         self.shown_rows_key = None;
         self.waiting_rows = None;
         self.hosts = None;
@@ -1434,12 +1437,7 @@ impl CommandPanel {
             };
         }
         if ctrl && let Some(url) = www_guess(&text) {
-            let disposition = if shift {
-                Disposition::NewWindow
-            } else {
-                Disposition::Current
-            };
-            return self.go(url, disposition);
+            return self.go(url, Disposition::of(false, false, shift));
         }
         self.submit(Disposition::of(meta, alt, shift), engine, cx)
     }
@@ -1695,20 +1693,9 @@ impl CommandPanel {
         Some((profile, request, self.remote_key()))
     }
 
-    pub fn begin_remote(&mut self, state: &BrowserState, window: &WindowId) -> Option<RemoteAsk> {
-        self.remote_round = self.remote_round.wrapping_add(1);
-        let (profile, request, key) = self.remote_request(state, window)?;
-        Some(RemoteAsk {
-            profile,
-            request,
-            key,
-            round: self.remote_round,
-        })
-    }
-
     pub fn take_remote(
         &mut self,
-        ask: &RemoteAsk,
+        ask: &provider_queries::RemoteAsk,
         body: Option<&str>,
         state: &BrowserState,
         window: &WindowId,
@@ -1777,13 +1764,6 @@ impl CommandPanel {
         self.shown_offer()
             .map(|scope| format!("Search {}  ⇥", scope.name))
     }
-}
-
-pub struct RemoteAsk {
-    pub profile: ardia_state::ProfileId,
-    pub request: SuggestRequest,
-    pub key: String,
-    pub round: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1976,6 +1956,7 @@ pub fn other_open_tabs(state: &BrowserState, window: &WindowId) -> Vec<(TabId, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Platform;
     use ardia_state::omnibox::built_in_engines;
     use ardia_state::persistence::session::{LoadOptions, SessionData};
 
@@ -2200,12 +2181,39 @@ mod tests {
         assert!(!actions.iter().any(|a| a.id == "selectTab"));
         let site_command = Command::ToggleAdaptiveDarkModeForSite.id();
         assert!(actions.iter().any(|a| a.id == site_command));
-        assert!(!base_actions(true).iter().any(|a| a.id == site_command));
+        assert!(
+            !base_actions(Platform::current(), true)
+                .iter()
+                .any(|a| a.id == site_command)
+        );
+    }
+
+    #[test]
+    fn the_command_bar_offers_only_what_each_platform_can_run() {
+        for platform in Platform::ALL {
+            let actions = base_actions(platform, false);
+            for command in Command::ALL {
+                let listed = actions.iter().any(|a| {
+                    a.id == command.id() || a.id.starts_with(&format!("{}:", command.id()))
+                });
+                if command.refusal_on(platform).is_some() {
+                    assert!(!listed, "{platform:?} offers {}", command.id());
+                }
+            }
+            for id in ["togglePageEngine", "toggleJavaScriptFromAppleEvents"] {
+                assert_eq!(
+                    actions.iter().any(|a| a.id == id),
+                    platform.is_mac(),
+                    "{platform:?} {id}"
+                );
+            }
+            assert!(actions.iter().any(|a| a.id == "copyLastFreeze"));
+        }
     }
 
     #[test]
     fn the_command_bar_finds_commands_by_the_old_bars_keywords() {
-        let actions = base_actions(false);
+        let actions = base_actions(Platform::current(), false);
         for query in ["hide sidebar", "focus mode", "hotkeys", "dark mode"] {
             let found = ardia_state::omnibox::suggest::match_actions(query, &actions, 3);
             let ids: Vec<&str> = found.iter().map(|(a, _, _)| a.id.as_str()).collect();
