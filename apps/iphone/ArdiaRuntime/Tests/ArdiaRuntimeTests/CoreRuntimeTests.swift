@@ -186,6 +186,35 @@ struct CoreRuntimeTests {
     #expect(omnibox.suggestWarm("swif", options: options) == nil)
   }
 
+  @Test("Searches use the Mac's engine while sync provides one the phone knows, and the phone's own otherwise")
+  func searchesUseTheSyncedEngine() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    func sync(_ engineId: String, custom: [CustomEngine] = []) {
+      runtime.setSyncView(
+        SyncView(
+          devices: [], profiles: [], logins: [], loginsTruncated: false,
+          search: SyncSearch(engineId: engineId, customUrl: nil, customEngines: custom), look: nil))
+    }
+    try client.settings.set(key: .searchEngine, value: .text("duckduckgo"))
+    runtime.setSyncView(nil)
+    #expect(client.omnibox.currentEngine().id == "duckduckgo")
+
+    sync("kagi")
+    #expect(client.omnibox.currentEngine().id == "kagi")
+    sync("mine", custom: [CustomEngine(id: "mine", name: "Mine", keyword: "m", url: "https://mine.example/?q=%s")])
+    #expect(client.omnibox.currentEngine().id == "mine")
+    sync("unknown")
+    #expect(client.omnibox.currentEngine().id == "duckduckgo")
+
+    sync("kagi")
+    runtime.setSyncView(nil)
+    #expect(client.omnibox.currentEngine().id == "duckduckgo")
+    await runtime.close()
+  }
+
   @Test("Typed tab deltas keep the cached snapshot identical to the store across mutations")
   func typedDeltasMatchSnapshot() async throws {
     let scratch = try Scratch()
