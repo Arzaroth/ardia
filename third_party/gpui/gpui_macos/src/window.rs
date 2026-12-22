@@ -81,9 +81,9 @@ pub(crate) mod external_drag_source;
 use external_drag_source::ExternalDragSource;
 mod drawable_budget;
 mod external_drop;
-mod first_frame;
 mod fetch_landing;
 mod fetch_service;
+mod first_frame;
 mod frame_drawable;
 #[cfg(test)]
 mod frame_sequences;
@@ -849,6 +849,8 @@ pub(crate) struct MacWindowState {
     traffic_light_watch: Option<traffic_lights::TrafficLightWatch>,
     state_handle: Weak<Mutex<MacWindowState>>,
     films_while_hidden: bool,
+    #[cfg(feature = "test-support")]
+    refuses_display_links: bool,
     unpresented_frames: u32,
     unavailable_drawables: u64,
     layouts_held_for_present: u64,
@@ -1406,6 +1408,10 @@ impl MacWindowState {
 
     fn attach_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
         if self.closed.load(Ordering::Acquire) || !self.is_occlusion_visible() {
+            return;
+        }
+        #[cfg(feature = "test-support")]
+        if self.refuses_display_links {
             return;
         }
         let screen: *mut AnyObject = unsafe { msg_send![self.native_window, screen] };
@@ -2042,6 +2048,8 @@ impl MacWindow {
                 traffic_light_watch: None,
                 state_handle: Weak::new(),
                 films_while_hidden,
+                #[cfg(feature = "test-support")]
+                refuses_display_links: false,
                 unpresented_frames: 0,
                 unavailable_drawables: 0,
                 layouts_held_for_present: 0,
@@ -4759,6 +4767,15 @@ pub(crate) fn hold_drawable_fetches(window: &dyn PlatformWindow) -> Result<Drawa
             .drawable_acquisition
             .hold_fetches(),
     ))
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn refuse_display_links(window: &dyn PlatformWindow) -> Result<()> {
+    let state = test_window_state(window)?;
+    let mut lock = state.lock();
+    lock.refuses_display_links = true;
+    lock.stop_display_link();
+    Ok(())
 }
 
 #[cfg(feature = "test-support")]
