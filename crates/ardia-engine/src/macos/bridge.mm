@@ -211,6 +211,7 @@ static NSString *StageSharedImage(NSData *image) {
 @end
 
 namespace {
+const void *const kPageFullscreenKey = &kPageFullscreenKey;
 void ReplyForDelegateAttempt(uint64_t attempt, BOOL quit);
 }
 
@@ -1743,6 +1744,7 @@ static void RevealInsertedTab(ArdiaCoreWindow *window, ArdiaCoreTab *tab, ArdiaC
 }
 
 - (void)window:(ArdiaCoreWindow *)window tab:(ArdiaCoreTab *)tab didChangeFullscreen:(BOOL)fullscreen {
+  objc_setAssociatedObject(tab, kPageFullscreenKey, @(fullscreen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   Emit(@{@"event" : @"fullscreen", @"window" : @(WindowIdent(window)), @"tab" : @(TabIdent(tab)), @"fullscreen" : @(fullscreen)});
 }
 
@@ -2580,7 +2582,6 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
       @"nativeDisplayPicker" : ^id(ArdiaCoreEngine *, NSDictionary *) {
         return [E respondsToSelector:@selector(nativeDisplayPicker)] ? @([E nativeDisplayPicker]) : @NO;
       },
-      @"isTracing" : ENGINE_BOOL([E isTracing]),
       @"holdTabsForCli" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
         NSMutableArray<ArdiaCoreTab *> *tabs = [NSMutableArray array];
         NSMutableArray<NSNumber *> *until = [NSMutableArray array];
@@ -2880,6 +2881,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"preferredSize" : @{@"width" : @(preferred.width), @"height" : @(preferred.height)},
     @"mediaCaptureSourceId" : tab.mediaCaptureSourceId ?: NSNull.null,
     @"hasDevTools" : @(tab.devToolsView != nil),
+    @"fullscreen" : objc_getAssociatedObject(tab, kPageFullscreenKey) ?: @NO,
   };
 }
 
@@ -3198,8 +3200,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_engine_async(const char *json, uint64_
                  if (profile) [done finish:@{@"profile" : @(HeldProfileIdent(profile))}];
                  else [done fail:@"the profile didn't load"];
                }];
-    } else if ([op isEqualToString:@"beginTracing"]) {
-      [EngineClass() beginTracing:^(BOOL started) { [done finish:@{@"started" : @(started)}]; }];
     } else if ([op isEqualToString:@"pickNativeDisplaySource"]) {
       Class engineClass = EngineClass();
       if ([engineClass respondsToSelector:@selector(pickNativeDisplaySource:completion:)]) {
@@ -3208,9 +3208,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_engine_async(const char *json, uint64_
       } else {
         [done finish:@{@"source" : NSNull.null}];
       }
-    } else if ([op isEqualToString:@"endTracing"]) {
-      [EngineClass() endTracing:Flag(args, @"keep")
-                     completion:^(NSString *path) { [done finish:@{@"path" : path ?: NSNull.null}]; }];
     } else {
       Bad(@"unknown engine request");
     }
@@ -3248,12 +3245,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
                             if (offTheRecord) [done finish:@{@"profile" : @(HeldProfileIdent(offTheRecord))}];
                             else [done fail:error ?: @"the private profile didn't open"];
                           }];
-    } else if ([op isEqualToString:@"delete"]) {
-      [engine deleteProfile:profile
-                 completion:^(BOOL deleted) {
-                   if (deleted) [Profiles() drop:profileId];
-                   [done finish:@{@"deleted" : @(deleted)}];
-                 }];
     } else if ([op isEqualToString:@"clearBrowsingData"]) {
       id since = args[@"sinceMs"];
       NSDate *date = [since isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[since doubleValue] / 1000] : nil;
