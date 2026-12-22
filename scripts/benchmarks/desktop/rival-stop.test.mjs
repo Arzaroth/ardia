@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { isAlive } from "../../lib/pid.mjs";
 import { stopApps } from "./rival-stop.mjs";
 
@@ -168,50 +171,55 @@ test("a pid that now belongs to another process is not signalled", { timeout: 15
   assert.equal(readFileSync(join(cwd, "signals"), "utf8"), "TERM\n");
 });
 
-const slowLock = `#!/bin/sh
-case "$*" in
-  *--take*) sleep 60 & echo $! > grandchild; wait ;;
-  *--release*) echo "$*" >> released ;;
-esac
-`;
+const ENERGY = fileURLToPath(new URL("./energy.mjs", import.meta.url));
+const LOCKED = fileURLToPath(new URL("../../agent/locked", import.meta.url));
 
-const pendingTake = `
-  import { spawnSync } from "node:child_process";
-  import { existsSync } from "node:fs";
-  import { setTimeout } from "node:timers/promises";
-  import { onCancel, runCancellable, stopApps } from "${STOP_MODULE}";
-
-  let lockHeld = false;
-  let lockTaking = false;
-  onCancel(() => {
-    try {
-      stopApps([]);
-    } finally {
-      if (lockHeld || lockTaking) spawnSync("./locked", ["perflab", "--release", "bench"]);
-    }
+const freePort = () => new Promise((resolve) => {
+  const server = createServer().listen(0, "127.0.0.1", () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
   });
-  lockTaking = true;
-  const taken = runCancellable("./locked", ["perflab", "--take", "bench", "--wait", "590"]);
-  while (!existsSync("grandchild")) await setTimeout(10);
-  console.log("ready");
-  lockHeld = (await taken).status === 0;
-  lockTaking = false;
-`;
+});
 
-test("a cancel while perflab is being taken ends the take at once and gives back what it may have granted", { timeout: 15_000 }, async (t) => {
+const running = (pid) => {
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
+};
+
+const takeOf = (parent) => spawnSync("ps", ["-eo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout
+  .split("\n").map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
+  .find(([, , ppid, args]) => Number(ppid) === parent && args.includes("perflab --take"))?.[1];
+
+test("a cancel while the bench waits for perflab stops at once, ends the take and leaves another run's take alone", { timeout: 30_000 }, async (t) => {
   const cwd = scratch(t, "rival-take-");
-  writeFileSync(join(cwd, "locked"), slowLock);
-  chmodSync(join(cwd, "locked"), 0o755);
-  const child = spawn(process.execPath, ["--input-type=module", "-e", pendingTake], { cwd, stdio: ["ignore", "pipe", "inherit"] });
-  reap(cwd, child);
-  const exited = once(child, "exit", { signal: t.signal });
-  await Promise.race([once(child.stdout, "data", { signal: t.signal }), exited]);
+  const env = { ...process.env, AC_LOCK_ROOT: join(cwd, "lock") };
+  mkdirSync(env.AC_LOCK_ROOT);
+  const other = spawnSync(LOCKED, ["perflab", "--take", "other", "--ttl", "5", "--wait", "5"], { env, encoding: "utf8" });
+  assert.equal(other.status, 0, other.stderr);
+  const args = [ENERGY, "run", "--out", join(cwd, "out"), "--browsers", "ardia", "--rounds", "1", "--launches", "hidden",
+    "--port", String(await freePort()), "--page-port", String(await freePort())];
+  const child = spawn(process.execPath, args, { cwd, env, stdio: "ignore", detached: true });
+  let take;
+  t.after(() => {
+    if (take) try {
+      process.kill(-take, "SIGKILL");
+    } catch {}
+    child.kill("SIGKILL");
+  });
+  const exited = once(child, "exit");
+  for (let i = 0; i < 400 && !take && child.exitCode === null; i++) {
+    take = Number(takeOf(child.pid));
+    if (!take) await delay(25);
+  }
+  assert.ok(take, "the bench never started taking perflab");
   const sent = Date.now();
   child.kill("SIGTERM");
-  assert.equal((await exited)[0], 143);
+  const result = await Promise.race([exited, delay(5000).then(() => null)]);
+  assert.ok(result, "SIGTERM was not handled within 5 s of the bench waiting for perflab");
+  assert.equal(result[0], 143);
   assert.ok(Date.now() - sent < 3000, `the cancel took ${Date.now() - sent} ms`);
-  assert.match(readFileSync(join(cwd, "released"), "utf8"), /perflab --release bench/);
-  assert.equal(isAlive(Number(readFileSync(join(cwd, "grandchild")))), false);
+  assert.equal(running(take), false);
+  assert.match(readFileSync(join(env.AC_LOCK_ROOT, "ac-perflab.holder"), "utf8"), /take \d+ other /);
 });
 
 const hungPs = `#!/bin/sh
