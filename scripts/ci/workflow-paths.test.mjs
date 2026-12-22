@@ -1370,15 +1370,42 @@ test("Mac release checkouts omit unrelated media and skip release videos before 
     "scripts/ci/rustup.sh", "scripts/ci/xcode-cache-build.sh", "scripts/ci/metal-inputs.py",
     "scripts/ci/metal-toolchain.sh", "scripts/ci/metal-fallback/xcrun",
     "packages/ardiacore/prebuilt-engines.tsv", "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
-    ...tracked().filter((path) => path.startsWith("engine/")).flatMap((path) => path.endsWith("/copies.tsv")
-      ? [path, ...repoFile(path).trim().split("\n").map((line) => line.split("\t")[0])] : [path]),
+    ...tracked().filter((path) => (
+      (path.startsWith("engine/") && !path.startsWith("engine/ardiacore-linux/") && !path.startsWith("engine/ardiacore-desktop/"))
+      || ((path.startsWith("engine/") || path.startsWith("scripts/windows/engine/")) && /(?:^|\/)(?:BUILD\.gn|[^/]+\.gni|copies\.tsv)$/.test(path))
+    )),
   ];
-  const required = ["Cargo.toml", "rust-toolchain.toml", ".github/release/pack-build.sh", "scripts/release.sh", "apps/site/src/content/release-notes/0.2.46.md", "apps/browser/official-plugins.json", ...embeddedInputs().inputs.flatMap((input) => input.reads)];
+  const engineMetadata = tracked().filter((path) => (
+    (path.startsWith("engine/") || path.startsWith("scripts/windows/engine/"))
+    && /(?:^|\/)(?:BUILD\.gn|[^/]+\.gni|copies\.tsv)$/.test(path)
+  ));
+  const required = ["Cargo.toml", "rust-toolchain.toml", ".github/release/pack-build.sh", "scripts/release.sh", "apps/site/src/content/release-notes/0.2.46.md", "apps/browser/official-plugins.json", ...engineMetadata, ...embeddedInputs().inputs.flatMap((input) => input.reads)];
   for (const id of ["build", "intel-build"]) {
-    const excluded = ["apps/videos/test.mp4", "apps/iphone/project.yml", "apps/site/public/release-videos/release-0246.mp4"];
+    const excluded = [
+      "apps/videos/test.mp4",
+      "apps/iphone/project.yml",
+      "apps/site/public/release-videos/release-0246.mp4",
+      "apps/site/public/og.png",
+      "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_status.cc",
+      "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_crash.h",
+      "scripts/dmg/background.tiff",
+      "scripts/linux/release.sh",
+      "scripts/windows/release.ps1",
+      "packages/shaders/glass.wgsl",
+      "packages/import/fixtures/bookmarks.html",
+      "packages/sync/sync.md",
+      "scripts/benchmarks/desktop/speedometer.mjs",
+      "scripts/agent/run",
+      "spec/example.md",
+      "infra/example.md",
+    ];
     assert.deepEqual(bootstrap(id, [...setup, "crates/ardia-app/src/control_ops/features.rs", ...excluded]), setup);
     assert.deepEqual(selected(id, [...required, ...excluded]), required);
     const { steps } = jobs[id];
+    const portCheckout = steps.find((s) => s.uses?.startsWith("actions/checkout@") && s.with?.path === "gpui");
+    assert.equal(portCheckout.with.filter, "blob:none");
+    assert.equal(portCheckout.with["sparse-checkout-cone-mode"], false);
+    assert.equal(portCheckout.with["sparse-checkout"], steps.find((s) => s.env?.RELEASE_SOURCES).env.RELEASE_SOURCES);
     const start = steps.findIndex((s) => s.env?.RELEASE_SOURCES);
     const finish = steps.findIndex((s) => s.run?.includes("wait_bg sources"));
     const video = steps.findIndex((s) => s.run === jobs["sign-package"].steps[2].run);
@@ -5311,6 +5338,9 @@ test("a run that started as a draft never stands in for the ready one, whatever 
 test("Engine CI and PGO blobless checkouts use sparse checkout covering every engine-key input and stream macOS PGO restore", (t) => {
   const engineCi = YAML.parse(workflow("engine-ci.yml"));
   const enginePgo = YAML.parse(workflow("engine-pgo.yml"));
+  const seedMac = YAML.parse(workflow("engine-seed-mac.yml"));
+  const seedTree = YAML.parse(workflow("engine-seed-tree.yml"));
+  const seriesBase = YAML.parse(workflow("engine-series-base.yml"));
   const targets = [
     ...["plan", "pr-tree", "pr-mac", "main-tree", "main-mac"].map((id) => ({
       name: `engine-ci.yml:${id}`,
@@ -5320,6 +5350,18 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
       name: "engine-pgo.yml:build",
       step: enginePgo.jobs.build.steps.find((s) => s.uses?.startsWith("actions/checkout@")),
     },
+    {
+      name: "engine-seed-mac.yml:chunk",
+      step: seedMac.jobs.chunk.steps.find((s) => s.uses?.startsWith("actions/checkout@")),
+    },
+    {
+      name: "engine-seed-tree.yml:chunk",
+      step: seedTree.jobs.chunk.steps.find((s) => s.uses?.startsWith("actions/checkout@")),
+    },
+    ...["pack-linux", "pack-mac", "publish"].map((id) => ({
+      name: `engine-series-base.yml:${id}`,
+      step: seriesBase.jobs[id].steps.find((s) => s.uses?.startsWith("actions/checkout@")),
+    })),
   ];
   const engineInputs = new Set([
     "engine/engine-key.sh",
