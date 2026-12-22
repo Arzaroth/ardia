@@ -167,12 +167,14 @@ impl SitePageSources {
                     request_id,
                     origin,
                     permissions,
+                    temporary,
                     ..
                 } if page.permission.is_none() => {
                     page.permission = Some(PermissionAsk {
                         id: request_id,
                         origin,
                         permissions,
+                        temporary,
                     })
                 }
                 PromptEntry::ExternalApp { request, .. } => {

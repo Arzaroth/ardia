@@ -44,6 +44,7 @@ fn permission_prompt_reads_and_answers_like_the_old_one(cx: &mut TestAppContext)
                 id: "req-7".into(),
                 origin: "https://meet.example".into(),
                 permissions: vec!["camera".into(), "microphone".into()],
+                ..PermissionAsk::default()
             }),
             ..SitePage::default()
         }),
@@ -56,6 +57,100 @@ fn permission_prompt_reads_and_answers_like_the_old_one(cx: &mut TestAppContext)
         HostCall::Permission { request, result: ardia_engine::PermissionResult::Accept, remember: true }
             if request == "req-7"
     )));
+}
+
+#[gpui::test]
+fn a_one_time_answer_shows_only_when_the_engine_offers_it(cx: &mut TestAppContext) {
+    let (browser, tab) = web_browser(cx);
+    let ask = |id: &str, temporary: bool| {
+        browser.host.set_site_page(
+            tab.clone(),
+            Some(SitePage {
+                permission: Some(PermissionAsk {
+                    id: id.into(),
+                    origin: "https://meet.example".into(),
+                    permissions: vec!["camera".into(), "microphone".into()],
+                    temporary,
+                }),
+                ..SitePage::default()
+            }),
+        );
+    };
+    let answered = |browser: &Browser, id: &str| {
+        browser
+            .host
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                HostCall::Permission {
+                    request,
+                    result,
+                    remember,
+                } if request == id => Some((result, remember)),
+                _ => None,
+            })
+    };
+    ask("lasting", false);
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "prompt-allow").is_some());
+    assert!(browser.bounds(cx, "prompt-allow-once").is_none());
+    for (id, button, answer) in [
+        (
+            "once",
+            "prompt-allow-once",
+            (ardia_engine::PermissionResult::Accept, false),
+        ),
+        (
+            "always",
+            "prompt-allow",
+            (ardia_engine::PermissionResult::Accept, true),
+        ),
+        (
+            "never",
+            "prompt-block",
+            (ardia_engine::PermissionResult::Deny, true),
+        ),
+    ] {
+        ask(id, true);
+        browser.redraw(cx);
+        browser.click(cx, button);
+        assert_eq!(answered(&browser, id), Some(answer), "{button}");
+    }
+}
+
+#[gpui::test]
+fn the_three_answers_stay_inside_the_prompt(cx: &mut TestAppContext) {
+    for language in ["en", "zh-Hans"] {
+        let (browser, tab) = web_browser(cx);
+        browser.set(cx, "language", language);
+        browser.host.set_site_page(
+            tab,
+            Some(SitePage {
+                permission: Some(PermissionAsk {
+                    id: "req-8".into(),
+                    origin: "https://a-rather-long-name.meet.example".into(),
+                    permissions: vec!["camera".into(), "microphone".into()],
+                    temporary: true,
+                }),
+                ..SitePage::default()
+            }),
+        );
+        browser.redraw(cx);
+        let prompt = browser
+            .bounds(cx, "site-permission-prompt")
+            .expect("prompt");
+        let buttons = ["prompt-block", "prompt-allow-once", "prompt-allow"]
+            .map(|id| browser.bounds(cx, id).expect(id));
+        for (at, button) in buttons.iter().enumerate() {
+            assert!(
+                prompt.contains(&button.origin) && prompt.contains(&button.bottom_right()),
+                "{language}: {button:?} leaves {prompt:?}"
+            );
+            for other in &buttons[at + 1..] {
+                assert!(!button.intersects(other), "{language}: buttons overlap");
+            }
+        }
+    }
 }
 
 #[gpui::test]

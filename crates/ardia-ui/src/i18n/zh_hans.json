@@ -232,6 +232,7 @@
  "Allow JavaScript from Apple Events": "允许来自 Apple 事件的 JavaScript",
  "Allow Passkeys…": "允许通行密钥…",
  "Allow Subdomains": "允许子域名",
+ "Allow This Time": "本次允许",
  "Allow User Scripts": "允许用户脚本",
  "Allow calendar access to use this": "允许访问日历才能使用此功能",
  "Allow in Incognito": "允许在无痕模式下运行",

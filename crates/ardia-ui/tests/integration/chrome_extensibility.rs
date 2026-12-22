@@ -2584,6 +2584,7 @@ fn a_site_prompt_in_a_replaced_root_anchors_to_its_tabs_viewport(cx: &mut TestAp
             id: id.to_owned(),
             origin: "https://meet.example".into(),
             permissions: vec!["camera".into()],
+            ..ardia_ui::site::model::PermissionAsk::default()
         }),
         ..ardia_ui::site::SitePage::default()
     };
@@ -2619,6 +2620,7 @@ fn camera_ask(id: &str) -> ardia_ui::site::SitePage {
             id: id.to_owned(),
             origin: "https://meet.example".into(),
             permissions: vec!["camera".into()],
+            ..ardia_ui::site::model::PermissionAsk::default()
         }),
         ..ardia_ui::site::SitePage::default()
     }

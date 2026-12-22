@@ -97,8 +97,10 @@ struct ListValue {
 struct DictValue {
   std::map<std::string, std::string> text;
   std::map<std::string, ListValue> lists;
+  std::map<std::string, bool> flags;
   void Set(const std::string& key, const std::string& value) { text[key] = value; }
   void Set(const std::string& key, ListValue value) { lists[key] = std::move(value); }
+  void Set(const std::string& key, bool value) { flags[key] = value; }
 };
 }
 ''',
@@ -423,7 +425,28 @@ int main() {
   constexpr auto kLasting = ContentSettingsType::kLasting;
   assert(Answered(kTemporary, "accept", false) == "once ");
   assert(Answered(kTemporary, "accept", true) == "accept ");
-  assert(Answered(kLasting, "accept", false) == "accept ");
+  assert(Answered(kLasting, "accept", false) == "dismiss ");
+  assert(Answered(kLasting, "accept", true) == "accept ");
+  assert(Answered(kTemporary, "accept", false, Variant::kPreviouslyDenied) == "once ");
+  assert(Answered(kTemporary, "accept", false, Variant::kPreviouslyGranted) == "dismiss ");
+
+  using Wanted = std::vector<std::pair<RequestType, ContentSettingsType>>;
+  for (auto [wanted, variant, temporary] : std::vector<std::tuple<Wanted, std::optional<Variant>, bool>>{
+           {{{RequestType::kCameraStream, kTemporary}}, {}, true},
+           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kMicStream, kTemporary}}, {}, true},
+           {{{RequestType::kNotifications, kLasting}}, {}, false},
+           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kNotifications, kLasting}}, {}, false},
+           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kUnnamed, kLasting}}, {}, false},
+           {{{RequestType::kCameraStream, kTemporary}}, Variant::kPreviouslyGranted, false}}) {
+    Page page(wanted);
+    if (variant) page.delegate.flow = {*variant};
+    page.Open();
+    RunTasks();
+    assert(asked.back().flags.at("temporary") == temporary);
+    ardia::ResolvePermissionPrompt(asked.back().text["id"], "accept", false);
+    RunTasks();
+    assert(page.delegate.log == (temporary ? "once " : "dismiss "));
+  }
   assert(Answered(kLasting, "deny", true) == "deny ");
   assert(Answered(kLasting, "deny", false) == "dismiss ");
   assert(Answered(kLasting, "dismiss", true) == "dismiss ");
@@ -465,6 +488,7 @@ int main() {
     assert(restore(&contents, &got));
     RunTasks();
     assert(asked.back().lists["permissions"].items == std::vector<std::string>{"fileSystem"});
+    assert(!asked.back().flags.contains("temporary"));
     ardia::ResolvePermissionPrompt(asked.back().text["id"], result, remember);
     RunTasks();
     assert(got == action);
