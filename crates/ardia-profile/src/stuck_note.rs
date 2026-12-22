@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::fs::{OpenOptions, remove_file};
+use std::fs::{File, OpenOptions, remove_file};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -29,7 +29,7 @@ static GONE: Condvar = Condvar::new();
 
 struct Keeper {
     path: Option<PathBuf>,
-    noted: Option<u64>,
+    noted: Option<(u64, File)>,
     left: Option<Note>,
 }
 
@@ -47,13 +47,15 @@ impl Keeper {
     };
 
     fn discard(&mut self) {
-        let (Some(_), Some(path)) = (self.noted, &self.path) else {
+        let Some((_, file)) = self.noted.take() else {
             return;
         };
-        if remove_file(path).is_ok() || !path.is_file() {
-            self.noted = None;
-            set_on_disk(false);
+        let _ = file.set_len(0);
+        drop(file);
+        if let Some(path) = &self.path {
+            let _ = remove_file(path);
         }
+        set_on_disk(false);
     }
 }
 
@@ -103,7 +105,7 @@ pub(crate) fn settle(sharing: Option<(&str, Duration)>) {
         keeper.discard();
         return;
     };
-    if keeper.noted == Some(hang.at_ns) {
+    if matches!(keeper.noted, Some((at_ns, _)) if at_ns == hang.at_ns) {
         return;
     }
     keeper.discard();
@@ -116,13 +118,17 @@ pub(crate) fn settle(sharing: Option<(&str, Duration)>) {
     let Some(text) = encode(epoch, &fields) else {
         return;
     };
-    keeper.noted = Some(hang.at_ns);
     set_on_disk(true);
     if crate::STOPPING.load(Ordering::SeqCst) {
-        keeper.discard();
-    } else if let Err(problem) = write(&path, &text) {
-        log::debug!("the freeze note wasn't written: {problem}");
-        keeper.discard();
+        set_on_disk(false);
+        return;
+    }
+    match write(&path, &text) {
+        Ok(file) => keeper.noted = Some((hang.at_ns, file)),
+        Err(problem) => {
+            log::debug!("the freeze note wasn't written: {problem}");
+            set_on_disk(false);
+        }
     }
 }
 
@@ -135,14 +141,15 @@ pub(crate) fn wait_until_gone() {
     drop(GONE.wait_timeout_while(on_disk, QUIT_WAIT, |on_disk| *on_disk));
 }
 
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
+fn write(path: &Path, text: &str) -> std::io::Result<File> {
     let _ = remove_file(path);
-    OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .unix_mode(0o600)
-        .open(path)?
-        .write_all(text.as_bytes())
+        .open(path)?;
+    file.write_all(text.as_bytes())?;
+    Ok(file)
 }
 
 fn read(path: &Path) -> Option<Note> {

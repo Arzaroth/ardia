@@ -295,7 +295,7 @@ fn a_note_that_is_not_exactly_what_ardia_wrote_is_erased_and_never_sent() {
 }
 
 #[test]
-fn a_note_that_could_not_be_erased_is_erased_later() {
+fn a_note_whose_file_cannot_be_deleted_is_emptied_so_it_is_never_sent() {
     let mut run = Run::new(Some("a"));
     run.hang();
     run.report();
@@ -303,8 +303,10 @@ fn a_note_that_could_not_be_erased_is_erased_later() {
     ardia_fs::fs_modes::set_mode(run.dir.path(), 0o500).unwrap();
     run.report();
     ardia_fs::fs_modes::set_mode(run.dir.path(), 0o700).unwrap();
-    run.report();
-    assert!(!run.path().exists());
+    assert_eq!(run.take_sent().len(), 1);
+    assert_eq!(on_disk(), None);
+    run.launch();
+    assert!(run.take_sent().is_empty());
 }
 
 #[test]
