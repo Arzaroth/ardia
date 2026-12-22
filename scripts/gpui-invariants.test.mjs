@@ -227,6 +227,12 @@ test("every engine mute report reaches the tab's mute mirror, asleep or not, and
   assert.doesNotMatch(mute, /t\.muted != muted\)\s*\{\s*self\.act\(Action::SetMuted/, "repeating a mute must reach the engine");
 });
 
+test("copied links are cleaned and written as Markdown in one place (#13285)", () => {
+  const byHand = crateRustPaths.filter((path) => /"[^"\n]*\]\(\{/.test(production(read(path))));
+  assert.deepEqual(byHand, ["crates/ardia-omnibox/src/copied_link.rs"],
+    "build a Markdown link with copied_link::markdown_link or copied_links, which strip trackers and escape the title and the address");
+});
+
 test("Copy Link shows its toast before asking the page anything and never waits on the engine (#12225)", () => {
   const quote = production(read(`${app}/quote_link.rs`));
   const toasting = block(quote, /pub\(crate\) fn toast_copied_url_of\([^{]+\{([\s\S]*?)\n    \}/, "toast_copied_url_of");
@@ -444,7 +450,7 @@ test("engine callbacks never give up on a busy bridge: no try_lock, and the read
     assert.doesNotMatch(body, /\.lock\(\)|prompt_waits_on_screen|site_page\(/, "the Escape callback takes no blocking bridge read; only the job it posts to the pump may");
   }
   const callbacks = [
-    [policy, "handle_unclaimed_escape"], [policy, "handle_unclaimed_escape_in_window"], [policy, "window_for_new_tabs"], [policy, "engine_window_closing"],
+    [policy, "handle_unclaimed_escape"], [policy, "handle_unclaimed_escape_in_window"], [policy, "window_for_new_tabs"], [policy, "windows_for_new_tabs"], [policy, "engine_window_closing"],
     [production(read(`${app}/policy/new_browser.rs`)), "window_hosts_engine_profile"],
   ];
   for (const [code, name] of callbacks) {
@@ -3134,6 +3140,18 @@ function checkRustStructure(paths, ceilings, source = read) {
 const crateRustPaths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates/*.rs"], { cwd: root, encoding: "utf8" })
   .split("\0").filter(Boolean).sort();
 
+test("AppKit's shared clear colour exists before Chromium replaces dealloc (#13505)", () => {
+  const boot = production(read(`${app}/boot/macos.rs`));
+  const run = block(boot, /\nfn run\(config: LaunchConfig[^{]*\{([\s\S]*?)\n\}/, "boot run");
+  const made = run.indexOf("crate::platform::symbols::make_shared_clear_color();");
+  assert.ok(made >= 0, "boot must make the shared clear colour: two threads making the first one crash in Chromium's ZombieDealloc");
+  for (const later of ["register_icon_symbols()", "install_hosted_window_hooks(", "warm_from_last_launch(", "engine.launch("]) {
+    assert.ok(run.indexOf(later) > made, `the shared clear colour must be made before ${later}`);
+  }
+  const launches = crateRustPaths.filter((path) => read(path).includes("engine.launch(") && /\bengine\.launch\(/.test(production(read(path))));
+  assert.deepEqual(launches, [`${app}/boot/macos.rs`], "a second way to start Chromium must make the shared clear colour first");
+});
+
 const rawFileMatch = /\.file\s*\(\s*\)\s*\.\s*(?:contains|starts_with|ends_with|rsplit)\s*\(\s*(?:(?:r#*)?"[^"]*\/|\w+\s*[,)])/;
 
 test("Location::file() paths use portable separators in Rust sources and tests", () => {
@@ -5740,4 +5758,14 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
   const gpuiImages = quoted(gpui.split("const IMAGE_DRAG_TYPES")[1]?.split("];")[0] ?? "");
   const engineImages = matches(engineTypes, /@"([^"]+)"/g);
   assert.deepEqual(gpuiImages, engineImages, "GPUI forwards every image type the web view takes");
+});
+
+test("typed text reaches a suggestion endpoint only as a SuggestRequest", () => {
+  const callers = [...rust("crates")].filter((path) => /"ac_search_suggest"/.test(production(read(path))));
+  assert.deepEqual(callers, [`${app}/ntp_extras.rs`], "one function talks to the engine's suggestion service");
+  assert.match(production(read(callers[0])), /pub fn fetch_search_suggestions\(\s*&self,\s*profile: &ProfileId,\s*request: SuggestRequest,/);
+  const type = production(read("crates/ardia-omnibox/src/suggest_request.rs"));
+  assert.match(type, /pub struct SuggestRequest\(String\);/, "the address stays private to the module that checks it");
+  assert.doesNotMatch(type, /pub(?:\([^)]*\))?\s+fn new\b|impl\s+(?:From|FromStr|TryFrom|Deserialize)/, "nothing outside the module builds one from an address");
+  assert.doesNotMatch(type, /\bDeserialize\b/);
 });

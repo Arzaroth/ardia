@@ -11,6 +11,7 @@
 pub mod bangs;
 pub mod bar_keywords;
 pub mod calc;
+pub mod copied_link;
 pub mod engines;
 mod go_link;
 pub mod host_idn;
@@ -21,6 +22,7 @@ pub mod providers;
 pub mod safety;
 pub mod site_search;
 pub mod suggest;
+mod suggest_request;
 pub mod typed_redirects;
 pub mod url;
 
@@ -42,6 +44,7 @@ pub use suggest::{
     CommandAction, OpenTabRow, PageRow, SuggestOptions, Suggestion, SuggestionIndex,
     SuggestionResult, build_suggestions,
 };
+pub use suggest_request::SuggestRequest;
 pub use url::{
     AppRoute, InputKind, PasteAction, classify, classify_paste, clean_url, fixup_url,
     resolve_input, search_url_for,

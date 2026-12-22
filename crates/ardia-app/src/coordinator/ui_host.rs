@@ -515,9 +515,9 @@ impl UiHost for AppCoordinator {
     fn search_suggestions(
         &self,
         profile_id: ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
-        self.fetch_search_suggestions(&profile_id, url)
+        self.fetch_search_suggestions(&profile_id, request)
     }
 
     fn ntp_extras(&self) -> ardia_state::ntp_extras::NtpExtras {
@@ -1344,7 +1344,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn video_tour(&self) -> bool {
-        crate::app_commands::video_tour_url().is_some()
+        ardia_state::commands::offers_video_tour()
     }
 
     fn navigation_steps(
@@ -1793,8 +1793,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn settings_pane_shown(&self, pane: Option<&'static str>) {
-        crate::webui_pages::settings_shown(pane);
-        platform::settings_pane_shown(pane);
+        self.note_settings_pane(pane);
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
