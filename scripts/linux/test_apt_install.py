@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -24,6 +25,7 @@ class AptInstallTests(unittest.TestCase):
 set -eu
 echo "$*" >> "$CALLS"
 case " $* " in
+  " xargs "*) cat >/dev/null ;;
   *" dpkg "*" -i "*) exit "${DPKG_RC:-1}" ;;
   *" --with-source "*)
     if [ "${INTERRUPTED:-}" = yes ]; then echo "E: dpkg was interrupted"; exit 100; fi
@@ -39,6 +41,9 @@ case " $* " in
 esac
 ''')
         sudo.chmod(0o755)
+        find = self.root / "find"
+        find.write_text(f'#!/bin/sh\nsleep 0.05\nexec {shutil.which("find")} "$@"\n')
+        find.chmod(0o755)
         query = self.root / "dpkg-query"
         query.write_text('#!/bin/sh\necho "${PACKAGE_STATUS:-installed}"\n')
         query.chmod(0o755)
