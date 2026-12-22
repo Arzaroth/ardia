@@ -22,7 +22,7 @@ const recordedStopWaits = (name, wait = `exec ${shellQuoted(realSleep)} "$@"`) =
   const bin = join(scratch, name);
   mkdirSync(bin);
   const log = join(bin, "waits");
-  writeFileSync(join(bin, "sleep"), `#!/bin/bash\n[[ "$*" == 30 ]] && exec ${shellQuoted(realSleep)} 30\necho "$*" >> ${shellQuoted(log)}\n${wait}\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "sleep"), `#!/bin/bash\n[[ "$*" == 600 ]] && exec ${shellQuoted(realSleep)} 600\necho "$*" >> ${shellQuoted(log)}\n${wait}\n`, { mode: 0o755 });
   return {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
     waits: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0),

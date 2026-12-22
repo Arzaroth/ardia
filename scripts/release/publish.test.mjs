@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const publish = join(root, ".claude/skills/release/scripts/publish.sh");
+const deadline = join(root, "scripts/agent/deadline");
 const releases = "https://github.com/ardia-browser/ardia/releases/download";
 const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 
@@ -111,13 +112,11 @@ function setup(t, { arch, version = nightlyVersion, releasesWith = {}, latest = 
   const stem = `Ardia-${version}${suffix(arch)}`;
   for (const name of [`${stem}.dmg`, `${stem}.zip`, `${stem}-symbols.tar.xz`, `${stem}-uuids.txt`, "release-notes.md"]) writeFileSync(join(dist, name), "x");
   writeFileSync(join(dist, `appcast${suffix(arch)}.xml`), feed([item(version, 30, version.includes("-nightly.") ? "nightly" : null, `${stem}.zip`)]));
-  const run = (extra = [], env = {}, options = {}) => {
-    const result = spawnSync(publish, [version, ...extra], {
+  const run = (extra = [], env = {}) => {
+    const result = spawnSync(deadline, ["--timeout", "180", "--", "env", `PATH=${bin}:${process.env.PATH}`, publish, version, ...extra], {
       encoding: "utf8",
-      ...options,
       env: {
         ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
         STUB_STATE: state,
         RELEASE_DIST: dist,
         ARDIA_ARCH: arch,
@@ -130,7 +129,6 @@ function setup(t, { arch, version = nightlyVersion, releasesWith = {}, latest = 
     });
     return {
       status: result.status,
-      error: result.error,
       out: result.stdout,
       err: result.stderr,
       commands: result.stdout.split("\n").filter((line) => line.startsWith("+ ")).map((line) => line.replaceAll(dist, "<dist>").replace(/\/[^ ]*\/ac-publish\.[^/ ]+/g, "<work>")),
@@ -407,9 +405,9 @@ echo "<sparkle:shortVersionString>${version}</sparkle:shortVersionString>"
   writeFileSync(output, "");
   const result = arm.run([], {
     GITHUB_OUTPUT: output, PUBLISH_INTEL_DIST: intel.dist, STUB_TAG: "1", PUBLISH_LOCK: "", FAIL: failure,
-  }, { timeout: 180_000, killSignal: "SIGKILL" });
+  });
   const log = result.out + result.err;
-  assert.ifError(result.error);
+  assert.notEqual(result.status, 124, log);
   assert.deepEqual(readFileSync(join(arm.state, "lock"), "utf8").trim().split("\n"), [
     "0123456789abcdef0123456789abcdef01234567:refs/heads/release-lock", ":refs/heads/release-lock",
   ], log);
