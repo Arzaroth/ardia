@@ -359,7 +359,7 @@
       "windows": "tracked:#8567",
       "linux": "tracked:#8567",
       "iphone": "implemented",
-      "android": "implemented",
+      "android": "tracked:#13902",
       "mobileKey": "media.autoPictureInPicture"
     },
     "balancedTopApps": {
