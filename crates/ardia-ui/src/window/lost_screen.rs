@@ -4,24 +4,18 @@ pub const SETTLE: Duration = Duration::from_secs(2);
 pub const LANDING_DEBOUNCE: Duration = Duration::from_secs(1);
 pub const TURN_TIMEOUT: Duration = Duration::from_secs(6);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WindowSight {
+    #[default]
     Shown,
     Hidden,
     Unsure,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Sighting {
     pub sight: WindowSight,
     pub space_switches: u64,
-}
-
-impl Sighting {
-    pub const SHOWN: Self = Self {
-        sight: WindowSight::Shown,
-        space_switches: 0,
-    };
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -583,7 +583,7 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
     fn will_exit_page_full_screen(&self) {}
 
     fn window_sight(&self, _window: &gpui::Window) -> crate::window::lost_screen::Sighting {
-        crate::window::lost_screen::Sighting::SHOWN
+        Default::default()
     }
 
     fn window_transitions(&self, _window_id: &WindowId) -> u64 {

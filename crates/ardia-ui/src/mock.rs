@@ -29,6 +29,7 @@ use crate::host_data::{
     SyncStatus,
 };
 use crate::pages::reader::ReaderStatus;
+use crate::window::lost_screen::{Sighting, WindowSight};
 
 mod find;
 mod new_tab;
@@ -349,7 +350,7 @@ struct Recorded {
     tracks_page_slots: bool,
     page_views_never_attach: bool,
     window_corner: Option<crate::host::WindowCorner>,
-    window_sight: Option<crate::window::lost_screen::Sighting>,
+    window_sight: Sighting,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
@@ -939,19 +940,13 @@ impl MockUiHost {
             .insert(tab.clone(), editing);
     }
 
-    pub fn set_window_sight(&self, sight: crate::window::lost_screen::WindowSight) {
-        self.recorded
-            .lock()
-            .window_sight
-            .get_or_insert(crate::window::lost_screen::Sighting::SHOWN)
-            .sight = sight;
+    pub fn set_window_sight(&self, sight: WindowSight) {
+        self.recorded.lock().window_sight.sight = sight;
     }
 
-    pub fn switch_space(&self, sight: crate::window::lost_screen::WindowSight) {
+    pub fn switch_space(&self, sight: WindowSight) {
+        self.recorded.lock().window_sight.space_switches += 1;
         self.set_window_sight(sight);
-        if let Some(seen) = self.recorded.lock().window_sight.as_mut() {
-            seen.space_switches += 1;
-        }
         self.signal.emit(HostTopics::MENU_BAR);
     }
 
@@ -1739,14 +1734,11 @@ impl UiHost for MockUiHost {
     }
 
     fn can_exit_page_full_screen(&self, window: &gpui::Window) -> bool {
-        self.window_sight(window).sight == crate::window::lost_screen::WindowSight::Shown
+        self.window_sight(window).sight == WindowSight::Shown
     }
 
-    fn window_sight(&self, _window: &gpui::Window) -> crate::window::lost_screen::Sighting {
-        self.recorded
-            .lock()
-            .window_sight
-            .unwrap_or(crate::window::lost_screen::Sighting::SHOWN)
+    fn window_sight(&self, _window: &gpui::Window) -> Sighting {
+        self.recorded.lock().window_sight
     }
 
     fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {

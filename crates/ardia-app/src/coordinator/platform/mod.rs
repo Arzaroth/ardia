@@ -157,7 +157,7 @@ pub(crate) fn window_sight(
     _: &AppCoordinator,
     _: &gpui::Window,
 ) -> ardia_ui::window::lost_screen::Sighting {
-    ardia_ui::window::lost_screen::Sighting::SHOWN
+    Default::default()
 }
 
 pub(crate) fn settings_pane_shown(_: Option<&'static str>) {}
