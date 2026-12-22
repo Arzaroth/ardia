@@ -296,7 +296,7 @@ impl Updater {
         if !isolated {
             pending::SHOWN_COUNTED
                 .with(|slot| *slot.borrow_mut() = platform::default_string(SHOWN_DEFAULTS_KEY));
-            Self::remember_channel();
+            updater.remember_channel();
             let (installed_at, just_installed) = Self::remember_install(platform::now_secs());
             updater.installed_at = Some(installed_at);
             updater.just_installed = just_installed;
@@ -354,10 +354,12 @@ impl Updater {
         saved_channel()
     }
 
-    fn remember_channel() {
-        if platform::default_string(CHANNEL_DEFAULTS_KEY).is_none() {
-            platform::set_default_string(CHANNEL_DEFAULTS_KEY, channel_name(Self::build_channel()));
-        }
+    fn remember_channel(&self) {
+        remember_build_channel(
+            Self::build_channel(),
+            platform::default_string,
+            platform::set_default_string,
+        );
     }
 
     fn can_offer_restart(&self) -> bool {

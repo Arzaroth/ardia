@@ -1393,6 +1393,10 @@ mod tests {
         assert_eq!(take_noted(), vec![SwitchEvent::finished(false, Some(0))]);
     }
 
+    fn start_remembering_the_channel() {
+        updater::remember_build_channel(build_channel(), default_string, set_default_string);
+    }
+
     #[test]
     fn starting_while_the_settings_cant_be_read_never_replaces_the_chosen_channel() {
         use crate::windows_updates::unreadable::{hold_unreadable, let_read};
@@ -1406,7 +1410,7 @@ mod tests {
             std::fs::write(&path, format!(r#"{{"ACUpdateChannel": "{other}"}}"#)).unwrap();
             let held = hold_unreadable(&path);
             set_attached_for_test(Some(data.path().to_path_buf()));
-            updater::Updater::remember_channel();
+            start_remembering_the_channel();
             set_default_string("customKey", "value");
             if picked_meanwhile {
                 set_default_string(updater::CHANNEL_DEFAULTS_KEY, "picked");
@@ -1423,7 +1427,7 @@ mod tests {
         }
         let fresh = tempfile::tempdir().unwrap();
         set_attached_for_test(Some(fresh.path().to_path_buf()));
-        updater::Updater::remember_channel();
+        start_remembering_the_channel();
         assert_eq!(
             with_prefs(|prefs| prefs.string(updater::CHANNEL_DEFAULTS_KEY))
                 .flatten()
@@ -1444,7 +1448,7 @@ mod tests {
             ("cleared", || {
                 with_prefs(|prefs| prefs.set("cleared", Value::Null));
             }),
-            ("start", updater::Updater::remember_channel),
+            ("start", start_remembering_the_channel),
             ("several", || {
                 set_default_integer("several", 1);
                 set_default_integer("several", 2);
