@@ -8,6 +8,7 @@ pub use platform::app_icon_choice;
 pub(crate) mod app_icon_theme;
 pub mod app_icons;
 pub mod app_link_tabs;
+pub mod apple_passwords;
 pub mod approval_notices;
 pub mod arc_themes;
 pub mod auto_clean_up;

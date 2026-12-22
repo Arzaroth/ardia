@@ -2264,6 +2264,7 @@ impl BrowserEngine for MockBrowserEngine {
                 }
                 TabAction::ShowCastDialog => true,
                 TabAction::ShowAutofillSuggestions { .. } => false,
+                TabAction::ShowSystemAutoFill { .. } => true,
                 TabAction::StopCapture => std::mem::replace(&mut state.tab(tab)?.capture, false),
                 TabAction::HasLiveFrame { frame } => {
                     !frame.is_empty() && !state.gone_frames.contains(frame)

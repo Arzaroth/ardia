@@ -11,16 +11,24 @@ impl AppCoordinator {
         shown_in: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> oneshot::Receiver<Option<String>> {
-        let test = std::env::var(crate::control_peer::TEST_ENV).ok();
-        if let Some(file) = crate::menu_test::dialog_test_file(
-            self.config.scratch,
-            self.config.data_dir.as_deref(),
-            test.as_deref(),
-        ) {
-            let (answer, reply) = oneshot::channel();
-            let _ = answer.send(crate::menu_test::prompt_answer(&prompt, &file));
+        if let Some(reply) = self.tested_prompt(&prompt) {
             return reply;
         }
         self.show_text_prompt(window, prompt, shown_in, cx)
+    }
+
+    pub(crate) fn tested_prompt(
+        &self,
+        prompt: &ardia_ui::TextPrompt,
+    ) -> Option<oneshot::Receiver<Option<String>>> {
+        let test = std::env::var(crate::control_peer::TEST_ENV).ok();
+        let file = crate::menu_test::dialog_test_file(
+            self.config.scratch,
+            self.config.data_dir.as_deref(),
+            test.as_deref(),
+        )?;
+        let (answer, reply) = oneshot::channel();
+        let _ = answer.send(crate::menu_test::prompt_answer(prompt, &file));
+        Some(reply)
     }
 }

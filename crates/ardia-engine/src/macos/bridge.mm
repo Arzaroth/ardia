@@ -2885,6 +2885,52 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
   };
 }
 
+const CFTimeInterval kSystemAutoFillInterval = 0.6;
+
+NSString *SystemAutoFillAction(NSString *kind) {
+  static NSDictionary<NSString *, NSString *> *actions = @{
+    @"passwords" : @"_handleInsertFromPasswordsCommand:",
+    @"contact" : @"_handleInsertFromContactsCommand:",
+    @"creditCard" : @"_handleInsertFromCreditCardsCommand:",
+  };
+  return kind ? actions[kind] : nil;
+}
+
+BOOL SystemAutoFillAvailable() {
+  static const BOOL available = [] {
+    Class heuristic = NSClassFromString(@"NSAutoFillHeuristicController");
+    SEL chromiumField = NSSelectorFromString(@"_inputContextForChromiumSecureTextFieldFromResponder:");
+    return heuristic && [heuristic respondsToSelector:chromiumField] &&
+           [NSApplication instancesRespondToSelector:NSSelectorFromString(SystemAutoFillAction(@"passwords"))];
+  }();
+  return available;
+}
+
+BOOL EditsWebText(NSResponder *responder, NSView *page) {
+  return [responder isKindOfClass:NSView.class] && page && [(NSView *)responder isDescendantOf:page] &&
+         [PageViewClass() isEditingText:(NSView *)responder];
+}
+
+BOOL ShowSystemAutoFill(ArdiaCoreTab *tab, NSString *kind) {
+  static CFTimeInterval lastAt = -kSystemAutoFillInterval;
+  NSString *actionName = SystemAutoFillAction(kind);
+  NSView *page = tab.view;
+  NSWindow *window = page.window;
+  const BOOL focused = window.isKeyWindow || ardia_host::Background();
+  if (!actionName || !SystemAutoFillAvailable() || !focused || !EditsWebText(window.firstResponder, page)) return NO;
+  const CFTimeInterval now = CACurrentMediaTime();
+  if (now - lastAt < kSystemAutoFillInterval) return NO;
+  lastAt = now;
+  if (ardia_host::Background()) {
+    NSLog(@"apple autofill %@ (not shown)", kind);
+    return YES;
+  }
+  SEL action = NSSelectorFromString(actionName);
+  NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"AutoFill" action:action keyEquivalent:@""];
+  id target = [NSApp targetForAction:action to:nil from:item];
+  return target && [NSApp sendAction:action to:target from:item];
+}
+
 NSDictionary<NSString *, TabOp> *TabOps() {
   static NSDictionary *ops;
   static dispatch_once_t once;
@@ -2964,6 +3010,7 @@ NSDictionary<NSString *, TabOp> *TabOps() {
       @"unloadKeepingHistory" : TAB_BOOL([tab unloadKeepingHistory]),
       @"showCastDialog" : TAB_BOOL([tab showCastDialog]),
       @"showAutofillSuggestions" : TAB_BOOL([tab showAutofillSuggestions:Flag(a, @"passwords")]),
+      @"showSystemAutoFill" : TAB_BOOL(ShowSystemAutoFill(tab, Str(a, @"kind"))),
       @"stopCapture" : TAB_BOOL([tab stopCapture]),
       @"hasLiveFrame" : TAB_BOOL([tab hasLiveFrame:Str(a, @"frame")]),
       @"executeChromeCommand" : TAB_BOOL([tab executeChromeCommand:Int(a, @"command")]),

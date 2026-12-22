@@ -1607,6 +1607,27 @@ impl UiHost for AppCoordinator {
         self.cast_panel_for(tab_id)
     }
 
+    fn system_autofill(&self, window_id: &WindowId, kind: &str) -> bool {
+        let kind = match kind {
+            "passwords" => ardia_engine::SystemAutoFill::Passwords,
+            "contact" => ardia_engine::SystemAutoFill::Contact,
+            "creditCard" => ardia_engine::SystemAutoFill::CreditCard,
+            _ => return false,
+        };
+        let state = self.store().snapshot();
+        let Some(tab) = state
+            .active_tab(window_id.as_str())
+            .map(|tab| tab.id.clone())
+        else {
+            return false;
+        };
+        self.show_system_autofill(&tab, kind)
+    }
+
+    fn password_manager_changed(&self) {
+        self.tell_pages_field_providers();
+    }
+
     fn cast_command(&self, command: ardia_ui::host::CastCommand) {
         use ardia_ui::host::CastCommand;
         match command {

@@ -102,6 +102,11 @@ pub(super) fn new_glass_view(class: &AnyClass, frame: NSRect) -> Retained<NSView
     view
 }
 
+pub fn system_glass_view() -> Option<Retained<NSView>> {
+    let class = system_glass_class().filter(|_| liquid_glass_available())?;
+    Some(new_glass_view(class, NSRect::ZERO))
+}
+
 pub(super) fn system_glass_class() -> Option<&'static AnyClass> {
     AnyClass::get(c"NSGlassEffectView")
 }

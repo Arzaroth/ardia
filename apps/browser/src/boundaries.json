@@ -138,9 +138,29 @@
       "checks": []
     },
     {
+      "id": "chromium-page-message:fieldLogins",
+      "source": "frame",
+      "guard": "Only in profiles on Apple Passwords and with the current provider generation; the frame must be the main frame or share the top page's browser-verified origin, and the site looked up is that verified origin, never one the page names; the page only learns whether the list is open. A password is asked for only after a click or Return on a native row that has been up for 250 ms, and is filled only while the frame still has that origin (apple_passwords/logins.rs)",
+      "checks": [
+        "crates/ardia-app/src/apple_passwords/logins.rs#a_field_takes_its_site_from_the_engine_and_needs_a_real_place"
+      ],
+      "detected": false
+    },
+    {
+      "id": "apple-passwords-helper",
+      "source": "other-app",
+      "guard": "Started only from Apple's own registration for its extension, under /System; frames over 1 MB end the stream, both sides prove the pairing code, replies are AES-GCM sealed to that session and matched to their request, and entries, sites and text are capped (apple_passwords/helper.rs, session.rs)",
+      "checks": [
+        "crates/ardia-app/src/apple_passwords/session.rs#a_helper_that_cannot_prove_the_code_is_refused",
+        "crates/ardia-app/src/apple_passwords/helper.rs#only_apples_own_helper_for_its_own_extension_is_started",
+        "crates/ardia-app/src/apple_passwords/helper.rs#frames_survive_the_round_trip_and_oversized_ones_end_the_stream"
+      ],
+      "detected": false
+    },
+    {
       "id": "chromium-page-message:fieldProvider",
       "source": "frame",
-      "guard": "Same-site checked against the browser-verified origin; the system panel is Apple's own and opens only while visible",
+      "guard": "Only in profiles on Apple Passwords; the frame must be the main frame or share the top page's browser-verified origin, and the click must name a login or code field and the current provider generation (apple_passwords.rs); native then opens Apple's own AutoFill panel only while the tab's window is key, its first responder is that tab's editable web field and 0.6 s have passed since the last open (ShowSystemAutoFill in bridge.mm); macOS types the login, Ardia never sees it",
       "checks": []
     },
     {

@@ -55,6 +55,9 @@ reqwest_client = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f
 reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 sha2.workspace = true
+aes-gcm.workspace = true
+num-bigint = "0.4"
+getrandom = "0.3"
 zeroize = "1"
 flate2 = "1"
 libc = "0.2"

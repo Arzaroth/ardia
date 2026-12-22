@@ -266,6 +266,7 @@ dependencies = [
 name = "ardia-app"
 version = "0.3.0"
 dependencies = [
+ "aes-gcm",
  "anstream",
  "anyhow",
  "ardia-crypto",
@@ -294,6 +295,7 @@ dependencies = [
  "flate2",
  "futures",
  "futures-lite",
+ "getrandom 0.3.4",
  "gpui",
  "gpui_macos",
  "gpui_platform",
@@ -306,6 +308,7 @@ dependencies = [
  "log",
  "mio",
  "notify",
+ "num-bigint 0.4.8",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",

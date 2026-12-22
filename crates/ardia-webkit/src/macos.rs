@@ -20,7 +20,7 @@ pub mod dropdown {
     #[path = "../dropdown.rs"]
     mod shared;
 
-    pub use macos::{Handlers, close, is_shown, move_selection, selected_row, show};
+    pub use macos::{Handlers, close, code, is_shown, move_selection, selected_row, show};
     pub use shared::*;
 }
 #[path = "host/macos.rs"]

@@ -382,6 +382,12 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn cast_command(&self, _command: CastCommand) {}
 
+    fn system_autofill(&self, _window_id: &WindowId, _kind: &str) -> bool {
+        false
+    }
+
+    fn password_manager_changed(&self) {}
+
     fn casting(&self, window_id: &WindowId) -> bool {
         !self.cast_routes(window_id).is_empty()
     }

@@ -1440,7 +1440,9 @@ impl AppCoordinator {
                 self.on_extension_window_request(request)
             }
             EngineEvent::PageMessage { tab, message } => {
-                if self.peek_page_message(tab, &message) {
+                if self.apple_passwords_page_message(tab, &message)
+                    || self.peek_page_message(tab, &message)
+                {
                 } else if message.kind == "newTabLink" {
                     self.note_link_click_message(tab, &message);
                 } else if message.kind == "appLinkTab" {

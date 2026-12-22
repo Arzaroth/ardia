@@ -58,6 +58,7 @@ pub use window::glass_controls::{GlassButton, GlassControls, GlassSwitch, Switch
 pub use window::layout_writes::{
     Writer as LayoutWriter, observe_layout_exceptions, observe_layout_write_bursts,
 };
+pub use window::liquid_glass::system_glass_view;
 pub use window::native_views::{observe_native_view_hiding, observe_native_view_input};
 
 #[doc(hidden)]

@@ -1197,6 +1197,12 @@ pub fn host_manager_plugins(host: &dyn UiHost) -> Vec<ManagerPlugin> {
         .collect()
 }
 
+pub const APPLE_PASSWORDS: &str = "apple";
+
+pub const fn apple_passwords_offered() -> bool {
+    ardia_state::shortcuts::Platform::current().is_mac()
+}
+
 pub fn choice_plugin(choice: &str) -> Option<&str> {
     choice.strip_prefix("plugin:")
 }
@@ -1204,6 +1210,7 @@ pub fn choice_plugin(choice: &str) -> Option<&str> {
 pub fn is_choice(value: &str) -> bool {
     value == "ardia"
         || value == "none"
+        || value == APPLE_PASSWORDS
         || choice_plugin(value).is_some_and(|name| {
             let mut chars = name.chars();
             chars
@@ -1262,6 +1269,7 @@ pub fn effective_choice(stored: Option<&str>, plugins: &[ManagerPlugin]) -> Stri
             .iter()
             .find(|p| p.built_in)
             .map_or_else(|| "ardia".to_owned(), |p| format!("plugin:{}", p.name)),
+        Some(APPLE_PASSWORDS) if !apple_passwords_offered() => "ardia".to_owned(),
         Some(stored) => match choice_plugin(stored) {
             Some(name) if !plugins.iter().any(|p| p.name == name) => "ardia".to_owned(),
             _ => stored.to_owned(),
@@ -1292,6 +1300,9 @@ pub fn handed_over_note(effective: &str, plugins: &[ManagerPlugin]) -> Option<St
     }
     if effective == "none" {
         return Some("Your password manager extension handles logins in this profile, so Ardia doesn't offer to save them.".to_owned());
+    }
+    if effective == APPLE_PASSWORDS {
+        return Some("Apple Passwords handles logins in this profile, so Ardia doesn't offer to save them. Click a login field or the key in it, or choose Edit › AutoFill › Passwords…, to fill one. Logins already saved in Ardia still fill.".to_owned());
     }
     let title = plugins
         .iter()
@@ -1354,6 +1365,13 @@ pub fn manager_options(
         .filter(|stored| *stored != effective && choice_plugin(stored).is_some())
         .map(str::to_owned);
     let mut options = vec![("ardia".to_owned(), "Ardia".to_owned(), false)];
+    if apple_passwords_offered() {
+        options.push((
+            APPLE_PASSWORDS.to_owned(),
+            "Apple Passwords".to_owned(),
+            false,
+        ));
+    }
     options.extend(
         plugins
             .iter()
@@ -1832,6 +1850,7 @@ pub fn run(
                 ardia_telemetry::counts::count(match choice {
                     "ardia" => "password_manager_chose_ardia",
                     "none" => "password_manager_chose_none",
+                    APPLE_PASSWORDS => "password_manager_chose_apple",
                     _ => "password_manager_chose_plugin",
                 });
                 let profile = ProfileId::new(profile);
@@ -1844,6 +1863,7 @@ pub fn run(
                         },
                     });
                 }
+                view.host.password_manager_changed();
             }
         }
         "openApp" => {
@@ -2491,6 +2511,15 @@ mod tests {
         assert!(is_choice("plugin:vault-2"));
         assert!(!is_choice("plugin:Vault"));
         assert!(!is_choice("other"));
+        assert!(is_choice(APPLE_PASSWORDS));
+        assert_eq!(
+            effective_choice(Some(APPLE_PASSWORDS), &plugins),
+            if apple_passwords_offered() {
+                APPLE_PASSWORDS
+            } else {
+                "ardia"
+            }
+        );
         let (value, options) = manager_options(
             &plugins,
             Some("plugin:gone"),
@@ -2502,15 +2531,16 @@ mod tests {
         );
         assert_eq!(value, "plugin:gone");
         let titles: Vec<&str> = options.iter().map(|(_, t, _)| t.as_str()).collect();
-        assert_eq!(
-            titles,
-            vec![
-                "Ardia",
-                "Vault",
-                "Gone (not installed)",
-                "None (an extension handles logins)"
-            ]
-        );
+        let mut expected = vec!["Ardia"];
+        if apple_passwords_offered() {
+            expected.push("Apple Passwords");
+        }
+        expected.extend([
+            "Vault",
+            "Gone (not installed)",
+            "None (an extension handles logins)",
+        ]);
+        assert_eq!(titles, expected);
         assert!(options.last().is_some_and(|(_, _, split)| *split));
         assert_eq!(
             unavailable_note(
@@ -2567,6 +2597,7 @@ mod tests {
                 (Some("none"), false),
                 (Some("plugin:vault"), false),
                 (Some("plugin:gone"), true),
+                (Some(APPLE_PASSWORDS), !apple_passwords_offered()),
             ] {
                 if let Some(listed) =
                     std::sync::Arc::make_mut(&mut state.profiles).get_mut(&profile)

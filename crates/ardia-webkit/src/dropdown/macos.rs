@@ -9,6 +9,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::*;
 
+pub mod code;
 mod row;
 use row::RowView;
 
@@ -36,7 +37,48 @@ define_class!(
     }
 );
 
+define_class!(
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ArdiaGpuiAutofillWash"]
+    pub struct WashView;
+
+    impl WashView {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let bounds: NSRect = unsafe { msg_send![self, bounds] };
+            fill(bounds, "textBackgroundColor", 0.4);
+        }
+    }
+);
+
+const GLASS_RADIUS: f64 = 16.0;
+
+fn fill(bounds: NSRect, name: &str, alpha: f64) {
+    let (Some(color), Some(paths)) = (color(name), class(c"NSBezierPath")) else {
+        return;
+    };
+    unsafe {
+        let color: Retained<AnyObject> = msg_send![&*color, colorWithAlphaComponent: alpha];
+        let _: () = msg_send![&*color, setFill];
+        let _: () = msg_send![paths, fillRect: bounds];
+    }
+}
+
+fn round_corners(view: &AnyObject, radius: f64) {
+    unsafe {
+        let _: () = msg_send![view, setWantsLayer: Bool::YES];
+        let layer: Option<Retained<AnyObject>> = msg_send![view, layer];
+        if let Some(layer) = layer {
+            let _: () = msg_send![&*layer, setCornerRadius: radius];
+            let _: () = msg_send![&*layer, setCornerCurve: &*NSString::from_str("continuous")];
+            let _: () = msg_send![&*layer, setMasksToBounds: Bool::YES];
+        }
+    }
+}
+
 struct Shown {
+    look: Look,
     panel: Retained<AnyObject>,
     scroll: Retained<AnyObject>,
     list: Retained<ListView>,
@@ -94,11 +136,70 @@ fn select(index: Option<usize>, notify: bool) {
     }
 }
 
+fn dress(
+    mtm: MainThreadMarker,
+    panel: &AnyObject,
+    look: Look,
+    glass: Option<Retained<NSView>>,
+) -> Option<Retained<AnyObject>> {
+    let effects = class(c"NSVisualEffectView")?;
+    unsafe {
+        let _: () = msg_send![panel, setReleasedWhenClosed: Bool::NO];
+        let _: () = msg_send![panel, setHasShadow: Bool::YES];
+        let _: () = msg_send![panel, setOpaque: Bool::NO];
+        if let Some(clear) = color("clearColor") {
+            let _: () = msg_send![panel, setBackgroundColor: &*clear];
+        }
+        let _: () = msg_send![panel, setAnimationBehavior: 2isize];
+        let (material, radius) = match look {
+            Look::Menu => (5isize, 8.0f64),
+            Look::Glass => (6isize, GLASS_RADIUS),
+        };
+        let on_glass = glass.is_some();
+        let effect: Retained<AnyObject> = match glass {
+            Some(glass) => {
+                let effect: Retained<AnyObject> = Retained::cast_unchecked(glass);
+                let _: () = msg_send![&*effect, setCornerRadius: radius];
+                effect
+            }
+            None => {
+                let effect: Retained<AnyObject> = msg_send![effects, new];
+                let _: () = msg_send![&*effect, setMaterial: material];
+                let _: () = msg_send![&*effect, setBlendingMode: 0isize];
+                let _: () = msg_send![&*effect, setState: 1isize];
+                let _: () = msg_send![&*effect, setWantsLayer: Bool::YES];
+                let layer: Option<Retained<AnyObject>> = msg_send![&*effect, layer];
+                if let Some(layer) = layer {
+                    let _: () = msg_send![&*layer, setCornerRadius: radius];
+                    let _: () = msg_send![&*layer, setMasksToBounds: Bool::YES];
+                }
+                if look == Look::Glass {
+                    round_corners(&effect, radius);
+                }
+                effect
+            }
+        };
+        let host = if on_glass {
+            let wash: Retained<WashView> =
+                msg_send![WashView::alloc(mtm), initWithFrame: NSRect::ZERO];
+            let _: () = msg_send![&*wash, setAutoresizingMask: 18usize];
+            round_corners(&wash, GLASS_RADIUS);
+            let _: () = msg_send![&*effect, setContentView: &*wash];
+            Retained::cast_unchecked(wash)
+        } else {
+            effect.clone()
+        };
+        let _: () = msg_send![panel, setContentView: &*effect];
+        Some(host)
+    }
+}
+
 fn make_panel(
     mtm: MainThreadMarker,
+    look: Look,
+    glass: Option<Retained<NSView>>,
 ) -> Option<(Retained<AnyObject>, Retained<AnyObject>, Retained<ListView>)> {
     let panels = class(c"NSPanel")?;
-    let effects = class(c"NSVisualEffectView")?;
     let scrolls = class(c"NSScrollView")?;
     unsafe {
         let style: usize = 1 << 7;
@@ -111,26 +212,9 @@ fn make_panel(
             defer: Bool::YES
         ];
         let panel = panel?;
-        let _: () = msg_send![&*panel, setReleasedWhenClosed: Bool::NO];
         let _: () = msg_send![&*panel, setHidesOnDeactivate: Bool::YES];
         let _: () = msg_send![&*panel, setBecomesKeyOnlyIfNeeded: Bool::YES];
-        let _: () = msg_send![&*panel, setHasShadow: Bool::YES];
-        let _: () = msg_send![&*panel, setOpaque: Bool::NO];
-        if let Some(clear) = color("clearColor") {
-            let _: () = msg_send![&*panel, setBackgroundColor: &*clear];
-        }
-        let _: () = msg_send![&*panel, setAnimationBehavior: 2isize];
         let _: () = msg_send![&*panel, setAccessibilityRole: &*NSString::from_str("AXMenu")];
-        let effect: Retained<AnyObject> = msg_send![effects, new];
-        let _: () = msg_send![&*effect, setMaterial: 5isize];
-        let _: () = msg_send![&*effect, setBlendingMode: 0isize];
-        let _: () = msg_send![&*effect, setState: 1isize];
-        let _: () = msg_send![&*effect, setWantsLayer: Bool::YES];
-        let layer: Option<Retained<AnyObject>> = msg_send![&*effect, layer];
-        if let Some(layer) = layer {
-            let _: () = msg_send![&*layer, setCornerRadius: 8.0f64];
-            let _: () = msg_send![&*layer, setMasksToBounds: Bool::YES];
-        }
         let scroll: Retained<AnyObject> = msg_send![scrolls, new];
         let _: () = msg_send![&*scroll, setDrawsBackground: Bool::NO];
         let _: () = msg_send![&*scroll, setHasVerticalScroller: Bool::YES];
@@ -138,8 +222,8 @@ fn make_panel(
         let _: () = msg_send![&*scroll, setBorderType: 0usize];
         let list: Retained<ListView> = msg_send![ListView::alloc(mtm), initWithFrame: NSRect::ZERO];
         let _: () = msg_send![&*scroll, setDocumentView: &*list];
-        let _: () = msg_send![&*effect, addSubview: &*scroll];
-        let _: () = msg_send![&*panel, setContentView: &*effect];
+        let host = dress(mtm, &panel, look, glass)?;
+        let _: () = msg_send![&*host, addSubview: &*scroll];
         Some((panel, scroll, list))
     }
 }
@@ -192,9 +276,17 @@ pub struct Handlers {
     pub on_pick: std::rc::Rc<dyn Fn(Row)>,
     pub on_select: std::rc::Rc<dyn Fn()>,
     pub on_dismiss: std::rc::Rc<dyn Fn()>,
+    pub glass: fn() -> Option<Retained<NSView>>,
 }
 
-pub fn show(rows: Vec<Row>, field_in_view: NSRect, view: &AnyObject, handlers: Handlers) -> bool {
+pub fn show(
+    look: Look,
+    rows: Vec<Row>,
+    first_chosen: bool,
+    field_in_view: NSRect,
+    view: &AnyObject,
+    handlers: Handlers,
+) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
@@ -210,6 +302,7 @@ pub fn show(rows: Vec<Row>, field_in_view: NSRect, view: &AnyObject, handlers: H
     };
     let screen = screen_frame(field, &window);
     let placed = panel_frame(
+        look,
         &rows,
         Frame {
             x: field.origin.x,
@@ -220,13 +313,19 @@ pub fn show(rows: Vec<Row>, field_in_view: NSRect, view: &AnyObject, handlers: H
         screen,
     );
     let kept = selected_row();
+    if SHOWN.with(|s| s.borrow().as_ref().is_some_and(|shown| shown.look != look)) {
+        dismissed();
+        close();
+        SHOWN.with(|s| s.borrow_mut().take());
+    }
     let made = SHOWN.with(|s| s.borrow().is_none());
     if made {
-        let Some((panel, scroll, list)) = make_panel(mtm) else {
+        let Some((panel, scroll, list)) = make_panel(mtm, look, (handlers.glass)()) else {
             return false;
         };
         SHOWN.with(|s| {
             *s.borrow_mut() = Some(Shown {
+                look,
                 panel,
                 scroll,
                 list,
@@ -242,7 +341,8 @@ pub fn show(rows: Vec<Row>, field_in_view: NSRect, view: &AnyObject, handlers: H
             })
         });
     }
-    let content: f64 = rows.iter().map(row_height).sum();
+    let content = look.content_height(&rows);
+    let inset = look.metrics().inset;
     let watch_parent = SHOWN.with(|s| {
         let mut slot = s.borrow_mut();
         let Some(shown) = slot.as_mut() else {
@@ -257,17 +357,17 @@ pub fn show(rows: Vec<Row>, field_in_view: NSRect, view: &AnyObject, handlers: H
                 NSSize::new(placed.width, placed.height),
             );
             let _: () = msg_send![&*shown.panel, setFrame: frame, display: Bool::NO];
-            let _: () = msg_send![&*shown.scroll, setFrame: NSRect::new(NSPoint::new(0.0, INSET), NSSize::new(placed.width, placed.height - INSET * 2.0))];
+            let _: () = msg_send![&*shown.scroll, setFrame: NSRect::new(NSPoint::new(0.0, inset), NSSize::new(placed.width, placed.height - inset * 2.0))];
             for view in shown.views.drain(..) {
                 let _: () = msg_send![&*view, removeFromSuperview];
             }
             let _: () = msg_send![&*shown.list, setFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(placed.width, content))];
             let mut y = 0.0;
             for (index, row) in rows.iter().enumerate() {
-                let view = RowView::make(mtm, index, row);
-                let height = row_height(row);
-                let _: () = msg_send![&*view, setFrame: NSRect::new(NSPoint::new(INSET, y), NSSize::new(placed.width - INSET * 2.0, height))];
-                y += height;
+                let view = RowView::make(mtm, index, row, look);
+                let height = look.row_height(row);
+                let _: () = msg_send![&*view, setFrame: NSRect::new(NSPoint::new(inset, y), NSSize::new(placed.width - inset * 2.0, height))];
+                y += height + look.metrics().between;
                 let _: () = msg_send![&*shown.list, addSubview: &*view];
                 shown.views.push(view);
             }
@@ -294,7 +394,13 @@ pub fn show(rows: Vec<Row>, field_in_view: NSRect, view: &AnyObject, handlers: H
         shown.visible = true;
         !same_parent
     });
-    let index = kept.and_then(|k| rows.iter().position(|r| *r == k));
+    let index = kept
+        .and_then(|k| rows.iter().position(|r| *r == k))
+        .or_else(|| {
+            first_chosen
+                .then(|| next_selection(&rows, None, 1))
+                .flatten()
+        });
     select(index, false);
     if watch_parent {
         watch(&window);
@@ -436,4 +542,5 @@ fn native_classes_match_their_protocols() {
     use objc2::ClassType as _;
     crate::platform::native_audit::assert_conforms(RowView::class(), &[]);
     crate::platform::native_audit::assert_conforms(ListView::class(), &[]);
+    crate::platform::native_audit::assert_conforms(WashView::class(), &[]);
 }

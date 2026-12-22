@@ -92,7 +92,7 @@ pub(crate) mod key_appearance;
 pub(crate) mod layout_writes;
 use layout_writes::Writer;
 pub mod glass_controls;
-mod liquid_glass;
+pub(crate) mod liquid_glass;
 pub(crate) mod native_views;
 mod present_mode;
 mod renderer_health;

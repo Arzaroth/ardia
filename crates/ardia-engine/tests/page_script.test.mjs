@@ -3263,3 +3263,94 @@ test("iCloud Passwords popover transition guard survives hostile page prototype 
   assert.equal(host._inlineStyle.getPropertyValue("animation"), "none");
   assert.equal(host._inlineStyle.getPropertyPriority("animation"), "important");
 });
+
+const loginPage = ({ autocomplete = "", logins = true, twoSteps = false } = {}) => {
+  const values = new WeakMap();
+  class HTMLInputElement {
+    get value() {
+      return values.get(this) ?? "";
+    }
+    set value(value) {
+      values.set(this, value);
+    }
+  }
+  const env = loadPageScript({ viewport: { width: 1000, height: 800 }, overrides: { HTMLInputElement } });
+  const input = (type, top, attributes = {}) => {
+    const el = new HTMLInputElement();
+    Object.assign(el, {
+      localName: "input", type, isConnected: true, name: "", id: "", parentElement: null,
+      getAttribute: (name) => attributes[name] ?? null,
+      getClientRects: () => [{}],
+      getBoundingClientRect: () => ({ left: 100, top, right: 300, bottom: top + 30, width: 200, height: 30 }),
+      focus() {},
+    });
+    return el;
+  };
+  const user = input("email", 50);
+  const password = input("password", 100, { autocomplete });
+  const fields = twoSteps ? [user] : [user, password];
+  const form = {
+    querySelectorAll: () => fields,
+    querySelector: (selector) => (selector.includes("password") ? fields.find((el) => el.type === "password") ?? null : null),
+    contains: (el) => fields.includes(el),
+  };
+  for (const el of fields) el.form = form;
+  env.receive("fieldProvider", JSON.stringify({ login: true, logins, generation: 4 }));
+  const fire = (type, target, extra = {}) => {
+    const event = new env.sandbox.Event(type, { target, isTrusted: extra.isTrusted ?? true });
+    Object.assign(event, extra.key ? { key: extra.key } : {});
+    env.sandbox.dispatchEvent(event);
+    return event;
+  };
+  const sent = () => env.messages.filter((m) => m.kind === "fieldLogins").map((m) => m.data);
+  return { env, user, password, fire, sent };
+};
+
+test("a trusted click on a login field asks for its site's logins and says where the field is", () => {
+  const page = loginPage();
+  page.fire("pointerdown", page.user, { isTrusted: false });
+  assert.deepEqual(page.sent(), [], "a page's own click opens nothing");
+  page.fire("pointerdown", page.user);
+  const [show] = page.sent();
+  assert.deepEqual({ ...show }, { event: "show", key: false, typed: "", hasPassword: true, x: 100, y: 50, width: 200, height: 30, viewWidth: 1000, generation: 4 });
+});
+
+test("the login list stays off without a helper and on fields for a new password", () => {
+  for (const options of [{ logins: false }, { autocomplete: "new-password" }]) {
+    const page = loginPage(options);
+    page.fire("pointerdown", page.user);
+    page.fire("pointerdown", page.password);
+    assert.deepEqual(page.sent(), []);
+  }
+});
+
+test("arrows, Return and Escape reach the login list only while it is open", () => {
+  const page = loginPage();
+  page.fire("pointerdown", page.user);
+  page.fire("keydown", page.user, { key: "Enter" });
+  assert.equal(page.sent().length, 1, "Return submits the form while the list is closed");
+  page.env.receive("fieldLogins", JSON.stringify({ open: true, picking: false }));
+  for (const key of ["ArrowDown", "ArrowUp", "Enter", "Escape", "a"]) page.fire("keydown", page.user, { key });
+  assert.deepEqual(page.sent().slice(1).map((m) => m.move), ["down", "up", "enter", "escape"]);
+});
+
+test("a picked login fills both fields only on the site it was picked for", () => {
+  const page = loginPage();
+  const origin = page.env.sandbox.location.origin;
+  page.fire("pointerdown", page.password);
+  page.env.receive("fieldLogins", JSON.stringify({ fill: { origin: "https://other.example", username: "ann", password: "pw" } }));
+  assert.equal(page.password.value, "");
+  assert.equal(page.sent().at(-1).event, "missed");
+  page.env.receive("fieldLogins", JSON.stringify({ fill: { origin, username: "ann", password: "pw" } }));
+  assert.equal(page.user.value, "ann");
+  assert.equal(page.password.value, "pw");
+  assert.equal(page.sent().at(-1).event, "filled");
+});
+
+test("a username-first page says it has no password field and takes only the username", () => {
+  const page = loginPage({ twoSteps: true });
+  page.fire("pointerdown", page.user);
+  assert.equal(page.sent()[0].hasPassword, false);
+  page.env.receive("fieldLogins", JSON.stringify({ fill: { origin: page.env.sandbox.location.origin, username: "ann", password: null } }));
+  assert.equal(page.user.value, "ann");
+});

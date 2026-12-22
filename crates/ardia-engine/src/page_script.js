@@ -833,7 +833,7 @@
 
   const fieldProviderKit = (env) => {
     const { document, send, guard, later, onReady, revealed, addListener, apply, FrameMutationObserver, setTimeout, addEventListener, requestAnimationFrame, isTop } = env;
-    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA, Set, WeakSet, WeakMap } = env.intrinsics;
+    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA, setValue, dispatchEvent, Event, Set, WeakSet, WeakMap } = env.intrinsics;
     const USERNAME_TOKEN = /(^|\s)(username|email|webauthn)(\s|$)/i;
     const ONE_TIME_CODE = /(^|\s)one-time-code(\s|$)/i;
     const USERNAME_HINT = /user|e-?mail|login|account/i;
@@ -943,6 +943,8 @@
     const QR_CANVAS_RETRY_MS = 1500;
     const LINKS_PER_SCAN = 8;
     const FRAME_DEPTH = 4;
+    const TAB_FOCUS_MS = 200;
+    const NEW_PASSWORD = /(^|\s)new-password(\s|$)/i;
 
     let config = null;
     let listening = false;
@@ -959,6 +961,10 @@
     let keyClickedAt = -Infinity;
     let reportedFocus;
     let focusSeq = 0;
+    let loginAnchor = null;
+    let loginsOpen = false;
+    let loginsPicking = false;
+    let tabbedAt = -Infinity;
     let observer = null;
     let qrDetector = null;
     let qrDetections = 0;
@@ -1095,6 +1101,7 @@
           if (!(e.clientX >= box.left - 2 && e.clientX <= box.left + box.width + 2 && e.clientY >= box.top - 2 && e.clientY <= box.top + box.size + 2)) return;
           if (e.timeStamp - keyClickedAt < KEY_REPEAT_MS) return;
           keyClickedAt = e.timeStamp;
+          if (reportLogins(keyField, { key: true })) return;
           send("fieldProvider", { field: keyKind, generation: config.generation });
         }),
       ]);
@@ -1116,6 +1123,112 @@
       placeHint();
     });
 
+    const usable = (el) => !el.disabled && !el.readOnly && el.getClientRects().length > 0;
+    const loginScope = (el) => {
+      let scope = el.form;
+      for (let n = el.parentElement, depth = 0; !scope && n && depth < 6; n = n.parentElement, depth++)
+        if (n.querySelectorAll("input").length > 1) scope = n;
+      return scope;
+    };
+    const loginPair = (field) => {
+      const kind = loginFieldKind(field, revealed());
+      if (kind !== "password" && kind !== "username") return null;
+      const inputs = [...(loginScope(field)?.querySelectorAll("input") ?? [field])].filter(usable);
+      const secret = (el) => el.type === "password" || el === revealed();
+      const password = kind === "password" ? field : inputs.find(secret) ?? null;
+      if (password && NEW_PASSWORD.test(password.getAttribute("autocomplete") || "")) return null;
+      if (kind === "username") return { field, username: field, password };
+      const before = inputs.slice(0, Math.max(0, inputs.indexOf(field))).filter((el) => !secret(el) && /^(text|email|tel)$/.test(el.type));
+      return { field, username: before.pop() ?? null, password };
+    };
+    const placeInView = (el) => {
+      const r = el.getBoundingClientRect();
+      let x = r.left;
+      let y = r.top;
+      let view = window;
+      try {
+        for (let depth = 0; view !== view.parent; depth++) {
+          const host = view.frameElement;
+          if (!host || depth >= FRAME_DEPTH) return null;
+          const box = host.getBoundingClientRect();
+          x += box.left + host.clientLeft;
+          y += box.top + host.clientTop;
+          view = view.parent;
+        }
+      } catch {
+        return null;
+      }
+      const pinch = view.visualViewport;
+      const scale = (pinch && pinch.scale) || 1;
+      return { x: (x - (pinch ? pinch.offsetLeft : 0)) * scale, y: (y - (pinch ? pinch.offsetTop : 0)) * scale, width: r.width * scale, height: r.height * scale, viewWidth: view.innerWidth };
+    };
+    const sendLogins = (data) => send("fieldLogins", { ...data, generation: config.generation });
+    const hideLogins = guard(() => {
+      if (!config || !loginsOpen) return;
+      loginsOpen = loginsPicking = false;
+      sendLogins({ event: "hide" });
+    });
+    const reportLogins = (field, { key = false, typing = false } = {}) => {
+      if (!config || !config.logins || !field) return false;
+      const pair = loginPair(field);
+      const place = pair && placeInView(field);
+      if (!place) {
+        hideLogins();
+        return false;
+      }
+      loginAnchor = pair;
+      const typedName = typing && field === pair.username ? String(field.value || "").slice(0, 200) : "";
+      sendLogins({ event: "show", key, typed: typedName, hasPassword: !!pair.password, ...place });
+      return true;
+    };
+    const loginPressed = guard((e) => {
+      if (e.isTrusted && config && config.logins && e.target && e.target.localName === "input") reportLogins(e.target);
+    });
+    const loginTyped = guard((e) => {
+      if (!e.isTrusted || !config || !config.logins || !loginAnchor || e.target !== loginAnchor.field) return;
+      if (e.target === loginAnchor.password && e.target.value) return hideLogins();
+      reportLogins(e.target, { typing: true });
+    });
+    const loginFocused = guard((e) => {
+      if (e.isTrusted && config && config.logins && e.timeStamp - tabbedAt < TAB_FOCUS_MS) reportLogins(e.target);
+    });
+    const loginKey = guard((e) => {
+      if (!e.isTrusted || !config || !config.logins || e.isComposing) return;
+      if (e.key === "Tab") tabbedAt = e.timeStamp;
+      const move = { ArrowDown: "down", ArrowUp: "up", Enter: "enter", Escape: "escape" }[e.key];
+      if (!move || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !loginAnchor || e.target !== loginAnchor.field) return;
+      if (!loginsOpen) {
+        if (move === "down" && reportLogins(e.target)) e.preventDefault();
+        return;
+      }
+      if (move !== "enter" || loginsPicking) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+      sendLogins({ event: "move", move });
+    });
+    const enter = (el, value) => {
+      el.focus();
+      apply(setValue, el, [value]);
+      apply(dispatchEvent, el, [new Event("input", { bubbles: true })]);
+      apply(dispatchEvent, el, [new Event("change", { bubbles: true })]);
+    };
+    const fillLogin = ({ origin, username, password }) => {
+      const pair = loginAnchor;
+      const live = (el) => !!el && el.isConnected && usable(el);
+      const secret = typeof password === "string";
+      if (location.origin !== origin || !pair || !live(pair.field) || (secret && !live(pair.password))) return sendLogins({ event: "missed" });
+      if (typeof username === "string" && username && live(pair.username)) enter(pair.username, username);
+      if (secret) enter(pair.password, password);
+      hideKey();
+      sendLogins({ event: "filled" });
+    };
+    const logins = guard((state) => {
+      if (!config || !config.logins || !state) return;
+      if (state.fill) return fillLogin(state.fill);
+      loginsOpen = state.open === true;
+      loginsPicking = state.picking === true;
+    });
     const watchDocument = (doc) => {
       if (watchedDocuments.has(doc)) return;
       watchedDocuments.add(doc);
@@ -1257,9 +1370,19 @@
         true,
       );
       document.addEventListener("input", noteInput, true);
-      addEventListener("scroll", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())), { passive: true, capture: true });
-      addEventListener("resize", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())));
+      const moved = (e) => {
+        if (loginAnchor && e.target !== loginAnchor.field) hideLogins();
+        if (keyField) requestAnimationFrame(() => (placeKey(), placeHint()));
+      };
+      addEventListener("scroll", moved, { passive: true, capture: true });
+      addEventListener("resize", moved);
       addEventListener("pagehide", hideHint);
+      addEventListener("pointerdown", loginPressed, true);
+      addEventListener("input", loginTyped, true);
+      addEventListener("keydown", loginKey, true);
+      addEventListener("focusin", loginFocused, true);
+      addEventListener("focusout", (e) => loginAnchor && e.target === loginAnchor.field && hideLogins(), true);
+      addEventListener("pagehide", hideLogins);
     };
     const stopScanning = () => {
       if (observer) observer.disconnect();
@@ -1268,7 +1391,7 @@
     const configure = (state) => {
       const next =
         state && typeof state === "object"
-          ? { login: state.login === true, oneTimeCode: state.oneTimeCode === true, codeSetup: state.codeSetup === true, generation: typeof state.generation === "number" ? state.generation : 0 }
+          ? { login: state.login === true, oneTimeCode: state.oneTimeCode === true, codeSetup: state.codeSetup === true, logins: state.logins === true, generation: typeof state.generation === "number" ? state.generation : 0 }
           : null;
       const previous = config;
       config = next && (next.login || next.oneTimeCode || next.codeSetup) ? next : null;
@@ -1277,6 +1400,8 @@
         stopScanning();
         found = new Set();
         reportedFocus = undefined;
+        loginAnchor = null;
+        loginsOpen = loginsPicking = false;
         return;
       }
       if (!previous || previous.generation !== config.generation) {
@@ -1299,7 +1424,7 @@
       reportedFocus = undefined;
       reportFocus();
     };
-    return { configure, focusQuery, hint: guard((state) => (state ? showHint(state) : hideHint())), badgeInk, hasOwnToggle, loginFieldKind, verificationSetupURL, codeKey, rememberedCodes: () => found.size };
+    return { configure, focusQuery, logins, hint: guard((state) => (state ? showHint(state) : hideHint())), badgeInk, hasOwnToggle, loginFieldKind, verificationSetupURL, codeKey, rememberedCodes: () => found.size };
   };
   const fieldProviderIntrinsics = (scope) => {
     const call = Reflect.apply;
@@ -1341,6 +1466,9 @@
       Detector: typeof detect === "function" ? Detector : null,
       detect,
       toRGBA,
+      setValue: accessor(scope.HTMLInputElement && scope.HTMLInputElement.prototype, "value", "set"),
+      dispatchEvent: scope.EventTarget && scope.EventTarget.prototype.dispatchEvent,
+      Event: scope.Event,
     };
   };
   const nativeMutationObserver = window.MutationObserver;
@@ -1367,6 +1495,7 @@
   handlers.fieldProvider = (state) => {
     if (state || fieldProviders) getFieldProviders().configure(state);
   };
+  handlers.fieldLogins = (state) => fieldProviders?.logins(state);
   handlers.fieldFocusQuery = (message) => fieldProviders?.focusQuery(message && message.query);
   handlers.fieldProviderHint = (state) => fieldProviders?.hint(state);
   const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;

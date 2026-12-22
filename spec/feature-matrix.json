@@ -40,6 +40,15 @@
         "stub:ardia-app.link_sources#current_sender"
       ]
     },
+    "apple-passwords-autofill": {
+      "title": "Fill logins from Apple Passwords with the system AutoFill panel",
+      "core": "platform-native",
+      "macos": "implemented",
+      "windows": "not-applicable:apple-passwords-is-an-apple-app",
+      "linux": "not-applicable:apple-passwords-is-an-apple-app",
+      "iphone": "implemented",
+      "android": "desktop-only:macos-standard-responder"
+    },
     "auto-archive-tabs": {
       "title": "Auto-archive inactive tabs",
       "core": "ardia-browsing-core",

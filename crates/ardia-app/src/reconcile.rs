@@ -2793,6 +2793,10 @@ impl AppCoordinator {
             }
             (engine_tab, share_idle)
         };
+        if let Some(engine_tab) = engine_tab {
+            self.field_provider_frames.lock().forget(engine_tab);
+            self.leave_apple_logins(tab);
+        }
         if share_idle {
             crate::screen_capture::clear_thumbs();
         }

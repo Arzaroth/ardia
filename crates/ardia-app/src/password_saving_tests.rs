@@ -93,11 +93,15 @@ pub(crate) fn choose_manager(app: &AppCoordinator, profile: &ProfileId, manager:
     settle(app);
 }
 
-pub(crate) const MANAGERS: [(Option<&str>, bool); 4] = [
+pub(crate) const MANAGERS: [(Option<&str>, bool); 5] = [
     (None, true),
     (Some("ardia"), true),
     (Some("none"), false),
     (Some("plugin:proton-pass"), true),
+    (
+        Some(ardia_ui::settings::extras::APPLE_PASSWORDS),
+        !ardia_ui::settings::extras::apple_passwords_offered(),
+    ),
 ];
 
 fn prompt(state: &str) -> PasswordPrompt {

@@ -31,7 +31,8 @@ use zeroize::Zeroizing;
 pub use bridge_event::LinkActivation;
 pub use capture::{CaptureArea, CaptureFrame, CapturedImage};
 pub use commands::{
-    EngineQuery, GlobalCommand, ProfileCommand, TabAction, TabCommand, WindowCommand,
+    EngineQuery, GlobalCommand, ProfileCommand, SystemAutoFill, TabAction, TabCommand,
+    WindowCommand,
 };
 pub use error::{EngineError, EngineResult};
 pub use events::{

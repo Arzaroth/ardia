@@ -1241,6 +1241,8 @@ impl BrowserWindowView {
                 window,
                 cx,
             ),
+            Command::Autofill
+                if arg.is_some_and(|kind| self.host.system_autofill(&self.window_id, kind)) => {}
             Command::OpenSettings
             | Command::ManagePlugins
             | Command::ManageExtensions

@@ -164,6 +164,14 @@ impl TabCommand {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SystemAutoFill {
+    Passwords,
+    Contact,
+    CreditCard,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TabAction {
@@ -172,6 +180,9 @@ pub enum TabAction {
     ShowCastDialog,
     ShowAutofillSuggestions {
         passwords: bool,
+    },
+    ShowSystemAutoFill {
+        kind: SystemAutoFill,
     },
     StopCapture,
     HasLiveFrame {
@@ -574,6 +585,13 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&action).unwrap(),
             json!({"op": "shareThisTabInsteadFor", "capturer": 9})
+        );
+        let autofill = TabAction::ShowSystemAutoFill {
+            kind: SystemAutoFill::CreditCard,
+        };
+        assert_eq!(
+            serde_json::to_value(&autofill).unwrap(),
+            json!({"op": "showSystemAutoFill", "kind": "creditCard"})
         );
     }
 
