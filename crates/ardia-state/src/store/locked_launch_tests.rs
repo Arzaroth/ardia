@@ -255,3 +255,38 @@ fn the_launch_after_a_locked_one_opens_the_newer_tabs_and_keeps_the_others() {
         assert!(kept.contains(&address(tab)), "{tab}");
     }
 }
+
+#[test]
+fn a_save_beside_a_session_that_was_locked_does_not_count_as_saved() {
+    if locks().is_empty() {
+        return;
+    }
+    for locked in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let newest = saved_session("newest");
+        std::fs::write(root.join(SESSION), &newest).unwrap();
+        let release = locked.then(|| (locks()[0].0)(&root.join(SESSION)));
+        let (store, _) = BrowserStore::open(without_waiting(root), Default::default()).unwrap();
+        if let Some(release) = release {
+            release();
+        }
+        store
+            .dispatch(Action::OpenWindow {
+                kind: crate::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap();
+        let (told, saves) = std::sync::mpsc::channel();
+        store.when_session_saved(move |saved| {
+            let _ = told.send(saved);
+        });
+        let saved = saves.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(saved, !locked, "the next launch opens session.json");
+        let on_disk = std::fs::read_to_string(root.join(SESSION)).unwrap();
+        assert_eq!(on_disk == newest, locked);
+        assert_eq!(root.join(RECOVERY).exists(), locked);
+    }
+}

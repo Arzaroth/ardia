@@ -1019,7 +1019,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         }
         let finished = stopping && (!queue.dirty.any() || outcome.failed.any());
         drop(queue);
-        shared.tell_session_waiters(!outcome.failed.session);
+        shared.tell_session_waiters(!outcome.failed.session && !files.saves_beside_the_session());
         shared.saved.notify_all();
         if finished {
             return;

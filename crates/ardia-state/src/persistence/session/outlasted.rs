@@ -31,6 +31,10 @@ pub(super) fn read_problem(dir: &DataDir, problem: &PersistError) -> &'static st
 }
 
 impl SessionFiles {
+    pub(crate) fn saves_beside_the_session(&self) -> bool {
+        self.lock == SessionLock::ClearedWithAWholeSession
+    }
+
     pub(super) fn leaves_session_alone(&mut self) -> Result<bool, PersistError> {
         if self.lock == SessionLock::HeldAtLaunch {
             let whole = match self.dir.read(&self.target, Limits::SESSION.max_bytes) {
