@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use ardia_engine::{
     BrowserEngine, CastRoute, EngineBackend, EngineProfileId, EngineTabId, EngineWindowId,
     NativeView, NativeViewHandle, NativeWindow,
@@ -284,10 +286,13 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_gone_view(&self, gone: NativeViewHandle) {
-        self.gone_views.lock().push(gone.as_ptr() as usize);
+        let Some(gone_views) = self.gone_views.get() else {
+            return;
+        };
+        gone_views.borrow_mut().push(gone);
         ardia_ui::window::native_views::page_retired(gone);
         self.forget_gone_views();
-        if !self.gone_views.lock().is_empty() {
+        if !gone_views.borrow().is_empty() {
             self.mark_dirty();
         }
     }
@@ -296,16 +301,14 @@ impl AppCoordinator {
         let Some(mut side) = self.side().and_then(|side| side.try_borrow_mut().ok()) else {
             return;
         };
-        let gone = std::mem::take(&mut *self.gone_views.lock());
+        let gone = self.gone_views.get().map(RefCell::take).unwrap_or_default();
         if gone.is_empty() {
             return;
         }
         let views = &mut *side;
         let held: Vec<NativeView> = [&mut views.views, &mut views.devtools]
             .into_iter()
-            .flat_map(|views| {
-                views.extract_if(|_, view| gone.contains(&(view.handle().as_ptr() as usize)))
-            })
+            .flat_map(|views| views.extract_if(|_, view| gone.contains(&view.handle())))
             .map(|(_, view)| view)
             .collect();
         drop(side);
@@ -331,7 +334,7 @@ impl AppCoordinator {
             .views
             .get(&tab)
             .map(NativeView::handle)?;
-        let gone = self.gone_views.lock().contains(&(held.as_ptr() as usize));
+        let gone = self.gone_views.get()?.borrow().contains(&held);
         (!gone).then_some(held)
     }
 
