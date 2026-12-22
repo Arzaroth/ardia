@@ -197,6 +197,7 @@ class PageImageFetchTest {
             "301 Moved Permanently\r\nCache-Control: no-store",
             "302 Found",
             "302 Found\r\nCache-Control: no-cache",
+            "302 Found\r\nCache-Control: max-age=600",
             "307 Temporary Redirect",
         )
         for (status in redirects) {
@@ -217,6 +218,21 @@ class PageImageFetchTest {
             } finally {
                 folder.deleteRecursively()
             }
+        }
+    }
+
+    @Test
+    fun aRedirectWithALifetimeLoadsAgainWithoutAsking() {
+        val folder = Files.createTempDirectory("icons").toFile()
+        try {
+            Cache(folder, 1L shl 20).use { cache ->
+                web.redirect("icons.example/a.png", "//cdn.example/a.png", "302 Found\r\nCache-Control: max-age=600")
+                web.serve("cdn.example/a.png", icon)
+                repeat(2) { assertArrayEquals(icon, (answer("http://icons.example/a.png", cache) as FaviconAnswer.Found).bytes) }
+                assertEquals(listOf("icons.example/a.png", "cdn.example/a.png"), web.requested.toList())
+            }
+        } finally {
+            folder.deleteRecursively()
         }
     }
 
