@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Card</title>
+<style>
+  body { margin: 0; background: #fff6e6; color: #1c1c1f; font: 600 18px system-ui, sans-serif; }
+  form { position: absolute; left: 60px; top: 250px; width: 420px; display: grid; gap: 8px; }
+  input, button { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid #b0966a; }
+</style>
+<form action="/saved" method="get">
+  <input name="ccname" autocomplete="cc-name" placeholder="Name on card" autofocus>
+  <input name="ccnumber" autocomplete="cc-number" placeholder="Card number">
+  <input name="ccexp" autocomplete="cc-exp" placeholder="MM/YY">
+  <button>Send</button>
+</form>

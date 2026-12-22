@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Address</title>
+<style>
+  body { margin: 0; background: #fff6e6; color: #1c1c1f; font: 600 18px system-ui, sans-serif; }
+  form { position: absolute; left: 60px; top: 250px; width: 420px; display: grid; gap: 8px; }
+  input, button { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid #b0966a; }
+</style>
+<form action="/saved" method="get">
+  <input name="name" autocomplete="name" placeholder="Full name" autofocus>
+  <input name="street" autocomplete="address-line1" placeholder="Street address">
+  <input name="city" autocomplete="address-level2" placeholder="City">
+  <input name="state" autocomplete="address-level1" placeholder="State">
+  <input name="zip" autocomplete="postal-code" placeholder="ZIP code">
+  <input name="country" autocomplete="country" placeholder="Country">
+  <input name="email" autocomplete="email" placeholder="Email">
+  <button>Send</button>
+</form>
