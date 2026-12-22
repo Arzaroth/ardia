@@ -116,6 +116,16 @@ const ALONE = {
     },
     gives: [[{ field: true, count: 1 }, "\u0130here away"], { field: true, count: 1 }, "\u0130here here"],
   },
+  "a Greek word matches in either case, whatever its last letter looks like": {
+    html: `<textarea id="a">\u03bf\u03c2 \u039f\u03a3</textarea>`,
+    run({ call }) {
+      const a = document.getElementById("a");
+      a.focus();
+      const one = [call("replace", "\u039f\u03a3", "x", false), a.value];
+      return [one, call("replace", "\u03bf\u03c2", "x", true), a.value];
+    },
+    gives: [[{ field: true, count: 1 }, "x \u039f\u03a3"], { field: true, count: 1 }, "x x"],
+  },
   "a field that became read-only is left alone": {
     html: `<textarea id="a">${TEXT}</textarea>`,
     run({ call, blur }) {

@@ -228,6 +228,12 @@ fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
         }
     });
     assert_eq!(typed, ["find away"], "only the newest text is searched");
+    let retyped = while_the_page_is_slow(&|| {
+        for query in ["a", "ab", "a"] {
+            search(host, &tab, query, false);
+        }
+    });
+    assert_eq!(retyped, ["find a"], "going back to a text searches it once");
     let stepped = while_the_page_is_slow(&|| {
         search(host, &tab, "away", true);
         for forward in [true, false] {

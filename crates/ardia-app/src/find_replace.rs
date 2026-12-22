@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use ardia_state::{Action, TabId};
+use ardia_telemetry::counts::counting_in;
 use ardia_ui::host::ReplaceNote;
 use ardia_ui::host_data::HostTopics;
 use futures::FutureExt;
@@ -33,7 +34,7 @@ enum FindWork {
 #[derive(Default)]
 pub(crate) struct FindField {
     world: Option<i64>,
-    work: VecDeque<FindWork>,
+    work: VecDeque<crate::counted::Counted<FindWork>>,
     working: bool,
 }
 
@@ -68,7 +69,7 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             let field = &mut bridge.runtime_mut(tab).find_field;
-            field.work.push_back(work);
+            field.work.push_back(crate::counted::Counted::new(work));
             if std::mem::replace(&mut field.working, true) {
                 return;
             }
@@ -93,24 +94,21 @@ impl AppCoordinator {
             field.working = work.is_some();
             work?
         };
-        Some(match work {
-            FindWork::Search { query, forward } => self.run_search(tab, query, forward),
-            FindWork::Replace {
-                query,
-                replacement,
-                all,
-            } => self.run_replace(tab, query, replacement, all),
-            FindWork::Forget => {
-                let known = self.bridge.lock().runtime(tab).find_field.world;
-                match known {
-                    Some(_) => self
-                        .call_find_page(tab, "forget", REMEMBER_DEADLINE)
-                        .map(|_| ())
-                        .boxed_local(),
-                    None => futures::future::ready(()).boxed_local(),
-                }
-            }
-        })
+        Some(work.run(|work| {
+            let running = match work {
+                FindWork::Search { query, forward } => self.run_search(tab, query, forward),
+                FindWork::Replace {
+                    query,
+                    replacement,
+                    all,
+                } => self.run_replace(tab, query, replacement, all),
+                FindWork::Forget => self
+                    .call_find_page(tab, "forget", REMEMBER_DEADLINE)
+                    .map(|_| ())
+                    .boxed_local(),
+            };
+            counting_in(crate::counted::token(), running).boxed_local()
+        }))
     }
 
     fn call_find_page(
@@ -144,15 +142,19 @@ impl AppCoordinator {
     }
 
     fn search_wanted(&self, tab: &TabId, query: &str) -> bool {
-        let closed_since = self
+        let superseded = self
             .bridge
             .lock()
             .runtime(tab)
             .find_field
             .work
             .iter()
-            .any(|work| matches!(work, FindWork::Forget));
-        !closed_since
+            .any(|newer| match newer.get() {
+                FindWork::Search { query: newer, .. } => newer != query,
+                FindWork::Replace { .. } => false,
+                FindWork::Forget => true,
+            });
+        !superseded
             && self.store.read(|state| {
                 state
                     .tab(tab.as_str())

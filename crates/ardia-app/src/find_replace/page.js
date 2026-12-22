@@ -30,7 +30,7 @@
   };
   const remember = () => !!field();
   const forget = () => delete globalThis[KEPT];
-  const fold = (text) => Array.from(text, (c) => (c.toLowerCase().length === c.length ? c.toLowerCase() : c)).join("");
+  const fold = (text) => Array.from(text, (c) => (c.toLowerCase().length === c.length ? c.toLowerCase() : c)).join("").replaceAll("\u03c2", "\u03c3");
   const replace = (query, replacement, all) => {
     const el = field();
     const done = (found, count) => ({ field: found, count });
