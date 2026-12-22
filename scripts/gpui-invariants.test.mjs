@@ -2106,6 +2106,15 @@ test("an explicit favicon clear cannot restore the last badge from pin or page h
   assert.match(icons, /if tab\.favicon_cleared\(\)\s*\{\s*return favicon;/);
 });
 
+test("page scroll bars are set before the first window or page opens", () => {
+  const fn = rustFns(maskLiterals(production(read(`${app}/reconcile.rs`)))).find(({ name }) => name === "reconcile_in");
+  assert.ok(fn, "reconcile_in");
+  const applied = fn.body.indexOf("self.apply_page_scroll_bars(");
+  const opens = fn.body.indexOf("self.open_new_windows(");
+  assert.ok(applied >= 0 && opens >= 0, "reconcile_in sets the scroll bars and opens windows");
+  assert.ok(applied < opens, "a page drawn before the setting applies flashes the classic scroll bar at launch");
+});
+
 test("tab switch echoes and side effects cannot force a second reconcile", () => {
   const body = (path, name) => {
     const fn = rustFns(maskLiterals(production(read(`${app}/${path}.rs`)))).find((item) => item.name === name);
@@ -5958,4 +5967,12 @@ test("nothing between the engine and the first window waits for the control pipe
   assert.match(visible, /manager\.hold_until_launch_is_saved\(\);[\s\S]*\.replace\(Arc::clone\(&manager\)\)/, "no plugin can start before the launch is saved, however early the app reaches the manager (#13770)");
   assert.match(start, /if spawned\.is_err\(\) \{\s*waiting\.release_launch\(\);/, "a start thread that never ran doesn't keep plugins waiting");
   assert.match(plugins.split("fn begin_launch(")[1]?.split("\n}\n")[0] ?? "", /if !manager\.save_launch\(&launch\) \{\s*return false;/);
+});
+
+test("the content blocker's state read asks uBlock for its version and never opens a file", () => {
+  const blocker = "crates/ardia-app/src/content_blocker";
+  for (const [path, name] of [["mod.rs", "read_content_blocker"], ["launch.rs", "read_content_blocker_at_launch"], ["launch.rs", "publish_launch_read_timed_out"]]) {
+    assert.doesNotMatch(functionBody(read(`${blocker}/${path}`), name), /\bfs::|File::open|manifest\.json|bundled_version/, `${name} runs on the main thread`);
+  }
+  assert.match(read(`${blocker}/scripts.rs`), /pub const STATE: &str = [\s\S]*?chrome\.runtime\.getManifest\(\)[\s\S]*?version: versionName \|\| version/);
 });
