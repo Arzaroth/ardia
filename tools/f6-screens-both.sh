@@ -3,7 +3,7 @@ set -uo pipefail
 usage="usage: f6-screens-both.sh NEW_FRAMEWORK [VERSION]   (runs on the test Mac, from a folder holding scripts/ and tools/)"
 new="${1:?$usage}"
 version="${2:-0.2.53-nightly.5}"
-[ -f "$new/Chromium Framework" ] || [ -L "$new/Chromium Framework" ] || { echo "no framework at $new"; exit 64; }
+[ "$new" = none ] || [ -f "$new/Chromium Framework" ] || [ -L "$new/Chromium Framework" ] || { echo "no framework at $new"; exit 64; }
 . scripts/lib/launchservices.sh
 marker=$(mktemp "$HOME/.f6m-XXXXXX")
 work=$(mktemp -d "$HOME/.f6a-XXXXXX")
@@ -29,6 +29,10 @@ ditto "$work/mount/Ardia.app" "$app"
 hdiutil detach -quiet "$work/mount"
 codesign --force --sign - --entitlements crates/ardia-app/resources/Ardia.entitlements "$app" 2>&1 | tail -1
 status=0
+if [ "$new" = none ]; then
+  node tools/f6-screens.mjs "$app"
+  exit
+fi
 for turn in 1 2; do
   echo "== before, turn $turn, load $(sysctl -n vm.loadavg)"
   node tools/f6-screens.mjs "$app" || status=1

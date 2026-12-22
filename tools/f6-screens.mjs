@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +21,8 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const page = `http://127.0.0.1:${server.address().port}/`;
 
 const executable = execFileSync("defaults", ["read", join(app, "Contents/Info"), "CFBundleExecutable"], { encoding: "utf8" }).trim();
-const log = openSync(process.env.F6_LOG ?? "/dev/null", "w");
+const logPath = process.env.F6_LOG ?? join(data, "f6-app.log");
+const log = openSync(logPath, "w");
 const child = spawn(join(app, "Contents/MacOS", executable), ["--background", "--data-dir", data], {
   stdio: ["ignore", log, log],
   env: { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: data, ARDIA_REMOTE_DEBUGGING_PORT: String(port), ...(framework ? { ARDIACORE_FRAMEWORK: framework } : {}) },
@@ -122,6 +123,9 @@ child.kill("SIGTERM");
 for (let i = 0; i < 80 && exited === null; i += 1) await wait(100);
 if (exited === null) child.kill("SIGKILL");
 await wait(500);
+const lines = readFileSync(logPath, "utf8").split("\n");
+console.log(lines.find((line) => line.includes("Chromium from"))?.replace(/^.*Chromium from/, "engine:") ?? "engine: not named in the log");
+if (failed) console.log(lines.slice(-25).join("\n"));
 rmSync(data, { recursive: true, force: true });
 console.log(`app ended: ${exited}`);
 server.close();
