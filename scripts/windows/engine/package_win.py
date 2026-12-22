@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -269,20 +270,19 @@ def main():
     final = args.zip
     final_dir = os.path.dirname(os.path.abspath(final))
     os.makedirs(final_dir, exist_ok=True)
-    tmp = os.path.join(final_dir, f'.{os.path.basename(final)}.tmp.zip')
-    if os.path.exists(tmp):
-        os.remove(tmp)
     for line in with_built_case(args.config, out_dir):
         print(f'archive config: {line}')
+    stage_dir = tempfile.mkdtemp(prefix='.ardia-zip-', dir=final_dir)
+    stage = os.path.join(stage_dir, 'chrome-win.zip')
     try:
         p = subprocess.run([sys.executable, os.path.join(args.src, 'chrome/tools/build/make_zip.py'), out_dir,
-                            args.config, tmp], capture_output=True, text=True)
+                            args.config, stage], capture_output=True, text=True)
         with open(os.path.join(args.work, 'make_zip.log'), 'w') as f:
             f.write(p.stdout + p.stderr)
         if p.returncode:
             sys.exit(f'make_zip.py failed:\n{p.stdout}{p.stderr}')
         not_built = [l.split('warning: ', 1)[1].split(' not found', 1)[0] for l in p.stderr.splitlines() if 'warning:' in l]
-        with zipfile.ZipFile(tmp) as z:
+        with zipfile.ZipFile(stage) as z:
             in_zip = {n.split('/', 1)[1].lower() for n in z.namelist() if '/' in n}
         deps = runtime_deps(args.runtime_deps)
         outside = [d for d in deps if d.startswith('../')]
@@ -312,16 +312,14 @@ def main():
         zip_name = os.path.basename(final)
         emulated = ('\nOn Windows on ARM this x64 build runs under emulation; use the arm64 zip there.'
                     if args.cpu == 'x64' else '')
-        with zipfile.ZipFile(tmp, 'a', compression=zipfile.ZIP_DEFLATED) as z:
+        with zipfile.ZipFile(stage, 'a', compression=zipfile.ZIP_DEFLATED) as z:
             z.writestr('chrome-win/RUN.txt', RUN_TXT.format(
                 cpu=args.cpu, chromium=args.chromium, helium=args.helium, zip_name=zip_name, emulated=emulated,
                 host={'Darwin': 'macOS'}.get(platform.system(), platform.system()),
                 date=datetime.date.today().isoformat()).replace('\n', '\r\n'))
-        os.replace(tmp, final)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
+        os.replace(stage, final)
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
     with zipfile.ZipFile(final) as z:
         infos = z.infolist()
     print(f'{final}: {len(infos)} files, {sum(i.file_size for i in infos) / 1e6:.0f} MB unpacked, '

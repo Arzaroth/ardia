@@ -356,18 +356,23 @@ test("pack-symbols --match-only and --pack-only produce the same archive and UUI
   const split = makeApp("split-app", APP_UUID, APP_UUID);
   const bundles = join(work, "split.bundles");
   const uuidsPart = join(work, "split.uuids.part");
+  const uuidsPartBad = join(work, "split-bad.uuids.part");
   const uuids = join(work, "split.uuids.txt");
   const archive = join(work, "split-symbols.tar.xz");
   const matched = run(packSymbols, ["--app", "--match-only", bundles, split.app, split.dsyms, uuidsPart]);
   assert.equal(matched.status, 0, matched.stderr);
   assert.equal(existsSync(uuids), false);
-  const packed = run(packSymbols, ["--pack-only", bundles, split.dsyms, archive, uuidsPart, uuids]);
+  cpSync(uuidsPart, uuidsPartBad);
+  const bad = run(packSymbols, ["--pack-only", join(work, "missing.bundles"), split.dsyms, join(work, "bad.tar.xz"), uuidsPartBad, join(work, "bad.txt")]);
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /no bundles list at/);
+  const packed = spawnSync(packSymbols, ["--pack-only", "split.bundles", split.dsyms, archive, uuidsPart, uuids], { encoding: "utf8", env, cwd: work });
   assert.equal(packed.status, 0, packed.stderr);
   assert.equal(readFileSync(uuids, "utf8"), `${APP_UUID}\tarm64\t${APP_DWARF}\n`);
   const members = execFileSync("tar", ["-tJf", archive], { encoding: "utf8" }).trimEnd().split("\n");
   assert.ok(members.includes(APP_DWARF), members.join("\n"));
-  const bad = run(packSymbols, ["--pack-only", join(work, "missing.bundles"), split.dsyms, join(work, "bad.tar.xz"), uuidsPart, join(work, "bad.txt")]);
-  assert.notEqual(bad.status, 0);
+  assert.ok(members.every((m) => m.split("/")[0] === "Ardia.app.dSYM"), members.join("\n"));
+  assert.ok(!members.some((m) => m.includes("Sparkle.framework.dSYM")), members.join("\n"));
 });
 
 test("the release names the symbolicate script looks for are the ones publish-engine.sh uploads", () => {

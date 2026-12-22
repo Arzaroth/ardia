@@ -666,7 +666,9 @@ class GnDefinesTest(unittest.TestCase):
             self.assertEqual(stamp_result.returncode, 0, stamp_result.stdout + stamp_result.stderr)
         with open(os.path.join(src, 'chrome/tools/build/make_zip.py'), 'w', encoding='utf-8') as f:
             f.write(
-                'import sys, zipfile\n'
+                'import os, sys, zipfile\n'
+                'if os.path.basename(sys.argv[3]) != "chrome-win.zip":\n'
+                '    sys.exit(f"make_zip.py: unexpected basename {sys.argv[3]}")\n'
                 'with zipfile.ZipFile(sys.argv[3], "w") as z:\n'
                 '    z.writestr("chrome-win/chrome.exe", b"MZ-exe")\n'
                 '    z.writestr("chrome-win/chrome.dll", b"MZ-dll")\n'
@@ -1093,6 +1095,8 @@ class GnDefinesTest(unittest.TestCase):
                 f.write(
                     'import os, sys, zipfile\n'
                     'out_dir, _, stage = sys.argv[1], sys.argv[2], sys.argv[3]\n'
+                    'if os.path.basename(stage) != "chrome-win.zip":\n'
+                    '    sys.exit(f"make_zip.py: unexpected basename {stage}")\n'
                     'if os.environ.get("STUB_MAKE_ZIP_FAIL"):\n'
                     '    with open(stage, "wb") as f:\n'
                     '        f.write(b"partial")\n'
@@ -1163,12 +1167,13 @@ class GnDefinesTest(unittest.TestCase):
             })
             self.assertNotEqual(pkg_fail.returncode, 0)
             self.assertFalse(os.path.exists(os.path.join(cb, 'package')))
-            self.assertEqual([n for n in os.listdir(pkg_dir) if n.endswith('.tmp.zip')], [])
+            self.assertEqual([n for n in os.listdir(pkg_dir) if n.startswith('.ardia-zip-')], [])
 
             pkg_ok = run_locked('06-package.sh', {'PACKAGE_DIR': pkg_dir, 'PACKAGE_WORK': pkg_work})
             self.assertEqual(pkg_ok.returncode, 0, pkg_ok.stdout + pkg_ok.stderr)
             self.assertFalse(os.path.exists(os.path.join(cb, 'package')))
             self.assertFalse(os.path.exists(os.path.join(pkg_work, 'chrome-win.zip')))
+            self.assertEqual([n for n in os.listdir(pkg_dir) if n.startswith('.ardia-zip-')], [])
             self.assertTrue(os.path.isfile(os.path.join(pkg_work, 'missing-runtime-deps.txt')))
             final_zip = os.path.join(pkg_dir, 'ardia-chromium-win-x64.zip')
             with zipfile.ZipFile(final_zip) as z:

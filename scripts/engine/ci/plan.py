@@ -135,23 +135,24 @@ def release_available(name, head_key, locked):
     return True
 
 
-def earlier_in_flight_run():
+def earlier_in_flight_runs():
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
     repo = os.environ.get("GITHUB_REPOSITORY") or ""
     run_id_raw = os.environ.get("GITHUB_RUN_ID") or ""
     if not token or not repo or not run_id_raw.isdigit():
-        return None
+        return [], ""
     current_id = int(run_id_raw)
     result = subprocess.run(
         ["gh", "api", f"repos/{repo}/actions/workflows/engine-ci.yml/runs?event=push&branch=main&per_page=30"],
         capture_output=True, text=True,
     )
     if result.returncode != 0 or not result.stdout:
-        return None
+        return [], repo
     try:
         runs = json.loads(result.stdout).get("workflow_runs") or []
     except (ValueError, AttributeError):
-        return None
+        return [], repo
+    active = []
     for run in runs:
         if not isinstance(run, dict):
             continue
@@ -164,7 +165,52 @@ def earlier_in_flight_run():
             and run.get("head_branch") == "main"
             and run.get("status") in IN_FLIGHT_STATUSES
         ):
+            active.append(run)
+    return active, repo
+
+
+def run_jobs(repo, run_id):
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0 or not result.stdout:
+        return None
+    try:
+        jobs = json.loads(result.stdout).get("jobs")
+    except (ValueError, AttributeError):
+        return None
+    return jobs if isinstance(jobs, list) else None
+
+
+def platform_job_name(name):
+    return f"main-tree ({name})" if name in TREE_PLATFORMS else f"main-mac ({name})"
+
+
+def covering_in_flight_run(name, platform, head_key, active_runs, repo, jobs_cache, key_cache):
+    job_name = platform_job_name(name)
+    for run in active_runs:
+        run_sha = run.get("head_sha") or ""
+        if not re.fullmatch(r"[0-9a-f]{40}", run_sha):
+            continue
+        cache_key = (platform, run_sha)
+        if cache_key not in key_cache:
+            key_cache[cache_key] = key(platform, run_sha)
+        if key_cache[cache_key] != head_key:
+            continue
+        run_id = run["id"]
+        if run_id not in jobs_cache:
+            jobs_cache[run_id] = run_jobs(repo, run_id)
+        jobs = jobs_cache[run_id]
+        if jobs is None:
+            continue
+        if not jobs and run.get("status") == "queued":
             return run_id
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            if job.get("name") in ("plan", job_name) and job.get("status") in IN_FLIGHT_STATUSES:
+                return run_id
     return None
 
 
@@ -178,18 +224,26 @@ def wanted_platforms(pr, base, head, gens, only="", check_releases=False, before
         and bool(re.fullmatch(r"[0-9a-f]{40}", before))
         and before != "0" * 40
     )
-    before_keys = {}
-    in_flight_checked = False
-    earlier_run = None
+    key_cache = {}
+    runs_checked = False
+    active_runs = []
+    repo = ""
+    jobs_cache = {}
     for name, platform in PLATFORMS:
         if only and name != only:
             continue
         if pr and name not in PR_PLATFORMS:
             wanted[name] = False
             continue
-        head_key = key(platform, head)
+        head_cache_key = (platform, head)
+        if head_cache_key not in key_cache:
+            key_cache[head_cache_key] = key(platform, head)
+        head_key = key_cache[head_cache_key]
         if pr:
-            base_key = key(platform, base)
+            base_cache_key = (platform, base)
+            if base_cache_key not in key_cache:
+                key_cache[base_cache_key] = key(platform, base)
+            base_key = key_cache[base_cache_key]
             if head_key is None and base_key is not None:
                 sys.exit(f"plan: the {platform} engine key of {head} can't be computed (engine/engine-key.sh)")
             wanted[name] = head_key is not None and base_key != head_key and not published(name, head_key)
@@ -203,12 +257,14 @@ def wanted_platforms(pr, base, head, gens, only="", check_releases=False, before
             if wanted[name] and check_releases:
                 wanted[name] = not release_available(name, head_key, bool(only))
             if wanted[name] and can_dedup:
-                if platform not in before_keys:
-                    before_keys[platform] = key(platform, before)
-                if before_keys[platform] == head_key:
-                    if not in_flight_checked:
-                        earlier_run = earlier_in_flight_run()
-                        in_flight_checked = True
+                before_cache_key = (platform, before)
+                if before_cache_key not in key_cache:
+                    key_cache[before_cache_key] = key(platform, before)
+                if key_cache[before_cache_key] == head_key:
+                    if not runs_checked:
+                        active_runs, repo = earlier_in_flight_runs()
+                        runs_checked = True
+                    earlier_run = covering_in_flight_run(name, platform, head_key, active_runs, repo, jobs_cache, key_cache)
                     if earlier_run is not None:
                         wanted[name] = False
                         print(f"plan: omitting {name} (key unchanged since {before[:12]}; run {earlier_run} in flight)", file=sys.stderr)

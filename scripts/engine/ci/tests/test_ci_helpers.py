@@ -25,7 +25,7 @@ KEY = "k" * 40
 
 
 def run(*args, env=None, check=True):
-    return subprocess.run([sys.executable, "-I", *map(str, args)], capture_output=True, text=True,
+    return subprocess.run([sys.executable, "-IB", *map(str, args)], capture_output=True, text=True,
                           env=dict(os.environ, **(env or {})), check=check)
 
 
@@ -1679,8 +1679,12 @@ git -C "$(dirname "$0")/.." show "$rev:keys/$plat"
         write(repo / "scripts/windows/engine/prebuilt.json", '{"key":""}')
         write(repo / "keys/macos", "1" * 40 + "\n")
         write(repo / "keys/linux", "2" * 40 + "\n")
-        write(repo / "keys/win", "3" * 40 + "\n")
+        write(repo / "keys/win", "9" * 40 + "\n")
         git("branch", "-M", "main")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "older-win-key")
+        older_sha = git("rev-parse", "HEAD")
+        write(repo / "keys/win", "3" * 40 + "\n")
         git("add", "-A")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "before")
         before_sha = git("rev-parse", "HEAD")
@@ -1692,30 +1696,74 @@ git -C "$(dirname "$0")/.." show "$rev:keys/$plat"
 case "$1 $2" in
   'api -i') printf 'HTTP/2 404 Not Found\\r\\n\\r\\n{{}}' ;;
   'api repos/o/r/actions/workflows/engine-ci.yml/runs'*) cat "{self.tmp}/runs.json" ;;
+  'api repos/o/r/actions/runs/'*)
+    rid="${{2#repos/o/r/actions/runs/}}"
+    rid="${{rid%%/jobs*}}"
+    cat "{self.tmp}/jobs-$rid.json"
+    ;;
   *) exit 9 ;;
 esac
 """, 0o755)
         base_env = dict(PATH=f"{self.tmp}/bin:{os.environ['PATH']}", GITHUB_REPOSITORY="o/r",
                         GITHUB_REF="refs/heads/main", GH_TOKEN="fixture", GITHUB_RUN_ID="200")
-        for status in ("in_progress", "queued"):
-            write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
-                {"id": 200, "status": "in_progress", "event": "push", "head_branch": "main"},
-                {"id": 150, "status": status, "event": "push", "head_branch": "main"},
-            ]}))
-            out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", before_sha, env=base_env).stdout
-            parsed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-            self.assertEqual(json.loads(parsed["tree"]), ["linux-x64", "linux-arm64"], status)
-            self.assertEqual(json.loads(parsed["macrunner"]), [], status)
+        write(self.tmp / "jobs-150.json", json.dumps({"jobs": [
+            {"name": "plan", "status": "completed", "conclusion": "success"},
+            {"name": "main-tree (win-x64)", "status": "in_progress"},
+            {"name": "main-mac (mac-arm64)", "status": "in_progress"},
+            {"name": "main-mac (win-arm64)", "status": "queued"},
+            {"name": "main-mac (mac-x64)", "status": "waiting"},
+        ]}))
         write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
-            {"id": 150, "status": "completed", "conclusion": "failure", "event": "push", "head_branch": "main"},
-            {"id": 250, "status": "in_progress", "event": "push", "head_branch": "main"},
+            {"id": 200, "status": "in_progress", "event": "push", "head_branch": "main", "head_sha": git("rev-parse", "HEAD")},
+            {"id": 150, "status": "in_progress", "event": "push", "head_branch": "main", "head_sha": before_sha},
+        ]}))
+        out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", before_sha, env=base_env).stdout
+        parsed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        self.assertEqual(json.loads(parsed["tree"]), ["linux-x64", "linux-arm64"])
+        self.assertEqual(json.loads(parsed["macrunner"]), [])
+
+        write(self.tmp / "jobs-150.json", json.dumps({"jobs": [{"name": "plan", "status": "queued"}]}))
+        write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
+            {"id": 150, "status": "queued", "event": "push", "head_branch": "main", "head_sha": before_sha},
+        ]}))
+        out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", before_sha, env=base_env).stdout
+        parsed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        self.assertEqual(json.loads(parsed["tree"]), ["linux-x64", "linux-arm64"])
+        self.assertEqual(json.loads(parsed["macrunner"]), [])
+
+        write(self.tmp / "jobs-150.json", json.dumps({"jobs": [
+            {"name": "plan", "status": "completed", "conclusion": "success"},
+            {"name": "main-tree (win-x64)", "status": "completed", "conclusion": "failure"},
+            {"name": "main-mac (mac-arm64)", "status": "in_progress"},
+            {"name": "main-mac (win-arm64)", "status": "completed", "conclusion": "cancelled"},
+            {"name": "main-mac (mac-x64)", "status": "in_progress"},
+        ]}))
+        write(self.tmp / "jobs-140.json", json.dumps({"jobs": [
+            {"name": "plan", "status": "completed", "conclusion": "success"},
+            {"name": "main-tree (win-x64)", "status": "in_progress"},
+            {"name": "main-mac (win-arm64)", "status": "in_progress"},
+        ]}))
+        write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
+            {"id": 150, "status": "in_progress", "event": "push", "head_branch": "main", "head_sha": before_sha},
+            {"id": 140, "status": "in_progress", "event": "push", "head_branch": "main", "head_sha": older_sha},
+        ]}))
+        out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", before_sha, env=base_env).stdout
+        parsed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        self.assertEqual(json.loads(parsed["tree"]), ["linux-x64", "win-x64", "linux-arm64"])
+        self.assertEqual(json.loads(parsed["macrunner"]), ["win-arm64"])
+
+        write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
+            {"id": 150, "status": "completed", "conclusion": "failure", "event": "push", "head_branch": "main", "head_sha": before_sha},
+            {"id": 250, "status": "in_progress", "event": "push", "head_branch": "main", "head_sha": before_sha},
         ]}))
         out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", before_sha, env=base_env).stdout
         parsed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         self.assertEqual(json.loads(parsed["tree"]), ["linux-x64", "win-x64", "linux-arm64"])
         self.assertEqual(json.loads(parsed["macrunner"]), ["mac-arm64", "win-arm64", "mac-x64"])
+
+        write(self.tmp / "jobs-150.json", json.dumps({"jobs": [{"name": "plan", "status": "in_progress"}]}))
         write(self.tmp / "runs.json", json.dumps({"workflow_runs": [
-            {"id": 150, "status": "in_progress", "event": "push", "head_branch": "main"},
+            {"id": 150, "status": "in_progress", "event": "push", "head_branch": "main", "head_sha": before_sha},
         ]}))
         for bad_before in ("", "0" * 40, "f" * 40):
             out = run(repo / "scripts/engine/ci/plan.py", "--event", "push", "--before", bad_before, env=base_env).stdout

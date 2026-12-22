@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: scripts/lib/pack-symbols.sh [--app] [--match-only <bundles file>] <Chromium Framework.framework | Ardia.app> <dSYM dir> <symbols archive> <uuids file> | scripts/lib/pack-symbols.sh --pack-only <bundles file> <dSYM dir> <symbols archive> <uuids part> <uuids file>"
+usage="usage: scripts/lib/pack-symbols.sh [--app] <Chromium Framework.framework | Ardia.app> <dSYM dir> <symbols archive> <uuids file> | scripts/lib/pack-symbols.sh [--app] --match-only <bundles file> <Chromium Framework.framework | Ardia.app> <dSYM dir> <uuids part> | scripts/lib/pack-symbols.sh --pack-only <bundles file> <dSYM dir> <symbols archive> <uuids part> <uuids file>"
 mode=framework
 phase=all
 bundles_file=""
@@ -17,12 +17,13 @@ die() { echo "error: $*" >&2; exit 1; }
 asset_limit=$((2 * 1024 * 1024 * 1024))
 
 pack_bundles() {
-  local dsyms_dir=$1 bundles=$2 archive_out=$3 uuids_part=$4 uuids_out=$5 size
-  (cd "$dsyms_dir" && COPYFILE_DISABLE=1 tar -cf - -T "$bundles") | xz -T0 -3 >"$archive_out"
+  local dsyms_dir=$1 bundles=$2 archive_out=$3 uuids_part=$4 uuids_out=$5 bundles_abs size
+  bundles_abs="$(cd "$(dirname "$bundles")" && pwd -P)/$(basename "$bundles")"
+  (cd "$dsyms_dir" && COPYFILE_DISABLE=1 tar -cf - -T "$bundles_abs") | xz -T0 -3 >"$archive_out"
   size="$(wc -c <"$archive_out" | tr -d ' ')"
   [ "$size" -lt "$asset_limit" ] || die "$(basename "$archive_out") is $size bytes, over GitHub's 2 GiB limit for a release asset"
   mv "$uuids_part" "$uuids_out"
-  echo "    $(wc -l <"$uuids_out" | tr -d ' ') images in $(wc -l <"$bundles" | tr -d ' ') dSYMs: $(basename "$archive_out") ($((size / 1048576)) MB), $(basename "$uuids_out")"
+  echo "    $(wc -l <"$uuids_out" | tr -d ' ') images in $(wc -l <"$bundles_abs" | tr -d ' ') dSYMs: $(basename "$archive_out") ($((size / 1048576)) MB), $(basename "$uuids_out")"
 }
 
 if [ "$phase" = pack ]; then

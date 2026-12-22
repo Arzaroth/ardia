@@ -449,16 +449,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           PLATFORM: ${{ matrix.platform }}
           GENERATION: ${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
+          PYTHONDONTWRITEBYTECODE: "1"
         run: |
           if [ "$EVENT" = push ]; then
             git fetch -q origin +refs/heads/main:refs/remotes/origin/main
             head=$(git rev-parse HEAD)
             tip=$(git rev-parse origin/main)
             if [ "$tip" != "$head" ] && ! git merge-base --is-ancestor "$tip" "$head"; then
-              tip_gen=$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" --commit "$tip" 2>/dev/null | sed -n 's/^value=//p' || true)
+              tip_gen=$(python3 -IB scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" --commit "$tip" 2>/dev/null | sed -n 's/^value=//p' || true)
               if [ "$tip_gen" = "$GENERATION" ]; then
                 git checkout -q --detach "$tip"
-                checked_gen=$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" 2>/dev/null | sed -n 's/^value=//p' || true)
+                checked_gen=$(python3 -IB scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" 2>/dev/null | sed -n 's/^value=//p' || true)
                 if [ "$checked_gen" != "$GENERATION" ]; then
                   git checkout -q --detach "$head"
                 else
@@ -467,7 +468,7 @@ jobs:
               fi
             fi
           fi
-          python3 -I scripts/engine/ci/plan.py --event push --only "$PLATFORM" >> "$GITHUB_OUTPUT"
+          python3 -IB scripts/engine/ci/plan.py --event push --only "$PLATFORM" >> "$GITHUB_OUTPUT"
       - uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
         if: steps.todo.outputs.needed == 'true'
         with:
@@ -596,16 +597,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           PLATFORM: ${{ matrix.platform }}
           GENERATION: ${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
+          PYTHONDONTWRITEBYTECODE: "1"
         run: |
           if [ "$EVENT" = push ]; then
             git fetch -q origin +refs/heads/main:refs/remotes/origin/main
             head=$(git rev-parse HEAD)
             tip=$(git rev-parse origin/main)
             if [ "$tip" != "$head" ] && ! git merge-base --is-ancestor "$tip" "$head"; then
-              tip_gen=$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" --commit "$tip" 2>/dev/null | sed -n 's/^value=//p' || true)
+              tip_gen=$(python3 -IB scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" --commit "$tip" 2>/dev/null | sed -n 's/^value=//p' || true)
               if [ "$tip_gen" = "$GENERATION" ]; then
                 git checkout -q --detach "$tip"
-                checked_gen=$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" 2>/dev/null | sed -n 's/^value=//p' || true)
+                checked_gen=$(python3 -IB scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" 2>/dev/null | sed -n 's/^value=//p' || true)
                 if [ "$checked_gen" != "$GENERATION" ]; then
                   git checkout -q --detach "$head"
                 else
@@ -614,7 +616,7 @@ jobs:
               fi
             fi
           fi
-          python3 -I scripts/engine/ci/plan.py --event push --only "$PLATFORM" >> "$GITHUB_OUTPUT"
+          python3 -IB scripts/engine/ci/plan.py --event push --only "$PLATFORM" >> "$GITHUB_OUTPUT"
       - name: zstd before any cache step, so saves and restores agree on the cache version
         if: steps.todo.outputs.needed == 'true'
         run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
