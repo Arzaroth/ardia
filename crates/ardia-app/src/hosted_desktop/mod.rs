@@ -784,21 +784,40 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_update_is_told_in_a_window() {
+    fn a_failed_update_is_told_for_ten_seconds_once_a_window_is_visible() {
         let app = held_update_app();
-        let notice = crate::windows_updates::install_failure_notice();
-        assert!(app.show_update_notice(notice.clone()));
-        let state = app.store().snapshot();
-        let window = crate::approval_notices::notice_window(&state).unwrap();
-        assert!(
+        let told = |app: &AppCoordinator| {
+            let state = app.store().snapshot();
+            let window = crate::approval_notices::notice_window(&state).unwrap();
             state
                 .window(window.as_str())
                 .unwrap()
                 .chrome
                 .toasts
                 .iter()
-                .any(|toast| toast.message == notice)
-        );
+                .find(|toast| toast.message == crate::windows_updates::install_failure_notice())
+                .cloned()
+        };
+        let tell = |app: &AppCoordinator| {
+            app.once_a_window_is_visible(|app| {
+                assert!(app.show_update_notice(crate::windows_updates::install_failure_notice()));
+            });
+        };
+        tell(&app);
+        assert!(told(&app).is_none(), "nobody can see it yet");
+        app.window_became_visible();
+        let first = told(&app).expect("it is shown with the window");
+        assert!(first.expires_at.unwrap() - first.created_at >= 10_000);
+        let window = crate::approval_notices::notice_window(&app.store().snapshot()).unwrap();
+        app.store()
+            .dispatch(ardia_state::Action::DismissToast {
+                window,
+                id: first.id,
+            })
+            .unwrap();
+        assert!(told(&app).is_none());
+        tell(&app);
+        assert!(told(&app).is_some(), "a visible window needs no waiting");
     }
 
     #[cfg(windows)]

@@ -207,9 +207,11 @@ impl DesktopUpdateDriver for WindowsDriver {
         } else {
             return;
         };
-        if !coordinator.show_update_notice(notice) {
-            log::info!("[updater] no window to tell about the failed update");
-        }
+        coordinator.once_a_window_is_visible(|coordinator| {
+            if !coordinator.show_update_notice(notice) {
+                log::info!("[updater] no window to tell about the failed update");
+            }
+        });
     }
 
     fn on_channel_switched(channel: UpdateChannel) {
