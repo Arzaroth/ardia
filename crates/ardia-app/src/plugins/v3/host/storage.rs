@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,11 +10,13 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::{PluginCtx, STOPPED, options_arg, text_arg};
-use crate::state_files::{self, Saved};
+use crate::state_files;
 
 mod budget;
+mod loaded;
 
 use budget::{check_files_budget, check_plugin_total_budget};
+use loaded::Loaded;
 
 pub const STORAGE_FOLDER: &str = "PluginStorage";
 pub const STORAGE_FILE: &str = "kv.json";
@@ -138,12 +140,6 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Default)]
-struct Loaded {
-    entries: BTreeMap<String, Value>,
-    damaged_on_disk: bool,
-}
-
 pub struct KvStore {
     root: PathBuf,
     path: PathBuf,
@@ -173,21 +169,13 @@ impl KvStore {
     }
 
     fn read(&self) -> Result<Loaded, String> {
-        let saved: Saved<BTreeMap<String, Value>> =
-            state_files::read_saved_object(&self.path, MAX_STORE_BYTES).map_err(|error| {
+        state_files::read_saved_object(&self.path, MAX_STORE_BYTES)
+            .map(Loaded::from)
+            .map_err(|error| {
                 format!(
                     "this plugin's saved data couldn't be read, so nothing was changed: {error}"
                 )
-            })?;
-        let damaged_on_disk = saved == Saved::Damaged;
-        let entries = match saved {
-            Saved::Good(entries) => entries,
-            Saved::Missing | Saved::Damaged => BTreeMap::new(),
-        };
-        Ok(Loaded {
-            entries,
-            damaged_on_disk,
-        })
+            })
     }
 
     fn with_loaded<R>(
@@ -196,8 +184,8 @@ impl KvStore {
     ) -> Result<R, String> {
         let mut held = self.loaded.lock();
         let loaded = match &mut *held {
-            Some(loaded) => loaded,
-            empty => empty.insert(self.read()?),
+            Some(loaded) if !loaded.missing_on_disk => loaded,
+            unread => unread.insert(self.read()?),
         };
         use_it(loaded)
     }
@@ -235,7 +223,9 @@ impl KvStore {
             &bytes,
             ardia_fs::durable::Options::PLAIN.private(),
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        loaded.missing_on_disk = false;
+        Ok(())
     }
 
     pub fn get(&self, key: &str) -> Result<Value, String> {
@@ -270,11 +260,13 @@ impl KvStore {
             if self.revoked.load(Ordering::Acquire) {
                 return Ok(false);
             }
-            let removed = loaded.entries.remove(key).is_some();
-            if removed {
-                self.save(loaded)?;
-            }
-            Ok(removed)
+            let Some(previous) = loaded.entries.remove(key) else {
+                return Ok(false);
+            };
+            self.save(loaded).inspect_err(|_| {
+                loaded.entries.insert(key.to_owned(), previous);
+            })?;
+            Ok(true)
         })
     }
 
@@ -847,6 +839,46 @@ mod tests {
             Ok(vec!["note".to_owned(), "other".to_owned()])
         );
         assert!(copies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn data_that_comes_back_after_a_read_found_nothing_is_never_overwritten() {
+        for a_file_in_its_place in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let (folder, away) = (data.path().join("plugin"), data.path().join("away"));
+            KvStore::new(&folder).set("note", json!("keep")).unwrap();
+            std::fs::rename(&folder, &away).unwrap();
+            if a_file_in_its_place {
+                std::fs::write(&folder, "").unwrap();
+            }
+            let store = KvStore::new(&folder);
+            assert_eq!(store.get("note"), Ok(Value::Null));
+            if a_file_in_its_place {
+                std::fs::remove_file(&folder).unwrap();
+            }
+            std::fs::rename(&away, &folder).unwrap();
+            store.set("other", json!(1)).unwrap();
+            assert_eq!(
+                KvStore::new(&folder).keys(),
+                Ok(vec!["note".to_owned(), "other".to_owned()])
+            );
+        }
+    }
+
+    #[test]
+    fn a_delete_that_fails_keeps_the_entry_for_the_next_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KvStore::new(dir.path());
+        store.set("note", json!("keep")).unwrap();
+        let refused = ardia_fs::durable::refuse_writes_to(&dir.path().join(STORAGE_FILE));
+        assert!(store.delete("note").is_err());
+        drop(refused);
+        assert_eq!(store.get("note"), Ok(json!("keep")));
+        store.set("other", json!(1)).unwrap();
+        assert_eq!(
+            KvStore::new(dir.path()).keys(),
+            Ok(vec!["note".to_owned(), "other".to_owned()])
+        );
     }
 
     #[test]
