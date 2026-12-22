@@ -2645,6 +2645,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     .when(selected, |this| {
                         this.child(
                             div()
+                                .debug_selector(|| "app-icon-check".into())
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
@@ -2657,6 +2658,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     })
                     .child(
                         div()
+                            .debug_selector(|| format!("app-icon-label:{id}"))
                             .text_size(px(crate::primitives::tokens::type_size::small()))
                             .text_color(if selected { p.text } else { p.text_secondary })
                             .truncate()

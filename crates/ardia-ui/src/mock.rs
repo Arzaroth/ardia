@@ -336,6 +336,7 @@ pub struct Staged {
     pub official_installing: Vec<String>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
+    pub current_app_icon: Option<String>,
     pub app_icon_note: Option<&'static str>,
     pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
@@ -1386,6 +1387,10 @@ impl UiHost for MockUiHost {
 
     fn app_icons(&self) -> Vec<crate::host::AppIconChoice> {
         self.staged().app_icons
+    }
+
+    fn current_app_icon(&self) -> Option<String> {
+        self.staged().current_app_icon
     }
 
     fn app_icon_note(&self) -> Option<&'static str> {
