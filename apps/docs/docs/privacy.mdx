@@ -14,13 +14,13 @@ Ardia has no accounts and no ads. Here's exactly what it sends, and what stays w
 ## The short version
 
 - Your browsing (history, tabs, bookmarks, passwords, cookies) stays on your computer. We never receive it.
-- Crash reports and usage stats are **off unless you turn them on**, and never include the sites you visit, what you type or what you search.
+- Crash reports and usage stats are **turned on when you finish setup**, unless you already made a choice. You can turn them off any time in **Settings › General › Privacy**. They never include the sites you visit, what you type or what you search.
 - Either way, Ardia sends one anonymous "opened today" count a day and checks for updates.
 - [Sync](/sync) is end-to-end encrypted and goes through a folder you choose, not through us.
 
 ## Crash reports and usage stats
 
-Ardia asks during setup whether you'd like to help. You can change your mind any time:
+Finishing setup turns these on, unless you already made a choice. You can change your mind any time:
 
 <Steps>
   <Step title="Open the setting">
@@ -113,7 +113,7 @@ A browser's job is to talk to the internet, so some of what you do reaches other
 - **Your search engine** gets your searches, and what you type into the address bar if **Suggest while typing** is on.
 - **The Chrome Web Store** handles extension installs and updates.
 - **Filter list publishers**: uBlock Origin updates its lists from the people who publish them.
-- **Google's security updates**: Ardia fetches only Chrome's security data (like revoked certificates) from Google.
+- **Google** provides security updates, such as the list of revoked certificates, whatever you choose about sharing. On Linux it also provides the part that plays protected video. On Linux, and for some languages on Windows, spell check downloads its dictionaries from Google. These requests carry no cookies.
 - **Plugins** ask first. Each one's consent sheet lists what it may do and which websites it may reach. What a plugin says its own programs send is listed under **From plugins you added** in **What's Sent**.
 
 Ardia's engine is Chromium with Google's services turned off: no Google sign-in or sync, no usage reports to Google, and no Chrome experiments.
