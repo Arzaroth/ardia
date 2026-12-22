@@ -31,6 +31,10 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
 
 ## CI
 
+- **Just before a merge**, `node scripts/agent/merge-check.mjs <head>` merges the PR into the current `main` in a scratch
+  checkout and runs the repository tests either side changed. Nothing else runs a finished PR again after `main`
+  moves, which is how two green PRs broke `main` together (#13508). It took 9 to 32 s on a hosted runner. It doesn't
+  compile Rust, so two PRs whose code clashes still need CI.
 - `checks.yml` starts only on the paths one of its jobs reads. The `which checks run` job uses a local Git diff
   against the merge commit’s first parent on PRs and the previous tip on pushes. It selects `typecheck and tests`
   for workspace packages and `repository, vouch and stale tests` (`test:root`) for `scripts/`, `engine/`, `.github/`,
@@ -315,8 +319,7 @@ prints each row with its tests.
 ## GPUI CI
 
 CI runs these checks on every PR, so running them locally before pushing is optional. When you have the
-toolchain, `scripts/gpui-checks.sh --touched fmt lint clippy test` runs them for your Rust changes, and the
-opt-in push guard records the Rust inputs and directly changed crates that Clippy and tests checked. Pass
+toolchain, `scripts/gpui-checks.sh --touched fmt lint clippy test` runs them for your Rust changes. Pass
 `--crates all` for the complete local suite.
 
 GPUI PR tests include changed crates and their workspace reverse dependents. Shared inputs such as
