@@ -258,14 +258,13 @@ pub fn zoom_room() -> (f32, f32) {
     (ZOOM_WIDTH + 2.0 * PAGE_MARGIN, bar + 2.0 * margin)
 }
 
-pub fn zoom_rect(c: &Chrome, page: Rect, sidebar_toggle: bool) -> Rect {
-    let place = popover_place(
-        c,
-        page,
-        &Popover::Zoom,
-        sidebar_toggle,
-        toolbar_button_anchor(c, &Popover::Zoom),
-    );
+pub fn zoom_rect(
+    c: &Chrome,
+    page: Rect,
+    sidebar_toggle: bool,
+    toolbar_anchor: Option<Rect>,
+) -> Rect {
+    let place = popover_place(c, page, &Popover::Zoom, sidebar_toggle, toolbar_anchor);
     let at = site_button_place(&place, ZOOM_WIDTH);
     Rect::new(
         at.left,

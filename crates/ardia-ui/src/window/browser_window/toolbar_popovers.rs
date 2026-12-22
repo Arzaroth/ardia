@@ -372,7 +372,7 @@ impl SiteLayerContext<'_> {
                     zoom_shift: self
                         .view
                         .overlay_stage
-                        .shift(&crate::window::overlay_stage::StageKey::Zoom),
+                        .shift(&crate::window::overlay_stage::StageKey::Zoom(owner.clone())),
                     toolbar_anchor: anchor,
                     open,
                 },
