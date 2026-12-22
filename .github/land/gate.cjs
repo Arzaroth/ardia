@@ -1033,7 +1033,7 @@ function gatePlan(verdict, previous) {
   if (previous) {
     const previousStatus = previous.status === "COMPLETED" ? "completed" : "in_progress";
     const previousConclusion = previous.conclusion ? previous.conclusion.toLowerCase() : null;
-    if (previousStatus === status && previousConclusion === conclusion && previous.title === title) return { action: "none", title };
+    if (previousStatus === status && previousConclusion === conclusion && previous.title === title) return { action: "none", status, title };
     if (previousStatus === "in_progress") return { action: "update", id: previous.id, status, conclusion, title };
   }
   return { action: "create", status, conclusion, title };
@@ -1192,7 +1192,7 @@ async function sweep(github, repo, core, { now = Date.now(), since = now - SWEEP
     try {
       const plan = await write(sha, numbers);
       if (plan && plan.status === "in_progress") waiting = true;
-      changed.push(sha);
+      if (!plan || plan.action !== "none") changed.push(sha);
     } catch (error) {
       failed.push(`${label}: ${error.message}`);
     }
@@ -1265,6 +1265,7 @@ function endRunAfter(ms) {
 async function serve({ github, context, core, sha = "", numbers = "", watchdog = endRunAfter, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   github = tolerateIpAllowList(github, (message) => core && core.warning(message));
   const repo = context.repo;
+  requireTarget(sha, numbers);
   const started = now();
   const everything = !sha && Boolean(eventTargets(context.eventName, context.payload).sweep);
   let failure = null;
@@ -1336,6 +1337,11 @@ function parseNumbers(text) {
   return text.split(",").map(Number);
 }
 
+function requireTarget(sha, numbers) {
+  if (sha && !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha.slice(0, 60)}" isn't a commit id`);
+  parseNumbers(numbers);
+}
+
 async function labels({ github, context }) {
   await ensureLabels(github, context.repo);
 }
@@ -1343,8 +1349,8 @@ async function labels({ github, context }) {
 async function run({ github, context, core, sha = "", numbers = "" }) {
   github = tolerateIpAllowList(github, (message) => core && core.warning(message));
   const repo = context.repo;
+  requireTarget(sha, numbers);
   if (sha) {
-    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha.slice(0, 60)}" isn't a commit id`);
     await gateHead(github, repo, sha, parseNumbers(numbers), core);
     return;
   }

@@ -702,6 +702,20 @@ test("a request that hangs ends the whole run, so a late answer can't write afte
   assert.match(hung.stdout, /::error::A Land gate pass took over 5 minutes/);
 });
 
+test("two PRs on one settled head count as nothing changed, still wait when it waits, and a bad dispatch input fails", async () => {
+  for (const [contexts, waits] of [[[conventionsNode, greenGate()], false], [[conventionsNode, runningNode, waitingGate()], true]]) {
+    const pair = [5, 6].map((number) => graphNode({ number, head: sha(7), contexts }));
+    const title = waits ? "Waiting: #5: Running: Mac / late (+1 more)" : "Ready to land";
+    for (const pull of pair) pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = contexts.map((node) => (node.name === gate.GATE ? { ...node, title } : node));
+    const github = fakeGithub({ queue: pair, sweepPages: [{ nodes: [] }], pulls: { 5: pair[0], 6: pair[1] }, search: { [sha(7)]: [5, 6] } });
+    const result = await gate.sweep(github, REPO, null, { autoMerge: false, write: (head, numbers) => gate.gateHead(github, REPO, head, numbers, null) });
+    assert.deepEqual([result, writes(github)], [{ changed: [], waiting: waits }, []]);
+  }
+  const dispatch = { repo: REPO, eventName: "workflow_dispatch", payload: {} };
+  await assert.rejects(gate.serve({ github: fakeGithub(), context: dispatch, core: null, sha: "main; echo", ...serveClock() }), /isn't a commit id/);
+  await assert.rejects(gate.serve({ github: fakeGithub(), context: dispatch, core: null, sha: sha(1), numbers: "x", ...serveClock() }), /isn't a list of PR numbers/);
+});
+
 test("a run stops at its limit while a PR still waits, and a pass that failed is tried again", async () => {
   const clock = serveClock();
   const stuck = graphNode({ number: 1, contexts: [conventionsNode, runningNode, waitingGate()] });
