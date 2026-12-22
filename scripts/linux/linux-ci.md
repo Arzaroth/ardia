@@ -357,7 +357,8 @@ summary, because its answer says nothing about the fix.
 With an engine that ties the question to the window that asked (#13521), a last launch closes Settings while a wrong password is
 being checked. The engine must answer `Denied` once and leave nothing open, also after the check has ended. If the check ends
 before Settings has closed, the step is `UNPROVEN`: it needs a check that takes a second or two, and the engine gives up on one after
-15 s. An older engine reports `SKIP`.
+15 s. The check knows such an engine by the text `dialogParent` in its
+browser file. Without it the step is `UNPROVEN` too, so an older engine, or a compiler that no longer keeps the text, shows as a warning.
 
 The release run checks the tarball (x64 and arm64) and the x64 AppImage it's about to publish, with no `--allow-lost-answer`. A
 failure stops the release, as a failed smoke does.

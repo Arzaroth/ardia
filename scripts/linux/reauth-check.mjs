@@ -35,9 +35,9 @@ export const FIX_MARKER = "Ardia reauth: couldn't hold the profile";
 export const HOLD_MS = 30_000;
 export const AFTER_CLOSE_MS = 2_000;
 export const STEPS = ["cancel", "wrong-password", "login-password", "closed-window"];
-export const OPTIONAL_STEPS = ["login-password", "closed-window"];
 export const DIALOG_PARENT_MARKER = "dialogParent";
 export const LATE_ANSWER_MS = 3_000;
+export const NOT_TIED = `UNPROVEN  closed-window: not tried, because this package's engine doesn't hold the text "${DIALOG_PARENT_MARKER}". An engine from before #13521 lacks it; if this one is newer, the check needs another text to know it by`;
 export const GAP_ISSUE = "https://github.com/ardia-browser/ardia/issues/13236";
 const WAIT_MS = 30_000;
 
@@ -91,7 +91,7 @@ export async function sawSecondDialog(secondDialog, wait) {
 }
 
 export function missingSteps(results) {
-  return STEPS.filter((step) => !results.some((line) => /^(PASS|GAP|SKIP|UNPROVEN) +(\S+):/.exec(line)?.[2] === step && (OPTIONAL_STEPS.includes(step) || !line.startsWith("SKIP"))));
+  return STEPS.filter((step) => !results.some((line) => /^(PASS|GAP|SKIP|UNPROVEN) +(\S+):/.exec(line)?.[2] === step && (step === "login-password" || !line.startsWith("SKIP"))));
 }
 
 export function engineHasFix(runtime, chunk = 1 << 24, marker = FIX_MARKER) {
@@ -145,7 +145,7 @@ export function report(results) {
   const pages = unproven.filter((line) => line.includes("#13236")).length;
   const open = [
     ...(pages ? [`> **Not proven:** the engine's last page wasn't seen closing in ${pages} step${pages === 1 ? "" : "s"}, so this run doesn't show that "${CONFIRM_TITLE}" outlives it (#13236).`, ""] : []),
-    ...(unproven.length > pages ? ["> **Not proven:** the password check ended before Settings closed, so this run doesn't show that a late result is dropped.", ""] : []),
+    ...unproven.filter((line) => !line.includes("#13236")).flatMap((line) => [`> **Not proven:** ${line.replace(/^UNPROVEN +/, "")}.`, ""]),
   ];
   const known = gaps.length ? [`> **Known bug hit, not a pass:** [#13236](${GAP_ISSUE}). The engine dropped "${CONFIRM_TITLE}" while it was open.`, ""] : [];
   return {
@@ -503,7 +503,7 @@ export async function runCheck(options, env = process.env) {
         results.push(await closeAsker(answered, window));
       });
     } else {
-      results.push("SKIP  closed-window: this engine doesn't tie the question to the window that asked (#13521)");
+      results.push(NOT_TIED);
     }
     const missing = missingSteps(results);
     if (missing.length) throw new Error(`incomplete: no result for ${missing.join(", ")}`);

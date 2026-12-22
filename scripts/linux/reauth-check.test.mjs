@@ -182,13 +182,14 @@ test("a run that skipped a step is incomplete, whatever the other steps said (#1
   const cancel = "PASS  cancel: closed";
   const wrong = "PASS  wrong-password: asked again";
   const login = "PASS  login-password: granted";
-  const closed = "SKIP  closed-window: an older engine";
+  const closed = check.NOT_TIED;
   assert.deepEqual(check.missingSteps([cancel, wrong, login, closed]), []);
   assert.deepEqual(check.missingSteps([cancel, "GAP   wrong-password: dropped", "SKIP  login-password: not set", closed]), []);
   assert.deepEqual(check.missingSteps(["GAP   cancel: dropped", login, closed]), ["wrong-password"]);
   assert.deepEqual(check.missingSteps([cancel, "SKIP  wrong-password: not run", login, closed]), ["wrong-password"]);
   assert.deepEqual(check.missingSteps([cancel, "INFO  wrong-password: mentioned", login, closed]), ["wrong-password"]);
   assert.deepEqual(check.missingSteps([cancel, wrong, login]), ["closed-window"]);
+  assert.deepEqual(check.missingSteps([cancel, wrong, login, "SKIP  closed-window: not run"]), ["closed-window"]);
   assert.deepEqual(check.missingSteps([]), ["cancel", "wrong-password", "login-password", "closed-window"]);
 });
 
@@ -310,7 +311,7 @@ test("closing the window that asked passes only with one refusal, nothing open a
   assert.throws(() => closedWindowLine({ ...seen, answers: ["Granted"] }), /answered Granted/);
   const { summary, json } = report([closedWindowLine({ ...seen, checking: false })]);
   assert.equal(json.unproven, 1);
-  assert.match(summary, /password check ended before Settings closed/);
+  assert.match(summary, /Not proven:\*\* closed-window: .* had ended before Settings closed/);
   assert.doesNotMatch(summary, /last page/);
 });
 
@@ -325,6 +326,13 @@ test("helperRunning sees only the password helper this Ardia started", () => {
 test("settingsWindowId reads the id closeX11 needs, and nothing once Settings is gone", () => {
   assert.equal(settingsWindowId('     0xc00010 "Settings": ("ardia-settings" "ardia-settings")  900x660+0+0  +190+182\n     0x1a00004 "Confirm": ("ardia" "Ardia")'), "0xc00010");
   assert.equal(settingsWindowId('     0x1a00004 "Confirm": ("ardia" "Ardia")'), null);
+});
+
+test("an engine without the text that says it has #13521 warns on every run instead of being skipped quietly", () => {
+  const { summary, annotations, json } = report([check.NOT_TIED]);
+  assert.deepEqual([json.ok, json.unproven, annotations.length], [true, 1, 1]);
+  assert.match(annotations[0], /^::warning .*dialogParent/);
+  assert.match(summary, /Not proven:\*\* closed-window: not tried/);
 });
 
 test("the engine's own question name tells whether it ties the dialog to its window (#13521)", () => {
