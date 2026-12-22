@@ -266,8 +266,10 @@ class Browser(
     }
 
     fun runAutoArchive() {
-        store.apply(TabAction.RunAutoArchive(archiveInterval()))
+        store.apply(TabAction.RunAutoArchive(archiveInterval(), tabsInUse()))
     }
+
+    fun tabsInUse(): List<String> = (nowPlaying.shelf.value.filterValues { it.playing }.keys + engine.capturing.ids).toList()
 
     fun archiveInterval(): AutoArchiveInterval = when (store.text(SettingKey.AUTO_ARCHIVE_INTERVAL)) {
         "oneHour" -> AutoArchiveInterval.ONE_HOUR

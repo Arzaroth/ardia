@@ -51,7 +51,7 @@ public final class LiveServices {
     self.web = web
     self.offersDefaultBrowser = offersDefaultBrowser
     let sync = SyncCoordinator(runtime: runtime, paths: paths, deviceName: deviceName)
-    let deckSource = LiveDeckSource(runtime: runtime, model: model)
+    let deckSource = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [weak web] in web?.tabIDsInUse ?? [] })
     let currentSpace: () -> String? = { [weak deckSource] in deckSource?.snapshot.currentSpaceId }
     let vault = LiveLoginVault(sync: sync, currentSpace: currentSpace)
     self.sync = sync

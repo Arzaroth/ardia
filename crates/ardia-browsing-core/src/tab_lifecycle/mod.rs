@@ -151,6 +151,7 @@ pub enum TabCommand {
     },
     AutoArchive {
         interval: AutoArchiveInterval,
+        in_use: Vec<String>,
         now: i64,
     },
     ForgetAll,
@@ -467,6 +468,7 @@ mod tests {
             },
             _ => TabCommand::AutoArchive {
                 interval: AutoArchiveInterval::Day,
+                in_use: lc.open.iter().take(1).map(|t| t.id.clone()).collect(),
                 now: now + 100_000_000,
             },
         }

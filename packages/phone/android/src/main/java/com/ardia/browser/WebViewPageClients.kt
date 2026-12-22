@@ -188,6 +188,7 @@ internal class WebViewPageChromeClient(private val page: WebViewPage) : WebChrom
         val engine = page.engine
         if (engine.isGranted(origin, permission, page.isPrivate)) {
             request.grant(asked)
+            engine.capturing.granted(page.id)
             return
         }
         val session = engine.privateSession
@@ -199,6 +200,7 @@ internal class WebViewPageChromeClient(private val page: WebViewPage) : WebChrom
                 if (answer == PageRequest.Answer.Accepted && web != null && page.webViewOrNull === web) {
                     engine.grant(origin, originHost(origin), permission, page.isPrivate, session)
                     request.grant(asked)
+                    engine.capturing.granted(page.id)
                 } else {
                     request.deny()
                 }

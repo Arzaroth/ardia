@@ -91,6 +91,7 @@ public final class WebTab: NSObject {
 
   public var id: String { state.tabID }
   public var isPrivate: Bool { state.isPrivate }
+  var isCapturing: Bool { webView.map { $0.cameraCaptureState != .none || $0.microphoneCaptureState != .none } ?? false }
 
   public func makeLive() {
     lastShown = .now
