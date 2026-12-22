@@ -306,6 +306,12 @@ test("the plugin history gains one row and keeps the file's layout", () => {
   assert.throws(() => historyWith(JSON.stringify(JSON.parse(text)), pin, "9.9.9-nightly.1"), /isn't laid out/);
 });
 
+test("release.yml still names its runs the way this command finds them", () => {
+  const name = /^run-name: (.*)$/m.exec(repoFile(".github/workflows/release.yml"))[1];
+  assert.ok(name.includes("inputs.dry_run && 'macOS release dry run'"), name);
+  assert.ok(name.includes("format('Publish macOS release {0}', inputs.version)"), name);
+});
+
 test("release.yml's plan step is read whole, still parses, and still says the words this command sorts by", () => {
   const script = planScript(repoFile(".github/workflows/release.yml"));
   assert.match(script, /^set -euo pipefail\n/);
