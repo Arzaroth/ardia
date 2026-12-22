@@ -240,16 +240,20 @@ pub fn change_open_at_login(on: bool, told: impl FnOnce() + Send + 'static) {
     } else {
         LoginItem::NotRegistered
     };
-    LOGIN_CHANGES.ask(
-        on,
-        LOGIN_ITEM.expect(expected),
-        told,
-        |on, generation| {
+    if !LOGIN_CHANGES.ask(on, LOGIN_ITEM.expect(expected), told) {
+        return;
+    }
+    let started = crate::counted::thread_under("ardia-login-item", crate::counted::token(), || {
+        LOGIN_CHANGES.work(|on, generation| {
             set_open_at_login(on);
             LOGIN_ITEM.store_if_current(login_item(), generation);
-        },
-        |job| crate::counted::thread_under("ardia-login-item", crate::counted::token(), job),
-    );
+        });
+    });
+    if let Err(problem) = started {
+        log::warn!("open-at-login: not changed, no worker could start: {problem}");
+        LOGIN_ITEM.forget();
+        LOGIN_CHANGES.give_up();
+    }
 }
 
 pub fn finish_login_change_by(deadline: Instant) -> bool {

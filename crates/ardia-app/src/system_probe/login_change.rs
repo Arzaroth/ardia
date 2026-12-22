@@ -1,7 +1,6 @@
 use std::time::Instant;
 
 type Told = Box<dyn FnOnce() + Send>;
-type Job = Box<dyn FnOnce() + Send>;
 
 struct Asked {
     on: bool,
@@ -35,29 +34,25 @@ impl LoginChanges {
         self.state.lock().working
     }
 
+    #[must_use]
     pub(super) fn ask(
-        &'static self,
+        &self,
         on: bool,
         generation: u64,
         told: impl FnOnce() + Send + 'static,
-        apply: fn(bool, u64),
-        spawn: impl FnOnce(Job) -> std::io::Result<()>,
-    ) {
-        {
-            let mut state = self.state.lock();
-            state.asked = Some(Asked { on, generation });
-            state.told.push(Box::new(told));
-            if std::mem::replace(&mut state.working, true) {
-                return;
-            }
-        }
-        if let Err(problem) = spawn(Box::new(move || self.work(apply))) {
-            log::warn!("open-at-login: no worker, changing it here: {problem}");
-            self.work(apply);
-        }
+    ) -> bool {
+        let mut state = self.state.lock();
+        state.asked = Some(Asked { on, generation });
+        state.told.push(Box::new(told));
+        !std::mem::replace(&mut state.working, true)
     }
 
-    fn work(&self, apply: fn(bool, u64)) {
+    pub(super) fn give_up(&self) {
+        self.state.lock().asked = None;
+        self.work(|_, _| {});
+    }
+
+    pub(super) fn work(&self, apply: impl Fn(bool, u64)) {
         loop {
             let asked = {
                 let mut state = self.state.lock();

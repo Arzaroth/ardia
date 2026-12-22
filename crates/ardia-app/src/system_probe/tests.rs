@@ -724,19 +724,35 @@ mod login_changes {
 
     fn ask(on: bool, expected: LoginItem, told: &Sender<()>) {
         let told = told.clone();
-        CHANGES.ask(
-            on,
-            SHOWN.expect(expected),
-            move || told.send(()).unwrap(),
-            |on, generation| {
-                let service = SERVICE.lock();
-                let (called, answers) = service.as_ref().unwrap();
-                called.send(on).unwrap();
-                let answer = answers.recv().unwrap();
-                SHOWN.store_if_current(answer, generation);
-            },
-            |job| std::thread::Builder::new().spawn(job).map(|_| ()),
-        );
+        if CHANGES.ask(on, SHOWN.expect(expected), move || told.send(()).unwrap()) {
+            std::thread::spawn(|| {
+                CHANGES.work(|on, generation| {
+                    let service = SERVICE.lock();
+                    let (called, answers) = service.as_ref().unwrap();
+                    called.send(on).unwrap();
+                    let answer = answers.recv().unwrap();
+                    SHOWN.store_if_current(answer, generation);
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn a_change_without_a_worker_is_dropped_and_the_next_one_still_runs() {
+        let changes = LoginChanges::new();
+        let (told, was_told) = channel();
+        let again = told.clone();
+        assert!(changes.ask(true, 1, move || told.send("dropped").unwrap()));
+        changes.give_up();
+        assert_eq!(was_told.try_recv(), Ok("dropped"));
+        assert!(!changes.working());
+        assert!(changes.finish_by(Instant::now()));
+
+        assert!(changes.ask(false, 2, move || again.send("done").unwrap()));
+        let (applied, was_applied) = channel();
+        changes.work(|on, generation| applied.send((on, generation)).unwrap());
+        assert_eq!(was_applied.try_iter().collect::<Vec<_>>(), [(false, 2)]);
+        assert_eq!(was_told.try_recv(), Ok("done"));
     }
 
     #[test]

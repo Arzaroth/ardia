@@ -6099,7 +6099,8 @@ function checkLoginItemChangesOffMain(source) {
   const callers = [...rust("crates")].filter((path) => /\bset_open_at_login\((?:on|enabled|true|false)\)/.test(production(source(path)).replace(/\bfn set_open_at_login\(/g, "")));
   assert.deepEqual(callers, [`${app}/system_probe/mod.rs`], "only the probe module talks to the system's login service");
   const probe = production(source(`${app}/system_probe/mod.rs`));
-  assert.match(functionBody(probe, "change_open_at_login"), /\|job\| crate::counted::thread_under\(/, "the change runs on a worker");
+  assert.match(functionBody(probe, "change_open_at_login"), /crate::counted::thread_under\("ardia-login-item", crate::counted::token\(\), \|\| \{\s*LOGIN_CHANGES\.work\(/, "the change runs on a worker");
+  assert.equal(matches(probe, /(LOGIN_CHANGES\.work)\(/g).length, 1, "and nowhere else, also when no worker can start");
   const host = functionBody(production(source(`${app}/coordinator/ui_host.rs`)), "set_open_at_login");
   assert.match(host, /change_open_at_login\(on,/);
   assert.doesNotMatch(host, /set_open_at_login_now|reprobe_login_item|login_item\(\)/, "the settings switch never waits for the system");
@@ -6110,7 +6111,8 @@ test("the open at login switch changes the system on a worker, and quitting wait
   checkLoginItemChangesOffMain(read);
   for (const [path, now, back] of [
     [`${app}/coordinator/ui_host.rs`, "crate::system_probe::change_open_at_login(on, self.shows_sync_later());", "crate::system_probe::set_open_at_login_now(on);"],
-    [`${app}/system_probe/mod.rs`, '|job| crate::counted::thread_under("ardia-login-item", crate::counted::token(), job)', "|job| Ok(job())"],
+    [`${app}/system_probe/mod.rs`, 'crate::counted::thread_under("ardia-login-item", crate::counted::token(), || {', "run_here(|| {"],
+    [`${app}/system_probe/mod.rs`, "LOGIN_CHANGES.give_up();", "LOGIN_CHANGES.work(|on, _| { set_open_at_login(on); });"],
     [`${app}/coordinator/quit.rs`, "crate::system_probe::finish_login_change_by(deadline)", "true"],
   ]) {
     assert.ok(read(path).includes(now), `${path}: ${now}`);
