@@ -190,7 +190,7 @@ impl AppCoordinator {
                 container: container.clone(),
                 tabs: Vec::new(),
             });
-            self.delete_profile_once_saved(DeletedProfile {
+            self.delete_saved_profile(DeletedProfile {
                 containers: containers.collect(),
                 engine: None,
                 note: note.clone(),

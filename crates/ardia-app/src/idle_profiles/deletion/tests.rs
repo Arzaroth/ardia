@@ -421,6 +421,7 @@ fn a_noted_folder_with_an_at_sign_is_asked_for_by_its_whole_name() {
         });
         let store = computer.open();
         assert_eq!(store.snapshot().persisted.data_to_delete.len(), 1);
+        store.hold_saves();
         let app = AppCoordinator::new(store, engine.clone(), CoordinatorConfig::default());
         app.start();
         let run = Run { app, engine };
