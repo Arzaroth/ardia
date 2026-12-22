@@ -173,7 +173,7 @@ impl DesktopUpdateDriver for WindowsDriver {
         INSTALLING.with(|installing| installing.set(false));
     }
 
-    fn remember_install_failure(build: u64) {
+    fn note_update_at_quit(build: u64) {
         set_default_integer(INSTALL_FAILED_KEY, build as i64);
     }
 
@@ -193,7 +193,7 @@ impl DesktopUpdateDriver for WindowsDriver {
             updates::blocked_notice(code)
         } else if let Some(build) = failed {
             log::info!(
-                "[updater] the installer for build {build} didn't start when Ardia last quit"
+                "[updater] the update to build {build} chosen when Ardia last quit didn't happen"
             );
             updates::install_failure_notice()
         } else {

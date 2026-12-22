@@ -178,7 +178,7 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
     let attach =
         |build| platform::attach_for_test(Some(data.path().to_path_buf()), Some(installed(build)));
     attach(7300);
-    remember_install_failure(7400);
+    note_update_at_quit(7400);
     assert_eq!(
         platform::default_string(platform::INSTALL_FAILED_KEY).as_deref(),
         Some("7400")
@@ -227,7 +227,7 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
         )
         .unwrap();
     };
-    remember_install_failure(7400);
+    note_update_at_quit(7400);
     note(7399);
     note(7400);
     platform::after_launch(&app);
@@ -242,7 +242,7 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
     platform::after_launch(&app);
     assert_eq!(latest().id, told.id, "no older note is left to tell later");
 
-    remember_install_failure(7500);
+    note_update_at_quit(7500);
     note(7400);
     platform::after_launch(&app);
     let failed = latest();
@@ -253,7 +253,7 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
     );
 
     attach(7500);
-    remember_install_failure(7500);
+    note_update_at_quit(7500);
     note(7500);
     platform::after_launch(&app);
     assert_eq!(latest().id, failed.id, "an installed build didn't fail");
