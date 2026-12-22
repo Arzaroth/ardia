@@ -384,9 +384,6 @@ pub enum GlobalCommand {
     SetAutoPictureInPicture {
         enabled: bool,
     },
-    SetBlockNotificationRequests {
-        enabled: bool,
-    },
     SetDefaultSearchEngine {
         name: String,
         keyword: String,

@@ -15,6 +15,7 @@
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
+#include "ardia/desktop/ac_desktop_permission_prompts.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
@@ -576,11 +577,13 @@ void Host::Start() {
   }
   started_ = true;
   PrivateSessions::Get();
-  ardia::desktop::InstallDesktopExtensionInstallPrompt(
+  const ardia::desktop::DesktopBridgeEventEmitter emit =
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
-      }),
-      ProfileDisplayNames());
+      });
+  ardia::desktop::InstallDesktopExtensionInstallPrompt(emit,
+                                                       ProfileDisplayNames());
+  ardia::desktop::InstallDesktopPermissionPrompts(emit);
   g_ardia_win_prompt_window = &PromptWindow;
   g_ardia_win_open_as_offer = &HostOpensAsOffer;
   g_ardia_win_offer_inserted = &HostNotesOfferInserted;

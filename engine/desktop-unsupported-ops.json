@@ -77,11 +77,6 @@
       "issue": 5077,
       "reason": "External app launch prompt resolution op is not wired in LinuxAppHost::DispatchEngineOp"
     },
-    "engine.resolvePermission": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Site permission prompt resolution op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
     "engine.selectDevice": {
       "status": "tracked",
       "issue": 13139,
@@ -368,11 +363,6 @@
       "status": "tracked",
       "issue": 13408,
       "reason": "External app launch prompt resolution op is not wired in Windows Host::DispatchEngineOp"
-    },
-    "engine.resolvePermission": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Site permission prompt resolution op is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.selectDevice": {
       "status": "tracked",

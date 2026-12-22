@@ -24,6 +24,7 @@
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
+#include "ardia/desktop/ac_desktop_permission_prompts.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
@@ -690,13 +691,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ardia::desktop::InstallDesktopNavigationHold();
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
-    ardia::desktop::InstallDesktopExtensionInstallPrompt(base::BindRepeating(
+    const ardia::desktop::DesktopBridgeEventEmitter emit = base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
           if (host) {
             host->Emit("bridge", std::move(event));
           }
         },
-        weak_factory_.GetWeakPtr()));
+        weak_factory_.GetWeakPtr());
+    ardia::desktop::InstallDesktopExtensionInstallPrompt(emit);
+    ardia::desktop::InstallDesktopPermissionPrompts(emit);
     if (IsRunningOnWayland()) {
       WaylandHooks hooks;
       hooks.after_dispatch = &LinuxAppHost::OnWaylandDispatched;

@@ -11,7 +11,6 @@
 #include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_hooks.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
-#include "ardia/desktop/ac_desktop_notification_block.h"
 #include "ardia/desktop/ac_desktop_search_engines.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/base64.h"
@@ -24,6 +23,7 @@
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/ardia/ac_permission_prompts.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -386,15 +386,16 @@ std::optional<base::Value> DispatchDesktopEngineOp(
     SetDesktopAutoPictureInPicture(args.FindBool("enabled").value_or(false));
     return base::Value(OkDict());
   }
-  if (op == "setBlockNotificationRequests") {
-    SetDesktopBlockNotificationRequests(
-        args.FindBool("enabled").value_or(false));
-    return base::Value(OkDict());
-  }
   if (op == "setPictureInPictureClosePausesVideo" &&
       hooks.set_pip_close_pauses_video) {
     hooks.set_pip_close_pauses_video.Run(
         args.FindBool("pauses").value_or(false));
+    return base::Value(OkDict());
+  }
+  if (op == "resolvePermission") {
+    ResolvePermissionPrompt(StringArg(args, "requestId"),
+                            StringArg(args, "result"),
+                            args.FindBool("remember").value_or(false));
     return base::Value(OkDict());
   }
   if (op == "resolveExtensionInstall") {

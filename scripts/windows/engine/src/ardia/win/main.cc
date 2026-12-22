@@ -14,7 +14,6 @@
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
-#include "ardia/desktop/ac_desktop_notification_block.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
@@ -844,10 +843,6 @@ void InstallWinAgentHooks() {
     if (auto agent = ardia::MaybeCreateAgentPermissionPrompt(contents, delegate)) {
       *default_handling = false;
       return agent;
-    }
-    if (auto blocked = ardia::desktop::MaybeBlockNotificationRequest(delegate)) {
-      *default_handling = false;
-      return blocked;
     }
     if (previous_prompt) {
       return previous_prompt(contents, delegate, default_handling);

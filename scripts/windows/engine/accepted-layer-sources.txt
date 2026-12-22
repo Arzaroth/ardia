@@ -121,6 +121,8 @@ ac_passwords_entries.cc
 ac_passwords_internal.h
 ac_passwords_logins.cc
 ac_passwords_replace.cc
+ac_permission_prompts.cc
+ac_permission_prompts.h
 ac_process.cc
 ac_reauth.cc
 ac_reauth.h
