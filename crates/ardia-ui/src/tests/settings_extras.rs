@@ -564,7 +564,10 @@ fn settings_stays_usable_while_a_plugin_is_removed_and_says_later_what_was_left(
     cx: &mut TestAppContext,
 ) {
     let host = MockUiHost::fresh();
-    host.set_official_plugins(Some(vec![installed_cli(None)]), None);
+    host.set_official_plugins(
+        Some(vec![installed_cli(None)]),
+        Some("An install was asked for.".into()),
+    );
     host.set_plugin_details(details());
     host.set_confirm_answer(true);
     let finish = host.hold_plugin_removal();
@@ -580,7 +583,7 @@ fn settings_stays_usable_while_a_plugin_is_removed_and_says_later_what_was_left(
     send(cx, handle, "settings:extras:install:cli");
     send(cx, handle, "settings:extras:open:demo");
     handle.read_view(cx, |view, _| {
-        assert!(view.extras.official_busy.is_empty());
+        assert!(view.extras.official_failures.is_empty());
         assert_eq!(view.detail(), Some(&Detail::Plugin("demo".into())));
     });
 
