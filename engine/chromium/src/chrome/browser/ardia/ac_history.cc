@@ -4,6 +4,8 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -72,7 +74,8 @@ base::DictValue Row(const history::URLRow& row) {
   return base::DictValue()
       .Set("u", row.url().spec())
       .Set("t", base::UTF16ToUTF8(row.title()))
-      .Set("n", row.visit_count());
+      .Set("n", row.visit_count())
+      .Set("y", row.typed_count());
 }
 
 base::DictValue HistoryEntries(size_t max_urls,
@@ -229,7 +232,84 @@ struct Page {
   GURL url;
   std::u16string title;
   std::vector<base::Time> visits;
+  std::set<base::Time> typed;
 };
+
+std::vector<base::Time> Times(const base::ListValue* list) {
+  std::vector<base::Time> times;
+  for (const base::Value& at : list ? *list : EmptyList()) {
+    if (at.is_double() || at.is_int()) {
+      times.push_back(
+          base::Time::FromMillisecondsSinceUnixEpoch(at.GetDouble()));
+    }
+  }
+  return times;
+}
+
+ui::PageTransition WholeChain(ui::PageTransition core) {
+  return ui::PageTransitionFromInt(core | ui::PAGE_TRANSITION_CHAIN_START |
+                                   ui::PAGE_TRANSITION_CHAIN_END);
+}
+
+bool AddedByImport(history::HistoryDatabase* db,
+                   const history::VisitRow& visit) {
+  history::VisitContextAnnotations page_load;
+  return visit.transition == WholeChain(ui::PAGE_TRANSITION_LINK) &&
+         visit.referring_visit == history::kInvalidVisitID &&
+         visit.opener_visit == history::kInvalidVisitID &&
+         visit.external_referrer_url.is_empty() &&
+         visit.visit_duration.is_zero() &&
+         visit.originator_cache_guid.empty() &&
+         !db->GetContextAnnotationsForVisit(visit.visit_id, &page_load);
+}
+
+std::vector<base::Time> MissingVisits(const std::vector<base::Time>& kept,
+                                      std::vector<base::Time> wanted,
+                                      base::TimeDelta tolerance) {
+  std::sort(wanted.begin(), wanted.end());
+  std::vector<bool> used(kept.size(), false);
+  std::vector<base::Time> missing;
+  size_t from = 0;
+  for (base::Time at : wanted) {
+    while (from < kept.size() && kept[from] < at - tolerance) {
+      ++from;
+    }
+    size_t match = from;
+    while (match < kept.size() && kept[match] <= at + tolerance &&
+           used[match]) {
+      ++match;
+    }
+    if (match < kept.size() && kept[match] <= at + tolerance) {
+      used[match] = true;
+    } else {
+      missing.push_back(at);
+    }
+  }
+  return missing;
+}
+
+std::optional<size_t> VisitToMarkTyped(history::HistoryDatabase* db,
+                                       const history::VisitVector& existing,
+                                       base::Time at,
+                                       base::TimeDelta tolerance) {
+  const auto distance = [&](size_t index) {
+    const base::Time kept = existing[index].visit_time;
+    return kept < at ? at - kept : kept - at;
+  };
+  std::optional<size_t> nearest;
+  for (size_t index = 0; index < existing.size(); ++index) {
+    if (distance(index) > tolerance) {
+      continue;
+    }
+    if (!AddedByImport(db, existing[index])) {
+      return std::nullopt;
+    }
+    if (!nearest || distance(index) < distance(*nearest)) {
+      nearest = index;
+    }
+  }
+  return nearest;
+}
 
 class MissingVisitsTask : public history::HistoryDBTask {
  public:
@@ -240,8 +320,9 @@ class MissingVisitsTask : public history::HistoryDBTask {
         tolerance_(tolerance),
         done_(std::move(done)) {}
 
-  bool RunOnDBThread(history::HistoryBackend*,
+  bool RunOnDBThread(history::HistoryBackend* backend,
                      history::HistoryDatabase* db) override {
+    bool marked = false;
     for (Page& page : pages_) {
       history::URLRow row;
       const history::URLID id = db->GetRowForURL(page.url, &row);
@@ -250,34 +331,21 @@ class MissingVisitsTask : public history::HistoryDBTask {
       }
       history::VisitVector existing;
       db->GetVisitsForURL(id, &existing);
-      std::vector<base::Time> times;
+      std::vector<base::Time> kept;
       for (const auto& visit : existing) {
-        times.push_back(visit.visit_time);
+        kept.push_back(visit.visit_time);
       }
-      std::sort(times.begin(), times.end());
-      std::sort(page.visits.begin(), page.visits.end());
-      std::vector<bool> used(times.size(), false);
-      std::vector<base::Time> missing;
-      size_t from = 0;
-      for (base::Time t : page.visits) {
-        while (from < times.size() && times[from] < t - tolerance_) {
-          from++;
-        }
-        size_t match = from;
-        while (match < times.size() && times[match] <= t + tolerance_ &&
-               used[match]) {
-          match++;
-        }
-        if (match < times.size() && times[match] <= t + tolerance_) {
-          used[match] = true;
-        } else {
-          missing.push_back(t);
-        }
-      }
+      std::vector<base::Time> missing =
+          MissingVisits(kept, std::move(page.visits), tolerance_);
+      marked |= MarkTyped(db, id, row, existing, missing, page.typed);
       page.visits = std::move(missing);
       if (!row.title().empty()) {
         page.title.clear();
       }
+    }
+    if (marked) {
+      backend->AddPagesWithDetails(history::URLRows(),
+                                   history::SOURCE_BROWSED);
     }
     return true;
   }
@@ -287,6 +355,34 @@ class MissingVisitsTask : public history::HistoryDBTask {
   }
 
  private:
+  bool MarkTyped(history::HistoryDatabase* db,
+                 history::URLID id,
+                 history::URLRow row,
+                 history::VisitVector& existing,
+                 const std::vector<base::Time>& missing,
+                 const std::set<base::Time>& typed) {
+    int marked = 0;
+    for (base::Time at : typed) {
+      if (std::binary_search(missing.begin(), missing.end(), at)) {
+        continue;
+      }
+      const std::optional<size_t> found =
+          VisitToMarkTyped(db, existing, at, tolerance_);
+      if (!found) {
+        continue;
+      }
+      history::VisitRow& visit = existing[*found];
+      visit.transition = WholeChain(ui::PAGE_TRANSITION_TYPED);
+      visit.incremented_omnibox_typed_score = true;
+      marked += db->UpdateVisitRow(visit);
+    }
+    if (marked) {
+      row.set_typed_count(row.typed_count() + marked);
+      db->UpdateURLRow(id, row);
+    }
+    return marked > 0;
+  }
+
   std::vector<Page> pages_;
   base::TimeDelta tolerance_;
   base::OnceCallback<void(std::vector<Page>)> done_;
@@ -342,13 +438,10 @@ AC_PROFILE_CALL(ac_history_add) {
     if (!gurl.is_valid() || !CanAddURLToHistory(gurl) || !visits) {
       continue;
     }
-    ardia::Page page{gurl, title ? base::UTF8ToUTF16(*title) : u"", {}};
-    for (const base::Value& at : *visits) {
-      if (at.is_double() || at.is_int()) {
-        page.visits.push_back(
-            base::Time::FromMillisecondsSinceUnixEpoch(at.GetDouble()));
-      }
-    }
+    ardia::Page page{gurl, title ? base::UTF8ToUTF16(*title) : u"",
+                     ardia::Times(visits), {}};
+    const std::vector<base::Time> typed = ardia::Times(dict.FindList("y"));
+    page.typed.insert(typed.begin(), typed.end());
     if (!page.visits.empty()) {
       pages.push_back(std::move(page));
     }
@@ -372,10 +465,9 @@ AC_PROFILE_CALL(ac_history_add) {
                         page.url, page.visits[i], 0,
                         0, std::nullopt,
                         GURL(), history::RedirectList(),
-                        ui::PageTransitionFromInt(
-                            ui::PAGE_TRANSITION_LINK |
-                            ui::PAGE_TRANSITION_CHAIN_START |
-                            ui::PAGE_TRANSITION_CHAIN_END),
+                        ardia::WholeChain(page.typed.contains(page.visits[i])
+                                              ? ui::PAGE_TRANSITION_TYPED
+                                              : ui::PAGE_TRANSITION_LINK),
                         false, history::SOURCE_BROWSED,
                         history::VisitResponseCodeCategory::kNot404,
                         false,
