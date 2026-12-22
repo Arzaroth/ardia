@@ -1949,6 +1949,67 @@ fn a_toast_leaves_only_once_the_motion_clock_reaches_its_deadline(cx: &mut TestA
 }
 
 #[gpui::test]
+fn nothing_submits_the_address_bar_while_a_paste_waits(cx: &mut TestAppContext) {
+    use crate::omnibox::{PanelKey, PanelMsg};
+    let browser = Browser::open(cx);
+    let (send, read) = futures::channel::oneshot::channel();
+    let read = std::sync::Mutex::new(Some(read));
+    cx.update(|cx| {
+        cx.set_global(crate::primitives::text_input::PasteboardLater(
+            std::sync::Arc::new(move || {
+                let read = read.lock().unwrap().take().expect("one paste");
+                futures::FutureExt::boxed(async move { read.await.ok().flatten() })
+            }),
+        ));
+    });
+    let opened = |browser: &Browser| {
+        let state = browser.state();
+        let mut urls: Vec<_> = state.tabs.values().map(|t| t.url.clone()).collect();
+        urls.sort();
+        (urls, state.splits.len(), state.windows.len())
+    };
+    let before = opened(&browser);
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, "old.test/");
+    browser.keys(cx, "cmd-v");
+    for key in [
+        "enter",
+        "alt-enter",
+        "ctrl-enter",
+        "shift-enter",
+        "cmd-enter",
+        "cmd-shift-enter",
+        "ctrl-shift-enter",
+    ] {
+        browser.keys(cx, key);
+        assert_eq!(opened(&browser), before, "{key}");
+    }
+    browser.click(cx, "suggestion-0");
+    assert_eq!(opened(&browser), before, "a clicked suggestion");
+    let held = |bits: u8, bit: u8| bits & (1 << bit) != 0;
+    let returns = (0..16).map(|bits| {
+        PanelMsg::Key(PanelKey::Enter {
+            meta: held(bits, 0),
+            alt: held(bits, 1),
+            shift: held(bits, 2),
+            ctrl: held(bits, 3),
+        })
+    });
+    for msg in returns.chain([PanelMsg::Go, PanelMsg::Pick(0)]) {
+        let shown = format!("{msg:?}");
+        browser.update(cx, |view, window, cx| view.panel_msg(msg, window, cx));
+        cx.run_until_parked();
+        assert_eq!(opened(&browser), before, "{shown}");
+    }
+    send.send(Some("pasted".to_owned())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened(&browser), before, "no held Return fires late");
+    browser.keys(cx, "enter");
+    let (urls, ..) = opened(&browser);
+    assert!(urls.iter().any(|url| url.contains("old.test/pasted")));
+}
+
+#[gpui::test]
 fn the_url_bar_menu_opens_at_once_and_a_late_clipboard_answer_never_reopens_it(
     cx: &mut TestAppContext,
 ) {

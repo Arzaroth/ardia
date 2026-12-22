@@ -390,6 +390,40 @@ fn check_find_targets(h: &mut Harness<'_>, bar: Bounds<Pixels>) {
 }
 
 #[gpui::test]
+fn replace_waits_for_a_slow_paste_into_its_field(cx: &mut TestAppContext) {
+    let (send, read) = futures::channel::oneshot::channel();
+    let read = std::sync::Mutex::new(Some(read));
+    cx.update(|cx| {
+        cx.set_global(crate::primitives::text_input::PasteboardLater(
+            std::sync::Arc::new(move || {
+                let read = read.lock().unwrap().take().expect("one paste");
+                futures::FutureExt::boxed(async move { read.await.ok().flatten() })
+            }),
+        ));
+    });
+    let mut h = split_two(cx).0;
+    let replaced = |h: &Harness<'_>| {
+        let calls = h.host.calls();
+        calls.iter().rev().find_map(|call| match call {
+            HostCall::Replace { replacement, .. } => Some(replacement.clone()),
+            _ => None,
+        })
+    };
+    h.send(Msg::Find(FindMsg::OpenReplace));
+    h.click("find-input");
+    h.typed("docs");
+    h.click("find-replace-input");
+    h.keys("cmd-v");
+    h.click("find-replace-one");
+    h.click("find-replace-all");
+    assert_eq!(replaced(&h), None);
+    send.send(Some("pages".to_owned())).unwrap();
+    h.visual().run_until_parked();
+    h.click("find-replace-one");
+    assert_eq!(replaced(&h).as_deref(), Some("pages"));
+}
+
+#[gpui::test]
 fn find_and_replace_controls_fit_and_work_in_narrow_splits(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     for count in [2, 3] {

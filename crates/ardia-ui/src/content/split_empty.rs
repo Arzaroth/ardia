@@ -524,7 +524,7 @@ impl BrowserWindowView {
             }
             SplitEmptyMsg::PickItem(index) => {
                 let state = std::sync::Arc::clone(&self.state);
-                let pick = self.split_empty.panes.get(&tab).and_then(|pane| {
+                let pick = self.split_empty.submittable(&tab, cx).and_then(|pane| {
                     let pane_ids = state
                         .split_of(tab.as_str())
                         .map(|s| s.tab_ids())

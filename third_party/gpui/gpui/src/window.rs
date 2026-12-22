@@ -4565,6 +4565,11 @@ impl Window {
         self.request_redraw();
     }
 
+    /// Changes each time focus moves within this window, even when it comes back before the next frame.
+    pub fn focus_generation(&self) -> u64 {
+        self.focus_generation
+    }
+
     /// Remove focus from all elements within this context's window.
     pub fn blur(&mut self, cx: &mut App) {
         self.clear_pending_keystrokes(cx);

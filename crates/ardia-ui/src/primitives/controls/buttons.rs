@@ -1509,7 +1509,7 @@ impl PushButton {
             .map(|press| -> ClickHandler {
                 Rc::new(move |event, window, cx| {
                     if kind == ButtonKind::Primary
-                        && crate::primitives::text_input::waits_for_paste(window)
+                        && crate::primitives::text_input::a_paste_waits(window, cx)
                     {
                         return;
                     }

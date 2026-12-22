@@ -57,11 +57,12 @@ impl BrowserWindowView {
         msg: &PanelMsg,
         submitted: bool,
         window: &Window,
+        cx: &gpui::App,
     ) -> bool {
         let PanelMsg::Key(key) = msg else {
             return false;
         };
-        if !self.panel.queue_key(*key) {
+        if !self.panel.queue_key(*key, cx) {
             return false;
         }
         let end = SubmitEnd::of(submitted, &Outcome::Stay, self.panel.submit_waiting());

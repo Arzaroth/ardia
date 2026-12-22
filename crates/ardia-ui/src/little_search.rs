@@ -323,7 +323,7 @@ impl LittleSearchView {
     }
 
     fn handle_key(&mut self, key: PanelKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismissed || self.panel.queue_key(key) {
+        if self.dismissed || self.panel.queue_key(key, cx) {
             return;
         }
         let state = Arc::clone(&self.state);

@@ -213,16 +213,13 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn panel_msg(&mut self, msg: PanelMsg, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(msg, PanelMsg::Go) && crate::primitives::text_input::waits_for_paste(window) {
-            return;
-        }
         if !self.panel.is_open() {
             return;
         }
         let state = std::sync::Arc::clone(&self.state);
         let engine = state.default_search_engine();
         let submitted = self.submit_began(submit_watch::submits(&msg), window, cx);
-        if self.queue_panel_key(&msg, submitted, window) {
+        if self.queue_panel_key(&msg, submitted, window, cx) {
             return;
         }
         let last = self.panel.result.items.len().saturating_sub(1);

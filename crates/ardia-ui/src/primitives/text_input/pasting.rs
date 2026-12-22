@@ -1,131 +1,123 @@
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::FutureExt;
-use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
-use gpui::{Context, Window};
+use futures::future::{BoxFuture, Either, select};
+use gpui::{App, Context, Task, WeakEntity, Window, WindowId};
 
-use super::{EngineClipboard, TextInput, clamp_to_boundary, clipboard_text};
+use super::{InlineText, TextInput};
 
 pub(super) const PASTE_GIVES_UP_AFTER: Duration = Duration::from_secs(10);
-pub(super) const WAITING_CONTEXT: &str = "TextInput WaitsForPaste";
 
-pub type PasteRead = Result<String, &'static str>;
+pub type PasteboardRead = BoxFuture<'static, Option<String>>;
 
 #[derive(Clone)]
-pub struct PasteboardLater(pub Arc<dyn Fn() -> BoxFuture<'static, PasteRead> + Send + Sync>);
+pub struct PasteboardLater(pub Arc<dyn Fn() -> PasteboardRead + Send + Sync>);
 
 impl gpui::Global for PasteboardLater {}
 
-pub fn waits_for_paste(window: &Window) -> bool {
-    window
-        .context_stack()
-        .iter()
-        .any(|context| context.contains("WaitsForPaste"))
-}
-
 #[derive(Default)]
-pub(super) struct Pasting {
-    asked: u64,
-    pub(super) waiting: Option<WaitingPaste>,
+struct WaitingFields(HashMap<WindowId, WeakEntity<TextInput>>);
+
+impl gpui::Global for WaitingFields {}
+
+pub fn a_paste_waits(window: &Window, cx: &App) -> bool {
+    cx.try_global::<WaitingFields>()
+        .and_then(|fields| {
+            let field = fields.0.get(&window.window_handle().window_id())?;
+            field.upgrade()
+        })
+        .is_some_and(|field| field.read(cx).waits_for_paste())
 }
 
-pub(super) struct WaitingPaste {
-    id: u64,
-    typed: String,
-    place: Range<usize>,
-    lost: Option<&'static str>,
+#[derive(PartialEq)]
+struct Revision {
+    text: u64,
+    selection: Range<usize>,
+    reversed: bool,
+    inline: InlineText,
 }
 
-impl Drop for WaitingPaste {
+pub(super) struct SlowPaste {
+    asked_at: Revision,
+    focus: u64,
+    landed: bool,
+    _reading: Task<()>,
+}
+
+impl Drop for SlowPaste {
     fn drop(&mut self) {
-        if let Some(why) = self.lost {
-            log::info!("a paste didn't land: {why}");
+        if !self.landed {
+            log::info!("a paste from a slow clipboard didn't land");
             ardia_telemetry::counts::count("field_pastes_failed");
         }
     }
 }
 
 impl TextInput {
-    pub(super) fn paste_clipboard(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.pasting.waiting = None;
-        let reading: LocalBoxFuture<'static, Option<PasteRead>> =
-            if let Some(engine) = cx.try_global::<EngineClipboard>() {
-                let answer = (engine.0)();
-                async move { answer.await.map(Ok) }.boxed_local()
-            } else if let Some(later) = cx.try_global::<PasteboardLater>() {
-                (later.0)().map(Some).boxed_local()
-            } else {
-                if let Some(text) = clipboard_text(cx) {
-                    self.insert_pasted(&text, cx);
-                }
-                return;
-            };
-        self.pasting.asked += 1;
-        let id = self.pasting.asked;
-        self.pasting.waiting = Some(WaitingPaste {
-            id,
-            typed: self.typed().to_owned(),
-            place: self.selection.clone(),
-            lost: Some("the field changed or was left first"),
-        });
-        cx.notify();
-        let gave_up = cx.background_executor().timer(PASTE_GIVES_UP_AFTER);
-        cx.spawn_in(window, async move |input, cx| {
-            let answer = match select(reading, gave_up).await {
-                Either::Left((answer, _)) => answer,
-                Either::Right(_) => Some(Err("the clipboard didn't answer in time")),
-            };
-            input
-                .update_in(cx, |input, window, cx| {
-                    let read = answer.unwrap_or_else(|| Ok(clipboard_text(cx).unwrap_or_default()));
-                    input.finish_paste(id, read, window, cx);
-                })
-                .ok();
-        })
-        .detach();
+    fn revision(&self) -> Revision {
+        Revision {
+            text: self.text_revision,
+            selection: self.selection.clone(),
+            reversed: self.reversed,
+            inline: self.inline.clone(),
+        }
     }
 
-    pub(super) fn finish_paste(
+    pub fn waits_for_paste(&self) -> bool {
+        self.slow_paste
+            .as_ref()
+            .is_some_and(|paste| paste.asked_at == self.revision())
+    }
+
+    pub(super) fn end_outdated_paste(&mut self, window: &Window) {
+        let focus = window.focus_generation();
+        let current = |paste: &SlowPaste| paste.focus == focus && self.waits_for_paste();
+        if !self.slow_paste.as_ref().is_some_and(current) {
+            self.slow_paste = None;
+        }
+    }
+
+    pub(super) fn paste_off_main(
         &mut self,
-        id: u64,
-        read: PasteRead,
+        mut reading: PasteboardRead,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut paste) = self.pasting.waiting.take_if(|paste| paste.id == id) else {
-            return;
-        };
-        cx.notify();
-        match read {
-            Err(why) => paste.lost = Some(why),
-            Ok(text) if text.is_empty() => paste.lost = None,
-            Ok(text) if self.focus.is_focused(window) && self.typed() == paste.typed => {
-                paste.lost = None;
-                self.land_paste(paste.place.clone(), &text, cx);
+        self.slow_paste = None;
+        if let Some(text) = (&mut reading).now_or_never() {
+            if let Some(text) = text {
+                self.insert_pasted(&text, cx);
             }
-            Ok(_) => {}
+            return;
         }
-    }
-
-    fn land_paste(&mut self, place: Range<usize>, text: &str, cx: &mut Context<Self>) {
-        let place = if self.has_completion() {
-            self.selection.clone()
-        } else {
-            place.start..clamp_to_boundary(&self.text, place.end)
-        };
-        let caret = std::mem::replace(&mut self.selection, place.clone());
-        let before = self.text.len();
-        self.insert_pasted(text, cx);
-        if caret != place {
-            let landed = self.text.len() + place.len() - before;
-            let after = |at: usize| match at.checked_sub(place.end) {
-                Some(past) => place.start + landed + past,
-                None => at.min(place.start),
+        let gave_up = cx.background_executor().timer(PASTE_GIVES_UP_AFTER);
+        let reading = cx.spawn_in(window, async move |input, cx| {
+            let text = match select(reading, gave_up).await {
+                Either::Left((text, _)) => text,
+                Either::Right(_) => None,
             };
-            self.selection = after(caret.start)..after(caret.end);
-            cx.notify();
-        }
+            input
+                .update_in(cx, |input, window, cx| {
+                    input.end_outdated_paste(window);
+                    if let Some(mut paste) = input.slow_paste.take()
+                        && let Some(text) = text
+                    {
+                        paste.landed = true;
+                        input.insert_pasted(&text, cx);
+                    }
+                })
+                .ok();
+        });
+        self.slow_paste = Some(SlowPaste {
+            asked_at: self.revision(),
+            focus: window.focus_generation(),
+            landed: false,
+            _reading: reading,
+        });
+        let (id, field) = (window.window_handle().window_id(), cx.weak_entity());
+        cx.default_global::<WaitingFields>().0.insert(id, field);
     }
 }

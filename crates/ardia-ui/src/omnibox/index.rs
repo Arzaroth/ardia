@@ -306,7 +306,10 @@ impl CommandPanel {
         }
     }
 
-    pub(crate) fn queue_key(&mut self, key: PanelKey) -> bool {
+    pub(crate) fn queue_key(&mut self, key: PanelKey, cx: &gpui::App) -> bool {
+        if matches!(key, PanelKey::Enter { .. }) && self.held_by_paste(cx) {
+            return true;
+        }
         let Some(pending) = &mut self.pending_index else {
             return false;
         };
@@ -396,7 +399,7 @@ mod submit_wait_tests {
         ctrl: false,
     };
 
-    fn queued_submit(panel: &mut CommandPanel, window: u64) {
+    fn queued_submit(panel: &mut CommandPanel, window: u64, cx: &gpui::App) {
         expect::expect(
             Kind::SubmitNavigate,
             Surface {
@@ -406,7 +409,7 @@ mod submit_wait_tests {
         )
         .expect("the registry has room");
         panel.defer_rows();
-        assert!(panel.queue_key(ENTER));
+        assert!(panel.queue_key(ENTER, cx));
         panel.await_submit(window);
     }
 
@@ -452,19 +455,19 @@ mod submit_wait_tests {
     ) {
         cx.update(|cx| {
             let mut panel = CommandPanel::new(cx);
-            queued_submit(&mut panel, u64::MAX - 1);
+            queued_submit(&mut panel, u64::MAX - 1, cx);
             panel.close();
             assert_eq!(expect::cancel_window(Kind::SubmitNavigate, u64::MAX - 1), 0);
 
-            queued_submit(&mut panel, u64::MAX - 2);
+            queued_submit(&mut panel, u64::MAX - 2, cx);
             panel.reset_bar();
             assert_eq!(expect::cancel_window(Kind::SubmitNavigate, u64::MAX - 2), 0);
 
-            queued_submit(&mut panel, u64::MAX - 3);
+            queued_submit(&mut panel, u64::MAX - 3, cx);
             panel.pending_index = None;
             assert_eq!(expect::cancel_window(Kind::SubmitNavigate, u64::MAX - 3), 0);
 
-            queued_submit(&mut panel, u64::MAX - 4);
+            queued_submit(&mut panel, u64::MAX - 4, cx);
             panel.pending_index.as_mut().unwrap().submit.0 = None;
             panel.close();
             assert_eq!(

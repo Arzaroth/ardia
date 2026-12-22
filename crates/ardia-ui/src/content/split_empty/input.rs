@@ -4,6 +4,17 @@ use super::{
 use crate::omnibox::{IndexReady, PanelKey};
 use crate::primitives::text_input::InputEvent;
 
+impl super::SplitEmptyPanes {
+    pub(super) fn submittable(
+        &self,
+        tab: &TabId,
+        cx: &gpui::App,
+    ) -> Option<&super::SplitEmptyPane> {
+        let pane = self.panes.get(tab)?;
+        (!pane.panel.held_by_paste(cx)).then_some(pane)
+    }
+}
+
 impl BrowserWindowView {
     pub(super) fn subscribe_split_index(
         tab: TabId,
@@ -56,7 +67,7 @@ impl BrowserWindowView {
                 .split_empty
                 .panes
                 .get_mut(&tab)
-                .is_some_and(|pane| pane.panel.queue_key(key))
+                .is_some_and(|pane| pane.panel.queue_key(key, cx))
         {
             return;
         }

@@ -253,7 +253,7 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(PasteboardLater(std::sync::Arc::new(move || {
                 let read = read.lock().unwrap().take().expect("one paste");
-                futures::FutureExt::boxed(async move { read.await.unwrap_or(Err("gone")) })
+                futures::FutureExt::boxed(async move { read.await.ok().flatten() })
             })))
         });
         let (cx, reply) = shown(cx, rename("Work"));
@@ -265,7 +265,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.simulate_click(button, gpui::Modifiers::none());
         assert!(cx.update(|window, _| window.has_active_prompt()));
-        send.send(Ok("Projects".into())).unwrap();
+        send.send(Some("Projects".to_owned())).unwrap();
         cx.run_until_parked();
         cx.simulate_click(button, gpui::Modifiers::none());
         assert_eq!(answered(cx, reply), Some(Some("Projects".into())));

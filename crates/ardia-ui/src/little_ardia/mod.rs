@@ -650,7 +650,7 @@ impl LittleArdiaWindowView {
         let engine = state.default_search_engine();
         let now = ardia_state::store::now_ms();
         if let PanelMsg::Key(key) = &msg
-            && self.panel.queue_key(*key)
+            && self.panel.queue_key(*key, cx)
         {
             return;
         }
@@ -697,7 +697,6 @@ impl LittleArdiaWindowView {
                 shift,
                 ctrl,
             }) => self.panel.enter(meta, alt, shift, ctrl, &engine, cx),
-            PanelMsg::Go if crate::primitives::text_input::waits_for_paste(window) => Outcome::Stay,
             PanelMsg::Go => self.panel.submit(Disposition::Current, &engine, cx),
             PanelMsg::Copying => {
                 let page = state.active_tab(self.window_id.as_str());

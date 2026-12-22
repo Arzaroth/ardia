@@ -461,6 +461,7 @@ fn suggestion_row(
         c.look,
     )
     .debug_selector(move || format!("suggestion-{index}"))
+    .on_any_mouse_down(|_, window, _| window.prevent_default())
     .group(group.clone())
     .when(live, |this| {
         this.on_click(move |_, window, cx| pick.send(Msg::Panel(PanelMsg::Pick(index)), window, cx))
