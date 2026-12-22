@@ -51,7 +51,7 @@ const site = `http://127.0.0.1:${server.address().port}`;
 const now = Date.now();
 const tab = (id, window, page, title, more = {}) => ({ id, windowId: window, profileId: "default", url: `${site}/${page}`, title, pin: null, pinnedUrl: null, page: { kind: "idle" }, openerId: null, createdAt: now - 60_000, lastActiveAt: now - 60_000, zoom: 1, muted: false, ...more });
 const pinned = (id, window) => tab(id, window, "mail", "Mail", { pin: { as: "row" }, pinnedUrl: `${site}/mail`, pinKey: "pin-mail", page: { kind: "asleep" } });
-const windowOf = (id, left, tabIds, active) => ({ id, kind: "main", profileId: "default", incognito: false, sidebarOpen: true, frame: [left, 0, 690, 700], createdAt: 1, tabIds, activeTabIds: { default: active } });
+const windowOf = (id, left, tabIds, active) => ({ id, kind: "main", profileId: "default", incognito: false, sidebarOpen: true, frame: [left, 0, 690, 420], createdAt: 1, tabIds, activeTabIds: { default: active } });
 writeFileSync(join(data, "session.json"), JSON.stringify({
   version: 12,
   profiles: { default: { id: "default", name: "Personal", color: "#E8833A", icon: null, createdAt: 1 } },
@@ -146,7 +146,7 @@ function kill() {
 }
 function shot(name) {
   const file = join(out, `${name}.png`);
-  const grab = windows ? ["-f", "gdigrab", "-i", "desktop"] : ["-f", "x11grab", "-video_size", "1400x760", "-i", process.env.DISPLAY];
+  const grab = windows ? ["-f", "gdigrab", "-i", "desktop"] : ["-f", "x11grab", "-video_size", "1400x430", "-i", process.env.DISPLAY];
   spawnSync("ffmpeg", ["-v", "error", "-y", ...grab, "-frames:v", "1", file]);
 }
 let step = "";
@@ -159,7 +159,7 @@ setInterval(() => { try { caption(); } catch {} }, 200).unref();
 let recorder = null;
 function film(name) {
   caption();
-  const grab = windows ? ["-f", "gdigrab", "-framerate", "20", "-i", "desktop"] : ["-f", "x11grab", "-framerate", "20", "-video_size", "1400x760", "-i", process.env.DISPLAY];
+  const grab = windows ? ["-f", "gdigrab", "-framerate", "20", "-i", "desktop"] : ["-f", "x11grab", "-framerate", "20", "-video_size", "1400x430", "-i", process.env.DISPLAY];
   recorder = spawn("ffmpeg", ["-hide_banner", "-loglevel", "warning", "-y", ...grab, "-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2,pad=iw:ih+90:0:0:black,drawtext=fontfile=font.ttf:textfile=caption.txt:reload=1:expansion=none:fontcolor=white:fontsize=20:line_spacing=6:x=12:y=h-78", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p", `${name}.mp4`], { cwd: out, stdio: ["pipe", "inherit", "inherit"] });
 }
 async function cut() {
@@ -185,10 +185,11 @@ try {
   await wait(4000);
   await report("before the click");
   shot("1-before-click");
+  const expected = side === "after" ? { left: 1, right: 1 } : { left: 0, right: 0 };
   const spots = process.env.ARDIA_PROOF_CLICK ? [process.env.ARDIA_PROOF_CLICK.split(",").map(Number)] : Array.from({ length: 22 }, (_, at) => [800, 50 + at * 12]);
   const was = await activeRight();
   film("film");
-  step = "Two windows share their tabs. Mail is pinned in both. The left window also has it open as a regular tab.";
+  step = "Two windows share their tabs. Mail is pinned in both, and the left one also shows it as a regular tab.";
   await wait(4000);
   step = "Click the pin in the right window.";
   for (const [x, y] of spots) {
@@ -202,6 +203,10 @@ try {
   }
   const tabs = await report("after the click");
   const kept = tabs.filter((one) => one.pinned).length;
+  const found = { left: tabs.filter((one) => one.window === "w-left" && one.pinned).length, right: tabs.filter((one) => one.window === "w-right" && one.pinned).length };
+  const shown = tabs.find((one) => one.window === "w-right" && one.active);
+  if (found.left !== expected.left || found.right !== expected.right) throw new Error(`pins are ${JSON.stringify(found)}, not ${JSON.stringify(expected)}`);
+  if (side === "after" && !(shown?.pinned && shown.live)) throw new Error("the clicked pin isn't open");
   step = kept ? "The pin is still in both windows, and its page is open." : "The pin is gone from both windows.";
   shot("2-after-click");
   await wait(6000);

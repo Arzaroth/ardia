@@ -12,14 +12,16 @@ env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
   LINUX_RUN: "50982707479"
+  BUILD_RUN: "50986763875"
+  ARDIA_PROOF_CLICK: "760,71"
 
 jobs:
-  linux:
+  film:
     name: Film ${{ matrix.side }}
     strategy:
       fail-fast: false
       matrix:
-        side: [before]
+        side: [before, after]
     env:
       ENGINE_RUN: "50977459429"
       ARDIA_PROOF_SIDE: ${{ matrix.side }}
@@ -54,6 +56,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bins" "$RUNNER_TEMP/app" "$RUNNER_TEMP/proof"
           tar -I zstd -xf "$RUNNER_TEMP/packed/linux-bins.tar.zst" -C "$RUNNER_TEMP/bins"
           chmod +x "$RUNNER_TEMP/bins/ardia-update-verify"
+          gh run download "$BUILD_RUN" --pattern 'agent-check-*' --dir "$RUNNER_TEMP/built"
+          mkdir -p "$RUNNER_TEMP/film-bins"
+          tar -xzf "$(find "$RUNNER_TEMP/built" -name artifact.tgz | head -1)" -C "$RUNNER_TEMP/film-bins"
+          zstd -dqf "$RUNNER_TEMP/film-bins/$ARDIA_PROOF_SIDE/libardia_app_host.so.zst" -o "$RUNNER_TEMP/bins/libardia_app_host.so"
+          sha256sum "$RUNNER_TEMP/bins/libardia_app_host.so" | cut -c1-64 | cmp - "$RUNNER_TEMP/film-bins/$ARDIA_PROOF_SIDE/sha256"
+          cp "$RUNNER_TEMP/film-bins/source" "$RUNNER_TEMP/film-bins/$ARDIA_PROOF_SIDE/sha256" "$RUNNER_TEMP/proof/"
           engine=$(scripts/engine/fetch-ci-engine.sh --run "$ENGINE_RUN" --platform linux-x64 --out "$RUNNER_TEMP/engine")
           cp "$engine/ci-engine.json" "$RUNNER_TEMP/proof/engine.json"
           engine=$(dirname "$(find "$engine" -name chrome -type f | head -1)")
@@ -68,7 +76,7 @@ jobs:
           export ARDIA_PROOF_OUT="$RUNNER_TEMP/proof"
           export HOME="$RUNNER_TEMP/home" XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime"
           mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
-          xvfb-run -a -s "-screen 0 1400x760x24" scripts/linux/keyring-session bash -c 'xcompmgr & exec timeout -k 20s 15m node proof/run.mjs'
+          xvfb-run -a -s "-screen 0 1400x430x24" scripts/linux/keyring-session bash -c 'xcompmgr & exec timeout -k 20s 15m node proof/run.mjs'
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -76,3 +84,25 @@ jobs:
           path: ${{ runner.temp }}/proof
           retention-days: 3
 
+  join:
+    needs: film
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Join both films
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -yq ffmpeg >/dev/null
+          for side in before after; do gh run download "$GITHUB_RUN_ID" --name "film-$side" --dir "$side"; done
+          mkdir joined
+          ffmpeg -v error -i before/film.mp4 -i after/film.mp4 -filter_complex "[0:v]setpts=PTS-STARTPTS[a];[1:v]setpts=PTS-STARTPTS[b];[a][b]vstack=inputs=2:shortest=1,fps=30" -c:v libx264 -crf 18 -preset slow -pix_fmt yuv420p -movflags +faststart joined/pin-before-after.mp4
+          for at in 2 5 7 11; do ffmpeg -v error -ss "$at" -i joined/pin-before-after.mp4 -frames:v 1 "joined/at-$at.png"; done
+          ffprobe -v error -show_entries format=duration,size -of default=nw=1 joined/pin-before-after.mp4
+          cp before/report.txt joined/before.txt
+          cp after/report.txt joined/after.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: joined
+          path: joined
+          retention-days: 3
