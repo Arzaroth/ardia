@@ -18,7 +18,7 @@ const between = (start, end) => {
   return engine.slice(from, to);
 };
 
-test("a peek's click point reaches the app in window pixels at any page scale", { skip: process.platform === "win32" }, () => {
+test("a click on the page itself sends its point in window pixels, and one in a frame sends none", { skip: process.platform === "win32" }, () => {
   const program = `
 #include <algorithm>
 #include <cassert>
@@ -53,7 +53,9 @@ int main() {
     auto sent = Send({{"x", 120 * scale}, {"y", 48 * scale}}, true, {1, 1});
     assert(At(sent["pixelPoint"], 120 * scale, 48 * scale) && At(sent["point"], 120, 48));
     sent = Send({{"x", 7}, {"y", 7}}, false, {200, 100});
-    assert(At(sent["pixelPoint"], 200 * scale, 100 * scale));
+    assert(!sent.count("pixelPoint") && At(sent["point"], 200, 100));
+    sent = Send({{"x", 7}}, true, {200, 100});
+    assert(!sent.count("pixelPoint") && At(sent["point"], 200, 100));
     sent = Send({{"x", 9000}, {"y", 9000}}, true, {1, 1});
     assert(At(sent["pixelPoint"], 400 * scale, 300 * scale));
   }

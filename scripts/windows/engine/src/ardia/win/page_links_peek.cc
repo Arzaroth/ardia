@@ -76,7 +76,9 @@ void PageLinks::PeekLink(const base::DictValue& data,
   gfx::PointF point = up.point;
   double x = 0;
   double y = 0;
-  if (main && Finite(data, "x", &x) && Finite(data, "y", &y)) {
+  const bool on_page =
+      main && Finite(data, "x", &x) && Finite(data, "y", &y);
+  if (on_page) {
     point = gfx::PointF(x / scale, y / scale);
   }
   point = ClampedToPage(point);
@@ -86,7 +88,9 @@ void PageLinks::PeekLink(const base::DictValue& data,
   payload.Set("userGesture", true);
   payload.Set("site", other_site);
   payload.Set("point", PointValue(point));
-  payload.Set("pixelPoint", PointValue(gfx::ScalePoint(point, scale)));
+  if (on_page) {
+    payload.Set("pixelPoint", PointValue(gfx::ScalePoint(point, scale)));
+  }
   OpenWindow(std::move(payload));
 }
 
