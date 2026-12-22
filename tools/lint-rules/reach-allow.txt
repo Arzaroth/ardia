@@ -14,10 +14,12 @@ crates/ardia-app/src/app_commands.rs::save_release_notes_in_background from main
 crates/ardia-app/src/automation_rules.rs::change_approvals from approve_rule save_later save_later hands the write to a worker; the caller writes only when no thread can start
 crates/ardia-app/src/automation_rules.rs::change_approvals from main save_later save_later hands the write to a worker; the caller writes only when no thread can start
 crates/ardia-app/src/automation_rules.rs::change_approvals from revoke_approved_rule save_later save_later hands the write to a worker; the caller writes only when no thread can start
-crates/ardia-app/src/automation_rules.rs::read_approvals from refresh read_recovering the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
-crates/ardia-app/src/automation_rules.rs::read_text from refresh open the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::read_approvals from refresh_from read_recovering the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::read_text from refresh_from open the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::refresh from change_approvals hooks_file finds the hooks file with the same few metadata calls as stamp_of; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::refresh from with_rules hooks_file finds the hooks file with the same few metadata calls as stamp_of; the fix for #13392 moves it
 crates/ardia-app/src/automation_rules.rs::stamp_of from change_approvals metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
-crates/ardia-app/src/automation_rules.rs::stamp_of from refresh metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::stamp_of from refresh_from metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
 crates/ardia-app/src/automations.rs::recent_link_apps from crates/ardia-app/src/coordinator/ui_host.rs::recent_source_apps load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
 crates/ardia-app/src/automations.rs::recent_link_apps from main load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
 crates/ardia-app/src/bookmark_actions.rs::export_bookmarks_of from crates/ardia-app/src/coordinator/ui_host.rs::export_bookmarks write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
@@ -57,9 +59,9 @@ crates/ardia-app/src/control_peer/macos/own_code.rs::signed_for_distribution fro
 crates/ardia-app/src/control_peer/macos/own_code.rs::signed_for_distribution from crates/ardia-app/src/menu_test.rs::test_file SecCodeCopySelf the scripted answer file exists only in scratch test instances that set the test key
 crates/ardia-app/src/control_peer/macos/own_code.rs::signed_for_distribution from crates/ardia-app/src/webkit/context_menu.rs::test_file_for SecCodeCopySelf only scratch test instances ask, and the answer is cached
 crates/ardia-app/src/coordinator/launch.rs::start_plugins from main join launch waits for the plugin loader thread, with no limit (#13501)
-crates/ardia-app/src/coordinator/quit/saving.rs::finish from crates/ardia-app/src/coordinator/quit.rs::flush flush_folder at quit in the app that runs without an engine host, waits for the session and the state files, 2 s each (#13501)
-crates/ardia-app/src/coordinator/quit/saving.rs::finish from finish_or_warn flush_folder at quit, on the main thread only when the thread that should wait could not be started, 2 s each
-crates/ardia-app/src/coordinator/quit/saving.rs::start from then_answer flush_folder at quit, asks for the save with a limit of zero, so it never waits
+crates/ardia-app/src/coordinator/quit/saving.rs::before_the_session_ends from crates/ardia-app/src/coordinator/quit.rs::save_before_the_session_ends recv_timeout when Windows asks whether the session may end, waits for the save for at most 2 s in all, because Windows takes the answer from this call (#14172)
+crates/ardia-app/src/coordinator/quit/saving.rs::state_files_saved from finish_after flush_folder at quit in the app that runs without an engine host, when Windows ends the session, or when the thread that should wait could not be started; at most 2 s, less what was already waited (#13501)
+crates/ardia-app/src/coordinator/quit/saving.rs::state_files_saved from start flush_folder at quit, asks for the save with a limit of zero, so it never waits
 crates/ardia-app/src/dev_hot_tokens/macos.rs::open_for_events from start open the watched theme file, only in development builds
 crates/ardia-app/src/download_watch.rs::keep_downloads_in from list_engine_downloads create_dir_all only scratch profiles get their own downloads folder
 crates/ardia-app/src/extension_package.rs::open from listed_messages canonicalize+is_dir every translated extension's manifest and messages, on each refresh of the extension settings (#13501)
