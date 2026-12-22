@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, Bridge};
-use crate::favicons;
+use crate::favicons::{self, DataIconThemes};
 
 pub const PAGE_ICON_BATCH: usize = 100;
 pub const PAGE_ICON_SIZE: u32 = 32;
@@ -31,13 +31,22 @@ struct PageIconJob {
     answer: Value,
 }
 
-fn prepare_page_icons(
-    profile: &ProfileId,
-    answer: &Value,
-) -> Vec<(Arc<str>, Option<favicons::IconEntry>)> {
+struct PreparedPageIcon {
+    key: Arc<str>,
+    address: Option<u64>,
+    entry: Option<favicons::IconEntry>,
+}
+
+fn prepare_page_icons(profile: &ProfileId, answer: &Value) -> Vec<PreparedPageIcon> {
     page_icons_from(answer)
         .into_iter()
-        .map(|(page, bytes)| (page_icon_key(profile, &page), favicons::prepare(&bytes)))
+        .map(|(page, bytes)| PreparedPageIcon {
+            address: answer["pages"][&page]["icon"]
+                .as_str()
+                .map(DataIconThemes::key),
+            key: page_icon_key(profile, &page),
+            entry: favicons::prepare(&bytes),
+        })
         .collect()
 }
 
@@ -167,6 +176,25 @@ pub(crate) struct PageIcon {
     image: Arc<RenderImage>,
     dark_contrast: Option<Arc<RenderImage>>,
     theme: IconTheme,
+    address: Option<u64>,
+}
+
+impl PageIcon {
+    fn may_be_at(&self, icon: &str) -> bool {
+        self.address
+            .is_none_or(|address| address == DataIconThemes::key(icon))
+    }
+}
+
+impl ardia_ui::primitives::favicon::SiteIcons for AppCoordinator {
+    fn page_favicon_at(
+        &self,
+        profile: &ProfileId,
+        page: &str,
+        icon: &str,
+    ) -> Option<Arc<RenderImage>> {
+        self.page_favicon_if(profile, page, |found| found.may_be_at(icon))
+    }
 }
 
 pub fn page_key(url: &str) -> &str {
@@ -232,6 +260,7 @@ impl Bridge {
             image: Arc::clone(&entry.image),
             dark_contrast: entry.dark_contrast.clone(),
             theme: entry.theme,
+            address: None,
         });
         let inked = inked_page_icon_key(&key);
         if let Some(entry) = entry.filter(|entry| entry.template.is_some()) {
@@ -247,6 +276,15 @@ impl Bridge {
 
 impl AppCoordinator {
     pub fn page_favicon(&self, profile: &ProfileId, url: &str) -> Option<Arc<RenderImage>> {
+        self.page_favicon_if(profile, url, |_| true)
+    }
+
+    fn page_favicon_if(
+        &self,
+        profile: &ProfileId,
+        url: &str,
+        wanted: impl Fn(&PageIcon) -> bool,
+    ) -> Option<Arc<RenderImage>> {
         if profile.is_incognito() || url.is_empty() {
             return None;
         }
@@ -254,7 +292,8 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             if let Some(found) = bridge.page_icons.get(&key) {
-                return found.as_ref().map(|icon| Arc::clone(&icon.image));
+                let found = found.as_ref().filter(|icon| wanted(icon));
+                return found.map(|icon| Arc::clone(&icon.image));
             }
             let page = page_key(url).to_owned();
             let first = bridge.page_icon_queue.is_empty();
@@ -270,6 +309,34 @@ impl AppCoordinator {
         }
         self.post(|coordinator| coordinator.look_up_page_icons());
         None
+    }
+
+    pub(crate) fn page_icon_theme_at(
+        &self,
+        profile: &ProfileId,
+        page: &str,
+        icon: &str,
+    ) -> Option<IconTheme> {
+        let bridge = self.bridge.lock();
+        let found = bridge.page_icons.get(&page_icon_key(profile, page))?;
+        let found = found.as_ref().filter(|found| found.may_be_at(icon))?;
+        Some(found.theme)
+    }
+
+    fn forget_other_page_icon(&self, tab: &ardia_state::tabs::Tab) -> bool {
+        let Some(reported) = tab.favicon.as_deref().filter(|_| tab.favicon_reported()) else {
+            return false;
+        };
+        let key = page_icon_key(&tab.profile_id, &tab.url);
+        let mut bridge = self.bridge.lock();
+        let other =
+            matches!(bridge.page_icons.get(&key), Some(Some(icon)) if !icon.may_be_at(reported));
+        if other {
+            bridge.page_icons.remove(&key);
+            bridge.icons.remove_ready(&inked_page_icon_key(&key));
+            bridge.page_icons_revision = bridge.page_icons_revision.wrapping_add(1);
+        }
+        other
     }
 
     pub(crate) fn page_icon_theme(&self, profile: &ProfileId, url: &str) -> Option<IconTheme> {
@@ -332,7 +399,8 @@ impl AppCoordinator {
             .filter(|page| !ardia_state::tabs::is_blank_address(page))
             .map(str::to_owned)
             .collect();
-        if self.forget_unanswered_page_icons(&listed.profile_id, &pages, None) {
+        let replaced = self.forget_other_page_icon(listed);
+        if self.forget_unanswered_page_icons(&listed.profile_id, &pages, None) || replaced {
             self.touch(listed.window_id.clone());
             self.wake();
         }
@@ -346,7 +414,7 @@ impl AppCoordinator {
         &self,
         profile: &ProfileId,
         generation: u64,
-        prepared: Vec<(Arc<str>, Option<favicons::IconEntry>)>,
+        prepared: Vec<PreparedPageIcon>,
     ) {
         if prepared.is_empty() {
             return;
@@ -356,9 +424,12 @@ impl AppCoordinator {
             if bridge.profile_generation(profile) != generation {
                 return;
             }
-            for (key, entry) in prepared {
-                if matches!(bridge.page_icons.get(&key), Some(None)) {
-                    bridge.remember_page_icon(key, entry);
+            for icon in prepared {
+                if matches!(bridge.page_icons.get(&icon.key), Some(None)) {
+                    bridge.remember_page_icon(Arc::clone(&icon.key), icon.entry);
+                    if let Some(Some(stored)) = bridge.page_icons.get_mut(&icon.key) {
+                        stored.address = icon.address;
+                    }
                 }
             }
         }
@@ -477,7 +548,11 @@ mod tests {
         coordinator.apply_prepared_page_icons(
             &profile,
             generation,
-            vec![(key.clone(), Some(icon))],
+            vec![PreparedPageIcon {
+                key: key.clone(),
+                address: None,
+                entry: Some(icon),
+            }],
         );
         assert!(matches!(
             coordinator.bridge.lock().page_icons.get(&key),
@@ -598,7 +673,15 @@ mod tests {
         let before = coordinator.favicon_revision();
         let remote = coordinator.bridge.lock().icons.revision();
         let colorful = page_icon_fixture([255, 0, 0, 255], [0, 0, 255, 255]);
-        coordinator.apply_prepared_page_icons(&profile, generation, vec![(key, Some(colorful))]);
+        coordinator.apply_prepared_page_icons(
+            &profile,
+            generation,
+            vec![PreparedPageIcon {
+                key,
+                address: None,
+                entry: Some(colorful),
+            }],
+        );
         let little = ardia_state::WindowId::new(ardia_ui::little_search::WINDOW_ID);
         assert!(coordinator.pump().repaint.contains(&little));
         assert_eq!(coordinator.bridge.lock().icons.revision(), remote);
@@ -653,6 +736,7 @@ mod tests {
                 image,
                 dark_contrast: None,
                 theme: IconTheme::Default,
+                address: None,
             }),
         );
         forget_unanswered(

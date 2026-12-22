@@ -139,8 +139,9 @@ impl AppCoordinator {
                 if live && let Some(theme) = downloaded() {
                     return Some(theme);
                 }
-                self.page_icon_theme(&tab.profile_id, page)
+                self.page_icon_theme_at(&tab.profile_id, page, &url)
                     .or_else(downloaded)
+                    .or_else(|| self.page_icon_theme(&tab.profile_id, page))
             }
             Favicon::Site(_) | Favicon::Letter(_) | Favicon::Glyph(_) => {
                 self.page_icon_theme(&tab.profile_id, page)
@@ -337,6 +338,9 @@ impl AppCoordinator {
         self.wake();
     }
 }
+
+#[cfg(test)]
+mod shared_host_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
