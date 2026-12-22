@@ -89,7 +89,7 @@ class AddressTextTest {
     }
 
     @Test
-    fun aKeywordStaysOutOfItsSearchAndBackspaceBringsItBack() {
+    fun aKeywordStaysHiddenInItsSearchAndAfterBackspaceLeavesIt() {
         val text = AddressText("")
         text.startScope(TextFieldValue("yt ", TextRange(3)))
         assertEquals("", text.typed)
@@ -99,11 +99,48 @@ class AddressTextTest {
         text.press('d')
         assertEquals("d", text.typed)
         text.edit(TextFieldValue("yt ", TextRange(3)))
-        assertEquals("yt ", text.scopeKeyword)
+        assertTrue(text.scoped)
         text.edit(TextFieldValue("yt", TextRange(2)))
-        assertEquals("", text.scopeKeyword)
-        assertEquals("yt", text.typed)
-        assertTrue(text.preventInline)
+        assertFalse(text.scoped)
+        assertEquals("", text.typed)
+        text.press('g')
+        assertEquals("g", text.typed)
+        assertEquals("gh", text.typedIn(TextFieldValue("ytgh")))
+    }
+
+    @Test
+    fun leavingASearchKeepsWhatWasTypedInIt() {
+        val text = AddressText("")
+        text.startScope(TextFieldValue("yt ", TextRange(3)))
+        text.press('c')
+        text.endScope()
+        assertEquals("c", text.typed)
+        text.press('a')
+        assertEquals("ca", text.typed)
+    }
+
+    @Test
+    fun backspaceOverACompletionKeepsALetterOfAnySize() {
+        for (letter in listOf("e", "\uD842\uDFB7", "e\u0301")) {
+            val leftByKeyboards = listOf(letter.length, Character.charCount(letter.codePointBefore(letter.length)), 1).map { letter.dropLast(it) }
+            for (left in leftByKeyboards) {
+                val text = AddressText("")
+                text.edit(TextFieldValue(letter, TextRange(letter.length)))
+                assertTrue(text.complete(letter, ".com"))
+                text.edit(TextFieldValue(left, TextRange(left.length)))
+                assertEquals(letter, text.entered)
+            }
+        }
+    }
+
+    @Test
+    fun clearingALongerTextWithACompletionClearsIt() {
+        val text = AddressText("")
+        text.press('e')
+        text.press('x')
+        text.complete("ex", "ample.com")
+        text.edit(TextFieldValue(""))
+        assertEquals("", text.entered)
     }
 
     @Test

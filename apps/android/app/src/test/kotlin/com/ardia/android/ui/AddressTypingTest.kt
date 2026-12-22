@@ -2,21 +2,28 @@ package com.ardia.android.ui
 
 import android.app.Application
 import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -27,6 +34,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowInputMethodManager
@@ -62,9 +70,9 @@ class AddressTypingTest {
             val focus = remember { FocusRequester() }
             AddressField(
                 address,
-                onEdit = { next -> if (SearchScopeRules.keywordBeforeSpace(address.typed, next.text) == "yt") address.startScope(next) else address.edit(next) },
+                onEdit = { next -> if (SearchScopeRules.keywordBeforeSpace(address.typed, address.typedIn(next)) == "yt") address.startScope(next) else address.edit(next) },
                 onGo = {},
-                modifier = Modifier.focusRequester(focus),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
             )
             LaunchedEffect(Unit) { focus.requestFocus() }
         }
@@ -76,13 +84,18 @@ class AddressTypingTest {
         KeyboardConnection.restarts = 0
     }
 
-    private fun asScreenReadersGetIt(): AccessibilityNodeInfo {
-        settle()
-        val field = checkNotNull(activity.window.decorView.findFocus())
+    private fun editableNode(field: View): SemanticsNode {
         fun find(node: SemanticsNode): SemanticsNode? =
             if (SemanticsProperties.EditableText in node.config) node else node.children.firstNotNullOfOrNull(::find)
-        val node = checkNotNull(find((field as RootForTest).semanticsOwner.unmergedRootSemanticsNode))
-        return checkNotNull(field.accessibilityNodeProvider.createAccessibilityNodeInfo(node.id))
+        return checkNotNull(find((field as RootForTest).semanticsOwner.unmergedRootSemanticsNode))
+    }
+
+    private fun asScreenReadersGetIt(): Triple<String, TextRange, String> {
+        settle()
+        val field = checkNotNull(activity.window.decorView.findFocus())
+        val node = editableNode(field)
+        val info = checkNotNull(field.accessibilityNodeProvider.createAccessibilityNodeInfo(node.id))
+        return Triple(info.text.toString(), node.config[SemanticsProperties.TextSelectionRange], node.config[SemanticsProperties.ContentDescription].single())
     }
 
     private fun type(text: String, whileOnItsWay: () -> Unit) {
@@ -111,23 +124,83 @@ class AddressTypingTest {
         openField()
         type("ex") {}
         assertTrue(address.complete("ex", "ample.com"))
-        val completed = asScreenReadersGetIt()
-        assertEquals("ex", completed.text.toString())
-        assertEquals(listOf(2, 2), listOf(completed.textSelectionStart, completed.textSelectionEnd))
-        assertEquals("Address, suggested: example.com", completed.contentDescription.toString())
+        assertEquals(Triple("ex", TextRange(2), "Address, suggested: example.com"), asScreenReadersGetIt())
         type("it") {}
-        val typed = asScreenReadersGetIt()
-        assertEquals("exit", typed.text.toString())
-        assertEquals("Address", typed.contentDescription.toString())
+        assertEquals(Triple("exit", TextRange(4), "Address"), asScreenReadersGetIt())
     }
 
     @Test
     fun aScreenReaderGetsASiteSearchWithoutItsHiddenKeyword() {
         openField()
         type("yt cats") {}
-        val scoped = asScreenReadersGetIt()
-        assertEquals("cats", scoped.text.toString())
-        assertEquals(listOf(4, 4), listOf(scoped.textSelectionStart, scoped.textSelectionEnd))
+        assertEquals(Triple("cats", TextRange(4), "Address"), asScreenReadersGetIt())
+    }
+
+    private fun complete() {
+        address.replace("")
+        settle()
+        type("ex") {}
+        assertTrue(address.complete("ex", "ample.com"))
+        settle()
+    }
+
+    private fun press(key: Int, meta: Int = 0) {
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) activity.dispatchKeyEvent(KeyEvent(now, now, action, key, 0, meta))
+        settle()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aTapOnTheCompletionAcceptsItAndTypingGoesOnThere() {
+        openField()
+        complete()
+        val field = checkNotNull(activity.window.decorView.findFocus())
+        val node = editableNode(field)
+        val layouts = mutableListOf<TextLayoutResult>()
+        checkNotNull(node.config[SemanticsActions.GetTextLayoutResult].action).invoke(layouts)
+        val at = IntArray(2).also(field::getLocationInWindow)
+        val spot = layouts.single().getBoundingBox(6).center + node.positionInRoot + Offset(at[0].toFloat(), at[1].toFloat())
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, spot.x, spot.y, 0)
+            activity.dispatchTouchEvent(touch)
+            touch.recycle()
+            settle()
+        }
+        assertEquals("", address.completion)
+        assertEquals("example.com", address.field.text)
+        assertTrue("cursor ${address.field.selection}", address.field.selection.collapsed && address.field.selection.start in 6..7)
+        address.edit(address.field.copy(selection = TextRange(11)))
+        settle()
+        type(".au") {}
+        assertEquals("example.com.au", address.entered)
+    }
+
+    @Test
+    fun keysDoWithACompletionWhatTheyDidWhenItWasSelectedText() {
+        openField()
+        val accepting = mapOf(
+            KeyEvent.KEYCODE_DPAD_RIGHT to TextRange(11),
+            KeyEvent.KEYCODE_MOVE_END to TextRange(11),
+            KeyEvent.KEYCODE_DPAD_DOWN to TextRange(11),
+            KeyEvent.KEYCODE_DPAD_LEFT to TextRange(2),
+            KeyEvent.KEYCODE_MOVE_HOME to TextRange(0),
+            KeyEvent.KEYCODE_DPAD_UP to TextRange(0),
+        )
+        for ((key, cursor) in accepting) {
+            complete()
+            press(key)
+            assertEquals(KeyEvent.keyCodeToString(key), "example.com" to cursor, address.field.text to address.field.selection)
+        }
+        complete()
+        press(KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+        assertEquals("example.com" to TextRange(0, 11), address.field.text to address.field.selection)
+        for (key in listOf(KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL)) {
+            complete()
+            press(key)
+            assertEquals(KeyEvent.keyCodeToString(key), "ex", address.entered)
+        }
     }
 
     @Test

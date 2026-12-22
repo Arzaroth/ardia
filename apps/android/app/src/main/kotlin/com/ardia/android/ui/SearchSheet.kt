@@ -125,7 +125,6 @@ private suspend fun remoteSuggestions(browser: Browser, query: String): RemoteSu
 }
 
 private const val REMOTE_SUGGESTION_PAUSE_MS = 160L
-private val acceptKeys = setOf(Key.DirectionRight, Key.MoveEnd)
 
 @Composable
 fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<Float, *>, onVoiceSearch: () -> Unit = {}) {
@@ -201,7 +200,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
     }
     fun leaveScope() {
         searchScope = null
-        address.replace(address.typed)
+        address.endScope()
         warm(address.typed)
     }
     LaunchedEffect(session.serial, typed, incognito, address.preventInline, searchScope) {
@@ -367,7 +366,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                             address,
                             onEdit = { next ->
                                 if (next.text != address.field.text && searchScope == null) {
-                                    val keyword = SearchScopeRules.keywordBeforeSpace(address.typed, next.text)
+                                    val keyword = SearchScopeRules.keywordBeforeSpace(address.typed, address.typedIn(next))
                                     val keywordScope = keyword?.let { runCatching { browser.store.omnibox.keywordSearchScope(it) }.getOrNull() }
                                     if (keywordScope != null) {
                                         enterScope(keywordScope, next)
@@ -375,7 +374,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                                     }
                                 }
                                 address.edit(next)
-                                if (address.scopeKeyword.isEmpty()) searchScope = null
+                                if (!address.scoped) searchScope = null
                             },
                             onGo = { submit(address.entered) },
                             modifier = Modifier
@@ -384,7 +383,6 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                                 .onPreviewKeyEvent { event ->
                                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                     when {
-                                        event.key in acceptKeys && address.completion.isNotEmpty() -> { address.replace(address.entered); true }
                                         event.key == Key.Tab && searchScope == null && offered != null -> { offered?.let { enterScope(it) }; true }
                                         else -> false
                                     }
