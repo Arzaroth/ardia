@@ -439,16 +439,28 @@ pub fn session_tab_ids(
     now: Millis,
 ) -> Vec<TabId> {
     let active = state.active_tab(window).map(|t| t.id.clone());
-    let used_lately = |id: &TabId| {
-        state.tab(id.as_str()).is_some_and(|t| {
-            t.last_active_at.max(t.created_at) >= session_start
-                || now - t.last_active_at < STALE_AFTER_MS
-        })
+    let recent = recent_tab_ids_unfiltered(state, window);
+    let from_session = |id: &TabId| {
+        Some(id) == active.as_ref()
+            || state
+                .tab(id.as_str())
+                .is_some_and(|t| t.last_active_at.max(t.created_at) >= session_start)
     };
-    recent_tab_ids_unfiltered(state, window)
+    let used_lately = |id: &TabId| {
+        state
+            .tab(id.as_str())
+            .is_some_and(|t| now - t.last_active_at < STALE_AFTER_MS)
+    };
+    let (mut listed, others): (Vec<TabId>, Vec<TabId>) =
+        recent.iter().cloned().partition(from_session);
+    if listed.len() >= 2 {
+        listed.extend(others.into_iter().filter(used_lately));
+        return listed;
+    }
+    recent
         .into_iter()
         .enumerate()
-        .filter(|(i, id)| *i < 2 || Some(id) == active.as_ref() || used_lately(id))
+        .filter(|(i, id)| *i < 2 || used_lately(id))
         .map(|(_, id)| id)
         .collect()
 }
@@ -2992,6 +3004,25 @@ mod tests {
         assert_eq!(listed(session.now + 1), ["b", "a"]);
         assert_eq!(listed(0), ["b", "a", "kept", "old", "x"]);
         assert!(session.store.snapshot().tabs.contains_key(&kept));
+    }
+
+    #[test]
+    fn a_link_never_looked_at_doesnt_come_between_two_tabs_in_use() {
+        for (age, expected) in [
+            (0, &["a", "b", "link", "x"][..]),
+            (STALE_AFTER_MS, &["a", "b"]),
+        ] {
+            let mut session = Session::new();
+            let (a, b, _) = link_behind_a(&mut session);
+            session.now += age;
+            let session_start = session.now + 1;
+            session.show(&b);
+            session.show(&a);
+            let state = session.store.snapshot();
+            let window = session.window.as_str();
+            let listed = session_tab_ids(&state, window, session_start, session.now);
+            assert_eq!(session.names(listed), expected);
+        }
     }
 
     #[test]
