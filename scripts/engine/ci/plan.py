@@ -40,7 +40,7 @@ TREE_PLATFORMS = {"linux-x64": "linux", "win-x64": "win", "linux-arm64": "linux"
 PLATFORMS = [("mac-arm64", "macos"), ("linux-x64", "linux"), ("win-x64", "win"), ("win-arm64", "win"),
              ("mac-x64", "macos"), ("linux-arm64", "linux")]
 MAC_RUNNER_PLATFORMS = ["mac-arm64", "win-arm64", "mac-x64"]
-PR_PLATFORMS = {"mac-arm64", "linux-x64", "win-x64"}
+PR_PLATFORMS = {"win-x64"}
 TABLES = {
     "mac-arm64": "packages/ardiacore/prebuilt-engines.tsv",
     "mac-x64": "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
