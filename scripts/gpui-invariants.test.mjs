@@ -2756,6 +2756,25 @@ function chromeSymbols(path, code) {
   return names;
 }
 
+test("shared app code calls no engine function that Windows and Linux lack, unless its gap is tracked", () => {
+  const tracked = {
+    capture_frame: "tracked:#12460",
+    copy_capture: "tracked:#12460",
+    pick_native_display_source: "desktop-only:macos-content-sharing-picker",
+  };
+  const defaults = withoutComments(read("crates/ardia-engine/src/lib.rs")).split(/\n    (?=fn \w+)/).slice(1)
+    .filter((declaration) => /EngineError::Unsupported\(/.test(declaration.split(/\n    }\n/)[0]))
+    .map((declaration) => /^fn (\w+)/.exec(declaration)[1]);
+  assert.ok(defaults.length > 5, "cannot read the engine's unsupported defaults");
+  const desktop = files("crates/ardia-engine/src", (path) => path.endsWith(".rs") && !/\/(?:macos|mock)[/.]|\/lib\.rs$/.test(path))
+    .map((path) => withoutComments(read(path))).join("\n");
+  const missing = defaults.filter((name) => !new RegExp(`\\bfn ${name}\\b`).test(desktop));
+  const shared = files("crates/ardia-app/src", (path) => path.endsWith(".rs") && !/\/macos(?:\/|\.rs$)/.test(path))
+    .map((path) => withoutComments(read(path))).join("\n");
+  const called = missing.filter((name) => new RegExp(`\\bengine(?:\\(\\))?\\s*\\??\\s*\\.${name}\\(`).test(shared));
+  assert.deepEqual(called.sort(), Object.keys(tracked).sort());
+});
+
 test("chrome symbol scan distinguishes names from labels, menu keys and custom icons", () => {
   const code = production(`
     chip(host, "overflow", None, Some("chevron.right.2"), Some("label"));
@@ -5834,9 +5853,11 @@ test("a save dialog whose window closes asks again, and no popover covers a dial
   const panels = bridge.slice(bridge.indexOf("int gOwnPanels"), bridge.lastIndexOf("namespace guard {"));
   assert.match(panels, /if \(!Answered\(panel, window, &response\)\)\s*return kept_panels::Begin\(panel, window, handler, PanelDesk\(\),/);
   assert.equal(panels.match(/\boriginal\(panel, sheet,/g)?.length, 1, "AppKit's sheet call runs only inside kept_panels::Begin");
-  assert.match(panels, /Desk PanelDesk\(\)[\s\S]*core\.activeProfile\)\s*return kept_panels::Session\{ProfileIdent\(core\.activeProfile\), bool\(core\.activeProfile\.offTheRecord\)\};[\s\S]*return kept_panels::Session\{\};/, "each window names its session, and an unknown one stays unknown");
+  assert.match(panels, /Desk PanelDesk\(\)[\s\S]*in \[\[Windows\(\) liveObjects\] arrayByAddingObjectsFromArray:\[ABPopupWindow coreWindows\]\]\)[\s\S]*core\.activeProfile\)\s*return kept_panels::Session\{ProfileIdent\(core\.activeProfile\), bool\(core\.activeProfile\.offTheRecord\)\};[\s\S]*return kept_panels::Session\{\};/, "each window, page popups included, names its session, and an unknown one stays unknown");
   const kept = withoutComments(read("crates/ardia-engine/src/macos/sheets/kept_panels.mm"));
   assert.match(kept, /if \(!MayAskAgain\(question\.session, desk\)\) return;/, "a private dialog never outlives its session or reopens outside it");
+  assert.equal(kept.match(/beginWithCompletionHandler:/g)?.length, 1, "a dialog stands alone only through StandAlone");
+  assert.match(kept, /void StandAlone\([\s\S]*if \(question\.session\.isPrivate\)\s*sessionWatch = [\s\S]*NSWindowWillCloseNotification[\s\S]*beginWithCompletionHandler:/, "a private dialog that stands alone leaves with its session");
   assert.match(kept, /Dismiss\(panel\);[\s\S]*AskAgain\(question, panel, parent, desk\)[\s\S]*watch\(NSWindowWillCloseNotification, recover\);[\s\S]*watch\(NSWindowDidEndSheetNotification[\s\S]*recover\(\)/);
   const popovers = withoutComments(read("crates/ardia-app/swift/popovers/Popovers.swift"));
   assert.match(popovers, /anchorWindow\.sheetParent == nil, anchorWindow\.attachedSheet == nil,[\s\S]*?else \{\s*Self\.send\("closed"/);
