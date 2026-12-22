@@ -1700,6 +1700,64 @@ class RunnerTest(unittest.TestCase):
         self.assertLess(len(shards[4]), min(map(len, shards[:4])) / 2)
         self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
 
+    def test_windows_two_shard_places_slow_ntfs_singleton_off_the_attached_harness_shard(self):
+        standard = [("ardia-app", "ardia_app", ("lib",), Path("app.exe"), self.scratch)]
+        ntfs = "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers"
+        toast = "platform::backend::notifications::toast::tests::runs_that_never_finish_are_stopped_at_the_deadline_with_their_output"
+        names = [ntfs, toast, *(f"ordinary{i}" for i in range(600))]
+        with patch.object(gpui, "list_libtests", side_effect=[[], names]):
+            jobs, expected, _ = gpui.windows_libtest_jobs(standard, ["ardia-app"])
+        by_name = {tuple(job.names): job for job in jobs}
+        self.assertEqual(by_name[(ntfs,)].weight, 720)
+        self.assertEqual(by_name[(toast,)].weight, 120)
+        initial = gpui.windows_shard_initial_loads(gpui.WINDOWS_HARNESSES, ["ardia-app", "gpui_windows"], 2)
+        shards = [gpui.shard_libtest_jobs(jobs, i, 2, initial_loads=initial) for i in (1, 2)]
+        self.assertEqual(shards[1][0].names, [ntfs])
+        self.assertNotIn(by_name[(ntfs,)], shards[0])
+        self.assertEqual(shards[0][0].names, [toast])
+        self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
+        with patch.object(gpui, "list_libtests", side_effect=[[], [ntfs, "ordinary0", "ordinary1", "ordinary2"]]):
+            linux_jobs, _, _ = gpui.linux_libtest_jobs(standard, ["ardia-app"])
+        self.assertEqual(len(linux_jobs), 1)
+        self.assertEqual(linux_jobs[0].weight, 4)
+
+    def test_linux_shard_initial_loads_keep_heavy_singletons_off_the_harness_shard(self):
+        self.assertEqual(set(gpui.LINUX_HARNESS_WEIGHTS), set(gpui.LINUX_HARNESSES))
+        self.assertEqual(gpui.linux_shard_initial_loads(gpui.LINUX_HARNESSES, 1), [0])
+        self.assertEqual(gpui.linux_shard_initial_loads([], 8), [0] * 8)
+        self.assertEqual(
+            gpui.linux_shard_initial_loads(gpui.LINUX_HARNESSES, 8),
+            [0, 0, 0, 0, 0, 0, 0, gpui.LINUX_HARNESS_WEIGHTS[gpui.GOLDEN_IMAGES]],
+        )
+        non_visual = [pair for pair in gpui.LINUX_HARNESSES if pair != gpui.GOLDEN_IMAGES]
+        self.assertEqual(
+            gpui.linux_shard_initial_loads(non_visual, 4),
+            [0, 0, 0, gpui.LINUX_HARNESS_WEIGHTS[non_visual[0]]],
+        )
+        standard = [("ardia-sync", "stateright_adapters", ("test",), Path("stateright"), self.scratch)]
+        pinned = "stateright_adapters::model::pinned_peers"
+        names = [pinned, *(f"ordinary{i}" for i in range(24000))]
+        with patch.object(gpui, "list_libtests", side_effect=[[], names]):
+            jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-sync"])
+        initial = gpui.linux_shard_initial_loads(gpui.LINUX_HARNESSES, 8)
+        shards = [gpui.shard_libtest_jobs(jobs, i, 8, initial_loads=initial) for i in range(1, 9)]
+        pinned_shard = next(i for i, shard in enumerate(shards) if any(job.names == [pinned] for job in shard))
+        self.assertNotEqual(pinned_shard, 7)
+        last_weight = sum(job.weight for job in shards[7])
+        other_min = min(sum(job.weight for job in shard) for shard in shards[:7])
+        self.assertGreater(last_weight, 0)
+        self.assertLess(last_weight, other_min - 1800)
+        self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
+        tiny_standard = [("ardia-app", "ardia_app", ("lib",), Path("app"), self.scratch)]
+        with patch.object(gpui, "list_libtests", side_effect=[[], ["a", "b"]]):
+            tiny_jobs, tiny_expected, _ = gpui.linux_libtest_jobs(tiny_standard, ["ardia-app"])
+        tiny_shards = [
+            gpui.shard_libtest_jobs(tiny_jobs, i, 2, initial_loads=gpui.linux_shard_initial_loads([gpui.GOLDEN_IMAGES], 2))
+            for i in (1, 2)
+        ]
+        self.assertEqual(tiny_shards[1], [])
+        self.assertCountEqual([job.identity(n) for shard in tiny_shards for job in shard for n in job.names], tiny_expected)
+
     def test_libtest_jobs_run_everything_before_reporting_every_failure(self):
         jobs = [gpui.LibtestJob("p", "t", Path("x.exe"), self.scratch, [name]) for name in ("a", "b", "c")]
         ran = []
