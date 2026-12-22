@@ -26,7 +26,10 @@ pub(super) fn read_firefox(
         read.bookmarks = if_present(|| has("bookmarks"), || firefox::bookmarks(&places));
     }
     if wants(plan, "history") {
-        read.history = if_present(|| has("history"), || firefox::history(&places));
+        read.history = if_present(
+            || has("history"),
+            || firefox::history_cancellable(&places, cancel),
+        );
     }
     if cancel.load(Ordering::Acquire) {
         return read;

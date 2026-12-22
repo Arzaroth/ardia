@@ -1,10 +1,23 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::history_visits::{Visit, with_visits};
 use super::sqlite::Snapshot;
 use super::{HistoryEntry, is_web_url, webkit_to_unix_ms};
 
 pub const CANCELLED: &str = "The import was cancelled";
+
+const CHAIN_END: i64 = 0x2000_0000;
+const CORE_TRANSITION: i64 = 0xFF;
+const AUTO_SUBFRAME: i64 = 3;
+const MANUAL_SUBFRAME: i64 = 4;
+const KEYWORD_GENERATED: i64 = 10;
+
+fn shown(transition: i64) -> bool {
+    transition & CHAIN_END != 0
+        && ![AUTO_SUBFRAME, MANUAL_SUBFRAME, KEYWORD_GENERATED]
+            .contains(&(transition & CORE_TRANSITION))
+}
 
 pub fn read(profile: &Path) -> Result<Vec<HistoryEntry>, String> {
     read_cancellable(profile, &AtomicBool::new(false))
@@ -19,10 +32,10 @@ pub fn read_cancellable(profile: &Path, cancel: &AtomicBool) -> Result<Vec<Histo
     if !db.table_exists("urls") {
         return Err("History has no urls table".into());
     }
-    let sql = "SELECT url, title, visit_count, last_visit_time FROM urls \
+    let sql = "SELECT id, url, title, last_visit_time FROM urls \
                WHERE hidden = 0 AND last_visit_time > 0 AND (url LIKE 'http://%' OR url LIKE 'https://%') \
                ORDER BY last_visit_time DESC";
-    let mut out = Vec::new();
+    let mut pages = Vec::new();
     let mut seen = 0usize;
     let mut stopped = false;
     db.query_cancellable(sql, cancel, |row| {
@@ -32,25 +45,34 @@ pub fn read_cancellable(profile: &Path, cancel: &AtomicBool) -> Result<Vec<Histo
         }
         seen += 1;
         if let Some(url) = row.text("url").filter(|u| is_web_url(u)) {
-            out.push(HistoryEntry {
+            let entry = HistoryEntry {
                 url,
                 title: row.text("title").unwrap_or_default(),
-                visits: row
-                    .int("visit_count")
-                    .unwrap_or(1)
-                    .clamp(1, i64::from(u32::MAX)) as u32,
-                last_visit_ms: row
+                visit_times: row
                     .int("last_visit_time")
                     .and_then(webkit_to_unix_ms)
-                    .unwrap_or(0.0),
-            });
+                    .into_iter()
+                    .collect(),
+            };
+            pages.push((row.int("id").unwrap_or_default(), entry));
         }
         true
     })?;
     if stopped {
         return Err(CANCELLED.into());
     }
-    Ok(out)
+    with_visits(
+        &db,
+        pages,
+        "visits",
+        "SELECT url, visit_time, transition FROM visits",
+        cancel,
+        |row| Visit {
+            page: row.int("url"),
+            at: row.int("visit_time").and_then(webkit_to_unix_ms),
+            shown: row.int("transition").is_some_and(shown),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -67,12 +89,12 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .all(|e| is_web_url(&e.url) && e.last_visit_ms > 0.0)
+                .all(|e| is_web_url(&e.url) && e.last_visit_ms() > 0.0)
         );
         assert!(
             entries
                 .windows(2)
-                .all(|w| w[0].last_visit_ms >= w[1].last_visit_ms)
+                .all(|w| w[0].last_visit_ms() >= w[1].last_visit_ms())
         );
         assert_eq!(std::fs::read(profile.join("History")).unwrap(), before);
         assert!(!profile.join("History-journal").exists());
@@ -135,7 +157,58 @@ mod tests {
         assert!(
             entries
                 .windows(2)
-                .all(|w| w[0].last_visit_ms >= w[1].last_visit_ms)
+                .all(|w| w[0].last_visit_ms() >= w[1].last_visit_ms())
+        );
+    }
+    #[test]
+    fn every_visit_comes_over_except_redirects_subframes_and_made_up_ones() {
+        const START: i64 = 13_400_000_000_000_000;
+        const LINK: i64 = 0x3000_0000;
+        const TYPED: i64 = LINK | 1;
+        const REDIRECTED_AWAY: i64 = 0x1000_0000;
+        const REDIRECT_TARGET: i64 = 0xA000_0000 - (1 << 32);
+        let visits = [
+            (1, 0, LINK),
+            (1, 400, TYPED),
+            (1, 9_000_123, REDIRECT_TARGET),
+            (1, 10_000_000, LINK | AUTO_SUBFRAME),
+            (1, 11_000_000, LINK | MANUAL_SUBFRAME),
+            (1, 12_000_000, LINK | KEYWORD_GENERATED),
+            (2, 13_000_000, REDIRECTED_AWAY),
+            (4, 14_000_000, LINK),
+        ]
+        .map(|(page, at, transition)| format!("({page}, {}, {transition})", START + at))
+        .join(",");
+        let dir = tempfile::tempdir().unwrap();
+        super::super::sqlite::write_database(
+            &dir.path().join("History"),
+            &format!(
+                "CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, hidden INTEGER, last_visit_time INTEGER);\
+                 CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER);\
+                 INSERT INTO urls VALUES (1, 'https://often.example/', 'Often', 40, 0, {0}), \
+                 (2, 'https://redirect.example/', '', 1, 0, {0}), \
+                 (3, 'https://pruned.example/', 'Pruned', 7, 0, {1}), \
+                 (4, 'https://hidden.example/', '', 1, 1, {0});\
+                 INSERT INTO visits(url, visit_time, transition) VALUES {visits};",
+                START + 12_000_000,
+                START - 5_000_000,
+            ),
+        );
+        let at = |micros: i64| webkit_to_unix_ms(START + micros).unwrap();
+        let found: Vec<_> = read(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|page| (page.url, page.visit_times))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "https://often.example/".to_owned(),
+                    vec![at(0), at(400), at(9_000_123)]
+                ),
+                ("https://pruned.example/".to_owned(), vec![at(-5_000_000)]),
+            ]
         );
     }
 }

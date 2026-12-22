@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use ardia_import_core::BookmarkNode;
 use ardia_state::import::{BookmarkSource, import_bookmarks_bytes};
 use serde_json::Value;
 
+use crate::history_visits::{Visit, newest_first, with_visits};
 use crate::plist::{COCOA_EPOCH_SECONDS, Plist, parse_binary};
 use crate::sqlite::Snapshot;
 use crate::{Credential, HistoryEntry, is_web_url};
@@ -217,33 +219,37 @@ pub fn history(file: &Path) -> Result<Vec<HistoryEntry>, String> {
     if !db.table_exists("history_items") || !db.table_exists("history_visits") {
         return Err("History.db isn't a Safari history database".into());
     }
-    let sql = "SELECT i.url AS url, i.visit_count AS visit_count, MAX(v.visit_time) AS visit_time, \
-               (SELECT title FROM history_visits WHERE history_item = i.id AND title IS NOT NULL \
-                ORDER BY visit_time DESC LIMIT 1) AS title \
-               FROM history_items i JOIN history_visits v ON v.history_item = i.id \
-               GROUP BY i.id ORDER BY visit_time DESC";
-    let mut out = Vec::new();
-    db.query(sql, |row| {
-        if let Some(url) = row.text("url").filter(|u| is_web_url(u)) {
-            let seconds = row.int("visit_time").unwrap_or(0);
-            out.push(HistoryEntry {
-                url,
-                title: row.text("title").unwrap_or_default(),
-                visits: row
-                    .int("visit_count")
-                    .unwrap_or(1)
-                    .clamp(1, i64::from(u32::MAX)) as u32,
-                last_visit_ms: if seconds > 0 {
-                    crate::bounded_timestamp_ms((seconds as f64 + COCOA_EPOCH_SECONDS) * 1000.0)
-                        .unwrap_or(0.0)
-                } else {
-                    0.0
-                },
-            });
-        }
-        true
-    })?;
-    Ok(out)
+    let mut pages = Vec::new();
+    db.query(
+        "SELECT i.id AS id, i.url AS url, \
+         (SELECT title FROM history_visits WHERE history_item = i.id AND title IS NOT NULL \
+          ORDER BY visit_time DESC LIMIT 1) AS title FROM history_items i",
+        |row| {
+            if let Some(url) = row.text("url").filter(|u| is_web_url(u)) {
+                let entry = HistoryEntry {
+                    url,
+                    title: row.text("title").unwrap_or_default(),
+                    visit_times: Vec::new(),
+                };
+                pages.push((row.int("id").unwrap_or_default(), entry));
+            }
+            true
+        },
+    )?;
+    with_visits(
+        &db,
+        pages,
+        "history_visits",
+        "SELECT *, CAST(visit_time * 1000000 AS INTEGER) AS micros FROM history_visits",
+        &AtomicBool::new(false),
+        |row| Visit {
+            page: row.int("history_item"),
+            at: row.int("micros").filter(|at| *at > 0).and_then(|at| {
+                crate::bounded_timestamp_ms(at as f64 / 1000.0 + COCOA_EPOCH_SECONDS * 1000.0)
+            }),
+            shown: row.int("redirect_destination").is_none(),
+        },
+    )
 }
 
 pub fn load_direct_with(home: &Path, cookies: bool, now_ms: f64) -> Result<SafariData, String> {
@@ -297,37 +303,26 @@ pub fn profile_name(file: &str) -> Option<String> {
 }
 
 pub fn export_history(rows: &[Value]) -> Vec<HistoryEntry> {
-    let mut out: Vec<HistoryEntry> = rows
-        .iter()
-        .filter_map(|row| {
-            let url = row.get("url")?.as_str().filter(|u| is_web_url(u))?;
-            if row.get("destination_url").is_some() {
-                return None;
-            }
-            let micros = row.get("time_usec").and_then(Value::as_i64).unwrap_or(0);
-            let visits = row
-                .get("visit_count")
-                .or_else(|| row.get("visits_count"))
-                .and_then(Value::as_u64)
-                .unwrap_or(1);
-            Some(HistoryEntry {
-                url: url.to_owned(),
-                title: row
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                visits: visits.clamp(1, u64::from(u32::MAX)) as u32,
-                last_visit_ms: if micros > 0 {
-                    crate::bounded_timestamp_ms(micros as f64 / 1000.0).unwrap_or(0.0)
-                } else {
-                    0.0
-                },
-            })
+    newest_first(rows.iter().filter_map(|row| {
+        let url = row.get("url")?.as_str().filter(|u| is_web_url(u))?;
+        if row.get("destination_url").is_some() {
+            return None;
+        }
+        let micros = row.get("time_usec").and_then(Value::as_i64).unwrap_or(0);
+        Some(HistoryEntry {
+            url: url.to_owned(),
+            title: row
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            visit_times: (micros > 0)
+                .then(|| crate::bounded_timestamp_ms(micros as f64 / 1000.0))
+                .flatten()
+                .into_iter()
+                .collect(),
         })
-        .collect();
-    out.sort_by(|a, b| b.last_visit_ms.total_cmp(&a.last_visit_ms));
-    out
+    }))
 }
 
 fn names_bookmarks(name: &str) -> bool {
@@ -562,11 +557,40 @@ mod tests {
     fn direct_history_reads_web_urls_newest_first() {
         let entries = history(&fixture("home/Library/Safari/History.db")).unwrap();
         assert!(!entries.is_empty());
-        assert!(entries.iter().all(|e| is_web_url(&e.url) && e.visits >= 1));
+        assert!(
+            entries
+                .iter()
+                .all(|e| is_web_url(&e.url) && !e.visit_times.is_empty())
+        );
         assert!(
             entries
                 .windows(2)
-                .all(|w| w[0].last_visit_ms >= w[1].last_visit_ms)
+                .all(|w| w[0].last_visit_ms() >= w[1].last_visit_ms())
+        );
+    }
+
+    #[test]
+    fn every_safari_visit_comes_over_with_its_fraction_except_redirects() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("History.db");
+        crate::sqlite::write_database(
+            &file,
+            "CREATE TABLE history_items(id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER);\
+             CREATE TABLE history_visits(id INTEGER PRIMARY KEY, history_item INTEGER, visit_time REAL, title TEXT, redirect_destination INTEGER);\
+             INSERT INTO history_items VALUES (1, 'https://often.example/', 9), (2, 'http://redirect.example/', 1);\
+             INSERT INTO history_visits VALUES (1, 1, 809913500.25, 'Old', NULL), (2, 1, 809913500.75, 'New', NULL), \
+             (3, 2, 809913600.5, '', 4), (4, 1, 809913600.5, NULL, NULL);",
+        );
+        let found = history(&file).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "New");
+        assert_eq!(
+            found[0].visit_times,
+            [
+                1_788_220_700_250.0,
+                1_788_220_700_750.0,
+                1_788_220_800_500.0
+            ]
         );
     }
 

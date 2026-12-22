@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use ardia_import_core::BookmarkNode;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::chromium_secrets::Cookie;
+use super::history_visits::{Visit, with_visits};
 use super::sqlite::Snapshot;
 use super::{HistoryEntry, ImportedTab, ImportedTabGroup, OpenTabs, is_web_url};
 
@@ -172,35 +174,58 @@ pub fn bookmarks(places: &Path) -> Result<BookmarkNode, String> {
     Ok(BookmarkNode::folder("Bookmarks", top, None))
 }
 
+const REDIRECT_PERMANENT: i64 = 5;
+const REDIRECT_TEMPORARY: i64 = 6;
+const HIDDEN_VISITS: [i64; 3] = [0, 4, 8];
+
 pub fn history(places: &Path) -> Result<Vec<HistoryEntry>, String> {
-    let db = Snapshot::copying(places)?;
+    history_cancellable(places, &AtomicBool::new(false))
+}
+
+pub fn history_cancellable(
+    places: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<HistoryEntry>, String> {
+    let db = Snapshot::copying_cancellable(places, cancel)?;
     if !db.table_exists("moz_places") {
         return Err("places.sqlite has no moz_places table".into());
     }
-    let mut out = Vec::new();
-    db.query(
-        "SELECT url, title, visit_count, last_visit_date FROM moz_places \
+    let mut pages = Vec::new();
+    db.query_cancellable(
+        "SELECT id, url, title, last_visit_date FROM moz_places \
          WHERE hidden = 0 AND visit_count > 0 AND last_visit_date IS NOT NULL \
          AND (url LIKE 'http://%' OR url LIKE 'https://%') ORDER BY last_visit_date DESC",
+        cancel,
         |row| {
             if let Some(url) = row.text("url").filter(|u| is_web_url(u)) {
-                out.push(HistoryEntry {
+                let entry = HistoryEntry {
                     url,
                     title: row.text("title").unwrap_or_default(),
-                    visits: row
-                        .int("visit_count")
-                        .unwrap_or(1)
-                        .clamp(1, i64::from(u32::MAX)) as u32,
-                    last_visit_ms: row
+                    visit_times: row
                         .int("last_visit_date")
                         .and_then(unix_micros_ms)
-                        .unwrap_or(0.0),
-                });
+                        .into_iter()
+                        .collect(),
+                };
+                pages.push((row.int("id").unwrap_or_default(), entry));
             }
             true
         },
     )?;
-    Ok(out)
+    let sql = format!(
+        "SELECT v.place_id AS place_id, v.visit_date AS visit_date, v.visit_type AS visit_type, \
+         EXISTS(SELECT 1 FROM moz_historyvisits r WHERE r.from_visit = v.id \
+         AND r.visit_type IN ({REDIRECT_PERMANENT}, {REDIRECT_TEMPORARY})) AS redirected \
+         FROM moz_historyvisits v"
+    );
+    with_visits(&db, pages, "moz_historyvisits", &sql, cancel, |row| Visit {
+        page: row.int("place_id"),
+        at: row.int("visit_date").and_then(unix_micros_ms),
+        shown: row.int("redirected") == Some(0)
+            && row
+                .int("visit_type")
+                .is_some_and(|kind| !HIDDEN_VISITS.contains(&kind)),
+    })
 }
 
 #[derive(Debug, Default)]
@@ -664,6 +689,48 @@ mod tests {
         let cookies = cookies(&profile, ardia_state::store::now_ms() as f64).unwrap();
         assert_eq!(cookies.items.len(), 6);
         assert!(cookies.skipped > 0);
+    }
+
+    #[test]
+    fn every_firefox_visit_comes_over_except_redirects_and_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = dir.path().join("places.sqlite");
+        super::super::sqlite::write_database(
+            &places,
+            "CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, hidden INTEGER, last_visit_date INTEGER);\
+             CREATE TABLE moz_historyvisits(id INTEGER PRIMARY KEY, from_visit INTEGER, place_id INTEGER, visit_date INTEGER, visit_type INTEGER);\
+             INSERT INTO moz_places VALUES (1, 'https://often.example/', 'Often', 9, 0, 1790000009000000), \
+             (2, 'http://redirect.example/', '', 1, 0, 1790000002000000), \
+             (3, 'https://pruned.example/', 'Pruned', 7, 0, 1780000000000000);\
+             INSERT INTO moz_historyvisits VALUES (1, 0, 1, 1790000000000000, 1), (2, 0, 1, 1790000000000400, 2), \
+             (3, 0, 2, 1790000002000000, 2), (4, 3, 1, 1790000002000123, 5), (5, 0, 1, 1790000005000000, 4), \
+             (6, 0, 1, 1790000006000000, 7), (7, 0, 1, 1790000007000000, 8), (8, 0, 1, 1790000009000000, 9);",
+        );
+        let found: Vec<_> = history(&places)
+            .unwrap()
+            .into_iter()
+            .map(|page| (page.url, page.visit_times))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "https://often.example/".to_owned(),
+                    vec![
+                        1_790_000_000_000.0,
+                        1_790_000_000_000.4,
+                        1_790_000_002_000.123,
+                        1_790_000_006_000.0,
+                        1_790_000_009_000.0
+                    ]
+                ),
+                (
+                    "https://pruned.example/".to_owned(),
+                    vec![1_780_000_000_000.0]
+                ),
+            ]
+        );
+        assert!(history_cancellable(&places, &AtomicBool::new(true)).is_err());
     }
 
     #[test]

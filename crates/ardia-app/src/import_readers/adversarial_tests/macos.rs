@@ -2,7 +2,9 @@ use super::*;
 
 fn check_history_entries(label: &str, entries: &[HistoryEntry]) -> Result<(), String> {
     for (idx, entry) in entries.iter().enumerate() {
-        check_timestamp(&format!("{label}[{idx}]"), entry.last_visit_ms)?;
+        for at in &entry.visit_times {
+            check_timestamp(&format!("{label}[{idx}]"), *at)?;
+        }
     }
     Ok(())
 }

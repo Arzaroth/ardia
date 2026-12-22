@@ -1,4 +1,4 @@
-use super::services::{HISTORY_BATCH, saved_origin};
+use super::services::{HISTORY_BATCH, history_batches, saved_origin};
 use super::*;
 use crate::import_readers::fixture;
 
@@ -98,8 +98,7 @@ fn history_rows(rows: usize) -> ReadProfile {
             .map(|n| HistoryEntry {
                 url: format!("https://h{n}.example/"),
                 title: String::new(),
-                visits: 1,
-                last_visit_ms: 1.0,
+                visit_times: vec![1.0],
             })
             .collect())),
         ..ReadProfile::default()
@@ -215,7 +214,7 @@ fn firefox_passwords_are_saved_under_the_page_that_kept_them() {
 #[test]
 fn a_new_destination_profile_gets_its_history_and_bookmarks() {
     let app = coordinator(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_history_add", |_, _| Ok(json!({ "ok": true })));
         engine.set_service_handler("ac_bookmarks_apply", |_, _| Ok(json!({ "skipped": 0 })));
     });
     let dir = tempfile::tempdir().unwrap();
@@ -263,7 +262,7 @@ fn cancelling_stops_the_history_batches_still_to_send() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (stop, counted) = (Arc::clone(&cancel), Arc::clone(&calls));
     let app = coordinator(move |engine| {
-        engine.set_service_handler("ac_history_import", move |_, _| {
+        engine.set_service_handler("ac_history_add", move |_, _| {
             counted.fetch_add(1, Ordering::SeqCst);
             stop.store(true, Ordering::Release);
             Ok(json!({ "ok": true }))
@@ -286,21 +285,19 @@ fn cancelling_stops_the_history_batches_still_to_send() {
 fn history_counts_only_rows_the_engine_keeps_and_a_failed_batch_shows() {
     use std::sync::atomic::AtomicUsize;
     let app = coordinator(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_history_add", |_, _| Ok(json!({ "ok": true })));
     });
     let mut read = history_rows(2);
     if let Some(Ok(rows)) = read.history.as_mut() {
         rows.push(HistoryEntry {
             url: "file:///Users/x/notes.txt".into(),
             title: String::new(),
-            visits: 1,
-            last_visit_ms: 1.0,
+            visit_times: vec![1.0],
         });
         rows.push(HistoryEntry {
             url: "https://never.example/".into(),
             title: String::new(),
-            visits: 1,
-            last_visit_ms: 0.0,
+            visit_times: vec![0.0, f64::NAN],
         });
     }
     apply(&app, chrome(&["history"]), vec![read]);
@@ -309,7 +306,7 @@ fn history_counts_only_rows_the_engine_keeps_and_a_failed_batch_shows() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     let app = coordinator(move |engine| {
-        engine.set_service_handler("ac_history_import", move |_, _| {
+        engine.set_service_handler("ac_history_add", move |_, _| {
             if counted.fetch_add(1, Ordering::SeqCst) == 1 {
                 Err(ardia_engine::EngineError::Failed("disk full".into()))
             } else {
@@ -327,10 +324,106 @@ fn history_counts_only_rows_the_engine_keeps_and_a_failed_batch_shows() {
     assert!(matches!(history.state, StageState::Failed(_)));
 }
 
+type EngineVisits = Arc<parking_lot::Mutex<std::collections::BTreeMap<String, Vec<f64>>>>;
+
+fn keep_missing_visits(engine: &ardia_engine::MockBrowserEngine, kept: &EngineVisits) {
+    let (adding, asked) = (Arc::clone(kept), Arc::clone(kept));
+    engine.set_service_handler("ac_history_add", move |_, args| {
+        let tolerance = args["toleranceMs"].as_f64().unwrap();
+        for page in args["pages"].as_array().unwrap() {
+            let mut kept = adding.lock();
+            let times = kept
+                .entry(page["u"].as_str().unwrap().to_owned())
+                .or_default();
+            let mut unmatched = times.clone();
+            for at in page["v"].as_array().unwrap() {
+                let at = at.as_f64().unwrap();
+                if let Some(found) = unmatched.iter().position(|t| (t - at).abs() <= tolerance) {
+                    unmatched.remove(found);
+                } else {
+                    times.push(at);
+                }
+            }
+        }
+        Ok(json!({ "ok": true }))
+    });
+    engine.set_service_handler("ac_history_query", move |_, _| {
+        let entries: Vec<Value> = asked
+            .lock()
+            .iter()
+            .map(|(url, times)| json!({ "u": url, "t": "", "n": times.len(), "v": times }))
+            .collect();
+        Ok(json!({ "entries": entries }))
+    });
+}
+
+#[test]
+fn a_second_import_changes_nothing_and_the_app_knows_the_pages_without_a_restart() {
+    let kept = EngineVisits::default();
+    let app = coordinator(|engine| keep_missing_visits(engine, &kept));
+    settle(&app);
+    let now = ardia_state::store::now_ms() as f64;
+    let often = "https://often.example/";
+    let visit_times = vec![
+        now - 400.0 * 86_400_000.0,
+        now - 5_000.5,
+        now - 5_000.0,
+        now - 0.25,
+    ];
+    let pages: Vec<HistoryEntry> = [often, "https://once.example/"]
+        .into_iter()
+        .zip([visit_times.clone(), vec![now - 1_000.0]])
+        .map(|(url, visit_times)| HistoryEntry {
+            url: url.into(),
+            title: String::new(),
+            visit_times,
+        })
+        .collect();
+    let read = || {
+        vec![ReadProfile {
+            history: Some(Ok(pages.clone())),
+            ..ReadProfile::default()
+        }]
+    };
+    apply(&app, chrome(&["history"]), read());
+    assert_eq!(kept.lock()[often], visit_times);
+    settle(&app);
+    let state = app.store().snapshot();
+    let history = state.history_of(&state.last_active_profile()).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history.get(often).unwrap().visits, 4);
+
+    let first = kept.lock().clone();
+    apply(&app, chrome(&["history"]), read());
+    assert_eq!(*kept.lock(), first);
+}
+
+#[test]
+fn history_batches_keep_a_page_whole_and_its_oldest_visits() {
+    let page = |name: &str, visits: usize| HistoryEntry {
+        url: format!("https://{name}.example/"),
+        title: String::new(),
+        visit_times: (1..=visits).map(|at| at as f64).collect(),
+    };
+    let sizes: Vec<Vec<usize>> = history_batches(vec![
+        page("a", HISTORY_BATCH - 1),
+        page("b", 2),
+        page("c", 3),
+        page("d", HISTORY_BATCH),
+    ])
+    .iter()
+    .map(|batch| batch.iter().map(|page| page.visit_times.len()).collect())
+    .collect();
+    assert_eq!(
+        sizes,
+        [vec![HISTORY_BATCH - 1], vec![2, 3], vec![HISTORY_BATCH]]
+    );
+}
+
 #[test]
 fn history_counts_each_new_page_once_and_skips_pages_already_in_history() {
     let app = coordinator(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_history_add", |_, _| Ok(json!({ "ok": true })));
     });
     let target = app.store().snapshot().last_active_profile();
     let _ = app.dispatch_quietly(ardia_state::Action::ReplaceHistory {
@@ -496,7 +589,7 @@ fn a_cancelled_import_leaves_the_search_engine_alone() {
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&cancel);
     let app = coordinator(move |engine| {
-        engine.set_service_handler("ac_history_import", move |_, _| {
+        engine.set_service_handler("ac_history_add", move |_, _| {
             stop.store(true, Ordering::Release);
             Ok(json!({ "ok": true }))
         });
@@ -719,7 +812,7 @@ fn extension_profile_pages_count_each_open_and_the_ones_sent_to_another_window()
 #[test]
 fn arc_full_multi_space_import_reuses_single_main_window_and_skips_private_or_small_windows() {
     let app = coordinator(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_history_add", |_, _| Ok(json!({ "ok": true })));
         engine.set_service_handler("ac_bookmarks_apply", |_, _| Ok(json!({ "skipped": 0 })));
     });
     let main_window = app.store().snapshot().window_order[0].clone();
@@ -790,14 +883,12 @@ fn arc_full_multi_space_import_reuses_single_main_window_and_skips_private_or_sm
                 HistoryEntry {
                     url: "https://h1.example/".into(),
                     title: "H1".into(),
-                    visits: 1,
-                    last_visit_ms: 1_700_000_000_000.0,
+                    visit_times: vec![1.0],
                 },
                 HistoryEntry {
                     url: "https://inf.example/".into(),
                     title: "Inf".into(),
-                    visits: 1,
-                    last_visit_ms: f64::INFINITY,
+                    visit_times: vec![f64::INFINITY],
                 },
             ])),
             ..ReadProfile::default()

@@ -463,6 +463,19 @@ impl AppCoordinator {
             .retain(|_, state| matches!(state, HistoryLoadState::Carrying { .. }));
     }
 
+    pub(crate) fn reload_engine_history(&self, profile: &ProfileId) {
+        {
+            let mut bridge = self.bridge.lock();
+            if !matches!(
+                bridge.history_loaded.get(profile),
+                Some(HistoryLoadState::Carrying { .. })
+            ) {
+                bridge.history_loaded.remove(profile);
+            }
+        }
+        self.wake();
+    }
+
     pub(crate) fn load_engine_history(&self) {
         let state = self.store.snapshot();
         for profile in state.profile_order.iter() {

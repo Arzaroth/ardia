@@ -511,7 +511,7 @@ fn adversarial_arc_dia_chromium_firefox_parsers_satisfy_universal_postconditions
 fn multi_space_import_respects_window_budget_and_never_targets_incognito_or_little_ardia() {
     let _serial = crate::telemetry::test_client::serial();
     let app = coordinator_with_engine(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_history_add", |_, _| Ok(json!({ "ok": true })));
     });
 
     let incog_win = app
@@ -665,8 +665,8 @@ fn large_history_import_batches_cleanly_cancels_promptly_and_allows_subsequent_i
     let calls_cb = Arc::clone(&calls);
 
     let app = coordinator_with_engine(move |engine| {
-        engine.set_service_handler("ac_history_import", move |_, args| {
-            let count = args["rows"].as_array().map_or(0, Vec::len);
+        engine.set_service_handler("ac_history_add", move |_, args| {
+            let count = args["pages"].as_array().map_or(0, Vec::len);
             recorded.lock().push(count);
             let n = calls_cb.fetch_add(1, Ordering::SeqCst) + 1;
             if cancel_flag.load(Ordering::Acquire) && n >= 2 {
@@ -680,8 +680,7 @@ fn large_history_import_batches_cleanly_cancels_promptly_and_allows_subsequent_i
         .map(|i| HistoryEntry {
             url: format!("https://batch-{i}.example/page"),
             title: format!("Page {i}"),
-            visits: 1,
-            last_visit_ms: 1_700_000_000_000.0 + i as f64,
+            visit_times: vec![1_700_000_000_000.0 + i as f64],
         })
         .collect();
 

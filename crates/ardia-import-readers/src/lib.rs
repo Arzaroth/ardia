@@ -15,7 +15,9 @@ pub mod extensions;
 pub mod favicons;
 pub mod firefox;
 pub mod firefox_logins;
+mod history_visits;
 pub use ardia_fs::opened_file;
+pub use history_visits::PAGE_VISITS;
 pub mod plist;
 pub mod sqlite;
 pub mod zen;
@@ -179,13 +181,16 @@ impl SpaceSuggestion {
 pub struct HistoryEntry {
     pub url: String,
     pub title: String,
-    pub visits: u32,
-    pub last_visit_ms: f64,
+    pub visit_times: Vec<f64>,
 }
 
 impl HistoryEntry {
+    pub fn last_visit_ms(&self) -> f64 {
+        self.visit_times.last().copied().unwrap_or(0.0)
+    }
+
     pub fn wire(&self) -> serde_json::Value {
-        serde_json::json!({ "u": self.url, "t": self.title, "n": self.visits, "l": self.last_visit_ms })
+        serde_json::json!({ "u": self.url, "t": self.title, "v": self.visit_times })
     }
 }
 

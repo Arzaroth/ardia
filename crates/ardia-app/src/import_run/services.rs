@@ -1,8 +1,30 @@
 use super::*;
+use ardia_sync::adapters::history::SAME_VISIT_MS;
 
-pub(super) const HISTORY_BATCH: usize = 2000;
+pub(super) const HISTORY_BATCH: usize = crate::import_readers::PAGE_VISITS;
 const COOKIE_BATCH: usize = 500;
 const AUTOFILL_BATCH: usize = 500;
+
+pub(super) fn history_batches(entries: Vec<HistoryEntry>) -> Vec<Vec<HistoryEntry>> {
+    let mut batches: Vec<Vec<HistoryEntry>> = Vec::new();
+    let mut room = 0;
+    for mut entry in entries {
+        entry.visit_times.retain(|at| at.is_finite() && *at > 0.0);
+        let visits = entry.visit_times.len();
+        if visits == 0 || !crate::import_readers::is_web_url(&entry.url) {
+            continue;
+        }
+        if visits > room {
+            batches.push(Vec::new());
+            room = HISTORY_BATCH;
+        }
+        room = room.saturating_sub(visits);
+        if let Some(batch) = batches.last_mut() {
+            batch.push(entry);
+        }
+    }
+    batches
+}
 
 pub(super) fn saved_origin(credential: &Credential) -> Option<String> {
     if credential.password.is_empty() {
@@ -43,23 +65,16 @@ impl AppCoordinator {
         entries: Vec<HistoryEntry>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Pending, String> {
-        let rows: Vec<HistoryEntry> = entries
-            .into_iter()
-            .filter(|e| {
-                crate::import_readers::is_web_url(&e.url)
-                    && e.last_visit_ms.is_finite()
-                    && e.last_visit_ms > 0.0
-            })
-            .collect();
-        if rows.is_empty() {
+        let batches = history_batches(entries);
+        if batches.is_empty() {
             return Ok(Box::pin(async { (0, Vec::new()) }));
         }
         let (engine, dir) = self.import_services(profile).ok_or(NOT_OPEN)?;
         let consent = ardia_telemetry::counts::consent_in_scope();
         let known = self.store.snapshot().history_of(profile).cloned();
         let mut seen = HashSet::new();
-        let fresh_counts: Vec<usize> = rows
-            .chunks(HISTORY_BATCH)
+        let fresh_counts: Vec<usize> = batches
+            .iter()
             .map(|batch| {
                 batch
                     .iter()
@@ -71,9 +86,11 @@ impl AppCoordinator {
             })
             .collect();
         let cancel = Arc::clone(cancel);
+        let (app, into) = (self.weak(), profile.clone());
         Ok(Box::pin(async move {
             let (mut landed, mut problems) = (0, Vec::new());
-            for (batch, fresh) in rows.chunks(HISTORY_BATCH).zip(fresh_counts) {
+            let mut changed = false;
+            for (batch, fresh) in batches.iter().zip(fresh_counts) {
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
@@ -81,9 +98,12 @@ impl AppCoordinator {
                 let wire: Vec<Value> = batch.iter().map(HistoryEntry::wire).collect();
                 let reply = ardia_engine::Services::new(engine.as_ref(), &dir)
                     .history()
-                    .import(Value::Array(wire));
+                    .add(Value::Array(wire), SAME_VISIT_MS as f64);
                 match reply.await {
-                    Ok(_) => landed += fresh,
+                    Ok(_) => {
+                        landed += fresh;
+                        changed = true;
+                    }
                     Err(problem) => {
                         ardia_telemetry::counts::add_for(
                             consent.as_ref(),
@@ -94,6 +114,9 @@ impl AppCoordinator {
                         problems.push(problem.to_string());
                     }
                 }
+            }
+            if changed && let Some(app) = app.upgrade() {
+                app.reload_engine_history(&into);
             }
             (landed, problems)
         }))

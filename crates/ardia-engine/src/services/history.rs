@@ -25,10 +25,6 @@ impl<E: BrowserEngine + ?Sized> History<'_, E> {
         )
     }
 
-    pub fn import(&self, rows: Value) -> Reply<Value> {
-        self.0.call("ac_history_import", json!({ "rows": rows }))
-    }
-
     pub fn delete_urls(&self, urls: &[String]) -> Reply<Value> {
         self.0
             .call("ac_history_delete_urls", json!({ "urls": urls }))

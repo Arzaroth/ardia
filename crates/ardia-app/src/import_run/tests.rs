@@ -119,8 +119,7 @@ fn history_read(rows: usize) -> Vec<ReadProfile> {
             .map(|n| HistoryEntry {
                 url: format!("https://h{n}.example/"),
                 title: String::new(),
-                visits: 1,
-                last_visit_ms: 1.0,
+                visit_times: vec![1.0],
             })
             .collect())),
         ..ReadProfile::default()
@@ -130,7 +129,7 @@ fn history_read(rows: usize) -> Vec<ReadProfile> {
 #[test]
 fn history_counts_only_what_the_engine_accepted() {
     let app = coordinator(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| {
+        engine.set_service_handler("ac_history_add", |_, _| {
             Err(ardia_engine::EngineError::Failed("disk full".into()))
         });
     });
@@ -145,7 +144,7 @@ fn history_counts_only_what_the_engine_accepted() {
     assert!(matches!(stage.state, StageState::Failed(_)));
 
     let app = coordinator(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_history_add", |_, _| Ok(json!({ "ok": true })));
     });
     apply(&app, chrome_plan(&["history"]), history_read(3));
     let stage = app
@@ -1123,7 +1122,7 @@ fn an_import_started_while_sharing_was_off_is_not_counted_once_sharing_is_on() {
     let now = ardia_telemetry::consent_now();
     ardia_telemetry::counts::take(now.as_ref());
     let app = coordinator(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| {
+        engine.set_service_handler("ac_history_add", |_, _| {
             Err(ardia_engine::EngineError::Failed("disk full".into()))
         });
     });
@@ -1286,7 +1285,7 @@ fn stage_states(app: &AppCoordinator) -> Vec<(String, StageState)> {
 
 fn history_lands() -> Arc<AppCoordinator> {
     coordinator(|engine| {
-        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_history_add", |_, _| Ok(json!({ "ok": true })));
     })
 }
 
