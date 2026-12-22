@@ -1,5 +1,4 @@
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, TrySendError};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -12,6 +11,12 @@ pub(super) struct History {
     generation: u64,
     last_identity_reset: u64,
     clearing: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Clears {
+    asked: u64,
+    waiting: Vec<SyncSender<()>>,
 }
 
 pub(crate) struct Reset<'a>(&'a Client);
@@ -38,27 +43,24 @@ impl Client {
     pub(super) fn enqueue_local_clear(&self) -> Option<mpsc::Receiver<()>> {
         let _pause = self.changing_history(false);
         let (ack, done) = mpsc::sync_channel(1);
-        match self.tx.try_send(Msg::ClearLocal(ack.clone())) {
-            Ok(()) => {}
-            Err(TrySendError::Disconnected(_)) => return None,
-            Err(TrySendError::Full(clear)) => {
-                let tx = self.tx.clone();
-                let on_their_way = self.clears_on_their_way.clone();
-                on_their_way.fetch_add(1, Ordering::AcqRel);
-                let handed_over = std::thread::Builder::new()
-                    .name("ardia-telemetry-clear".into())
-                    .spawn(move || {
-                        if tx.send(clear).is_ok() {
-                            on_their_way.fetch_sub(1, Ordering::AcqRel);
-                        }
-                    });
-                if handed_over.is_err() {
-                    self.tx.send(Msg::ClearLocal(ack)).ok()?;
-                    self.clears_on_their_way.fetch_sub(1, Ordering::AcqRel);
-                }
-            }
+        {
+            let mut clears = self.clears.lock();
+            clears.asked += 1;
+            clears.waiting.push(ack);
         }
-        Some(done)
+        self.wake().then_some(done)
+    }
+
+    pub(super) fn deliver_local(&self, day: String, line: String) {
+        self.deliver(Msg::Local {
+            day,
+            line,
+            after_clears: self.local_clears(),
+        });
+    }
+
+    pub(super) fn local_clears(&self) -> u64 {
+        self.clears.lock().asked
     }
 
     pub fn replace_install_id(&self) -> String {
@@ -97,9 +99,21 @@ impl Client {
 }
 
 impl super::Worker {
-    pub(super) fn clear_if_still_owed(&mut self) {
-        if self.client.clears_on_their_way.load(Ordering::Acquire) > 0 {
-            self.local.clear();
+    pub(super) fn carry_out_clears(&mut self) {
+        let waiting = std::mem::take(&mut self.client.clears.lock().waiting);
+        if waiting.is_empty() {
+            return;
+        }
+        self.local.clear();
+        for ack in waiting {
+            let _ = ack.send(());
+        }
+    }
+
+    pub(super) fn record_local(&mut self, day: String, line: String, after_clears: u64) {
+        self.carry_out_clears();
+        if after_clears == self.client.local_clears() {
+            self.local.record(day, line);
         }
     }
 }
