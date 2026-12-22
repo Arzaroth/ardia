@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -60,4 +60,31 @@ test("a label matches the start of visible text or an accessibility label", () =
   const screen = `<hierarchy><node text="" content-desc="Tabs, 1 tab" bounds="[0,100][50,200]"/><node text="Search Tabs" content-desc="" bounds="[60,100][160,200]"/></hierarchy>`;
   const said = python(`tree = film.ElementTree.fromstring(${JSON.stringify(screen)})\nprint(film.found(tree, "Tabs, "), film.found(tree, "Search"), film.found(tree, "tab"))`);
   assert.equal(said, "(25, 150) (110, 150) None");
+});
+
+test("the runner's half refuses any machine but a GitHub-hosted runner and changes nothing there", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "film-android-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const files = ["scripts/agent/film-android", "scripts/agent/film-android-prepare.kt", "apps/android/app/build.gradle.kts", "packages/mobile-core/android/core.properties"];
+  for (const file of files) cpSync(join(root, file), join(dir, file));
+  mkdirSync(join(dir, "target/film-android"), { recursive: true });
+  writeFileSync(join(dir, "target/film-android/kept.mp4"), "an earlier recording");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  for (const tool of ["sudo", "git", "yes", "adb", "sh"]) {
+    writeFileSync(join(bin, tool), `#!/bin/bash\necho "${tool} $*" >> "${dir}/called"\n`);
+    chmodSync(join(bin, tool), 0o755);
+  }
+  const state = () => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).sort().map((path) => [path, readFileSync(path, "utf8")]);
+  const before = state();
+  const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
+  const { GITHUB_ACTIONS: _actions, RUNNER_ENVIRONMENT: _runner, ...elsewhere } = process.env;
+  const machines = [{}, { GITHUB_ACTIONS: "true" }, { RUNNER_ENVIRONMENT: "github-hosted" }, { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" }, { GITHUB_ACTIONS: "false", RUNNER_ENVIRONMENT: "github-hosted" }];
+  for (const machine of machines) {
+    const steps = Buffer.from("open https://example.com").toString("base64");
+    const ran = spawnSync(python, ["-I", "-B", join(dir, "scripts/agent/film-android"), "--on-runner", "--before", "HEAD", "--steps", steps], { cwd: dir, encoding: "utf8", env: { ...elsewhere, ANDROID_HOME: join(dir, "sdk"), JAVA_HOME_17_X64: dir, RUNNER_TEMP: dir, ...machine, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(ran.status, 2, JSON.stringify(machine));
+    assert.match(ran.stderr, /only runs on a GitHub-hosted runner/);
+    assert.deepEqual(state(), before, JSON.stringify(machine));
+  }
 });

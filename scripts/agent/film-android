@@ -250,7 +250,14 @@ def film(device, side, apks, settings, steps):
     return problems
 
 
+def on_a_github_hosted_runner():
+    return os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+
+
 def on_runner(options):
+    if not on_a_github_hosted_runner():
+        print("film-android: --on-runner deletes system folders and discards uncommitted work, so it only runs on a GitHub-hosted runner. Use --scenario and --out here; that starts one.", file=sys.stderr)
+        return 2
     settings, steps = parse_scenario(base64.b64decode(options.steps).decode())
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
