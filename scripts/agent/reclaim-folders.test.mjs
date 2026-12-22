@@ -6,7 +6,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { withKernelLock } from "../lib/worktree-deps.mjs";
+import { markPublished } from "./build-folders-lib.mjs";
 import { idleHoursFrom, movedByReclaim, reclaimFolders, recordOf, setAsideWhenIdle } from "./reclaim-lib.mjs";
+import { launchdPlist } from "./warm-main-lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "reclaim-")));
@@ -172,6 +174,49 @@ test("a recorded leftover inside the warm root is kept, even though its record i
   assert.deepEqual([inside.removed, exists(aside)], [[], true]);
   assert.match(inside.kept[0].why, /warm snapshots/);
   assert.deepEqual(reclaim(home, { alive: () => false }).removed, [remote(home)]);
+});
+
+test("a published snapshot, what holds it and what sits in it are kept with no setting at all, and a seeded clone still goes", { skip }, () => {
+  const home = fresh();
+  const [warm, holder, seed] = ["warm", "holder", "seed"].map((name) => cargoTarget(remote(home, name)));
+  const snapshots = [cargoTarget(path.join(warm, "test")), cargoTarget(path.join(holder, "deep", "er", "test"))];
+  for (const dir of [warm, ...snapshots]) markPublished(dir);
+  fs.rmSync(seed, { recursive: true });
+  fs.cpSync(snapshots[0], seed, { recursive: true });
+  const swept = reclaim(home);
+  assert.deepEqual(swept.removed, [seed]);
+  assert.deepEqual(swept.kept.map((kept) => kept.path).sort(), [holder, warm]);
+  for (const from of [warm, holder, snapshots[0]]) {
+    assert.throws(() => setAsideWhenIdle({ from, to: `${from}-aside`, usedBeforeMs: later() }, { open: () => [] }), /published warm snapshot/, "refused again at the move");
+  }
+  const inside = fresh();
+  const target = cargoTarget(remote(inside));
+  markPublished(path.join(inside, "ardia-remote"));
+  assert.deepEqual([reclaim(inside).removed, exists(target)], [[], true]);
+});
+
+test("a snapshot whose marker can't be read, or that was moved from where it was published, is still kept", { skip }, () => {
+  const home = fresh();
+  const [torn, moved] = ["torn", "moved"].map((name) => cargoTarget(remote(home, name)));
+  write(path.join(torn, ".warm-main-published.json"), "{");
+  const published = cargoTarget(path.join(home, "warm", "test"));
+  markPublished(published);
+  fs.rmSync(moved, { recursive: true });
+  fs.renameSync(published, moved);
+  assert.deepEqual([reclaim(home).removed, exists(torn), exists(moved)], [[], true, true]);
+});
+
+test("an unmarked snapshot is kept through the installed LaunchAgent's root, and a plist that can't be read stops the sweep", { skip }, () => {
+  const home = fresh();
+  const snapshot = cargoTarget(remote(home, "warm & main"));
+  const plist = path.join(home, "Library", "LaunchAgents", "com.ardia.warm-main.plist");
+  write(plist, launchdPlist({ log: "/dev/null", path: "/bin", environment: { ARDIA_WARM_ROOT: snapshot } }));
+  assert.deepEqual([reclaim(home).removed, exists(snapshot)], [[], true]);
+  write(plist, "bplist00");
+  assert.throws(() => reclaim(home), /isn't an XML plist/);
+  assert.equal(exists(snapshot), true);
+  fs.rmSync(plist);
+  assert.deepEqual(reclaim(home).removed, [snapshot], "only the plist said so");
 });
 
 test("a stale record that can't be removed is named, and the sweep carries on", { skip: skip || (process.getuid() === 0 && "root can't be refused") }, () => {

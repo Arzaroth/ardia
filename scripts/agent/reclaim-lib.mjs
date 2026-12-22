@@ -3,9 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BusyTargetError, agentFolderRoots, formatGiB, holdsOrSitsIn, isCargoTarget, lastUsedMs, listFolders, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
+import { BusyTargetError, agentFolderRoots, formatGiB, holdsOrSitsIn, holdsOrSitsInPublished, isCargoTarget, lastUsedMs, listFolders, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
 import { processAlive, writeWithoutFollowing } from "./free-space.mjs";
-import { warmPaths } from "./warm-main-lib.mjs";
+import { snapshotRoots } from "./warm-main-lib.mjs";
 
 export const MIN_IDLE_HOURS = 3;
 const DEFAULT_IDLE_HOURS = 6;
@@ -30,6 +30,7 @@ export function setAsideWhenIdle({ from, to, usedBeforeMs }, { open = openPaths 
     from,
     () => {
       if (!isCargoTarget(from)) throw new BusyTargetError("it isn't a cargo target");
+      if (holdsOrSitsInPublished(from)) throw new BusyTargetError("it holds or sits in a published warm snapshot");
       if (lastUsedMs(from) >= usedBeforeMs) throw new BusyTargetError("it was used after it was listed");
       const { dev, ino } = fs.lstatSync(from);
       writeWithoutFollowing(recordOf(to), JSON.stringify({ from, to, dev, ino }));
@@ -96,9 +97,10 @@ export function reclaimFolders({ home = os.homedir(), env = process.env, idleHou
   const kept = [];
   const keep = (dir, why) => kept.push({ path: dir, why }) && log(`build-folders: kept ${dir}: ${why}`);
   const asides = [];
+  const snapshots = snapshotRoots(env, home);
   for (const dir of leftovers(home, alive, log)) {
     try {
-      if (holdsOrSitsIn(dir, warmPaths(env, home).root)) keep(dir, "it holds or sits in the warm snapshots");
+      if (snapshots.some((snapshot) => holdsOrSitsIn(dir, snapshot)) || holdsOrSitsInPublished(dir)) keep(dir, "it holds or sits in the warm snapshots");
       else if (movedByReclaim(dir)) asides.push(dir);
       else keep(dir, "no record shows that a reclaim moved it here");
     } catch (error) {
@@ -106,6 +108,7 @@ export function reclaimFolders({ home = os.homedir(), env = process.env, idleHou
     }
   }
   for (const folder of listFolders({ home, env, idleHours, now: now(), open: open(), log })) {
+    if (folder.published) keep(folder.path, folder.busy);
     if (folder.busy) continue;
     const to = path.join(path.dirname(folder.path), `.reclaiming-${process.pid}-${folder.name}`);
     try {

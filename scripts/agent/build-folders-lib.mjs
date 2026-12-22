@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LockUnavailableError, withKernelLock } from "../lib/worktree-deps.mjs";
-import { warmPaths } from "./warm-main-lib.mjs";
+import { writeWithoutFollowing } from "./free-space.mjs";
+import { snapshotRoots } from "./warm-main-lib.mjs";
 
 export const DEFAULT_IDLE_HOURS = 6;
 const HOUR_MS = 3_600_000;
@@ -222,22 +223,57 @@ export function holdsOrSitsIn(dir, root) {
   return own === null || identitiesUpFrom(root).has(own) || (other !== null && identitiesUpFrom(dir).has(other));
 }
 
+const PUBLISHED = ".warm-main-published.json";
+const present = (file) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false }));
+
+export function markPublished(dir, as = dir) {
+  const file = path.join(dir, PUBLISHED);
+  const text = JSON.stringify({ path: path.join(fs.realpathSync(path.dirname(as)), path.basename(as)) });
+  if (!present(file) || fs.readFileSync(file, "utf8") !== text) writeWithoutFollowing(file, text);
+}
+
+function isPublished(dir) {
+  const file = path.join(dir, PUBLISHED);
+  if (!present(file)) return false;
+  let original = null;
+  try {
+    original = JSON.parse(fs.readFileSync(file, "utf8")).path;
+  } catch {
+    return true;
+  }
+  const there = typeof original === "string" ? identityOf(original) : null;
+  const isCopy = there !== null && there !== identityOf(dir) && present(path.join(original, PUBLISHED));
+  return !isCopy;
+}
+
+export function holdsOrSitsInPublished(dir) {
+  const real = fs.realpathSync(dir);
+  for (let at = real; at !== path.dirname(at); ) {
+    at = path.dirname(at);
+    if (isPublished(at)) return true;
+  }
+  const holdsOne = (folder) => isPublished(folder) || fs.readdirSync(folder, { withFileTypes: true }).some((entry) => entry.isDirectory() && holdsOne(path.join(folder, entry.name)));
+  return holdsOne(real);
+}
+
 export function listFolders({ home = os.homedir(), env = process.env, idleHours = DEFAULT_IDLE_HOURS, now = Date.now(), open = openPaths(), log = console.error } = {}) {
   const folders = [];
-  const snapshots = warmPaths(env, home).root;
+  const snapshots = snapshotRoots(env, home);
   for (const root of agentFolderRoots(home)) {
     for (const entry of entriesOf(root.dir)) {
       const dir = path.join(root.dir, entry.name);
       if (!entry.isDirectory() || !root.accepts(entry.name) || !isCargoTarget(dir)) continue;
       try {
         const real = fs.realpathSync(dir);
-        if (holdsOrSitsIn(dir, snapshots)) continue;
+        if (snapshots.some((snapshot) => holdsOrSitsIn(dir, snapshot))) continue;
         const idleMs = Math.max(0, now - lastUsedMs(dir));
         let busy = null;
         if (idleMs < idleHours * HOUR_MS) busy = `used in the last ${idleHours} h`;
         else if (!open) busy = "lsof can't tell whether a process holds it open";
         else if (holds(open, real) || holds(open, dir)) busy = "a process holds it open";
-        folders.push({ path: dir, name: entry.name, idleMs, busy });
+        const published = !busy && holdsOrSitsInPublished(dir);
+        if (published) busy = "it holds or sits in a published warm snapshot";
+        folders.push({ path: dir, name: entry.name, idleMs, busy, published });
       } catch (error) {
         log(`build-folders: skipped ${dir}: ${error.message}`);
       }

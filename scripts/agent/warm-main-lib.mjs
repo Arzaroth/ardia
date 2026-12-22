@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describePrune, pruneStaleObjects, usablePython } from "./build-folders-lib.mjs";
+import { describePrune, markPublished, pruneStaleObjects, usablePython } from "./build-folders-lib.mjs";
 import { LOW_DISK_STATUS } from "./disk-guard.mjs";
 import { idleHoursFrom } from "./reclaim-lib.mjs";
 import { freeBytesOn, nearestExisting, processAlive, writeWithoutFollowing } from "./free-space.mjs";
@@ -105,6 +105,25 @@ export function isEmptyOrMissing(dir) {
 
 export function deviceOf(file) {
   return fs.statSync(nearestExisting(file)).dev;
+}
+
+const launchAgentFile = (home) => path.join(home, "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
+
+export function snapshotRoots(env = process.env, home = os.homedir()) {
+  const roots = [warmPaths(env, home).root, warmPaths({}, home).root];
+  const file = launchAgentFile(home);
+  let text = "";
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return roots;
+    throw error;
+  }
+  if (!text.includes("<plist")) throw new Error(`${file} isn't an XML plist, so the snapshots it keeps can't be told apart from idle folders`);
+  const escaped = /<key>ARDIA_WARM_ROOT<\/key>\s*<string>([^<]*)<\/string>/.exec(text)?.[1];
+  if (!escaped) return roots;
+  const characters = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+  return [...roots, path.resolve(escaped.replace(/&(lt|gt|quot|apos|amp);/g, (_, name) => characters[name]))];
 }
 
 const CLONEFILE_PY = [
@@ -619,6 +638,17 @@ function createTemporary(dir, make = () => fs.mkdirSync(dir)) {
   }
 }
 
+function cloneInto(staging, snapshot, clone) {
+  if (fs.readdirSync(snapshot).every((name) => clone(path.join(snapshot, name), path.join(staging, name)).ok)) return;
+  for (const name of fs.readdirSync(staging)) fs.rmSync(path.join(staging, name), { recursive: true, force: true });
+}
+
+function markSnapshots(root) {
+  if (!lstatOrNull(root)) return;
+  markPublished(root);
+  for (const profile of PROFILES) if (readMeta(path.join(root, profile))) markPublished(path.join(root, profile));
+}
+
 function dropTemporary(dir) {
   if (madeBySync(dir)) removeTemporary(dir);
   else if (!lstatOrNull(dir)) forgetTemporary(dir);
@@ -737,6 +767,7 @@ export function syncWarm({
   const floor = floorGiBFrom(env, floorGiB);
   reapOrphans({ root: paths.root, alive, log });
   try {
+    markSnapshots(paths.root);
     reclaim();
   } catch (error) {
     log(`warm-main: idle build folders weren't checked: ${error.message}`);
@@ -758,6 +789,7 @@ export function syncWarm({
     return { sha, built: done, upToDate: true };
   }
   fs.mkdirSync(paths.root, { recursive: true });
+  markPublished(paths.root);
   const lowDisk = (profile) => {
     if (headroomGiB <= 0) return null;
     const free = freeBytes(paths.root);
@@ -788,13 +820,8 @@ export function syncWarm({
     const changed = [];
     let publishing = false;
     try {
-      createTemporary(staging, () => {
-        if (lstatOrNull(final)) {
-          if (clone(final, staging).ok) return;
-          fs.rmSync(staging, { recursive: true, force: true });
-        }
-        fs.mkdirSync(staging);
-      });
+      createTemporary(staging);
+      if (lstatOrNull(final)) cloneInto(staging, final, clone);
       createTemporary(appOut);
       fs.rmSync(path.join(staging, META), { force: true });
       for (const command of commandsFor(profile, { appOut, runtimeShaders, shaderFlags })) {
@@ -817,6 +844,7 @@ export function syncWarm({
         recordSources(paths.worktree),
         relocatedBuilds({ target: staging, worktree: paths.worktree }),
       );
+      markPublished(staging, final);
       publishing = true;
       swapInto(staging, final, { rename, record: true, swapped: () => changed.push(`the ${profile} snapshot is now ${sha.slice(0, 12)}`) });
       if (app && profile === "release") {
@@ -907,7 +935,7 @@ export function installLaunchd({
   app = true,
   uninstall = false,
   dryRun = false,
-  agentsDir = path.join(home, "Library", "LaunchAgents"),
+  agentsDir = path.dirname(launchAgentFile(home)),
   script = WARM_MAIN_SCRIPT,
   launchctl = (args) => spawnSync("launchctl", args, { encoding: "utf8" }),
   uid = process.getuid?.() ?? 0,

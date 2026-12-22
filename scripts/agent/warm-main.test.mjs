@@ -52,6 +52,7 @@ const hasCargo = spawnSync("cargo", ["--version"], { stdio: "ignore" }).status =
 const hasClippy = hasCargo && spawnSync("cargo", ["clippy", "--version"], { stdio: "ignore" }).status === 0;
 const canLock = process.platform !== "win32" && spawnSync("bash", ["-c", "command -v lockf || command -v flock"]).status === 0;
 const SHA = "c".repeat(40);
+const PUBLISHED = ".warm-main-published.json";
 let serial = 0;
 const fresh = (name) => path.join(root, `${name}-${serial++}`);
 const quiet = () => {};
@@ -292,7 +293,7 @@ test("sync builds a snapshot from origin/main, and a seeded worktree rebuilds on
     ["crates/core/src/lib.rs", "crates/paths/src/lib.rs", "crates/paths/tests/where.rs", "crates/stamp/build.rs"],
     "only sources whose build embeds the warm worktree's path are marked, never app, which clippy.toml alone names",
   );
-  assert.equal(fs.readdirSync(env.ARDIA_WARM_ROOT).filter((name) => name.startsWith(".")).length, 0, "no staging or old snapshot is left");
+  assert.equal(fs.readdirSync(env.ARDIA_WARM_ROOT).filter((name) => name.startsWith(".") && name !== PUBLISHED).length, 0, "no staging or old snapshot is left");
 
   commands.length = 0;
   const second = sync();
@@ -897,7 +898,7 @@ test("sync removes staging folders of dead syncs before it measures free space, 
   });
   assert.equal(env.ARDIA_WARM_ROOT, warm);
   assert.ok(result.lowDisk, "still too little room after the cleanup");
-  assert.deepEqual(seenAtProbe, [".app-4242", ".kani.building-4242", ".temporary", ".test.building-notapid", "test"], "dead syncs' folders are gone before free space is read");
+  assert.deepEqual(seenAtProbe, [".app-4242", ".kani.building-4242", ".temporary", ".test.building-notapid", PUBLISHED, "test"], "dead syncs' folders are gone before free space is read");
   assert.ok(logs[0].startsWith("warm-main: removed 4 leftover build folder(s) of dead syncs"), logs.join("\n"));
   assert.deepEqual(reapOrphans({ root: path.join(base, "missing"), log: quiet }), []);
   assert.deepEqual(reapOrphans({ root: warm, alive: () => false, self: 4242, log: quiet }), [], "a sync never removes its own folders");
@@ -1025,6 +1026,41 @@ test("killing a sync outright stops its build and removes its temporary folders,
   assert.equal(readMeta(path.join(env.ARDIA_WARM_ROOT, "test")).sha, SHA);
 });
 
+test("a sync killed while it clones the snapshot leaves a staging folder the next one removes", { skip: process.platform === "win32" && "needs process groups" }, () => {
+  for (const entries of [1, 2]) {
+    const base = fresh("killed-cloning");
+    const env = envFor(base);
+    const { main } = makeCargoRepo(base);
+    makeSnapshot(env.ARDIA_WARM_ROOT, "test");
+    const script = `import fs from "node:fs"; import { syncWarm } from ${JSON.stringify(path.join(here, "warm-main-lib.mjs"))}; let left = ${entries}; const clone = (source, to) => { fs.cpSync(source, to, { recursive: true }); if (--left === 0) process.kill(process.pid, "SIGKILL"); return { ok: true }; }; syncWarm({ repo: ${JSON.stringify(main)}, fetch: false, clone, available: () => true, shadersNeeded: () => false });`;
+    const sync = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8", timeout: 30_000 });
+    assert.equal(sync.signal, "SIGKILL", sync.stderr);
+    const left = stagingIn(env.ARDIA_WARM_ROOT);
+    assert.equal(left.length, 1);
+    assert.equal(fs.readdirSync(path.join(env.ARDIA_WARM_ROOT, left[0])).length, entries, "it was cut off partway through the clone");
+    assert.deepEqual(reapOrphans({ root: env.ARDIA_WARM_ROOT, alive: () => false, log: quiet }), left);
+    assert.deepEqual(stagingIn(env.ARDIA_WARM_ROOT), []);
+    assert.equal(readMeta(path.join(env.ARDIA_WARM_ROOT, "test")).sha, SHA);
+  }
+});
+
+test("every sync marks its root and snapshots as published before it reclaims, older snapshots included", { skip: !onMac && "APFS clones need macOS" }, () => {
+  const seen = [];
+  const marks = (warm) => [warm, path.join(warm, "test")].map((dir) => fs.existsSync(path.join(dir, PUBLISHED)));
+  const { env, sync } = guardedSync(fresh("marked"), { command: ["true"], reclaim: () => seen.push(marks(env.ARDIA_WARM_ROOT)) });
+  const warm = env.ARDIA_WARM_ROOT;
+  assert.deepEqual(sync().built, ["test"]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(warm, "test", PUBLISHED), "utf8")).path, path.join(warm, "test"), "published under its own name, not its staging folder's");
+  for (const dir of [warm, path.join(warm, "test")]) fs.rmSync(path.join(dir, PUBLISHED));
+  assert.equal(sync().upToDate, true);
+  assert.deepEqual(seen, [[true, true], [true, true]]);
+  const first = fresh("first-sync");
+  const made = guardedSync(first, { command: ["true"] });
+  fs.rmSync(made.env.ARDIA_WARM_ROOT, { recursive: true });
+  assert.deepEqual(made.sync().built, ["test"]);
+  assert.deepEqual(marks(made.env.ARDIA_WARM_ROOT), [true, true]);
+});
+
 test("a second --sync exits 0 and touches nothing while one holds the lock", { skip: !canLock && "needs lockf or flock" }, () => {
   const base = fresh("two-syncs");
   const env = envFor(base);
@@ -1150,7 +1186,7 @@ test("a .temporary that links elsewhere is refused before anything is written or
   fs.symlinkSync(elsewhere, path.join(env.ARDIA_WARM_ROOT, ".temporary"));
   assert.throws(sync, /isn't a folder of its own/);
   assert.equal(fs.readFileSync(path.join(elsewhere, `.test.building-${process.pid}.json`), "utf8"), "mine");
-  assert.deepEqual(fs.readdirSync(env.ARDIA_WARM_ROOT).sort(), [".temporary", "test"]);
+  assert.deepEqual(fs.readdirSync(env.ARDIA_WARM_ROOT).sort(), [".temporary", PUBLISHED, "test"]);
 });
 
 test("a release sync removes the app copy it made when the swap fails, and stops for one it didn't make", { skip: !onMac && "APFS clones need macOS" }, () => {
@@ -1192,7 +1228,7 @@ test("an app folder a sync didn't make stops it before anything is cloned", { sk
   const app = path.join(env.ARDIA_WARM_ROOT, `.app-${process.pid}`);
   write(path.join(app, "thesis.md"), "mine");
   assert.throws(sync, /\.app-\d+ exists and no sync made it/);
-  assert.deepEqual([clones, fs.readdirSync(env.ARDIA_WARM_ROOT).sort()], [0, [path.basename(app), "test"]]);
+  assert.deepEqual([clones, fs.readdirSync(env.ARDIA_WARM_ROOT).sort()], [0, [path.basename(app), PUBLISHED, "test"]]);
   assert.equal(fs.readFileSync(path.join(app, "thesis.md"), "utf8"), "mine");
 });
 
@@ -1212,7 +1248,7 @@ test("a sync won't build over a folder it didn't make, and leaves no record behi
   assert.equal(fs.readFileSync(path.join(staging, "thesis.md"), "utf8"), "mine");
   fs.rmSync(staging, { recursive: true });
   assert.deepEqual(sync().built, ["test"]);
-  assert.deepEqual(fs.readdirSync(env.ARDIA_WARM_ROOT), ["test"]);
+  assert.deepEqual(fs.readdirSync(env.ARDIA_WARM_ROOT).sort(), [PUBLISHED, "test"]);
 });
 
 test("--sync --latest runs origin/main's copy from the warm worktree, not the stale one it was started from", { skip: !canLock && "needs lockf or flock" }, () => {
