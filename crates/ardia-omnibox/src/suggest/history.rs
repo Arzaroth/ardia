@@ -227,7 +227,7 @@ mod tests {
             let marks = rows.clone().enumerate().filter_map(|(i, row)| visits[i].2.then_some(row));
             let index = SuggestionIndex::build(rows, marks);
             let mut full = index.clone();
-            full.filters.max_boost.fill(u16::MAX);
+            full.filters.max_boost.fill(f32::INFINITY);
             let engines = built_in_engines();
             let mut options = SuggestOptions::new(&engines[0], 61 * 86_400_000);
             options.limit = limit;

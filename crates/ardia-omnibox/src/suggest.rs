@@ -36,15 +36,19 @@ use crate::url::{
 };
 use std::collections::{HashMap, HashSet};
 
-const DAY_MS: f64 = 86_400_000.0;
+const DAY_MS: Millis = 86_400_000;
+const UNKNOWN_AGE_MS: Millis = 10 * DAY_MS;
 const MAX_INDEXED_SHOWN: usize = 2048;
 const MAX_INDEXED_TITLE: usize = 512;
 const LEADING_PAGE_ROWS: usize = 3;
 const LEADING_ROWS: usize = 5;
 const MAX_ACTION_ROWS: usize = 4;
-const CURRENT_PAGE_DERANK: f64 = 80.0;
-const OPEN_TAB_BONUS: f64 = 6.0;
-const BOOKMARK_BONUS: f64 = 20.0;
+const CURRENT_PAGE_DERANK: f64 = 10_000.0;
+const OPEN_TAB_BONUS: f64 = 0.75;
+const BOOKMARK_BONUS: f64 = 3.0;
+const UNUSED_PAGE: f64 = 0.5;
+const COUNTED_VISITS: f64 = 10.0;
+const ANY_TEXT_MATCH: f64 = 120.0;
 const STRONG_MATCH: f64 = 40.0;
 const URL_PREFIX: f64 = 100.0;
 
@@ -252,8 +256,27 @@ fn visit_age_ms(now: Millis, last: Millis) -> Millis {
     now.saturating_sub(last).max(0)
 }
 
-fn log_visits(visits: u32) -> f64 {
-    (1.0 + f64::from(visits)).log2() * 8.0
+fn recency(age: Millis) -> f64 {
+    let day = age as f64 / DAY_MS as f64;
+    let between =
+        |from: (f64, f64), to: (f64, f64)| to.1 + (to.0 - day) * (from.1 - to.1) / (to.0 - from.0);
+    match day {
+        ..=4.0 => 1.0,
+        ..=14.0 => between((4.0, 1.0), (14.0, 0.7)),
+        ..=31.0 => between((14.0, 0.7), (31.0, 0.5)),
+        ..=90.0 => between((31.0, 0.5), (90.0, 0.3)),
+        ..=365.0 => between((90.0, 0.2), (365.0, 0.1)),
+        _ => 0.1,
+    }
+}
+
+fn visit_weight(visits: u32) -> f64 {
+    let visits = f64::from(visits);
+    visits.min(COUNTED_VISITS) + (1.0 + visits).log2() / 8.0
+}
+
+fn page_score(text: f64, use_weight: f64) -> f64 {
+    (ANY_TEXT_MATCH + text) * use_weight
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -307,7 +330,7 @@ impl Candidate {
             title: row.title.clone(),
             favicon: row.favicon.clone(),
             visits: row.visits,
-            visit_score: log_visits(row.visits),
+            visit_score: visit_weight(row.visits),
             last_visit,
             bookmarked: false,
             key,
@@ -808,13 +831,10 @@ fn suggest(
     let filter = QueryFilter::new(&parsed);
     let listed = (!tabs.listed.is_empty()).then_some(&tabs.listed);
     let rank = |(order, (hit, m)): (usize, (Hit, f64)), floor: f64| {
-        let c = hit.candidate(index, tabs)?;
         let (tab, order) = match hit {
             Hit::Listed(at) => {
                 let tab = listed.and_then(|ids| ids.get(&at));
-                if (tab.is_none() && m + index.filters.boost(at) < floor)
-                    || (!tabs.renamed.is_empty() && tabs.renamed.contains(&c.key))
-                {
+                if tab.is_none() && page_score(m, index.filters.boost(at)) < floor {
                     return None;
                 }
                 (
@@ -822,20 +842,27 @@ fn suggest(
                     Source::Listed(index.order.as_ref().and_then(|ranks| ranks.get(at)), order),
                 )
             }
-            Hit::Extra(at) => (c.tab_id.as_ref(), Source::Extra(at)),
+            Hit::Extra(at) => (None, Source::Extra(at)),
         };
+        let c = hit.candidate(index, tabs)?;
+        let renamed = !tabs.renamed.is_empty() && tabs.renamed.contains(&c.key);
+        if renamed && matches!(hit, Hit::Listed(_)) {
+            return None;
+        }
+        let tab = tab.or(c.tab_id.as_ref());
         let current = current_key.as_deref() == Some(c.key.as_ref());
         let derank = if current { CURRENT_PAGE_DERANK } else { 0.0 };
         let last = if c.fresh { options.now } else { c.last_visit };
         let age = if last > 0 {
-            (visit_age_ms(options.now, last) as f64 / DAY_MS).min(30.0)
+            visit_age_ms(options.now, last)
         } else {
-            10.0
+            UNKNOWN_AGE_MS
         };
-        let s = m + c.visit_score - age
+        let use_weight = UNUSED_PAGE
+            + c.visit_score * recency(age)
             + if c.bookmarked { BOOKMARK_BONUS } else { 0.0 }
-            + if tab.is_some() { OPEN_TAB_BONUS } else { 0.0 }
-            - derank;
+            + if tab.is_some() { OPEN_TAB_BONUS } else { 0.0 };
+        let s = page_score(m, use_weight) - derank;
         Some((
             Ranked {
                 c,

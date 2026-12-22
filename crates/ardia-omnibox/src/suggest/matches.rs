@@ -1,4 +1,4 @@
-use super::{BOOKMARK_BONUS, Candidate, Query, URL_PREFIX, has};
+use super::{BOOKMARK_BONUS, Candidate, Query, UNUSED_PAGE, URL_PREFIX, has};
 
 impl Query {
     pub(super) fn score_word(&self, c: &Candidate, url: bool, title: bool) -> f64 {
@@ -44,7 +44,7 @@ pub(super) struct Planes {
     title_words: Box<[Vec<u64>; 68]>,
     first_url: Vec<u8>,
     first_title: Vec<u8>,
-    pub(super) max_boost: Vec<u16>,
+    pub(super) max_boost: Vec<f32>,
     unfiltered: bool,
 }
 
@@ -102,12 +102,9 @@ impl Planes {
             *planes.get_mut(bucket)?.get_mut(word)? |= bit;
             Some(())
         };
-        let boost = c.visit_score.ceil() as u16
-            + if c.bookmarked {
-                BOOKMARK_BONUS as u16
-            } else {
-                0
-            };
+        let most_used =
+            UNUSED_PAGE + c.visit_score + if c.bookmarked { BOOKMARK_BONUS } else { 0.0 };
+        let boost = (most_used as f32).next_up();
         if !append {
             *self.max_boost.get_mut(at)? = boost;
             for plane in self.all() {
