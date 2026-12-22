@@ -1904,7 +1904,8 @@ mod tests {
 
     #[test]
     fn the_first_windows_blocker_is_asked_for_before_that_window_opens() {
-        use ardia_engine::{BrowserEngine, MockBrowserEngine, MockCall};
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
 
         let engine = Arc::new(MockBrowserEngine::started());
         let store = Arc::new(crate::test_fixtures::fresh_store(
