@@ -15,7 +15,7 @@ const exits = (pid) =>
 const stopped = (pid) => exits(pid) || (process.kill(pid, "SIGKILL"), false);
 
 const shellQuoted = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
-const helperScript = (pidFile) => `sleep 30 & echo $! > ${shellQuoted(pidFile)}; ${"$"}{EXIT_AFTER:-sleep 30}`;
+const helperScript = (pidFile) => `sleep 600 & echo $! > ${shellQuoted(pidFile)}; ${"$"}{EXIT_AFTER:-sleep 600}`;
 
 const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
 const recordedStopWaits = (name, wait = `exec ${shellQuoted(realSleep)} "$@"`) => {
@@ -40,7 +40,7 @@ test("at the deadline the command and the helpers it left behind are stopped, wi
 
 test("at the deadline a helper that moved to its own process group, as swiftpm-testing-helper does, is stopped too", () => {
   const pidFile = join(scratch, "own-group.pid");
-  const run = spawnSync(deadline, ["--timeout", "1", "--", "bash", "-c", `perl -e 'setpgrp(0, 0); sleep 30' & echo $! > ${shellQuoted(pidFile)}; sleep 30`], { encoding: "utf8", timeout: 25000 });
+  const run = spawnSync(deadline, ["--timeout", "1", "--", "bash", "-c", `perl -e 'setpgrp(0, 0); sleep 600' & echo $! > ${shellQuoted(pidFile)}; sleep 600`], { encoding: "utf8", timeout: 25000 });
   assert.ifError(run.error);
   assert.equal(run.status, 124);
   assert.ok(stopped(Number(readFileSync(pidFile, "utf8"))));
@@ -48,7 +48,7 @@ test("at the deadline a helper that moved to its own process group, as swiftpm-t
 
 test("a helper in its own process group is stopped when its parent exits on its own", () => {
   const pidFile = join(scratch, "own-group-exit.pid");
-  const run = spawnSync(deadline, ["--timeout", "60", "--", "bash", "-c", `perl -e 'setpgrp(0, 0); sleep 30' & echo $! > ${shellQuoted(pidFile)}; exit 5`], { encoding: "utf8", timeout: 25000 });
+  const run = spawnSync(deadline, ["--timeout", "60", "--", "bash", "-c", `perl -e 'setpgrp(0, 0); sleep 600' & echo $! > ${shellQuoted(pidFile)}; exit 5`], { encoding: "utf8", timeout: 25000 });
   assert.ifError(run.error);
   assert.equal(run.status, 5);
   assert.ok(stopped(Number(readFileSync(pidFile, "utf8"))));
@@ -86,7 +86,7 @@ for (const step of ["leader=$!", "watcher=$!"]) {
     assert.ok(line > 0, `deadline has no line ${step}`);
     const fired = join(dir, "fired");
     const termAtStep = `+$((at = LINENO))$( [[ $at == ${line} && ! -e ${shellQuoted(fired)} ]] && { : > ${shellQuoted(fired)}; read -r _ < ${shellQuoted(ready)}; kill -TERM $$; } ) `;
-    const command = `echo $$ > ${shellQuoted(commandPid)}; sleep 30 & echo $! > ${shellQuoted(helperPid)}; echo > ${shellQuoted(ready)}; wait`;
+    const command = `echo $$ > ${shellQuoted(commandPid)}; sleep 600 & echo $! > ${shellQuoted(helperPid)}; echo > ${shellQuoted(ready)}; wait`;
     const traced = 'PS4="$1"; shift; set -x; . "$0" "$@"';
     const run = spawnSync("bash", ["-c", traced, deadline, termAtStep, "--timeout", "60", "--", "bash", "-c", command], { stdio: "ignore", timeout: 60000 });
     assert.ifError(run.error);
@@ -125,7 +125,7 @@ while True:
 `;
   const helperExited = `helper="$(cat ${shellQuoted(pidFile)})"\nfor _ in $(seq 400); do state="$(ps -o stat= -p "$helper")"; [[ -z "$state" || "$state" == Z* ]] && exit 0; ${shellQuoted(realSleep)} 0.05; done`;
   const { env, waits } = recordedStopWaits("zombie-helper-bin", helperExited);
-  const run = spawnSync("python3", ["-c", subreaper, pidFile, deadline, "--timeout", "60", "--", "bash", "-c", 'sleep 30 & echo $! > "$1"; exit 0', "-", pidFile], { encoding: "utf8", env, timeout: 40000 });
+  const run = spawnSync("python3", ["-c", subreaper, pidFile, deadline, "--timeout", "60", "--", "bash", "-c", 'sleep 600 & echo $! > "$1"; exit 0', "-", pidFile], { encoding: "utf8", env, timeout: 40000 });
   assert.ifError(run.error);
   assert.equal(run.status, 0, run.stderr);
   const [status, helper] = run.stdout.trim().split(" ");
@@ -147,7 +147,7 @@ test("a helper the command starts in a new session while it is being stopped is 
   const script = join(scratch, "replacement.sh");
   const ready = join(scratch, "replacement-ready");
   assert.equal(spawnSync("mkfifo", [ready]).status, 0);
-  writeFileSync(script, `pid_file=${shellQuoted(pidFile)}\ntrap 'perl -MPOSIX=setsid -e "setsid(); exec qw(sleep 30)" & echo $! > "$pid_file"; exit 0' TERM\nsleep 30 &\necho > ${shellQuoted(ready)}\nwait\n`);
+  writeFileSync(script, `pid_file=${shellQuoted(pidFile)}\ntrap 'perl -MPOSIX=setsid -e "setsid(); exec qw(sleep 600)" & echo $! > "$pid_file"; exit 0' TERM\nsleep 600 &\necho > ${shellQuoted(ready)}\nwait\n`);
   const run = spawnSync("bash", ["-c", 'deadline="$1"; script="$2"; "$deadline" --timeout 60 -- bash "$script" & d=$!; read -r _ < "$3"; kill -TERM $d; wait $d', "-", deadline, script, ready], { stdio: "ignore", timeout: 60000 });
   assert.ifError(run.error);
   assert.equal(run.status, 130);
