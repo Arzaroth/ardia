@@ -33,7 +33,7 @@ struct PageInsetHoldTests {
     let offset = atTop ? -top : 300
     scroll.contentOffset.y = offset
 
-    tab.setInsets(top: top, bottom: 0, held: true)
+    tab.setInsets(top: top, bottom: 0, held: container.safeAreaInsets)
     for y in [CGFloat(9), 52, 88, 163, 88, 52, 9, 0] {
       container.transform = CGAffineTransform(translationX: 0, y: y)
       window.layoutIfNeeded()
@@ -46,5 +46,19 @@ struct PageInsetHoldTests {
     #expect(scroll.contentInsetAdjustmentBehavior == .always)
     #expect(scroll.adjustedContentInset.top == top)
     #expect(scroll.contentOffset.y == offset)
+  }
+
+  @Test("In landscape the page keeps following the safe area, so it stays clear of the camera")
+  func landscapeIsNotHeld() throws {
+    let session = WebSession(
+      snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
+    let tab = WebTab(id: "landscape", isPrivate: true, url: nil, title: "", session: session)
+    tab.makeLive()
+    defer { withExtendedLifetime(session) { tab.discard() } }
+    let scroll = try #require(tab.webView).scrollView
+    tab.setInsets(top: 0, bottom: 0, held: UIEdgeInsets(top: 0, left: 62, bottom: 21, right: 62))
+    #expect(scroll.contentInsetAdjustmentBehavior == .always)
+    tab.setInsets(top: 62, bottom: 0, held: UIEdgeInsets(top: 62, left: 0, bottom: 34, right: 0))
+    #expect(scroll.contentInsetAdjustmentBehavior == .never)
   }
 }
