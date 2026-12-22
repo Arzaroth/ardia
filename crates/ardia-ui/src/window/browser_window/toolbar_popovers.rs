@@ -77,17 +77,21 @@ impl BrowserWindowView {
         self.panel_page(c, page, active, crate::popovers::extensions::POPUP_MIN)
     }
 
+    pub(super) fn note_zoom_owner(&mut self) {
+        let clicked = matches!(&self.ui.toolbar_popover, Some((_, Popover::Zoom, _)));
+        let zoomed = self.site.zoom_target().filter(|_| !clicked);
+        let pane = zoomed.filter(|tab| self.shown_split_panes().contains(tab));
+        self.ui.zoom_pane = pane.cloned();
+        self.ui.zoom_bubble = self.site.zoom_bubble();
+    }
+
     pub(super) fn panel_owner(
         &self,
         popover: Option<&Popover>,
         active: Option<&TabId>,
-        anchor: Option<Rect>,
     ) -> Option<TabId> {
-        let zoomed = self
-            .site
-            .zoom_target()
-            .filter(|_| popover == Some(&Popover::Zoom) && anchor.is_none())
-            .filter(|tab| self.shown_split_panes().contains(tab));
+        let zoomed = self.ui.zoom_pane.as_ref();
+        let zoomed = zoomed.filter(|_| popover == Some(&Popover::Zoom));
         zoomed.or(active).cloned()
     }
 

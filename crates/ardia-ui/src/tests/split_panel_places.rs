@@ -125,6 +125,14 @@ fn the_zoom_bubble_stays_on_its_pane_until_another_pane_zooms(cx: &mut TestAppCo
         focus(&browser, cx, &tabs[0]);
         settle(&browser, cx);
         assert_eq!(browser.drawn(cx, BUBBLE), bubble, "{address}");
+        if address == TOOLBAR {
+            let badge = f32::from(browser.drawn(cx, "url-zoom").center().x);
+            let pane = pane_of(&browser, cx, &tabs[1]);
+            assert!(
+                pane.x < badge && badge < pane.right(),
+                "the pressed Zoom button stays in the pane that zoomed: {badge} in {pane:?}"
+            );
+        }
         let moved = zoom(&browser, cx);
         assert_inside(moved, pane_of(&browser, cx, &tabs[0]), address);
         wait_for_the_bubble_to_close(&browser, cx);
