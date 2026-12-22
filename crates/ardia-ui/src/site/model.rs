@@ -4,12 +4,9 @@ use ardia_state::omnibox::url::{display_host, host_of};
 use ardia_state::tabs::{AutofillKind, PermissionKind, SitePrompt, Tab};
 use gpui::Image;
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PermissionAsk {
-    pub id: String,
-    pub origin: String,
-    pub permissions: Vec<String>,
-}
+mod permission;
+
+pub use permission::PermissionAsk;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PasswordAsk {
@@ -191,6 +188,7 @@ impl SitePage {
                         id: format!("{}#{index}", tab.id),
                         origin: origin.clone(),
                         permissions: vec![permission_name(*kind).to_owned()],
+                        temporary: false,
                     });
                 }
                 SitePrompt::SavePassword { origin, username } => {
@@ -1347,6 +1345,7 @@ mod tests {
             id: "p".into(),
             origin: "https://meet.example".into(),
             permissions: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            ..PermissionAsk::default()
         }
     }
 

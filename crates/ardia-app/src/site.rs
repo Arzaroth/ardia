@@ -167,12 +167,14 @@ impl SitePageSources {
                     request_id,
                     origin,
                     permissions,
+                    temporary,
                     ..
                 } if page.permission.is_none() => {
                     page.permission = Some(PermissionAsk {
                         id: request_id,
                         origin,
                         permissions,
+                        temporary,
                     })
                 }
                 PromptEntry::ExternalApp { request, .. } => {
@@ -1539,6 +1541,51 @@ mod tests {
                 navigates
             );
         }
+    }
+
+    #[test]
+    fn opening_an_external_app_once_never_answers_a_permission() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{GlobalCommand, PermissionRequest};
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world.engine.emit(EngineEvent::PermissionRequested {
+            tab: Some(page),
+            request: PermissionRequest {
+                id: "p1".into(),
+                origin: "https://meet.example".into(),
+                permissions: vec!["camera".into()],
+                ..PermissionRequest::default()
+            },
+        });
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({ "id": "x-once", "app": "Zoom", "title": "Open Zoom?" }),
+        });
+        world.pump();
+        world.app.site_answer_for(
+            tab.clone(),
+            SiteAnswer::ExternalApp {
+                id: "x-once".into(),
+                open: true,
+                remember: false,
+            },
+        );
+        let calls = world.engine.calls();
+        assert!(
+            calls.contains(&MockCall::Global(GlobalCommand::ResolveExternalApp {
+                request_id: "x-once".into(),
+                open: true,
+                remember: false,
+            }))
+        );
+        assert!(!calls.iter().any(|call| matches!(
+            call,
+            MockCall::Global(GlobalCommand::ResolvePermission { .. })
+        )));
+        let page = world.app.site_page_for(&tab).expect("page");
+        assert_eq!(page.permission.map(|ask| ask.id), Some("p1".into()));
     }
 
     #[test]

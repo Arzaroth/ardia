@@ -172,6 +172,7 @@ mod exit_tests {
                 id: "p1".into(),
                 origin: "https://images.example".into(),
                 permissions: vec!["geolocation".into()],
+                ..PermissionAsk::default()
             }),
             ..SitePage::default()
         }

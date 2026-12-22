@@ -242,6 +242,7 @@ class HostedPermissionPrompt : public permissions::PermissionPrompt {
     request.Set("id", id_);
     request.Set("origin", delegate_->GetRequestingOrigin().spec());
     request.Set("permissions", std::move(kinds));
+    request.Set("temporary", step_ == Step::kAsk && AllowsOneTime());
     Post(base::BindOnce(&HostedPermissionPrompt::SendToHost,
                         weak_factory_.GetWeakPtr(), contents->GetWeakPtr(),
                         std::move(request)));
@@ -263,6 +264,13 @@ class HostedPermissionPrompt : public permissions::PermissionPrompt {
 
   bool Current() const { return delegate_->GetCurrentPrompt() == this; }
 
+  bool AllowsOneTime() const {
+    return std::ranges::all_of(delegate_->Requests(), [](const auto& asked) {
+      return permissions::PermissionUtil::DoesSupportTemporaryGrants(
+          asked->GetContentSettingsType());
+    });
+  }
+
   void Apply(const std::string& result, bool remember) {
     if (!Current()) {
       return;
@@ -274,14 +282,12 @@ class HostedPermissionPrompt : public permissions::PermissionPrompt {
       delegate->Deny(options);
     } else if (!accept || step_ == Step::kAlreadyAllowed) {
       delegate->Dismiss(options);
-    } else if (!remember &&
-               std::ranges::all_of(delegate->Requests(), [](const auto& asked) {
-                 return permissions::PermissionUtil::DoesSupportTemporaryGrants(
-                     asked->GetContentSettingsType());
-               })) {
+    } else if (remember) {
+      delegate->Accept(options);
+    } else if (AllowsOneTime()) {
       delegate->AcceptThisTime(options);
     } else {
-      delegate->Accept(options);
+      delegate->Dismiss(options);
     }
   }
 

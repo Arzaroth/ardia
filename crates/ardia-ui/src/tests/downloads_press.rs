@@ -84,6 +84,7 @@ fn a_permission_prompt_answers_on_the_first_press_while_the_downloads_panel_show
                 id: "p1".into(),
                 origin: "https://images.example".into(),
                 permissions: vec!["multipleDownloads".into()],
+                ..PermissionAsk::default()
             }),
             ..SitePage::default()
         }),

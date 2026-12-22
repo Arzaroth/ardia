@@ -104,6 +104,8 @@ fn placed(id: &'static str, at: (f32, f32), body: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
+const ALLOW_ONCE: &str = "Allow This Time";
+
 pub fn permission_key(ask: &PermissionAsk) -> String {
     format!("permission:{}", ask.id)
 }
@@ -118,11 +120,29 @@ pub fn permission_prompt(
     let key = permission_key(ask);
     ui.note_visible(&key);
     let copy = model::describe_permission(ask);
-    let resolve = |result: PermissionResult| Msg::Permission {
+    let resolve = |result: PermissionResult, remember: bool| Msg::Permission {
         request: ask.id.clone(),
         result,
-        remember: result != PermissionResult::Dismiss,
+        remember,
     };
+    let choices = [
+        ("prompt-block", "Don't Allow", PermissionResult::Deny, true),
+        (
+            "prompt-allow-once",
+            ALLOW_ONCE,
+            PermissionResult::Accept,
+            false,
+        ),
+        ("prompt-allow", "Allow", PermissionResult::Accept, true),
+    ];
+    let buttons = choices
+        .into_iter()
+        .filter(|(.., remember)| *remember || ask.temporary)
+        .map(|(id, title, result, remember)| {
+            let send = guarded(c, &key, vec![resolve(result, remember)]);
+            pill(c, id, title, id == "prompt-allow", send)
+        })
+        .collect();
     let body = prompt_body(
         c,
         PromptBody {
@@ -131,22 +151,7 @@ pub fn permission_prompt(
             title: copy.question.into(),
             message: Some("Click the lock to change this any time".into()),
             detail: Vec::new(),
-            buttons: vec![
-                pill(
-                    c,
-                    "prompt-block",
-                    "Don't Allow",
-                    false,
-                    guarded(c, &key, vec![resolve(PermissionResult::Deny)]),
-                ),
-                pill(
-                    c,
-                    "prompt-allow",
-                    "Allow",
-                    true,
-                    guarded(c, &key, vec![resolve(PermissionResult::Accept)]),
-                ),
-            ],
+            buttons,
         },
     );
     let width = place.fit(PERMISSION_WIDTH);
@@ -157,7 +162,11 @@ pub fn permission_prompt(
             "permission-prompt",
             width,
             body,
-            Some(guarded(c, &key, vec![resolve(PermissionResult::Dismiss)])),
+            Some(guarded(
+                c,
+                &key,
+                vec![resolve(PermissionResult::Dismiss, false)],
+            )),
         ),
         place,
         at.1,

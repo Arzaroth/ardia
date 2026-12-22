@@ -50,6 +50,7 @@ fn every_page_prompt() -> SitePage {
             id: "req-camera".into(),
             origin: "https://meet.example".into(),
             permissions: vec!["camera".into()],
+            ..PermissionAsk::default()
         }),
         password: Some(PasswordAsk {
             origin: "https://login.example".into(),

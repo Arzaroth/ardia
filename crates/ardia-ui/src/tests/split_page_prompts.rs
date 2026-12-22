@@ -90,6 +90,7 @@ fn permission_prompt_opens_in_the_pane_that_asks(cx: &mut TestAppContext) {
                 id: "req-split".into(),
                 origin: "https://second-pane.example".into(),
                 permissions: vec!["camera".into()],
+                ..PermissionAsk::default()
             }),
             ..SitePage::default()
         }),
@@ -125,6 +126,7 @@ fn prompts_in_a_lower_pane_clear_its_own_toolbar(cx: &mut TestAppContext) {
                 id: "req-lower".into(),
                 origin: "https://second-pane.example".into(),
                 permissions: vec!["camera".into()],
+                ..PermissionAsk::default()
             }),
             ..SitePage::default()
         }),
@@ -226,6 +228,7 @@ fn ask_camera(browser: &Browser, tab: &TabId, id: &str) {
                 id: id.into(),
                 origin: "https://pane.example".into(),
                 permissions: vec!["camera".into()],
+                ..PermissionAsk::default()
             }),
             ..SitePage::default()
         }),

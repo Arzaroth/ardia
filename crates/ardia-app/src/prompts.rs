@@ -17,6 +17,7 @@ pub enum PromptEntry {
         kind: PermissionKind,
         origin: String,
         permissions: Vec<String>,
+        temporary: bool,
     },
     ExternalApp {
         request_id: String,
@@ -195,6 +196,7 @@ impl PromptBook {
                 kind,
                 origin: request.origin.clone(),
                 permissions: request.permissions.clone(),
+                temporary: request.extra.get("temporary") == Some(&Value::Bool(true)),
             },
         );
         true
@@ -505,6 +507,25 @@ mod tests {
         };
         assert!(book.permission(&tab(), &request));
         assert!(!book.permission(&tab(), &PermissionRequest::default()));
+        let once = |book: &PromptBook| {
+            matches!(
+                book.entries(&tab()).last(),
+                Some(PromptEntry::Permission {
+                    temporary: true,
+                    ..
+                })
+            )
+        };
+        assert!(
+            !once(&book),
+            "an engine that doesn't say so offers no one-time answer"
+        );
+        for (sent, offered) in [(Value::Bool(true), true), (Value::Bool(false), false)] {
+            let mut said = request.clone();
+            said.extra.insert("temporary".into(), sent);
+            assert!(book.permission(&tab(), &said));
+            assert_eq!(once(&book), offered);
+        }
         assert_eq!(
             book.site_prompts(&tab()),
             [SitePrompt::Permission {
