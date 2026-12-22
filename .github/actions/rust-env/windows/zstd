@@ -33,6 +33,12 @@ fi
 native_tar="$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/tar.exe"
 unset ARDIA_WINDOWS_CACHE_RESTORE
 emit_tar_end_of_archive() { dd if=/dev/zero bs=1024 count=1 2>/dev/null; }
+drain_after() {
+  local rc=0
+  "$@" || rc=$?
+  cat >/dev/null || true
+  return "$rc"
+}
 
 tar_extract_args=(-xOf -)
 tar_probe_args=(-tqf)
@@ -61,23 +67,17 @@ if [[ -n $zstd_bin ]]; then
     mkdir -p "$base"
     stage=$(mktemp -d "$base/stage.XXXXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    "$zstd_bin" -T0 -dcq --long=27 | {
-      "$native_tar" "${tar_extract_args[@]}" 'target/cargo-cache.tar*'
-      cat >/dev/null
-    } | "$zstd_bin" -T0 -dcqf --long=27 | {
-      "$native_tar" -xf - -C "$stage"
-      cat >/dev/null
-    }
+    "$zstd_bin" -T0 -dcq --long=27 \
+      | drain_after "$native_tar" "${tar_extract_args[@]}" 'target/cargo-cache.tar*' \
+      | "$zstd_bin" -T0 -dcqf --long=27 \
+      | drain_after "$native_tar" -xf - -C "$stage"
     test -d "$stage/target"
     ready="$base/ready"
     rm -rf "$ready"
     mv "$stage" "$ready"
   else
     echo "Extracting outer Cargo cache with $zstd_bin and $native_tar" >&2
-    "$zstd_bin" -T0 -dcq --long=27 | {
-      "$native_tar" -xf - -P -C "$GITHUB_WORKSPACE"
-      cat >/dev/null
-    }
+    "$zstd_bin" -T0 -dcq --long=27 | drain_after "$native_tar" -xf - -P -C "$GITHUB_WORKSPACE"
   fi
 else
   if is_packed; then

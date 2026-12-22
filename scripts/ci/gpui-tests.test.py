@@ -6055,6 +6055,69 @@ class WindowsArchiveTest(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertEqual([p.name for p in (workspace / ".cargo-cache-restore").iterdir()], ["ready"])
 
+    def test_windows_cache_unpack_propagates_failing_native_tar_status_after_drain(self):
+        if not shutil.which("zstd") or not shutil.which("tar"):
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workspace = root / "ws"
+            (workspace / "target").mkdir(parents=True)
+            sys32 = root / "System32"
+            sys32.mkdir()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            tar_bin = shutil.which("bsdtar") or shutil.which("tar")
+            (bin_dir / "zstd.exe").symlink_to(shutil.which("zstd"))
+            cygpath = bin_dir / "cygpath"
+            cygpath.write_text(f"#!/usr/bin/env bash\necho '{root}'\n")
+            cygpath.chmod(0o755)
+            failing_native_tar = sys32 / "tar.exe"
+            failing_native_tar.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ ${1:-} == --version ]]; then echo 'bsdtar'; exit 0; fi\n"
+                "exit 2\n"
+            )
+            failing_native_tar.chmod(0o755)
+            payload = root / "payload"
+            (payload / "target").mkdir(parents=True)
+            (payload / "target/marker.txt").write_text("fallback-ok")
+            archive = workspace / "target/cargo-cache.tar.zst"
+            subprocess.run(
+                f'"{tar_bin}" -cf - -C "{payload}" target | zstd -T0 -1 --long=27 -q > "{archive}"',
+                shell=True, check=True,
+            )
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "GITHUB_WORKSPACE": str(workspace),
+                "RUNNER_TEMP": str(root / "temp"),
+                "SYSTEMROOT": str(root),
+                "CACHE_PATHS": "target\n",
+            }
+            cache_sh = str(gpui.REPO / ".github/actions/rust-env/windows-cache.sh")
+            proc = subprocess.run(["bash", cache_sh, "unpack"], cwd=workspace, capture_output=True, text=True, env=env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue((workspace / "target/marker.txt").is_file())
+            self.assertEqual((workspace / "target/marker.txt").read_text(), "fallback-ok")
+            self.assertFalse(archive.exists())
+            outer_zst = root / "outer.tar.zst"
+            outer_stage = root / "outer_stage"
+            (outer_stage / "target").mkdir(parents=True)
+            subprocess.run(
+                f'"{tar_bin}" -cf - -C "{payload}" target | zstd -T0 -1 --long=27 -q > "{outer_stage}/target/cargo-cache.tar.zst"',
+                shell=True, check=True,
+            )
+            subprocess.run(
+                f'"{tar_bin}" -cf - -C "{outer_stage}" target/cargo-cache.tar.zst | zstd -T0 --fast=100 -q > "{outer_zst}"',
+                shell=True, check=True,
+            )
+            zstd_script = str(gpui.REPO / ".github/actions/rust-env/windows/zstd")
+            restore_env = {**env, "ARDIA_WINDOWS_CACHE_RESTORE": "true", "ARDIA_PACKED_CACHE": "true"}
+            with outer_zst.open("rb") as stream:
+                restore = subprocess.run(["bash", zstd_script, "-d"], stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=restore_env)
+            self.assertNotEqual(restore.returncode, 0)
+            self.assertFalse((workspace / ".cargo-cache-restore/ready").exists())
+
     def test_sticky_retention_covers_host_cross_and_verifier_targets_without_following_links(self):
         protected = self.put("cargo/registry/keep")
         stamp = self.put("target/gpui-lock-hash")

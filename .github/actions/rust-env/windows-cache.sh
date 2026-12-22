@@ -13,6 +13,13 @@ windows_tar() {
   fi
 }
 
+drain_after() {
+  local rc=0
+  "$@" || rc=$?
+  cat >/dev/null || true
+  return "$rc"
+}
+
 resolve_zstd() {
   if [[ ${ZSTD_BIN+x} == x ]]; then
     [[ -n $ZSTD_BIN && -x $ZSTD_BIN ]] && printf '%s\n' "$ZSTD_BIN"
@@ -105,16 +112,10 @@ elif [[ $1 == unpack ]]; then
   trap 'rm -rf "$stage"' EXIT
   if [[ $archive == *.zst ]]; then
     if [[ -n $zstd_bin ]]; then
-      if [[ ! -x $native_tar ]] || ! ("$zstd_bin" -T0 -dcq --long=27 "$archive" | {
-        "$native_tar" -xf - -C "$stage"
-        cat >/dev/null
-      }); then
+      if [[ ! -x $native_tar ]] || ! ("$zstd_bin" -T0 -dcq --long=27 "$archive" | drain_after "$native_tar" -xf - -C "$stage"); then
         rm -rf "$stage"
         mkdir -p "$stage"
-        "$zstd_bin" -T0 -dcq --long=27 "$archive" | {
-          tar -xf - -C "$stage"
-          cat >/dev/null
-        }
+        "$zstd_bin" -T0 -dcq --long=27 "$archive" | drain_after tar -xf - -C "$stage"
       fi
     else
       windows_tar -xf "$archive" -C "$stage"
