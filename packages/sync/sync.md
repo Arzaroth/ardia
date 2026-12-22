@@ -394,8 +394,11 @@ Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq]
   sleep at all; on Windows a sleep under 5 minutes counts. It's saved as `ran` (milliseconds) in the
   scope's `files`, only on the device that wrote the snapshot: at quit, and in cycles that save something anyway. A
   missing or unreadable `ran` counts as zero, and an older version drops it. Both only keep files longer.
-- **What stays.** With 5-minute sessions or slow cycles (50 seconds or 4 minutes each), and a change in every cycle,
-  at most 10 snapshots and 340 logs per scope (tested in `crates/ardia-sync-merge/tests/running_time.rs`).
+- **What stays.** In the test, which changes 20 keys in turn, one in every cycle, at most 10 snapshots and 340 logs per
+  scope stay, with 5-minute sessions and with slow cycles of 50 seconds or 4 minutes
+  (`crates/ardia-sync-merge/tests/running_time.rs`). That isn't a limit for every scope. If the last snapshot is large,
+  the next one is only written once the new logs reach a quarter of its size or number 400, as before, and until then
+  they stay.
 - **Why that's safe.** A snapshot is self-contained, so any device can start from it, and a file only goes when an
   uploaded one still holds what it held (`crates/ardia-sync-merge/tests/prune_interleavings.rs` checks every order
   of a few steps, with a device lost at any point and one on an older version).
