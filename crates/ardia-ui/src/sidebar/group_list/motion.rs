@@ -167,6 +167,16 @@ impl GroupUi {
         (now, moving)
     }
 
+    fn leaving_groups(&self) -> Vec<GroupId> {
+        self.kept_rows
+            .iter()
+            .filter(|(_, rows)| {
+                !rows.fade.on && crate::sidebar::motion_clock::since(rows.fade.at) < FOLD
+            })
+            .map(|(group, _)| group.clone())
+            .collect()
+    }
+
     pub fn leaving_rows(
         &mut self,
         group: &GroupId,
@@ -271,14 +281,29 @@ type Folds = Rc<HashMap<GroupId, Transition>>;
 
 thread_local! {
     static DRAWING_FOLDS: std::cell::RefCell<Option<Folds>> = const { std::cell::RefCell::new(None) };
+    static DRAWING_LEAVING: std::cell::RefCell<Vec<GroupId>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn with_folds<R>(window: &Window, cx: &mut App, draw: impl FnOnce(&Window) -> R) -> R {
-    let folds = Rc::clone(&group_ui(window, cx).folds);
+    let ui = group_ui(window, cx);
+    let folds = Rc::clone(&ui.folds);
+    let leaving = ui.leaving_groups();
     let previous = DRAWING_FOLDS.replace(Some(folds));
+    let previous_leaving = DRAWING_LEAVING.replace(leaving);
     let result = draw(window);
+    DRAWING_LEAVING.replace(previous_leaving);
     DRAWING_FOLDS.replace(previous);
     result
+}
+
+pub(crate) fn resizing(group: &GroupId) -> bool {
+    let folding = DRAWING_FOLDS.with_borrow(|folds| {
+        folds
+            .as_ref()
+            .and_then(|folds| folds.get(group))
+            .is_some_and(|fold| crate::sidebar::motion_clock::since(fold.at) < FOLD)
+    });
+    folding || DRAWING_LEAVING.with_borrow(|leaving| leaving.contains(group))
 }
 
 pub(super) fn expanding(group: &GroupId) -> bool {

@@ -383,6 +383,7 @@ fn trailing(x: &Ctx, item: &Item, completion: Option<Completion>) -> Option<AnyE
 }
 
 fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
+    COST_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let c = x.c;
     let p = *c.p;
     let indent = if in_stack { STACK_INDENT } else { 0.0 };
@@ -1091,6 +1092,89 @@ fn header(x: &Ctx) -> AnyElement {
         .into_any_element()
 }
 
+pub static COST_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(9);
+pub static COST_ROWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn cost_mode() -> u8 {
+    let set = COST_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if set != 9 {
+        return set;
+    }
+    let mode = std::env::var("LIVE_COST_MODE")
+        .ok()
+        .and_then(|mode| mode.parse().ok())
+        .unwrap_or(2);
+    COST_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
+    mode
+}
+
+fn block_group(folder: &Folder) -> GroupId {
+    GroupId::new(format!("livefolder|{}", folder.id))
+}
+
+fn cached_block(c: &Chrome, at: usize, sink: &LiveSink) -> AnyElement {
+    let (folder, _) = &folders(c)[at];
+    let members: Vec<_> = c
+        .window
+        .tab_ids
+        .iter()
+        .filter_map(|id| c.state.tabs.get(id))
+        .filter(|tab| {
+            tab.live_item
+                .as_ref()
+                .is_some_and(|item| item.folder_id == folder.id)
+        })
+        .collect();
+    let feed = c.ui.live_feed.clone();
+    let sink = Rc::clone(sink);
+    crate::window::parts::sidebar_part(
+        c,
+        SharedString::from(format!("live-folder:{}", folder.id)),
+        (now_millis() / 1000) as u64
+            ^ crate::window::parts::tab_deps(members.iter().copied())
+            ^ crate::window::active_switch::row_bits(c, members.iter().map(|tab| &tab.id))
+                .rotate_left(47),
+        crate::sidebar::tab_row::list_in_motion(c)
+            || crate::sidebar::group_list::motion::resizing(&block_group(folder)),
+        move |c| match feed.as_ref().and_then(|feed| feed.folders.get(at)) {
+            Some((folder, data)) => live_folder_block(c, folder, data, &sink),
+            None => div().into_any_element(),
+        },
+    )
+}
+
+fn block_cached_before(
+    c: &Chrome,
+    folder: &Folder,
+    data: &FolderData,
+    sink: &LiveSink,
+) -> AnyElement {
+    let folder = folder.clone();
+    let data = data.clone();
+    let sink = Rc::clone(sink);
+    let members: Vec<_> = c
+        .window
+        .tab_ids
+        .iter()
+        .filter_map(|id| c.state.tabs.get(id))
+        .filter(|tab| {
+            tab.live_item
+                .as_ref()
+                .is_some_and(|item| item.folder_id == folder.id)
+        })
+        .collect();
+    crate::window::parts::sidebar_part(
+        c,
+        SharedString::from(format!("live-folder:{}", folder.id)),
+        (now_millis() / 1000) as u64
+            ^ crate::window::parts::tab_deps(members.iter().copied())
+            ^ crate::window::active_switch::row_bits(c, members.iter().map(|tab| &tab.id))
+                .rotate_left(47),
+        crate::sidebar::tab_row::list_in_motion(c),
+        move |c| live_folder_block(c, &folder, &data, &sink),
+    )
+}
+
 pub fn live_folder_block(
     c: &Chrome,
     folder: &Folder,
@@ -1191,7 +1275,7 @@ pub fn live_folder_block(
     let (fill, stroke, at_rest) = group_surface(folder.color, (c.p.group_box, c.p.group_stroke));
     GroupBlock {
         window_key: c.window.id.as_str().to_owned(),
-        id: GroupId::new(format!("livefolder|{}", folder.id)),
+        id: block_group(folder),
         ancestors: Vec::new(),
         collapsed: folder.collapsed,
         fill,
@@ -1332,7 +1416,11 @@ pub fn pinned_list(
                 })
             } else {
                 let (folder, data) = &folders[usize::MAX - slot];
-                let block = live_folder_block(&c.ink(), folder, data, &sink);
+                let block = match cost_mode() {
+                    0 => live_folder_block(&c.ink(), folder, data, &sink),
+                    1 => block_cached_before(c, folder, data, &sink),
+                    _ => cached_block(c, usize::MAX - slot, &sink),
+                };
                 if pinned_end_at == Some(ix) {
                     div()
                         .flex()
