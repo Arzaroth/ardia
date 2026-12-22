@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 pub const SAVE_DELAY: Duration = Duration::from_millis(800);
 pub const COSMETIC_SAVE_DELAY: Duration = Duration::from_secs(10);
 pub const RETRY_DELAY: Duration = Duration::from_secs(5);
+pub const LONGEST_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 pub use ardia_sync_merge::now_ms;
 
@@ -920,6 +921,12 @@ mod flush;
 mod save;
 use save::save_dirty;
 
+fn retry_delay(refusals: u32) -> Duration {
+    RETRY_DELAY
+        .saturating_mul(1 << refusals.saturating_sub(1).min(3))
+        .min(LONGEST_RETRY_DELAY)
+}
+
 fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
     let ended = catch_unwind(AssertUnwindSafe(|| {
         save_until_shutdown(shared, files, pin_guard)
@@ -937,6 +944,7 @@ fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
 
 fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: PinGuard) {
     let dir = files.dir().clone();
+    let mut refusals = 0u32;
     loop {
         let (dirty, ticket, stopping) = {
             let mut queue = shared.queue.lock();
@@ -1042,11 +1050,13 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         queue.flush_done = queue.flush_done.max(ticket);
         if outcome.failed.any() {
             queue.dirty = queue.dirty.union(outcome.failed);
+            refusals = refusals.saturating_add(1);
             if !stopping {
-                let retry = Instant::now() + RETRY_DELAY;
+                let retry = Instant::now() + retry_delay(refusals);
                 queue.due = Some(queue.due.map_or(retry, |d| d.min(retry)));
             }
         } else {
+            refusals = 0;
             queue.flush_succeeded = queue.flush_succeeded.max(ticket);
         }
         let finished = stopping && (!queue.dirty.any() || outcome.failed.any());
@@ -1056,6 +1066,14 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
             return;
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_refused_session_save_waits_longer_each_time_up_to_half_a_minute() {
+    let waits: Vec<u64> = (1..=6).map(|n| retry_delay(n).as_secs()).collect();
+    assert_eq!(waits, [5, 10, 20, 30, 30, 30]);
+    assert_eq!(retry_delay(u32::MAX), LONGEST_RETRY_DELAY);
 }
 
 #[cfg(test)]
