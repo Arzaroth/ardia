@@ -45,6 +45,9 @@ int main(int argc, char** argv) {
     fake::RunUntilIdle();
     load("late");
   }
+  if (step == "restarted") {
+    fake::RunUntil(3);
+  }
   if (step == "loaded") {
     manager.loaded.insert(path);
   }
@@ -60,8 +63,11 @@ int main(int argc, char** argv) {
   } else if (step != "launch") {
     ardia::ArgsCall call{folder.value()};
     ac_profile_data_delete(call);
-    if (step == "twice") {
+    if (step == "again") {
+      fake::RunUntil(1);
       ac_profile_data_delete(call);
+      fake::RunUntil(1.9);
+      std::puts(base::PathExists(path) ? "untouched" : "removed before saving");
       fake::RunUntilIdle();
       ac_profile_data_delete(call);
     }

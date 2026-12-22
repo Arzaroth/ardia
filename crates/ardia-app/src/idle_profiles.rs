@@ -1836,7 +1836,7 @@ mod tests {
                 seen.lock().push(args.clone());
                 answer.clone()
             });
-            let app = AppCoordinator::new(store, engine.clone(), CoordinatorConfig::default());
+            let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
             app.start();
             app.dispatch_action(Action::OpenWindow {
                 kind: WindowKind::Main,

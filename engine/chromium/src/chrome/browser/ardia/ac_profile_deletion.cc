@@ -47,8 +47,8 @@ using ProfileDeletionDone = base::OnceCallback<void(ProfileDeletion)>;
 
 struct Deletions {
   std::unique_ptr<ProfileDeletionHost> host;
-  std::set<base::FilePath> checking;
   std::set<base::FilePath> pending;
+  std::map<base::FilePath, std::vector<ProfileDeletionDone>> running;
   std::map<base::FilePath, std::vector<base::OnceClosure>> loading;
 };
 
@@ -120,53 +120,63 @@ bool IsGone(const base::FilePath& path) {
   return !base::PathExists(path) && !base::PathExists(CacheOf(path));
 }
 
-bool WasGoneBeforeRemoving(const base::FilePath& path) {
-  const bool gone = IsGone(path);
-  base::DeletePathRecursively(path);
-  base::DeletePathRecursively(CacheOf(path));
-  return gone;
+void AnswerIfGone(const base::FilePath& path,
+                  ProfileDeletion otherwise,
+                  ProfileDeletionDone done) {
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, kDiskTask, base::BindOnce(&IsGone, path),
+      base::BindOnce(
+          [](ProfileDeletion otherwise, ProfileDeletionDone done, bool gone) {
+            std::move(done).Run(gone ? ProfileDeletion::kGone : otherwise);
+          },
+          otherwise, std::move(done)));
 }
 
-void RemoveUntilGone(base::FilePath path,
-                     int round,
-                     bool was_gone,
-                     ProfileDeletionDone done);
+void Answer(const base::FilePath& path, ProfileDeletion result) {
+  auto request = State().running.extract(path);
+  for (ProfileDeletionDone& done : request.mapped()) {
+    std::move(done).Run(result);
+  }
+}
 
-void FinishRound(base::FilePath path,
-                 int round,
-                 bool was_gone,
-                 ProfileDeletionDone done,
-                 bool gone) {
+bool RemoveFolders(const base::FilePath& path, bool last) {
+  const bool was_gone = IsGone(path);
+  const bool folder_removed = base::DeletePathRecursively(path);
+  const bool removed =
+      base::DeletePathRecursively(CacheOf(path)) && folder_removed;
+  return removed && (was_gone || last);
+}
+
+void RemoveUntilGone(base::FilePath path, int round, bool was_gone);
+
+void FinishRound(base::FilePath path, int round, bool was_gone, bool gone) {
   const bool last = round + 1 == kRounds;
   if (last || (gone && was_gone)) {
-    std::move(done).Run(gone ? ProfileDeletion::kGone
-                             : ProfileDeletion::kLeftForNextLaunch);
+    Answer(path, gone ? ProfileDeletion::kGone
+                      : ProfileDeletion::kLeftForNextLaunch);
     return;
   }
   base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
-      base::BindOnce(&RemoveUntilGone, std::move(path), round + 1, gone,
-                     std::move(done)),
+      base::BindOnce(&RemoveUntilGone, std::move(path), round + 1, gone),
       base::Seconds(1 << round));
 }
 
-void RemoveUntilGone(base::FilePath path,
-                     int round,
-                     bool was_gone,
-                     ProfileDeletionDone done) {
+void RemoveUntilGone(base::FilePath path, int round, bool was_gone) {
   if (!Manager() || Manager()->GetProfileByPath(path)) {
-    FinishRound(std::move(path), round, false, std::move(done), false);
+    FinishRound(std::move(path), round, false, false);
     return;
   }
   base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, kDiskTask, base::BindOnce(&WasGoneBeforeRemoving, path),
-      base::BindOnce(&FinishRound, path, round, was_gone, std::move(done)));
+      FROM_HERE, kDiskTask,
+      base::BindOnce(&RemoveFolders, path, round + 1 == kRounds),
+      base::BindOnce(&FinishRound, path, round, was_gone));
 }
 
-void DeleteSaved(base::FilePath path, ProfileDeletionDone done) {
+void DeleteSaved(base::FilePath path) {
   ProfileManager* manager = Manager();
   if (!manager || !State().host) {
-    std::move(done).Run(ProfileDeletion::kLeftForNextLaunch);
+    Answer(path, ProfileDeletion::kLeftForNextLaunch);
     return;
   }
   ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
@@ -182,13 +192,12 @@ void DeleteSaved(base::FilePath path, ProfileDeletionDone done) {
     RemoveAppShortcuts(path);
     storage.RemoveProfile(path);
   }
-  RemoveUntilGone(std::move(path), 0, false, std::move(done));
+  RemoveUntilGone(std::move(path), 0, false);
 }
 
-void SaveUnlessLink(base::FilePath path, ProfileDeletionDone done, bool link) {
-  State().checking.erase(path);
+void SaveUnlessLink(base::FilePath path, bool link) {
   if (link || !Manager()) {
-    std::move(done).Run(ProfileDeletion::kRefused);
+    Answer(path, ProfileDeletion::kRefused);
     return;
   }
   State().pending.insert(path);
@@ -198,7 +207,7 @@ void SaveUnlessLink(base::FilePath path, ProfileDeletionDone done, bool link) {
     profiles::SetLastUsedProfile(ProfileManager::GetInitialProfileDir());
   }
   local_state->CommitPendingWrite(
-      base::BindOnce(&DeleteSaved, std::move(path), std::move(done)));
+      base::BindOnce(&DeleteSaved, std::move(path)));
 }
 
 void FinishLoading(base::FilePath path,
@@ -243,38 +252,29 @@ void DeleteProfileData(const base::FilePath& folder, ProfileDeletionDone done) {
         base::BindOnce(&DeleteProfileData, folder, std::move(done)));
     return;
   }
-  if (State().checking.contains(asked)) {
-    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, base::BindOnce(&DeleteProfileData, folder, std::move(done)),
-        base::Seconds(1));
+  if (auto same = State().running.find(asked); same != State().running.end()) {
+    same->second.push_back(std::move(done));
     return;
   }
   if (State().pending.contains(asked)) {
-    RemoveUntilGone(asked, 0, false, std::move(done));
+    AnswerIfGone(asked, ProfileDeletion::kLeftForNextLaunch, std::move(done));
     return;
   }
   const base::FilePath path = RecordedPath(*manager, folder);
   if (path.empty() || !MayDelete(*manager, path)) {
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, kDiskTask, base::BindOnce(&IsGone, asked),
-        base::BindOnce(
-            [](ProfileDeletionDone done, bool gone) {
-              std::move(done).Run(gone ? ProfileDeletion::kGone
-                                       : ProfileDeletion::kRefused);
-            },
-            std::move(done)));
+    AnswerIfGone(asked, ProfileDeletion::kRefused, std::move(done));
     return;
   }
-  State().checking.insert(path);
+  State().running[path].push_back(std::move(done));
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, kDiskTask, base::BindOnce(&base::IsLink, path),
-      base::BindOnce(&SaveUnlessLink, path, std::move(done)));
+      base::BindOnce(&SaveUnlessLink, path));
 }
 
 }
 
 bool IsProfileDeletionPending(const base::FilePath& path) {
-  return State().checking.contains(path) || State().pending.contains(path) ||
+  return State().running.contains(path) || State().pending.contains(path) ||
          IsProfileDirectoryMarkedForDeletion(path);
 }
 

@@ -3027,6 +3027,7 @@ mod tests {
             let args = json!({ "folder": folder }).to_string();
             block_on(engine.call_service("ac_profile_data_delete", "", &args))
         };
+        assert!(delete("profile 1").is_err());
         assert_eq!(delete("Profile 1"), Ok(json!({ "deleted": true })));
         assert_eq!(engine.tab_info(tab), Err(EngineError::UnknownTab(tab)));
         assert_eq!(
