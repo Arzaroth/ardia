@@ -5,7 +5,6 @@ use ardia_state::BrowserStore;
 use ardia_state::settled::Settled;
 
 use super::AppCoordinator;
-use crate::system_quit::EngineAttempt;
 
 #[cfg(test)]
 mod tests;
@@ -35,24 +34,23 @@ fn finish_or_warn(store: &BrowserStore) {
     }
 }
 
-pub(super) fn then_answer(app: &AppCoordinator, id: u64, engine_attempt: EngineAttempt) {
+pub(super) fn then_answer(app: &AppCoordinator, id: u64) {
     if start(&app.store) {
-        return app.answer_saved_quit(id, &engine_attempt);
+        return app.answer_saved_quit(id);
     }
     let store = app.store.clone();
     let me = app.weak();
-    let answer = engine_attempt.clone();
     let waiting =
         crate::counted::thread_under("ardia-quit-save", crate::counted::token(), move || {
             finish_or_warn(&store);
             if let Some(app) = me.upgrade() {
-                app.post(move |app| app.answer_saved_quit(id, &answer));
+                app.post(move |app| app.answer_saved_quit(id));
             }
         });
     if let Err(problem) = waiting {
         log::warn!("the quit waits for the session on the main thread: {problem}");
         finish_or_warn(&app.store);
-        app.answer_saved_quit(id, &engine_attempt);
+        app.answer_saved_quit(id);
     }
 }
 

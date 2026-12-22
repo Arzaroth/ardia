@@ -33,8 +33,21 @@ fn open_window(app: &AppCoordinator) {
     .unwrap();
 }
 
-#[test]
-fn a_system_quit_behind_a_stuck_save_leaves_the_main_thread_free_and_answers_once_saved() {
+struct StuckSave {
+    app: Arc<AppCoordinator>,
+    mock: Arc<MockBrowserEngine>,
+    resume: std::sync::mpsc::Sender<()>,
+    _dir: tempfile::TempDir,
+}
+
+fn terminate_requested(attempt: Option<&str>) -> EngineEvent {
+    EngineEvent::MenuCommand {
+        command: "terminateRequested".into(),
+        arg: attempt.map(str::to_owned),
+    }
+}
+
+fn system_quit_behind_a_stuck_save(attempt: Option<&str>) -> StuckSave {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
     let store = Arc::new(store);
@@ -47,26 +60,105 @@ fn a_system_quit_behind_a_stuck_save_leaves_the_main_thread_free_and_answers_onc
     open_window(&app);
     store.flush_soon();
     reached.recv_timeout(GIVE_UP).unwrap();
-
-    mock.emit(EngineEvent::MenuCommand {
-        command: "terminateRequested".into(),
-        arg: None,
-    });
+    mock.emit(terminate_requested(attempt));
     app.pump();
     assert!(app.is_shutting_down());
     assert_eq!(answers(&mock), 0, "the main thread waited for the save");
-    let windows = store.snapshot().windows.len();
-    open_window(&app);
-    assert_eq!(store.snapshot().windows.len(), windows + 1);
-    assert_eq!(answers(&mock), 0);
-
-    resume.send(()).unwrap();
-    let limit = Instant::now() + GIVE_UP;
-    while answers(&mock) == 0 {
-        assert!(Instant::now() < limit, "the quit was never answered");
-        app.pump();
-        std::thread::yield_now();
+    StuckSave {
+        app,
+        mock,
+        resume,
+        _dir: dir,
     }
-    app.pump();
-    assert_eq!(answers(&mock), 1);
+}
+
+impl StuckSave {
+    fn finish_until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        self.resume.send(()).unwrap();
+        let limit = Instant::now() + GIVE_UP;
+        while !done(self) {
+            assert!(Instant::now() < limit, "{what}");
+            self.app.pump();
+            std::thread::yield_now();
+        }
+        self.app.pump();
+    }
+
+    fn answered(&self) -> Vec<(bool, Option<String>)> {
+        self.mock
+            .calls()
+            .iter()
+            .filter_map(|call| match call {
+                MockCall::Global(GlobalCommand::AnswerTerminate { quit, attempt }) => {
+                    Some((*quit, attempt.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_system_quit_behind_a_stuck_save_leaves_the_main_thread_free_and_answers_once_saved() {
+    let quit = system_quit_behind_a_stuck_save(None);
+    let windows = quit.app.store.snapshot().windows.len();
+    open_window(&quit.app);
+    assert_eq!(quit.app.store.snapshot().windows.len(), windows + 1);
+    assert_eq!(answers(&quit.mock), 0);
+    quit.finish_until("the quit was never answered", |quit| {
+        answers(&quit.mock) > 0
+    });
+    assert_eq!(answers(&quit.mock), 1);
+}
+
+#[test]
+fn a_system_quit_stays_held_while_it_saves_and_a_second_request_waits_for_the_same_save() {
+    let quit = system_quit_behind_a_stuck_save(Some("1"));
+    assert!(
+        quit.app.holds_system_quit(),
+        "the engine ends a quit nobody holds"
+    );
+    let attempt = quit.app.quit_attempt.lock().unwrap().id;
+    quit.app.quit_with_downloads_confirmed(attempt);
+    assert!(quit.app.holds_system_quit() && quit.app.is_shutting_down());
+    quit.mock.emit(terminate_requested(Some("2")));
+    quit.app.pump();
+    assert!(
+        quit.answered().is_empty(),
+        "a second request got its yes before the save was done"
+    );
+    assert!(quit.app.holds_system_quit());
+    quit.finish_until("the quit was never answered", |quit| {
+        !quit.answered().is_empty()
+    });
+    assert_eq!(quit.answered(), [(true, Some("2".into()))]);
+    assert!(!quit.app.holds_system_quit());
+}
+
+#[test]
+fn a_system_quit_cancelled_while_it_saves_leaves_the_shutdown_and_is_never_answered() {
+    let quit = system_quit_behind_a_stuck_save(Some("1"));
+    let attempt = quit.app.quit_attempt.lock().unwrap().id;
+    quit.mock.emit(EngineEvent::QuitCancelled);
+    quit.app.pump();
+    assert!(!quit.app.is_shutting_down() && !quit.app.holds_system_quit());
+    quit.app.answer_saved_quit(attempt);
+    assert!(quit.answered().is_empty());
+    assert!(!quit.app.is_shutting_down());
+    quit.resume.send(()).unwrap();
+}
+
+#[test]
+fn a_late_save_after_the_engine_committed_keeps_the_committed_quit() {
+    let quit = system_quit_behind_a_stuck_save(Some("1"));
+    let attempt = quit.app.quit_attempt.lock().unwrap().id;
+    quit.app.engine_will_shut_down();
+    quit.app.answer_saved_quit(attempt);
+    assert!(quit.answered().is_empty());
+    assert!(quit.app.is_shutting_down());
+    assert_eq!(
+        quit.app.quit_attempt.lock().map(|open| open.id),
+        Some(attempt)
+    );
+    quit.resume.send(()).unwrap();
 }
