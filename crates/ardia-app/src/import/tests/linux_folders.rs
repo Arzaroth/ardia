@@ -117,6 +117,50 @@ fn a_config_folder_set_elsewhere_is_read_and_the_usual_one_still_counts() {
     }
 }
 
+#[test]
+fn an_empty_config_folder_never_hides_a_chromium_profile() {
+    let chromium = ["google-chrome", "chromium", "BraveSoftware/Brave-Browser"];
+    for folder in chromium {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let places = Places {
+            config: Some(elsewhere.path().to_path_buf()),
+            ..Places::on(Platform::Linux, home.path())
+        };
+        let usual = home.path().join(".config").join(folder);
+        let configured = elsewhere.path().join(folder);
+        let local_state = |root: &Path, at: u64| {
+            std::fs::File::create(root.join("Local State"))
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+                .unwrap();
+        };
+        let profile_in = |root: &Path| {
+            std::fs::create_dir_all(root.join("Default")).unwrap();
+            std::fs::write(root.join("Default/Bookmarks"), "{}").unwrap();
+        };
+        let read_from = || {
+            let browsers = detect_browsers_at(&places, &|_| false);
+            assert_eq!(browsers.len(), 1, "{folder}");
+            assert_eq!(browsers[0].profiles.len(), 1, "{folder}");
+            PathBuf::from(&browsers[0].profiles[0].path)
+        };
+        profile_in(&usual);
+        local_state(&usual, 100);
+
+        std::fs::create_dir_all(&configured).unwrap();
+        assert!(read_from().starts_with(&usual), "empty {folder}");
+        std::fs::create_dir_all(configured.join("Default")).unwrap();
+        local_state(&configured, 200);
+        assert!(read_from().starts_with(&usual), "no profile in {folder}");
+
+        profile_in(&configured);
+        assert!(read_from().starts_with(&configured), "used last {folder}");
+        local_state(&usual, 300);
+        assert!(read_from().starts_with(&usual), "used last {folder}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_folder_never_lists_the_same_profile_twice() {

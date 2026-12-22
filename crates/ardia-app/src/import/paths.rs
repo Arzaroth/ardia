@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use ardia_ui::host_data::ImportSidebar;
 
-use super::discovery::inside_root;
+use super::discovery::{chromium_profiles, inside_root};
 use super::{BROWSERS, Platform, windows_data_path, windows_roaming_path};
 use crate::import_readers::{PROFILE_FILE_BYTES, firefox, read_regular};
 
@@ -48,6 +48,14 @@ impl BrowserDefinition {
         items
     }
 
+    fn last_used(&self, folder: &Path) -> Option<SystemTime> {
+        if self.family == Family::Firefox {
+            return firefox_last_used(folder);
+        }
+        (!chromium_profiles(self, folder).is_empty())
+            .then(|| written_at(&folder.join("Local State")).unwrap_or(SystemTime::UNIX_EPOCH))
+    }
+
     pub(super) fn data_dir(&self, home: &Path) -> Option<PathBuf> {
         self.data_dir_in(&Places::current(home))
     }
@@ -79,7 +87,7 @@ impl BrowserDefinition {
                 if let Some(moved_to) = self.linux_moved_to {
                     folders.extend(places.linux_folders(moved_to));
                 }
-                folder_in_use(&folders)
+                folder_in_use(&folders, |folder| self.last_used(folder))
             }
         }
     }
@@ -146,6 +154,10 @@ const FIREFOX_FILES_WRITTEN_IN_USE: [&str; 7] = [
     "sessionstore-backups/recovery.jsonlz4",
 ];
 
+fn written_at(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
 fn firefox_last_used(root: &Path) -> Option<SystemTime> {
     let ini = read_regular(&root.join("profiles.ini"), PROFILE_FILE_BYTES).ok()?;
     firefox::profiles(&String::from_utf8_lossy(&ini))
@@ -155,21 +167,24 @@ fn firefox_last_used(root: &Path) -> Option<SystemTime> {
         .map(|dir| {
             FIREFOX_FILES_WRITTEN_IN_USE
                 .iter()
-                .filter_map(|file| std::fs::metadata(dir.join(file)).ok()?.modified().ok())
+                .filter_map(|file| written_at(&dir.join(file)))
                 .max()
                 .unwrap_or(SystemTime::UNIX_EPOCH)
         })
         .max()
 }
 
-fn folder_in_use(folders: &[PathBuf]) -> Option<PathBuf> {
+fn folder_in_use(
+    folders: &[PathBuf],
+    last_used: impl Fn(&Path) -> Option<SystemTime>,
+) -> Option<PathBuf> {
     if let [only] = folders {
         return Some(only.clone());
     }
     folders
         .iter()
         .rev()
-        .filter_map(|folder| Some((firefox_last_used(folder)?, folder)))
+        .filter_map(|folder| Some((last_used(folder)?, folder)))
         .max_by_key(|(used, _)| *used)
         .map(|(_, folder)| folder)
         .or_else(|| {

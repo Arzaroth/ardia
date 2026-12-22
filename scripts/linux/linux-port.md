@@ -2379,7 +2379,8 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   Helium, plus Flatpak and Snap variants. Also Firefox (native, Flatpak, Snap), LibreWolf and Zen (native and
   Flatpak). Firefox 147 and Zen follow the XDG layout: a new install lives in `$XDG_CONFIG_HOME/mozilla/firefox` or
   `$XDG_CONFIG_HOME/zen`, and an older one stays in `~/.mozilla/firefox` or `~/.zen`. The GPUI app reads the folder
-  whose profiles were written last (`crates/ardia-app/src/import/paths.rs`), and lists a profile reached through a
+  whose profiles were written last (`crates/ardia-app/src/import/paths.rs`), chooses the same way for a Chromium
+  browser between `$XDG_CONFIG_HOME` and `~/.config`, and lists a profile reached through a
   linked folder once. The engine's own importer reads the older folder when it holds a `profiles.ini`, which an
   install from before the change keeps using, and otherwise the XDG one. It also reads the Flatpaks, which have the
   same pair under `~/.var/app/<app id>/` (`.mozilla/firefox` or `.zen`, then `config/…`).
