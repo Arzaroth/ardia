@@ -96,3 +96,30 @@ fn a_new_page_at_a_closed_pages_address_is_attached_as_a_new_page(cx: &mut TestA
         );
     });
 }
+
+#[gpui::test]
+fn a_window_lets_go_of_a_closed_page_whose_address_another_window_now_shows(
+    cx: &mut TestAppContext,
+) {
+    let closed = Browser::open(cx);
+    let reused = Browser::open(cx);
+    let tab = closed.active();
+    let page = handle_of(0x4000_0430);
+    let mut old = NativeViews::default();
+    let mut new = NativeViews::default();
+    closed.update(cx, |_, window, cx| {
+        old.attach(&tab, false, Some(page), gpui::black(), window, cx)
+            .expect("the first window attaches the page");
+    });
+    page_retired(page);
+    let shown = reused.update(cx, |_, window, cx| {
+        new.attach(&tab, false, Some(page), gpui::black(), window, cx)
+            .expect("the second window attaches the new page")
+            .focus_handle(cx)
+    });
+    closed.update(cx, |_, window, cx| {
+        old.release_retired(window.window_handle().window_id(), cx);
+        assert_eq!(old.focus_handle(&tab, cx), None);
+        assert_eq!(new.focus_handle(&tab, cx), Some(shown));
+    });
+}

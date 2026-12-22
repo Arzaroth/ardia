@@ -425,14 +425,15 @@ impl NativeViews {
         if retired.is_empty() {
             return;
         }
-        let attached_at = |pointer: usize| {
+        let attached_here_since = |pointer: usize| {
             cx.try_global::<NativeOwners>()
                 .and_then(|owners| owners.views.get(&pointer))
+                .filter(|owned| owned.window == owner)
                 .map_or(0, |owned| owned.retired_seen)
         };
         let gone: std::collections::HashSet<usize> = retired
             .into_iter()
-            .filter(|(at, pointer)| *at > attached_at(*pointer))
+            .filter(|(at, pointer)| *at > attached_here_since(*pointer))
             .map(|(_, pointer)| pointer)
             .collect();
         self.refused.retain(|pointer| !gone.contains(pointer));
