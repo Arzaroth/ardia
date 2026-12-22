@@ -63,6 +63,7 @@ static void describe(int fd, char *into, size_t room) {
   struct stat info;
   if (fd_info(fd, &info) == 0 && S_ISSOCK(info.st_mode)) describe_socket(fd, into, room);
   else fd_path(fd, into, room);
+  if (!*into) snprintf(into, room, "closed");
 }
 
 static void note_fd(const char *call, int fd, int dont_wait) {
@@ -145,7 +146,7 @@ static void note_poll(const char *call, const struct pollfd *polled, nfds_t coun
 
 #define OPEN_MODE \
   int mode = 0; \
-  if (flags & CREATING) { \
+  if (CREATES(flags)) { \
     va_list rest; \
     va_start(rest, flags); \
     mode = va_arg(rest, int); \

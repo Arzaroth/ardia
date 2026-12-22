@@ -82,6 +82,8 @@ NAMED void wait_for_a_socket(void) {
   }
   many[12] = idle;
   poll(many, 13, 1);
+  struct pollfd with_closed[2] = {idle, {.fd = 9999, .events = POLLIN}};
+  poll(with_closed, 2, 1);
   for (int index = 0; index < 24; index += 1) close(pipes[index]);
   close(pair[0]);
   close(pair[1]);

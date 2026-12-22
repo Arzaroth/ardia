@@ -266,7 +266,10 @@ static void *find(const char *name) {
 }
 
 #define EXPORT __attribute__((visibility("default")))
-#define CREATING (O_CREAT | O_TMPFILE)
+#define CREATES(flags) (((flags) & O_CREAT) || ((flags) & O_TMPFILE) == O_TMPFILE)
+#ifndef FUTEX_LOCK_PI2
+#define FUTEX_LOCK_PI2 13
+#endif
 
 #define DEFINE(type, name, parameters) \
   static type(*real_##name(void)) parameters { \
@@ -354,7 +357,8 @@ static void note_syscall(long number, const long *a) {
   switch (number) {
     case SYS_futex:
       operation = (int)a[1] & FUTEX_CMD_MASK;
-      if (operation == FUTEX_WAIT || operation == FUTEX_WAIT_BITSET || operation == FUTEX_LOCK_PI) note(TRIPWIRE_LOCK, "futex", a[3] ? "with a limit" : "");
+      if (operation == FUTEX_WAIT || operation == FUTEX_WAIT_BITSET) note(TRIPWIRE_LOCK, "futex", a[3] ? "with a limit" : "");
+      if (operation == FUTEX_LOCK_PI || operation == FUTEX_LOCK_PI2) note(TRIPWIRE_LOCK, "futex_lock", "");
       return;
     case SYS_openat:
     case SYS_openat2:

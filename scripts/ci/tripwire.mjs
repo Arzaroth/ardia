@@ -93,7 +93,7 @@ export function selftestProblems(waits, [before, afterWorker, end], platform = p
   if (end <= afterWorker) problems.push("the points don't move");
   if (waits.some((wait) => wait.call.startsWith("send"))) problems.push("a send that can't block was recorded");
   const polls = waits.filter((wait) => wait.kind === "poll").reduce((sum, wait) => sum + wait.count, 0);
-  if (polls !== 2) problems.push(`two polls can block, but ${polls} were recorded`);
+  if (polls !== 3) problems.push(`three polls can block, but ${polls} were recorded`);
   if (platform === "linux" && !waits.some((wait) => wait.kind === "poll" && /^socket:pair .* \+more$/.test(wait.target))) problems.push("a socket at the end of a long poll was cut off, or the cut isn't marked");
   return problems;
 }
@@ -299,7 +299,8 @@ export function parseArgs(argv) {
 }
 
 async function main(argv) {
-  if (argv.includes("--help") || argv.includes("-h")) {
+  const own = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
+  if (own.includes("--help") || own.includes("-h")) {
     const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
     console.log(lines.slice(0, lines.findIndex((line) => !line.startsWith("//"))).map((line) => line.replace(/^\/\/ ?/, "")).join("\n"));
     return 0;

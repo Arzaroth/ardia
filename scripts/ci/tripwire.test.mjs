@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -242,6 +243,7 @@ test("waiting for another thread is never mistaken for a lock and left out", () 
   const futex = (...names) => ({ kind: "lock", call: "futex", target: "", count: 1, stack: frames(...names) });
   const answer = futex("<std::thread::thread::Thread>::park_timeout", "<std::sync::mpmc::Receiver<()>>::recv_timeout", "ardia_app::boot::shutdown::drain");
   for (const wait of [answer, futex("g_cond_wait", "g_thread_pool_push"), futex("libvulkan.so+0x12")]) assert.equal(kindOf(wait), "condition");
+  assert.equal(kindOf({ ...futex("acquire_resource"), call: "futex_lock" }), "lock");
   for (const wait of [futex("<parking_lot::raw_mutex::RawMutex>::lock_slow", "ardia_app::a"), futex("<std::sys::sync::mutex::futex::Mutex>::lock_contended"), futex("partition_alloc::internal::SpinningMutex::AcquireSpinThenBlock()")]) assert.equal(kindOf(wait), "lock");
   assert.deepEqual([...listOf([{ ...answer, kind: kindOf(answer) }]).keys()], ["own thread\tcondition\tardia_app::boot::shutdown::drain"]);
 });
@@ -274,4 +276,13 @@ test("one stack that reads both memory and disk keeps the disk wait, in either o
     const rows = group(pair.map(read)).map((row) => fromReport(JSON.stringify(row)));
     assert.deepEqual([...listOf(rows).keys()], ["disk\tfile\tardia_app::read"]);
   }
+});
+
+test("help after -- belongs to the recorded command", () => {
+  const script = new URL("./tripwire.mjs", import.meta.url).pathname;
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+  assert.match(run("run", "--help").stdout, /^Records every blocking call/);
+  const forwarded = run("run", "--", "program", "--help");
+  assert.equal(forwarded.status, 64);
+  assert.match(forwarded.stderr, /run needs --out/);
 });

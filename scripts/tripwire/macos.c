@@ -18,7 +18,7 @@
 #include <unistd.h>
 #include <xpc/xpc.h>
 
-#define CREATING O_CREAT
+#define CREATES(flags) ((flags) & O_CREAT)
 #define ADDRESS_MASK 0x00007fffffffffffull
 
 static uint64_t this_process(void) { return (uint64_t)getpid(); }
