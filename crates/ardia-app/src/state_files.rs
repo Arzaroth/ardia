@@ -1,8 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ardia_fs::durable::{self, Options, Recovered, Source, Validate};
+use ardia_state::{DataDir, PersistError};
+use serde::de::DeserializeOwned;
 
 pub const RESTORED_FROM_BACKUP: &str = "state_file_restored_from_backup";
+pub const MOST_KEPT_ASIDE: usize = 3;
 
 pub fn string_map(bytes: &[u8]) -> bool {
     serde_json::from_slice::<std::collections::BTreeMap<String, String>>(bytes).is_ok()
@@ -48,9 +51,103 @@ pub fn read_recovering(
     Ok(recovered)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Saved<T> {
+    Missing,
+    Damaged,
+    Good(T),
+}
+
+fn folder_and_name(path: &Path) -> Result<(DataDir, &str), PersistError> {
+    match (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) {
+        (Some(folder), Some(name)) => Ok((DataDir::new(folder), name)),
+        _ => Err(PersistError::BadName(path.display().to_string())),
+    }
+}
+
+pub fn read_saved_object<T: DeserializeOwned>(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Saved<T>, PersistError> {
+    let (folder, name) = folder_and_name(path)?;
+    match folder.read(name, max_bytes) {
+        Ok(Some(bytes)) if bytes.trim_ascii_start().starts_with(b"{") => {
+            Ok(serde_json::from_slice(&bytes).map_or(Saved::Damaged, Saved::Good))
+        }
+        Ok(None) => Ok(Saved::Missing),
+        Ok(Some(_)) | Err(PersistError::Json(_)) => Ok(Saved::Damaged),
+        Err(PersistError::Io(error)) if error.kind() == std::io::ErrorKind::NotADirectory => {
+            Ok(Saved::Missing)
+        }
+        Err(problem) => Err(problem),
+    }
+}
+
+pub fn kept_aside(path: &Path) -> Vec<PathBuf> {
+    let Ok((folder, name)) = folder_and_name(path) else {
+        return Vec::new();
+    };
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    folder
+        .list(&format!("{stem}-unreadable-"))
+        .into_iter()
+        .map(|copy| path.with_file_name(copy))
+        .collect()
+}
+
+pub fn keep_aside(path: &Path) -> Result<(), PersistError> {
+    keep_aside_at(path, crate::telemetry_events::now_ms())
+}
+
+fn keep_aside_at(path: &Path, now_ms: i64) -> Result<(), PersistError> {
+    let (folder, name) = folder_and_name(path)?;
+    if let Some(copy) = folder.keep_aside(name, now_ms)? {
+        log::warn!("[state] {name} was damaged; kept it as {copy}");
+    }
+    let copies = kept_aside(path);
+    let extra = copies.len().saturating_sub(MOST_KEPT_ASIDE);
+    for old in &copies[..extra] {
+        if let Err(problem) = std::fs::remove_file(old) {
+            log::warn!("[state] couldn't remove an old damaged copy of {name}: {problem}");
+        }
+    }
+    Ok(())
+}
+
+pub fn remove_kept_aside(path: &Path) -> std::io::Result<()> {
+    for copy in kept_aside(path) {
+        match std::fs::remove_file(copy) {
+            Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => return Err(problem),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_newest_damaged_copies_are_kept_and_all_can_be_removed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("doc.json");
+        for n in 0..5 {
+            std::fs::write(&path, format!("damaged {n}")).expect("damage");
+            keep_aside_at(&path, 1_795_000_000_000 + n).expect("kept");
+        }
+        let kept: Vec<String> = kept_aside(&path)
+            .iter()
+            .map(|copy| std::fs::read_to_string(copy).expect("copy"))
+            .collect();
+        assert_eq!(kept, ["damaged 2", "damaged 3", "damaged 4"]);
+        remove_kept_aside(&path).expect("removed");
+        assert!(kept_aside(&path).is_empty());
+        assert!(path.exists(), "only the copies go");
+    }
 
     #[test]
     fn a_truncated_file_restores_its_last_good_copy_and_counts_it_once() {
