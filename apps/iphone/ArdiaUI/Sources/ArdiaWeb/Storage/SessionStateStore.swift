@@ -56,8 +56,7 @@ nonisolated public final class SessionStateStore: Sendable {
     }
     if start { Task { await drain() } }
     await flushed()
-    guard let directory, let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) else { return true }
-    return !names.contains { $0.hasSuffix(".session") }
+    return directory.map { TabFileName.noneLeft(extension: "session", in: $0) } ?? true
   }
 
   @concurrent
