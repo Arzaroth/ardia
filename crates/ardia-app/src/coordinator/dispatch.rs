@@ -274,6 +274,9 @@ impl AppCoordinator {
                 self.forget_profile_binding(&profile);
                 if !stays {
                     self.delete_engine_profile(engine_profile, &folder, name);
+                } else if let Some(kept) = engine_profile {
+                    self.close_blocker_for_profile(kept);
+                    self.release_hidden_of_profile(kept);
                 } else if let Some(shared_engine) = shared_engine {
                     self.leave_to_idle_sweep(folder, shared_engine);
                 }
@@ -498,8 +501,8 @@ impl Intent {
                     shared_containers,
                     profile: profile.clone(),
                     webkit_store: state.engine_profile(profile),
-                    engine_profile: folder.current_engine.filter(|_| !folder.stays),
-                    shared_engine: folder.current_engine.filter(|_| folder.stays),
+                    engine_profile: folder.current_engine.filter(|_| !folder.shared),
+                    shared_engine: folder.current_engine.filter(|_| folder.shared),
                     stays: folder.stays,
                     folder: folder.name,
                     name: state

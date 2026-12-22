@@ -1884,11 +1884,30 @@ mod tests {
         pump_app(&app);
         let default = ProfileId::default_profile();
         assert!(app.profile_folder(&app.store().snapshot(), &default).stays);
+        let kept = app.resolve_profile(&default).unwrap();
+        let hidden =
+            [(9_001, Purpose::Blocker), (9_002, Purpose::Offscreen)].map(|(raw, purpose)| {
+                let hidden = EngineWindowId::from_raw(raw).unwrap();
+                app.hidden(|book| book.add(hidden, kept, purpose));
+                hidden
+            });
+        app.hidden(|book| book.tab_in(hidden[0], EngineTabId::from_raw(9_003).unwrap()));
+        pump_parked(&app);
+        assert!(
+            hidden
+                .iter()
+                .all(|id| app.hidden_state(*id) == Some(HiddenState::Idle))
+        );
         engine.take_calls();
         delete_profiles(&app, vec![default.clone()]);
         pump_parked(&app);
         let snap = app.store().snapshot();
         assert!(!snap.profiles.contains_key(&default));
+        assert!(
+            hidden
+                .iter()
+                .all(|id| app.hidden_state(*id) != Some(HiddenState::Idle))
+        );
         assert!(
             snap.window(window.as_str())
                 .unwrap()
