@@ -645,7 +645,7 @@ test("cargo slots: this Mac's build gate is asked once per command, and a comman
   const { root, env } = lockRoot(t);
   const gate = join(root, "build-gate");
   const asked = join(root, "asked");
-  const answer = (code) => writeFileSync(gate, `#!/bin/sh\ncase "$(cat "${root}/ac-$2.holder")" in pid*) held=held ;; *) held=free ;; esac\necho "$1 $2 $held $(ps -o pid= -p "$3" >/dev/null && echo alive) [$4][$5][$6]" >>"${asked}"\n[ ${code} = 0 ] || echo "two builds run" >&2\nexit ${code}\n`, { mode: 0o755 });
+  const answer = (code) => writeFileSync(gate, `#!/bin/sh\nheld=free\nfor _ in $(seq 100); do grep -q "^pid" "${root}/ac-$2.holder" 2>/dev/null && held=held && break; sleep 0.05; done\necho "$1 $2 $held $(ps -o pid= -p "$3" >/dev/null && echo alive) [$4][$5][$6]" >>"${asked}"\n[ ${code} = 0 ] || echo "two builds run" >&2\nexit ${code}\n`, { mode: 0o755 });
   const build = (...command) => spawnSync(locked, ["cargo", "--wait", "5", "--", ...command], { env: { ...cargoEnv(env), AC_BUILD_GATE: gate }, encoding: "utf8", timeout: 20_000 });
   answer(75);
   const refused = build("sh", "-c", "echo RAN");
