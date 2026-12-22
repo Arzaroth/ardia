@@ -176,6 +176,8 @@ for number, (method, params) in enumerate([("hello", {"protocol": 4}), ("new_tab
         sys.exit(1)
 """
 
+DAILY_COUNT = {"event", "uuid", "distinct_id", "$lib", "$lib_version", "$app_name", "$app_version", "$os", "os_major", "arch", "channel", "$environment",
+               "$process_person_profile", "$geoip_disable", "first", "daily", "weekly", "monthly", "service.name", "service.version", "deployment.environment"}
 FAULTS = (signal.SIGSEGV, signal.SIGTRAP, signal.SIGILL)
 UNLOCKED = """
 if command -v gnome-keyring-daemon >/dev/null; then
@@ -257,7 +259,7 @@ class Names:
 class Receiver:
     def __init__(self):
         self.token = "crashpage" + secrets.token_hex(8)
-        self.events, self.bodies, self.asked, self.shown, self.unread = [], [], 0, 0, 0
+        self.events, self.bodies, self.described, self.asked, self.shown, self.unread = [], [], set(), 0, 0, 0
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -299,8 +301,9 @@ class Receiver:
 
     def take(self, body):
         self.bodies.append(body)
-        events = [{a["key"]: value_of(a["value"]) for a in record["attributes"]}
-                  for resource in json.loads(body)["resourceLogs"] for scope in resource["scopeLogs"] for record in scope["logRecords"]]
+        resources = json.loads(body)["resourceLogs"]
+        events = [{a["key"]: value_of(a["value"]) for a in record["attributes"]} for resource in resources for scope in resource["scopeLogs"] for record in scope["logRecords"]]
+        self.described |= {a["key"] for resource in resources for a in resource.get("resource", {}).get("attributes", [])}
         if not events:
             raise ValueError("no events")
         self.events += events
@@ -533,6 +536,7 @@ class Lab:
 def case_on(lab, number=signal.SIGSEGV):
     path = lab.folder("a", True)
     lab.crash(lab.start(path), number)
+    lab.check(not lab.receiver.crashes(), "a crash report arrived before the next start")
     again = lab.start(path)
     lab.expect(1, "after the next start")
     lab.quit(again)
@@ -569,6 +573,10 @@ def case_off(lab):
     lab.check(wait_for(lambda: lab.receiver.named("daily_active"), options.patience), "the anonymous daily count never arrived")
     sent = sorted({str(event.get("event")) for event in lab.receiver.events} - {"daily_active"})
     lab.check(not sent, f"sent with sharing off: {', '.join(sent)}")
+    daily = lab.receiver.named("daily_active")
+    more = sorted((lab.receiver.described.union(*daily)) - DAILY_COUNT)
+    lab.check(not more, f"the daily count carried more than it may: {', '.join(more)}")
+    lab.check(all(event.get("distinct_id") == event.get("uuid") for event in daily), "the daily count carried an ID that isn't its own")
     lab.check(not any(install.encode() in body for install in lab.installs for body in lab.receiver.bodies), "the install ID was sent with sharing off")
 
 

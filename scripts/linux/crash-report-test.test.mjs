@@ -17,6 +17,8 @@ dumps = data + "/Chromium/Ardia Crash Reports"
 os.makedirs(dumps, exist_ok=True)
 page = "--type=renderer" in sys.argv
 def crash(number, _):
+    if bug == "reports-at-once":
+        send("$exception", source="native_crash")
     if bug != "no-dump":
         open(f"{dumps}/{'renderer' if page else 'browser'}-{signal.Signals(number).name}-{uuid.uuid4()}.dmp", "w").close()
     signal.signal(number, signal.SIG_DFL)
@@ -75,7 +77,9 @@ server.listen()
 threading.Thread(target=control, args=(server,), daemon=True).start()
 send("app_launched")
 if bug != "forgets-the-daily-count":
-    send("daily_active", distinct_id=state["installId"] if bug == "names-the-install-in-the-daily-count" else str(uuid.uuid4()))
+    once = str(uuid.uuid4())
+    about = {"crash_signal": "SIGSEGV"} if bug == "tells-of-the-crash-in-the-daily-count" else {}
+    send("daily_active", uuid=once, distinct_id=state["installId"] if bug == "names-the-install-in-the-daily-count" else str(uuid.uuid4()) if bug == "gives-the-daily-count-another-id" else once, **about)
 if bug == "sends-something-unreadable":
     urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], b"\x1f\x8bnot json"))
 if bug == "uploads-elsewhere":
@@ -165,11 +169,14 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["dump-on-quit", "on", /a normal quit left a crash dump/],
     ["breaks-after-a-quit", "on", /a normal quit left a crash dump; the browser process wasn't running/],
     ["wrong-version", "on", /crashed version 0\.0\.1/],
+    ["reports-at-once", "on", /a crash report arrived before the next start/],
     ["sends-broken-frames", "on", /the report's frames or images can't be read/],
     ["leaks-path", "on", /the home folder was sent/],
     ["sends-when-off", "off", /sent with sharing off: .*app_launched/],
     ["forgets-the-daily-count", "off", /the anonymous daily count never arrived/],
     ["names-the-install-in-the-daily-count", "off", /the install ID was sent with sharing off/],
+    ["tells-of-the-crash-in-the-daily-count", "off", /carried more than it may: crash_signal/],
+    ["gives-the-daily-count-another-id", "off", /an ID that isn't its own/],
     ["sends-something-unreadable", "off", /[12] requests couldn't be read/],
     ["uploads-elsewhere", "off", /requests couldn't be read or went to another path/],
     ["sends-an-empty-envelope", "off", /requests couldn't be read/],
