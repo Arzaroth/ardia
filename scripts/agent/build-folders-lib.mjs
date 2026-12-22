@@ -133,8 +133,10 @@ export function agentFolderRoots(home = os.homedir()) {
   ];
 }
 
+export const CARGO_TARGET_MARKERS = ["CACHEDIR.TAG", ".rustc_info.json", ".warm-main.json"];
+
 export function isCargoTarget(dir) {
-  return ["CACHEDIR.TAG", ".rustc_info.json", ".warm-main.json"].some((name) => lstatOrNull(path.join(dir, name)));
+  return CARGO_TARGET_MARKERS.some((name) => lstatOrNull(path.join(dir, name)));
 }
 
 export function lastUsedMs(dir, { statOf = lstatOrNull } = {}) {

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BusyTargetError, agentFolderRoots, formatGiB, isCargoTarget, lastUsedMs, listFolders, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
+import { BusyTargetError, CARGO_TARGET_MARKERS, agentFolderRoots, formatGiB, isCargoTarget, lastUsedMs, listFolders, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
 import { processAlive } from "./free-space.mjs";
 
 export const MIN_IDLE_HOURS = 3;
@@ -61,6 +61,12 @@ function leftovers(home, alive) {
   });
 }
 
+function removeKeepingProofLast(aside) {
+  const remove = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  for (const name of fs.readdirSync(aside)) if (name !== RECORD && !CARGO_TARGET_MARKERS.includes(name)) remove(path.join(aside, name));
+  remove(aside);
+}
+
 function putBack(aside) {
   const from = path.join(path.dirname(aside), ASIDE.exec(path.basename(aside))[2]);
   if (fs.existsSync(from)) return;
@@ -92,12 +98,16 @@ export function reclaimFolders({ home = os.homedir(), idleHours = DEFAULT_IDLE_H
     try {
       withIdleTarget(aside, () => {
         if (!movedByReclaim(aside)) throw new BusyTargetError("nothing in it shows that a reclaim moved it here");
-        fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+        removeKeepingProofLast(aside);
       }, { open });
       removed.push(path.join(path.dirname(aside), ASIDE.exec(path.basename(aside))[2]));
     } catch (error) {
-      if (error instanceof BusyTargetError) putBack(aside);
       keep(aside, error.message);
+      try {
+        if (error instanceof BusyTargetError) putBack(aside);
+      } catch (stuck) {
+        keep(aside, `it couldn't be put back (${stuck.message})`);
+      }
     }
   }
   if (removed.length) {

@@ -122,6 +122,19 @@ test("a folder opened after it was moved is put back without its record", { skip
   assert.equal(exists(path.join(dir, RECORD)), false);
 });
 
+test("a delete that fails partway keeps its proof, lets the rest go, and is finished next time", { skip: skip || (process.getuid() === 0 && "root can't be refused") }, () => {
+  const home = fresh();
+  const [stuck, free] = ["stuck", "wt"].map((name) => cargoTarget(remote(home, name)));
+  const locked = path.join(stuck, "debug", "build", "ui");
+  fs.chmodSync(locked, 0o500);
+  assert.deepEqual(reclaim(home).removed, [free]);
+  const aside = remote(home, `.reclaiming-${process.pid}-stuck`);
+  assert.equal(movedByReclaim(aside), true);
+  fs.chmodSync(path.join(aside, "debug", "build", "ui"), 0o700);
+  assert.deepEqual(reclaim(home, { alive: () => false }).removed, [stuck]);
+  assert.equal(exists(aside), false);
+});
+
 test("the idle limit is 6 h, never under 3, and 0 in the environment turns the sweep off", () => {
   assert.deepEqual([idleHoursFrom({}), idleHoursFrom({ ARDIA_BUILD_FOLDER_IDLE_HOURS: "0" }), idleHoursFrom({}, "12")], [6, 0, 12]);
   for (const hours of ["0", "1", "soon"]) assert.throws(() => idleHoursFrom({}, hours), RangeError);
