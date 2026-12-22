@@ -120,26 +120,33 @@ fn a_tab_opened_while_away_waits_for_the_window_to_return(cx: &mut TestAppContex
 fn a_peek_shown_while_away_gets_the_keys_when_the_window_returns(cx: &mut TestAppContext) {
     let (browser, tab) = page_with_the_keys(cx);
     leave(&browser, cx);
-    let peek = browser
-        .host
-        .store()
-        .dispatch(Action::OpenPeek {
-            window: browser.window.clone(),
-            url: "https://peek.example/article".into(),
-            source: Some(tab),
-        })
-        .expect("a peek")
-        .tab
-        .expect("a peek tab");
-    cx.run_until_parked();
-    browser.open_peek_fully(cx);
-    attach_page(&browser, cx, &peek, 0x3000);
-    assert!(browser.update(cx, |view, window, cx| view.natives.focus(&peek, window, cx)));
-    frames(&browser, cx, 4);
+    let mut opened = None;
+    let asks = asks_while(&browser, cx, |browser, cx| {
+        let peek = browser
+            .host
+            .store()
+            .dispatch(Action::OpenPeek {
+                window: browser.window.clone(),
+                url: "https://peek.example/article".into(),
+                source: Some(tab),
+            })
+            .expect("a peek")
+            .tab
+            .expect("a peek tab");
+        cx.run_until_parked();
+        browser.open_peek_fully(cx);
+        attach_page(browser, cx, &peek, 0x3000);
+        assert!(browser.update(cx, |view, window, cx| {
+            view.refocus_page(window, cx);
+            view.natives.holds_focus(window, cx)
+        }));
+        opened = Some(peek);
+    });
+    assert!(asks.is_empty(), "another window has the keys: {asks:?}");
     let asks = asks_while(&browser, cx, |browser, cx| {
         come_back(browser, cx);
     });
-    assert_eq!(asks, vec![peek]);
+    assert_eq!(asks, vec![opened.expect("a peek")]);
 }
 
 #[gpui::test]
