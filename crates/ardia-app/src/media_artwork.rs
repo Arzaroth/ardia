@@ -252,7 +252,7 @@ impl AppCoordinator {
             };
             match bytes {
                 Some(bytes) => me.decode_artwork_off_main(request, bytes),
-                None => me.artwork_settled(request, None),
+                None => me.settle_artwork(request, None),
             }
         });
     }
@@ -266,22 +266,22 @@ impl AppCoordinator {
             move || {
                 let image = decode_artwork(&bytes);
                 if let Some(me) = me.upgrade() {
-                    me.post(move |coordinator| coordinator.artwork_settled(worker_request, image));
+                    me.post(move |coordinator| coordinator.settle_artwork(worker_request, image));
                 }
             },
         );
         if started.is_err() {
-            self.artwork_settled(request, None);
+            self.settle_artwork(request, None);
         }
     }
 
     pub(crate) fn artwork_load_changed(&self, tab: &TabId, loading: bool) {
         if !loading && self.bridge.lock().artwork.load_ended(tab) {
-            self.show_artwork();
+            self.artwork_settled();
         }
     }
 
-    fn artwork_settled(&self, request: ArtworkRequest, image: Option<Arc<Image>>) {
+    fn settle_artwork(&self, request: ArtworkRequest, image: Option<Arc<Image>>) {
         ardia_telemetry::counts::count(if image.is_some() {
             "media_artwork_loads"
         } else {
@@ -291,10 +291,10 @@ impl AppCoordinator {
             .lock()
             .artwork
             .settle(request, image, Instant::now());
-        self.show_artwork();
+        self.artwork_settled();
     }
 
-    fn show_artwork(&self) {
+    fn artwork_settled(&self) {
         self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
         for window in self.store.snapshot().window_order.iter() {
             self.touch(window.clone());
