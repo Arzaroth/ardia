@@ -483,7 +483,6 @@ fn panel(
         .absolute()
         .right(px(INSET))
         .bottom(px(INSET + BUTTON + PANEL_GAP_ABOVE_BUTTON))
-        .w(px(PANEL_WIDTH))
         .occlude()
         .track_focus(&focus)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -499,6 +498,7 @@ fn panel(
                 .overflow_y_scroll()
                 .child(
                     div()
+                        .w(px(PANEL_WIDTH))
                         .p(px(PANEL_PAD))
                         .flex()
                         .flex_col()
