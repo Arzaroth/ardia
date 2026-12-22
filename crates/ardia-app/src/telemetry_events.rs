@@ -158,7 +158,7 @@ pub fn mark_first_window() {
         *shown.lock() = true;
         opened.notify_all();
     }
-    if first && let Some(state) = coordinator().map(|c| c.store().snapshot()) {
+    if first && let Some(state) = coordinator().map(|c| c.shown_state()) {
         crate::launch_journey::note_launch_keys(&state);
     }
     if first && let Some(client) = ardia_telemetry::client() {
@@ -234,6 +234,9 @@ fn coordinator_context(coordinator: &AppCoordinator, fields: &mut Map<String, Va
 }
 
 pub fn freeze_context(fields: &mut Map<String, Value>) {
+    if fields.contains_key("$app_version") {
+        return;
+    }
     if let Some(coordinator) = coordinator() {
         coordinator_context(&coordinator, fields);
     }

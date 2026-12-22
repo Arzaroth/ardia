@@ -10,12 +10,14 @@ on:
       - Checks
       - CLA
       - Conventions
+      - Discord bot
       - Engine CI
       - Engine series
       - GPUI
       - Kani
       - Linux
       - Linux engine fixtures
+      - Merge check
       - Mobile core
       - Perf gate tests
       - Rust

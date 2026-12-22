@@ -28,6 +28,7 @@ impl AppCoordinator {
 
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
         let name = action_name(&action);
+        self.show_held_windows_focused_by(&action);
         let closing = self.pages_closed_by(&action);
         let intent = match &action {
             Action::DeleteProfile { .. }
@@ -41,7 +42,7 @@ impl AppCoordinator {
             | Action::ShareProfileData { .. } => Intent::of(&action, self),
             _ => Intent::None,
         };
-        match self.store.dispatch(action) {
+        match self.dispatch_to_store(action) {
             Ok(outcome) => {
                 self.prune_reloads();
                 self.cancel_ended_downloads(&outcome);
@@ -92,6 +93,7 @@ impl AppCoordinator {
         };
         note(EventKind::Action, kind as u16, 0);
         self.note_close_request(&action);
+        self.show_held_windows_focused_by(&action);
         match &action {
             Action::SetPopover {
                 window,
@@ -188,7 +190,7 @@ impl AppCoordinator {
             }),
             _ => None,
         };
-        let outcome = self.store.dispatch(action)?;
+        let outcome = self.dispatch_to_store(action)?;
         if let Some((from, at)) = click
             && let Some(shown) = self.store.snapshot().active_tab(from.window_id.as_str())
             && shown.id != from.id
@@ -263,6 +265,8 @@ impl AppCoordinator {
                 engine_profile,
                 shared_engine,
                 shared_containers,
+                stays,
+                name,
             } => {
                 for container in shared_containers {
                     self.delete_container_data(container);
@@ -270,15 +274,11 @@ impl AppCoordinator {
                 self.advance_webkit_profile_binding_epoch(&profile);
                 self.forget_webkit_cookie_profile(&webkit_store);
                 self.forget_profile_binding(&profile);
-                if let Some(engine_profile) = engine_profile {
-                    self.bridge
-                        .lock()
-                        .lifecycle
-                        .profiles
-                        .orphaned
-                        .retain(|_, current| *current != engine_profile);
-                    self.delete_engine_profile(engine_profile);
-                    self.release_hidden_of_profile(engine_profile);
+                if !stays {
+                    self.delete_engine_profile(engine_profile, &folder, name);
+                } else if let Some(kept) = engine_profile {
+                    self.close_blocker_for_profile(kept);
+                    self.release_hidden_of_profile(kept);
                 } else if let Some(shared_engine) = shared_engine {
                     self.leave_to_idle_sweep(folder, shared_engine);
                 }
@@ -454,6 +454,8 @@ enum Intent {
         engine_profile: Option<EngineProfileId>,
         shared_engine: Option<EngineProfileId>,
         shared_containers: Vec<ContainerData>,
+        stays: bool,
+        name: String,
     },
     DeleteContainer(ContainerData),
     ShareProfileData {
@@ -484,46 +486,11 @@ impl Intent {
             ),
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
-                let folder = crate::reconcile::canonical_profile_folder(&state, profile);
-                let engine = coordinator.engine();
-                let current_engine = coordinator
-                    .engine_profile(profile)
-                    .map(|id| (folder.clone(), id))
-                    .or_else(|| {
-                        coordinator
-                            .bridge
-                            .lock()
-                            .lifecycle
-                            .profiles
-                            .orphaned
-                            .iter()
-                            .find(|(other, _)| {
-                                crate::idle_profiles::same_folder(other, &folder, engine.as_deref())
-                            })
-                            .map(|(other, id)| (other.clone(), *id))
-                    });
-                let shared = state.profiles.keys().any(|other| {
-                    other != profile
-                        && (crate::idle_profiles::same_profile_folder(
-                            &state,
-                            other,
-                            &folder,
-                            engine.as_deref(),
-                        ) || current_engine.as_ref().is_some_and(|(owner_folder, id)| {
-                            coordinator.engine_profile(other) == Some(*id)
-                                || crate::idle_profiles::same_profile_folder(
-                                    &state,
-                                    other,
-                                    owner_folder,
-                                    engine.as_deref(),
-                                )
-                        }))
-                });
-                let current_engine = current_engine.map(|(_, id)| id);
+                let folder = coordinator.profile_folder(&state, profile);
                 let shared_containers = state
                     .profiles
                     .get(profile)
-                    .filter(|_| shared)
+                    .filter(|_| folder.shared)
                     .map(|owner| {
                         owner
                             .containers
@@ -536,9 +503,15 @@ impl Intent {
                     shared_containers,
                     profile: profile.clone(),
                     webkit_store: state.engine_profile(profile),
-                    folder,
-                    engine_profile: (!shared).then_some(current_engine).flatten(),
-                    shared_engine: shared.then_some(current_engine).flatten(),
+                    engine_profile: folder.current_engine.filter(|_| !folder.shared),
+                    shared_engine: folder.current_engine.filter(|_| folder.shared),
+                    stays: folder.stays,
+                    folder: folder.name,
+                    name: state
+                        .profiles
+                        .get(profile)
+                        .map(|p| p.name.to_string())
+                        .unwrap_or_default(),
                 }
             }
             Action::DeleteContainer { profile, container } => {
