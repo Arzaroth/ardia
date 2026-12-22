@@ -20,7 +20,8 @@ and keyboard input. The two recordings come back and are stitched side by side, 
 --after is a commit on GitHub whose Windows workflow uploaded windows-x64-bins (default: HEAD). --before defaults to the
 newest main commit at or before the merge base that has one, else the newest on main. A strip along the bottom of the
 picture names the side and its commit and shows what each step answered. Each side starts from a fresh profile.
-Takes about 10 minutes and two runners. Needs ffmpeg here to stitch.
+The workflow and its driver always come from main, never from the checkout, so filming a pull request runs none of its
+workflow code. Takes about 10 minutes and two runners. Needs ffmpeg here to stitch.
 
 A scenario is a text file with one step per line:
   setting KEY JSON     set a setting before Ardia starts, such as: setting peekModifier "alt"
@@ -44,6 +45,7 @@ VALUES = {
     "click": r"\d+,\d+( +(left|right|middle))?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
 }
 LONGEST_FILM = 180
+WORKFLOW = ".github/workflows/film-windows.yml"
 
 
 def fail(message):
@@ -112,15 +114,24 @@ def pick(after, before):
     return next(older, candidates[0]), chosen
 
 
+def trusted_main():
+    out("git", "fetch", "-q", "origin", "main")
+    commit = out("git", "rev-parse", "FETCH_HEAD")
+    if subprocess.run(["git", "cat-file", "-e", f"{commit}:{WORKFLOW}"], cwd=ROOT, capture_output=True).returncode:
+        fail(f"main has no {WORKFLOW} yet, and this never runs another branch's copy")
+    return commit
+
+
 def scratch_commit(scenario, plan):
+    main_commit = trusted_main()
     with tempfile.TemporaryDirectory() as folder:
         index = {"GIT_INDEX_FILE": str(pathlib.Path(folder) / "index")}
         env = {**os.environ, **index}
-        out("git", "read-tree", "HEAD", env=env)
+        out("git", "read-tree", main_commit, env=env)
         for name, text in (("scenario.txt", scenario), ("plan.json", json.dumps(plan) + "\n")):
             blob = out("git", "hash-object", "-w", "--stdin", input=text)
             out("git", "update-index", "--add", "--cacheinfo", f"100644,{blob},film-windows/{name}", env=env)
-        return out("git", "commit-tree", out("git", "write-tree", env=env), "-p", "HEAD", "-m", "Film Windows")
+        return out("git", "commit-tree", out("git", "write-tree", env=env), "-p", main_commit, "-m", "Film Windows")
 
 
 def wait_for(branch, seconds=1800):
