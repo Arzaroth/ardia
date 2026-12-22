@@ -606,7 +606,8 @@ Good to know:
 - Without a profile, the Mac calls the function directly. Linux and Windows load the Default profile first, and answer
   `profile not loaded` when they can't.
 - `TabWithId` finds only tabs in a browser window's tab strip, not extension popups.
-- An action that needs something only the host has, such as its window, still goes through an `op`.
+- An action that needs something only the host has, such as its window, is still a service. Each host hands in that
+  piece when it starts, through a small interface without default bodies, so a host that lacks a piece doesn't compile.
 
 ## Events
 
