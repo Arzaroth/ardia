@@ -1960,7 +1960,7 @@ longer reached from the GPUI app.
   external-protocol dialog, PermissionRequestManager's tab activation); `chromium-linux-page-prompts.patch` forwards each
   `AutofillBubbleHandlerImpl::Show*Bubble` for those tabs, and tells Ardia when Chromium hides its password
   bubble. The engine side is `ac_linux_page_prompts*.cc`, a port of the Mac's `ac_permissions.mm`,
-  `ac_password_prompt.mm`, `ac_autofill_prompt.mm` and `ac_external_apps.mm`.
+  `ac_password_prompt.mm` and `ac_external_apps.mm`. Its autofill prompts are the shared `ac_autofill_prompts.cc`.
 - **Delivery.** Permission requests go to the window that shows the tab as `permissions.requested` and
   `permissions.dismissed`, and an open one is delivered again when its tab is bound to a page (shell reload,
   move to another window). The other prompts are page events on the tab's leased document channel

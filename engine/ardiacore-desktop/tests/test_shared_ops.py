@@ -10,6 +10,44 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 
 STUB_HEADERS = {
+    'chrome/browser/ardia/ac_password_prompts.h': r'''
+#pragma once
+#include <optional>
+#include <string>
+#include <string_view>
+#include "base/values.h"
+namespace content { class WebContents; }
+namespace ardia {
+inline bool password_open = false;
+inline std::string password_answer;
+inline std::optional<base::DictValue> OpenPasswordPrompt(content::WebContents*) {
+  if (!password_open) return std::nullopt;
+  return std::move(base::DictValue().Set("state", "save"));
+}
+inline void ResolvePasswordPrompt(content::WebContents*, std::string_view action, const std::u16string& username, const std::u16string& password) {
+  password_answer = std::string(action) + ":" + std::string(username.begin(), username.end()) + ":" + std::to_string(password.size());
+}
+}
+''',
+    'chrome/browser/ardia/ac_autofill_prompts.h': r'''
+#pragma once
+#include <optional>
+#include <string>
+#include <string_view>
+#include "base/values.h"
+namespace content { class WebContents; }
+namespace ardia {
+inline int autofill_open = 0;
+inline std::string autofill_answer;
+inline std::optional<base::DictValue> OpenAutofillPrompt(content::WebContents*) {
+  if (!autofill_open) return std::nullopt;
+  return std::move(base::DictValue().Set("id", autofill_open));
+}
+inline void ResolveAutofillPrompt(content::WebContents*, int id, std::string_view action) {
+  autofill_answer = std::to_string(id) + ":" + std::string(action);
+}
+}
+''',
     'chrome/browser/ardia/ac_device_choosers.h': r'''
 #pragma once
 #include <string_view>
@@ -2357,6 +2395,8 @@ TEST_MAIN = r'''
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
+#include "chrome/browser/ardia/ac_autofill_prompts.h"
+#include "chrome/browser/ardia/ac_password_prompts.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "ardia/desktop/ac_desktop_window_ops.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
@@ -2602,6 +2642,38 @@ void TestTabOps() {
   DesktopHostCore::Browsers()[tab1] = &browser;
 
   DesktopTabCallHooks hooks;
+
+  {
+    base::Value answer;
+    const auto run = [&](std::string_view op, const base::DictValue& args) -> const base::Value& {
+      DesktopTabCallReply reply = base::BindOnce([&](base::Value v) { answer = std::move(v); });
+      assert(DispatchDesktopTabOp(tab0, op, args, reply, hooks));
+      return answer;
+    };
+    assert(run("passwordPrompt", base::DictValue()).is_none());
+    assert(run("autofillPrompt", base::DictValue()).is_none());
+    ardia::password_open = true;
+    ardia::autofill_open = 4;
+    assert(*run("passwordPrompt", base::DictValue()).GetDict().FindString("state") == "save");
+    assert(*run("autofillPrompt", base::DictValue()).GetDict().FindInt("id") == 4);
+    base::DictValue args;
+    args.Set("action", "never");
+    assert(*run("resolvePasswordPrompt", args).GetDict().FindBool("ok"));
+    assert(ardia::password_answer == "never::0");
+    args.Set("action", "save");
+    args.Set("username", "sam");
+    assert(*run("resolvePasswordPrompt", args).GetDict().FindBool("ok"));
+    assert(ardia::password_answer == "save:sam:0");
+    args.Set("action", "accept");
+    for (const char* broken : {"", "x", "4294967297"}) {
+      args.Set("promptId", broken);
+      assert(run("resolveAutofillPrompt", args).GetDict().FindString("error"));
+    }
+    assert(ardia::autofill_answer.empty());
+    args.Set("promptId", "4");
+    assert(*run("resolveAutofillPrompt", args).GetDict().FindBool("ok"));
+    assert(ardia::autofill_answer == "4:accept");
+  }
 
   for (const bool muted : {true, false, true}) {
     base::DictValue args;

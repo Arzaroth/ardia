@@ -4,6 +4,8 @@ ac_autofill.cc
 ac_autofill_edit.cc
 ac_autofill_import.cc
 ac_autofill_internal.h
+ac_autofill_prompts.cc
+ac_autofill_prompts.h
 ac_bookmarks.cc
 ac_browsing_data.cc
 ac_cli_act.cc
@@ -118,6 +120,8 @@ ac_memory.cc
 ac_memory_saver.cc
 ac_page_commands.cc
 ac_page_commands.h
+ac_password_prompts.cc
+ac_password_prompts.h
 ac_passwords.cc
 ac_passwords_entries.cc
 ac_passwords_internal.h

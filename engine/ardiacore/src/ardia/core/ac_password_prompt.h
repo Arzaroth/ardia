@@ -9,10 +9,9 @@ class WebContents;
 
 namespace ardiacore {
 
-NSDictionary<NSString*, id>* PasswordPrompt(content::WebContents* contents);
+void InstallPasswordPrompts();
 
-void PasswordPromptShown(content::WebContents* contents);
-void PasswordConfirmationShown(content::WebContents* contents);
+NSDictionary<NSString*, id>* PasswordPrompt(content::WebContents* contents);
 
 void ResolvePasswordPrompt(content::WebContents* contents,
                            NSString* action,
