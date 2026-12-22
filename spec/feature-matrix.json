@@ -1332,10 +1332,7 @@
       "linux": "tracked:#12394",
       "iphone": "implemented",
       "android": "implemented",
-      "mobileBasis": "built-in-bar-tab-swipe",
-      "needs": [
-        "stub:ardia-app.page_swipe#system_swipe_enabled"
-      ]
+      "mobileBasis": "built-in-bar-tab-swipe"
     },
     "switchToExistingTab": {
       "macos": "implemented",
@@ -1608,10 +1605,7 @@
       "windows": "tracked:#13141",
       "linux": "tracked:#13141",
       "iphone": "desktop-only:desktop-specific-command",
-      "android": "desktop-only:desktop-specific-command",
-      "needs": [
-        "op:tab.showCastDialog"
-      ]
+      "android": "desktop-only:desktop-specific-command"
     },
     "changeTabIcon": {
       "macos": "implemented",
