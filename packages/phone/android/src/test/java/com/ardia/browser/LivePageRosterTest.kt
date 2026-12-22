@@ -91,6 +91,32 @@ class LivePageRosterTest {
     }
 
     @Test
+    fun pagesOpenedInTheBackgroundNeverUnloadThePageOnScreen() {
+        val (roster, pages) = roster(limit = 6, count = 12)
+        roster.activate("t0")
+        for (index in 1 until 12) roster.prime("t$index")
+        assertEquals(0, pages[0].discarded)
+        assertEquals("t0", roster.mostRecent)
+        assertEquals(6, roster.liveIds.size)
+        roster.discardAll(except = roster.mostRecent)
+        assertEquals(listOf("t0"), roster.liveIds)
+        assertEquals(0, pages[0].discarded)
+    }
+
+    @Test
+    fun aBackgroundPageWaitsUnloadedWhenEveryLivePageIsHeld() {
+        val media = setOf("t0", "t1", "t2", "t3")
+        val roster = LivePageRoster<FakePage>(6) { PageMediaKeeper.Kept.NONE.alsoKeeping(media + "behind") }
+        val pages = (media + "behind" + "peek" + "new").associateWith { id -> FakePage().also { roster.register(it, id) } }
+        for (id in media + "behind" + "peek") roster.activate(id)
+        roster.prime("new")
+        assertEquals(0, pages.getValue("new").madeLive)
+        assertTrue(pages.filterKeys { it != "new" }.values.all { it.isLive })
+        roster.activate("new")
+        assertTrue(pages.getValue("new").isLive)
+    }
+
+    @Test
     fun activatingPastTheLimitDropsTheLeastRecentPage() {
         val (roster, pages) = roster(limit = 2, count = 3)
         roster.activate("t0")
