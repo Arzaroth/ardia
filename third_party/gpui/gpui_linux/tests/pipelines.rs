@@ -1,7 +1,18 @@
 #![cfg(any(target_os = "linux", target_os = "freebsd"))]
 
-use std::borrow::Cow;
+#[path = "../../gpui_wgpu/src/fast/deferred.rs"]
+mod deferred;
 
+use std::{
+    borrow::Cow,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+};
+
+use deferred::{Deferred, Warmup};
 use gpui::{
     AtlasKey, AtlasTile, Bounds, ContentMask, Corners, DevicePixels, FontId, GlyphId, Hsla,
     ImageId, MonochromeSprite, PaintedPath, PathBuilder, PlatformHeadlessRenderer as _,
@@ -246,4 +257,52 @@ fn the_first_frame_with_new_content_draws_all_of_it() {
             "{kinds:?} looks the same in a first frame as in a later one"
         );
     }
+}
+
+#[test]
+fn a_build_that_panics_on_the_worker_runs_again_where_it_is_needed() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let value = Deferred::new(Box::new({
+        let attempts = Arc::clone(&attempts);
+        move || {
+            assert!(attempts.fetch_add(1, Ordering::SeqCst) > 0, "a lost build");
+            7
+        }
+    }));
+    let worker = Warmup::start(vec![Arc::clone(&value)]).expect("a worker");
+    while attempts.load(Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+    drop(worker);
+    assert_eq!(**value, 7);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn restarting_the_worker_neither_waits_nor_builds_the_old_list() {
+    let (started, building) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let gate = Mutex::new(gate);
+    let slow = Deferred::new(Box::new(move || {
+        started.send(()).expect("the test listens");
+        gate.lock().unwrap().recv().expect("the test lets go");
+    }));
+    let old_builds = Arc::new(AtomicUsize::new(0));
+    let old = Deferred::new(Box::new({
+        let old_builds = Arc::clone(&old_builds);
+        move || {
+            old_builds.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let worker = Warmup::start(vec![slow, old]).expect("a worker");
+    building.recv().expect("the worker starts");
+    let (built, new) = mpsc::channel();
+    let next = Deferred::new(Box::new(move || {
+        built.send(()).expect("the test listens");
+    }));
+    let worker = worker.restart(vec![next]).expect("another worker");
+    release.send(()).expect("the old build still waits");
+    new.recv().expect("the new list builds");
+    drop(worker);
+    assert_eq!(old_builds.load(Ordering::SeqCst), 0);
 }

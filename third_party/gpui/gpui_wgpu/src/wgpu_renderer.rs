@@ -1,7 +1,8 @@
+use crate::fast::deferred::Deferred;
 #[cfg(not(target_family = "wasm"))]
-use crate::fast::pipelines::Warmup;
+use crate::fast::deferred::Warmup;
 use crate::fast::pipelines::{
-    DeferredPipeline, DeferredShader, Shaders, deferred_pipeline, deferred_shader,
+    DeferredPipeline, DeferredShader, Shaders, count_build, deferred_shader,
 };
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
@@ -541,9 +542,8 @@ impl WgpuRenderer {
         #[cfg_attr(target_family = "wasm", allow(unused_mut))]
         let mut core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
         #[cfg(not(target_family = "wasm"))]
-        {
-            core.warmup =
-                Warmup::start(core.adapter_info.backend, core.resources.pipelines.drawn());
+        if core.adapter_info.backend == wgpu::Backend::Vulkan {
+            core.warmup = Warmup::start(core.resources.pipelines.drawn());
         }
 
         Ok(Self {
@@ -848,7 +848,8 @@ impl WgpuRendererCore {
             let device = device.clone();
             let module = Arc::clone(module);
             let color_targets = color_targets.to_vec();
-            deferred_pipeline(Box::new(move || {
+            Deferred::new(Box::new(move || {
+                count_build();
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(name),
                     layout: Some(&pipeline_layout),

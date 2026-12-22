@@ -12,6 +12,7 @@ pub(crate) mod bind_groups;
 pub(crate) mod colr_v1;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod composition;
+pub(crate) mod deferred;
 pub(crate) mod dynamic_textures;
 pub(crate) mod emoji_fonts;
 pub(crate) mod frame;
