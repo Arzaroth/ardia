@@ -5173,6 +5173,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_ready_paste_lands_at_once_behind_a_read_that_never_answers(cx: &mut TestAppContext) {
+        let _board = Pasteboard::install(cx);
+        let (input, cx) = field(cx, false);
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.run_until_parked();
+        input.update(cx, |i, cx| i.reset_text("new ", cx));
+        cx.update(|_, cx| {
+            cx.set_global(PasteboardLater(std::sync::Arc::new(|| {
+                futures::FutureExt::boxed(std::future::ready(PasteRead::Text("now".into())))
+            })))
+        });
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        assert_eq!(text_of(&input, cx), "new now");
+    }
+
+    #[gpui::test]
     fn a_return_is_not_replayed_when_focus_left_before_the_next_frame(cx: &mut TestAppContext) {
         let _board = Pasteboard::install(cx);
         let (input, cx) = field(cx, false);
