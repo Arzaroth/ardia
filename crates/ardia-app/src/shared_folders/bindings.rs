@@ -300,12 +300,12 @@ impl SharedFolders {
         saved.is_ok()
     }
 
-    fn rewatch(&self) {
+    pub(crate) fn rewatch(&self) {
         self.plan.lock().rewatch = true;
         self.wake.notify_all();
     }
 
-    pub(super) fn watch_current_folders(&self) {
+    pub(crate) fn watch_current_folders(&self) {
         let mut paths: Vec<String> = self
             .folders
             .lock()
