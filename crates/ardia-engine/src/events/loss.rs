@@ -1,3 +1,4 @@
+#[path = "loss/debug_switch.rs"]
 #[cfg(debug_assertions)]
 mod debug_switch;
 
