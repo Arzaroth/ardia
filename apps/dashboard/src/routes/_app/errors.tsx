@@ -45,6 +45,7 @@ function ErrorsPage() {
           </Label>
         </div>
       </PageHeader>
+      {exceptions.data?.buildsProblem ? <p className="text-xs text-muted-foreground">{exceptions.data.buildsProblem}</p> : null}
 
       <Card className="px-4 py-4 shadow-none sm:px-5">
         <Loaded query={exceptions} skeleton={<div className="grid grid-cols-2 gap-x-4 gap-y-5 lg:grid-cols-4"><StatsSkeleton count={4} /></div>}>

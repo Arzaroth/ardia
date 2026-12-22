@@ -38,8 +38,8 @@ function hashId(text: string) {
 
 export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zone = UTC) {
   const w = windowFor(range, zone);
-  const [builds, recent, history] = await Promise.all([
-    buildVersions(signal),
+  const [{ builds, problem: buildsProblem }, recent, history] = await Promise.all([
+    buildVersions(),
     query(
       `SELECT Uuid, toUnixTimestamp64Milli(Timestamp), ${WHERE}, DistinctId, ${TYPE}, ${MESSAGE},
          multiIf(${OTEL_SITE}, LogAttributes['release_version'], ${CLI}, LogAttributes['cli_version'], LogAttributes['crashed_version'] != '', LogAttributes['crashed_version'], toString(AppVersion)),
@@ -127,6 +127,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
 
   return {
     window: windowInfo(w),
+    buildsProblem,
     groups: named.sort((a, b) => b.count - a.count || b.lastSeen - a.lastSeen),
     series: [
       { key: "app", label: "App", values: series.app },

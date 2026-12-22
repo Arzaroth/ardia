@@ -172,7 +172,7 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
   const ids = people.filter((p) => /^[\w-]{6,64}$/.test(p));
   if (!ids.length) return out;
   const params = { ids: ids.join(",") };
-  const builds = await buildVersions(signal);
+  const { builds } = await buildVersions();
   const [versions, exceptions] = await Promise.all([
     query(
       `SELECT DistinctId, groupUniqArray(toString(AppVersion)) FROM ${otelLogs(since)}

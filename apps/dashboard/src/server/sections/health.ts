@@ -17,7 +17,7 @@ const VALUE = `substring(coalesce(nullIf(JSONExtractString(LogAttributes['$excep
 export async function healthVersions(range: RangeKey, signal?: AbortSignal) {
   const w = windowFor(range);
   const version = `if(AppVersion = '', 'unknown', toString(AppVersion)) AS v`;
-  const builds = await buildVersions(signal);
+  const { builds, problem: buildsProblem } = await buildVersions();
   const [usage, crashes] = await Promise.all([
     query(
       `SELECT v, uniq(DistinctId), countIf(launched), countIf(unclean), uniqIf(DistinctId, unclean), countIf(all_launched)
@@ -119,6 +119,7 @@ export async function healthVersions(range: RangeKey, signal?: AbortSignal) {
 
   return {
     start: w.start,
+    buildsProblem,
     users: total ? num(total[1]) : 0,
     launches: total ? num(total[2]) : 0,
     unclean: total ? num(total[3]) : 0,

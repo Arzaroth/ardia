@@ -114,10 +114,10 @@ export async function getRegressions(input: { channel: Channel; latest?: string;
   const latest = input.latest && known.has(input.latest) ? input.latest : versions[0]?.version ?? null;
   const older = versions.filter((v) => latest && compareVersions(v.version, latest) < 0);
   const previous = input.previous && known.has(input.previous) && latest && compareVersions(input.previous, latest) < 0 ? input.previous : older[0]?.version ?? null;
-  if (!latest || !previous) return { channel: input.channel, versions, latest, previous, sessions: { latest: 0, previous: 0 }, people: { latest: 0, previous: 0 }, rows: [] as RegressionRow[] };
+  if (!latest || !previous) return { channel: input.channel, versions, latest, previous, buildsProblem: "", sessions: { latest: 0, previous: 0 }, people: { latest: 0, previous: 0 }, rows: [] as RegressionRow[] };
 
   const params = { latest, previous };
-  const builds = await buildVersions(signal);
+  const { builds, problem: buildsProblem } = await buildVersions();
   const [byVersion, byPerson] = await Promise.all([
     query(`SELECT v, metric, count(), quantiles(0.5, 0.95)(x), uniq(distinct_id) FROM (${samples(builds)}) GROUP BY v, metric`, signal, undefined, params),
     query(`SELECT metric, distinct_id, count(), quantiles(0.5, 0.95)(x) FROM (${samples(builds)}) WHERE v = {latest:String} GROUP BY metric, distinct_id`, signal, undefined, params),
@@ -189,6 +189,7 @@ export async function getRegressions(input: { channel: Channel; latest?: string;
   });
 
   return {
+    buildsProblem,
     channel: input.channel,
     versions,
     latest,

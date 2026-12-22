@@ -37,7 +37,7 @@ test("a list that can't be read is said and leaves the others", async () => {
   const lines = [];
   const { fetch } = server({ "Ardia-0.3.0-uuids.txt": new Error("offline"), "Ardia-0.3.1-uuids.txt": `${ids[0]}\tarm64\t${app}\n` });
   assert.deepEqual([...(await buildVersions({ versions: ["0.3.0", "0.3.1"], repo: "a/b", fetch, log: (line) => lines.push(line) }))], [[ids[0], "0.3.1"]]);
-  assert.deepEqual(lines, ["no build IDs for 0.3.0: offline"]);
+  assert.deepEqual(lines, ["no build IDs in Ardia-0.3.0-uuids.txt: offline"]);
 });
 
 test("the query takes the build ID's version and falls back to the label", () => {
