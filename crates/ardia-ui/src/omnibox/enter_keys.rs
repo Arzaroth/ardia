@@ -124,7 +124,7 @@ mod tests {
         let (row, picked) = browser.update(cx, |view, _, _| {
             let rows = view.panel.result.items.iter().enumerate().skip(1);
             let below = |(at, row): (usize, &Suggestion)| {
-                let url = VISITED.into_iter().find(|url| row.url() == Some(url))?;
+                let url = VISITED.into_iter().find(|url| row.url() == Some(*url))?;
                 Some((at, url))
             };
             let picked = rows.filter_map(below).next();
