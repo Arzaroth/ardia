@@ -2090,6 +2090,12 @@ longer reached from the GPUI app.
   `PageDiscardingHelper`'s own discard. The answer is `[]` when the tab slept, Chrome's `CannotDiscardReason` codes
   when something kept it, and `[-1]` when Chrome's performance manager has no page for it. The hidden time must be
   0 to 7 days. Test: `engine/ardiacore-linux/tests/test_tab_sleep.py`.
+- **What keeps a tab awake.** `ac_linux_kept_awake.cc` adds what Chrome doesn't check: a page that came from sending a
+  form (100), a leave warning (101), a running download (102), a live connection (106), a held web lock (107) and an
+  IndexedDB lock another page waits for (108). The app host passes it as the `kept_awake` hook, so it covers
+  `sleepIfHidden` and `sleepIfUnused`. Sleep Tab from the menu still overrides these. A live connection counts for as
+  long as the page stays open, also after it closed. Uploads, event streams and long fetches have no signal yet
+  (#2050), and Chrome's own timer doesn't ask yet (#12657). Test: `engine/ardiacore-linux/tests/test_kept_awake.py`.
 - **Memory pressure.** Read from PSI, falling back to `MemAvailable`. Power state comes from UPower and
   power-profiles-daemon signals.
 
