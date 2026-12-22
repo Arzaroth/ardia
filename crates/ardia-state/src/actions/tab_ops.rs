@@ -391,13 +391,13 @@ impl Tx<'_> {
             self.sidebar_moves.insert(id.clone());
         }
         if from != *window {
-            self.settle_peeks(&HashSet::from([id.clone()]));
-            let gone = HashSet::from([id.clone()]);
-            let (mut carried, dissolved) = self.detach_from_splits(&gone);
-            if let Some(origin) = carried.shift_remove(id) {
-                self.restore_origin_pin(id, &origin);
+            let before = self.landing_before(std::slice::from_ref(id), window, index);
+            if let Some(landed) = self.move_pin(id, window)? {
+                return self.place_pins(&[landed], window, before.as_ref());
             }
-            self.restore_dissolved_origins(dissolved);
+            let gone = HashSet::from([id.clone()]);
+            self.settle_peeks(&gone);
+            self.leave_splits(id, &gone);
             let left = groups::leave_groups(&self.s.groups, &gone);
             self.set_groups(left);
             let source = self.require_window(&from)?;
