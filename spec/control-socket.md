@@ -237,7 +237,7 @@ UI update still happens.
   - an error message is cut to 4 KiB.
 - **What waits for a program** (`control_events/outbox.rs`, the same on macOS, Linux and Windows). Each connection has
   one queue for its events and decide messages (requests and cancels, any line starting `{"decide":`):
-  - It holds at most 32 MiB and 1,024 events, plus the one line being written. Past that the oldest events are dropped,
+  - It holds at most 32 MiB and 4,096 events, plus the one line being written. Past that the oldest events are dropped,
     and the next event written starts with `"dropped": <n>`. If adding the marker would push that event over 1 MiB, it
     goes out unmarked and the count moves to the next event.
   - A queued decide message is never dropped. A decide request that doesn't fit even without the events isn't sent:

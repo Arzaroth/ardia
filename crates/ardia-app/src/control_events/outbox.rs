@@ -14,7 +14,7 @@ pub struct Limits {
 }
 
 pub const CLIENT: Limits = Limits {
-    events: 1024,
+    events: 4096,
     bytes: 32 * 1024 * 1024,
 };
 
