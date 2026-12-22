@@ -14,6 +14,8 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod disk_queue;
+
 pub const JOURNAL_FILE: &str = "event-journal.jsonl";
 pub const MAX_JOURNAL_EVENTS: usize = 10_000;
 pub const MAX_JOURNAL_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -161,7 +163,7 @@ struct Inner {
 
 pub struct EventJournal {
     inner: Mutex<Inner>,
-    disk_tx: Mutex<Option<mpsc::Sender<DiskOp>>>,
+    disk: Arc<disk_queue::DiskLane>,
     rewrite_dirty: Arc<AtomicBool>,
     pending_wipes: Arc<Mutex<Vec<(PathBuf, String)>>>,
 }
@@ -216,7 +218,7 @@ impl EventJournal {
                 events,
                 diff: DiffState::default(),
             }),
-            disk_tx: Mutex::new(None),
+            disk: Arc::default(),
             rewrite_dirty: Arc::new(AtomicBool::new(false)),
             pending_wipes: Arc::new(Mutex::new(Vec::new())),
         }
@@ -232,35 +234,33 @@ impl EventJournal {
                 events: VecDeque::new(),
                 diff: DiffState::default(),
             }),
-            disk_tx: Mutex::new(None),
+            disk: Arc::default(),
             rewrite_dirty: Arc::new(AtomicBool::new(false)),
             pending_wipes: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     fn send_disk(&self, op: DiskOp) {
-        let mut slot = self.disk_tx.lock();
-        if slot.is_none() {
-            let (tx, rx) = mpsc::channel::<DiskOp>();
+        let mut queue = self.disk.queue.lock();
+        if !queue.writer_started {
+            let disk = Arc::clone(&self.disk);
             let dirty = Arc::clone(&self.rewrite_dirty);
             let pending_wipes = Arc::clone(&self.pending_wipes);
-            if crate::counted::thread_under(
+            queue.writer_started = crate::counted::thread_under(
                 "ardia-plugin-journal",
                 crate::counted::token(),
                 move || {
                     let mut writer = DiskWriter::default();
-                    while let Ok(op) = rx.recv() {
+                    while let Some(op) = disk.take_next_op() {
                         run_disk_op(op, &dirty, &pending_wipes, &mut writer);
                     }
                 },
             )
-            .is_ok()
-            {
-                *slot = Some(tx);
-            }
+            .is_ok();
         }
-        if let Some(tx) = slot.as_ref() {
-            let _ = tx.send(op);
+        if queue.writer_started {
+            queue.push(op);
+            self.disk.changed.notify_one();
         } else {
             let mut writer = DiskWriter::default();
             run_disk_op(op, &self.rewrite_dirty, &self.pending_wipes, &mut writer);
@@ -278,14 +278,16 @@ impl EventJournal {
     }
 
     pub fn flush_until(&self, deadline: Instant) {
-        let tx = self.disk_tx.lock().clone();
-        if let Some(tx) = tx {
-            let (done_tx, done_rx) = mpsc::channel();
-            if tx.send(DiskOp::Flush(done_tx)).is_ok() {
-                let wait = deadline.saturating_duration_since(Instant::now());
-                let _ = done_rx.recv_timeout(wait);
-            }
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut queue = self.disk.queue.lock();
+        if !queue.writer_started {
+            return;
         }
+        queue.push(DiskOp::Flush(done_tx));
+        drop(queue);
+        self.disk.changed.notify_one();
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let _ = done_rx.recv_timeout(wait);
     }
 
     pub fn prime(&self, state: &Arc<BrowserState>) {
@@ -299,16 +301,12 @@ impl EventJournal {
 
     pub fn record(&self, kind: &str, payload: Value) -> u64 {
         let dirty = self.rewrite_dirty.load(Ordering::Acquire);
-        let (seq, disk_op) = {
-            let mut inner = self.inner.lock();
-            let entry = push_event(&mut inner, kind, payload);
-            let op = prepare_persist_batch(&mut inner, std::slice::from_ref(&entry), dirty);
-            (entry.seq, op)
-        };
-        if let Some(op) = disk_op {
+        let mut inner = self.inner.lock();
+        let entry = push_event(&mut inner, kind, payload);
+        if let Some(op) = prepare_persist_batch(&mut inner, std::slice::from_ref(&entry), dirty) {
             self.send_disk(op);
         }
-        seq
+        entry.seq
     }
 
     pub fn observe(&self, state: &Arc<BrowserState>) -> Vec<String> {
@@ -321,7 +319,7 @@ impl EventJournal {
         history_deleted_profiles: &[ProfileId],
     ) -> Vec<String> {
         let dirty = self.rewrite_dirty.load(Ordering::Acquire);
-        let (deleted_profiles, disk_op, flush_purge) = {
+        let (deleted_profiles, flush_purge) = {
             let mut inner = self.inner.lock();
             let Some(previous) = inner.diff.last.replace(Arc::clone(state)) else {
                 prime_diff(&mut inner.diff, state);
@@ -597,13 +595,14 @@ impl EventJournal {
             } else {
                 None
             };
-            (deleted_profiles, disk_op, purge_requested)
-        };
-        if let Some(op) = disk_op {
-            self.send_disk(op);
-            if flush_purge {
-                self.flush_until(Instant::now() + PURGE_FLUSH_TIMEOUT);
+            let flush_purge = purge_requested && disk_op.is_some();
+            if let Some(op) = disk_op {
+                self.send_disk(op);
             }
+            (deleted_profiles, flush_purge)
+        };
+        if flush_purge {
+            self.flush_until(Instant::now() + PURGE_FLUSH_TIMEOUT);
         }
         deleted_profiles
     }
@@ -640,6 +639,12 @@ impl EventJournal {
             "latestCursor": latest,
             "truncated": truncated,
         })
+    }
+}
+
+impl Drop for EventJournal {
+    fn drop(&mut self) {
+        self.disk.close();
     }
 }
 
@@ -1352,6 +1357,71 @@ mod tests {
                 .diff
                 .tab_urls
                 .contains_key(tab.as_str())
+        );
+    }
+
+    #[test]
+    fn a_stalled_writer_keeps_the_queue_bounded_and_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path(), true);
+        let profile = ProfileId::new("p1");
+        let store = profile_store("journal-stalled", &profile);
+        let window = open_window(&store, WindowKind::Main, Some(profile.clone()));
+        journal.prime(&store.snapshot());
+
+        let stalled = journal.pending_wipes.lock();
+        let pad = "x".repeat(1024);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for index in 0..5_000 {
+                        if index % 50 == 0 {
+                            journal.record("navigation", json!({ "profileId": "p1" }));
+                            let pending = journal.disk.pending_bytes();
+                            assert!(pending <= MAX_JOURNAL_FILE_BYTES, "{pending} bytes queued");
+                        }
+                        journal.record("changed", json!({ "pad": pad }));
+                    }
+                });
+            }
+        });
+        open_tab(&store, window, "https://secret.example");
+        journal.observe(&store.snapshot());
+        let navigations = |journal: &EventJournal| {
+            let inner = journal.inner.lock();
+            let kinds = inner.events.iter().map(|event| event.kind.as_str());
+            kinds.filter(|kind| *kind == "navigation").count()
+        };
+        assert!(navigations(&journal) > 1);
+        let cleared = store
+            .dispatch(ardia_state::Action::ClearHistory {
+                profile,
+                since: None,
+                until: i64::MAX,
+            })
+            .unwrap();
+        journal.observe_update(&store.snapshot(), &cleared.changes.history_deleted_profiles);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for index in 0..250 {
+                        journal.record("changed", json!({ "index": index }));
+                    }
+                });
+            }
+        });
+        let last = journal.latest_cursor();
+        let pending = journal.disk.pending_bytes();
+        assert!((1..=MAX_JOURNAL_FILE_BYTES).contains(&pending));
+        drop(stalled);
+        journal.flush();
+
+        let reopened = EventJournal::open(dir.path(), true);
+        assert_eq!(navigations(&reopened), 0);
+        assert_eq!(reopened.latest_cursor(), last);
+        assert!(
+            reopened.inner.lock().events == journal.inner.lock().events,
+            "the file must hold exactly the surviving events, in order"
         );
     }
 }
