@@ -42,6 +42,7 @@ pub struct WheelZoom {
     gesture_trackpad: bool,
     smooth_run: Option<SmoothRun>,
     credits: Recent<TabId, TabCredits, 64>,
+    page_claims: Recent<TabId, (), 64>,
     armed: HashMap<TabId, Armed>,
 }
 
@@ -179,6 +180,24 @@ impl WheelZoom {
         }
     }
 
+    fn page_first(&mut self, tab: &TabId, now: Instant, push_arm: impl FnOnce() -> bool) -> bool {
+        match self.route(tab, now) {
+            Route::Page { rearm } => {
+                if rearm && push_arm() {
+                    self.rearmed(tab, now);
+                }
+                return true;
+            }
+            Route::Unarmed => {
+                if push_arm() {
+                    self.armed_now(tab.clone(), now);
+                }
+            }
+            Route::Settling => {}
+        }
+        self.page_claims.contains_key(tab)
+    }
+
     pub fn armed_now(&mut self, tab: TabId, now: Instant) {
         self.armed.insert(
             tab,
@@ -208,6 +227,20 @@ impl WheelZoom {
             consent,
         });
         self.credits.insert(tab, credits);
+    }
+
+    fn page_reply(&mut self, tab: &TabId, data: &Value, now: Instant) -> Option<Redeemed> {
+        let handled = data.get("handled").and_then(Value::as_bool).unwrap_or(true);
+        let prevented = data
+            .get("prevented")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if prevented {
+            self.page_claims.insert(tab.clone(), ());
+        } else if !handled {
+            self.page_claims.remove(tab);
+        }
+        self.redeem(tab, now).filter(|_| !handled && !prevented)
     }
 
     pub fn redeem(&mut self, tab: &TabId, now: Instant) -> Option<Redeemed> {
@@ -308,6 +341,7 @@ pub(crate) fn forget_tab(tab: &TabId) {
     if let Ok(mut wheel) = wheel().lock() {
         wheel.armed.remove(tab);
         wheel.credits.remove(tab);
+        wheel.page_claims.remove(tab);
     }
     if let Ok(mut queue) = user_zooms().lock() {
         queue.remove(tab);
@@ -448,22 +482,9 @@ fn scrolled_on(
     };
     let consent = ardia_telemetry::counts::consent_in_scope();
     let now = Instant::now();
-    if runs_page_script(&url) {
-        match wheel.route(&tab, now) {
-            Route::Page { rearm } => {
-                if rearm && push_arm(me, &tab) {
-                    wheel.rearmed(&tab, now);
-                }
-                wheel.offer(tab, delta, now, consent);
-                return false;
-            }
-            Route::Settling => {}
-            Route::Unarmed => {
-                if push_arm(me, &tab) {
-                    wheel.armed_now(tab.clone(), now);
-                }
-            }
-        }
+    if runs_page_script(&url) && wheel.page_first(&tab, now, || push_arm(me, &tab)) {
+        wheel.offer(tab, delta, now, consent);
+        return false;
     }
     let steps = wheel.steps(delta, scroll.phase == Phase::Began);
     zoom(me, tab, steps, false, consent.as_ref());
@@ -479,16 +500,12 @@ impl AppCoordinator {
         {
             return;
         }
-        let handled = data.get("handled").and_then(Value::as_bool).unwrap_or(true);
         let Ok(mut wheel) = wheel().lock() else {
             return;
         };
-        let Some(redeemed) = wheel.redeem(&tab, Instant::now()) else {
+        let Some(redeemed) = wheel.page_reply(&tab, data, Instant::now()) else {
             return;
         };
-        if handled {
-            return;
-        }
         let steps = wheel.steps(redeemed.delta, false);
         drop(wheel);
         zoom(
@@ -772,7 +789,35 @@ mod tests {
     }
 
     #[test]
-    fn a_wheel_before_the_page_can_listen_zooms_here_and_never_reaches_the_page() {
+    fn a_page_that_prevented_a_wheel_gets_every_route_until_it_declines() {
+        let mut wheel = WheelZoom::default();
+        let tab = TabId::from("canvas");
+        let now = Instant::now();
+        let prevented = json!({"handled": true, "prevented": true});
+        let noncancelable = json!({"handled": true, "prevented": false});
+        let declined = json!({"handled": false, "prevented": false});
+        assert!(wheel.page_reply(&tab, &noncancelable, now).is_none());
+        assert!(!wheel.page_first(&tab, now, || true));
+        assert!(!wheel.page_first(&tab, now, || unreachable!()));
+        assert!(wheel.page_reply(&tab, &prevented, now).is_none());
+        wheel.disarm_all();
+        assert!(wheel.page_first(&tab, now, || true));
+        assert_eq!(wheel.route(&tab, now), Route::Settling);
+        assert!(wheel.page_reply(&tab, &noncancelable, now).is_none());
+        assert!(wheel.page_first(&tab, now, || unreachable!()));
+        assert!(wheel.page_first(&tab, now + ARM_SETTLE, || unreachable!()));
+        let later = now + REARM_AFTER + ARM_SETTLE;
+        assert!(wheel.page_first(&tab, later, || true));
+        wheel.disarm_all();
+        assert!(wheel.page_first(&tab, later, || true));
+        wheel.offer(tab.clone(), ZOOM_STEP_DELTA, later, None);
+        let credit = wheel.page_reply(&tab, &declined, later).unwrap();
+        assert_eq!(wheel.steps(credit.delta, false), 1);
+        assert!(!wheel.page_first(&tab, later, || unreachable!()));
+    }
+
+    #[test]
+    fn a_tab_without_a_page_claim_zooms_here_until_armed_and_settled() {
         let mut wheel = WheelZoom::default();
         let tab = TabId::from("t-1");
         let base = Instant::now();

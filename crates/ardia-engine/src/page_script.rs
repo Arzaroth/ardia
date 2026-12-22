@@ -91,8 +91,9 @@ const apply = Reflect.apply;
 const guard = (fn) => function () { try { return apply(fn, this, arguments); } catch (e) {} };
 const send = (kind, data) => sent.push({ kind, data });
 runInNewContext(block, { window, handlers, apply, guard, send, Event, MouseEvent, WheelEvent, EventTarget, Object, Reflect });
-const wheel = ({ deltaY, cancelable = true, metaKey = true }) => {
+const wheel = ({ deltaY, cancelable = true, metaKey = true, prevented = false }) => {
   const e = new WheelEvent({ deltaY, cancelable, metaKey });
+  if (prevented) e.preventDefault();
   for (const fn of [...listeners]) fn.call(window, e);
   return e;
 };
@@ -103,7 +104,13 @@ assert.equal(listeners.size, 1);
 assert.deepEqual(sent, []);
 const vertical = wheel({ deltaY: -24 });
 assert.equal(vertical.defaultPrevented, true);
-assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ kind: "commandWheel", data: { handled: false, dy: -24 } }]);
+wheel({ deltaY: 12, prevented: true });
+wheel({ deltaY: 18, cancelable: false });
+assert.deepEqual(JSON.parse(JSON.stringify(sent)), [
+  { kind: "commandWheel", data: { handled: false, prevented: false, dy: -24 } },
+  { kind: "commandWheel", data: { handled: true, prevented: true, dy: 12 } },
+  { kind: "commandWheel", data: { handled: true, prevented: false, dy: 18 } },
+]);
 const plain = wheel({ deltaY: 12, metaKey: false });
 assert.equal(plain.defaultPrevented, false);
 assert.equal(listeners.size, 0);
