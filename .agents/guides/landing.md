@@ -92,12 +92,12 @@ or calls a script other than its reviewed entry point.
 - `codex-waived`: land without a passing Codex review of the head. Use it in one of two cases:
   - Codex skipped the head, failed to run or is down;
   - a maintainer asks for another review instead, for example because `@codex review` would use their own Codex plan.
-    The label comes last, once all three hold: a reviewer who didn't write the change (another agent or a person)
-    read this head, its real findings are fixed, and a comment on the PR says who reviewed which commit and what they
-    found. Whoever merges first checks that the comment names the exact head they merge. The gate can't: the label
-    stays on after any push, the shepherd's included, and a new head needs its own review and comment. While that
-    review is pending, don't comment `@codex review`. For this case, an agent adds the label only when a maintainer
-    tells it to in chat.
+    The label comes last, once all three hold: a reviewer who didn't write the change (another agent or a person) read
+    this head, its real findings are fixed, and the PR's description or a comment on it says who reviewed which commit
+    and what they found. Whoever merges first checks that this note names the exact head they merge. The gate can't:
+    the label stays on after any push, the shepherd's included, and a new head needs its own review and note. While
+    that review is pending, don't comment `@codex review`. For this case, an agent adds the label only when a
+    maintainer tells it to in chat.
   A leftover `greptile-waived` label does nothing.
 - `ui-approved` records human sign-off on new or moved desktop UI chrome or Settings controls. After reviewing
   before/after visual proof, any human contributor or maintainer driving the session can approve the change. They
