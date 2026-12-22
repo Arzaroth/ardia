@@ -228,6 +228,8 @@ pub fn chain_missing_text(computer: &str) -> String {
     )
 }
 
+pub const NOT_SYNCING: &str = "Not syncing";
+
 pub const PAUSED_AFTER_CRASHES: &str = "Sync is paused because Ardia closed unexpectedly twice while sync was starting. Nothing was deleted. To start it again, choose Sync Now under Advanced.";
 
 pub const WORDS: usize = 24;
@@ -417,7 +419,7 @@ pub fn status_line(
         },
         SyncState::Stalled | SyncState::Paused | SyncState::Locked => match since {
             Some(since) => format!("Not syncing · last synced {since}"),
-            None => "Not syncing".to_owned(),
+            None => NOT_SYNCING.to_owned(),
         },
         _ => match since {
             Some(since) if since != "just now" => format!("Updated {since}"),

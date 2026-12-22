@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ardia_ui::host_data::{HostTopics, SyncFolderState, SyncStatus};
 use ardia_ui::sync_api::{
-    FolderInfo, PAUSED_AFTER_CRASHES, SyncAction, SyncAnswer, SyncReply, SyncState,
+    FolderInfo, NOT_SYNCING, PAUSED_AFTER_CRASHES, SyncAction, SyncAnswer, SyncReply, SyncState,
 };
 
 use super::{
@@ -50,7 +50,7 @@ pub(super) fn unless_paused(
     coordinator: &AppCoordinator,
     action: SyncAction,
 ) -> Result<SyncAction, SyncReply> {
-    let resumes = matches!(
+    let mut resumes = matches!(
         action,
         SyncAction::SyncNow | SyncAction::TurnOn { .. } | SyncAction::EnterPhrase { .. }
     );
@@ -59,6 +59,7 @@ pub(super) fn unless_paused(
         if bridge.sync_init.load != Load::Paused {
             return Ok(action);
         }
+        resumes |= bridge.sync_status.loaded && !bridge.sync_status.enabled;
         if resumes {
             bridge.sync_init.load = Load::Resumed;
         }
@@ -230,7 +231,7 @@ fn while_paused(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
             let _counting = carried.enter();
             let answer = match action {
                 SyncAction::Stop { delete_data: false } => me.upgrade().map_or_else(
-                    || SyncAnswer::Failed(PAUSED_AFTER_CRASHES.to_owned()),
+                    || SyncAnswer::Failed(NOT_SYNCING.to_owned()),
                     |coordinator| stop_while_paused(&coordinator),
                 ),
                 action => crate::sync_engine::actions::run(

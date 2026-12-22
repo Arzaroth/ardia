@@ -1657,7 +1657,7 @@ fn stop_sheet(view: &SettingsWindowView) -> AnyElement {
                 "sync-stop-kit",
                 "Save Recovery Kit",
                 ButtonKind::Plain,
-                false,
+                view.sync_status.engine.is_paused(),
                 cmd("stopKit"),
             )),
             None,
@@ -1730,7 +1730,7 @@ fn delete_sheet(view: &SettingsWindowView, understood: bool, busy: bool) -> AnyE
                     "sync-delete-data",
                     "Delete My Sync Data",
                     ButtonKind::Destructive,
-                    !understood || busy,
+                    !understood || busy || view.sync_status.engine.is_paused(),
                     cmd("deleteData"),
                 ),
             ],
@@ -2192,7 +2192,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                         "Reconnect Google Drive…"
                     },
                     ButtonKind::Plain,
-                    choosing,
+                    choosing || engine.is_paused(),
                     cmd("chooseGoogleDrive"),
                 )]
             } else {

@@ -1,25 +1,36 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ardia_app::sync_engine::store::codec::LOCK;
 use ardia_app::sync_engine::store::store_root;
 use ardia_app::sync_engine::ui_bridge;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::MockBrowserEngine;
+use ardia_state::ids::IdGen;
+use ardia_state::model::TabPin;
+use ardia_state::windows::WindowKind;
+use ardia_state::{Action, BrowserState, BrowserStore, ProfileId};
 use ardia_ui::UiHost;
 use ardia_ui::host::SyncCommand;
-use ardia_ui::sync_api::{PAUSED_AFTER_CRASHES, SyncAction, SyncAnswer, SyncState};
+use ardia_ui::sync_api::{
+    NOT_SYNCING, PAUSED_AFTER_CRASHES, PhraseText, SyncAction, SyncAnswer, SyncState,
+};
 use serde_json::json;
 
-use crate::common::{fresh_store, pump_until};
+use crate::common::{fresh_state, pump_until};
 
 const KEY: &str = "sync-key-dev";
 const COUNT: &str = "launch-sync.json";
 
 fn unstarted(dir: &Path) -> Arc<AppCoordinator> {
+    unstarted_with(dir, "syncpause", fresh_state())
+}
+
+fn unstarted_with(dir: &Path, launch: &str, state: BrowserState) -> Arc<AppCoordinator> {
     AppCoordinator::new(
-        Arc::new(fresh_store("syncpause")),
+        Arc::new(BrowserStore::in_memory(state, IdGen::with_launch(launch))),
         Arc::new(MockBrowserEngine::started()),
         CoordinatorConfig {
             data_dir: Some(dir.to_path_buf()),
@@ -30,7 +41,10 @@ fn unstarted(dir: &Path) -> Arc<AppCoordinator> {
 }
 
 fn coordinator(dir: &Path) -> Arc<AppCoordinator> {
-    let app = unstarted(dir);
+    started(unstarted(dir))
+}
+
+fn started(app: Arc<AppCoordinator>) -> Arc<AppCoordinator> {
     app.start();
     app.pump();
     app
@@ -114,7 +128,10 @@ fn offline_sync(dir: &Path) {
 }
 
 fn paused_start(dir: &Path) -> Arc<AppCoordinator> {
-    let app = coordinator(dir);
+    paused(coordinator(dir))
+}
+
+fn paused(app: Arc<AppCoordinator>) -> Arc<AppCoordinator> {
     pump_until(&app, |app| ui_bridge::shared_folders(app).is_some());
     assert!(ui_bridge::running(&app).is_none());
     assert_eq!(app.sync_status().engine.state, SyncState::Paused);
@@ -205,7 +222,7 @@ fn a_paused_start_says_why_and_only_settings_reads_the_document() {
     assert!(status.engine.folder_info.is_some());
     assert!(matches!(
         answer(&app, SyncAction::RecoveryWords),
-        SyncAnswer::Failed(why) if why == PAUSED_AFTER_CRASHES
+        SyncAnswer::Failed(why) if why == NOT_SYNCING
     ));
     assert!(ui_bridge::running(&app).is_none());
     app.begin_shutdown();
@@ -233,28 +250,174 @@ fn sync_now_that_never_finishes_a_round_leaves_the_next_start_paused() {
     paused_start(dir.path()).begin_shutdown();
 }
 
+fn is_updated(app: &AppCoordinator) -> bool {
+    app.sync_status().engine.state == SyncState::Updated
+}
+
+fn pin(app: &AppCoordinator, url: &str) {
+    let store = app.store();
+    let window = store
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: Some(ProfileId::new("default")),
+            url: Some(url.to_owned()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    let state = store.snapshot();
+    let tab = state.windows[&window]
+        .tab_ids
+        .iter()
+        .find(|tab| state.tabs[*tab].url == url)
+        .cloned()
+        .unwrap();
+    store
+        .dispatch(Action::SetPin {
+            tab,
+            pin: Some(TabPin::Row),
+        })
+        .unwrap();
+}
+
+fn pins(app: &AppCoordinator) -> BTreeSet<String> {
+    let state = app.store().snapshot();
+    let shown = state
+        .tabs
+        .values()
+        .filter(|tab| tab.pin.is_some())
+        .map(|tab| tab.pinned_url.clone().unwrap_or_else(|| tab.url.clone()));
+    let parked = state
+        .persisted
+        .parked_pins
+        .values()
+        .flat_map(|parked| parked.tabs.iter().map(|tab| tab.snapshot.url.clone()));
+    shown.chain(parked).collect()
+}
+
+fn sync_until(apps: &[&AppCoordinator], what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        for app in apps {
+            drop(app.sync_action(SyncAction::SyncNow));
+        }
+        for _ in 0..10 {
+            apps.iter().for_each(|app| {
+                app.pump();
+            });
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 #[test]
-fn sync_now_ends_the_pause_after_one_full_round() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
-    let updated = |app: &AppCoordinator| app.sync_status().engine.state == SyncState::Updated;
-    let app = coordinator(dir.path());
+fn sync_now_ends_the_pause_and_both_computers_get_each_others_changes() {
+    const HERE: &str = "https://pinned-here.example/";
+    const THERE: &str = "https://pinned-there.example/";
+    let [here, there, folder] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let app = coordinator(here.path());
     pump_until(&app, |app| ui_bridge::running(app).is_some());
     turn_on(&app, folder.path());
-    pump_until(&app, updated);
-    app.begin_shutdown();
-    after_two_crashes(dir.path());
+    pump_until(&app, is_updated);
+    let words = ui_bridge::running(&app).unwrap().recovery_words().unwrap();
 
-    let app = paused_start(dir.path());
+    let other = started(unstarted_with(there.path(), "other", fresh_state()));
+    pump_until(&other, |app| ui_bridge::running(app).is_some());
+    let shared = folder.path().join("Ardia Sync");
+    let joined = answer(
+        &other,
+        SyncAction::EnterPhrase {
+            folder: shared.to_string_lossy().into_owned(),
+            phrase: PhraseText(words.join(" ")),
+        },
+    );
+    assert!(matches!(joined, SyncAnswer::Phrase(Ok(()))), "{joined:?}");
+    sync_until(&[&app, &other], "both computers sync", || {
+        is_updated(&app) && is_updated(&other)
+    });
+    let session = (*app.store().snapshot()).clone();
+    app.begin_shutdown();
+    after_two_crashes(here.path());
+
+    let app = paused(started(unstarted_with(here.path(), "paused", session)));
+    pin(&app, HERE);
+    pin(&other, THERE);
+    let synced = other.sync_status().last_synced_at;
+    sync_until(&[&other], "the other computer syncs", || {
+        other.sync_status().last_synced_at > synced
+    });
+    app.pump();
+    assert!(!pins(&app).contains(THERE), "nothing arrives while paused");
+    assert_eq!(unfinished(here.path()), Some(2));
+
     assert!(matches!(
         answer(&app, SyncAction::SyncNow),
         SyncAnswer::Flag(true)
     ));
-    pump_until(&app, updated);
-    pump_until(&app, |_| !dir.path().join(COUNT).exists());
+    let both = BTreeSet::from([HERE.to_owned(), THERE.to_owned()]);
+    sync_until(&[&app, &other], "each change reaches the other", || {
+        pins(&app) == both && pins(&other) == both
+    });
+    pump_until(&app, |_| !here.path().join(COUNT).exists());
+    let session = (*app.store().snapshot()).clone();
     app.begin_shutdown();
+
+    let app = started(unstarted_with(here.path(), "after", session));
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    assert_eq!(unfinished(here.path()), Some(1), "an ordinary start");
+    pump_until(&app, is_updated);
+    assert_eq!(pins(&app), both);
+    app.begin_shutdown();
+    other.begin_shutdown();
+    assert!(!here.path().join(COUNT).exists());
+}
+
+fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    files_in(dir)
+        .into_iter()
+        .map(|file| (file.clone(), std::fs::read(file).unwrap()))
+        .collect()
+}
+
+#[test]
+fn neither_the_pause_nor_stopping_deletes_anything_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
     let app = coordinator(dir.path());
     pump_until(&app, |app| ui_bridge::running(app).is_some());
+    turn_on(&app, folder.path());
+    pump_until(&app, is_updated);
+    app.begin_shutdown();
+    let shared = contents(folder.path());
+    assert!(!shared.is_empty());
+    after_two_crashes(dir.path());
+
+    let app = paused_start(dir.path());
+    let refused = answer(&app, SyncAction::Stop { delete_data: true });
+    assert!(matches!(refused, SyncAnswer::Failed(_)), "{refused:?}");
+    assert_eq!(contents(folder.path()), shared);
+    let stopped = answer(&app, SyncAction::Stop { delete_data: false });
+    assert!(matches!(stopped, SyncAnswer::Done), "{stopped:?}");
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    app.begin_shutdown();
+    assert_eq!(contents(folder.path()), shared);
+}
+
+#[test]
+fn a_pause_never_keeps_sync_that_is_off_from_being_turned_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let off = json!({"v": 1, "enabled": false});
+    std::fs::write(dir.path().join("sync.json"), off.to_string()).unwrap();
+    after_two_crashes(dir.path());
+    let app = paused_start(dir.path());
+    app.sync_command(SyncCommand::Refresh);
+    pump_until(&app, |app| !app.sync_status().enabled);
+    let folder = answer(&app, SyncAction::FolderInfo(None));
+    assert!(matches!(folder, SyncAnswer::Folder(Some(_))), "{folder:?}");
+    assert!(ui_bridge::running(&app).is_some());
+    assert_eq!(unfinished(dir.path()), None);
     app.begin_shutdown();
 }
 

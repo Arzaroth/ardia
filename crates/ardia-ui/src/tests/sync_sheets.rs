@@ -1166,6 +1166,24 @@ fn a_pause_after_crashes_says_why_and_keeps_every_row(cx: &mut TestAppContext) {
     }
     click(cx, handle, "sync-connect");
     assert_eq!(sheet(cx, handle), None, "connecting needs the sync key");
+    run(cx, handle, "stop");
+    click(cx, handle, "sync-stop-kit");
+    assert_eq!(
+        sheet(cx, handle),
+        Some("stop"),
+        "the kit needs the sync key"
+    );
+    run(cx, handle, "stopConfirm");
+    run(cx, handle, "understood");
+    click(cx, handle, "sync-delete-data");
+    assert!(
+        !host
+            .sync_actions()
+            .iter()
+            .any(|action| matches!(action, SyncAction::Stop { .. }))
+    );
+    run(cx, handle, "keepData");
+    assert!(!shown(cx, handle, "sync-failure"), "the reason shows once");
     run(cx, handle, "menu:now");
     assert!(
         host.sync_actions()

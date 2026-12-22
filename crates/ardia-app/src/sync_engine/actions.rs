@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ardia_ui::sync_api::{PAUSED_AFTER_CRASHES, PhraseProblem, SyncAction, SyncAnswer};
+use ardia_ui::sync_api::{NOT_SYNCING, PhraseProblem, SyncAction, SyncAnswer};
 
 use super::host::SyncHost;
 use super::{SyncEngine, owner_check, recovery_kit};
@@ -274,7 +274,7 @@ fn run_while_paused(context: &ActionContext, action: SyncAction) -> SyncAnswer {
         SyncAction::StopSyncingFolder { group } => {
             crate::shared_folders::stop_syncing_group(context, &group)
         }
-        _ => SyncAnswer::Failed(PAUSED_AFTER_CRASHES.to_owned()),
+        _ => SyncAnswer::Failed(NOT_SYNCING.to_owned()),
     }
 }
 
