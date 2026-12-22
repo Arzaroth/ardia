@@ -1619,7 +1619,11 @@ impl BrowserEngine for MockBrowserEngine {
                 WindowCommand::Close if state.held_window_closes.contains(&window) => {}
                 WindowCommand::Close => {
                     let tabs = state.window(window)?.tabs.clone();
-                    let asking = tabs.iter().copied().find(|tab| {
+                    let app_asks = matches!(
+                        self.backend(),
+                        EngineBackend::Linux | EngineBackend::Windows
+                    );
+                    let asking = tabs.iter().copied().filter(|_| !app_asks).find(|tab| {
                         state
                             .tabs
                             .get(tab)
