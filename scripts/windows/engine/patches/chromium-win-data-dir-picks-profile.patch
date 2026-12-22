@@ -1,0 +1,103 @@
+--- a/chrome/install_static/user_data_dir.cc
++++ b/chrome/install_static/user_data_dir.cc
+@@ -354,6 +354,12 @@ bool IsHeadlessMode(const std::wstring& command_line) {
+   return ParseLaunchSwitches(command_line).headless;
+ }
+ 
++bool HostsReactNativeApp(const std::wstring& command_line) {
++  const LaunchSwitches switches = ParseLaunchSwitches(command_line);
++  return switches.process_type.empty() && !switches.headless &&
++         switches.shell != L"webui" && ReactNativeAppLibraryBesideExe();
++}
++
+ bool VanishedWhileListing(DWORD error) {
+   return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ||
+          error == ERROR_ACCESS_DENIED;
+@@ -515,18 +521,19 @@ bool GetUserDataDirectoryImpl(const std::wstring& command_line,
+ 
+   // Ardia: a launch with its own data directory (ARDIA_DATA_DIR, a test
+   // instance) keeps Chromium's data inside it, as on the Mac.
+-  if (user_data_dir.empty()) {
+-    wchar_t data_dir[MAX_PATH];
+-    DWORD length =
+-        ::GetEnvironmentVariableW(L"ARDIA_DATA_DIR", data_dir, MAX_PATH);
+-    if (length > 0 && length < MAX_PATH) {
+-      user_data_dir.assign(data_dir, length);
+-      while (!user_data_dir.empty() &&
+-             (user_data_dir.back() == '\\' || user_data_dir.back() == '/')) {
+-        user_data_dir.pop_back();
+-      }
+-      user_data_dir.append(L"\\Chromium");
++  std::wstring data_dir = GetEnvironmentString(L"ARDIA_DATA_DIR");
++  const bool own_folder_or_none =
++      !data_dir.empty() && HostsReactNativeApp(command_line);
++  if (own_folder_or_none && set_by_policy) {
++    ::TerminateProcess(::GetCurrentProcess(), 1);
++    return false;
++  }
++  if (!data_dir.empty() && (own_folder_or_none || user_data_dir.empty())) {
++    while (!data_dir.empty() &&
++           (data_dir.back() == '\\' || data_dir.back() == '/')) {
++      data_dir.pop_back();
+     }
++    user_data_dir = data_dir + L"\\Chromium";
+   }
+ 
+   const bool webui = IsWebUIShellCommandLine(command_line);
+@@ -575,6 +582,10 @@ bool GetUserDataDirectoryImpl(const std::wstring& command_line,
+     RefuseWebUIShell();
+     return false;
+   }
++  if (!got_valid_directory && own_folder_or_none) {
++    ::TerminateProcess(::GetCurrentProcess(), 1);
++    return false;
++  }
+   if (!got_valid_directory) {
+     set_by_policy = false;
+     *invalid_supplied_directory = user_data_dir;
+--- a/chrome/install_static/user_data_dir_win_unittest.cc
++++ b/chrome/install_static/user_data_dir_win_unittest.cc
+@@ -553,6 +553,43 @@ TEST_F(UserDataDir, ArdiaShellPicksTheProfileForEachLaunch) {
+                      false);
+ }
+ 
++TEST_F(UserDataDir, TheDataFolderPicksTheProfileOverTheSwitchForTheApp) {
++  base::ScopedTempDir temp;
++  ASSERT_TRUE(temp.CreateUniqueTempDir());
++  const std::wstring root = temp.GetPath().value();
++  const std::wstring scratch = root + L"\\Scratch";
++  const std::wstring named = root + L"\\Named";
++  const std::wstring own = scratch + L"\\Chromium";
++  const std::wstring naming = L" --user-data-dir=\"" + named + L"\"";
++  const struct {
++    std::wstring command_line;
++    bool app_beside_exe;
++    std::wstring data_dir;
++    std::wstring profile;
++  } cases[] = {
++      {L"m.exe", true, scratch, own},
++      {L"m.exe" + naming, true, scratch, own},
++      {L"m.exe" + naming, true, scratch + L"\\", own},
++      {L"m.exe" + naming, true, L"", named},
++      {L"m.exe --headless" + naming, true, scratch, named},
++      {L"m.exe --type=renderer" + naming, true, scratch, named},
++      {L"m.exe --ardia-shell=rnw" + naming, false, scratch, named},
++  };
++  for (const auto& launch : cases) {
++    SCOPED_TRACE(base::WideToUTF8(launch.command_line));
++    SCOPED_TRACE(base::WideToUTF8(launch.data_dir));
++    base::ScopedEnvironmentVariableOverride data_dir(
++        "ARDIA_DATA_DIR", base::WideToUTF8(launch.data_dir));
++    SetReactNativeAppLibraryPresentForTesting(launch.app_beside_exe);
++    std::wstring result, invalid;
++    ASSERT_TRUE(GetUserDataDirectoryImpl(launch.command_line,
++                                         kFakeInstallConstants, &result,
++                                         &invalid, nullptr));
++    EXPECT_EQ(launch.profile, result);
++    EXPECT_EQ(std::wstring(), invalid);
++  }
++}
++
+ TEST_F(UserDataDir, ArdiaShellTokensMatchCommandLineToArgvW) {
+   for (const ShellSwitchCase& c : kShellSwitchCases) {
+     SCOPED_TRACE(base::WideToUTF8(c.command_line));

@@ -569,7 +569,9 @@ The engine applies the same decision to its own switches (`main.cc` `DecideTestG
   it, so an empty `--type=` can't skip the gate.
 - **Which folder.** The gate judges the profile folder Chromium will really open: `install_static::GetUserDataDirectory()`,
   which `chrome_elf` derives from the raw command line, policy and `ARDIA_DATA_DIR`. It must be `<ARDIA_DATA_DIR>\Chromium`,
-  compared by final path, so a `--user-data-dir` or a policy pointing anywhere else refuses the test instance. The
+  compared by final path. For a launch that runs the GPUI app `ARDIA_DATA_DIR` wins over `--user-data-dir`, so its profile
+  and its crash dumps share one folder; if that folder can't be used, or a policy names another, the launch ends before
+  the crash handler starts. The
   path string Chromium will open must also be the held folder's own path (its final path as a drive path), so an alias
   that merely resolves to it (a junction, a short name, a mapped drive) is refused: an alias could be re-pointed after
   the check.
