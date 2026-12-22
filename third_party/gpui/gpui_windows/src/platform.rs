@@ -460,27 +460,33 @@ impl WindowsPlatform {
     /// Panics if DirectX can't be initialized, since the app can't start. Starts headless if this
     /// process can't show windows, for example when started over SSH.
     fn connect_initially(&self) {
-        let early_devices = self.early_devices.borrow_mut().take();
+        if self.starts_windowed() {
+            self.attach_gpu()
+                .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
+        }
+        self.early_devices.borrow_mut().take();
+    }
+
+    fn starts_windowed(&self) -> bool {
         let request = self
             .initial_windowing
             .borrow_mut()
             .take()
             .unwrap_or_else(|| WindowingRequest::Windowed(GraphicalEnvironment::detect()));
         let WindowingRequest::Windowed(environment) = request else {
-            return;
+            return false;
         };
         if let Err(error) = check_can_show_windows(&environment) {
             log::info!("starting headless: {error:#}");
-            return;
+            return false;
         }
-        self.attach_gpu(early_devices)
-            .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
+        true
     }
 
     /// Creates the DirectX devices that windows draw with, and starts vsync.
-    fn attach_gpu(&self, early_devices: Option<Early<DirectXDevices>>) -> Result<()> {
+    fn attach_gpu(&self) -> Result<()> {
         let devices = take_or_make(
-            early_devices,
+            self.early_devices.borrow_mut().take(),
             |devices: &DirectXDevices| !check_device_lost(&devices.device),
             DirectXDevices::new,
         )
@@ -734,7 +740,7 @@ impl Platform for WindowsPlatform {
             }
             WindowingRequest::Windowed(_) if windowed => Err(anyhow!("already windowed")),
             WindowingRequest::Windowed(environment) => {
-                check_can_show_windows(&environment).and_then(|()| self.attach_gpu(None))
+                check_can_show_windows(&environment).and_then(|()| self.attach_gpu())
             }
         })
     }
@@ -2375,13 +2381,11 @@ mod tests {
         let early = platform.early_devices.borrow_mut().take();
         let started = take_or_make(early, |_| true, || panic!("made twice")).unwrap();
         let handed_over = started.clone();
-        platform
-            .attach_gpu(Early::start(move || Ok(handed_over)))
-            .unwrap();
-        let attached = platform.inner.state.directx_devices.borrow().clone();
-        let attached = attached.unwrap();
-        assert_eq!(attached.device, started.device);
-        assert!(!check_device_lost(&attached.device));
+        *platform.early_devices.borrow_mut() = Early::start(move || Ok(handed_over));
+        platform.attach_gpu().unwrap();
+        let drawn_with = platform.generate_creation_info().directx_devices.device;
+        assert_eq!(drawn_with, started.device);
+        assert!(!check_device_lost(&drawn_with));
     }
 
     #[test]
