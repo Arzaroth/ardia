@@ -38,7 +38,12 @@ impl LittleDownload {
 
     fn place(&self, state: &BrowserState) -> Place {
         let mut place = Place::Unlisted;
-        for download in state.downloads.iter().filter(|download| self.is(download)) {
+        for download in state
+            .downloads
+            .items()
+            .iter()
+            .filter(|download| self.is(download))
+        {
             if download.state == DownloadState::Downloading && download.path.is_empty() {
                 return Place::Asking;
             }
@@ -80,7 +85,7 @@ impl AppCoordinator {
             .unwrap_or_default();
         let download = LittleDownload {
             urls: [url, asked],
-            noted_at: now_ms(),
+            noted_at: now_ms() as f64,
         };
         self.bridge
             .lock()
@@ -155,6 +160,10 @@ mod tests {
     use ardia_state::windows::Popover;
 
     use super::*;
+
+    fn now() -> f64 {
+        now_ms() as f64
+    }
 
     const LINK: &str = "https://dl.example/file.pdf";
 
@@ -259,12 +268,12 @@ mod tests {
             let s = scene();
             s.became_download();
             assert!(s.little_is_open(), "the question may not have been asked");
-            s.download("d1", "", "downloading", now_ms());
+            s.download("d1", "", "downloading", now());
             assert!(s.little_is_open(), "its page must be there to ask");
             assert_eq!(s.popover(), None, "nothing covers the question");
             s.app.settle_little_download(s.page, true);
             assert!(s.little_is_open(), "a question has no time limit");
-            s.download("d1", path, state, now_ms());
+            s.download("d1", path, state, now());
             assert!(!s.little_is_open(), "{state} with path {path:?}");
         }
     }
@@ -273,7 +282,7 @@ mod tests {
     fn little_ardia_closes_at_once_when_nothing_is_asked() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let s = scene();
-        s.download("d1", "/tmp/file.pdf", "downloading", now_ms());
+        s.download("d1", "/tmp/file.pdf", "downloading", now());
         s.became_download();
         assert!(!s.little_is_open());
         assert_eq!(s.popover(), Some(Popover::Downloads));
@@ -283,12 +292,12 @@ mod tests {
     fn an_older_download_of_the_same_link_answers_nothing() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let s = scene();
-        s.download("old", "/tmp/file.pdf", "finished", now_ms() - 60_000.0);
+        s.download("old", "/tmp/file.pdf", "finished", now() - 60_000.0);
         s.became_download();
         assert!(s.little_is_open());
-        s.download("d1", "", "downloading", now_ms());
+        s.download("d1", "", "downloading", now());
         assert!(s.little_is_open());
-        s.download("d1", "/tmp/file (1).pdf", "downloading", now_ms());
+        s.download("d1", "/tmp/file (1).pdf", "downloading", now());
         assert!(!s.little_is_open());
     }
 
