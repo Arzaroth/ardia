@@ -247,13 +247,13 @@ fn closing_a_background_tab_with_beforeunload_never_steals_focus_when_no_dialog_
 }
 
 #[test]
-fn a_question_shows_its_tab_and_asks_for_attention_without_taking_the_keyboard() {
+fn a_question_shows_its_tab_and_leaves_raising_the_window_to_the_shell() {
     let h = Harness::new("pages");
     let window = h.window();
     let draft = h.open(&window, "https://draft.example/");
     let live = h.live(&draft);
     let front = h.open(&window, "https://browsing.example/");
-    assert_eq!(h.active(&window), Some(front));
+    assert_eq!(h.active(&window), front);
     let effects = |reason: &str| {
         h.app.take_effects();
         h.engine.emit(EngineEvent::ActivationRequested {
@@ -264,7 +264,7 @@ fn a_question_shows_its_tab_and_asks_for_attention_without_taking_the_keyboard()
         h.pump();
         let effects = h.app.take_effects();
         (
-            effects.contains(&ShellEffect::RequestAttention {
+            effects.contains(&ShellEffect::ShowQuestion {
                 window: window.clone(),
             }),
             effects.contains(&ShellEffect::FocusWindow {
@@ -273,7 +273,7 @@ fn a_question_shows_its_tab_and_asks_for_attention_without_taking_the_keyboard()
         )
     };
     assert_eq!(effects(QUESTION_ACTIVATION), (true, false));
-    assert_eq!(h.active(&window), Some(draft));
+    assert_eq!(h.active(&window), draft);
     assert_eq!(effects("page"), (false, true));
 }
 

@@ -25,7 +25,7 @@ pub enum ShellEffect {
         window: WindowId,
         token: String,
     },
-    RequestAttention {
+    ShowQuestion {
         window: WindowId,
     },
     DockReopened,
