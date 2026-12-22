@@ -97,13 +97,15 @@ fn a_lost_window_comes_back_with_its_folder_and_keeps_the_original_file() {
 
 #[test]
 fn a_blank_tab_nobody_lists_stays_gone() {
-    let mut blank = tab("two", "gone", Value::Null);
-    blank["url"] = json!("");
-    let (state, _) = load(json!({
-        "version": 12,
-        "windows": [window("a", &["one"])],
-        "tabs": [tab("one", "a", Value::Null), blank],
-    }));
-    assert_eq!(state.windows.len(), 1);
-    assert!(state.tab("two").is_none());
+    for url in ["", "about:blank"] {
+        let mut blank = tab("two", "gone", Value::Null);
+        blank["url"] = json!(url);
+        let (state, _) = load(json!({
+            "version": 12,
+            "windows": [window("a", &["one"])],
+            "tabs": [tab("one", "a", Value::Null), blank],
+        }));
+        assert_eq!(state.windows.len(), 1, "{url:?}");
+        assert!(state.tab("two").is_none(), "{url:?}");
+    }
 }

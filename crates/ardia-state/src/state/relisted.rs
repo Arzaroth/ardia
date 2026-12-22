@@ -24,7 +24,8 @@ pub(super) fn relist(data: &mut SessionData, now: Millis) -> usize {
         .values()
         .zip(listed)
         .filter_map(|(tab, listed)| (!listed).then_some(tab))
-        .filter(|tab| (!tab.url.is_empty() || tab.is_pinned()) && loads(&tab.profile_id))
+        .filter(|tab| tab.is_pinned() || !crate::tabs::is_blank_address(&tab.url))
+        .filter(|tab| loads(&tab.profile_id))
         .map(|tab| {
             (
                 tab.id.clone(),
