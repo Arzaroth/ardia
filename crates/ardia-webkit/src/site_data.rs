@@ -341,6 +341,7 @@ pub fn end_site_data_clear(data_dir: Option<&Path>, profile: &str, site_data: bo
                 p.cookies.clear();
                 p.webkit_cookie_expiries.clear();
                 p.storage.clear();
+                p.chromium_storage_mark = None;
             }
             if history {
                 p.sites.clear();

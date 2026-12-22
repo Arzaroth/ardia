@@ -58,6 +58,8 @@ pub struct ProfileLedger {
     pub webkit_cookie_expiries: BTreeMap<String, i64>,
     #[serde(default)]
     pub storage: BTreeMap<String, Base>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chromium_storage_mark: Option<String>,
 }
 
 impl ProfileLedger {

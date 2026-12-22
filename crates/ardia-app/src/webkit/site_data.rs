@@ -16,12 +16,14 @@ use futures::future::{LocalBoxFuture, Shared, WeakShared};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+mod chromium_mark;
 mod chromium_proof;
 mod chromium_save;
 
 use super::site_sync::WebKitStoreBinding;
 use super::telemetry::{self, SiteDataCarry, SiteDataChromiumWrites, SiteDataSkip};
 use crate::coordinator::AppCoordinator;
+use chromium_mark::parse_items;
 use chromium_proof::{
     ChromiumDeletionProof, CookieWriteContext, filter_chromium_cookie_writes, restore_base_key,
 };
@@ -632,24 +634,6 @@ impl Drop for SettleMutation {
     fn drop(&mut self) {
         self.0.publish();
     }
-}
-
-fn parse_items(value: &Value) -> Option<StorageItems> {
-    let list = value
-        .get("items")
-        .and_then(Value::as_array)
-        .or_else(|| value.as_array())?;
-    Some(
-        list.iter()
-            .filter_map(|pair| {
-                let pair = pair.as_array()?;
-                Some((
-                    pair.first()?.as_str()?.to_owned(),
-                    pair.get(1)?.as_str()?.to_owned(),
-                ))
-            })
-            .collect(),
-    )
 }
 
 impl AppCoordinator {
@@ -1562,6 +1546,7 @@ impl AppCoordinator {
         let mut skipped_drm = 0u64;
         let mut storage: BTreeMap<String, StorageChange> = BTreeMap::new();
         let mut storage_merges: Vec<(String, Base, Merged<String>)> = Vec::new();
+        let storage_settled = origins.is_empty() || self.settle_chromium_storage(profile).await;
         let storage_bases = with_ledger(data_dir.as_deref(), |ledger| {
             ledger
                 .entry(profile.to_owned())
@@ -1589,6 +1574,9 @@ impl AppCoordinator {
                 } else if storage_readable || !has_storage_base {
                     checked_origins.push(o.clone());
                 }
+            }
+            if !storage_settled {
+                continue;
             }
             let before = storage_bases.get(o).cloned().unwrap_or_default();
             let src = source_storage.get(o).and_then(Option::as_ref);
@@ -1787,6 +1775,12 @@ impl AppCoordinator {
             storage: written_storage,
             conflicts,
         };
+        if storage_merges
+            .iter()
+            .any(|(_, before, merged)| merged.base != *before)
+        {
+            self.renew_chromium_mark(profile).await;
+        }
         if clear_epoch(profile) != epoch {
             std::mem::drop(claim);
             ardia_telemetry::counts::count("site_data_carries_dropped_by_clear");
@@ -2114,6 +2108,7 @@ mod tests {
         }
 
         fn at(launch: &str, url: &str) -> Self {
+            chromium_mark::assume_storage_intact(true);
             let session = SessionData::fresh(LoadOptions::default());
             let state = BrowserState::from_session(session, 1_795_000_000_000);
             let ids = ardia_state::ids::IdGen::with_launch(launch);
@@ -4709,6 +4704,127 @@ mod tests {
         });
         WEBKIT_WRITE_FIXTURE.with(|cell| cell.replace(Some(cb)));
         sent
+    }
+
+    type StoredPages = Arc<Mutex<BTreeMap<String, StorageItems>>>;
+
+    fn chromium_that_stores_pages(h: &Harness) -> StoredPages {
+        let stored = StoredPages::default();
+        let kept = stored.clone();
+        h.mock
+            .set_service_handler("ac_local_storage_read", move |_, args| {
+                let origin = args["origin"].as_str().unwrap();
+                let items = kept.lock().get(origin).cloned().unwrap_or_default();
+                Ok(json!({ "items": items }))
+            });
+        let kept = stored.clone();
+        h.mock
+            .set_service_handler("ac_local_storage_write", move |_, args| {
+                let set = parse_items(&args["set"]).unwrap();
+                let mut kept = kept.lock();
+                let page = kept
+                    .entry(args["origin"].as_str().unwrap().into())
+                    .or_default();
+                page.retain(|(key, _)| !set.iter().any(|(other, _)| other == key));
+                page.extend(set.iter().cloned());
+                Ok(json!({ "written": set.len() }))
+            });
+        stored
+    }
+
+    fn removed_from_a_signed_in_webkit(h: &Harness, origin: &str) -> Vec<String> {
+        read_ok(storage_read(&[(origin, &[("login", "fake-storage")])]));
+        let removed = Rc::new(RefCell::new(vec![]));
+        let seen = removed.clone();
+        let cb: WebKitWriteFixture = Box::new(move |_, storage, _, submitted| {
+            for change in storage.values() {
+                seen.borrow_mut().extend(change.remove.iter().cloned());
+            }
+            submitted();
+            future::ready(Some(WebKitWritten {
+                storage: seen.borrow().len() as u64,
+                storage_origins: storage.into_keys().collect(),
+                ..Default::default()
+            }))
+            .boxed_local()
+        });
+        WEBKIT_WRITE_FIXTURE.with(|cell| cell.replace(Some(cb)));
+        block_on(h.carry("app.test", Webkit, Some(origin.into())));
+        WEBKIT_WRITE_FIXTURE.with(|cell| cell.replace(None));
+        removed.take()
+    }
+
+    #[test]
+    fn page_storage_missing_in_chromium_signs_out_webkit_only_if_chromium_kept_its_mark() {
+        use chromium_mark::{MARK_KEY, MARK_ORIGIN, assume_storage_intact};
+        let origin = "https://app.test";
+        let login = storage_fingerprint("fake-storage");
+        for (case, known, found, signs_out) in [
+            ("signed-out", Some("7"), Some("7"), true),
+            ("storage-lost", Some("7"), None, false),
+            ("crashed-before-saving", Some("7"), Some("6"), false),
+            ("first-start-with-marks", None, None, false),
+        ] {
+            let h = Harness::new(&format!("storage-mark-{case}"));
+            assume_storage_intact(false);
+            h.set_cookies(vec![]);
+            h.touch_webkit("app.test", Some(origin));
+            h.seed_fp(origin, "login", "fake-storage");
+            h.ledger(|e| e.chromium_storage_mark = known.map(str::to_owned));
+            let stored = chromium_that_stores_pages(&h);
+            if let Some(mark) = found {
+                let mark = vec![(MARK_KEY.to_owned(), mark.to_owned())];
+                stored.lock().insert(MARK_ORIGIN.into(), mark);
+            }
+            let expected: &[&str] = if signs_out { &["login"] } else { &[] };
+            assert_eq!(
+                removed_from_a_signed_in_webkit(&h, origin),
+                expected,
+                "{case}"
+            );
+            let again = removed_from_a_signed_in_webkit(&h, origin);
+            assert!(again.is_empty(), "{case}: {again:?}");
+            let mark = stored.lock()[MARK_ORIGIN][0].1.clone();
+            h.ledger(|e| {
+                assert_eq!(e.chromium_storage_mark.as_ref(), Some(&mark), "{case}");
+                assert_ne!(e.storage[origin].get("login"), Some(&login), "{case}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_shared_page_storage_change_renews_chromiums_mark() {
+        use chromium_mark::{MARK_ORIGIN, assume_storage_intact};
+        let (h, origin) = (Harness::new("storage-mark-renewed"), "https://app.test");
+        assume_storage_intact(false);
+        h.set_cookies(vec![]);
+        h.touch_webkit("app.test", Some(origin));
+        let stored = chromium_that_stores_pages(&h);
+        let mark = || stored.lock()[MARK_ORIGIN][0].1.clone();
+        assert!(removed_from_a_signed_in_webkit(&h, origin).is_empty());
+        let before = mark();
+        std::thread::sleep(Duration::from_millis(2));
+        read_ok(storage_read(&[(origin, &[("login", "fake-storage")])]));
+        let carried = block_on(h.carry("app.test", Chromium, Some(origin.into())));
+        assert_eq!(carried.storage, 1);
+        assert_ne!(mark(), before);
+        h.ledger(|e| assert_eq!(e.chromium_storage_mark, Some(mark())));
+        stored.lock().remove(origin);
+        assert_eq!(removed_from_a_signed_in_webkit(&h, origin), ["login"]);
+    }
+
+    #[test]
+    fn page_storage_stays_as_it_is_while_chromiums_mark_cant_be_read() {
+        use chromium_mark::assume_storage_intact;
+        let (h, origin) = (Harness::new("storage-mark-unreadable"), "https://app.test");
+        assume_storage_intact(false);
+        h.set_cookies(vec![]);
+        h.touch_webkit("app.test", Some(origin));
+        h.seed_fp(origin, "login", "fake-storage");
+        h.mock_svc("ac_local_storage_read", json!({ "items": null }));
+        assert!(removed_from_a_signed_in_webkit(&h, origin).is_empty());
+        let login = storage_fingerprint("fake-storage");
+        h.ledger(|e| assert_eq!(e.storage[origin].get("login"), Some(&login)));
     }
 
     fn signed_out_webkit_copy() -> (PageCookie, PageCookie) {
