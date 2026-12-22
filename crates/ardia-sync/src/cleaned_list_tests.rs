@@ -387,3 +387,28 @@ fn both_lists_survive_the_move_out_of_the_old_file() {
     let expected = lists(&["theirs", "mine"], &["old", "theirs", "cleaned"]);
     assert_eq!(live, expected);
 }
+
+#[test]
+fn a_store_change_that_closes_nothing_never_waits_for_a_running_sync() {
+    let m = mac("not-waiting");
+    let window = open_win(&m.store, &default_profile(), None);
+    let before = m.store.read(BrowserState::tab_diff_snapshot);
+    let tab = NewTab {
+        url: Some(PAGE.into()),
+        ..NewTab::default()
+    };
+    m.store.dispatch(Action::NewTab { window, tab }).unwrap();
+    let after = m.store.snapshot();
+    let engine = m.engine.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let running_sync = m.engine.doc.lock();
+    let watcher = std::thread::spawn(move || {
+        engine.record_open_tab_closes(&closed_open_tabs(&before, &after, false));
+        engine.note_cleaned_tabs(&before, &after);
+        done.send(()).unwrap();
+    });
+    let in_time = finished.recv_timeout(Duration::from_secs(5)).is_ok();
+    drop(running_sync);
+    watcher.join().unwrap();
+    assert!(in_time, "the store watcher waited for the sync document");
+}
