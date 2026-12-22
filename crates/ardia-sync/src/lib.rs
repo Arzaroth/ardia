@@ -980,6 +980,7 @@ impl SyncEngine {
     }
 
     fn settle_settings_without_sync(&self) {
+        self.wake_for_edits_without_thread();
         let synced = {
             let doc = self.doc.lock();
             doc.enabled && doc.types.get("settings").copied().unwrap_or(false)

@@ -255,3 +255,26 @@ fn a_later_sync_setting_that_gets_a_thread_saves_the_one_before_it() {
     assert_eq!(doc.types.get("history"), Some(&false));
     assert_eq!(doc.types.get("bookmarks"), Some(&false));
 }
+
+#[test]
+fn a_sync_setting_without_a_thread_is_saved_after_sync_is_turned_off() {
+    let folder = tmp();
+    let only = mac("Only");
+    only.engine.turn_on(&pstr(folder.path())).unwrap();
+    only.cycles(1);
+    only.engine.hooks.lock().settings_thread_refused = true;
+    let choosing = Arc::downgrade(&only.engine);
+    only.engine.hooks.lock().retired = Some(Arc::new(move || {
+        if let Some(engine) = choosing.upgrade() {
+            engine.queue_type_synced("history", false);
+        }
+    }));
+    only.engine.stop_checked(false).unwrap();
+    assert!(
+        only.engine.schedule.lock().due.is_some(),
+        "the setting still has a cycle coming to save it"
+    );
+    only.engine.start_loop();
+    assert!(only.engine.setting_edits_saved());
+    assert_eq!(history_synced(&only.engine), Some(false));
+}

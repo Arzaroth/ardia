@@ -65,6 +65,13 @@ impl SyncEngine {
         }
     }
 
+    pub(super) fn wake_for_edits_without_thread(&self) {
+        let waiting = self.setting_edits.lock().without_thread;
+        if waiting {
+            self.schedule(Duration::ZERO);
+        }
+    }
+
     pub(super) fn setting_edits_underway(&self) -> bool {
         let edits = self.setting_edits.lock();
         edits.draining && (edits.looping || !edits.without_thread)
