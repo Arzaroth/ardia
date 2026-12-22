@@ -89,8 +89,13 @@ or calls a script other than its reviewed entry point.
 - `land`: the author's opt-in. Without it the Land gate fails and the shepherd leaves the PR alone (no stall note,
   no JSON merge, no flake re-run). `scripts/agent/land <pr>` adds it.
 - `hold`: overrides `land`. The Land gate fails while it's on. Take it off and the PR lands as soon as it's green.
-- `codex-waived`: land without a passing Codex review of the head. Use it only when Codex skipped, failed to run or is
-  down. A leftover `greptile-waived` label does nothing.
+- `codex-waived`: land without a passing Codex review of the head. Use it in one of two cases:
+  - Codex skipped the head, failed to run or is down;
+  - a maintainer asks for another review instead, for example because `@codex review` would use their own Codex plan.
+    The label then needs all three: a reviewer who didn't write the change (another agent or a person) read this head,
+    its real findings are fixed, and a comment on the PR says who reviewed which commit and what they found. A push
+    after that needs a new look. An agent adds the label only when a maintainer tells it to in chat.
+  A leftover `greptile-waived` label does nothing.
 - `ui-approved` records human sign-off on new or moved desktop UI chrome or Settings controls. After reviewing
   before/after visual proof, any human contributor or maintainer driving the session can approve the change. They
   can add `ui-approved` or explicitly ask their agent in chat to add it. Agents must never add it on their own. If
