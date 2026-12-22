@@ -3044,14 +3044,15 @@ test("desktop builds expand sources during setup and join before reusing timesta
   }
 });
 
-test("Windows starts Peek after smoke navigation, joins both processes and reports both failures", (t) => {
+test("Windows starts Peek after smoke navigation, runs the damaged profile check beside it, joins all three and reports every failure", (t) => {
   const { jobs } = YAML.parse(workflow("windows.yml"));
   const smoke = (job) => jobs[job].steps.find((step) => step.name === "Smoke test and Peek clicks");
   const { run } = smoke("gpui-x64-smoke");
   assert.equal(smoke("gpui-x64").run, run);
   const script = repoFile("scripts/windows/smoke-gpui.ps1");
   assert.match(script, /ARDIA_BACKGROUND"\] = "1"[\s\S]*if \(-not \$loadedTab\)[\s\S]*WriteAllText\(\$ReadyFile[\s\S]*& node @featureArgs/);
-  for (const [smokeCode, peekCode] of [[0, 0], [0, 42], [17, 0], [17, 42]]) {
+  assert.match(script, /if \(\$DamagedProfile\) \{\n    \$boxDeadline[\s\S]*so this check proves nothing[\s\S]*"quit" @\{\}/);
+  for (const [smokeCode, peekCode, damagedCode] of [[0, 0, 0], [0, 42, 0], [17, 0, 0], [17, 42, 0], [0, 0, 23]]) {
     const dir = mkdtempSync(join(tmpdir(), "windows smoke "));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const summary = join(dir, "summary");
@@ -3061,6 +3062,10 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
         mkdir -p "$7"
         name=\${7##*/}
         echo "$name" > "$7/$name.md"
+        if [[ $3 == scripts/windows/smoke-gpui.ps1 && $name == smoke-damaged-profile ]]; then
+          [[ $8 == -ExpectedVersion && $9 == 1.2.3 && \${10} == -DamagedProfile && $# == 10 ]] || return 93
+          return "$DAMAGED_CODE"
+        fi
         if [[ $3 == scripts/windows/smoke-gpui.ps1 ]]; then
           [[ $8 == -ExpectedVersion && $9 == 1.2.3 && \${10} == -ReadyFile ]] || return 89
           if [[ $SMOKE_CODE == 17 && $PEEK_CODE == 0 ]]; then return 17; fi
@@ -3079,12 +3084,13 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
     `;
     const result = spawnSync("bash", ["-c", stub + run], {
       encoding: "utf8", cwd: dir, timeout: 10000,
-      env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "1.2.3", SMOKE_CODE: smokeCode, PEEK_CODE: peekCode },
+      env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "1.2.3", SMOKE_CODE: smokeCode, PEEK_CODE: peekCode, DAMAGED_CODE: damagedCode },
     });
-    assert.equal(result.status, smokeCode || peekCode ? 1 : 0, result.error?.message ?? result.stdout + result.stderr);
+    assert.equal(result.status, smokeCode || peekCode || damagedCode ? 1 : 0, result.error?.message ?? result.stdout + result.stderr);
     assert.ok(result.stdout.includes(`smoke-gpui (exit ${smokeCode})`), result.stdout);
     assert.ok(result.stdout.includes(`peek-clicks (exit ${peekCode})`), result.stdout);
-    assert.equal(readFileSync(summary, "utf8"), "smoke-gpui\npeek-clicks\n");
+    assert.ok(result.stdout.includes(`smoke-damaged-profile (exit ${damagedCode})`), result.stdout);
+    assert.equal(readFileSync(summary, "utf8"), "smoke-gpui\npeek-clicks\nsmoke-damaged-profile\n");
   }
 });
 

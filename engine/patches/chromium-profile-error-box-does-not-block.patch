@@ -1,0 +1,189 @@
+Chromium's "Profile error occurred" warning no longer stops the browser while it is open, so Ardia can still quit (#2919).
+
+Chromium shows it when it can't read a profile file. Ardia gives it no parent window, so on Windows and macOS it is a
+native box that ran inside a task on the main thread: no other engine task ran until someone pressed OK, and quitting
+never ended.
+
+ShowWarningMessageBoxWithoutWaiting shows the same text. On Windows the box has its own thread, as Chromium's file
+dialogs do, and shutdown doesn't wait for that thread. On macOS the alert is an ordinary window instead of a modal one.
+On both, a second warning appears after the first is dismissed. Nothing runs after OK. Linux doesn't take this patch,
+because Chromium draws its own dialog there and doesn't wait for it.
+
+--- a/chrome/browser/ui/cocoa/simple_message_box_cocoa.h
++++ b/chrome/browser/ui/cocoa/simple_message_box_cocoa.h
+@@ -15,6 +15,8 @@ MessageBoxResult ShowMessageBoxCocoa(std::u16string_view message,
+                                      MessageBoxType type,
+                                      std::u16string_view checkbox_text);
+ 
++void ShowWarningMessageBoxCocoaWithoutWaiting(std::u16string_view message);
++
+ }  // namespace chrome
+ 
+ #endif  // CHROME_BROWSER_UI_COCOA_SIMPLE_MESSAGE_BOX_COCOA_H_
+--- a/chrome/browser/ui/cocoa/simple_message_box_cocoa.mm
++++ b/chrome/browser/ui/cocoa/simple_message_box_cocoa.mm
+@@ -17,6 +17,44 @@
+ #include "components/strings/grit/components_strings.h"
+ #include "ui/base/l10n/l10n_util_mac.h"
+ 
++@interface WaitingWarnings : NSObject
++- (void)add:(NSAlert*)alert;
++@end
++
++@implementation WaitingWarnings {
++  NSMutableArray<NSAlert*>* _alerts;
++}
++
++- (void)add:(NSAlert*)alert {
++  if (!_alerts) {
++    _alerts = [NSMutableArray array];
++  }
++  [_alerts addObject:alert];
++  if (_alerts.count == 1) {
++    [self showFirst];
++  }
++}
++
++- (void)showFirst {
++  NSAlert* alert = _alerts.firstObject;
++  NSButton* ok = alert.buttons.firstObject;
++  ok.target = self;
++  ok.action = @selector(dismissFirst:);
++  [alert layout];
++  alert.window.level = NSModalPanelWindowLevel;
++  [alert.window center];
++  [alert.window makeKeyAndOrderFront:nil];
++}
++
++- (void)dismissFirst:(id)sender {
++  [_alerts.firstObject.window orderOut:nil];
++  [_alerts removeObjectAtIndex:0];
++  if (_alerts.count > 0) {
++    [self showFirst];
++  }
++}
++@end
++
+ namespace chrome {
+ 
+ MessageBoxResult ShowMessageBoxCocoa(std::u16string_view message,
+@@ -60,4 +98,19 @@ MessageBoxResult ShowMessageBoxCocoa(std::u16string_view message,
+   return MESSAGE_BOX_RESULT_NO;
+ }
+ 
++void ShowWarningMessageBoxCocoaWithoutWaiting(std::u16string_view message) {
++  startup_metric_utils::GetBrowser().SetNonBrowserUIDisplayed();
++  if (internal::g_should_skip_message_box_for_test) {
++    return;
++  }
++
++  NSAlert* alert = [[NSAlert alloc] init];
++  alert.messageText = base::SysUTF16ToNSString(message);
++  alert.alertStyle = NSAlertStyleWarning;
++  [alert addButtonWithTitle:l10n_util::GetNSString(IDS_OK)];
++
++  static WaitingWarnings* const warnings = [[WaitingWarnings alloc] init];
++  [warnings add:alert];
++}
++
+ }  // namespace chrome
+--- a/chrome/browser/ui/profiles/profile_error_dialog.cc
++++ b/chrome/browser/ui/profiles/profile_error_dialog.cc
+@@ -14,6 +14,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/feedback/show_feedback_page.h"
+ #include "chrome/browser/ui/simple_message_box.h"
++#include "chrome/browser/ui/warning_without_waiting.h"  // nogncheck
+ #include "chrome/grit/generated_resources.h"
+ #include "ui/base/l10n/l10n_util.h"
+ 
+@@ -69,8 +70,7 @@ void ShowProfileErrorDialog(ProfileErrorType type,
+       l10n_util::GetStringUTF16(IDS_PROFILE_ERROR_DIALOG_CHECKBOX),
+       base::BindOnce(&OnProfileErrorDialogDismissed, diagnostics));
+ #else   // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-  chrome::ShowWarningMessageBoxAsync(
+-      gfx::NativeWindow(),
++  chrome::ShowWarningMessageBoxWithoutWaiting(
+       l10n_util::GetStringUTF16(IDS_PROFILE_ERROR_DIALOG_TITLE),
+       l10n_util::GetStringUTF16(message_id));
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+--- a/chrome/browser/ui/views/message_box_dialog.cc
++++ b/chrome/browser/ui/views/message_box_dialog.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+ #include "chrome/browser/ui/simple_message_box.h"
+ #include "chrome/browser/ui/simple_message_box_internal.h"
++#include "chrome/browser/ui/warning_without_waiting.h"  // nogncheck
+ #include "chrome/grit/generated_resources.h"
+ #include "components/constrained_window/constrained_window_views.h"
+ #include "components/startup_metric_utils/browser/startup_metric_utils.h"
+@@ -39,6 +40,11 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
++#include "base/location.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/no_destructor.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/task/thread_pool.h"
+ #include "ui/base/win/message_box_win.h"
+ #include "ui/views/win/hwnd_util.h"
+ #endif
+@@ -62,6 +68,12 @@ UINT GetMessageBoxFlagsFromType(chrome::MessageBoxType type) {
+   }
+   NOTREACHED();
+ }
++
++void HoldWarningOpen(const std::u16string& title,
++                     const std::u16string& message) {
++  ui::MessageBox(nullptr, base::AsWString(message), base::AsWString(title),
++                 GetMessageBoxFlagsFromType(chrome::MESSAGE_BOX_TYPE_WARNING));
++}
+ #endif
+ 
+ chrome::MessageBoxResult ShowSync(gfx::NativeWindow parent,
+@@ -357,6 +369,28 @@ void ShowWarningMessageBoxAsync(
+       /*checkbox_text=*/std::u16string(), std::move(callback));
+ }
+ 
++void ShowWarningMessageBoxWithoutWaiting(const std::u16string& title,
++                                         const std::u16string& message) {
++#if BUILDFLAG(IS_WIN)
++  startup_metric_utils::GetBrowser().SetNonBrowserUIDisplayed();
++  if (internal::g_should_skip_message_box_for_test) {
++    return;
++  }
++
++  static base::NoDestructor<scoped_refptr<base::SingleThreadTaskRunner>>
++      warning_thread(base::ThreadPool::CreateCOMSTATaskRunner(
++          {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
++           base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++          base::SingleThreadTaskRunnerThreadMode::DEDICATED));
++  (*warning_thread)
++      ->PostTask(FROM_HERE, base::BindOnce(&HoldWarningOpen, title, message));
++#elif BUILDFLAG(IS_MAC)
++  ShowWarningMessageBoxCocoaWithoutWaiting(message);
++#else
++  ShowWarningMessageBoxAsync(gfx::NativeWindow(), title, message);
++#endif
++}
++
+ MessageBoxResult ShowWarningMessageBoxSync(gfx::NativeWindow parent,
+                                            const std::u16string& title,
+                                            const std::u16string& message) {
+--- /dev/null
++++ b/chrome/browser/ui/warning_without_waiting.h
+@@ -0,0 +1,13 @@
++#ifndef CHROME_BROWSER_UI_WARNING_WITHOUT_WAITING_H_
++#define CHROME_BROWSER_UI_WARNING_WITHOUT_WAITING_H_
++
++#include <string>
++
++namespace chrome {
++
++void ShowWarningMessageBoxWithoutWaiting(const std::u16string& title,
++                                         const std::u16string& message);
++
++}  // namespace chrome
++
++#endif  // CHROME_BROWSER_UI_WARNING_WITHOUT_WAITING_H_

@@ -198,6 +198,7 @@ chromium chromium-html-fastpath-character-references.patch
 chromium chromium-viz-compositor-hang-watchdog.patch
 chromium chromium-mac-battery-read-off-main.patch mac
 chromium chromium-regexp-interpreter-fallback.patch
+chromium chromium-profile-error-box-does-not-block.patch mac,win
 chromium chromium-console-flood-limit.patch
 
 layer engine/chromium

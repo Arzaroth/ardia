@@ -5,10 +5,12 @@ param(
   [int]$TimeoutSeconds = 90,
   [switch]$NoFeatures,
   [string[]]$FeaturesKnown = @(),
-  [string]$ReadyFile = ""
+  [string]$ReadyFile = "",
+  [switch]$DamagedProfile
 )
 
 $ErrorActionPreference = "Stop"
+if ($DamagedProfile) { $NoFeatures = $true }
 
 $exe = Join-Path (Resolve-Path -LiteralPath $App).Path "Ardia.exe"
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "'$App' has no Ardia.exe" }
@@ -72,6 +74,39 @@ $seedSession = [ordered]@{
 } | ConvertTo-Json -Depth 10
 [System.IO.File]::WriteAllText((Join-Path $dataDir "session.json"), $seedSession, $utf8)
 
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+& icacls $dataDir /inheritance:r /grant:r "*${sid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "could not make '$dataDir' private (icacls exit $LASTEXITCODE)" }
+
+if ($DamagedProfile) {
+  $engineProfile = Join-Path $dataDir "Chromium\Default"
+  New-Item -ItemType Directory -Force -Path $engineProfile | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $engineProfile "Preferences"), '{"profile": {"name": ', $utf8)
+  Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class ProfileErrorBox {
+  delegate bool Each(IntPtr window, IntPtr state);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr state);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, StringBuilder text, int size);
+  public static bool IsOpen(int process) {
+    bool open = false;
+    EnumWindows((window, state) => {
+      uint owner; GetWindowThreadProcessId(window, out owner);
+      if (owner != process || !IsWindowVisible(window)) return true;
+      var kind = new StringBuilder(64); GetClassNameW(window, kind, kind.Capacity);
+      var title = new StringBuilder(256); GetWindowTextW(window, title, title.Capacity);
+      if (kind.ToString() == "#32770" && title.ToString() == "Profile error occurred") open = true;
+      return !open;
+    }, IntPtr.Zero);
+    return open;
+  }
+}
+"@
+}
+
 function Get-FreePort {
   $probe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
   $probe.Start()
@@ -112,6 +147,11 @@ function Pump-Http {
   }
 }
 
+function Get-BoxNote {
+  if ($DamagedProfile -and [ProfileErrorBox]::IsOpen($proc.Id)) { return " while the profile error box was open (#2919)" }
+  return ""
+}
+
 function Find-ControlPipe([string]$dir, [string]$sid) {
   $pipesFile = Join-Path $dir "ardia.pipes"
   if (-not (Test-Path -LiteralPath $pipesFile -PathType Leaf)) { return $null }
@@ -145,7 +185,6 @@ function Invoke-PipeRequest([System.IO.StreamWriter]$writer, [System.IO.StreamRe
   return $reply.result
 }
 
-$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $stdoutPath = Join-Path $outRoot "stdout.log"
 $stderrPath = Join-Path $outRoot "stderr.log"
 
@@ -214,6 +253,16 @@ try {
   }
   $results.Add("PASS  status -> started=$($status.started), windows=$($status.windows), engine=$($status.engine)")
 
+  if ($DamagedProfile) {
+    $boxDeadline = (Get-Date).AddSeconds(30)
+    while (-not [ProfileErrorBox]::IsOpen($proc.Id)) {
+      if ($proc.HasExited) { throw "Ardia.exe exited early with code $($proc.ExitCode) before the profile error box" }
+      if ((Get-Date) -gt $boxDeadline) { throw "the damaged Preferences file brought up no profile error box within 30 s, so this check proves nothing" }
+      Start-Sleep -Milliseconds 200
+    }
+    $results.Add("PASS  damaged Preferences -> the profile error box is open")
+  }
+
   $opened = Invoke-PipeRequest $writer $reader 3 "new_tab" @{ url = $smokeUrl }
   if (-not $opened.tab) { throw "new_tab returned no tab id" }
   $loadDeadline = (Get-Date).AddSeconds(30)
@@ -234,7 +283,7 @@ try {
   }
   if (-not $loadedTab) {
     $lastTab = if ($tabs.Count) { ($tabs | Where-Object { $_.id -eq $opened.tab } | Select-Object -First 1) | ConvertTo-Json -Compress } else { "none" }
-    throw "tab $($opened.tab) did not finish loading $smokeUrl (hits=$($script:smokeHits), tab=$lastTab)"
+    throw "tab $($opened.tab) did not finish loading $smokeUrl$(Get-BoxNote) (hits=$($script:smokeHits), tab=$lastTab)"
   }
   $results.Add("PASS  new_tab + list_tabs -> loaded $($loadedTab.id) ($($loadedTab.url), title='$($loadedTab.title)', hits=$($script:smokeHits), total tabs=$($tabs.Count))")
 
@@ -269,7 +318,7 @@ try {
     Pump-Http
     Start-Sleep -Milliseconds 200
   }
-  if (-not $proc.HasExited) { throw "Ardia.exe did not exit within 30 s after quit" }
+  if (-not $proc.HasExited) { throw "Ardia.exe did not exit within 30 s after quit$(Get-BoxNote)" }
   if ($proc.ExitCode -ne 0) { throw "Ardia.exe exited with code $($proc.ExitCode) after quit" }
   $results.Add("PASS  quit -> exited cleanly with code 0")
 
@@ -311,8 +360,8 @@ try {
       $results.Add("INFO  session after the run is unreadable: $($_.Exception.Message)")
     }
   }
-  $summary = @("### Windows GPUI smoke", '```') + $results + @('```')
-  [System.IO.File]::WriteAllText((Join-Path $outRoot "smoke-gpui.md"), ($summary -join "`n") + "`n", $utf8)
+  $summary = @("### Windows GPUI smoke$(if ($DamagedProfile) { ' with a damaged profile' })", '```') + $results + @('```')
+  [System.IO.File]::WriteAllText((Join-Path $outRoot "$(if ($DamagedProfile) { 'smoke-damaged-profile' } else { 'smoke-gpui' }).md"), ($summary -join "`n") + "`n", $utf8)
   foreach ($line in $results) { Write-Host $line }
   $launchLog = Join-Path $dataDir "logs\launch.log"
   if (Test-Path -LiteralPath $launchLog -PathType Leaf) {

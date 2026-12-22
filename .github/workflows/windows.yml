@@ -1010,8 +1010,10 @@ jobs:
           }
           run_peek_clicks > "$RUNNER_TEMP/peek-clicks.log" 2>&1 &
           peek=$!
+          pwsh -NoProfile -File scripts/windows/smoke-gpui.ps1 -App "$app" -Out "$RUNNER_TEMP/smoke-damaged-profile" -ExpectedVersion "$VERSION" -DamagedProfile > "$RUNNER_TEMP/smoke-damaged-profile.log" 2>&1 &
+          damaged=$!
           failed=0
-          for entry in "smoke-gpui:$smoke" "peek-clicks:$peek"; do
+          for entry in "smoke-gpui:$smoke" "peek-clicks:$peek" "smoke-damaged-profile:$damaged"; do
             name=${entry%%:*}
             rc=0
             wait "${entry#*:}" || rc=$?
