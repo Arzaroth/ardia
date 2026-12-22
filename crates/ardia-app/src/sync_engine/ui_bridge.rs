@@ -753,6 +753,7 @@ mod deferred_choice_tests {
         assert!(cold.wait_by(deadline));
         assert!(running(&app).is_none());
         let watch = app.bridge.lock().sync_init.folder_watch.clone();
+        watch.settle();
         assert_eq!(watch.watched().as_deref(), folder.path().to_str());
         let (saved, receipt) = std::sync::mpsc::channel();
         let during_save = watch.clone();
@@ -767,6 +768,7 @@ mod deferred_choice_tests {
         let (landed, watched) = receipt.try_recv().unwrap();
         assert!(landed);
         assert_eq!(watched.as_deref(), folder.path().to_str());
+        watch.wait_for_end();
         assert!(watch.watched().is_none());
     }
 

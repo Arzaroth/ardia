@@ -11,10 +11,12 @@ use crate::sync_engine::SyncEngine;
 struct RequestState {
     asked: u64,
     closed: bool,
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     served: u64,
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     ended: bool,
+    #[cfg(test)]
+    watched: Option<String>,
 }
 
 #[derive(Default)]
@@ -41,7 +43,7 @@ impl Requests {
 
     fn next(&self, served: u64) -> Option<u64> {
         let mut state = self.state.lock();
-        #[cfg(all(test, unix))]
+        #[cfg(test)]
         {
             state.served = served;
             self.changed.notify_all();
@@ -117,6 +119,13 @@ impl Follower {
     }
 }
 
+#[cfg(test)]
+impl Follower {
+    fn watched(&self) -> Option<String> {
+        self.folder.clone().filter(|_| self.watcher.watching())
+    }
+}
+
 fn serve(
     requests: &Requests,
     mut build: impl FnMut() -> Arc<FolderWatcher>,
@@ -134,12 +143,19 @@ fn serve(
         if followed == Followed::Started {
             look_at_folder();
         }
+        #[cfg(test)]
+        {
+            requests.state.lock().watched = follower.watched();
+        }
         served = asked;
     }
     follower.watcher.stop();
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     {
-        requests.state.lock().ended = true;
+        let mut state = requests.state.lock();
+        state.watched = follower.watched();
+        state.ended = true;
+        drop(state);
         requests.changed.notify_all();
     }
 }
@@ -210,7 +226,7 @@ impl SyncFolderWatch {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 impl SyncFolderWatch {
     fn wait_until(&self, what: &str, done: impl Fn(&RequestState) -> bool) {
         let requests = &self.owner.0;
@@ -227,13 +243,17 @@ impl SyncFolderWatch {
         }
     }
 
-    fn settle(&self) {
+    pub(crate) fn settle(&self) {
         self.wait_until("every request is served", |state| {
             state.served == state.asked
         });
     }
 
-    fn wait_for_end(&self) {
+    pub(crate) fn watched(&self) -> Option<String> {
+        self.owner.0.state.lock().watched.clone()
+    }
+
+    pub(crate) fn wait_for_end(&self) {
         self.wait_until("the folder watch has ended", |state| state.ended);
     }
 }
