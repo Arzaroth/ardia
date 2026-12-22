@@ -711,6 +711,22 @@ test("gpui-cache-times.py records and restores timestamps cleanly under sparse c
     const restoreFullIntoSparse = spawnSync("python3", ["-I", script, "restore", sha, fullReceipt], { cwd: repo, encoding: "utf8" });
     assert.equal(restoreFullIntoSparse.status, 0, restoreFullIntoSparse.stderr);
     assert.equal(Math.floor(statSync(join(repo, "crates/demo/lib.rs")).mtimeMs / 1000), targetTime, "restoring a full receipt into a sparse checkout restores materialized files and skips missing ones");
+
+    git("sparse-checkout", "disable");
+    const scopedReceipt = join(dir, "scoped.json");
+    utimesSync(join(repo, "crates/demo/lib.rs"), targetTime + 100, targetTime + 100);
+    utimesSync(join(repo, "apps/site/index.html"), targetTime + 200, targetTime + 200);
+    const recScoped = spawnSync("python3", ["-I", script, "record", sha, scopedReceipt, "--paths", "apps/site"], { cwd: repo, encoding: "utf8" });
+    assert.equal(recScoped.status, 0, recScoped.stderr);
+    const scopedData = JSON.parse(readFileSync(scopedReceipt, "utf8"));
+    assert.ok(scopedData["apps/site/index.html"], "scoped receipt records requested path");
+    assert.equal(scopedData["crates/demo/lib.rs"], undefined, "scoped receipt excludes other paths");
+
+    writeFileSync(join(repo, "crates/demo/lib.rs"), "pub fn dirty() {}\n");
+    utimesSync(join(repo, "apps/site/index.html"), targetTime + 900, targetTime + 900);
+    const restoreScoped = spawnSync("python3", ["-I", script, "restore", sha, scopedReceipt, "--paths", "apps/site"], { cwd: repo, encoding: "utf8" });
+    assert.equal(restoreScoped.status, 0, restoreScoped.stderr);
+    assert.equal(Math.floor(statSync(join(repo, "apps/site/index.html")).mtimeMs / 1000), targetTime + 200, "scoped restore restores requested path even when unrelated files are dirty");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

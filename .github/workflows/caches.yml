@@ -137,6 +137,8 @@ jobs:
           --drop-prefix gpui-ubo-v1-
           --newest-only gpui-ubo-v2-
           --newest-only gpui-ubo-win-v2-
+          --main-only ubol-webkit-v1-
+          --newest-only ubol-webkit-v1-
           --newest-only gpui-smoke-zips-v1-
           --newest-only sparkle-sdk-v1-
           --drop-prefix gpui-linux-app-v2-

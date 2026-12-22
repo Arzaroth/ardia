@@ -395,7 +395,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "core-rs-macOS-",
     "core-rs-exports-v2-Linux-",
     "checks-turbo-", "checks-root-nm-", "checks-vault-nm-", "deploy-hexclave-nm-",
-    "gpui-ubo-v2-", "gpui-ubo-win-v2-", "engine-linux-arm64-v3-", "engine-win-x64-v1-", "engine-win-arm64-v1-", "series-base-",
+    "gpui-ubo-v2-", "gpui-ubo-win-v2-", "ubol-webkit-v1-", "engine-linux-arm64-v3-", "engine-win-x64-v1-", "engine-win-arm64-v1-", "series-base-",
     "gpui-smoke-zips-v1-", "sparkle-sdk-v1-", "ios-release-macos-v1-", "mobile-core-macos-v2-",
     "mobile-core-gradle-v3-", "mobile-core-spm-checkouts-v1-", "mobile-core-ardia-ui-v1-",
     "apt-v2-ubuntu-24.04-x86_64-linux-release-tar-", "apt-v2-ubuntu-24.04-x86_64-linux-release-deb-",
@@ -427,7 +427,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "linux-tools-v2-main-full-", "linux-tools-v2-arm64-main-full-",
     "engine-linux-x64-v3-", "engine-linux-arm64-v3-", "engine-win-x64-v1-", "engine-win-arm64-v1-",
     "linux-appimage-v1-", "apt-v2-ubuntu-24.04-", "windows-cargo-crates-v1-",
-    "update-helper-debs-v1-", "update-verify-Linux-", "core-rs-rustup-v1-macOS-", "node-cache-",
+    "update-helper-debs-v1-", "update-verify-Linux-", "core-rs-rustup-v1-macOS-", "node-cache-", "ubol-webkit-v1-",
   ];
   for (const prefix of mainOnlyPrefixes) {
     assert.ok(options.mainOnly.includes(prefix), `${prefix} is under --main-only`);

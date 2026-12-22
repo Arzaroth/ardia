@@ -384,7 +384,21 @@ jobs:
             rust-toolchain.toml
             version.env
       - uses: ./.github/actions/tune-runner
+      - id: node
+        run: |
+          if [[ $(node --version 2>/dev/null) == v24.* ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [[ -n ${RUNNER_TOOL_CACHE:-} ]]; then
+            for exe in "$RUNNER_TOOL_CACHE"/node/24.*/arm64/bin/node "$RUNNER_TOOL_CACHE"/node/24.*/x64/bin/node; do
+              if [[ -x $exe && $("$exe" --version) == v24.* ]]; then
+                echo "${exe%/*}" >> "$GITHUB_PATH"
+                echo "ready=true" >> "$GITHUB_OUTPUT"
+                break
+              fi
+            done
+          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: steps.node.outputs.ready != 'true'
         with:
           node-version: 24
           package-manager-cache: false
@@ -401,70 +415,12 @@ jobs:
             fi
             echo "RELEASE_VERSION=$pinned" >> "$GITHUB_ENV"
           fi
-      - name: Toolchain
-        run: xcodebuild -version
       - name: The app to archive
         run: |
           case "$APP" in
             native) echo "### Archiving the $APP iPhone app" >> "$GITHUB_STEP_SUMMARY" ;;
             *) echo "::error::app must be native, not '$APP'"; exit 1 ;;
           esac
-      - id: mobile-lock
-        name: Compute mobile Cargo lock hash
-        run: |
-          set -euo pipefail
-          echo "hash=$(python3 -I scripts/ci/mobile-lock-hash.py --lock Cargo.lock --manifest Cargo.toml --toolchain rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - id: prebuilt
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            packages/mobile-core/ArdiaMobileFFI.xcframework
-            packages/mobile-core/Sources/ArdiaMobile/ArdiaMobile.swift
-            packages/mobile-core/.inputs-hash
-          key: mobile-core-xcframework-ios-mobile-v1-${{ steps.mobile-lock.outputs.hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/lib/cargo-path.sh', 'scripts/mobile/build-core.sh', 'crates/ardia-mobile/**', 'crates/ardia-flight-recorder/**', 'crates/ardia-mobile-store/**', 'crates/ardia-mobile-sync/**', 'crates/ardia-mobile-ux/**', 'crates/ardia-browsing-core/**', 'crates/ardia-omnibox/**', 'crates/ardia-content-rules/**', 'crates/ardia-theme/**', 'crates/ardia-sync-merge/**', 'crates/ardia-sync-protocol/**', 'crates/ardia-uniffi-bindgen/**', 'packages/core-rs/**', 'packages/core/src/tlds.ts', 'packages/core/src/bangList.json') }}
-      - id: cas-key
-        env:
-          PREBUILT_KEY: ${{ steps.prebuilt.outputs.cache-primary-key }}
-        run: |
-          xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
-          tree_oids=""
-          for p in apps/iphone/App apps/iphone/Ardia.xcodeproj apps/iphone/ArdiaRuntime apps/iphone/ArdiaUI apps/iphone/Config apps/iphone/Extensions packages/mobile-core; do
-            oid="$(git rev-parse --verify -q "HEAD:$p" 2>/dev/null || true)"
-            if [ -n "$oid" ]; then
-              tree_oids+="$p=$oid"$'\n'
-            fi
-          done
-          if [ -n "$tree_oids" ]; then
-            src_hash="$(printf '%s%s\n' "$tree_oids" "$PREBUILT_KEY" | shasum -a 256 | cut -c1-12)"
-          else
-            src_hash="${GITHUB_SHA:0:12}"
-          fi
-          {
-            echo "xcode=$xcode"
-            echo "prefix=xcode-cas-iphone-native-release-$xcode-$(date -u +%G-W%V)-"
-            echo "src_hash=$src_hash"
-          } >> "$GITHUB_OUTPUT"
-      - id: cas
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .ci/cas
-          key: ${{ steps.cas-key.outputs.prefix }}${{ steps.cas-key.outputs.src_hash }}
-          restore-keys: ${{ steps.cas-key.outputs.prefix }}
-      - id: spm
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .ci/spm
-          key: mobile-core-spm-checkouts-v1-${{ steps.cas-key.outputs.xcode }}-${{ hashFiles('apps/iphone/**/Package.resolved', 'packages/mobile-core/Package.resolved') }}
-          restore-keys: |
-            mobile-core-spm-checkouts-v1-${{ steps.cas-key.outputs.xcode }}-
-            mobile-core-spm-${{ steps.cas-key.outputs.xcode }}-
-      - id: rust-env
-        if: steps.prebuilt.outputs.cache-hit != 'true'
-        uses: ./.github/actions/rust-env
-        with:
-          cache_prefix: ios-release-macos-v1
-          lock_hash: ${{ steps.mobile-lock.outputs.hash }}
-          target: aarch64-apple-ios
       - name: App Store Connect key
         env:
           ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
@@ -473,32 +429,41 @@ jobs:
           mkdir -p "$(dirname "$ASC_KEY")" && chmod 700 "$(dirname "$ASC_KEY")"
           (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -D > "$ASC_KEY")
           grep -q 'BEGIN PRIVATE KEY' "$ASC_KEY" || { echo "::error::NOTARY_KEY_P8 isn't a base64 .p8 key"; exit 1; }
-      - name: Development certificate
+      - name: Start signing keychain and App Store Connect plan
         env:
           IOS_DEVELOPMENT_P12: ${{ secrets.IOS_DEVELOPMENT_P12 }}
           IOS_DEVELOPMENT_P12_PASSWORD: ${{ secrets.IOS_DEVELOPMENT_P12_PASSWORD }}
         run: |
           set -euo pipefail
           [ -n "$IOS_DEVELOPMENT_P12" ] && [ -n "$IOS_DEVELOPMENT_P12_PASSWORD" ] || { echo "::error::missing secrets IOS_DEVELOPMENT_P12 and IOS_DEVELOPMENT_P12_PASSWORD (apps/phone/ARCHITECTURE.md)"; exit 1; }
-          secrets="$(dirname "$ASC_KEY")"
-          keychain="$secrets/signing.keychain-db"
           password="$(openssl rand -hex 24)"
           echo "::add-mask::$password"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          (umask 077 && printf '%s' "$IOS_DEVELOPMENT_P12" | base64 -D > "$secrets/development.p12")
-          security import "$secrets/development.p12" -k "$keychain" -f pkcs12 -P "$IOS_DEVELOPMENT_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
-          rm -f "$secrets/development.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-          others="$(security list-keychains -d user | tr -d '"' | grep -v "^ *$keychain$" | xargs)"
-          read -r -a others_list <<<"$others"
-          security list-keychains -d user -s "$keychain" ${others_list[@]+"${others_list[@]}"}
-          security find-identity -v -p codesigning "$keychain" | grep 'Apple Development: ' >/dev/null \
-            || { echo "::error::the stored certificate isn't a valid Apple Development identity: $(security find-identity -v -p codesigning "$keychain" | tail -1)"; exit 1; }
-      - id: plan
-        name: Build number and certificate snapshot
-        run: |
+          cat > "$RUNNER_TEMP/ios-keychain.sh" <<'BASH'
+          set -euo pipefail
+          rc=0
+          {
+            secrets="$(dirname "$ASC_KEY")"
+            keychain="$secrets/signing.keychain-db"
+            trap 'rm -f "$secrets/development.p12"' EXIT
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+            (umask 077 && printf "%s" "$IOS_DEVELOPMENT_P12" | base64 -D > "$secrets/development.p12")
+            security import "$secrets/development.p12" -k "$keychain" -f pkcs12 -P "$IOS_DEVELOPMENT_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+            rm -f "$secrets/development.p12"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
+            others="$(security list-keychains -d user | tr -d '"' | grep -v "^ *$keychain$" | xargs)"
+            read -r -a others_list <<<"$others"
+            security list-keychains -d user -s "$keychain" ${others_list[@]+"${others_list[@]}"}
+            security find-identity -v -p codesigning "$keychain" | grep "Apple Development: " >/dev/null \
+              || { echo "::error::the stored certificate isn't a valid Apple Development identity: $(security find-identity -v -p codesigning "$keychain" | tail -1)"; exit 1; }
+          } >"$RUNNER_TEMP/ios-keychain.log" 2>&1 || rc=$?
+          printf "%s\n" "$rc" > "$RUNNER_TEMP/ios-keychain.rc.tmp"
+          mv "$RUNNER_TEMP/ios-keychain.rc.tmp" "$RUNNER_TEMP/ios-keychain.rc"
+          BASH
+          KEYCHAIN_PASSWORD="$password" nohup bash "$RUNNER_TEMP/ios-keychain.sh" </dev/null >/dev/null 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/ios-keychain.pid"
+          cat > "$RUNNER_TEMP/ios-asc-plan.sh" <<'BASH'
           set -euo pipefail
           cert_log="$RUNNER_TEMP/asc-certificates.log"
           build_log="$RUNNER_TEMP/asc-next-build.log"
@@ -516,12 +481,143 @@ jobs:
           if [ -n "$pid_build" ]; then
             wait "$pid_build" || rc_build=$?
           fi
-          cat "$cert_log"
-          if [ -s "$build_err" ]; then
-            cat "$build_err" >&2
-          fi
+          rc=0
           if [ "$rc_cert" != 0 ] || [ "$rc_build" != 0 ]; then
-            exit 1
+            rc=1
+          fi
+          printf "%s\n" "$rc" > "$RUNNER_TEMP/asc-plan.rc.tmp"
+          mv "$RUNNER_TEMP/asc-plan.rc.tmp" "$RUNNER_TEMP/asc-plan.rc"
+          BASH
+          nohup bash "$RUNNER_TEMP/ios-asc-plan.sh" </dev/null >/dev/null 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/asc-plan.pid"
+      - id: xcode
+        name: Read Xcode build version
+        run: |
+          bash scripts/ci/xcode-cache-build.sh
+          version_plist="$(dirname "$DEVELOPER_DIR")/version.plist"
+          if [ -r "$version_plist" ]; then
+            short="$(plutil -extract CFBundleShortVersionString raw "$version_plist" 2>/dev/null || true)"
+            build="$(plutil -extract ProductBuildVersion raw "$version_plist" 2>/dev/null || true)"
+            echo "Xcode ${short:-unknown} (${build:-unknown})"
+          fi
+      - id: mobile-lock
+        name: Compute mobile Cargo lock hash
+        run: |
+          set -euo pipefail
+          echo "hash=$(python3 -I scripts/ci/mobile-lock-hash.py --lock Cargo.lock --manifest Cargo.toml --toolchain rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - id: prebuilt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            packages/mobile-core/ArdiaMobileFFI.xcframework
+            packages/mobile-core/Sources/ArdiaMobile/ArdiaMobile.swift
+            packages/mobile-core/.inputs-hash
+          key: mobile-core-xcframework-ios-mobile-v1-${{ steps.mobile-lock.outputs.hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/lib/cargo-path.sh', 'scripts/mobile/build-core.sh', 'crates/ardia-mobile/**', 'crates/ardia-flight-recorder/**', 'crates/ardia-mobile-store/**', 'crates/ardia-mobile-sync/**', 'crates/ardia-mobile-ux/**', 'crates/ardia-browsing-core/**', 'crates/ardia-omnibox/**', 'crates/ardia-content-rules/**', 'crates/ardia-theme/**', 'crates/ardia-sync-merge/**', 'crates/ardia-sync-protocol/**', 'crates/ardia-uniffi-bindgen/**', 'packages/core-rs/Cargo.toml', 'packages/core-rs/crates/ardia-ffi/**', 'packages/core-rs/crates/ardia-import-ffi/**', 'packages/core-rs/crates/ardia-import-core/**', 'packages/core-rs/crates/ardia-sync-core/**', 'packages/core-rs/crates/ardia-crypto/**', 'packages/core/src/tlds.ts', 'packages/core/src/bangList.json') }}
+      - id: ubol-webkit
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/ubol-webkit
+          key: ubol-webkit-v1-${{ hashFiles('crates/ardia-app/resources/ubol-webkit.sh', 'crates/ardia-app/resources/ubol-webkit.py') }}
+      - id: cas-key
+        env:
+          PREBUILT_KEY: ${{ steps.prebuilt.outputs.cache-primary-key }}
+          XCODE_BUILD: ${{ steps.xcode.outputs.build }}
+        run: |
+          tree_oids=""
+          for p in apps/iphone/App apps/iphone/Ardia.xcodeproj apps/iphone/ArdiaRuntime apps/iphone/ArdiaUI apps/iphone/Config apps/iphone/Extensions packages/mobile-core; do
+            oid="$(git rev-parse --verify -q "HEAD:$p" 2>/dev/null || true)"
+            if [ -n "$oid" ]; then
+              tree_oids+="$p=$oid"$'\n'
+            fi
+          done
+          if [ -n "$tree_oids" ]; then
+            src_hash="$(printf '%s%s\n' "$tree_oids" "$PREBUILT_KEY" | shasum -a 256 | cut -c1-12)"
+          else
+            src_hash="${GITHUB_SHA:0:12}"
+          fi
+          {
+            echo "xcode=$XCODE_BUILD"
+            echo "xcode_prefix=xcode-cas-iphone-native-release-$XCODE_BUILD-"
+            echo "prefix=xcode-cas-iphone-native-release-$XCODE_BUILD-$(date -u +%G-W%V)-"
+            echo "src_hash=$src_hash"
+          } >> "$GITHUB_OUTPUT"
+      - id: cas
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/cas
+          key: ${{ steps.cas-key.outputs.prefix }}${{ steps.cas-key.outputs.src_hash }}
+          restore-keys: |
+            ${{ steps.cas-key.outputs.prefix }}
+            ${{ steps.cas-key.outputs.xcode_prefix }}
+      - id: spm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/spm
+          key: mobile-core-spm-checkouts-v1-${{ steps.cas-key.outputs.xcode }}-${{ hashFiles('apps/iphone/**/Package.resolved', 'packages/mobile-core/Package.resolved') }}
+          restore-keys: |
+            mobile-core-spm-checkouts-v1-${{ steps.cas-key.outputs.xcode }}-
+            mobile-core-spm-${{ steps.cas-key.outputs.xcode }}-
+      - id: rust-env
+        if: steps.prebuilt.outputs.cache-hit != 'true'
+        uses: ./.github/actions/rust-env
+        with:
+          cache_prefix: ios-release-macos-v1
+          lock_hash: ${{ steps.mobile-lock.outputs.hash }}
+          target: aarch64-apple-ios
+      - id: plan
+        name: Build number and certificate snapshot
+        run: |
+          set -euo pipefail
+          cert_log="$RUNNER_TEMP/asc-certificates.log"
+          build_log="$RUNNER_TEMP/asc-next-build.log"
+          build_err="$RUNNER_TEMP/asc-next-build.err"
+          if [ -f "$RUNNER_TEMP/ios-keychain.pid" ]; then
+            kpid="$(cat "$RUNNER_TEMP/ios-keychain.pid")"
+            for _ in $(seq 1 240); do
+              [ -f "$RUNNER_TEMP/ios-keychain.rc" ] && break
+              kill -0 "$kpid" 2>/dev/null || break
+              sleep 0.25
+            done
+            krc="$(cat "$RUNNER_TEMP/ios-keychain.rc" 2>/dev/null || echo 1)"
+            if [ "$krc" != 0 ]; then
+              cat "$RUNNER_TEMP/ios-keychain.log" 2>/dev/null || true
+              exit "$krc"
+            fi
+          fi
+          if [ -f "$RUNNER_TEMP/asc-plan.pid" ]; then
+            apid="$(cat "$RUNNER_TEMP/asc-plan.pid")"
+            for _ in $(seq 1 480); do
+              [ -f "$RUNNER_TEMP/asc-plan.rc" ] && break
+              kill -0 "$apid" 2>/dev/null || break
+              sleep 0.25
+            done
+            rc_plan="$(cat "$RUNNER_TEMP/asc-plan.rc" 2>/dev/null || echo 1)"
+            cat "$cert_log" 2>/dev/null || true
+            if [ -s "$build_err" ]; then
+              cat "$build_err" >&2
+            fi
+            [ "$rc_plan" = 0 ] || exit "$rc_plan"
+          else
+            node apps/iphone/scripts/asc.mjs certificates --save "$(dirname "$ASC_KEY")/certificates.json" >"$cert_log" 2>&1 &
+            pid_cert=$!
+            pid_build=""
+            if [ -z "$BUILD_INPUT" ]; then
+              node apps/iphone/scripts/asc.mjs next-build >"$build_log" 2>"$build_err" &
+              pid_build=$!
+            fi
+            rc_cert=0
+            wait "$pid_cert" || rc_cert=$?
+            rc_build=0
+            if [ -n "$pid_build" ]; then
+              wait "$pid_build" || rc_build=$?
+            fi
+            cat "$cert_log"
+            if [ -s "$build_err" ]; then
+              cat "$build_err" >&2
+            fi
+            if [ "$rc_cert" != 0 ] || [ "$rc_build" != 0 ]; then
+              exit 1
+            fi
           fi
           build="$BUILD_INPUT"
           [ -n "$build" ] || build="$(cat "$build_log")"
@@ -541,6 +637,7 @@ jobs:
         env:
           BUILD: ${{ steps.plan.outputs.build }}
           ARDIA_MOBILE_PREBUILT: ${{ steps.prebuilt.outputs.cache-hit == 'true' && '1' || '0' }}
+          UBOL_VENDOR_DIR: ${{ github.workspace }}/.ci/ubol-webkit
         run: |
           set -euo pipefail
           args=("$BUILD" --out "$OUT")
@@ -568,7 +665,26 @@ jobs:
             packages/mobile-core/Sources/ArdiaMobile/ArdiaMobile.swift
             packages/mobile-core/.inputs-hash
           key: ${{ steps.prebuilt.outputs.cache-primary-key }}
+      - id: ubol-webkit-ready
+        if: ${{ github.ref == 'refs/heads/main' && steps.ubol-webkit.outputs.cache-hit != 'true' }}
+        run: |
+          if [ -s .ci/ubol-webkit/.version ] && [ -s .ci/ubol-webkit/rules/rulesets.json ]; then
+            rm -f .ci/ubol-webkit/*.zip .ci/ubol-webkit/.lock
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Compress macOS caches with fast zstd
+        if: ${{ steps.cas.outputs.cache-hit != 'true' || steps.spm.outputs.cache-hit != 'true' || steps.ubol-webkit-ready.outputs.ready == 'true' }}
+        run: |
+          if command -v zstd >/dev/null 2>&1; then
+            bin="$RUNNER_TEMP/ios-release-zstd"
+            mkdir -p "$bin"
+            printf '%s\n' '#!/bin/bash' 'exec zstd -T0 -1 "$@"' > "$bin/zstdmt"
+            chmod +x "$bin/zstdmt"
+            echo "$bin" >> "$GITHUB_PATH"
+          fi
       - if: ${{ steps.cas.outputs.cache-hit != 'true' }}
+        env:
+          ZSTD_CLEVEL: "1"
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .ci/cas
@@ -578,6 +694,14 @@ jobs:
         with:
           path: .ci/spm
           key: ${{ steps.spm.outputs.cache-primary-key }}
+      - if: ${{ github.ref == 'refs/heads/main' && steps.ubol-webkit-ready.outputs.ready == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/ubol-webkit
+          key: ${{ steps.ubol-webkit.outputs.cache-primary-key }}
+      - name: Restore default compression
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ios-release-zstd/zstdmt"
       - if: ${{ inputs.app == 'native' && steps.prebuilt.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/rust-cache-save
         with:
@@ -588,12 +712,21 @@ jobs:
       - if: always()
         name: No certificate was made
         run: |
+          if [ -f "$RUNNER_TEMP/asc-plan.pid" ] && [ ! -f "$RUNNER_TEMP/asc-plan.rc" ]; then
+            exit 0
+          fi
           snapshot="$(dirname "$ASC_KEY")/certificates.json"
           [ ! -f "$snapshot" ] || node apps/iphone/scripts/asc.mjs certificates --new-since "$snapshot" \
             || echo "::error::this run made a development certificate instead of signing with the stored one; it is still on the team"
       - if: always()
         name: Remove the key
         run: |
+          for pidfile in "$RUNNER_TEMP/ios-keychain.pid" "$RUNNER_TEMP/asc-plan.pid"; do
+            if [ -f "$pidfile" ]; then
+              pid="$(cat "$pidfile" 2>/dev/null || true)"
+              [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+            fi
+          done
           keychain="$(dirname "$ASC_KEY")/signing.keychain-db"
           if [ -f "$keychain" ]; then security delete-keychain "$keychain" || true; fi
           rm -rf "$(dirname "$ASC_KEY")"

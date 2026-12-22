@@ -14,11 +14,11 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def tracked_entries(commit):
+def tracked_entries(commit, paths=()):
     if git("rev-parse", "HEAD").decode().strip() != commit:
         raise ValueError("the checkout does not match the requested commit")
-    git("diff", "--quiet", "HEAD", "--")
-    for entry in git("ls-tree", "-r", "-t", "-z", "HEAD").split(b"\0"):
+    git("diff", "--quiet", "HEAD", "--", *paths)
+    for entry in git("ls-tree", "-r", "-t", "-z", "HEAD", "--", *paths).split(b"\0"):
         if not entry:
             continue
         metadata, path = entry.split(b"\t", 1)
@@ -182,11 +182,11 @@ def holds_artifacts(target_dir):
     return target_dir.is_dir() and any(target_dir.iterdir())
 
 
-def restore_times(commit, cached):
+def restore_times(commit, cached, paths=()):
     supports_symlinks = os.utime in os.supports_follow_symlinks
     count = 0
     missing_dir = None
-    for path, identity in tracked_entries(commit):
+    for path, identity in tracked_entries(commit, paths):
         if missing_dir is not None:
             if path.startswith(missing_dir):
                 continue
@@ -213,10 +213,10 @@ def restore_times(commit, cached):
     return count
 
 
-def record_entries(commit, skipped=()):
+def record_entries(commit, skipped=(), paths=()):
     recorded = {}
     missing_dir = None
-    for path, identity in tracked_entries(commit):
+    for path, identity in tracked_entries(commit, paths):
         if missing_dir is not None:
             if path.startswith(missing_dir):
                 continue
@@ -238,13 +238,15 @@ def main():
     parser.add_argument("commit")
     parser.add_argument("receipt", type=Path, nargs="+")
     parser.add_argument("--crates", default="")
+    parser.add_argument("--paths", default="")
     args = parser.parse_args()
+    paths = [path.strip() for path in args.paths.split(",") if path.strip()]
     if args.command == "restore":
         present = [receipt for receipt in args.receipt if receipt.is_file()]
         stale = [receipt for receipt in args.receipt if not receipt.is_file() and holds_artifacts(receipt.parent)]
         if present and not stale:
             agreed = agreed_times([json.loads(receipt.read_text()) for receipt in present])
-            count = restore_times(args.commit, agreed)
+            count = restore_times(args.commit, agreed, paths)
             empty = [str(receipt.parent) for receipt in args.receipt if receipt not in present]
             beside = f"; {', '.join(empty)} holds no artifacts, so it builds from scratch" if empty else ""
             print(f"Restored timestamps for {count} unchanged paths{beside}")
@@ -257,7 +259,7 @@ def main():
         args.receipt = args.receipt[0]
         crates = [name for name in args.crates.split(",") if name]
         skipped = skipped_package_dirs(workspace_metadata(), Path.cwd(), crates) if crates else []
-        recorded = record_entries(args.commit, skipped)
+        recorded = record_entries(args.commit, skipped, paths)
         if skipped:
             print(f"Recorded no timestamps for packages this build skipped: {', '.join(skipped)}")
         args.receipt.write_text(json.dumps(recorded, separators=(",", ":")))

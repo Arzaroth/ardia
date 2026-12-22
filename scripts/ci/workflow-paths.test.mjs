@@ -4361,8 +4361,10 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   const simStep = xcSteps[simTestIdx];
   assert.equal(simStep.env.RUN_ARDIA_UI_TESTS, "${{ needs.changes.outputs.ardia_ui }}");
   assert.equal(simStep.env.RUN_MOBILE_CORE_TESTS, "${{ needs.changes.outputs.mobile_core_changed }}");
+  assert.equal(simStep.env.RUN_ARDIA_RUNTIME_TESTS, "${{ needs.changes.outputs.ardia_runtime }}");
+  assert.equal(simStep.env.UBOL_VENDOR_DIR, "${{ github.workspace }}/.ci/ubol-webkit");
   assert.ok(simStep.run.includes("swift test --disable-index-store"));
-  assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=2048/g) ?? []).length, 3);
+  assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=768/g) ?? []).length, 3);
   assert.ok(repoFile("apps/iphone/scripts/release-ios").includes("COMPILATION_CACHE_LIMIT_SIZE=2048"));
   const cargoToml = repoFile("Cargo.toml");
   assert.match(cargoToml, /\[profile\.mobile-ci\]\ninherits = "release"\nopt-level = 0\nlto = false\ncodegen-units = 64\ndebug = 0\npanic = "unwind"\n\n\[profile\.mobile-ci\.package\."\*"]\nopt-level = 1/);
@@ -4967,25 +4969,29 @@ test("ios-release exports the signed IPA on 6-vCPU Blacksmith, uploads on free m
 });
 
 test("mobile-core cas-key produces weekly prefix and zero-padded 4-hour UTC window", (t) => {
-  const casKey = YAML.parse(workflow("mobile-core.yml")).jobs.xcframework.steps.find((step) => step.id === "cas-key");
+  const xcSteps = YAML.parse(workflow("mobile-core.yml")).jobs.xcframework.steps;
+  const xcodeStep = xcSteps.find((step) => step.id === "xcode");
+  assert.equal(xcodeStep.run.trim(), "bash scripts/ci/xcode-cache-build.sh");
+  const casKey = xcSteps.find((step) => step.id === "cas-key");
+  assert.equal(casKey.env.XCODE_BUILD, "${{ steps.xcode.outputs.build }}");
   const dir = mkdtempSync(join(tmpdir(), "mobile-cas-key-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const runCase = (stamp) => {
     const out = join(dir, `out-${stamp.replace(/\s+/g, "_")}`);
     writeFileSync(out, "");
     const stub = [
-      'xcodebuild() { printf "Xcode 27.1\\nBuild version 27B123\\n"; }',
       `date() { echo "${stamp}"; }`,
       'git() { echo "abcdef0123456789"; }',
     ].join("\n");
     const res = spawnSync("bash", ["--norc", "-c", `${stub}\n${casKey.run}`], {
       encoding: "utf8",
-      env: { PATH: process.env.PATH, GITHUB_OUTPUT: out, GITHUB_SHA: "0000000000000000" },
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: out, GITHUB_SHA: "0000000000000000", XCODE_BUILD: "27B123" },
     });
     assert.equal(res.status, 0, res.stdout + res.stderr);
     return Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").map((line) => line.split("=")));
   };
   const morning = runCase("2026-W52 20261221 03");
+  assert.equal(morning.xcode_prefix, "xcode-cas-mobile-core-27B123-");
   assert.equal(morning.prefix, "xcode-cas-mobile-core-27B123-2026-W52-");
   assert.equal(morning.window, "20261221-00");
   assert.equal(morning.ardia_ui_hash, "abcdef012345");
@@ -4993,6 +4999,263 @@ test("mobile-core cas-key produces weekly prefix and zero-padded 4-hour UTC wind
   assert.equal(midday.window, "20261221-08");
   const night = runCase("2026-W52 20261221 23");
   assert.equal(night.window, "20261221-20");
+});
+
+test("mobile-core and ios-release avoid core-rs prebuilt poisoning, cache ubol-webkit, lazily check out Rust, and overlap release setup", (t) => {
+  const mobileText = workflow("mobile-core.yml");
+  const iosText = workflow("ios-release.yml");
+  assert.doesNotMatch(mobileText, /'packages\/core-rs\/\*\*'/);
+  assert.doesNotMatch(iosText, /'packages\/core-rs\/\*\*'/);
+  assert.doesNotMatch(mobileText, /xcodebuild -version/);
+  assert.doesNotMatch(iosText, /xcodebuild -version/);
+
+  const mobile = YAML.parse(mobileText);
+  const ios = YAML.parse(iosText);
+  const mobileCoreRs = [
+    "packages/core-rs/Cargo.toml",
+    "packages/core-rs/crates/ardia-ffi",
+    "packages/core-rs/crates/ardia-import-ffi",
+    "packages/core-rs/crates/ardia-import-core",
+    "packages/core-rs/crates/ardia-sync-core",
+    "packages/core-rs/crates/ardia-crypto",
+  ];
+  const androidKey = mobile.jobs.android.steps.find((step) => step.id === "prebuilt").with.key;
+  const iosPrebuiltKey = ios.jobs.release.steps.find((step) => step.id === "prebuilt").with.key;
+  for (const key of [androidKey, iosPrebuiltKey]) {
+    for (const entry of mobileCoreRs) {
+      const needle = entry.endsWith(".toml") ? `'${entry}'` : `'${entry}/**'`;
+      assert.ok(key.includes(needle), `${needle} is hashed in ${key}`);
+    }
+  }
+
+  const rustInputsStep = mobile.jobs.changes.steps.find((step) => step.id === "rust-inputs");
+  assert.ok(rustInputsStep);
+  assert.equal(mobile.jobs.changes.outputs.mobile_rust_hash, "${{ steps.rust-inputs.outputs.hash }}");
+  const xcSteps = mobile.jobs.xcframework.steps;
+  const xcPrebuilt = xcSteps.find((step) => step.id === "prebuilt");
+  assert.equal(
+    xcPrebuilt.with.key,
+    "mobile-core-xcframework-sim-mobile-ci-v1-${{ needs.changes.outputs.mobile_lock_hash }}-${{ needs.changes.outputs.mobile_rust_hash }}",
+  );
+  const xcCheckout = xcSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  assert.equal(xcCheckout["sparse-checkout-cone-mode"], false);
+  const xcSelected = sparseSelection(t, () => xcCheckout);
+  const hitFiles = [
+    ".github/actions/tune-runner/action.yml",
+    "apps/iphone/Ardia.xcodeproj/project.pbxproj",
+    "crates/ardia-app/resources/ubol-webkit.sh",
+    "crates/ardia-app/resources/ubol-webkit.py",
+    "crates/ardia-ui/assets/site-icons/github.png",
+    "packages/mobile-core/Package.swift",
+    "packages/phone/research-addresses.json",
+    "scripts/ci/xcode-cache-build.sh",
+    "scripts/lib/cargo-path.sh",
+    "scripts/mobile/build-core.sh",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+  ];
+  const missOnlyFiles = [
+    "crates/ardia-mobile/src/lib.rs",
+    "crates/ardia-app/src/main.rs",
+    "packages/core-rs/crates/ardia-ffi/src/lib.rs",
+    "packages/core/src/tlds.ts",
+    "third_party/gpui/gpui/src/lib.rs",
+  ];
+  assert.deepEqual(xcSelected("xc-hit", [...hitFiles, ...missOnlyFiles]), hitFiles);
+  const lazyRustIdx = xcSteps.findIndex((step) => step.name === "Check out Rust sources on prebuilt miss");
+  const xcEnvIdx = xcSteps.findIndex((step) => step.id === "env");
+  assert.ok(lazyRustIdx > xcSteps.indexOf(xcPrebuilt) && lazyRustIdx < xcEnvIdx);
+  assert.equal(xcSteps[lazyRustIdx].if, "steps.prebuilt.outputs.cache-hit != 'true'");
+  assert.match(xcSteps[lazyRustIdx].run, /sparse-checkout add \/crates\/ \/packages\/core\/ \/packages\/core-rs\/ \/third_party\//);
+
+  const dir = mkdtempSync(join(tmpdir(), "mobile-rust-inputs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => {
+    const res = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@e", ...args], { cwd: dir, encoding: "utf8" });
+    assert.equal(res.status, 0, `${args.join(" ")}: ${res.stdout}${res.stderr}`);
+    return res.stdout.trim();
+  };
+  const trackedPaths = [
+    "rust-toolchain.toml",
+    "scripts/mobile/build-core.sh",
+    "scripts/lib/cargo-path.sh",
+    "crates/ardia-mobile/lib.rs",
+    "crates/ardia-flight-recorder/lib.rs",
+    "crates/ardia-mobile-store/lib.rs",
+    "crates/ardia-mobile-sync/lib.rs",
+    "crates/ardia-mobile-ux/lib.rs",
+    "crates/ardia-browsing-core/lib.rs",
+    "crates/ardia-omnibox/lib.rs",
+    "crates/ardia-content-rules/lib.rs",
+    "crates/ardia-theme/lib.rs",
+    "crates/ardia-sync-merge/lib.rs",
+    "crates/ardia-sync-protocol/lib.rs",
+    "crates/ardia-uniffi-bindgen/lib.rs",
+    "packages/core-rs/Cargo.toml",
+    "packages/core-rs/crates/ardia-ffi/lib.rs",
+    "packages/core-rs/crates/ardia-import-ffi/lib.rs",
+    "packages/core-rs/crates/ardia-import-core/lib.rs",
+    "packages/core-rs/crates/ardia-sync-core/lib.rs",
+    "packages/core-rs/crates/ardia-crypto/lib.rs",
+    "packages/core-rs/crates/ardia-update-core/lib.rs",
+    "packages/core/src/tlds.ts",
+    "packages/core/src/bangList.json",
+  ];
+  for (const rel of trackedPaths) {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), `init:${rel}\n`);
+  }
+  git("init", "-b", "main");
+  git("add", ".");
+  git("commit", "-m", "init");
+  const evalRustInputs = () => {
+    const out = join(dir, "out");
+    writeFileSync(out, "");
+    const res = spawnSync("bash", ["--norc", "-c", rustInputsStep.run], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, GITHUB_OUTPUT: out } });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    return readFileSync(out, "utf8").trim().split("=")[1];
+  };
+  const h0 = evalRustInputs();
+  assert.match(h0, /^[0-9a-f]{64}$/);
+  writeFileSync(join(dir, "packages/core-rs/crates/ardia-update-core/lib.rs"), "desktop-only-edit\n");
+  git("commit", "-am", "desktop core-rs edit");
+  assert.equal(evalRustInputs(), h0, "desktop core-rs edit does not poison mobile_rust_hash");
+  writeFileSync(join(dir, "packages/core-rs/crates/ardia-ffi/lib.rs"), "mobile-ffi-edit\n");
+  git("commit", "-am", "mobile core-rs edit");
+  assert.notEqual(evalRustInputs(), h0, "mobile core-rs edit invalidates mobile_rust_hash");
+
+  const expectedUbolKey = "ubol-webkit-v1-${{ hashFiles('crates/ardia-app/resources/ubol-webkit.sh', 'crates/ardia-app/resources/ubol-webkit.py') }}";
+  for (const [label, steps] of [["mobile-core.yml", xcSteps], ["ios-release.yml", ios.jobs.release.steps]]) {
+    const ubolRestore = steps.find((step) => step.id === "ubol-webkit");
+    assert.equal(ubolRestore.with.path, ".ci/ubol-webkit", label);
+    assert.equal(ubolRestore.with.key, expectedUbolKey, label);
+    const ubolReady = steps.find((step) => step.id === "ubol-webkit-ready");
+    assert.match(ubolReady.if, /github\.ref == 'refs\/heads\/main'/, label);
+    assert.match(ubolReady.run, /rm -f \.ci\/ubol-webkit\/\*\.zip/, label);
+    const ubolSave = steps.find((step) => step.uses?.startsWith("actions/cache/save@") && step.with.path === ".ci/ubol-webkit");
+    assert.equal(ubolSave.with.key, "${{ steps.ubol-webkit.outputs.cache-primary-key }}", label);
+    assert.match(ubolSave.if, /steps\.ubol-webkit-ready\.outputs\.ready == 'true'/, label);
+    const casRestore = steps.find((step) => step.id === "cas");
+    assert.ok(casRestore.with["restore-keys"].includes("${{ steps.cas-key.outputs.xcode_prefix }}"), `${label} has cross-week CAS fallback`);
+    const casSave = steps.find((step) => step.uses?.startsWith("actions/cache/save@") && step.with.path === ".ci/cas");
+    assert.equal(casSave.env.ZSTD_CLEVEL, "1", label);
+    const zstdStep = steps.find((step) => step.name === "Compress macOS caches with fast zstd");
+    assert.ok(zstdStep && steps.indexOf(zstdStep) < steps.indexOf(casSave), label);
+    assert.match(zstdStep.run, /zstd -T0 -1/);
+    const restoreZstd = steps.find((step) => step.name === "Restore default compression");
+    assert.equal(restoreZstd.if, "always()", label);
+    assert.ok(steps.indexOf(restoreZstd) > steps.indexOf(ubolSave), label);
+  }
+
+  const relSteps = ios.jobs.release.steps;
+  const nodeProbeIdx = relSteps.findIndex((step) => step.id === "node");
+  const setupNodeIdx = relSteps.findIndex((step) => step.uses?.startsWith("actions/setup-node@"));
+  assert.ok(nodeProbeIdx >= 0 && setupNodeIdx === nodeProbeIdx + 1);
+  assert.equal(relSteps[setupNodeIdx].if, "steps.node.outputs.ready != 'true'");
+  const startOverlapIdx = relSteps.findIndex((step) => step.name === "Start signing keychain and App Store Connect plan");
+  const casRestoreIdx = relSteps.findIndex((step) => step.id === "cas");
+  const planIdx = relSteps.findIndex((step) => step.id === "plan");
+  assert.ok(startOverlapIdx > setupNodeIdx && startOverlapIdx < casRestoreIdx && casRestoreIdx < planIdx);
+  const archiveStep = relSteps.find((step) => step.run?.includes("apps/iphone/scripts/release-ios"));
+  assert.equal(archiveStep.env.UBOL_VENDOR_DIR, "${{ github.workspace }}/.ci/ubol-webkit");
+});
+
+test("mobile-core scopes ArdiaRuntime Simulator tests to its Package.swift dependency closure and saturates all 6 cores", (t) => {
+  const mobileText = workflow("mobile-core.yml");
+  const doc = YAML.parse(mobileText);
+  const filters = changeFilters(mobileText);
+  const runtimePkg = repoFile("apps/iphone/ArdiaRuntime/Package.swift");
+  const uiPkg = repoFile("apps/iphone/ArdiaUI/Package.swift");
+  const directUi = [...(runtimePkg.match(/let ui = \[([^\]]+)\]/)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(directUi.length >= 6);
+  const featureDeps = new Map();
+  for (const match of uiPkg.matchAll(/"(Ardia\w+)":\s*\[([^\]]+)\]/g)) {
+    featureDeps.set(match[1], [...match[2].matchAll(/"(Ardia\w+)"/g)].map((m) => m[1]));
+  }
+  const closure = new Set(["ArdiaDesign", "ArdiaShell"]);
+  const stack = [...directUi];
+  while (stack.length) {
+    const mod = stack.pop();
+    if (closure.has(mod)) continue;
+    closure.add(mod);
+    for (const dep of featureDeps.get(mod) ?? []) stack.push(dep);
+  }
+  for (const mod of closure) {
+    assert.ok(matched(filters.ardia_runtime, `apps/iphone/ArdiaUI/Sources/${mod}/File.swift`), `${mod} triggers ardia_runtime`);
+  }
+  for (const skipped of [
+    "apps/iphone/App/ArdiaApp.swift",
+    "apps/iphone/Extensions/Share/ShareViewController.swift",
+    "apps/iphone/Config/Ardia-Info.plist",
+    "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/TokensTests.swift",
+    "apps/iphone/ArdiaUI/Sources/ArdiaSearch/Search.swift",
+    "apps/iphone/ArdiaUI/Sources/ArdiaBrowsing/Browser.swift",
+    "apps/iphone/ArdiaUI/Sources/ArdiaStart/Start.swift",
+  ]) {
+    assert.ok(!matched(filters.ardia_runtime, skipped), `${skipped} skips ardia_runtime`);
+  }
+
+  const xcSteps = doc.jobs.xcframework.steps;
+  const preboot = xcSteps.find((step) => step.name === "Pre-boot iOS Simulator");
+  assert.equal(preboot.if, "needs.changes.outputs.mobile_core_changed == 'true' || needs.changes.outputs.ardia_runtime == 'true'");
+  const restoreTimes = xcSteps.find((step) => step.name === "Restore ArdiaUI source timestamps");
+  assert.ok(restoreTimes.run.includes("--paths apps/iphone/ArdiaUI"));
+  const recordTimes = xcSteps.find((step) => step.name === "Prune ArdiaUI cache and record source timestamps");
+  assert.ok(recordTimes.run.includes("--paths apps/iphone/ArdiaUI"));
+
+  const simStep = xcSteps.find((step) => step.name === "Simulator tests, iPhone UI tests, and app build");
+  const runMode = (env) => {
+    const dir = mkdtempSync(join(tmpdir(), "mobile-sim-mode-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, ".ci/spm/checkouts"), { recursive: true });
+    mkdirSync(join(dir, "packages/mobile-core"), { recursive: true });
+    mkdirSync(join(dir, "apps/iphone/ArdiaRuntime"), { recursive: true });
+    mkdirSync(join(dir, "tmp"), { recursive: true });
+    const calls = join(dir, "calls.log");
+    writeFileSync(calls, "");
+    const stubs = [
+      'sysctl() { echo 6; }',
+      `xcodebuild() { printf 'xcodebuild %s\\n' "$*" >> "${calls}"; }`,
+      `swift() { printf 'swift %s\\n' "$*" >> "${calls}"; }`,
+    ].join("\n");
+    const res = spawnSync("bash", ["--norc", "-c", `${stubs}\n${simStep.run}`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        SCRATCH: join(dir, ".ci"),
+        RUNNER_TEMP: join(dir, "tmp"),
+        SIM_DEVICE: "SIM-UDID",
+        SPM_CACHE_HIT: "1",
+        ...env,
+      },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    return {
+      lines: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean),
+      hasSpmRuntime: existsSync(join(dir, "tmp/spm-runtime")),
+    };
+  };
+
+  const appOnly = runMode({ RUN_MOBILE_CORE_TESTS: "false", RUN_ARDIA_RUNTIME_TESTS: "false", RUN_ARDIA_UI_TESTS: "false" });
+  assert.equal(appOnly.hasSpmRuntime, false);
+  assert.equal(appOnly.lines.length, 1);
+  assert.match(appOnly.lines[0], /-scheme Ardia\b.*-jobs 6\b/);
+
+  const uiAndApp = runMode({ RUN_MOBILE_CORE_TESTS: "false", RUN_ARDIA_RUNTIME_TESTS: "false", RUN_ARDIA_UI_TESTS: "true" });
+  assert.equal(uiAndApp.hasSpmRuntime, false);
+  assert.equal(uiAndApp.lines.length, 2);
+  assert.ok(uiAndApp.lines.some((line) => /^swift test .*-j 3\b/.test(line)));
+  assert.ok(uiAndApp.lines.some((line) => /-scheme Ardia\b.*-jobs 3\b/.test(line)));
+
+  const full = runMode({ RUN_MOBILE_CORE_TESTS: "true", RUN_ARDIA_RUNTIME_TESTS: "true", RUN_ARDIA_UI_TESTS: "true" });
+  assert.equal(full.hasSpmRuntime, true);
+  assert.equal(full.lines.length, 4);
+  assert.ok(full.lines.some((line) => /-scheme ArdiaMobileCore\b.*-jobs 3\b/.test(line)));
+  assert.ok(full.lines.some((line) => /-scheme ArdiaRuntime\b.*-jobs 3\b/.test(line)));
+  assert.ok(full.lines.some((line) => /^swift test .*-j 3\b/.test(line)));
+  assert.ok(full.lines.some((line) => /-scheme Ardia\b.*-jobs 3\b/.test(line)));
 });
 
 test("engine-series.yml uses blobless sparse checkout, main-only cache save, and gates checker tests on PRs", (t) => {
