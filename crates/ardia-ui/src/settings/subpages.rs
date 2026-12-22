@@ -2136,12 +2136,12 @@ fn save_sheet(
             let name_index = if number_field { 1 } else { 0 };
             let name = field_text(view, name_index, cx);
             let holds_a_card_number = name.chars().filter(char::is_ascii_digit).count() >= 12;
+            if let Some(Sheet::Card { error, .. }) = view.sub.sheet.as_mut() {
+                *error = holds_a_card_number
+                    .then(|| crate::i18n::t("The name can't contain a card number.").to_owned());
+            }
+            cx.notify();
             if holds_a_card_number {
-                if let Some(Sheet::Card { error, .. }) = view.sub.sheet.as_mut() {
-                    *error =
-                        Some(crate::i18n::t("The name can't contain a card number.").to_owned());
-                }
-                cx.notify();
                 return;
             }
             let card = data::card_input(saved.as_ref().map(|s| s.id.as_str()), &name, month, year);

@@ -960,6 +960,20 @@ fn a_refused_card_name_is_announced(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn saving_a_card_again_clears_the_message_until_the_answer(cx: &mut TestAppContext) {
+    let (host, handle) = saved_cards(cx);
+    let failed = |cx: &mut TestAppContext| open_card(cx, handle).expect("the card editor").1;
+    host.hold_settings();
+    for _ in 0..2 {
+        send(cx, handle, "settings:sub:sheetSave");
+        assert!(!failed(cx), "the same message is announced again later");
+        host.answer_held_settings(0, Err("refused".to_owned()));
+        cx.run_until_parked();
+        assert!(failed(cx));
+    }
+}
+
+#[gpui::test]
 fn a_late_answer_never_touches_another_card_editor(cx: &mut TestAppContext) {
     for command in ["sheetSave", "cardReveal", "autofillDelete"] {
         for answer in [
