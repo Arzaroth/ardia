@@ -300,11 +300,11 @@ fn a_note_whose_file_cannot_be_deleted_is_emptied_so_it_is_never_sent() {
     run.hang();
     run.report();
     run.end();
-    ardia_fs::fs_modes::set_mode(run.dir.path(), 0o500).unwrap();
-    run.report();
-    ardia_fs::fs_modes::set_mode(run.dir.path(), 0o700).unwrap();
+    let path = run.path();
+    links::while_undeletable(&path, || run.report());
+    let left = std::fs::metadata(&path).expect("the delete really failed");
+    assert_eq!(left.len(), 0, "the note is empty");
     assert_eq!(run.take_sent().len(), 1);
-    assert_eq!(on_disk(), None);
     run.launch();
     assert!(run.take_sent().is_empty());
 }
