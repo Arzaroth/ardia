@@ -1,5 +1,3 @@
-use crate::page::OWN_NAVIGATIONS_HELD;
-
 pub const WEBKIT_ERROR_DOMAIN: &str = "WebKitErrorDomain";
 pub const RESTRICTED_PORT: i64 = 103;
 
@@ -51,9 +49,6 @@ impl<N: std::ops::Deref> PendingBlockPages<N> {
     }
 
     pub fn sent(&mut self, navigation: N, url: &str, kind: BlockPage) {
-        if self.pages.len() >= OWN_NAVIGATIONS_HELD {
-            self.pages.remove(0);
-        }
         self.pages.push(Pending {
             navigation,
             url: url.to_owned(),
@@ -72,6 +67,14 @@ impl<N: std::ops::Deref> PendingBlockPages<N> {
     pub fn allows(&mut self, navigation: Option<*const N::Target>, url: &str) -> bool {
         let allowed = self.matches(navigation, url);
         self.fallback_available = false;
+        if let Some(id) = navigation
+            && let Some(index) = self
+                .pages
+                .iter()
+                .position(|p| std::ptr::eq(&*p.navigation, id))
+        {
+            self.pages.drain(..index);
+        }
         allowed
     }
 
@@ -173,6 +176,9 @@ mod tests {
                             url
                         };
                         assert_eq!(pages.allows(Some(&ids[id]), target), live[id].is_some());
+                        if live[id].is_some() {
+                            live[..id].fill(None);
+                        }
                     }
                     Commit(id) => {
                         let strict_url = pages.committed_strict_url(Some(&ids[id]));
@@ -209,16 +215,32 @@ mod tests {
             }
         }
 
-        let burst = [0u8; OWN_NAVIGATIONS_HELD * 2];
-        let mut pages = PendingBlockPages::default();
-        for (index, id) in burst.iter().enumerate() {
-            pages.sent(id, url, RestrictedPort);
-            for (sent, other) in burst[..=index].iter().enumerate() {
-                assert_eq!(
-                    pages.matches(Some(other), url),
-                    index - sent < OWN_NAVIGATIONS_HELD
-                );
+        for burst in [1, 8, 9, 20, 64] {
+            let loads = [0u8; 256];
+            let mut pages = PendingBlockPages::default();
+            let mut decisions = std::collections::VecDeque::new();
+            let mut next = 0;
+            for _ in 0..burst {
+                pages.sent(&loads[next], url, RestrictedPort);
+                decisions.push_back(next);
+                next += 1;
             }
+            let mut allowed = 0;
+            while let Some(load) = decisions.pop_front() {
+                if pages.allows(Some(&loads[load]), url) {
+                    allowed += 1;
+                } else {
+                    assert!(next < loads.len(), "burst {burst} never settles");
+                    pages.sent(&loads[next], url, RestrictedPort);
+                    decisions.push_back(next);
+                    next += 1;
+                }
+            }
+            assert_eq!(allowed, burst, "burst {burst}");
+            assert_eq!(next, burst, "burst {burst}");
+            assert!(pages.matches(Some(&loads[burst - 1]), url));
+            assert_eq!(pages.committed_strict_url(Some(&loads[burst - 1])), None);
+            assert!(pages.is_empty());
         }
 
         let mut pages = PendingBlockPages::default();

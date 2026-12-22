@@ -1,7 +1,5 @@
 use std::cell::Cell;
 
-use super::OWN_NAVIGATIONS_HELD;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedHistory {
     pub state: Vec<u8>,
@@ -142,6 +140,8 @@ pub fn parks_until_adopted(url: &str, bound: bool) -> bool {
 pub fn same_request(sent: &str, asked: &str) -> bool {
     sent.trim_end_matches('/') == asked.trim_end_matches('/')
 }
+
+pub const OWN_NAVIGATIONS_HELD: usize = 8;
 
 #[derive(Debug)]
 pub struct OwnNavigations<T> {

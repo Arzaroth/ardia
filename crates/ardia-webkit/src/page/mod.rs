@@ -91,7 +91,6 @@ pub type Pictured = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 pub const FALLBACK_SAFARI_VERSION: &str = "18.6";
 pub const EVALUATE_TIMEOUT_MS: u32 = 3000;
 pub const FIND_MAX_COUNT: usize = 10_000;
-pub(crate) const OWN_NAVIGATIONS_HELD: usize = 8;
 
 pub fn store_identifier(scope: &str, profile: &str) -> [u8; 16] {
     let digest = Sha256::digest(format!("ardia.webkit|{scope}|{profile}").as_bytes());
