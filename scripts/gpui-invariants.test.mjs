@@ -2038,22 +2038,23 @@ const objectNames = (code, from) => {
   return names;
 };
 
-const sentServiceArguments = (code) => Array.from(code.matchAll(/"(ac_\w+)",\s*(json!\(\{|args\b)/g), (found) => {
-  const inline = found[2] !== "args";
+const sentServiceArguments = (code) => Array.from(code.matchAll(/"(ac_\w+)",\s*(?:&\w+,\s*)?(&?json!\(\{|args\b)/g), (found) => {
+  if (found[2] !== "args") return { service: found[1], names: objectNames(code, found.index + found[0].length - 1) };
   const start = code.lastIndexOf("fn ", found.index);
   const before = code.slice(start, found.index);
-  const object = inline ? found.index : start + before.lastIndexOf("json!({");
-  if (!inline && object < start) return null;
-  const later = inline ? [] : Array.from(before.matchAll(/\bargs\["(\w+)"\]\s*=/g), (set) => set[1]);
-  return { service: found[1], names: [...objectNames(code, object), ...later] };
+  const setting = Array.from(before.matchAll(/\blet (?:mut )?args\b[^;]*;/g)).at(-1);
+  if (!setting?.[0].includes("json!({")) return null;
+  const names = Array.from(setting[0].matchAll(/json!\(\{/g), (object) => objectNames(setting[0], object.index));
+  const later = Array.from(before.matchAll(/\bargs\["(\w+)"\]\s*=/g), (set) => set[1]);
+  return { service: found[1], names: [...new Set([...names.flat(), ...later])] };
 }).filter(Boolean);
 
-test("every argument the app sends to an engine service is one the engine reads", () => {
+test("every argument written at an engine service call is one the engine reads", () => {
   const services = engineServiceArguments();
   let compared = 0;
   const unread = files("crates", (path) => path.endsWith(".rs") && !/(?:^|\/)(?:mock|proofs|benches)(?:\/|\.rs$)|_?tests\.rs$/.test(path)).flatMap((path) =>
     sentServiceArguments(production(read(path))).flatMap(({ service, names }) => {
-      if (!services.has(service)) return [];
+      if (!services.has(service)) return [`${path}: ${service} isn't in the engine sources`];
       compared++;
       return names.filter((name) => !services.get(service).has(name)).map((name) => `${path}: ${service} never reads ${name}`);
     }));
@@ -2094,6 +2095,8 @@ test("the app and the engine use the same names for every address and card field
   const importedCard = sent(importer, "pub fn autofill_wire(");
   const readsOfImportedCard = names(body(`${engine}/ac_autofill_import.cc`, "std::optional<autofill::CreditCard> ToCard("), /\b(?:dict->FindString|IntArg)\((?:\*dict, )?"(\w+)"\)/g);
   assert.ok(importedCard.size > 3);
+  const wire = body(importer, "pub fn autofill_wire(");
+  assert.deepEqual(objectNames(wire, wire.lastIndexOf("json!({")).filter((name) => !engineServiceArguments().get("ac_autofill_import").has(name)), []);
   assert.deepEqual([...importedCard].filter((name) => !readsOfImportedCard.has(name)), []);
 });
 
@@ -2101,6 +2104,8 @@ test("the argument check sees names in objects, later assignments and engine hel
   assert.deepEqual(sentServiceArguments('fn a() { let mut args = json!({ "origin": x, "deep": { "inner": 1 } }); args["extra"] = y; call("ac_a", args); }'),
     [{ service: "ac_a", names: ["origin", "deep", "extra"] }]);
   assert.deepEqual(sentServiceArguments('fn b() { call("ac_b", json!({ "say": "a: \\"b\\"", "list": [1] })) }'), [{ service: "ac_b", names: ["say", "list"] }]);
+  assert.deepEqual(sentServiceArguments('fn c() { let args = match tab { Some(tab) => json!({ "path": p, "tabId": tab }), None => json!({ "path": p }) }; call("ac_c", args); }'),
+    [{ service: "ac_c", names: ["path", "tabId"] }]);
   const services = engineServiceArguments();
   assert.ok(services.get("ac_passwords_update").has("newPassword"));
   assert.ok(!services.get("ac_passwords_update").has("password"));
