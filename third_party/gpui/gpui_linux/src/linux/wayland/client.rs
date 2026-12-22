@@ -2083,7 +2083,7 @@ impl WaylandConnection {
             common,
             keyboard_layout: LinuxKeyboardLayout::new(UNKNOWN_KEYBOARD_LAYOUT_NAME),
             keymap_state: None,
-            compose: Compose::load(),
+            compose: Compose::load_and_follow_edits(),
             drag: DragState {
                 data_offer: None,
                 window: None,
@@ -3188,9 +3188,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 };
                 state.repeat.keymap_replaced();
                 state.keymap_state = Some(xkb::State::new(&keymap));
-                if let Some(compose) = state.compose.loaded() {
-                    compose.reset();
-                }
+                state.compose.keymap_changed();
                 drop(state);
 
                 this.handle_keyboard_layout_change();
