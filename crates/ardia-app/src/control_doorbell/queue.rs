@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 
-use super::{Ask, ONCE_CHOICES, ONLY_ONCE, Outcome, REMEMBER_CHOICES, WHAT_IT_CAN_DO};
+use super::{Ask, ONCE_CHOICES, ONLY_ONCE, Outcome, REMEMBER_CHOICES, Unanswered, WHAT_IT_CAN_DO};
 use crate::control_peer::plain;
 
 const CONTROLS: &[(char, char)] = &[
@@ -99,12 +99,13 @@ impl Question {
         lines.join("\n\n")
     }
 
-    pub fn answer_for(&self, result: PromptResult) -> Option<Outcome> {
+    pub fn answer_for(&self, result: PromptResult) -> Outcome {
         match result {
-            PromptResult::Unshown => Some(Outcome::Unshown),
+            PromptResult::Unshown => Outcome::Unshown,
+            PromptResult::Replaced => Outcome::Replaced,
             PromptResult::Chose(choice) => choice
                 .and_then(|i| self.choices().get(i))
-                .map(|(_, outcome)| *outcome),
+                .map_or(Unanswered::WindowClosed.paused(), |(_, outcome)| *outcome),
         }
     }
 }
@@ -112,6 +113,7 @@ impl Question {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptResult {
     Chose(Option<usize>),
+    Replaced,
     Unshown,
 }
 
@@ -151,10 +153,8 @@ impl PromptQueue {
             return Vec::new();
         };
         let mut steps = Vec::new();
-        if !self.ended.remove(&ask)
-            && let Some(outcome) = question.answer_for(result)
-        {
-            steps.push(PromptStep::Answer(ask, outcome));
+        if !self.ended.remove(&ask) {
+            steps.push(PromptStep::Answer(ask, question.answer_for(result)));
         }
         steps.extend(self.pump(now));
         steps

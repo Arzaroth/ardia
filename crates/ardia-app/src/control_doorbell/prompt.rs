@@ -55,7 +55,9 @@ pub fn present(
     let asked = parent.and_then(|handle| {
         handle
             .update(cx, |_, window, cx| {
-                let previous = window.active_prompt_id();
+                if window.has_active_prompt() {
+                    return None;
+                }
                 let answer = window.prompt(
                     gpui::PromptLevel::Warning,
                     TITLE,
@@ -63,15 +65,22 @@ pub fn present(
                     &buttons,
                     cx,
                 );
-                let fallback = window.active_prompt_id().filter(|id| Some(*id) != previous);
-                (answer, handle, fallback)
+                Some((answer, handle, window.active_prompt_id()))
             })
             .ok()
     });
-    let Some((answer, window, fallback)) = asked else {
-        let _counting = question.asked_under.enter();
-        coordinator.answer_control_peer(ask, PromptResult::Unshown);
-        return;
+    let (answer, window, fallback) = match asked {
+        Some(Some(shown)) => shown,
+        unasked => {
+            let _counting = question.asked_under.enter();
+            let result = if unasked.is_some() {
+                PromptResult::Replaced
+            } else {
+                PromptResult::Unshown
+            };
+            coordinator.answer_control_peer(ask, result);
+            return;
+        }
     };
     OPEN_PROMPTS.with(|open| {
         open.borrow_mut().insert(
@@ -85,10 +94,14 @@ pub fn present(
     });
     let count = buttons.len();
     let carried = question.asked_under;
-    cx.spawn(async move |_| {
-        let choice = answer.await.ok().filter(|index| *index < count);
+    cx.spawn(async move |cx| {
+        let result = match answer.await {
+            Ok(index) => PromptResult::Chose(Some(index).filter(|index| *index < count)),
+            Err(_) if window.update(cx, |_, _, _| ()).is_ok() => PromptResult::Replaced,
+            Err(_) => PromptResult::Chose(None),
+        };
         let _counting = carried.enter();
-        settle_open_prompt(ask, PromptResult::Chose(choice));
+        settle_open_prompt(ask, result);
     })
     .detach();
 }
