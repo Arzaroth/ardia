@@ -14,6 +14,7 @@ pub(super) struct SettingEdits {
     pub(super) queue: VecDeque<(Option<SettingEdit>, SettingPreview)>,
     pub(super) draining: bool,
     without_thread: bool,
+    pub(super) looping: bool,
     pub(super) saved: u64,
 }
 
@@ -62,6 +63,24 @@ impl SyncEngine {
         if waiting {
             self.drain_setting_edits();
         }
+    }
+
+    pub(super) fn setting_edits_underway(&self) -> bool {
+        let edits = self.setting_edits.lock();
+        edits.draining && (edits.looping || !edits.without_thread)
+    }
+
+    pub(super) fn setting_edits_ended(&self) -> bool {
+        let ended = !self.setting_edits.lock().draining;
+        if !ended {
+            log::warn!("[sync] a sync setting wasn't saved before the quit's time was up");
+        }
+        ended
+    }
+
+    pub(crate) fn save_edits_as_the_loop_ends(&self) {
+        self.drain_edits_without_thread();
+        self.setting_edits.lock().looping = false;
     }
 
     fn spawn_setting_edits(self: &Arc<Self>) -> std::io::Result<()> {

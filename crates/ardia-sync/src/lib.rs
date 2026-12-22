@@ -681,12 +681,14 @@ impl SyncEngine {
         let me = Arc::downgrade(self);
         let schedule = Arc::clone(&self.schedule);
         let wake = Arc::clone(&self.wake);
+        self.setting_edits.lock().looping = true;
         let spawned = std::thread::Builder::new().name("ardia-sync".into()).spawn(
             ardia_platform::scheduling::background(move || {
                 folder_news::run_loop(me, schedule, wake)
             }),
         );
         if let Err(problem) = spawned {
+            self.setting_edits.lock().looping = false;
             log::warn!("[sync] the sync thread couldn't start: {problem}");
         }
     }
@@ -766,15 +768,12 @@ impl SyncEngine {
             }
             settled &= !schedule.running;
         }
-        if settled {
-            self.drain_edits_without_thread();
-        }
-        while (self.setting_edits.lock().draining || self.stopping.load(Ordering::Acquire))
+        while (self.setting_edits_underway() || self.stopping.load(Ordering::Acquire))
             && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        settled &= !(self.setting_edits.lock().draining || self.stopping.load(Ordering::Acquire));
+        settled &= self.setting_edits_ended() && !self.stopping.load(Ordering::Acquire);
         let inner = self
             .inner
             .try_lock_for(deadline.saturating_duration_since(Instant::now()));

@@ -172,16 +172,62 @@ fn history_synced(engine: &SyncEngine) -> Option<bool> {
 }
 
 #[test]
-fn a_sync_setting_without_a_thread_is_saved_at_quit_when_no_cycle_follows() {
+fn a_sync_setting_without_a_thread_is_saved_by_the_sync_loop_as_it_ends() {
     let folder = tmp();
     let only = mac("Only");
     only.engine.turn_on(&pstr(folder.path())).unwrap();
     only.cycles(1);
+    let (entered, inside) = mpsc::channel();
+    let quitting = Arc::downgrade(&only.engine);
+    let entered = Mutex::new(Some(entered));
+    only.engine.hooks.lock().cycle_began = Some(Arc::new(move |_| {
+        let Some(entered) = entered.lock().take() else {
+            return;
+        };
+        entered.send(()).unwrap();
+        while quitting
+            .upgrade()
+            .is_some_and(|engine| !engine.schedule.lock().stop)
+        {
+            thread::yield_now();
+        }
+    }));
+    only.engine.start_loop();
+    assert!(only.engine.sync_now());
+    inside.recv_timeout(Duration::from_secs(60)).unwrap();
     only.engine.hooks.lock().settings_thread_refused = true;
     only.engine.queue_type_synced("history", false);
-    assert_ne!(history_synced(&only.engine), Some(false));
-    assert!(only.engine.shutdown_within(Duration::from_secs(20)));
+    assert!(only.engine.shutdown_within(Duration::from_secs(60)));
     assert_eq!(history_synced(&only.engine), Some(false));
+}
+
+#[test]
+fn a_quit_never_waits_past_its_deadline_for_a_sync_setting_without_a_thread() {
+    for loop_runs in [false, true] {
+        let folder = tmp();
+        let only = mac("Only");
+        only.engine.turn_on(&pstr(folder.path())).unwrap();
+        only.cycles(1);
+        only.engine.hooks.lock().settings_thread_refused = true;
+        let held = only.engine.inner.lock();
+        if loop_runs {
+            only.engine.start_loop();
+        }
+        only.engine.queue_type_synced("history", false);
+        let (ended, end) = mpsc::channel();
+        let quitting = only.engine.clone();
+        let quit = thread::spawn(move || {
+            let _ = ended.send(quitting.shutdown_within(Duration::from_millis(200)));
+        });
+        let saved = end.recv_timeout(Duration::from_secs(20));
+        drop(held);
+        quit.join().unwrap();
+        assert_eq!(
+            saved,
+            Ok(false),
+            "the quit ends while the lock is held and says it isn't saved, loop: {loop_runs}"
+        );
+    }
 }
 
 #[test]
