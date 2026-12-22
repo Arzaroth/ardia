@@ -349,6 +349,7 @@ mod tests {
         use ardia_engine::{EngineEvent, MediaAccess};
         use ardia_state::tab_use::TabUse;
 
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = crate::tab_lifecycle::tests::World::new(1);
         let store = world.app.store();
         let tab = &world.hidden[0];
@@ -367,7 +368,9 @@ mod tests {
             let queued = world.app.queued_jobs();
             clock.fetch_add(2 * HOUR, Ordering::SeqCst);
             timer.on_system_wake();
-            eventually("a queued clean-up", || world.app.queued_jobs() > queued);
+            eventually("a queued clean-up", || {
+                timer.shared.plan.lock().due.is_none() && world.app.queued_jobs() > queued
+            });
         };
 
         world.engine.emit(EngineEvent::MediaAccessChanged {
@@ -393,9 +396,11 @@ mod tests {
         });
         world.pump();
         queue_sweep();
-        world.pump();
+        eventually("the tab to be cleaned up after capture ends", || {
+            world.pump();
+            !store.snapshot().tabs.contains_key(tab)
+        });
         let state = store.snapshot();
-        assert!(!state.tabs.contains_key(tab));
         assert!(
             state
                 .closed
