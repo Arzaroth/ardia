@@ -99,10 +99,10 @@ impl Omnibox {
         change: impl FnOnce(&mut Vec<CustomSiteSearch>) -> T,
     ) -> CoreResult<T> {
         let store = &self.inner.store;
-        let changed = match kind {
-            SavedSearchKind::Site => store.update_custom_site_searches(change)?,
-            SavedSearchKind::Engine => store.update_custom_search_engines(change)?,
-        };
+        if kind == SavedSearchKind::Site {
+            return Ok(store.update_custom_site_searches(change)?);
+        }
+        let changed = store.update_custom_search_engines(change)?;
         self.inner.reload_engines()?;
         Ok(changed)
     }
