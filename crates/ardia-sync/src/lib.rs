@@ -721,7 +721,7 @@ impl SyncEngine {
             return;
         }
         if enabled && let Some(device) = device {
-            self.remember_aged_out();
+            self.remember_cleaned_so_far();
             let unlocked = self.unlock(&device);
             self.inner.lock().writer.run_launch_effects();
             if unlocked {

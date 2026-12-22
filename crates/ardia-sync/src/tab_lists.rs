@@ -155,6 +155,22 @@ pub fn added(prev: &BrowserState, next: &BrowserState) -> Vec<CleanedUp> {
         .collect()
 }
 
+fn open_here<'a>(s: &'a BrowserState, profile: &'a ProfileId) -> impl Iterator<Item = &'a str> {
+    let tabs = s.tabs.values().filter(move |t| t.profile_id == *profile);
+    let parked = s.persisted.parked_pins.get(profile).into_iter();
+    let parked = parked.flat_map(|parked| &parked.tabs);
+    tabs.map(|t| t.pin_key())
+        .chain(parked.map(|pin| pin.id.as_str()))
+}
+
+pub fn cleaned_so_far(s: &BrowserState) -> Vec<CleanedUp> {
+    let recent = s.closed.cleaned_tabs.iter();
+    let recent = recent.filter_map(ClosedTab::cleaned_up);
+    let all = s.closed.aged_out.iter().cloned().chain(recent);
+    all.filter(|(profile, key, _)| !open_here(s, profile).any(|open| open == key))
+        .collect()
+}
+
 pub fn note(doc: &Mutex<SyncDoc>, prev: &BrowserState, next: &BrowserState) -> bool {
     let cleaned_up = added(prev, next);
     let left_recently_cleaned = added(next, prev);
@@ -189,6 +205,15 @@ fn really_closed(state: &ScopeState, key: &str, now: Millis) -> bool {
         && now - hlc_wall(&tab.h) >= DAY_MS
 }
 
+#[derive(Default)]
+struct AgedOutRead(HashSet<ProfileId>);
+
+fn aged_out_unread(cx: &CycleContext, profile: &ProfileId) -> bool {
+    let mut memory = cx.memory.lock();
+    let read = memory.slot::<AgedOutRead>("aged-out-cleaned-tabs");
+    read.0.insert(profile.clone())
+}
+
 pub fn settle(
     cx: &CycleContext,
     profile: &ProfileId,
@@ -196,25 +221,24 @@ pub fn settle(
     tabs_sync: bool,
     at: Millis,
 ) {
+    let reads_aged_out = aged_out_unread(cx, profile);
     let mut doc = cx.doc.lock();
     let s = cx.host.state();
     edit_cleaned(&mut doc, |all| {
         all.retain(|id, _| s.profiles.contains_key(id.as_str()));
         let listed = all.contains_key(profile.as_str());
         let mut keys = all.shift_remove(profile.as_str()).unwrap_or_default();
-        let entries = s.closed.cleaned_tabs.iter();
-        for (owner, key, closed_at) in entries.filter_map(ClosedTab::cleaned_up) {
+        let recent = s.closed.cleaned_tabs.iter();
+        let recent = recent.filter_map(ClosedTab::cleaned_up);
+        let aged_out = s.closed.aged_out.iter().filter(|_| reads_aged_out);
+        for (owner, key, closed_at) in recent.chain(aged_out.cloned()) {
             if owner == *profile {
                 renew(&mut keys, key, Some(closed_at));
             }
         }
         if !keys.is_empty() {
-            for tab in s.tabs.values().filter(|t| t.profile_id == *profile) {
-                keys.shift_remove(tab.pin_key());
-            }
-            let parked = s.persisted.parked_pins.get(profile);
-            for pin in parked.into_iter().flat_map(|parked| &parked.tabs) {
-                keys.shift_remove(&pin.id);
+            for open in open_here(&s, profile) {
+                keys.shift_remove(open);
             }
             keys.retain(|key, _| {
                 let may_have_a_record = tabs_sync
@@ -254,13 +278,14 @@ impl SyncEngine {
         }
     }
 
-    pub(crate) fn remember_aged_out(&self) {
-        let aged_out = self.host.state().closed.aged_out.clone();
-        if aged_out.is_empty() {
+    pub(crate) fn remember_cleaned_so_far(&self) {
+        let cleaned_up = cleaned_so_far(&self.host.state());
+        let mut known = self.doc.lock().clone();
+        if !remember(&mut known, &cleaned_up) {
             return;
         }
         let op: DocOp = Arc::new(move |doc: &mut SyncDoc| {
-            remember(doc, &aged_out);
+            remember(doc, &cleaned_up);
             true
         });
         if let Err(problem) = self.save_setting_alone(&op) {
