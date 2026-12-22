@@ -54,7 +54,10 @@ pub(super) fn ask(
     }));
     let app = app
         .with_quit_mode(gpui::QuitMode::Explicit)
-        .run_embedded(move |cx| unanswered.ask(cx, answered));
+        .run_embedded(move |cx| {
+            crate::shell::claim_identity(cx);
+            unanswered.ask(cx, answered)
+        });
     if app.update(|cx| cx.windows().is_empty()) {
         drop(ASKING.take());
         return Err(refused(&refusal));
