@@ -1,7 +1,7 @@
 use std::sync::mpsc;
 use std::sync::{Arc, Weak};
 use std::thread::{self, ThreadId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ardia_engine::SecretValue;
 use ardia_state::actions::{Action, ActionError, Outcome};
@@ -178,6 +178,7 @@ fn a_sync_setting_without_a_thread_is_saved_by_the_sync_loop_as_it_ends() {
     only.engine.turn_on(&pstr(folder.path())).unwrap();
     only.cycles(1);
     let (entered, inside) = mpsc::channel();
+    let (gave_up, never_quit) = mpsc::channel();
     let quitting = Arc::downgrade(&only.engine);
     let entered = Mutex::new(Some(entered));
     only.engine.hooks.lock().cycle_began = Some(Arc::new(move |_| {
@@ -185,11 +186,16 @@ fn a_sync_setting_without_a_thread_is_saved_by_the_sync_loop_as_it_ends() {
             return;
         };
         entered.send(()).unwrap();
+        let limit = Instant::now() + Duration::from_secs(60);
         while quitting
             .upgrade()
             .is_some_and(|engine| !engine.schedule.lock().stop)
         {
-            thread::yield_now();
+            if Instant::now() > limit {
+                let _ = gave_up.send(());
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
         }
     }));
     only.engine.start_loop();
@@ -198,6 +204,10 @@ fn a_sync_setting_without_a_thread_is_saved_by_the_sync_loop_as_it_ends() {
     only.engine.hooks.lock().settings_thread_refused = true;
     only.engine.queue_type_synced("history", false);
     assert!(only.engine.shutdown_within(Duration::from_secs(60)));
+    assert!(
+        never_quit.try_recv().is_err(),
+        "the setting waited for the cycle, so the quit never began while it ran"
+    );
     assert_eq!(history_synced(&only.engine), Some(false));
 }
 
@@ -209,11 +219,11 @@ fn a_quit_never_waits_past_its_deadline_for_a_sync_setting_without_a_thread() {
         only.engine.turn_on(&pstr(folder.path())).unwrap();
         only.cycles(1);
         only.engine.hooks.lock().settings_thread_refused = true;
+        only.engine.queue_type_synced("history", false);
         let held = only.engine.inner.lock();
         if loop_runs {
             only.engine.start_loop();
         }
-        only.engine.queue_type_synced("history", false);
         let (ended, end) = mpsc::channel();
         let quitting = only.engine.clone();
         let quit = thread::spawn(move || {
