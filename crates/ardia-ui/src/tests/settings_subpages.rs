@@ -939,6 +939,27 @@ fn a_card_number_is_never_saved_as_the_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_refused_card_name_is_announced(cx: &mut TestAppContext) {
+    let (_host, handle) = saved_cards(cx);
+    handle.with_view(cx, |_, window, _| window.activate_a11y_for_tests());
+    type_a_name(cx, handle, "4111 1111 1111 1111");
+    send(cx, handle, "settings:sub:sheetSave");
+    handle.with_view(cx, |_, window, _| window.refresh());
+    cx.run_until_parked();
+    let tree = handle
+        .with_view(cx, |_, window, _| window.a11y_tree_for_tests())
+        .expect("an accessibility tree");
+    let message = tree
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .find(|node| node.value() == Some("The name can't contain a card number."))
+        .expect("the message is in the tree");
+    assert_eq!(message.role(), gpui::accesskit::Role::Label);
+    assert_eq!(message.live(), Some(gpui::accesskit::Live::Assertive));
+}
+
+#[gpui::test]
 fn a_late_answer_never_touches_another_card_editor(cx: &mut TestAppContext) {
     for command in ["sheetSave", "cardReveal", "autofillDelete"] {
         for answer in [
