@@ -1,0 +1,134 @@
+name: Profile question pictures
+
+on:
+  push:
+    branches: ["proof/profile-question-13893"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  ENGINE_RUN: "50977459429"
+  LINUX_RUN: "51031400201"
+  WINDOWS_RUN: "51031400237"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /question/
+            /version.env
+            /engine/
+            /apps/
+            /crates/ardia-app/resources/
+            /packages/
+            /scripts/
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Tools
+        run: |
+          scripts/linux/apt-install.sh xvfb xauth libvulkan1 mesa-vulkan-drivers bubblewrap libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdbus-1-3 libx11-6 libx11-xcb1 libxcb1 libxcb-xinput0 libxcb-xkb1 libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxinerama1 libxrandr2 libxtst6 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libfontconfig1 libfreetype6 gnome-keyring libgbm1 libdrm2 libexpat1 libcairo2 libpango-1.0-0 libudev1 libasound2t64 libglib2.0-0t64 libgtk-3-0t64 libsecret-1-0 xz-utils zstd curl openssl dbus-x11 x11-utils xcompmgr xdotool ffmpeg fonts-dejavu-core fonts-noto-cjk
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Ardia and the batch engine
+        run: |
+          set -euo pipefail
+          gh run download "$LINUX_RUN" --name linux-ci-bins-x64 --dir "$RUNNER_TEMP/packed"
+          mkdir -p "$RUNNER_TEMP/bins" "$RUNNER_TEMP/app" "$RUNNER_TEMP/proof"
+          tar -I zstd -xf "$RUNNER_TEMP/packed/linux-bins.tar.zst" -C "$RUNNER_TEMP/bins"
+          chmod +x "$RUNNER_TEMP/bins/ardia-update-verify"
+          engine=$(scripts/engine/fetch-ci-engine.sh --run "$ENGINE_RUN" --platform linux-x64 --out "$RUNNER_TEMP/engine")
+          cp "$engine/ci-engine.json" "$RUNNER_TEMP/proof/engine.json"
+          engine=$(dirname "$(find "$engine" -name chrome -type f | head -1)")
+          python3 scripts/linux/package.py --cpu x64 --out "$engine" --app-lib "$RUNNER_TEMP/bins/libardia_app_host.so" --version "$(sed -n 's/^[A-Z_]*VERSION=//p' version.env | head -1 | tr -d '"')" --update-verify "$RUNNER_TEMP/bins/ardia-update-verify" --destination "$RUNNER_TEMP/ardia.tar.xz" --fast --allow-host-glibc
+          tar -xJf "$RUNNER_TEMP/ardia.tar.xz" -C "$RUNNER_TEMP/app"
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf "$RUNNER_TEMP/proof/font.ttf"
+          find "$RUNNER_TEMP/app" -path '*/bin/ardia'
+      - name: Ask the real question
+        run: |
+          set -euo pipefail
+          export ARDIA_PROOF_APP=$(find "$RUNNER_TEMP/app" -path '*/bin/ardia' | head -1)
+          export ARDIA_PROOF_OUT="$RUNNER_TEMP/proof"
+          export HOME="$RUNNER_TEMP/home" XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime"
+          mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+          xvfb-run -a -s "-screen 0 1280x900x24" scripts/linux/keyring-session bash -c 'xcompmgr & exec timeout -k 20s 15m node question/ask.mjs'
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: question-linux
+          path: ${{ runner.temp }}/proof
+          retention-days: 3
+
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /question/
+            /version.env
+            /scripts/windows/
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Tools
+        shell: bash
+        run: |
+          for tool in zstd:zstandard ffmpeg:ffmpeg; do
+            command -v "${tool%%:*}" >/dev/null || choco install -y "${tool##*:}" --no-progress --limit-output
+          done
+          echo "/c/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+      - name: Ardia and the batch engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          gh run download "$WINDOWS_RUN" --name windows-x64-bins --dir "$RUNNER_TEMP/bins"
+          zstd -dq "$temp/bins/ardia_app_host.dll.zst"
+          gh run download "$ENGINE_RUN" --name engine-dev-win-x64 --dir "$RUNNER_TEMP/packed"
+          ls -l "$temp/packed"
+          mkdir -p "$temp/proof" "$temp/engine"
+          cd "$temp/packed"
+          for sums in *.sha256 SHA256SUMS; do [ ! -f "$sums" ] || tr -d '\r' <"$sums" | sha256sum -c -; done
+          cp engine-key "$temp/proof/engine-key.txt"
+          archive=$(ls *.zip | grep -v -e -symbols. -e -source. | head -1)
+          sha256sum "$archive" | tee "$temp/proof/engine-sha256.txt"
+          7z x -y -bd -o"$RUNNER_TEMP/engine" "$archive" >/dev/null
+          cp /c/Windows/Fonts/consola.ttf "$temp/proof/font.ttf"
+      - name: Assemble
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $engine = (Get-ChildItem "$env:RUNNER_TEMP/engine" -Recurse -Filter chrome.exe | Select-Object -First 1).DirectoryName
+          scripts/windows/assemble-gpui.ps1 -Engine $engine -AppDll "$env:RUNNER_TEMP/bins/ardia_app_host.dll" -LauncherName Ardia.exe -TestBuild -Out "$env:RUNNER_TEMP/app"
+      - name: Ask the real question
+        shell: pwsh
+        run: |
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          $env:ARDIA_PROOF_APP = "$env:RUNNER_TEMP\app\Ardia.exe"
+          $env:ARDIA_PROOF_OUT = "$env:RUNNER_TEMP\proof"
+          node question/ask.mjs
+          exit $LASTEXITCODE
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: question-windows
+          path: ${{ runner.temp }}/proof
+          retention-days: 3
