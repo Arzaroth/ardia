@@ -27,6 +27,7 @@ pub enum CoreEvent {
     HistoryChanged {
         change: HistoryChange,
     },
+    IconsUnlisted,
     BookmarksChanged,
     DownloadsChanged {
         change: DownloadsChange,

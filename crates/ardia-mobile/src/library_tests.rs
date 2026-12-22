@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use ardia_mobile_store::history::{HistoryChange, Transition, VisitInput};
 use ardia_mobile_store::{OpenRequest, TabAction, TabOrigin, TabSpaces};
+use ardia_mobile_sync::companion::view::{ViewBookmark, ViewHistory};
 
 use super::*;
 use crate::delivery_tests::{Rig, count_ops};
@@ -154,4 +155,102 @@ async fn library_lists_page_through_the_core_and_changes_arrive_as_events() {
 
     let downloads = core.downloads();
     assert_eq!(downloads.page(None, 10).await.unwrap(), Vec::new());
+}
+
+fn visit_to(url: &str) -> VisitInput {
+    VisitInput {
+        url: url.to_owned(),
+        title: String::new(),
+        transition: Transition::Typed,
+        space_id: None,
+        visited_ms: 1,
+        is_private: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_history_delete_says_icons_may_be_unlisted_and_a_visit_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let history = core.history();
+    let page = "https://gone.example/";
+    for delete in 0..6 {
+        let events = core.events();
+        let visit = history.record_visit(visit_to(page)).await.unwrap().unwrap();
+        history
+            .amend_visit(visit.id, None, Some("Gone".to_owned()))
+            .await
+            .unwrap();
+        let pages = vec![page.to_owned()];
+        match delete {
+            0 => {
+                history.delete_visits(vec![visit.id]).await.unwrap();
+            }
+            1 => {
+                let scope = HistoryScope::NoSpace;
+                history.delete_urls(pages, scope).await.unwrap();
+            }
+            2 => {
+                history.delete_range(0, 2).await.unwrap();
+            }
+            3 => {
+                history.clear().await.unwrap();
+            }
+            4 => core.prune().await.unwrap(),
+            _ => {
+                let receipt = "a".repeat(64);
+                let removal = history.apply_legacy_removal(pages, None, false, receipt);
+                removal.await.unwrap();
+            }
+        }
+        let mut kinds = Vec::new();
+        while kinds.last() != Some(&true) {
+            let next = tokio::time::timeout(Duration::from_secs(5), events.next()).await;
+            kinds.push(next.expect("a delete unlists icons") == Some(CoreEvent::IconsUnlisted));
+        }
+        assert_eq!(kinds, [false, false, false, true], "{delete}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn synced_rows_the_phone_shows_list_their_icons_at_any_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let row = |url: Option<&str>, children| ViewBookmark {
+        key: String::new(),
+        title: String::new(),
+        url: url.map(str::to_owned),
+        added: 0.0,
+        root: None,
+        children,
+    };
+    let nested = row(
+        None,
+        Some(vec![row(Some("https://nested.example/a"), None)]),
+    );
+    let bookmarks = vec![
+        row(Some("https://top.example/a"), None),
+        row(None, Some(vec![nested])),
+    ];
+    let visited = ViewHistory {
+        url: "https://mac.example/a".to_owned(),
+        title: String::new(),
+        visits: 1.0,
+        last_visit: 1.0,
+    };
+    let mut listed = core
+        .history()
+        .listed_icons(bookmarks, vec![visited])
+        .await
+        .unwrap();
+    listed.sites.sort();
+    assert_eq!(
+        listed.sites,
+        [
+            "https://mac.example",
+            "https://nested.example",
+            "https://top.example"
+        ]
+    );
+    assert_eq!(listed.icons, Vec::<String>::new());
 }

@@ -5,6 +5,7 @@ nonisolated public struct EventCoalescer: Hashable, Sendable {
   private var tabsRevision: UInt64?
   private var resync = false
   private var history = false
+  private var iconsUnlisted = false
   private var bookmarks = false
   private var downloads = false
   private var settings = false
@@ -23,6 +24,7 @@ nonisolated public struct EventCoalescer: Hashable, Sendable {
     case .tabsChanged(let revision): tabsRevision = max(tabsRevision ?? 0, revision)
     case .resync: resync = true
     case .historyChanged: history = true
+    case .iconsUnlisted: iconsUnlisted = true
     case .bookmarksChanged: bookmarks = true
     case .downloadsChanged: downloads = true
     case .settingsChanged: settings = true
@@ -48,6 +50,7 @@ nonisolated public struct EventCoalescer: Hashable, Sendable {
       events.append(.tabsChanged(revision: tabsRevision))
     }
     if history || resync { events.append(.historyChanged) }
+    if iconsUnlisted && !resync { events.append(.iconsUnlisted) }
     if bookmarks || resync { events.append(.bookmarksChanged) }
     if downloads || resync { events.append(.downloadsChanged) }
     if settings || resync { events.append(.settingsChanged) }

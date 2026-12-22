@@ -41,6 +41,7 @@ public final class LiveServices {
   private var recentTabsWatch: Task<Void, Never>?
   private var privateBrowsingWatch: Task<Void, Never>?
   private var lookWatch: Task<Void, Never>?
+  private var unlistedIconsWatch: Task<Void, Never>?
 
   static weak var current: LiveServices?
 
@@ -177,6 +178,7 @@ public final class LiveServices {
     sync.onViewChanged = { [weak self] view in
       self?.writeWidgets(view)
       if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
+      self?.watchUnlistedIcons()
     }
     sync.onReceivedTabs = { [weak model, weak notifications] notices in
       model?.refreshTabs()
@@ -192,7 +194,22 @@ public final class LiveServices {
         model.send(.beginOnboarding)
       }
       await sync.start()
+      watchUnlistedIcons()
       SyncBackground.schedule()
+    }
+  }
+
+  private func watchUnlistedIcons() {
+    guard unlistedIconsWatch == nil else { return }
+    unlistedIconsWatch = Task { [runtime, sync] in await Self.dropUnlistedIcons(runtime: runtime, sync: sync) }
+  }
+
+  static func dropUnlistedIcons(runtime: CoreRuntime, sync: SyncCoordinator) async {
+    for await event in runtime.events() where event == .iconsUnlisted || event == .resync {
+      await FaviconLoader.shared.dropUnlisted {
+        let bookmarks = sync.view?.profiles.flatMap(\.bookmarks) ?? []
+        return try? await runtime.client?.history.listedIcons(syncedBookmarks: bookmarks, syncedHistory: []).sites
+      }
     }
   }
 

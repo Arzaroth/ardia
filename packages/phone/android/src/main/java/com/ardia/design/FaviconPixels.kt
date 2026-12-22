@@ -8,9 +8,13 @@ import com.ardia.research.ResearchDns
 import com.ardia.research.ResearchFetch
 import com.ardia.research.ResponseTooLarge
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import javax.net.SocketFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Cache
+import okhttp3.CacheControl
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -74,7 +78,7 @@ class HttpFaviconFetcher(
     names: Dns = Dns.SYSTEM,
     sockets: SocketFactory? = null,
     private val timeoutMillis: Long = TIMEOUT_MILLIS,
-    cache: Cache? = null,
+    private val cache: Cache? = null,
     private val httpsOnly: Boolean = false,
     builder: () -> OkHttpClient.Builder = { SystemTrust.client() },
 ) {
@@ -83,8 +87,7 @@ class HttpFaviconFetcher(
     suspend fun fetch(url: String): ByteArray? = (answer(url) as? FaviconAnswer.Found)?.bytes
 
     suspend fun answer(url: String): FaviconAnswer {
-        val icon = runCatching { url.toHttpUrlOrNull() }.getOrNull() ?: return FaviconAnswer.Gone
-        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").header("Accept-Encoding", "identity").build() }.getOrNull() ?: return FaviconAnswer.Gone
+        val request = requestFor(url) ?: return FaviconAnswer.Gone
         return try {
             publicWeb.exchange(request, timeoutMillis, ::isPublicWeb, ::read)
         } catch (cancelled: CancellationException) {
@@ -95,6 +98,26 @@ class HttpFaviconFetcher(
             FaviconAnswer.Unreachable
         }
     }
+
+    suspend fun dropStored(listed: Set<String>) = withContext(Dispatchers.IO) {
+        val stored = cache ?: return@withContext
+        val requests = listed.mapNotNull(::requestFor).associateBy { it.url.toString() }
+        val kept = requests.keys.toHashSet()
+        for (url in stored.urls().asSequence().toList()) {
+            val request = requests[url]?.newBuilder()?.cacheControl(CacheControl.FORCE_CACHE)?.build() ?: continue
+            try {
+                publicWeb.exchange(request, timeoutMillis, { hop -> isPublicWeb(hop).also { kept.add(hop.toString()) } }) {}
+            } catch (_: IOException) {
+                continue
+            }
+        }
+        val urls = stored.urls()
+        while (urls.hasNext()) if (urls.next() !in kept) urls.remove()
+    }
+
+    private fun requestFor(url: String): Request? = runCatching {
+        url.toHttpUrlOrNull()?.let { Request.Builder().url(it).header("User-Agent", userAgent).header("Accept", "image/*").header("Accept-Encoding", "identity").build() }
+    }.getOrNull()
 
     private fun isPublicWeb(url: HttpUrl): Boolean =
         (url.scheme == "https" || (url.scheme == "http" && !httpsOnly)) && url.username.isEmpty() && url.password.isEmpty() && ResearchAddressPolicy.allowsHost(url.host)

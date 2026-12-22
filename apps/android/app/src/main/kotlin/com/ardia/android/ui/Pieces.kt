@@ -1,6 +1,7 @@
 package com.ardia.android.ui
 
 import android.content.ComponentCallbacks2
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,6 +42,8 @@ import com.ardia.browser.ImageTrim
 import com.ardia.design.FaviconAnswer
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
+import com.ardia.mobile.CoreException
+import com.ardia.mobile.ListedIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -49,12 +52,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import androidx.compose.ui.platform.LocalDensity
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import com.ardia.design.Corners
 
@@ -142,6 +147,14 @@ class PageImageCache(
         session = Session(newFetcher)
         ended.scope.cancel()
         trimImages(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
+
+    suspend fun dropUnlisted(listed: suspend () -> Set<String>) {
+        val owner = session
+        val running = HashMap(owner.inFlight)
+        val kept = listed()
+        for ((key, load) in running) if (key.substringBeforeLast('#') !in kept) load.cancelAndJoin()
+        owner.fetcher.dropStored(kept)
     }
 
     private fun keyOf(url: String, longestSide: Int): String = "$url#$longestSide"
@@ -238,6 +251,16 @@ object FaviconCache {
         privately.forget()
         artwork.forget()
         return withContext(Dispatchers.IO) { runCatching { disk()?.evictAll() }.isSuccess }
+    }
+
+    suspend fun dropUnlisted(listed: suspend () -> ListedIcons) {
+        try {
+            regular.dropUnlisted { listed().run { sites.mapNotNullTo(icons.toHashSet(), ::fallbackFavicon) } }
+        } catch (error: CoreException) {
+            Log.w("ArdiaIcons", "unlisted icons stay stored: $error")
+        } catch (error: IOException) {
+            Log.w("ArdiaIcons", "unlisted icons stay stored: ${error.javaClass.simpleName}")
+        }
     }
 
     fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)

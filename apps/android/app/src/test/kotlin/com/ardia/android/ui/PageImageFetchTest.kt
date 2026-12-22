@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -177,6 +178,36 @@ class PageImageFetchTest {
     }
 
     @Test
+    fun onlyListedIconsAndWhatTheyRedirectToStayStored() {
+        val folder = Files.createTempDirectory("icons").toFile()
+        try {
+            Cache(folder, 1L shl 20).use { cache ->
+                for (name in listOf("listed", "gone")) {
+                    web.redirect("icons.example/$name.png", "http://cdn.example/$name.png", status = "301 Moved Permanently")
+                    web.serve("cdn.example/$name.png", icon)
+                    answer("http://icons.example/$name.png", cache)
+                }
+                val asked = web.requested.toList()
+                val fetcher = HttpFaviconFetcher(names = web.names, sockets = web.sockets, cache = cache)
+                runBlocking { fetcher.dropStored(setOf("http://ICONS.example/listed.png", "http://icons.example/never-stored.png", "not an address")) }
+                assertEquals(setOf("http://icons.example/listed.png", "http://cdn.example/listed.png"), cache.urls().asSequence().toSet())
+                assertEquals("the sweep asks no site", asked, web.requested)
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletedHistoryReachesTheStoredIcons() {
+        val store = File("src/main/kotlin/com/ardia/android/core/CoreStore.kt").readText()
+        assertTrue("is CoreEvent.IconsUnlisted -> unlistedIconsState.value += 1" in store)
+        assertTrue("unlistedIconsState.value += 1" in store.substringAfter("private fun refreshAll() {").substringBefore("\n    }"))
+        val app = File("src/main/kotlin/com/ardia/android/ArdiaRustApp.kt").readText()
+        assertTrue("dropUnlistedIcons(store, sync)" in app.substringAfter("private suspend fun settle(").substringBefore("\n    }"))
+    }
+
+    @Test
     fun privateAndRegularImagesNeverShareACache() {
         val source = File("src/main/kotlin/com/ardia/android/ui/Pieces.kt").readText().substringAfter("object FaviconCache {").substringBefore("\n}\n")
         assertTrue("private val privately = PageImageCache { HttpFaviconFetcher() }" in source)
@@ -260,6 +291,42 @@ class PageImageCacheTest {
         assertNull(withTimeout(5_000) { cache.load(url, 96) })
         whileDecoding = {}
         assertSame(image, cache.load(url, 96))
+    }
+
+    @Test
+    fun anIconStillLoadingIsStoredOnlyWhenListed() = runBlocking {
+        val folder = Files.createTempDirectory("icons").toFile()
+        try {
+            Cache(folder, 1L shl 20).use { stored ->
+                val icons = PageImageCache({ _, _ -> image }) { HttpFaviconFetcher(names = web.names, sockets = web.sockets, timeoutMillis = 30_000, cache = stored) }
+                val held = listOf("listed", "gone", "opened").associateWith { name ->
+                    web.serve("icons.example/$name", icon)
+                    web.hold("icons.example/$name")
+                }
+                fun loading(name: String) = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { icons.load("http://icons.example/$name", 96) }
+                    .also { assertTrue(held.getValue(name).arrived.await(5, TimeUnit.SECONDS)) }
+                val listed = loading("listed")
+                val gone = loading("gone")
+                var opened: Deferred<ImageBitmap?>? = null
+                withTimeout(5_000) {
+                    icons.dropUnlisted {
+                        opened = loading("opened")
+                        setOf("http://icons.example/listed")
+                    }
+                }
+                for (request in held.values) request.release.countDown()
+                withTimeout(5_000) {
+                    assertSame(image, listed.await())
+                    assertNull(gone.await())
+                    assertSame(image, opened?.await())
+                }
+                assertFalse("http://icons.example/gone" in stored.urls().asSequence())
+                assertTrue("http://icons.example/listed" in stored.urls().asSequence())
+                assertSame("a site visited again asks again", image, icons.load("http://icons.example/gone", 96))
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
     }
 
     private val artwork = ArtworkCache {
@@ -380,8 +447,8 @@ private class LoopbackWeb : AutoCloseable {
         replies[address] = "HTTP/1.1 $status\r\nCache-Control: max-age=600\r\n${length}Connection: close\r\n\r\n".toByteArray() + body
     }
 
-    fun redirect(address: String, location: String) {
-        replies[address] = "HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()
+    fun redirect(address: String, location: String, status: String = "302 Found") {
+        replies[address] = "HTTP/1.1 $status\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()
     }
 
     private fun answer(socket: Socket) = socket.use {

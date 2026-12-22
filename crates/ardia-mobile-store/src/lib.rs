@@ -29,6 +29,7 @@ pub mod hidden_elements;
 pub mod history;
 pub mod ids;
 pub mod legacy;
+pub mod listed_icons;
 pub mod navigation;
 pub mod outbox;
 pub mod reading_list;
@@ -53,6 +54,7 @@ use ardia_omnibox::safety::{is_clean_id, is_clean_url};
 
 pub use crate::db::{DATABASE_FILE, Database, set_aside_damaged};
 pub use crate::error::{StoreError, StoreResult};
+pub use crate::listed_icons::ListedIcons;
 pub use crate::settings::{SettingKey, SettingValue};
 pub use crate::tabs::{
     AutoArchiveInterval, Delta, IncomingTab, OpenRequest, SharedTab, Tab, TabOrigin, TabPatch,
