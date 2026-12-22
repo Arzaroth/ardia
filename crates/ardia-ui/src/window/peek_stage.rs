@@ -9,6 +9,25 @@ use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::layout::{ChromeLayout, Rect};
 
+pub(crate) fn peek_source_area(
+    state: &ardia_state::BrowserState,
+    peek: &ardia_state::windows::PeekCard,
+    page: Rect,
+    split_gap: f32,
+) -> Rect {
+    peek.source_tab_id
+        .as_ref()
+        .and_then(|source| Some((source, state.split_of(source.as_str())?)))
+        .and_then(|(source, split)| {
+            crate::content::split_view::pane_rects(split, page.w, page.h, split_gap)
+                .into_iter()
+                .find(|(tab, _)| tab == source)
+        })
+        .map_or(page, |(_, pane)| {
+            Rect::new(page.x + pane.x, page.y + pane.y, pane.w, pane.h)
+        })
+}
+
 impl BrowserWindowView {
     pub(crate) fn drive_peek(
         &mut self,
@@ -45,13 +64,14 @@ impl BrowserWindowView {
         let can_warp = surface.warps(window.supports_native_view_warp());
         let scale = window.scale_factor();
         let stage = shown.map(|peek| {
+            let clicked_in = peek_source_area(&state, peek, page, layout.frame.split_gap);
             stage_input(
                 layout.card,
                 page,
                 layout.frame.inset,
                 layout.frame.radius,
                 state.settings.peek_buttons,
-                peek_click_point(peek, page, window.scale_factor()),
+                peek_click_point(peek, clicked_in, window.scale_factor()),
             )
         });
         let key = peek_tab

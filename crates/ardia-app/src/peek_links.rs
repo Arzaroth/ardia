@@ -674,6 +674,7 @@ mod tests {
 
     #[test]
     fn a_peek_the_desktop_engine_opens_starts_from_the_click_in_window_pixels() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let live = Live::new("engine-peek-click");
         for (sent, kept) in [
             (Some(json!({ "x": 240.0, "y": 96.5 })), Some([240.0, 96.5])),
