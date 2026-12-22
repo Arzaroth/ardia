@@ -11,7 +11,7 @@ import { channelOf, feedFacts, versionSettings } from "./preflight.mjs";
 
 const USAGE = `usage: scripts/release/nightly.mjs [status] [<version>]    only reads: which step comes next, or what it waits for
        scripts/release/nightly.mjs [<version>] --go        does that one step, except publishing
-       scripts/release/nightly.mjs [<version>] --publish   publishes the dry run whose speed gate passed, nothing else
+       scripts/release/nightly.mjs <version> --publish     publishes the dry run whose speed gate passed, nothing else
   --issue <n>   the release issue, for the two steps that open a PR
 It never merges, labels, reruns or cancels. Exits 0 when a step is ready or done, 75 while it waits, 1 when
 something is wrong, 64 for a wrong command.`;
@@ -30,7 +30,7 @@ const ENGINES = {
 const PLACEHOLDER = "REPLACE ME";
 const BENCH = "mini";
 const BENCH_STATE = `stat -f %Su /dev/console; ps -Axo comm | grep -cE '/(cargo|rustc|clang|swift-frontend)$'; df -g /System/Volumes/Data | awk 'NR == 2 { print $4 }'; sysctl -n vm.loadavg | awk '{ print $2 }'; echo $(( ($(date +%s) - $(sysctl -n kern.boottime | sed 's/^{ sec = \\([0-9]*\\).*/\\1/')) / 60 ))`;
-const STEPS = ["bench Mac", "engines", "notes and bump", "bump PR", "notes", "main's checks", "dry run", "speed gate", "publish", "Homebrew tap", "site downloads", "live site"];
+const STEPS = ["bench Mac", "engines", "notes and bump", "bump PR", "notes", "main's checks", "dry run", "speed gate", "publish", "live feeds", "Homebrew tap", "Arch packages", "release files", "site downloads"];
 
 class Stop extends Error {}
 
@@ -79,14 +79,18 @@ async function survey(io, wanted, issue) {
     if (status !== 0) return missing && stderr.includes("HTTP 404") ? { value: [] } : { problem: `GitHub: ${stderr.trim()}` };
     return { value: stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line)) };
   });
-  const site = (path) => retried(async () => {
-    const answer = await io.fetch(`https://ardia.dev/${path}`).catch((error) => ({ status: 599, text: error.message }));
-    return answer.status >= 500 ? { problem: `ardia.dev: HTTP ${answer.status} ${answer.text.slice(0, 200)}` } : { value: answer };
+  const page = (url) => retried(async () => {
+    const answer = await io.fetch(url).catch((error) => ({ status: 599, text: error.message }));
+    return answer.status >= 500 ? { problem: `${url}: HTTP ${answer.status} ${answer.text.slice(0, 200)}` } : { value: answer };
   });
   const versionIn = (text) => versionSettings(text, "ARDIA_VERSION").distinct[0];
   const newestMain = async () => (await github(`${API}/commits/main`, "{sha}"))[0].sha;
   const releaseRuns = () => github(`${API}/actions/workflows/release.yml/runs?per_page=50`, ".workflow_runs[] | {id, status, conclusion, title: .display_title, sha: .head_sha, branch: .head_branch}");
   const live = (run) => run.status !== "completed";
+  const queued = async () => {
+    const [count] = await github(`${API}/actions/runs?status=queued&per_page=1`, ".total_count");
+    return count > 20 ? `. ${count} runs are queued in CI, so its jobs may wait for machines` : "";
+  };
   const watch = (run) => ({ run: ["scripts/agent/ci-status", "--run", String(run.id), "--wait"] });
 
   const change = (argv, answers = [0]) => {
@@ -113,16 +117,26 @@ async function survey(io, wanted, issue) {
     change(["git", "push", "origin", `HEAD:refs/heads/${branch}`]);
     change(["gh", "api", `${API}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", "base=main", "-f", `body=${body}\n\nCloses #${issue}`]);
   };
-  const needsIssue = () => {
+  const openIssue = async () => {
     if (!issue) throw new Stop("every PR closes an issue: add --issue <the release issue's number>");
+    const [{ state }] = await github(`${API}/issues/${issue}`, "{state}");
+    if (state === "closed") change(["gh", "api", "-X", "PATCH", `${API}/issues/${issue}`, "-f", "state=open"]);
   };
-  const dispatch = (...inputs) => ({
-    run: ["gh", "workflow", "run", "release.yml", "-R", REPO, "--ref", "main", ...inputs.flatMap((input) => ["-f", input])],
+  const dispatch = (inputs) => ({
+    run: ["gh", "api", "-X", "POST", `${API}/actions/workflows/release.yml/dispatches`, "-f", "ref=main", ...Object.entries({ version, windows: true, linux: true, ...inputs }).flatMap(([name, value]) => ["-f", `inputs[${name}]=${value}`])],
     async act() {
-      const other = (await releaseRuns()).find(live);
+      const before = await releaseRuns();
+      const other = before.find(live);
       if (other) throw new Stop(`Release run ${other.id} (${other.title}) is live: nothing was dispatched`);
       if ((await newestMain()) !== main) throw new Stop("main moved during the checks: nothing was dispatched, run this again");
-      change(this.run);
+      io.say(`$ ${this.run.join(" ")}`);
+      const accepted = io.exec(this.run, { write: true }).status === 0;
+      for (let turn = 0; turn < 8; turn++) {
+        await io.sleep(5000);
+        const started = (await releaseRuns()).find(({ id }) => !before.some((run) => run.id === id));
+        if (started) return io.say(`Release run ${started.id} started`);
+      }
+      throw new Stop(accepted ? "GitHub took it but lists no new run after 40 s: look at the Actions page before trying again, or two may run" : "GitHub refused it and no run started, often because of its burst limit: wait a minute and run this again");
     },
   });
 
@@ -142,9 +156,11 @@ async function survey(io, wanted, issue) {
 
   async function notesAhead() {
     const notes = local("git", "show", `${main}:${NOTES}/${version}.md`);
-    const bump = /\(#(\d+)\)$/.exec(local("git", "log", "-1", "--format=%s", main, "--", "version.env"))?.[1];
-    const body = bump ? (await github(`${API}/pulls/${bump}`, "{body}"))[0].body ?? "" : "";
-    const written = body.split("<!--")[0].replace(/^closes #\d+.*$/gim, "");
+    let written = "";
+    for (const [, number] of local("git", "log", "--format=%s", main, "--", `${NOTES}/${version}.md`).matchAll(/\(#(\d+)\)$/gm)) {
+      const [{ body }] = await github(`${API}/pulls/${number}`, "{body}");
+      written += `${(body ?? "").split("<!--")[0].replace(/^closes #\d+.*$/gim, "")}\n`;
+    }
     const named = [...new Set([...written.matchAll(/#(\d+)\b/g), ...notes.matchAll(/\/pull\/(\d+)\b/g)].map((match) => match[1]))];
     const onMain = local("git", "log", "--format=%s", main);
     const missing = [];
@@ -153,7 +169,7 @@ async function survey(io, wanted, issue) {
       if (item?.pull && (item.state === "open" || item.merged)) missing.push(`#${number} (${item.title})`);
     }
     if (missing.length) return end("notes", "blocked", `they describe work that isn't on main: ${missing.join(", ")}. Merge it, or take it out of the notes`);
-    return done("notes", `no PR named in them or in the bump PR is missing from main (${named.length} named, ${notes.match(/^- /gm)?.length ?? 0} items: check the others by hand)`);
+    return done("notes", `no PR named in them, or in the PRs that wrote them, is missing from main (${named.length} named, ${notes.match(/^- /gm)?.length ?? 0} items: check the others by hand)`);
   }
 
   function enginesMissing() {
@@ -190,7 +206,7 @@ async function survey(io, wanted, issue) {
 
   async function prepare() {
     const [branch, notes] = [`release/prep-${version}`, `${NOTES}/${version}.md`];
-    const pull = pulls.find(({ ref }) => ref === branch);
+    const pull = pulls.find(({ ref, title }) => ref === branch || title.includes(version));
     if (pull) return benchProblems(), done("notes and bump", `on ${branch}`), end("bump PR", "waiting", `PR #${pull.number} has to be reviewed and merged by a person`);
     benchProblems();
     if (versionIn(io.readFile("version.env")) !== version) {
@@ -209,8 +225,8 @@ async function survey(io, wanted, issue) {
     if (check.status !== 0) return end("notes and bump", "blocked", check.stderr.trim());
     done("notes and bump", "written, and preflight.mjs passes");
     return end("bump PR", "next", `opens it from ${branch}; needs --issue <n>`, {
-      act() {
-        needsIssue();
+      async act() {
+        await openIssue();
         openPull(branch, `Nightly ${version}`, ["version.env", HISTORY, notes], `Bumps Ardia to ${version} and adds its release notes. The dry run, speed gate and publish follow once this is on main.`);
       },
     });
@@ -228,11 +244,11 @@ async function survey(io, wanted, issue) {
       benchProblems();
       if (enginesMissing() || (await notesAhead()) || (await refused("main's checks"))) return;
       if (other) return busy("dry run");
-      return end("dry run", "next", `builds the candidate from ${main.slice(0, 10)}${failed ? `; run ${dry.id} failed on an older commit` : ""}`, dispatch(`version=${version}`, "dry_run=true", "windows=true", "linux=true"));
+      return end("dry run", "next", `builds the candidate from ${main.slice(0, 10)}${failed ? `; run ${dry.id} failed on an older commit` : ""}${await queued()}`, dispatch({ dry_run: true }));
     }
     const artifacts = await github(`${API}/actions/runs/${dry.id}/artifacts?name=release-dmg&per_page=100`, ".artifacts[] | {id, expired}");
     const artifact = Math.max(...artifacts.filter(({ expired }) => !expired).map(({ id }) => id));
-    if (artifact < 0) return live(dry) ? end("dry run", "waiting", `run ${dry.id} is building; the speed gate can start once its DMG exists`, watch(dry)) : end("dry run", "blocked", `run ${dry.id} has no DMG left to publish`);
+    if (artifact < 0) return live(dry) ? end("dry run", "waiting", `run ${dry.id} is building; the speed gate can start once its DMG exists${await queued()}`, watch(dry)) : end("dry run", "blocked", `run ${dry.id} has no DMG left to publish`);
     const record = `dist/${version}-gate/gate.json`;
     const gate = io.exists(record) ? JSON.parse(io.readFile(record)) : null;
     const judged = gate?.run === dry.id && gate.artifact === artifact;
@@ -244,7 +260,7 @@ async function survey(io, wanted, issue) {
       const unready = benchProblems();
       if (unready) return end("speed gate", "blocked", `${unready}. A person has to sort that out on ${BENCH} first`);
       const run = [`${SKILL}/nightly-gate.sh`, version, String(dry.id)];
-      return end("speed gate", "next", `${gate ? `the last verdict is for another candidate (run ${gate.run}); this one` : "this candidate"} needs about 15 minutes on a quiet mini`, {
+      return end("speed gate", "next", `${gate ? `the last verdict is for another candidate (run ${gate.run}); this one` : "this candidate"} needs about 15 minutes on ${BENCH}: build nothing there and copy nothing to it meanwhile`, {
         run,
         act() {
           const exit = change(run, [0, 1]);
@@ -256,27 +272,48 @@ async function survey(io, wanted, issue) {
     done("speed gate", `passed for run ${dry.id}`);
     if (other) return busy("publish");
     if (await refused("publish", dry.id)) return;
-    return end("publish", "next", `ships run ${dry.id}'s files to everyone on Nightly`, { ...dispatch(`version=${version}`, "dry_run=false", "windows=true", "linux=true", `from_run=${dry.id}`), flag: "--publish" });
+    return end("publish", "next", `ships run ${dry.id}'s files to everyone on Nightly${await queued()}`, { ...dispatch({ dry_run: false, from_run: dry.id }), flag: "--publish" });
   }
 
   async function aftercare() {
     done("publish", `v${version} is on GitHub`);
+    for (const name of ["appcast.xml", "appcast-x86_64.xml"]) {
+      const feed = await page(`https://ardia.dev/${name}`);
+      if (feed.status !== 200 || !feedFacts(feed.text, version)?.listed) return end("live feeds", "blocked", `ardia.dev/${name} doesn't list ${version}: see Feed recovery in .agents/guides/releasing-reference.md`);
+    }
+    const windows = await page(`https://github.com/${REPO}/releases/latest/download/windows-update-nightly.feed`);
+    if (windows.status !== 200 || !windows.text.includes(`{"version":"${version}",`)) return end("live feeds", "blocked", `the Windows feed doesn't offer ${version}: see step 5e of .agents/skills/release/SKILL.md`);
+    const story = await page(`https://ardia.dev/release-notes/${version}/`);
+    if (story.status !== 200) return end("live feeds", "waiting", `https://ardia.dev/release-notes/${version}/ answers ${story.status}: check the Deploy workflow`);
+    done("live feeds", "both Mac feeds and the Windows feed offer it, and its notes page is up");
     const [cask] = await github("repos/ardia-browser/homebrew-tap/contents/Casks/ardia@nightly.rb", "{content}");
     const run = [`${SKILL}/update-tap.sh`, version];
     if (!Buffer.from(cask.content, "base64").toString().includes(`\n  version "${version}"\n`)) return end("Homebrew tap", "next", "CI has no token for the tap, so it is updated from here", { run, act: () => change(run) });
     done("Homebrew tap", `ardia@nightly is ${version}`);
+    const [arch] = await github(`${API}/actions/workflows/arch.yml/runs?event=workflow_dispatch&per_page=20`, `[.workflow_runs[] | select(.display_title == "Publish ardia-bin ${version}")][0] // empty | {id, status, conclusion}`);
+    if (!arch) return end("Arch packages", "blocked", "arch.yml has no run for it: start that workflow by hand with this version");
+    if (live(arch)) return end("Arch packages", "waiting", `run ${arch.id} is adding them`, watch(arch));
+    if (arch.conclusion !== "success") return failedRun("Arch packages", arch);
+    done("Arch packages", `added by run ${arch.id}`);
+    const [base, count] = version.split("-nightly.");
+    const earlier = `${base}-nightly.${count - 1}`;
+    const files = async (name) => (await github(`${API}/releases/tags/v${name}`, "[.assets[].name]", { missing: true }))[0]?.filter((file) => !file.endsWith(".delta")) ?? [];
+    const [now, then] = [await files(version), await files(earlier)];
+    const lost = then.map((file) => file.replaceAll(earlier, version).replaceAll(earlier.replace("-", ""), version.replace("-", ""))).filter((file) => !now.includes(file));
+    if (lost.length) return end("release files", "blocked", `${earlier} had these and it doesn't: ${lost.join(", ")}`);
+    done("release files", then.length ? `all ${now.length} there, none that ${earlier} had is missing` : `${now.length} there; no ${earlier} to compare with, so check them by hand`);
     const pinned = (read) => {
       const [release, nix] = PINS.map((file) => JSON.parse(read(file)));
       return release.linux === version && release.windows === version && nix.version === version;
     };
     const branch = `release/site-${version}`;
-    const pull = pulls.find(({ ref }) => ref === branch);
+    const pull = pulls.find(({ ref, title }) => ref === branch || (/downloads/i.test(title) && title.includes(version)));
     if (!pinned((file) => local("git", "show", `${main}:${file}`))) {
       if (pull) return end("site downloads", "waiting", `PR #${pull.number} has to be reviewed and merged by a person`);
       return end("site downloads", "next", `opens a PR from ${branch} with the Linux, Windows and Nix downloads; needs --issue <n>`, {
         run: [`${SKILL}/site-version.mjs`, version],
-        act() {
-          needsIssue();
+        async act() {
+          await openIssue();
           startBranch(branch);
           change(this.run);
           if (!pinned(io.readFile)) throw new Stop(`${PINS.join(" and ")} don't all name ${version}: check the release has its Linux and Windows files`);
@@ -284,11 +321,7 @@ async function survey(io, wanted, issue) {
         },
       });
     }
-    done("site downloads", `Linux, Windows and Nix are at ${version}`);
-    const [feed, page] = [await site("appcast.xml"), await site(`release-notes/${version}/`)];
-    if (feed.status !== 200 || !feedFacts(feed.text, version)?.listed) return end("live site", "blocked", `ardia.dev/appcast.xml doesn't list ${version}: see Feed recovery in .agents/guides/releasing-reference.md`);
-    if (page.status !== 200) return end("live site", "waiting", `https://ardia.dev/release-notes/${version}/ answers ${page.status}: check the Deploy workflow`);
-    return done("live site", "the update feed lists it and its notes page is up");
+    return done("site downloads", `Linux, Windows and Nix are at ${version}`);
   }
 
   const main = await newestMain();
@@ -297,7 +330,7 @@ async function survey(io, wanted, issue) {
   const current = versionIn(mainEnv);
   const upcoming = nextNightly(current);
   const published = (await github(`${API}/releases/tags/v${current}`, "{id}", { missing: true })).length > 0;
-  const pulls = await github(`${API}/pulls?state=open&per_page=100`, ".[] | {number, ref: .head.ref}", { all: true });
+  const pulls = await github(`${API}/pulls?state=open&per_page=100`, ".[] | {number, title, ref: .head.ref}", { all: true });
   const begun = channelOf(current) === "stable" || versionIn(io.readFile("version.env")) === upcoming || pulls.some(({ ref }) => ref === `release/prep-${upcoming}`);
   const version = wanted ?? (published && begun ? upcoming : current);
   if (channelOf(version) !== "nightly") throw new Stop(`main is at ${version}, a stable that isn't published: follow .agents/skills/release/SKILL.md`);
@@ -326,6 +359,7 @@ export async function nightly(argv, io) {
   }
   if (values.help) return say(0, USAGE);
   const [wanted] = positionals;
+  if (values.publish && !wanted) return say(64, "publishing needs the version by name: scripts/release/nightly.mjs <version> --publish");
   if (wanted && channelOf(wanted) !== "nightly") return say(64, `${wanted} isn't a nightly (<next stable>-nightly.<n>): a stable follows .agents/skills/release/SKILL.md`);
   try {
     const { version, upcoming, main, steps, beforePublish } = await survey(io, wanted, values.issue);

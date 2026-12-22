@@ -46,18 +46,18 @@ For each fix:
    ```bash
    scripts/release/nightly.mjs            # reads the live state: the next step, what it waits for, or what is wrong
    scripts/release/nightly.mjs --go       # does that one step (name the version to start one; --issue <n> for its PRs)
-   scripts/release/nightly.mjs --publish  # promotes the dry run whose speed gate passed
+   scripts/release/nightly.mjs <version> --publish  # promotes the dry run whose speed gate passed
    ```
    It goes engines → bump and notes → bump PR → main's checks (release.yml's own preflight, before anything is
-   dispatched) → dry run → speed gate → publish → Homebrew tap → site downloads PR → live feed and notes page. It never
+   dispatched) → dry run → speed gate → publish → live feeds → Homebrew tap → Arch → release files → site downloads PR. It never
    merges, labels, reruns or cancels; it names the failed jobs and prints the command. What it leaves to you:
    - Notes: it creates the file; write it (`apps/site/src/content/release-notes/README.md` › Nightlies) from
      `git log $(git describe --tags --abbrev=0 --match 'v*')..HEAD -- apps/browser crates packages engine`.
-   - Name every PR the notes describe in the bump PR's text (`#123`). Before the dry run the command stops if one isn't on
+   - Name every PR the notes describe (`#123`) in the text of the PR that adds or changes them. Before the dry run the command stops if one isn't on
      main; it can't check an item nobody gave a number.
-   - The bump PR closes the release issue when it merges: reopen it until the nightly is out.
-   - Speed gate (`nightly-gate.sh`, about 15 min, once the DMG exists): keep mini quiet and logged in at its screen, which
-     the command checks from the first step. It times CI's signed candidate
+   - The bump PR closes the release issue when it merges. The command reopens it for the site downloads PR to close.
+   - Speed gate (`nightly-gate.sh`, about 15 min, once the DMG exists): keep mini logged in at its screen and quiet, with
+     no builds and nothing copied to it. The command checks it from the first step. It times CI's signed candidate
      against the previous published nightly, two interleaved rounds of five rows (`scripts/benchmarks/perf/README.md` ›
      The quick nightly gate). On a FAIL don't publish: report the failing rows with both medians and the per-round
      deltas, and find the cause like any regression. Publish over a FAIL only when the owner says so in the thread

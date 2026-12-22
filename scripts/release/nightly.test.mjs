@@ -21,11 +21,14 @@ const dryRun = (fields = {}) => ({ id: 77, title: "macOS release dry run", statu
 const publishRun = (fields = {}) => dryRun({ id: 88, title: `Publish macOS release ${V5}`, ...fields });
 const passed = (fields = {}) => JSON.stringify({ run: 77, artifact: 900, exit: 0, ...fields });
 
+const filesOf = (version) => [`Ardia-${version}.dmg`, `ardia-bin-${version.replace("-", "")}-1-x86_64.pkg.tar.zst`, "appcast.xml"];
+
 function world(changes = {}) {
   const w = {
     main: MAIN, head: MAIN, mainVersion: V5, mainBuild: 171, published: [V4], pulls: [], runs: [], gpui: { id: 5, status: "completed", sha: MAIN },
     keys: "published", artifacts: [{ id: 900, expired: false }], jobs: [{ name: "build", conclusion: "success" }], plan: [{ status: 0, stdout: "", stderr: "" }],
-    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", onMain: "", items: {}, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, ...changes,
+    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", notesBody: "", onMain: "", items: {}, queued: 3, issue: "open", feeds: {}, arch: [{ id: 95, status: "completed", conclusion: "success" }],
+    assets: { [V4]: filesOf(V4), [V5]: filesOf(V5) }, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, ...changes,
     files: { "version.env": versionEnv(V5, 171), [NOTES]: "---\ndate: 2026-12-22\nheadline: Fine.\n---\n\n## Fixed\n\n- **It works.**\n", ...changes.files },
   };
   const writes = [];
@@ -39,9 +42,13 @@ function world(changes = {}) {
     const refusal = w.github(line, reads.filter((read) => read === line).length);
     if (refusal) return refusal;
     if (line.includes("/commits/main")) return lines([{ sha: w.main }]);
-    if (line.includes("/releases/tags/v")) return w.published.some((version) => line.includes(`/tags/v${version} `)) ? lines([{ id: 1 }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
-    if (line.includes("/pulls?state=open")) return lines(w.pulls);
+    if (line.includes("/releases/tags/v")) return w.published.some((version) => line.includes(`/tags/v${version} `)) ? lines([line.includes("assets") ? w.assets[/tags\/v(\S+) /.exec(line)[1]] : { id: 1 }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+    if (line.includes("/pulls?state=open")) return lines(w.pulls.map((pull) => ({ title: "", ...pull })));
     if (line.includes("/pulls/12 ")) return lines([{ body: w.bumpBody }]);
+    if (line.includes("/pulls/13 ")) return lines([{ body: w.notesBody }]);
+    if (/\/issues\/\d+ --jq \{state\}$/.test(line)) return lines([{ state: w.issue }]);
+    if (line.includes("runs?status=queued")) return lines([w.queued]);
+    if (line.includes("workflows/arch.yml/runs")) return lines(w.arch);
     const item = /\/issues\/(\d+) /.exec(line)?.[1];
     if (item) return w.items[item] ? lines([{ title: "A fix", state: "open", pull: true, merged: false, ...w.items[item] }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
     if (line.includes("workflows/release.yml/runs")) return lines(w.runs);
@@ -57,7 +64,9 @@ function world(changes = {}) {
       if (write) {
         writes.push(line);
         w.onWrite?.(line, w);
-        return { status: w.exits[argv[0]] ?? 0, stdout: "", stderr: "" };
+        const status = w.exits[argv[0]] ?? 0;
+        if (line.includes("release.yml/dispatches") && (w.starts ?? status === 0)) w.runs = [dryRun({ id: 200, status: "queued", conclusion: null }), ...w.runs];
+        return { status, stdout: "", stderr: "" };
       }
       reads.push(line);
       const reply = argv[0] === "gh" ? answer(line) : null;
@@ -66,7 +75,7 @@ function world(changes = {}) {
       if (line === "git rev-parse HEAD") return ok(w.head);
       if (argv[0] === "ssh") return w.bench ? ok(`${Object.values(w.bench).join("\n")}\n`) : { status: 255, stdout: "", stderr: "timed out" };
       if (line === `git show ${MAIN}:${NOTES}`) return ok(w.files[NOTES]);
-      if (line === `git log -1 --format=%s ${MAIN} -- version.env`) return ok(`Nightly ${V5} (#12)`);
+      if (line === `git log --format=%s ${MAIN} -- ${NOTES}`) return ok(`Final notes (#13)\nNightly ${V5} (#12)`);
       if (line === `git log --format=%s ${MAIN}`) return ok(`Nightly ${V5} (#12)\n${w.onMain}`);
       if (line === `git show ${MAIN}:version.env`) return ok(versionEnv(w.mainVersion, w.mainBuild));
       if (line === `git show ${OLD}:version.env`) return ok(versionEnv(w.oldVersion ?? V5, 171));
@@ -85,7 +94,12 @@ function world(changes = {}) {
       plans.push(env);
       return w.plan[Math.min(plans.length, w.plan.length) - 1];
     },
-    fetch: async (url) => (url.endsWith("appcast.xml") ? { status: 200, text: feedOf(w.feed) } : { status: w.page, text: "" }),
+    fetch: async (url) => {
+      const name = url.split("/").at(-1);
+      if (name.endsWith(".xml")) return { status: 200, text: feedOf(w.feeds[name] ?? w.feed) };
+      if (name.endsWith(".feed")) return { status: 200, text: `ardia-windows-update 1\nsigned{"version":"${w.feeds[name] ?? w.feed}","build":12500}` };
+      return { status: w.page, text: "" };
+    },
     sleep: async (ms) => void sleeps.push(ms),
     say: (text) => said.push(text),
     today: () => "2026-12-23",
@@ -105,9 +119,11 @@ const withoutNotes = (changes) => {
   delete made.w.files[NOTES];
   return made;
 };
+const dispatched = (inputs) => `gh api -X POST repos/ardia-browser/ardia/actions/workflows/release.yml/dispatches -f ref=main -f inputs[version]=${V5} -f inputs[windows]=true -f inputs[linux]=true ${inputs}`;
 const redPlan = (error) => [{ status: 1, stdout: `::error::${error}\n`, stderr: "" }];
 
 const bench = (fields) => ({ bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500, ...fields } });
+const out = { published: [V4, V5], runs: [publishRun()] };
 const STATES = {
   "nobody is logged in at the bench Mac": [{ ...fresh, ...bench({ user: "root" }) }, 0, /problem +bench Mac +the speed gate can't run yet: nobody is logged in at mini's screen\n[\s\S]*next +notes and bump/, [V5]],
   "the bench Mac isn't ready while the bump PR waits": [{ ...fresh, bench: null, pulls: [{ number: 12, ref: `release/prep-${V5}` }] }, 75, /problem +bench Mac .*mini doesn't answer over ssh/],
@@ -127,7 +143,7 @@ const STATES = {
   "a check failed": [{ plan: redPlan(`the port commit ${MAIN} has failed checks: completed failure lint;`) }, 1, /blocked +main's checks .*failure lint/],
   "the checkout isn't at main": [{ head: OLD }, 1, /blocked +main's checks[\s\S]*Run: git checkout --detach a{40}/],
   "another release is live": [{ runs: [publishRun({ id: 66, title: "Publish macOS release 0.2.52", status: "queued", conclusion: null })] }, 75, /waiting +dry run +Release run 66 /],
-  "the dry run can start": [{}, 0, /next +dry run[\s\S]*It will run: gh workflow run release\.yml/],
+  "the dry run can start": [{}, 0, /next +dry run[\s\S]*It will run: gh api -X POST \S+release\.yml\/dispatches/],
   "the dry run is building": [{ runs: [dryRun({ status: "in_progress", conclusion: null })], artifacts: [] }, 75, /waiting +dry run +run 77 is building/],
   "the dry run failed": [{ runs: [dryRun({ conclusion: "failure" })], jobs: [{ name: "gpui-smoke", conclusion: "failure" }, { name: "dmg", conclusion: "success" }] }, 1, /blocked +dry run +run 77 ended failure: gpui-smoke \(failure\)\.[\s\S]*Run: gh run rerun 77 -R ardia-browser\/ardia --failed/],
   "the gate can start beside the build": [{ runs: [dryRun({ status: "in_progress", conclusion: null })] }, 0, /running +dry run[\s\S]*next +speed gate[\s\S]*nightly-gate\.sh 0\.2\.53-nightly\.5 77/],
@@ -135,17 +151,26 @@ const STATES = {
   "the gate failed": [{ runs: [dryRun()], files: { [GATE]: passed({ exit: 1 }) } }, 1, /blocked +speed gate .*owner has to decide/],
   "the gate passed another run": [{ runs: [dryRun()], files: { [GATE]: passed({ run: 70 }) } }, 0, /next +speed gate +the last verdict is for another candidate \(run 70\)/],
   "the gate passed an earlier DMG of this run": [{ runs: [dryRun()], files: { [GATE]: passed({ artifact: 899 }) } }, 0, /next +speed gate +the last verdict is for another candidate/],
-  "the nightly can be published": [{ runs: [dryRun()], files: { [GATE]: passed() } }, 0, /next +publish[\s\S]*-f dry_run=false .*-f from_run=77[\s\S]*Next: .* --publish$/],
+  "the nightly can be published": [{ runs: [dryRun()], files: { [GATE]: passed() } }, 0, /next +publish[\s\S]*inputs\[dry_run\]=false .*inputs\[from_run\]=77[\s\S]*Next: .* --publish$/],
   "another release is live at publish": [{ runs: [dryRun({ id: 78, status: "queued", conclusion: null, branch: "side" }), dryRun()], files: { [GATE]: passed() } }, 75, /waiting +publish +Release run 78 /],
   "it is being published": [{ runs: [publishRun({ status: "in_progress", conclusion: null }), dryRun()] }, 75, /waiting +publish +run 88 is publishing/],
   "the publish run failed": [{ published: [V4, V5], runs: [publishRun({ conclusion: "failure" })], jobs: [{ name: "publish", conclusion: "failure" }] }, 1, /blocked +publish +run 88 ended failure: publish \(failure\)/],
+  "the queue is long": [{ queued: 93 }, 0, /next +dry run .*93 runs are queued in CI/],
+  "the site PR came from another branch": [{ ...out, pins: V4, pulls: [{ number: 15, ref: "side", title: `Site: desktop downloads ${V5}` }] }, 75, /waiting +site downloads +PR #15/],
+  "a later PR finished the notes and names a fix that isn't on main": [{ notesBody: "Adds #41.", items: { 41: {} } }, 1, /blocked +notes .*#41/],
+  "the Arch run is going": [{ ...out, arch: [{ id: 95, status: "in_progress", conclusion: null }] }, 75, /waiting +Arch packages +run 95/],
+  "the Arch run failed": [{ ...out, arch: [{ id: 95, status: "completed", conclusion: "failure" }], jobs: [{ name: "publish", conclusion: "failure" }] }, 1, /blocked +Arch packages +run 95 ended failure: publish/],
+  "nobody started the Arch run": [{ ...out, arch: [] }, 1, /blocked +Arch packages +arch\.yml has no run/],
+  "a file is missing": [{ ...out, assets: { [V4]: [...filesOf(V4), `Ardia-${V4}-linux-x64.deb`, "Ardia170-169.delta"], [V5]: filesOf(V5) } }, 1, /blocked +release files +0\.2\.53-nightly\.4 had these and it doesn't: Ardia-0\.2\.53-nightly\.5-linux-x64\.deb\n/],
+  "the Intel feed lacks it": [{ ...out, feeds: { "appcast-x86_64.xml": V4 } }, 1, /blocked +live feeds +ardia\.dev\/appcast-x86_64\.xml doesn't list/],
+  "the Windows feed lacks it": [{ ...out, feeds: { "windows-update-nightly.feed": V4 } }, 1, /blocked +live feeds +the Windows feed/],
   "the tap is behind": [{ published: [V4, V5], runs: [publishRun()], cask: V4 }, 0, /next +Homebrew tap[\s\S]*update-tap\.sh 0\.2\.53-nightly\.5/],
   "the site pins are behind": [{ published: [V4, V5], runs: [publishRun()], pins: V4 }, 0, /next +site downloads/],
   "the site PR is open": [{ published: [V4, V5], runs: [publishRun()], pins: V4, pulls: [{ number: 14, ref: `release/site-${V5}` }] }, 75, /waiting +site downloads +PR #14/],
-  "the feed lacks it": [{ published: [V4, V5], runs: [publishRun()], feed: V4 }, 1, /blocked +live site .*doesn't list/],
-  "the notes page isn't up": [{ published: [V4, V5], runs: [publishRun()], page: 404 }, 75, /waiting +live site .*answers 404/],
+  "the feed lacks it": [{ published: [V4, V5], runs: [publishRun()], feed: V4 }, 1, /blocked +live feeds .*doesn't list/],
+  "the notes page isn't up": [{ published: [V4, V5], runs: [publishRun()], page: 404 }, 75, /waiting +live feeds .*answers 404/],
   "GitHub is unreachable": [{ github: () => ({ status: 1, stdout: "", stderr: "error connecting to api.github.com" }) }, 1, /^Stopped: no answer after 3 tries.*error connecting/],
-  "everything is done": [{ published: [V4, V5], runs: [publishRun()] }, 0, /done +live site[\s\S]*published and checked\. 0\.2\.53-nightly\.6 needs the owner's word/],
+  "everything is done": [{ published: [V4, V5], runs: [publishRun()] }, 0, /done +release files +all 3 there[\s\S]*done +site downloads[\s\S]*published and checked\. 0\.2\.53-nightly\.6 needs the owner's word/],
 };
 
 for (const [name, [changes, code, text, args = []]] of Object.entries(STATES)) {
@@ -203,18 +228,22 @@ test("the bump PR needs an issue, holds only the bump, and never pushes to main,
   const stray = world({ ...bump, changedFiles: "version.env\nengine/x.cc" });
   assert.match((await stray.run("--go", "--issue", "7")).text, /also changes engine\/x\.cc/);
   assert.ok(!stray.writes.some((line) => line.startsWith("git push")));
-  const { run, writes } = world({ ...bump, changedFiles: "version.env" });
+  const { run, writes } = world({ ...bump, changedFiles: "version.env", issue: "closed" });
   assert.equal((await run("--go", "--issue", "7")).code, 0);
+  assert.equal(writes[0], "gh api -X PATCH repos/ardia-browser/ardia/issues/7 -f state=open");
   assert.ok(writes.includes(`git push origin HEAD:refs/heads/release/prep-${V5}`));
   assert.match(writes.at(-1), /^gh api repos\/ardia-browser\/ardia\/pulls [\s\S]*base=main[\s\S]*Closes #7$/);
   assert.doesNotMatch(writes.join("\n"), /label|merge|--admin|ALLOW_PUSH/);
 });
 
 test("the dry run is dispatched once, printed first, and only while no Release run is live and main stands still", async () => {
-  const command = `gh workflow run release.yml -R ardia-browser/ardia --ref main -f version=${V5} -f dry_run=true -f windows=true -f linux=true`;
+  const command = dispatched("-f inputs[dry_run]=true");
   const { run, writes, plans } = world();
-  assert.match((await run("--go")).text, new RegExp(`\\$ ${command.replaceAll(".", "\\.")}`));
+  const { text } = await run("--go");
+  assert.ok(text.includes(`$ ${command}`) && text.includes("Release run 200 started"), text);
   assert.deepEqual(writes, [command]);
+  assert.match((await run("--go")).text, /waiting|running/);
+  assert.equal(writes.filter((line) => line === command).length, 1);
   assert.equal(plans[0].DRY_RUN, "true");
   assert.equal(plans[0].GITHUB_SHA, MAIN);
   assert.equal(plans[0].RELEASE_PREFLIGHT_WAIT_BUDGET, "0");
@@ -225,6 +254,20 @@ test("the dry run is dispatched once, printed first, and only while no Release r
   const moved = world({ github: (line, turn) => (line.includes("/commits/main") && turn === 2 ? { status: 0, stdout: JSON.stringify({ sha: OLD }), stderr: "" } : null) });
   assert.match((await moved.run("--go")).text, /main moved/);
   assert.deepEqual(moved.writes, []);
+});
+
+test("a dispatch counts only once its run is listed, and a refusal that started one isn't repeated", async () => {
+  for (const [changes, code, text] of [
+    [{ exits: { gh: 1 } }, 1, /refused it and no run started/],
+    [{ exits: { gh: 1 }, starts: true }, 0, /Release run 200 started/],
+    [{ starts: false }, 1, /lists no new run after 40 s/],
+  ]) {
+    const { run, writes } = world(changes);
+    const answer = await run("--go");
+    assert.equal(answer.code, code, answer.text);
+    assert.match(answer.text, text);
+    assert.equal(writes.length, 1);
+  }
 });
 
 test("a cancelled dry run, one of another version and one that failed on an older commit all lead to a new one", async () => {
@@ -245,7 +288,7 @@ test("the gate's verdict is kept with the run and DMG it judged, and only a pass
   const bad = world({ runs, exits: { [gate]: 1 } });
   assert.match((await bad.run("--go")).text, /owner has to decide/);
   bad.writes.length = 0;
-  assert.equal((await bad.run("--publish")).code, 1);
+  assert.equal((await bad.run(V5, "--publish")).code, 1);
   assert.deepEqual(bad.writes, []);
   const invalid = world({ runs, exits: { [gate]: 2 } });
   assert.equal((await invalid.run("--go")).code, 1);
@@ -255,15 +298,15 @@ test("the gate's verdict is kept with the run and DMG it judged, and only a pass
 test("--publish promotes exactly the gated dry run, after release.yml's own checks in publish mode", async () => {
   const ready = { runs: [dryRun()], files: { [GATE]: passed() } };
   const { run, writes, plans } = world(ready);
-  assert.equal((await run("--publish")).code, 0);
-  assert.deepEqual(writes, [`gh workflow run release.yml -R ardia-browser/ardia --ref main -f version=${V5} -f dry_run=false -f windows=true -f linux=true -f from_run=77`]);
+  assert.equal((await run(V5, "--publish")).code, 0);
+  assert.deepEqual(writes, [dispatched("-f inputs[dry_run]=false -f inputs[from_run]=77")]);
   assert.equal(plans[0].DRY_RUN, "false");
   assert.equal(plans[0].FROM_RUN, "77");
   const go = world(ready);
   assert.match((await go.run("--go")).text, /Nothing was done: the next step is publish, which needs --publish/);
   assert.deepEqual(go.writes, []);
   const refused = world({ ...ready, plan: redPlan("source run 77's publish job didn't pass") });
-  assert.equal((await refused.run("--publish")).code, 1);
+  assert.equal((await refused.run(V5, "--publish")).code, 1);
   assert.deepEqual(refused.writes, []);
 });
 
@@ -286,7 +329,6 @@ test("a GitHub read is tried three times, then the command stops", async () => {
 });
 
 test("after publishing, --go updates the tap, then opens the downloads PR", async () => {
-  const out = { published: [V4, V5], runs: [publishRun()] };
   const tap = world({ ...out, cask: V4 });
   await tap.run("--go");
   assert.deepEqual(tap.writes, [`.claude/skills/release/scripts/update-tap.sh ${V5}`]);
@@ -298,7 +340,7 @@ test("after publishing, --go updates the tap, then opens the downloads PR", asyn
 });
 
 test("only the nightly on main or the next one is taken, and a stable goes to the release skill", async () => {
-  for (const argv of [["0.2.53"], ["0.2.53", "--go"], ["nonsense"], ["status", "--go"], ["--go", "--publish"], ["--issue", "x"], ["--force"]]) {
+  for (const argv of [["0.2.53"], ["0.2.53", "--go"], ["nonsense"], ["status", "--go"], ["--go", "--publish"], ["--publish"], ["--issue", "x"], ["--force"]]) {
     const { run, writes, reads } = world();
     assert.equal((await run(...argv)).code, 64, argv.join(" "));
     assert.deepEqual([...writes, ...reads], []);
