@@ -138,6 +138,7 @@ pub mod native_ui;
 pub mod net;
 pub mod new_tab_links;
 pub mod new_tab_pages;
+mod notification_block;
 pub mod notifications;
 pub mod ntp_extras;
 pub mod onboarding_doc;

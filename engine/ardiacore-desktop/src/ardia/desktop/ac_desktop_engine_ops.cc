@@ -11,6 +11,7 @@
 #include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_hooks.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_notification_block.h"
 #include "ardia/desktop/ac_desktop_search_engines.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/base64.h"
@@ -383,6 +384,11 @@ std::optional<base::Value> DispatchDesktopEngineOp(
     const DesktopEngineOpHooks& hooks) {
   if (op == "setAutoPictureInPicture") {
     SetDesktopAutoPictureInPicture(args.FindBool("enabled").value_or(false));
+    return base::Value(OkDict());
+  }
+  if (op == "setBlockNotificationRequests") {
+    SetDesktopBlockNotificationRequests(
+        args.FindBool("enabled").value_or(false));
     return base::Value(OkDict());
   }
   if (op == "setPictureInPictureClosePausesVideo" &&

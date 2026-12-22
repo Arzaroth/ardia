@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "ardia/desktop/ac_desktop_notification_block.h"
 #include "ardia/linux/ac_linux_page_prompt_policy.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
@@ -291,6 +292,10 @@ std::unique_ptr<permissions::PermissionPrompt> CreateAgentOnlyPrompt(
   if (auto agent_prompt = ardia::MaybeCreateAgentPermissionPrompt(contents, delegate)) {
     *default_handling = false;
     return agent_prompt;
+  }
+  if (auto blocked = ardia::desktop::MaybeBlockNotificationRequest(delegate)) {
+    *default_handling = false;
+    return blocked;
   }
   *default_handling = true;
   return nullptr;
