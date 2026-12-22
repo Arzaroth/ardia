@@ -264,6 +264,7 @@ fn an_extension_popup_from_little_ardia_opens_as_its_dialog_in_front_of_it(
 fn with_the_setting_off_only_an_extension_popup_joins_a_pinned_little_ardia(
     cx: &mut TestAppContext,
 ) {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let desk = Desk::open(cx);
     desk.app

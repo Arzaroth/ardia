@@ -266,10 +266,12 @@ impl AppCoordinator {
                 .window
                 .ok_or("no window opened")?;
             if kind == WindowKind::LittleArdia {
-                self.bridge
-                    .lock()
+                let open = self.store().snapshot();
+                let mut bridge = self.bridge.lock();
+                bridge
                     .opening_extension_popups
-                    .insert(window.clone());
+                    .retain(|opening| open.window(opening.as_str()).is_some());
+                bridge.opening_extension_popups.insert(window.clone());
             }
             self.gather_into_new_window(&window, &tabs)?;
             window
