@@ -134,6 +134,7 @@ void PrepareProfilePrefs(Profile* profile) {
 
 void RestoreAppWindows(Profile* profile) {
   if (!profile || !profile->IsRegularProfile() ||
+      g_browser_process->IsShuttingDown() ||
       ardiacore::BackgroundInstance() || ardiacore::TestInstance() ||
       profiles::IsProfileLocked(profile->GetPath())) {
     return;
@@ -202,6 +203,9 @@ std::unique_ptr<ardia::ProfileDeletionHost> MacProfileDeletionHost() {
 }
 
 void OnEngineStarted() {
+  if (g_browser_process->IsShuttingDown()) {
+    return;
+  }
   StartApplyingProfilePrefs();
   for (Profile* profile :
        g_browser_process->profile_manager()->GetLoadedProfiles()) {
