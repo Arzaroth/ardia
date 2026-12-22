@@ -39,6 +39,10 @@ nonisolated public final class TabThumbnails: Sendable {
     arrivals.withLock { _ = $0.expected.insert(id) }
   }
 
+  func isAwaited(_ id: String) -> Bool {
+    arrivals.withLock { $0.waiters[id]?.isEmpty == false }
+  }
+
   public func provide(_ image: CGImage?, for id: String) {
     if let image {
       cache.withLock { cache in

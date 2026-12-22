@@ -86,7 +86,7 @@ import UniformTypeIdentifiers
     thumbnails.provide(previous, for: "a")
     thumbnails.expect("a")
     async let waited = thumbnails.load("a", maxPixel: 100)
-    await Task.yield()
+    while !thumbnails.isAwaited("a") { await Task.yield() }
     thumbnails.provide(fresh, for: "a")
     #expect(await waited?.width == 60)
     #expect(await thumbnails.load("a", maxPixel: 100)?.width == 60)
