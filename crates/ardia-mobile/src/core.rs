@@ -189,9 +189,7 @@ fn listener(hub: &Arc<EventHub>, omnibox: &Arc<OmniboxState>) -> ardia_mobile_st
         if let StoreEvent::Problem { .. } = &event {
             log(LogLevel::Error, "store.problem", None);
         }
-        if let Some(event) = CoreEvent::from_store(event) {
-            hub.send(event);
-        }
+        hub.send(CoreEvent::from_store(event));
     })
 }
 
@@ -414,6 +412,11 @@ impl Tabs {
     #[must_use]
     pub fn deck_order(&self) -> Vec<Tab> {
         self.inner.store.deck_order()
+    }
+
+    #[must_use]
+    pub fn stack_order(&self) -> Vec<Tab> {
+        self.inner.store.stack_order()
     }
 
     #[must_use]

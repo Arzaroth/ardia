@@ -156,6 +156,108 @@ test("app tests never sync to an invented absolute folder, since the Linux watch
   assert.deepEqual(tests.filter((path) => invented.test(read(path))), []);
 });
 
+test("every way input reaches a GPUI window runs the frame-stall recovery once it has been dispatched", () => {
+  const gpui = "third_party/gpui/gpui/src";
+  const callers = new Set();
+  for (const path of rust(gpui)) {
+    for (const { name, body } of rustFns(production(read(path)))) {
+      if (/\.dispatch_scoped_event\s*\(/.test(body)) callers.add(name);
+    }
+  }
+  assert.deepEqual(
+    [...callers].sort(),
+    ["dispatch_event", "dispatch_with_control_clicks"],
+    "input dispatched any other way skips recover_stalled_frames; route it through Window::dispatch_event or dispatch_platform_event",
+  );
+  const body = (path, name) => rustFns(production(read(path))).find((fn) => fn.name === name)?.body ?? "";
+  for (const [path, name] of [[`${gpui}/window.rs`, "dispatch_event"], [`${gpui}/window/control_click.rs`, "dispatch_platform_event"]]) {
+    assert.match(body(path, name), /\.dispatch_(?:scoped_event|with_control_clicks)\s*\([\s\S]*\brecover_stalled_frames\s*\(/, `${path}::${name}`);
+  }
+  for (const path of [`${gpui}/fast/misc/reentrant_window.rs`]) {
+    const code = production(read(path));
+    assert.doesNotMatch(code, /\.dispatch_scoped_event\s*\(/, path);
+    assert.match(code, /\.dispatch_platform_event\s*\(/, `${path}: platform input reaches the window through dispatch_platform_event`);
+  }
+  const platform = production(read(`${gpui}/platform.rs`));
+  const handler = platform.slice(platform.indexOf("impl PlatformInputHandler {"));
+  const methods = rustFns(handler.slice(0, handler.indexOf("\n}\n")));
+  for (const name of ["replace_text_in_range", "replace_and_mark_text_in_range", "unmark_text", "paste"]) {
+    const method = methods.find((fn) => fn.name === name);
+    assert.ok(method, `PlatformInputHandler::${name}`);
+    assert.match(method.body, /\brecover_stalled_frames\s*\(/, `input method text through PlatformInputHandler::${name} must reach the frame-stall recovery`);
+  }
+});
+
+test("a release build never reads ARDIA_GPUI_DEBUG_STALL, so an inherited variable can't freeze a shipped window", () => {
+  const stall = "third_party/gpui/gpui_macos/src/window/debug_stall.rs";
+  const text = withoutComments(read(stall));
+  assert.match(text, /#\[cfg\(debug_assertions\)\]\s*const DEBUG_STALL_ENV\b/, `${stall}: the variable name exists only in debug builds`);
+  assert.match(
+    text,
+    /#\[cfg\(debug_assertions\)\]\s*pub\(super\) fn from_env\(\) -> Self \{[^}]*std::env::var\(DEBUG_STALL_ENV\)/,
+    `${stall}: only the debug-build from_env reads the environment`,
+  );
+  assert.match(
+    text,
+    /#\[cfg\(not\(debug_assertions\)\)\]\s*pub\(super\) fn from_env\(\) -> Self \{\s*Self::default\(\)\s*\}/,
+    `${stall}: a release build starts with the stall off`,
+  );
+  assert.equal((text.match(/std::env::var/g) ?? []).length, 1, `${stall}: one environment read, under cfg(debug_assertions)`);
+  for (const path of rust("third_party/gpui").filter((path) => path !== stall)) {
+    assert.doesNotMatch(read(path), /ARDIA_GPUI_DEBUG_STALL/, `${path}: read the debug stall only through debug_stall.rs`);
+  }
+  for (const [profile, body] of read("Cargo.toml").split(/^\[profile\./m).slice(1).map((part) => [part.split("]")[0], part])) {
+    if (profile === "release" || profile === "ci-package") {
+      assert.doesNotMatch(body, /debug-assertions\s*=\s*true/, `Cargo.toml [profile.${profile}] keeps debug assertions off`);
+    }
+  }
+});
+
+test("a macOS frame-source restart counts only when a frame source is running, not when a display link failed to subscribe", () => {
+  const window = "third_party/gpui/gpui_macos/src/window.rs";
+  const text = withoutComments(read(window));
+  const recover = text.match(/fn recover_frame_source\(&self\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(recover, /let armed = lock\.frame_source_running\(\) \|\| lock\.commit_request\.is_pending\(\);/, `${window}: recover_frame_source arms on a running source`);
+  assert.doesNotMatch(recover, /frame_source_attached/, `${window}: an attached CVDisplayLink whose subscribe failed isn't a restart`);
+  const running = text.match(/fn frame_source_running\(&self\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(running, /WindowFrameSource::is_running/, `${window}: a CVDisplayLink runs only once it holds a registration`);
+});
+
+test("a Windows draw that renders or presents no frame never reports it as shown, so the window keeps owing that present", () => {
+  const window = "third_party/gpui/gpui_windows/src/window.rs";
+  const draw = withoutComments(read(window)).match(/fn draw\(&self, scene: &Scene\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(draw, /Some\(None\) => false,/, `${window}: a skipped frame isn't presented`);
+  assert.doesNotMatch(draw, /=> true,/, `${window}: no arm of draw reports a present it didn't make`);
+  const renderer = "third_party/gpui/gpui_windows/src/directx_renderer.rs";
+  assert.match(
+    withoutComments(read(renderer)),
+    /pub\(crate\) fn draw\([^)]*\) -> Result<bool> \{[^}]*return Ok\(false\);\s*\};\s*Ok\(self\.present_frame\(frame\)\?\.presented\)/,
+    `${renderer}: draw reports a skipped or refused frame as not shown`,
+  );
+  const composition = "third_party/gpui/gpui_windows/src/fast/composition.rs";
+  assert.doesNotMatch(withoutComments(read(composition)), /\.map\(\|\(\)\| true\)/, `${composition}: a composed draw passes the base draw's result through`);
+});
+
+test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
+  const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
+  const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
+  const poolCheck = "own_window_fades_a_material_and_its_content_as_one_layer";
+  for (const path of files) {
+    const fns = rustFns(withoutComments(read(path))).filter((fn) => fn.name !== poolCheck);
+    assert.doesNotMatch(
+      fns.map((fn) => fn.body).join("\n"),
+      /assert!\(\s*[a-z_]+\.draw\(/,
+      `${path}: assert a draw through drawn(), which waits for its drawable first; a draw that finds the fetch still out is skipped`,
+    );
+  }
+  const text = withoutComments(read(attached));
+  const until = text.match(/fn run_main_queue_until\([^)]*\)[^{]*\{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(until, /HANG_GUARD/, `${attached}: run_main_queue_until waits for its event behind a hang guard`);
+  assert.doesNotMatch(until, /for _ in 0\.\./, `${attached}: run_main_queue_until has no fixed number of turns`);
+  const drawn = text.match(/fn drawn\([^)]*\)[^{]*\{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(drawn, /wait_for_drawable\(window\)[\s\S]*window\.draw\(scene\)/, `${attached}: drawn() waits for the drawable, then draws`);
+});
+
 test("sliding snapshots key PiP badges by tab instead of disabling reuse globally", () => {
   for (const path of rust("crates")) {
     const text = read(path);
@@ -3232,6 +3334,15 @@ test("the source path guard catches slash literals and variable paths but allows
   assert.doesNotMatch("site.file().replace('\\\\', \"/\").contains(path)", rawFileMatch);
 });
 
+test("a caught GPU call catches every kind of error, since any other kind ends the app (#14034)", () => {
+  const scopes = "third_party/gpui/gpui_wgpu/src/fast/error_scopes.rs";
+  const caught = [...production(read(scopes)).matchAll(/ErrorFilter::(\w+)/g)].map(([, kind]) => kind).sort();
+  assert.deepEqual(caught, ["Internal", "OutOfMemory", "Validation"]);
+  for (const path of [...rust("third_party/gpui"), ...crateRustPaths].filter((path) => path !== scopes)) {
+    assert.doesNotMatch(read(path), /\bpush_error_scope\b/, `${path} must catch GPU errors with ErrorScopes`);
+  }
+});
+
 test("Rust files stay within 600 production lines and structs within three bool fields", () => {
   checkRustStructure(crateRustPaths, JSON.parse(read("scripts/gpui-structure-baseline.json")));
 });
@@ -5003,6 +5114,21 @@ test("sidebar docking uses the resting viewport so hover-expanded footer slots c
   assert.deepEqual(rawViewportDockCalls("fn page() { let resting = resting_list_viewport(span.viewport, slot_expansion(w, p)); dock_during(was_docked, resting - measured_room, height, folding); }"), []);
 });
 
+test("only a worker asks a folder watcher whether it is live, because the answer waits for the watcher's own queue", () => {
+  const askers = rust(app).filter((path) => !/\/(?:folder_watch|round_tests)\//.test(path) && /\.watching\(\)/.test(production(read(path))));
+  assert.deepEqual(
+    askers.sort(),
+    [`${app}/plugins/v3/host/fs.rs`, `${app}/sync_engine/folder_watch.rs`, `${app}/user_scripts/worker.rs`],
+    "move the question to the worker that owns the watcher, and let the main thread only leave a request, as sync_engine/folder_watch.rs does",
+  );
+  const sync = production(read(`${app}/sync_engine/folder_watch.rs`));
+  for (const name of ["follow_folder", "sync_coordinator", "stop"]) {
+    const body = functionBody(sync, name);
+    assert.ok(body, `SyncFolderWatch::${name} exists`);
+    assert.doesNotMatch(body, /watcher|\.follow\(|\.watch\(|\.stop\(/, `SyncFolderWatch::${name} runs on the main thread, so it only leaves a request`);
+  }
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(
@@ -5557,6 +5683,19 @@ test("the blocking animation rule rejects animated frame changes in both languag
   assert.deepEqual(blockingWindowAnimations("window.setFrame_display_animate(frame, false, std::cmp::max(false, true));"), []);
 });
 
+test("a save dialog whose window closes asks again, and no popover covers a dialog (#14015)", () => {
+  const bridge = withoutComments(read("crates/ardia-engine/src/macos/bridge.mm"));
+  const panels = bridge.slice(bridge.indexOf("int gOwnPanels"), bridge.lastIndexOf("namespace guard {"));
+  assert.match(panels, /if \(!Answered\(panel, window, &response\)\)\s*return kept_panels::Begin\(panel, window, handler, PanelDesk\(\),/);
+  assert.equal(panels.match(/\boriginal\(panel, sheet,/g)?.length, 1, "AppKit's sheet call runs only inside kept_panels::Begin");
+  assert.match(panels, /Desk PanelDesk\(\)[\s\S]*core\.activeProfile\)\s*return kept_panels::Session\{ProfileIdent\(core\.activeProfile\), bool\(core\.activeProfile\.offTheRecord\)\};[\s\S]*return kept_panels::Session\{\};/, "each window names its session, and an unknown one stays unknown");
+  const kept = withoutComments(read("crates/ardia-engine/src/macos/sheets/kept_panels.mm"));
+  assert.match(kept, /if \(!MayAskAgain\(question\.session, desk\)\) return;/, "a private dialog never outlives its session or reopens outside it");
+  assert.match(kept, /Dismiss\(panel\);[\s\S]*AskAgain\(question, panel, parent, desk\)[\s\S]*watch\(NSWindowWillCloseNotification, recover\);[\s\S]*watch\(NSWindowDidEndSheetNotification[\s\S]*recover\(\)/);
+  const popovers = withoutComments(read("crates/ardia-app/swift/popovers/Popovers.swift"));
+  assert.match(popovers, /anchorWindow\.sheetParent == nil, anchorWindow\.attachedSheet == nil,[\s\S]*?else \{\s*Self\.send\("closed"/);
+});
+
 test("opening or closing a sheet never spins AppKit's slide animation on the main thread", () => {
   const bridge = withoutComments(read("crates/ardia-engine/src/macos/bridge.mm"));
   const install = bridge.slice(bridge.indexOf('extern "C" ArdiaBridgeStatus ardia_bridge_install(const ArdiaBridgeHost *host) {'));
@@ -5656,6 +5795,20 @@ function checkProfiledLaunches(source) {
   assert.match(body(events, "handle_size_move_loop"), /main_loop::modal_loop_entered\s*\(/, "entering a native size/move or menu loop must hand turn accounting to the messages it runs");
   assert.match(body(events, "handle_size_move_loop_exit"), /main_loop::modal_loop_exited\s*\(/, "leaving a native modal loop must restore the turns outside it");
 }
+
+function checkReturnedChoicesAtQuit(source) {
+  const quit = functionBody(production(source), "persist_and_stop_by") ?? "";
+  const again = quit.search(/save_returned_choices_by\(coordinator, deadline\)/);
+  assert.ok(quit.search(/stop_before_returned_choices_by\(/) >= 0 && again > quit.search(/end_state_files_by\(/) && again < quit.search(/\.close_files_by\(/), "a quit must try the sync choices the disk refused once more, after the other saves and before the folder closes, or they are lost (#14051)");
+  assert.match(quit, /\.and\(returned_choices\)/, "a sync choice refused twice must count as a failed save at quit (#14051)");
+}
+
+test("a quit tries refused sync choices once more before the folder closes (#14051)", () => {
+  const source = read(`${app}/boot/shutdown.rs`);
+  checkReturnedChoicesAtQuit(source);
+  assert.throws(() => checkReturnedChoicesAtQuit(source.replace("save_returned_choices_by(coordinator, deadline)", "Settled::DONE")), assert.AssertionError);
+  assert.throws(() => checkReturnedChoicesAtQuit(source.replace(".and(returned_choices)", "")), assert.AssertionError);
+});
 
 test("every desktop launch starts profiling and attached loops report their turns", () => {
   checkProfiledLaunches(read);
@@ -5863,10 +6016,14 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
 });
 
 test("every sync cycle drains what Cocoa hands back to the sync thread (#13720)", () => {
-  const loop = functionBody(production(read("crates/ardia-sync/src/engine_thread.rs")), "run_loop");
-  assert.match(loop, /ardia_platform::scheduling::drained\(\|\| \{\s*me\.ensure_relay_stream\(\);\s*if reconcile \{\s*me\.mark_relay_reconcile_due\(\);\s*\}\s*me\.cycle\(false, job\);\s*\}\);/);
+  const loop = functionBody(production(read("crates/ardia-sync/src/folder_news.rs")), "run_loop");
+  assert.match(loop, /ardia_platform::scheduling::drained\(\|\| \{\s*me\.ensure_relay_stream\(\);\s*if reconcile \{\s*me\.mark_relay_reconcile_due\(\);\s*\}\s*me\.cycle\(false, force_passwords\);\s*\}\);/);
   assert.equal(matches(loop, /\b(cycle)\b/g).length, 1, "no cycle runs outside the pool, however it is called");
   assert.equal(matches(loop, /\b(ensure_relay_stream|mark_relay_reconcile_due)\b/g).length, 2, "relay work stays inside the pool");
+  const once = functionBody(production(read("crates/ardia-sync/src/lib.rs")), "run_cycle_exclusively");
+  assert.match(once, /ardia_platform::scheduling::drained\(\|\| self\.cycle\(retiring, force_passwords\)\)/);
+  assert.equal(matches(once, /\b(cycle)\b/g).length, 1, "no cycle runs outside the pool, however it is called");
+  assert.match(functionBody(production(read("crates/ardia-platform/src/scheduling.rs")), "drained"), /crate::native::drained\(work\)/);
   assert.match(functionBody(production(read("crates/ardia-platform/src/macos/mod.rs")), "drained"), /objc2::rc::autoreleasepool\(\|_\| work\(\)\)/);
 });
 
@@ -5967,4 +6124,27 @@ test("the content blocker's state read asks uBlock for its version and never ope
     assert.doesNotMatch(functionBody(read(`${blocker}/${path}`), name), /\bfs::|File::open|manifest\.json|bundled_version/, `${name} runs on the main thread`);
   }
   assert.match(read(`${blocker}/scripts.rs`), /pub const STATE: &str = [\s\S]*?chrome\.runtime\.getManifest\(\)[\s\S]*?version: versionName \|\| version/);
+});
+
+test("finding an X11 screen never waits for the X server", () => {
+  const display = read("third_party/gpui/gpui_linux/src/linux/x11/display.rs");
+  assert.doesNotMatch(functionBody(display, "new"), /\.reply(_unchecked)?\(|check_reply|get_reply/, "every draw in full screen and every new window looks a screen up");
+  assert.match(functionBody(display, "refresh_interval"), /randr_get_screen_resources_current/);
+});
+
+test("X11 pointer icons are read from disk by a worker, never inside mouse handling or drawing", () => {
+  const folder = "third_party/gpui/gpui_linux/src/linux/x11";
+  const client = read(`${folder}/client.rs`);
+  assert.doesNotMatch(client, /\bload_cursor\b|\bcursor::|^\s*cursor(,|::)/m, "client.rs runs on the main thread, so it never reads a pointer theme itself, under any name");
+  assert.match(client, /pointer_icons::\{self, PointerIcons\}/, "the loaders are only reachable by their full name");
+  for (const [loader, only] of [["icon_for", "get_cursor_icon"], ["open_theme", "pointer_icons_arrived"]]) {
+    const uses = (text) => withoutComments(text).split(loader).length - 1;
+    assert.equal(uses(client), 1, `client.rs reads the pointer theme on the main thread, so ${loader} may be used only in ${only}`);
+    assert.equal(uses(functionBody(client, only)), 1, `${loader} belongs in ${only}, for a worker that failed`);
+  }
+  assert.match(functionBody(read(`${folder}/pointer_icons.rs`), "load"), /thread::Builder::new\(\)[\s\S]*read\(&display\)/);
+  assert.match(functionBody(client, "get_cursor_icon"), /PointerIcons::Synchronous\(Some\(handle\)\)[\s\S]*icon_for/, "only a failed worker leaves the reading to the main thread");
+  assert.match(functionBody(client, "restore_cursor_after_hide"), /PointerIcons::Loading\) \{\s*self\.cursor_styles\.insert\(hidden_window, style\);\s*self\.show_cursor\(hidden_window, x11rb::NONE\);/, "a pointer hidden while typing comes back even before the shapes are loaded");
+  assert.match(client, /if \*current_style != style \{\s*state\.cursor_styles\.insert\(window\.x_window, style\);\s*if let Some\(cursor\) = state\.get_cursor_icon\(style\)/, "a blocked window remembers its arrow even before the shapes are loaded");
+  assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
 });

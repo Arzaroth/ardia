@@ -4,13 +4,10 @@ use std::time::{Duration, Instant};
 
 use ardia_state::sync_api::SyncState;
 use ardia_state::sync_engine::Clock;
-use parking_lot::{Condvar, Mutex};
 
 use super::commits::{Live, Step};
 use super::scope_sync::note_session_writes;
-use super::{
-    COMPUTER, Inner, NextWake, QUIT_WAIT, RELAY_KEY_SUPERSEDED, Schedule, SyncEngine, Unlock,
-};
+use super::{COMPUTER, Inner, QUIT_WAIT, RELAY_KEY_SUPERSEDED, SyncEngine, Unlock, folder_news};
 
 impl SyncEngine {
     pub fn start_loop(self: &Arc<Self>) {
@@ -18,7 +15,9 @@ impl SyncEngine {
         let schedule = Arc::clone(&self.schedule);
         let wake = Arc::clone(&self.wake);
         let spawned = std::thread::Builder::new().name("ardia-sync".into()).spawn(
-            ardia_platform::scheduling::background(move || run_loop(me, schedule, wake)),
+            ardia_platform::scheduling::background(move || {
+                folder_news::run_loop(me, schedule, wake)
+            }),
         );
         if let Err(problem) = spawned {
             log::warn!("[sync] the sync thread couldn't start: {problem}");
@@ -156,58 +155,5 @@ impl Drop for SyncEngine {
     fn drop(&mut self) {
         self.schedule.lock().stop = true;
         self.wake.notify_all();
-    }
-}
-
-fn run_loop(
-    engine: std::sync::Weak<SyncEngine>,
-    schedule_lock: Arc<Mutex<Schedule>>,
-    wake: Arc<Condvar>,
-) {
-    loop {
-        let (me, job, reconcile) = {
-            let mut schedule = schedule_lock.lock();
-            loop {
-                if schedule.stop {
-                    return;
-                }
-                if schedule.running {
-                    wake.wait(&mut schedule);
-                    continue;
-                }
-                match schedule.due {
-                    Some(due) if due <= Instant::now() => break,
-                    Some(due) => {
-                        wake.wait_until(&mut schedule, due);
-                    }
-                    None => {
-                        wake.wait(&mut schedule);
-                    }
-                }
-            }
-            let Some(me) = engine.upgrade() else {
-                return;
-            };
-            schedule.due = None;
-            schedule.running = true;
-            let force = std::mem::take(&mut schedule.force_passwords);
-            let reconcile =
-                std::mem::take(&mut schedule.due_kind) == crate::vault_parallel::DueKind::Reconcile;
-            schedule.next_wake = NextWake::None;
-            (me, force, reconcile)
-        };
-        ardia_platform::scheduling::drained(|| {
-            me.ensure_relay_stream();
-            if reconcile {
-                me.mark_relay_reconcile_due();
-            }
-            me.cycle(false, job);
-        });
-        let mut schedule = schedule_lock.lock();
-        let enabled = me.inner.try_lock().is_none_or(|i| i.doc.lock().enabled);
-        schedule.finish_run_with_delay(enabled, Instant::now(), Some(me.idle_cycle_delay()));
-        wake.notify_all();
-        drop(schedule);
-        drop(me);
     }
 }

@@ -10,6 +10,7 @@ mod drive;
 mod engine_billing;
 mod engine_pairing;
 mod engine_thread;
+mod folder_news;
 mod folder_paths;
 pub mod host;
 pub mod keys;
@@ -1118,18 +1119,21 @@ impl SyncEngine {
         {
             return;
         }
-        self.note_folder_changed();
+        self.note_folder_changed(paths);
     }
 
-    pub fn note_folder_changed(&self) {
+    fn note_folder_changed(&self, paths: &[String]) {
         if self.quitting.load(Ordering::Acquire)
             || self.stopping.load(Ordering::Acquire)
             || !self.enabled()
         {
             return;
         }
-        if self.schedule.lock().note_folder_changed(Instant::now()) {
-            ardia_telemetry::counts::count("sync_folder_watch_wakeups");
+        if self
+            .schedule
+            .lock()
+            .note_folder_changed(Instant::now(), paths)
+        {
             self.wake.notify_all();
         }
     }
@@ -1370,7 +1374,7 @@ impl SyncEngine {
     ) -> Option<relay::RelayRefusal> {
         self.exclusively(false, || {
             let _span = ardia_profile::span(ardia_profile::Span::SyncCycle);
-            self.cycle(retiring, force_passwords)
+            ardia_platform::scheduling::drained(|| self.cycle(retiring, force_passwords))
         })
         .flatten()
     }
@@ -2423,8 +2427,7 @@ impl SyncEngine {
         let _remote_edits = self.remote_edits.lock();
         {
             let mut schedule = self.schedule.lock();
-            schedule.due = None;
-            schedule.next_wake = NextWake::None;
+            schedule.forget_wakes();
         }
         let shown = self.inner.lock().doc.lock().folder.clone();
         let drive_account = shown
@@ -2552,8 +2555,7 @@ impl SyncEngine {
         self.drop_relay_clients();
         {
             let mut schedule = self.schedule.lock();
-            schedule.due = None;
-            schedule.next_wake = NextWake::None;
+            schedule.forget_wakes();
         }
         self.stopping.store(false, Ordering::Release);
         self.settle_settings_without_sync();

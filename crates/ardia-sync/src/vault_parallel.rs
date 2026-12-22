@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -9,11 +10,12 @@ use crate::{CYCLE_MS, FOLDER_WATCH_DEBOUNCE_MS};
 const LEGACY_PREFIX: &str = "pw:";
 const LEGACY_MARKER: &[u8] = b"\"pw:";
 
+pub(crate) const MOST_CHANGED: usize = 20_000;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NextWake {
     #[default]
     None,
-    WatchDebounce,
     Immediate,
 }
 
@@ -25,6 +27,34 @@ pub(crate) enum DueKind {
 }
 
 #[derive(Default)]
+pub(crate) struct Changed {
+    pub(crate) paths: HashSet<String>,
+    pub(crate) unnamed: bool,
+}
+
+impl Changed {
+    pub(crate) fn add(&mut self, paths: &[String]) {
+        self.paths.extend(paths.iter().cloned());
+        if paths.is_empty() || self.paths.len() > MOST_CHANGED {
+            self.unnamed = true;
+            self.paths.clear();
+        }
+    }
+}
+
+pub(crate) struct Run {
+    pub(crate) force_passwords: bool,
+    pub(crate) reconcile: bool,
+    pub(crate) changed: Changed,
+}
+
+pub(crate) enum NextStep {
+    Cycle,
+    LookAtFolder(Changed),
+    Wait(Option<Instant>),
+}
+
+#[derive(Default)]
 pub(crate) struct Schedule {
     pub(crate) due: Option<Instant>,
     pub(crate) next_wake: NextWake,
@@ -32,9 +62,44 @@ pub(crate) struct Schedule {
     pub(crate) force_passwords: bool,
     pub(crate) stop: bool,
     pub(crate) running: bool,
+    look_due: Option<Instant>,
+    changed: Changed,
 }
 
 impl Schedule {
+    pub(crate) fn next_step(&mut self, now: Instant) -> NextStep {
+        if self.due.is_some_and(|due| due <= now) {
+            return NextStep::Cycle;
+        }
+        if self.look_due.is_some_and(|due| due <= now) {
+            return NextStep::LookAtFolder(self.take_changed());
+        }
+        NextStep::Wait(self.due.into_iter().chain(self.look_due).min())
+    }
+
+    fn take_changed(&mut self) -> Changed {
+        self.look_due = None;
+        std::mem::take(&mut self.changed)
+    }
+
+    pub(crate) fn begin_run(&mut self) -> Run {
+        self.due = None;
+        self.next_wake = NextWake::None;
+        self.running = true;
+        Run {
+            force_passwords: std::mem::take(&mut self.force_passwords),
+            reconcile: std::mem::take(&mut self.due_kind) == DueKind::Reconcile,
+            changed: self.take_changed(),
+        }
+    }
+
+    pub(crate) fn forget_wakes(&mut self) {
+        self.due = None;
+        self.due_kind = DueKind::default();
+        self.next_wake = NextWake::None;
+        self.take_changed();
+    }
+
     pub(crate) fn finish_run(&mut self, enabled: bool, now: Instant, schedule_default: bool) {
         self.finish_run_with_delay(
             enabled,
@@ -52,14 +117,14 @@ impl Schedule {
         self.running = false;
         let next_wake = std::mem::take(&mut self.next_wake);
         if !enabled || self.stop {
+            self.take_changed();
             return;
+        }
+        if self.look_due.is_some() {
+            self.look_due = Some(now + Duration::from_millis(FOLDER_WATCH_DEBOUNCE_MS));
         }
         let (next_due, due_kind) = match next_wake {
             NextWake::Immediate => (Some(now), DueKind::Sync),
-            NextWake::WatchDebounce => (
-                Some(now + Duration::from_millis(FOLDER_WATCH_DEBOUNCE_MS)),
-                DueKind::Sync,
-            ),
             NextWake::None => (
                 default_delay
                     .filter(|_| self.due.is_none())
@@ -75,21 +140,13 @@ impl Schedule {
         }
     }
 
-    pub(crate) fn note_folder_changed(&mut self, now: Instant) -> bool {
+    pub(crate) fn note_folder_changed(&mut self, now: Instant, paths: &[String]) -> bool {
         if self.stop {
             return false;
         }
-        if self.running {
-            if self.next_wake == NextWake::None {
-                self.next_wake = NextWake::WatchDebounce;
-            }
-        } else {
-            let due = now + Duration::from_millis(FOLDER_WATCH_DEBOUNCE_MS);
-            if self.due.is_none_or(|known| due < known) {
-                self.due = Some(due);
-                self.due_kind = DueKind::Sync;
-            }
-        }
+        self.changed.add(paths);
+        let due = now + Duration::from_millis(FOLDER_WATCH_DEBOUNCE_MS);
+        self.look_due = Some(self.look_due.map_or(due, |known| known.min(due)));
         true
     }
 }

@@ -3,6 +3,10 @@ mod relay;
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(unix)]
+pub(crate) use unix::held;
+#[cfg(windows)]
+pub(crate) use windows::held;
 
 use super::drive::{Credentials, Drive, MEDIA_LIMIT};
 use super::relay::RelayError;
