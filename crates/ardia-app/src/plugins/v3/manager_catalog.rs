@@ -228,6 +228,7 @@ impl Manager {
     }
 
     pub fn notify_changed(&self) {
+        self.recheck_officials();
         self.env.changed();
     }
 
@@ -291,7 +292,6 @@ impl Manager {
     }
 
     pub fn official_plugins(&self) -> Vec<OfficialPlugin> {
-        self.shown.ask();
         let catalog = self.official_catalog();
         let mut shown: Vec<OfficialPlugin> = catalog
             .iter()
@@ -607,6 +607,7 @@ impl Manager {
         };
         if let Some(reason) = reason {
             log::warn!(target: "ardia_app::plugins::v3", "{name} didn't turn on: {reason}");
+            self.recheck_officials();
             return false;
         }
         self.turn_on_with_access(name, reviewed)

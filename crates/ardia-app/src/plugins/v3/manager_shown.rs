@@ -95,6 +95,11 @@ impl Shown {
     }
 
     #[cfg(test)]
+    fn asked_again(&self) -> bool {
+        self.ask.try_send(counted::Counted::new(())).is_err()
+    }
+
+    #[cfg(test)]
     fn settle(&self) {
         let mut latest = self.latest.lock();
         let asked = latest.started;
@@ -112,7 +117,7 @@ impl Manager {
     pub(super) fn look_when_asked(self: &Arc<Self>, asked: Receiver<counted::Counted<()>>) {
         let manager = Arc::downgrade(self);
         let started =
-            counted::thread_under("ardia-plugins-v3-shown", counted::token(), move || {
+            counted::utility_under("ardia-plugins-v3-shown", counted::token(), move || {
                 while let Ok(ask) = asked.recv() {
                     let Some(manager) = manager.upgrade() else {
                         return;
@@ -127,6 +132,10 @@ impl Manager {
         if started.is_err() {
             log::warn!(target: "ardia_app::plugins::v3", "couldn't start checking official plugins for Settings");
         }
+    }
+
+    pub fn recheck_officials(&self) {
+        self.shown.ask();
     }
 
     pub(super) fn look_at_officials(&self) -> bool {
@@ -169,48 +178,74 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::channel;
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{Sender, channel};
+    use std::time::Duration;
 
+    use ardia_ui::UiHost as _;
     use ardia_ui::host::OfficialPluginState;
 
     use super::super::super::official::held_reads;
     use super::super::super::programs_tests::{
-        bench, programs_manifest, tool, trust, write_plugin,
+        Bench, bench, programs_manifest, tool, trust, write_plugin,
     };
     use super::super::super::settings_route::Route;
     use super::*;
 
-    #[test]
-    fn a_stalled_disk_never_holds_up_what_settings_shows() {
-        let bench = bench();
-        let manager = &bench.manager;
-        let dir = manager.official_root().join("kit");
-        write_plugin(
-            &dir,
-            &programs_manifest("kit", "1.0.0", &tool("kit"), ""),
-            &["kit"],
-        );
-        trust(&bench, "kit", &dir);
-        manager.discover();
-        manager.settle_shown();
+    const WAIT: Duration = Duration::from_secs(60);
 
+    struct StalledDisk {
+        reached: Receiver<()>,
+        release: Sender<()>,
+        _held: held_reads::Held,
+    }
+
+    fn stall_reads(data_dir: &Path) -> StalledDisk {
         let asking = std::thread::current().id();
-        let (reached, stalled) = channel();
+        let (reach, reached) = channel();
         let (release, released) = channel::<()>();
         let released = Mutex::new(released);
-        let _held = held_reads::hold(&bench.data, move || {
+        let held = held_reads::hold(data_dir, move || {
             assert_ne!(
                 std::thread::current().id(),
                 asking,
                 "Settings read the disk on its own thread"
             );
-            let _ = reached.send(());
+            let _ = reach.send(());
             let _ = released.lock().recv();
         });
+        StalledDisk {
+            reached,
+            release,
+            _held: held,
+        }
+    }
+
+    fn write_kit(bench: &Bench) -> PathBuf {
+        let dir = bench.manager.official_root().join("kit");
+        write_plugin(
+            &dir,
+            &programs_manifest("kit", "1.0.0", &tool("kit"), ""),
+            &["kit"],
+        );
+        trust(bench, "kit", &dir);
+        dir
+    }
+
+    #[test]
+    fn a_stalled_disk_never_holds_up_settings_and_drawing_it_asks_for_no_read() {
+        let bench = bench();
+        let manager = &bench.manager;
+        let dir = write_kit(&bench);
+        manager.discover();
+        manager.settle_shown();
+        let disk = stall_reads(&bench.data);
         std::fs::remove_dir_all(&dir).unwrap();
+        manager.recheck_officials();
+        disk.reached.recv_timeout(WAIT).unwrap();
 
         let route = Route { v3: Some(manager) };
-        let shows_the_last_answer = || {
+        for _ in 0..3 {
             assert_eq!(
                 manager.official_plugins()[0].state,
                 OfficialPluginState::Installed
@@ -218,13 +253,11 @@ mod tests {
             assert!(route.detail("kit").is_some_and(|kit| kit.official));
             assert!(route.user_plugins().is_empty());
             assert!(route.linked_programs("kit").is_empty());
-        };
-        shows_the_last_answer();
-        stalled.recv().unwrap();
-        shows_the_last_answer();
+        }
+        assert!(!manager.shown.asked_again(), "a draw asked for a read");
         manager.shutdown();
 
-        drop(release);
+        drop(disk.release);
         manager.settle_shown();
         assert_eq!(
             manager.official_plugins()[0].state,
@@ -235,29 +268,34 @@ mod tests {
     #[test]
     fn an_installed_plugin_is_never_offered_before_the_first_read() {
         let bench = bench();
-        let dir = bench.manager.official_root().join("kit");
-        write_plugin(
-            &dir,
-            &programs_manifest("kit", "1.0.0", &tool("kit"), ""),
-            &["kit"],
-        );
-        trust(&bench, "kit", &dir);
+        write_kit(&bench);
         let relaunched = Manager::new(
             super::super::ManagerConfig::isolated(&bench.data, &bench.config, false),
             Arc::new(super::super::super::test_support::NoBrowser),
             Arc::new(super::super::super::test_support::Quiet),
         );
         relaunched.set_official_catalog(bench.manager.official_catalog());
-        let (release, released) = channel::<()>();
-        let released = Mutex::new(released);
-        let _held = held_reads::hold(&bench.data, move || {
-            let _ = released.lock().recv();
-        });
+        let disk = stall_reads(&bench.data);
+        relaunched.recheck_officials();
+        disk.reached.recv_timeout(WAIT).unwrap();
         assert_eq!(
             relaunched.official_plugins()[0].state,
             OfficialPluginState::Installed
         );
-        drop(release);
+    }
+
+    #[test]
+    fn settings_asks_for_a_read_when_it_comes_forward_and_not_when_it_leaves() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let app = crate::tab_lifecycle::tests::World::new(0).app;
+        let manager = super::super::super::create(&app, data.path(), true);
+        app.plugins_v3.lock().replace(Arc::clone(&manager));
+        let disk = stall_reads(data.path());
+        app.settings_pane_shown(Some("plugins"));
+        disk.reached.recv_timeout(WAIT).unwrap();
+        app.settings_pane_shown(None);
+        assert!(!manager.shown.asked_again());
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -266,16 +304,18 @@ mod tests {
         Ask,
         WorkerReads,
         WorkerLands,
+        InstallCommits,
         InstallReads,
         InstallLands,
         Remove,
     }
 
-    const STEPS: [Step; 7] = [
+    const STEPS: [Step; 8] = [
         Step::ChangeElsewhere,
         Step::Ask,
         Step::WorkerReads,
         Step::WorkerLands,
+        Step::InstallCommits,
         Step::InstallReads,
         Step::InstallLands,
         Step::Remove,
@@ -289,6 +329,8 @@ mod tests {
         kit: Option<u32>,
         elsewhere: u32,
         wanted: u32,
+        committed: bool,
+        unseen: bool,
         worker: Option<(u64, Seen)>,
         install: Option<(u64, Seen)>,
     }
@@ -321,6 +363,8 @@ mod tests {
                 kit: None,
                 elsewhere: 0,
                 wanted: 0,
+                committed: false,
+                unseen: false,
                 worker: None,
                 install: None,
             }
@@ -353,21 +397,30 @@ mod tests {
                         self.land(read);
                     }
                 }
-                Step::InstallReads => {
-                    if self.install.is_none() {
+                Step::InstallCommits => {
+                    if !self.committed {
                         self.installs += 1;
                         self.kit = Some(self.installs);
+                        self.committed = true;
+                        self.unseen = true;
+                    }
+                }
+                Step::InstallReads => {
+                    if self.committed && self.install.is_none() {
                         self.install = Some(self.read());
                     }
                 }
                 Step::InstallLands => {
                     if let Some(read) = self.install.take() {
                         self.land(read);
+                        self.committed = false;
+                        self.unseen = false;
                     }
                 }
                 Step::Remove => {
-                    if self.install.is_none() && self.kit.take().is_some() {
+                    if self.kit.take().is_some() {
                         self.shown.forget("kit");
+                        self.unseen = false;
                     }
                 }
             }
@@ -389,11 +442,12 @@ mod tests {
             for step in &steps {
                 model.take(*step);
                 assert!(
-                    model.install.is_some() || model.shows("kit") == model.kit,
+                    model.unseen || model.shows("kit") == model.kit,
                     "{steps:?} shows a stale answer after {step:?}"
                 );
             }
             for step in [
+                Step::InstallReads,
                 Step::InstallLands,
                 Step::WorkerLands,
                 Step::WorkerReads,
