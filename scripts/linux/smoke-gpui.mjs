@@ -2092,6 +2092,10 @@ export function keysX11(display, chord) {
   runX11Helper(X11_CLICK, ["--keys", chord], display);
 }
 
+export function keyboardFocusX11(display) {
+  return JSON.parse(runX11Helper(X11_CLICK, ["--focus"], display));
+}
+
 export const X11_MENU_SHOTS = { page: "x11-menu-page.png", open: "x11-menu.png", pageClick: "x11-menu-page-click.png" };
 
 export async function verifyX11Menu({ display, server, outRoot, exited, results, tools = {} }) {

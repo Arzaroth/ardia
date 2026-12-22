@@ -40,9 +40,27 @@ class ParseKeysTest(unittest.TestCase):
                 x11_click.parse_keys(text)
 
 
+class DescribedFocusTest(unittest.TestCase):
+    PARENTS = {0x30: 0x20, 0x20: 0x10, 0x10: 0}
+    NAMES = {0x20: 'Settings'}
+
+    def described(self, window):
+        return x11_click.described(window, 0x10, self.PARENTS.get, lambda held: self.NAMES.get(held, ''))
+
+    def test_names_the_window_and_its_parents_below_the_root(self):
+        self.assertEqual(self.described(0x30), {'kind': 'window', 'windows': [{'id': '0x30', 'name': ''}, {'id': '0x20', 'name': 'Settings'}]})
+
+    def test_the_root_and_pointer_root_send_keys_to_the_window_under_the_pointer(self):
+        for window in (0x10, 1):
+            self.assertEqual(self.described(window), {'kind': 'pointer', 'windows': []})
+
+    def test_no_focus_is_no_window(self):
+        self.assertEqual(self.described(0), {'kind': 'none', 'windows': []})
+
+
 class ArgumentsTest(unittest.TestCase):
     def test_takes_a_point_or_a_chord_but_not_both(self):
-        for argv in (['--display', ':9'], ['--display', ':9', '--at', '1,2', '--keys', 'Escape']):
+        for argv in (['--display', ':9'], ['--display', ':9', '--at', '1,2', '--keys', 'Escape'], ['--display', ':9', '--focus', '--at', '1,2']):
             with self.subTest(argv=argv), self.assertRaises(SystemExit):
                 x11_click.main(argv)
 

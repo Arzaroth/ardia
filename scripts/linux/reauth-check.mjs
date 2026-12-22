@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { cdpTargets, freePort } from "../verify-packaged-features.mjs";
-import { BUILT_BROWSER, CONTROL_PROTOCOL, PACKAGED_BROWSER, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, XVFB_SCREEN, captureX11Frame, checkLayout, clickX11, encodePng, isTransientStartupTimeout, keysX11, markedEnvirons, recorderCommand, recordingSlot, resolveAppLayout, seedSession, startRecorder, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
+import { BUILT_BROWSER, CONTROL_PROTOCOL, PACKAGED_BROWSER, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, XVFB_SCREEN, captureX11Frame, checkLayout, clickX11, encodePng, isTransientStartupTimeout, keyboardFocusX11, keysX11, markedEnvirons, recorderCommand, recordingSlot, resolveAppLayout, seedSession, startRecorder, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
 
 const USAGE = `usage: node scripts/linux/reauth-check.mjs (--app DIR | --package FILE) --out DIR [--no-sandbox] [--record] [--allow-lost-answer]
 
@@ -185,6 +185,20 @@ export function fieldChanges(before, after, window) {
     }
   }
   return changed;
+}
+
+export function keyboardWith({ kind, windows }, dialog) {
+  if (kind === "none") return "no window";
+  if (kind === "pointer") return "the window under the pointer";
+  if (windows.some(({ id }) => Number(id) === Number(dialog.id))) return `"${CONFIRM_TITLE}"`;
+  const named = windows.find(({ name }) => name);
+  return `${named ? `"${named.name}"` : "a window without a name"} (${windows[0].id})`;
+}
+
+export function typingMissed(typed, before, after, dialog) {
+  const [first, last] = [before, after].map((focus) => keyboardWith(focus, dialog));
+  const held = first === last ? first : `${first}, and after typing ${last}`;
+  return `wrong-password: typing drew nothing in the field (${typed} pixels changed). The keyboard was with ${held}; see window-tree.txt`;
 }
 
 export function noWindow(newChecks) {
@@ -390,10 +404,15 @@ export async function runCheck(options, env = process.env) {
       const wrong = await ask("wrong-password");
       ({ answered, window } = wrong);
       const empty = captureX11Frame(display, join(scratch, "frame.ppm"));
+      const heldBefore = keyboardFocusX11(display);
       type(`wrong${randomBytes(6).toString("hex")}`);
       await sleep(500);
       const typed = fieldChanges(empty, capture("wrong-password-typed"), window);
-      if (typed < 200) throw new Error(`wrong-password: the typed password never reached the field (${typed} pixels changed)`);
+      if (typed < 200) {
+        const heldAfter = keyboardFocusX11(display);
+        writeFileSync(join(options.out, "window-tree.txt"), `${JSON.stringify({ heldBefore, heldAfter, dialog: window }, null, 2)}\n${xwininfo(display, ["-root", "-tree"])}`, "utf8");
+        throw new Error(typingMissed(typed, heldBefore, heldAfter, window));
+      }
       keysX11(display, "Return");
       const again = await until(Date.now() + WAIT_MS, askedAgain({ answers, answered, dialog, window }), alive);
       capture("wrong-password-checked");

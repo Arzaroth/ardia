@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as check from "./reauth-check.mjs";
-import { CODE_BOX, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, droppedError, fieldChanges, gapLine, launchPlan, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, viewableWindow } from "./reauth-check.mjs";
+import { CODE_BOX, CONFIRM_TITLE, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, droppedError, fieldChanges, gapLine, keyboardWith, launchPlan, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, typingMissed, viewableWindow } from "./reauth-check.mjs";
 import { RUN_MARKER, XVFB_ARGS } from "./smoke-gpui.mjs";
 
 test("parseArgs takes one of --app and --package and an --out", () => {
@@ -281,6 +281,20 @@ test("no script guards one call's result and then reads a fresh call's, which ca
   assert.doesNotMatch('const found = dialog(); found?.id && found.id !== window.id', recall);
   const offenders = files.filter((file) => existsSync(join(root, file)) && recall.test(readFileSync(join(root, file), "utf8")));
   assert.deepEqual(offenders, []);
+});
+
+test("a password that drew nothing names the window that had the keyboard before and after typing", () => {
+  const dialog = { id: "0x1a00004" };
+  const inDialog = { kind: "window", windows: [{ id: "0x1a00005", name: "" }, { id: "0x1a00004", name: CONFIRM_TITLE }] };
+  const settings = { kind: "window", windows: [{ id: "0xc00011", name: "" }, { id: "0xc00010", name: "Settings" }] };
+  assert.equal(keyboardWith(inDialog, dialog), `"${CONFIRM_TITLE}"`);
+  assert.equal(keyboardWith({ kind: "window", windows: [{ id: "0x1b00004", name: CONFIRM_TITLE }] }, dialog), `"${CONFIRM_TITLE}" (0x1b00004)`);
+  assert.equal(keyboardWith(settings, dialog), '"Settings" (0xc00011)');
+  assert.equal(keyboardWith({ kind: "window", windows: [{ id: "0x9", name: "" }] }, dialog), "a window without a name (0x9)");
+  assert.equal(keyboardWith({ kind: "pointer", windows: [] }, dialog), "the window under the pointer");
+  assert.equal(keyboardWith({ kind: "none", windows: [] }, dialog), "no window");
+  assert.match(typingMissed(0, settings, settings, dialog), /\(0 pixels changed\)\. The keyboard was with "Settings" \(0xc00011\); see window-tree\.txt$/);
+  assert.match(typingMissed(3, inDialog, settings, dialog), /with "Confirm It's You", and after typing "Settings" \(0xc00011\);/);
 });
 
 test("noWindow tells an owner check that answered without asking from a click that missed", () => {
