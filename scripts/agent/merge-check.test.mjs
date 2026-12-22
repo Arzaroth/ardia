@@ -5,18 +5,32 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
+import { requirePackage } from "../lib/packages.cjs";
 import { PACKAGE_INPUTS, mergeCheck, parse, testEnvironment, testsToRun } from "./merge-check.mjs";
 
+const YAML = requirePackage("yaml");
 const RULE = 'execFileSync("git", ["ls-files"])';
 
-function repository(t) {
+function running(pid) {
+  try {
+    return process.kill(pid, 0);
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+function repository(t, { forkedDaysAgo = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "merge-check-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
   const scratch = join(root, "scratch");
   mkdirSync(repo);
   mkdirSync(scratch);
-  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
+  const forked = `${Math.floor(Date.now() / 1000) - forkedDaysAgo * 86400} +0000`;
+  const dates = { GIT_AUTHOR_DATE: forked, GIT_COMMITTER_DATE: forked };
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, ...dates } }).trim();
   const commit = (files) => {
     for (const [file, text] of Object.entries(files)) {
       mkdirSync(dirname(join(repo, file)), { recursive: true });
@@ -28,6 +42,7 @@ function repository(t) {
   };
   git("init", "-q", "-b", "main");
   const fork = commit({ "package.json": JSON.stringify({ scripts: { "test:root": 'node --test "scripts/**/*.test.mjs"' } }), "shared.txt": "one\n" });
+  for (const name of Object.keys(dates)) delete dates[name];
   const branch = (name, files) => {
     git("checkout", "-q", "-B", name, fork);
     return commit(files);
@@ -56,6 +71,34 @@ test("a rule test that landed on main runs against a green PR, whichever of the 
   assert.equal(git("worktree", "list").split("\n").length, 1);
 });
 
+test("CI tests a branch that left main 40 days ago, with the packages of the merged code", async (t) => {
+  const { git, branch, scratch } = repository(t, { forkedDaysAgo: 40 });
+  const pull = branch("pull", { "pull.txt": "x\n" });
+  branch("main", { [PACKAGE_INPUTS[1]]: "newer\n" });
+  for (const name of ["allowFilter", "allowAnySHA1InWant"]) git("config", `uploadpack.${name}`, "true");
+  const checkout = join(scratch, "ci");
+  git("clone", "-q", "--depth=1", "--filter=blob:none", "--branch=pull", `file://${git("rev-parse", "--show-toplevel")}`, checkout);
+  const { steps } = YAML.parse(readFileSync(new URL("../../.github/workflows/merge-check.yml", import.meta.url), "utf8")).jobs.merged;
+  const merge = steps.findIndex((step) => step.name === "Merge into the current main");
+  assert.ok(merge > 0 && merge < steps.findIndex((step) => step.id === "root-deps"));
+  execFileSync("bash", ["-c", steps[merge].run], { cwd: checkout, env: { ...process.env, HEAD_SHA: pull }, stdio: "pipe" });
+  const main = /--main (\S+)/.exec(steps.at(-1).run)[1];
+  let ran = 0;
+  assert.equal(await mergeCheck({ repo: checkout, commit: pull, main, scratchRoot: scratch, log: () => {}, runTests: () => { ran += 1; return 0; } }), 0);
+  assert.equal(ran, 1);
+});
+
+test("CI leaves out no file that Checks downloads for the repository tests", () => {
+  const leftOut = (workflow, job) => {
+    const { steps } = YAML.parse(readFileSync(new URL(`../../.github/workflows/${workflow}`, import.meta.url), "utf8")).jobs[job];
+    const { "sparse-checkout": paths } = steps.find((step) => step.uses?.startsWith("actions/checkout@") && step.with["sparse-checkout"]).with;
+    return paths.split("\n").filter((path) => path.startsWith("!"));
+  };
+  const everyShard = leftOut("checks.yml", "repo");
+  assert.ok(everyShard.length);
+  assert.deepEqual(leftOut("merge-check.yml", "merged").filter((path) => !everyShard.includes(path)), []);
+});
+
 test("a conflict is reported without running tests, and a crash still removes the scratch checkout", async (t) => {
   const { git, branch, check, scratch } = repository(t);
   branch("main", { "shared.txt": "main\n" });
@@ -74,7 +117,7 @@ test("changed tests and the tests beside changed scripts run, except slow ones t
   assert.deepEqual([picks([slow]), picks([slow], RULE), picks([slow], "readdirSync(WORKFLOWS)")], [[], [slow], [slow]]);
 });
 
-for (const signal of ["SIGTERM", "SIGHUP"]) test(`the check fetches main itself and cleans up when ${signal} interrupts it`, async (t) => {
+for (const signal of ["SIGTERM", "SIGHUP"]) test(`the check fetches main itself and cleans up when ${signal} interrupts it`, { timeout: 60_000 }, async (t) => {
   const { git, branch, scratch } = repository(t);
   const repo = git("rev-parse", "--show-toplevel");
   const source = join(import.meta.dirname, "..");
@@ -94,7 +137,7 @@ for (const signal of ["SIGTERM", "SIGHUP"]) test(`the check fetches main itself 
   const hanging = Number(readFileSync(join(scratch, "started"), "utf8"));
   child.kill(signal);
   assert.notEqual((await ended)[0], 0);
-  assert.throws(() => process.kill(hanging, 0), { code: "ESRCH" });
+  while (running(hanging)) await pause(20, undefined, { signal: t.signal });
   assert.deepEqual(readdirSync(scratch).filter((name) => name.startsWith(".ardia-merge-check")), []);
   assert.equal(git("worktree", "list").split("\n").length, 1);
 });
