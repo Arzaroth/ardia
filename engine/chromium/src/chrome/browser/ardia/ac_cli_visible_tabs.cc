@@ -14,6 +14,7 @@
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "chrome/browser/ardia/ac_cli_kept_frames.h"
 #include "chrome/browser/ardia/ac_cli_token_policy.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -66,6 +67,9 @@ void DropOwnHold(base::WeakPtr<content::WebContents> contents,
   OwnVisibleHolds* holds =
       contents ? OwnVisibleHolds::FromWebContents(contents.get()) : nullptr;
   const bool released = holds && holds->Drop();
+  if (released) {
+    KeepHeldTabFrames(contents.get(), false);
+  }
   capture.RunAndReset();
   if (released && g_hold_observer && contents && !contents.get()->IsBeingDestroyed()) {
     g_hold_observer(contents.get(), false);
@@ -182,6 +186,9 @@ base::ScopedClosureRunner KeepTabVisible(content::WebContents* contents) {
   }
   OwnVisibleHolds::CreateForWebContents(contents);
   const bool acquired = OwnVisibleHolds::FromWebContents(contents)->Add();
+  if (acquired) {
+    KeepHeldTabFrames(contents, true);
+  }
   base::WeakPtr<content::WebContents> weak = contents->GetWeakPtr();
   base::ScopedClosureRunner capture = contents->IncrementCapturerCount(
       gfx::Size(), kStayHidden, kStayAwake, kIsActivity);
