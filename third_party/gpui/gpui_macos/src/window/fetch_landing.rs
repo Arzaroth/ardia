@@ -59,8 +59,26 @@ fn can_show_frames(state: &MacWindowState) -> bool {
     !screen.is_null() && state.is_occlusion_visible() && !state.drawable_parking.is_parked()
 }
 
+#[cfg(feature = "test-support")]
+fn switched_off(state: &MacWindowState) -> bool {
+    state.frame_fallback_off
+}
+
+#[cfg(not(feature = "test-support"))]
+fn switched_off(_: &MacWindowState) -> bool {
+    false
+}
+
+#[cfg(feature = "test-support")]
+fn count_served(state: &mut MacWindowState) {
+    state.frame_fallback_served += 1;
+}
+
+#[cfg(not(feature = "test-support"))]
+fn count_served(_: &mut MacWindowState) {}
+
 pub(super) fn arm_without_link(state: &mut MacWindowState) {
-    if state.frame_source_running() || !owes_a_frame(state) {
+    if switched_off(state) || state.frame_source_running() || !owes_a_frame(state) {
         return;
     }
     state.fetch_service.arm();
@@ -73,6 +91,7 @@ pub(super) fn shown_without_link(window_state: &Rc<Mutex<MacWindowState>>) {
     let scheduled = {
         let mut lock = window_state.lock();
         if lock.closed.load(Ordering::Acquire)
+            || switched_off(&lock)
             || lock.frame_source_running()
             || !owes_a_frame(&lock)
             || !can_show_frames(&lock)
@@ -84,7 +103,11 @@ pub(super) fn shown_without_link(window_state: &Rc<Mutex<MacWindowState>>) {
             arm_without_link(&mut lock);
             false
         } else {
-            lock.commit_request.request()
+            let scheduled = lock.commit_request.request();
+            if scheduled {
+                count_served(&mut lock);
+            }
+            scheduled
         }
     };
     if scheduled {
@@ -105,7 +128,12 @@ extern "C" fn serve_landed_fetch(context: *mut c_void) {
         }
         let owed = owes_a_frame(&lock);
         let can_see = can_show_frames(&lock);
-        lock.fetch_service.landed(owed, can_see) == Landing::Serve && lock.commit_request.request()
+        let scheduled = lock.fetch_service.landed(owed, can_see) == Landing::Serve
+            && lock.commit_request.request();
+        if scheduled {
+            count_served(&mut lock);
+        }
+        scheduled
     };
     if scheduled {
         schedule_commit_display(&window_state);

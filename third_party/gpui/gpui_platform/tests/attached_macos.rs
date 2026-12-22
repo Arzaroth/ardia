@@ -3559,23 +3559,39 @@ mod macos {
         );
     }
 
-    fn a_hidden_first_frame_stays_quiet_after_its_drawable_lands() {
-        let (window, requested, presented) = first_frame_window(146);
+    fn hidden_first_frame(id: u64, fallback: bool) -> (usize, usize, u32) {
+        let (window, requested, presented) = first_frame_window(id);
         assert!(
             run_main_queue_until(|| window.debug_state()["occlusion_state_visible"] == false),
             "the window settles hidden: {}",
             window.debug_state()
         );
+        if !fallback {
+            gpui_macos::switch_off_frame_fallback(&*window).expect("switch the fallback off");
+        }
         let hold = gpui_macos::hold_drawable_fetches(&*window).expect("hold the fetch");
         assert!(!window.draw_first_frame(&first_frame_scene()));
         drop(hold);
         gpui_macos::wait_for_drawable(&*window).expect("the fetch lands");
         run_main_queue(0.25);
+        let served = gpui_macos::frame_fallback_served(&*window).expect("the fallback's count");
+        (requested.get(), presented.get(), served)
+    }
+
+    fn a_hidden_first_frame_stays_quiet_after_its_drawable_lands() {
+        let with = hidden_first_frame(146, true);
+        let without = hidden_first_frame(147, false);
+        println!(
+            "attached_macos: hidden first frame (requested, presented, served by the fallback): with {with:?}, without {without:?}"
+        );
         assert_eq!(
-            (requested.get(), presented.get()),
-            (0, 0),
-            "a window nobody can see draws nothing: {}",
-            window.debug_state()
+            with.2, 0,
+            "the fallback serves no frame in a window nobody can see"
+        );
+        assert_eq!(
+            (with.0, with.1),
+            (without.0, without.1),
+            "the fallback adds no frame to a hidden window"
         );
     }
 

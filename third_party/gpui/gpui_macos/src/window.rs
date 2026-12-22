@@ -851,6 +851,10 @@ pub(crate) struct MacWindowState {
     films_while_hidden: bool,
     #[cfg(feature = "test-support")]
     refuses_display_links: bool,
+    #[cfg(feature = "test-support")]
+    frame_fallback_off: bool,
+    #[cfg(feature = "test-support")]
+    frame_fallback_served: u32,
     unpresented_frames: u32,
     unavailable_drawables: u64,
     layouts_held_for_present: u64,
@@ -2050,6 +2054,10 @@ impl MacWindow {
                 films_while_hidden,
                 #[cfg(feature = "test-support")]
                 refuses_display_links: false,
+                #[cfg(feature = "test-support")]
+                frame_fallback_off: false,
+                #[cfg(feature = "test-support")]
+                frame_fallback_served: 0,
                 unpresented_frames: 0,
                 unavailable_drawables: 0,
                 layouts_held_for_present: 0,
@@ -4776,6 +4784,17 @@ pub(crate) fn refuse_display_links(window: &dyn PlatformWindow) -> Result<()> {
     lock.refuses_display_links = true;
     lock.stop_display_link();
     Ok(())
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn switch_off_frame_fallback(window: &dyn PlatformWindow) -> Result<()> {
+    test_window_state(window)?.lock().frame_fallback_off = true;
+    Ok(())
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn frame_fallback_served(window: &dyn PlatformWindow) -> Result<u32> {
+    Ok(test_window_state(window)?.lock().frame_fallback_served)
 }
 
 #[cfg(feature = "test-support")]
