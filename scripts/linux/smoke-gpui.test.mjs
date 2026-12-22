@@ -290,7 +290,7 @@ test("the debugger runs a launcher script through bash and wraps in xvfb-run whe
 test("the smoke reports how long the first page waited for uBlock Origin", () => {
   const says = (line) => firstPageHoldVerdict(`started\n[4511:4511:1222/180914.217055:ERROR:ardia/desktop/ac_desktop_ruleset_hold.cc:163] Ardia: ${line}\nquit`);
   const id = "blockjmkbacgjkknlgpkjjiijinjdanf";
-  assert.equal(says(`held 1 navigations for ${id}, the first 812 ms (ready 1620 ms after the hold began)`), "PASS  first page: it waited 812 ms for uBlock Origin, which was ready 1620 ms into the wait");
+  assert.equal(says(`held 1 navigations for ${id}, the first 812 ms (ready 1620 ms after the hold began)`), "PASS  first page: it waited 812 ms for uBlock Origin, which was ready 1620 ms after the hold began");
   assert.equal(says(`${id} ready 1752 ms after the navigation hold began; no navigation waited`), "PASS  first page: uBlock Origin was ready after 1752 ms, before any page had to wait");
   assert.equal(says(`navigation hold for ${id} ended before it was ready (uBlock Origin wasn't ready in time) after 10022 ms; 1 held navigations go ahead without its blocking`), "NOTE  first page: it stopped waiting for uBlock Origin after 10022 ms, before uBlock Origin was ready");
   assert.equal(firstPageHoldVerdict("started\nquit"), "NOTE  first page: the log doesn't say whether it waited for uBlock Origin");

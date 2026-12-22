@@ -1729,7 +1729,7 @@ export function firstPageHoldVerdict(output) {
   const cutShort = /navigation hold for \S+ ended before it was ready \([^\n]* after (\d+) ms/.exec(output);
   if (cutShort) return `NOTE  first page: it stopped waiting for uBlock Origin after ${cutShort[1]} ms, before uBlock Origin was ready`;
   const waited = /held \d+ navigations for \S+, the first (\d+) ms \(ready (\d+) ms after the hold began\)/.exec(output);
-  if (waited) return `PASS  first page: it waited ${waited[1]} ms for uBlock Origin, which was ready ${waited[2]} ms into the wait`;
+  if (waited) return `PASS  first page: it waited ${waited[1]} ms for uBlock Origin, which was ready ${waited[2]} ms after the hold began`;
   const nobodyWaited = /ready (\d+) ms after the navigation hold began; no navigation waited/.exec(output);
   if (nobodyWaited) return `PASS  first page: uBlock Origin was ready after ${nobodyWaited[1]} ms, before any page had to wait`;
   return "NOTE  first page: the log doesn't say whether it waited for uBlock Origin";

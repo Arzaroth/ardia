@@ -356,7 +356,8 @@ struct AttachedLoop {
     watch: Cell<Option<HostWatch>>,
     launched: Cell<bool>,
     suspended: Cell<bool>,
-    host_turn: OnceCell<Option<HostTurn>>,
+    host_turn: OnceCell<HostTurn>,
+    host_turn_failed: Cell<bool>,
     clock: Cell<fn() -> std::time::Instant>,
     quit: Cell<AttachedQuit>,
 }
@@ -483,6 +484,7 @@ impl LinuxPlatform {
                 launched: Cell::new(false),
                 suspended: Cell::new(false),
                 host_turn: OnceCell::new(),
+                host_turn_failed: Cell::new(false),
                 clock: Cell::new(std::time::Instant::now),
                 quit: Cell::new(AttachedQuit::Idle),
             });
@@ -566,12 +568,17 @@ impl LinuxPlatform {
     }
 
     fn begin_host_turn(&self, attached: &AttachedLoop) {
-        let host_turn = attached
-            .host_turn
-            .get_or_init(|| Self::new_host_turn(attached).log_err());
-        let Some(turn) = host_turn.as_ref().and_then(|turn| turn.begin().log_err()) else {
-            return;
+        let begun = Self::host_turn(attached).and_then(|host_turn| Ok(host_turn.begin()?));
+        let turn = match begun {
+            Ok(turn) => turn,
+            Err(error) => {
+                if !attached.host_turn_failed.replace(true) {
+                    log::error!("{error:#}; trying again after the next long turn");
+                }
+                return;
+            }
         };
+        attached.host_turn_failed.set(false);
         if let Some(watch) = attached.watch.take() {
             attached.host.unwatch(watch);
         }
@@ -584,6 +591,14 @@ impl LinuxPlatform {
                 }
             }),
         );
+    }
+
+    fn host_turn(attached: &AttachedLoop) -> anyhow::Result<&HostTurn> {
+        if let Some(host_turn) = attached.host_turn.get() {
+            return Ok(host_turn);
+        }
+        let host_turn = Self::new_host_turn(attached)?;
+        Ok(attached.host_turn.get_or_init(|| host_turn))
     }
 
     fn new_host_turn(attached: &AttachedLoop) -> anyhow::Result<HostTurn> {
@@ -608,8 +623,7 @@ impl LinuxPlatform {
         let Some(attached) = self.attached.as_ref() else {
             return;
         };
-        let host_turn = attached.host_turn.get().and_then(Option::as_ref);
-        if !host_turn.is_some_and(|turn| turn.end(by)) {
+        if !attached.host_turn.get().is_some_and(|turn| turn.end(by)) {
             return;
         }
         match self.watch_host_loop() {
@@ -930,7 +944,7 @@ impl Drop for LinuxPlatform {
             if let Some(watch) = attached.watch.take() {
                 attached.host.unwatch(watch);
             }
-            if let Some(turn) = attached.host_turn.get().and_then(Option::as_ref) {
+            if let Some(turn) = attached.host_turn.get() {
                 attached.host.unwatch(turn.limit_watch);
             }
             attached.event_loop.borrow_mut().take();
@@ -2341,8 +2355,7 @@ mod tests {
         }
 
         fn host_turn(&self) -> Option<&HostTurn> {
-            let attached = self.platform.attached.as_ref().unwrap();
-            attached.host_turn.get().and_then(Option::as_ref)
+            self.platform.attached.as_ref().unwrap().host_turn.get()
         }
 
         fn is_paused(&self) -> bool {
@@ -2477,7 +2490,7 @@ mod tests {
         late.platform
             .loop_handle
             .insert_source(
-                calloop::timer::Timer::from_duration(std::time::Duration::from_secs(1)),
+                calloop::timer::Timer::from_duration(std::time::Duration::from_secs(3600)),
                 |_, _, _| calloop::timer::TimeoutAction::Drop,
             )
             .unwrap();
@@ -2489,17 +2502,30 @@ mod tests {
     }
 
     #[test]
-    fn without_a_limit_the_loop_never_steps_back() {
+    fn a_refused_limit_is_tried_again_after_the_next_late_turn() {
         let late = LateFrames::new();
-        late.host.refusals.set(1);
+        let failed = || {
+            let attached = late.platform.attached.as_ref().unwrap();
+            attached.host_turn_failed.get()
+        };
+        late.host.refusals.set(3);
         late.start();
-        for expected in 1..=5 {
+        for expected in 1..=3 {
             late.run_loop();
             assert_eq!(late.frames.get(), expected);
+            assert_eq!(late.host.refusals.get(), 3 - expected);
             assert_eq!(late.host.watches_of(late.loop_fd()), 1);
+            assert!(late.host_turn().is_none());
+            assert!(late.host.tasks.borrow().is_empty());
+            assert!(failed());
         }
-        assert_eq!(late.host.refusals.get(), 0);
-        assert!(late.host.tasks.borrow().is_empty());
+        late.run_loop();
+        assert_eq!(late.frames.get(), 4);
+        assert!(late.is_paused());
+        assert!(!failed());
+        assert_eq!(late.host.watches_of(late.loop_fd()), 0);
+        late.host.run_task();
+        assert_eq!(late.host.watches_of(late.loop_fd()), 1);
     }
 
     #[test]

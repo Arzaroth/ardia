@@ -146,9 +146,12 @@ mod tests {
         host_turn.run_out();
         assert!(host_turn.end(HostTurnEnd::Limit));
         let turn = host_turn.begin().unwrap();
+        host_turn.limit.set(Duration::from_secs(3600)).unwrap();
         assert!(!host_turn.end(HostTurnEnd::Task(earlier)));
         assert!(!host_turn.end(HostTurnEnd::Limit));
         assert!(host_turn.is_running());
-        assert!(host_turn.end(HostTurnEnd::Task(turn)));
+        host_turn.run_out();
+        assert!(host_turn.end(HostTurnEnd::Limit));
+        assert!(!host_turn.end(HostTurnEnd::Task(turn)));
     }
 }
