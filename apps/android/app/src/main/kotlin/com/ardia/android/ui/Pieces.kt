@@ -207,11 +207,11 @@ object FaviconCache {
 
     fun privateBrowsingEnded() = privately.forget()
 
-    suspend fun clear() {
+    suspend fun clear(): Boolean {
         regular.forget()
         privately.forget()
         artwork.forget()
-        withContext(Dispatchers.IO) { runCatching { disk()?.evictAll() } }
+        return withContext(Dispatchers.IO) { runCatching { disk()?.evictAll() }.isSuccess }
     }
 
     fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)
