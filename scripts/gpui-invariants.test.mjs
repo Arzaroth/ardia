@@ -182,6 +182,11 @@ test("every way input reaches a GPUI window runs the frame-stall recovery once i
   const platform = production(read(`${gpui}/platform.rs`));
   const handler = platform.slice(platform.indexOf("impl PlatformInputHandler {"));
   const methods = rustFns(handler.slice(0, handler.indexOf("\n}\n")));
+  const menu = production(read(`${gpui}/platform/app_menu.rs`));
+  assert.match(menu, /on_app_menu_action[\s\S]*?\.dispatch_menu_action\(/, "a menu command never reaches the window as input, so it dispatches through dispatch_menu_action");
+  assert.doesNotMatch(menu, /on_app_menu_action[\s\S]*?\.dispatch_action\(/, "a menu command that dispatches with dispatch_action skips recover_stalled_frames");
+  const app = rustFns(production(read(`${gpui}/app.rs`))).find((fn) => fn.name === "dispatch_menu_action")?.body ?? "";
+  assert.match(app, /\.dispatch_action\([\s\S]*\brecover_stalled_frames\s*\(/, "dispatch_menu_action checks every window for a stalled frame after the command");
   for (const name of ["replace_text_in_range", "replace_and_mark_text_in_range", "unmark_text", "paste"]) {
     const method = methods.find((fn) => fn.name === name);
     assert.ok(method, `PlatformInputHandler::${name}`);
@@ -242,8 +247,27 @@ test("a Windows draw that renders or presents no frame never reports it as shown
 test("a Wayland frame sent to a lost device isn't shown, and a recovered device waits for no callback of the lost one (#13871)", () => {
   const window = "third_party/gpui/gpui_linux/src/linux/wayland/window.rs";
   const draw = withoutComments(read(window)).match(/fn draw\(&self, scene: &Scene\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
-  assert.match(draw, /renderer\.recover\(&raw_window\) \{\s*Ok\(\(\)\) => \{\s*self\.0\.frame_callbacks\.borrow_mut\(\)\.forget\(\);/, `${window}: recovering the device forgets the callbacks its lost frames requested`);
+  assert.match(draw, /renderer\.recover\(&raw_window\) \{\s*DeviceRecovery::Recovered => \{\s*self\.0\.frame_callbacks\.borrow_mut\(\)\.forget\(\);/, `${window}: recovering the device forgets the callbacks its lost frames requested`);
   assert.match(draw, /let drew = present_frame\([\s\S]*?\n        \);\s*if renderer\.device_lost\(\) \{\s*state\.redraw_requested = true;\s*self\.0\.frame_loop\.set\(FrameLoop::RescheduleRequested\);\s*return false;\s*\}/, `${window}: a frame the device lost isn't presented, and its retry doesn't wait for the compositor`);
+});
+
+test("a window that gets its graphics device back keeps its own transparency, whatever blending the driver offers (#13872)", () => {
+  const path = "third_party/gpui/gpui_wgpu/src/wgpu_renderer.rs";
+  const fns = rustFns(withoutComments(read(path)));
+  const body = (name) => fns.find((fn) => fn.name === name)?.body ?? "";
+  assert.match(body("try_recover"), /transparent: self\.transparent,/, `${path}: recovery asks the window, not the old device's alpha mode`);
+  assert.match(body("update_transparency"), /self\.transparent = transparent;/, `${path}: update_transparency remembers the choice`);
+  assert.match(body("replace_surface"), /self\.transparent = config\.transparent;/, `${path}: replace_surface remembers the choice`);
+});
+
+test("getting a lost graphics device back never sleeps on the thread that draws (#14177)", () => {
+  for (const path of [...rust("third_party/gpui/gpui_wgpu/src"), ...rust("third_party/gpui/gpui_linux/src")]) {
+    const text = withoutComments(read(path));
+    for (const { name, body } of rustFns(production(text))) {
+      if (!/\b(?:recover|device_lost)\b/.test(name + body)) continue;
+      assert.doesNotMatch(body, /\bthread::sleep\s*\(/, `${path}::${name}: return DeviceRecovery::RetryIn and let a timer try again`);
+    }
+  }
 });
 
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
@@ -867,7 +891,8 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   }
   assert.doesNotMatch(body(metal, "draw"), /restore_queues|setContents/, "direct submits must never expose the previous queue");
   assert.doesNotMatch(body(metal, "set_purgeable_volatile"), /restore_queues/, "idle parking must retain the visible IOSurface");
-  assert.match(body(metal, "set_drawable_size"), /if clear_layers \{\s*self\.chrome_surfaces\.restore_queues\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
+  assert.match(body(metal, "set_drawable_size"), /if clear_layers \{\s*self\.chrome_surfaces\.drop_spares\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
+  for (const name of ["set_drawable_size", "drop_spares"]) assert.doesNotMatch(body(metal, name), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);
   assert.match(body(metal, "draw"), /self\.observe_display_time\(&drawable\)/);
@@ -4267,6 +4292,16 @@ test("the window classes match the packaged desktop entries and the Chromium hos
   assert.deepEqual([...host, "ardia"].sort(), classes, "GPUI and the Chromium host give the same windows the same class");
 });
 
+test("Ardia's Flatpak may read every Firefox and Zen folder that Import looks in", () => {
+  const granted = matches(block(read("scripts/linux/linux_formats.py"), /^FLATPAK_IMPORT_FOLDERS = \(([\s\S]*?)^\)/m, "FLATPAK_IMPORT_FOLDERS"), /'([^']+)'/g);
+  const folders = matches(read(`${app}/import/browsers.rs`), /"((?:\.|snap\/)[^"]*(?:firefox|zen))"/g);
+  assert.ok(folders.length >= 4, `Import looks in ${folders.join(", ")}`);
+  for (const folder of folders) {
+    const grant = folder.startsWith(".config/") ? folder.replace(".config/", "xdg-config/") : `~/${folder}`;
+    assert.ok(granted.includes(grant), `the Flatpak can't read ${folder}, so Import finds nothing there`);
+  }
+});
+
 test("the window app id rule rejects a hardcoded, missing or bundle app id", () => {
   const titled = (field) => `fn options() -> WindowOptions {\n    WindowOptions {\n        titlebar: Some(TitlebarOptions::default()),\n${field}        ..WindowOptions::default()\n    }\n}\n`;
   assert.deepEqual(unclassedWindows(titled('        app_id: Some("dev.ardia.browser".into()),\n')), ["WindowOptions {", 'app_id: Some("dev.ardia.browser"']);
@@ -6387,4 +6422,10 @@ test("the app, its launcher and its installer agree on which Windows errors are 
   const blocked = /BlockedByPolicy\(uint32_t error\)[\s\S]*?\n}/.exec(launcher)?.[0].match(/(?<=case )\w+/g) ?? [];
   assert.deepEqual(blocked.map((name) => new RegExp(`${name} = (\\d+);`).exec(launcher)?.[1]).sort(), app);
   assert.deepEqual(codes("scripts/windows/installer/Ardia.iss", /function IsAppControlBlock\([\s\S]*?\nend;/), app);
+});
+
+test("a message in a sheet is announced to screen readers, never only drawn", () => {
+  const drawn = files("crates/ardia-ui/src", (path) => path.endsWith(".rs") && !path.endsWith("primitives/sheets.rs"))
+    .filter((path) => /\bsheet_note\(\s*(?!p\.text_secondary\))/.test(read(path)));
+  assert.deepEqual(drawn, [], "use sheet_message");
 });
