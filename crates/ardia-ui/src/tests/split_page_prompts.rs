@@ -139,16 +139,14 @@ fn prompts_in_a_lower_pane_clear_its_own_toolbar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_peek_starts_at_the_click_in_the_pane_below_its_toolbar_at_any_interface_scale(
-    cx: &mut TestAppContext,
-) {
+fn a_peek_starts_at_the_click_in_the_pane_below_its_toolbar_at_any_scale(cx: &mut TestAppContext) {
     for orientation in [Orientation::Horizontal, Orientation::Vertical] {
         let (_clock, browser, first, second) = split_browser(cx, orientation);
         let lower = orientation == Orientation::Vertical;
         browser.view(cx, |view| {
             let layout = view.layout.expect("laid out");
             let page = layout.page();
-            let start = |source: Option<&TabId>, scale: f32| {
+            let start = |source: Option<&TabId>, scale: f32, window_scale: f32| {
                 let before = crate::scale::current();
                 crate::scale::set(scale);
                 let peek = ardia_state::windows::PeekCard {
@@ -156,12 +154,19 @@ fn a_peek_starts_at_the_click_in_the_pane_below_its_toolbar_at_any_interface_sca
                     source_tab_id: source.cloned(),
                     click_px: Some([100.0, 50.0]),
                 };
-                let at = view.peek_start(&layout, page, &peek, 2.0);
+                let at = view.peek_start(&layout, page, &peek, window_scale);
                 crate::scale::set(before);
                 at.expect("a start point")
             };
-            for scale in [1.0, 1.25] {
-                let (x, y) = (50.0 / scale, 25.0 / scale);
+            for (scale, window_scale) in [
+                (1.0, 1.0),
+                (1.0, 1.5),
+                (1.0, 2.0),
+                (1.25, 1.0),
+                (1.25, 1.5),
+                (1.25, 2.0),
+            ] {
+                let (x, y) = (100.0 / window_scale / scale, 50.0 / window_scale / scale);
                 for tab in [&first, &second] {
                     let pane = view.active_pane(page, tab);
                     let local = Rect::new(pane.x - page.x, pane.y - page.y, pane.w, pane.h);
@@ -172,11 +177,17 @@ fn a_peek_starts_at_the_click_in_the_pane_below_its_toolbar_at_any_interface_sca
                         local,
                     );
                     assert_eq!(bar > 0.0, lower && tab == &second);
-                    let [left, top] = start(Some(tab), scale);
-                    assert!((left - (pane.x + x)).abs() < 0.01, "{tab} at {scale}");
-                    assert!((top - (pane.y + bar + y)).abs() < 0.01, "{tab} at {scale}");
+                    let [left, top] = start(Some(tab), scale, window_scale);
+                    assert!(
+                        (left - (pane.x + x)).abs() < 0.01,
+                        "{tab} at {scale}, {window_scale}"
+                    );
+                    assert!(
+                        (top - (pane.y + bar + y)).abs() < 0.01,
+                        "{tab} at {scale}, {window_scale}"
+                    );
                 }
-                let [left, top] = start(None, scale);
+                let [left, top] = start(None, scale, window_scale);
                 assert!((left - (page.x + x)).abs() < 0.01 && (top - (page.y + y)).abs() < 0.01);
             }
         });
