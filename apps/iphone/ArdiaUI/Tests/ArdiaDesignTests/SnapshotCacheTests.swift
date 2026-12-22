@@ -104,6 +104,7 @@ import UniformTypeIdentifiers
     thumbnails.expect("a")
     #expect(await thumbnails.load("a", maxPixel: 80)?.width == 80)
     #expect(waits.withLock { $0 } == 1)
+    #expect(TabThumbnails.freshWait == .milliseconds(400))
     #expect(await thumbnails.load("b", maxPixel: 80) == nil)
   }
 }
