@@ -2,6 +2,7 @@ mod mutations;
 mod run;
 
 use super::adapters::{LocalTab, LocalVisit, Shared, Work, is_web_url};
+use super::spaces::{DeletedSpace, cleared, spaces_to_clear};
 use super::state::{Ack, Companion, CompanionError, CompanionState, Num};
 use super::view::{View, build_view, default_profile_id, live_profiles, visible};
 use crate::clock;
@@ -66,6 +67,8 @@ pub struct CycleOutput {
     pub received: Vec<Received>,
     pub history_removed: Vec<Removal>,
     pub visits_due: Vec<String>,
+    #[serde(skip)]
+    pub deleted_spaces: Vec<DeletedSpace>,
     pub published: usize,
     pub changed: usize,
     pub pending: u64,
@@ -233,6 +236,7 @@ impl Companion {
                 received: Vec::new(),
                 history_removed,
                 visits_due,
+                deleted_spaces: spaces_to_clear(self.state().and_then(|c| c.scopes.get(APP))),
                 published: 0,
                 changed: 0,
                 pending: 0,
@@ -268,6 +272,7 @@ impl Companion {
             received,
             history_removed: removals_of(c),
             visits_due: due_of(c),
+            deleted_spaces: spaces_to_clear(c.scopes.get(APP)),
             published: run.published,
             changed: run.changed,
             pending: run.pending,
@@ -283,6 +288,13 @@ impl Companion {
             }
         }
         Ok(out)
+    }
+
+    pub fn space_cleared(&mut self, space: &DeletedSpace) {
+        let loaded = self.loaded.as_mut();
+        if let Some(app) = loaded.and_then(|c| c.scopes.get_mut(APP)) {
+            cleared(app, space);
+        }
     }
 
     pub fn view(&mut self) -> Result<View, CompanionError> {

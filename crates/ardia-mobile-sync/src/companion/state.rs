@@ -256,6 +256,7 @@ impl CompanionState {
                         js_json(&to_json(&s.extra)),
                         js_json(&to_json(&s.seen)),
                         js_json(&to_json(&s.skipped_oversized)),
+                        js_json(&to_json(&s.other)),
                     ]
                     .join("|"),
                 ))

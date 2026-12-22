@@ -9,7 +9,7 @@ use ardia_mobile_sync::companion::SendState;
 use ardia_mobile_sync::{LocalFile, SyncKeys};
 
 use super::*;
-use crate::tests::{MAC, config, mac_folder, path_text, phone_browsing, sync_entropy};
+use crate::tests::{MAC, config, mac_folder, mac_log, path_text, phone_browsing, sync_entropy};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -612,4 +612,80 @@ async fn a_legacy_share_routed_but_never_sent_goes_out_under_its_wire_key() {
     );
     session.retire().await.unwrap();
     rig.core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_space_deleted_on_the_mac_leaves_the_phone_in_the_same_sync() {
+    let rig = Rig::new().await;
+    let work = "workaaaaaaaaaaaaaaaaaaaaaa";
+    let shared = rig.dir.path().join("Shared");
+    let say = |seq: u32, id: &str, ops: String| {
+        mac_log(&shared, &rig.entropy, "app", seq, id, &ops);
+    };
+    say(
+        2,
+        "maaaaaaaaaaaaaaaaaaaaaaaad",
+        format!(
+            r#"[{{"k":"prof:{work}","h":"0muorpc10.0000.{MAC}","v":{{"n":"Work"}}}},{{"k":"dev:{MAC}","h":"0muorpc10.0001.{MAC}","v":{{"n":"MacBook","k":"mac","c":"one"}}}},{{"k":"spaces:one","h":"0muorpc10.0002.{MAC}","v":{{"h":["personalaaaaaaaaaaaaaaaa","{work}"],"g":{{}},"o":[]}}}}]"#
+        ),
+    );
+    let (tabs, history) = (rig.core.tabs(), rig.core.history());
+    let request = ardia_mobile_store::OpenRequest {
+        space_id: Some(work.to_owned()),
+        ..ardia_mobile_store::OpenRequest::new(
+            "https://work.example/",
+            ardia_mobile_store::TabOrigin::Typed,
+        )
+    };
+    let open = ardia_mobile_store::TabAction::Open { request };
+    let tab = tabs.apply(open, 1).unwrap().opened.unwrap().id;
+    let visit = ardia_mobile_store::history::VisitInput {
+        url: "https://work.example/".to_owned(),
+        title: "Work".to_owned(),
+        transition: ardia_mobile_store::history::Transition::Link,
+        space_id: Some(work.to_owned()),
+        visited_ms: now_ms(),
+        is_private: false,
+    };
+    history.record_visit(visit).await.unwrap();
+    let local = || {
+        let mut local = phone_browsing();
+        local.visits = Some(vec![ardia_mobile_sync::LocalVisitRecord {
+            url: "https://work.example/".to_owned(),
+            title: "Work".to_owned(),
+            visited_at_ms: vec![1_790_812_700_000],
+            profile_sync_id: Some(work.to_owned()),
+        }]);
+        local
+    };
+    let session = rig.start().await;
+    session.cycle(local(), false, None).await.unwrap();
+    assert_eq!(tabs.spaces().len(), 2);
+    assert!(tabs.snapshot().open.iter().any(|open| open.id == tab));
+
+    say(
+        3,
+        "maaaaaaaaaaaaaaaaaaaaaaaae",
+        format!(
+            r#"[{{"k":"spaces:one","h":"0muorpc20.0000.{MAC}","v":{{"h":["personalaaaaaaaaaaaaaaaa"],"g":{{"{work}":20}},"o":[]}}}}]"#
+        ),
+    );
+    let events = rig.core.events();
+    session.cycle(local(), false, None).await.unwrap();
+    assert_eq!(tabs.spaces().len(), 1);
+    assert_eq!(tabs.snapshot().open, []);
+    assert_eq!(tabs.snapshot().archived_count, 1);
+    let left = history.days(None, String::new(), 10, 0).await.unwrap();
+    assert_eq!(left.days, []);
+    assert!(!format!("{:?}", rig.published("personalaaaaaaaaaaaaaaaa")).contains("work.example"));
+    let mut unlisted = false;
+    while !unlisted {
+        let next = tokio::time::timeout(Duration::from_secs(5), events.next()).await;
+        unlisted = next.expect("its icons are dropped") == Some(CoreEvent::IconsUnlisted);
+    }
+
+    let restore = ardia_mobile_store::TabAction::RestoreArchived { id: tab.clone() };
+    tabs.apply(restore, 2).unwrap();
+    session.cycle(local(), false, None).await.unwrap();
+    assert_eq!(tabs.snapshot().open[0].id, tab);
 }

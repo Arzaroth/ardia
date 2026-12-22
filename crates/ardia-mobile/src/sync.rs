@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ardia_mobile_sync::companion::DeletedSpace;
 use ardia_mobile_sync::companion::send_state::SendState;
 use ardia_mobile_sync::engine::{CachedSnapshot, FolderCheck};
 use ardia_mobile_sync::{
@@ -10,7 +11,7 @@ use ardia_mobile_sync::{
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
-use ardia_mobile_store::now_ms;
+use ardia_mobile_store::{Store, now_ms};
 
 mod bridge;
 mod records;
@@ -27,6 +28,7 @@ pub use records::{
 use crate::core::Inner;
 use crate::error::{CoreError, CoreResult, InvalidReason, SyncCode};
 use crate::events::CoreEvent;
+use crate::logging::{LogLevel, log};
 use crate::worker::Lane;
 
 const LONGEST_SYNC_TEXT: usize = 8 * 1024;
@@ -85,6 +87,16 @@ fn checked_reason(reason: &str) -> CoreResult<()> {
         Ok(())
     } else {
         Err(CoreError::invalid("reason", InvalidReason::NotAllowed))
+    }
+}
+
+fn clear_deleted_spaces(store: &Store, engine: &mut SyncEngine, spaces: &[DeletedSpace]) {
+    for space in spaces {
+        let fallback = space.fallback.as_deref();
+        match store.clear_deleted_space(&space.space_id, &space.record, fallback, now_ms()) {
+            Ok(()) => engine.space_cleared(space),
+            Err(_) => log(LogLevel::Warn, "sync.deleted_space_kept", None),
+        }
     }
 }
 
@@ -210,10 +222,14 @@ impl SyncSession {
         checked_text(&local.device_name, "device name")?;
         let deadline = cycle_deadline(deadline_ms);
         let desk = self.inner.desk.clone();
+        let store = Arc::clone(&self.inner.store);
         let outcome = self
             .with_engine(move |engine| {
                 desk.drain_quietly(engine, now_ms());
                 let outcome = engine.cycle_since(ticket, &local, retiring, Some(deadline));
+                if let Ok(outcome) = &outcome {
+                    clear_deleted_spaces(&store, engine, &outcome.deleted_spaces);
+                }
                 desk.drain_quietly(engine, now_ms());
                 Ok(outcome)
             })

@@ -503,7 +503,8 @@ Profiles).
 | `pth:<sync id>` | app | a profile's custom theme `{ t }`, or `{ preset: true }` after going back to a preset colour | its own record, so a rename and a theme change on two Macs both survive, and Macs before 0.2.40, which rebuild `prof:` from what they know, never strip or republish it (tested with a 0.2.38 adapter). Written once a profile has had a custom theme. A profile paired on joining takes the synced theme (or a legacy `th`) before it can publish its own, and a legacy `th` never applies once a `pth:` record is known (tested). A profile paired on joining or added from sync is adopting (`themeAdopting` on its link in `sync.json`, so a restart keeps it): its theme isn't published, with no time limit, until its `pth:` record is applied (also by an older build: a valid `pth:` already in the base ends it when the state loads and after each app-scope sync), a pull with nothing downloading, damaged or given up as bad shows there is none, or the user edits its theme or picks a preset on this Mac. Every change to the flag is made in `syncThemes.ts`, the same as v0.2.43-nightly.4 would (tested against its code). Turning the profile's sync off and on keeps it adopting. Other profiles, and links from before this flag, publish edits at once, whatever else is still downloading; none publishes over a `pth:` record that has arrived but isn't applied yet (tested). Older Macs keep showing the preset colour, which choosing a custom theme doesn't change |
 | `share:<sync id>` | app | `{ o }`: the sync id of the profile whose data this one shares | its own key, not a field of `prof:`, so Macs before 0.2.39 keep it untouched instead of republishing `prof:` without it on every cycle; written once while both sync, retained on local deletion and cleared on explicit removal from Sync |
 | `ptab:<sync id>` | app | `{ on }`: whether the profile syncs all open tabs | modelled on `pta:` (adopted on joining, by pairing and by Add to This Mac). No released adapter's prefix starts it (`pta:` needs the colon), so older Macs keep it unapplied |
-| `dev:<device id>` | app | `{ n (name), k (kind: "mac" or "phone"), f (what it takes: ["send"]) }` | removed when it stops syncing. `k` and `f` are new (the iPhone, and Macs on this build, which republish their record once); a record without them is a Mac that takes no sent tabs, and older Macs read only `n` |
+| `dev:<device id>` | app | `{ n (name), k (kind: "mac" or "phone"), f (what it takes: ["send"]) }` | removed when it stops syncing. A computer also writes `c`, its computer id (see Deleted Spaces). `k` and `f` are new (the iPhone, and Macs on this build, which republish their record once); a record without them is a Mac that takes no sent tabs, and older Macs read only `n` |
+| `spaces:<computer id>` | app | `{ h: [sync ids], g: { <sync id>: ms }, o: [computer ids] }`: the Spaces that computer has, the ones it deleted with their data, and the other computers it knows | see Deleted Spaces. Never deleted. No released adapter's prefix starts it, so older versions keep it unapplied |
 | `bm:<sync key>` | profile | `{ k, p (parent: its sync key, "bar" or "other"), t, u, a (added), pos }` | Bookmarks are Chrome's (BookmarkModel). A node's sync key is its Chrome UUID, or, for a bookmark synced before 0.2.20, its old id (`bm-…`, kept on Chrome's node as meta info `ac_sync_key`); every Mac makes an old key the node `bookmarkUuidFor` gives it, so Macs on either version name a bookmark alike (no renames, no duplicates; tested). Favicons stay local. A node whose folder was deleted elsewhere lands in Other Bookmarks; a cycle from two concurrent moves is broken the same way on every Mac (tested). Nothing is published or applied until the tree has been read from Chrome |
 | `h:<url>` | profile | `{ t, n (visits), vt (last 50 visit times) }` for pages visited in the last 90 days | History is Chrome's (HistoryService). Applying a record adds the visits Chrome lacks; a local edit is a visit the record doesn't have, so Macs settle on the union of their visits (tested). Not deletions: older history (it stays on the Mac that has it and is dropped from snapshots), URLs past the newest 100,000 the app reads, and pages Chrome doesn't keep (`ardia://`) |
 | `tabs:<device id>` | profile | `{ n (device name), k?, tabs: [{ u, t }] }`: that device's 30 most recent open tabs | only its device writes it. It feeds the overflow menu's "Your Devices". The iPhone adds `k: "phone"`; Macs leave it out and read the kind from `dev:` |
@@ -584,6 +585,46 @@ It covers profiles that share another's data (tabs are each profile's own).
   the switch on before either has synced, with the same page open under different tabs, keep both copies. Tabs another Mac published
   before it saw the switch go off stay live until the Mac that turned it off deletes them on its next sync. Tested in
   `state/sync/openTabs.test.mjs`.
+
+### Deleted Spaces
+
+Deleting a profile on a computer keeps its `prof:` record, so other computers can still add it. Phones can't delete a
+Space themselves, so a computer tells them (#13529, #14689). A phone then permanently deletes the history it kept for that
+Space, moves the Space's open tabs to Archive and stops listing the Space. Tabs already in Archive stay, and so do cookies
+and logins, which all Spaces share on a phone. The synced files stay in the folder, and the phone's encrypted copy of them
+stays too, so a Space that comes back has its synced history again.
+
+- **What a computer says.** Each computer keeps one `spaces:` record under a random id that survives turning sync off and on
+  (`crates/ardia-sync/src/adapters/spaces.rs`). `h` lists every Space it has a copy of, including ones with sync turned
+  off, ones missing from an older session, and ones it was paired with in an earlier setup. A Space moves from `h` to `g`
+  only after the deletion is saved and the browsing data is deleted. When the data stays on the computer (it is shared, or
+  in Chromium's `Default` folder), the Space stays in `h`. While a computer is joining, `h` is left out.
+- **Nobody else changes it.** Leaving sync, Remove Device and compaction don't touch the record, so a computer that is gone
+  still counts. A computer never drops a Space its own published record lists, even when an older `sync.json` is put back.
+- **Devices.** Computers also write a record under each device id they see in `dev:`. It says the device is accounted for (a
+  phone, or a computer with its own record), or it is empty for a computer on an older version, which counts as "may have
+  it" until that computer updates. A device that left before any computer wrote one could have been either, so phones wait
+  while its `dev:` tombstone exists.
+- **A copied data folder** (a new computer set up from an old one) would share the old computer's identity. The ledger
+  remembers the machine it was made on, kept only on that computer. On another machine it takes a new id, and sync asks for
+  the recovery phrase and joins as a new device, as it already did wherever the key isn't copied.
+- **Copied before this version**, two computers share one device id, and other devices read only one of two files with the
+  same number. So a computer that finds a file under its own device id that it didn't write leaves `h` out for 90 days
+  after the last one, and phones keep everything.
+- **While a file is downloading or unreadable**, a computer still adds Spaces to `h`, but moves none to `g`.
+- **When a phone acts** (`crates/ardia-mobile-sync/src/companion/spaces.rs`). Some `g` names the Space, no `h` does, every
+  record has its `h`, every device in `dev:` and `o` is accounted for, no file is downloading, unreadable or missing from a
+  sequence, and another Space is left. Anything else keeps everything.
+- **Never a deletion.** A `prof:` record that disappears, Remove from Sync, turning sync off for a profile or a computer,
+  deleting the sync data, and a new recovery phrase.
+- **Once.** The phone keeps which deletions it acted on in the same transaction, so a crash repeats it and a tab restored
+  from Archive later stays open. Until that is done, the Space's tabs and visits are left out of sync, since those of an
+  unknown Space go to the default one. After that only a computer that has the Space again brings it back.
+- **Known limits.** A computer that added the Space while offline isn't known until it syncs. A computer that turned sync
+  off before any computer had this version, and longer ago than its `dev:` tombstone lasts (45 to 90 days), can't be seen
+  at all, and neither can a copy made before this version that hasn't synced since the original updated. A computer that
+  never comes back, was erased without turning sync off, never updated, or left sync before it
+  updated keeps its Spaces on the phones for good.
 
 ### Sent tabs
 

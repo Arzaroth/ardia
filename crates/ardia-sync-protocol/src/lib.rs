@@ -9,4 +9,5 @@
 
 pub mod history;
 pub mod logins;
+pub mod spaces;
 pub mod tabs;

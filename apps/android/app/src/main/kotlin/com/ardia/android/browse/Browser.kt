@@ -44,6 +44,7 @@ import com.ardia.phone.NativePictureInPicture
 import java.lang.ref.WeakReference
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -261,12 +262,28 @@ class Browser(
                 if (!LinkPeek.keepsOpen(peek.sourceTabId, snapshot.selectedId, ids, surface == Surface.Browsing)) endPeek(lingers = false)
             }
         }
+        scope.launch(Dispatchers.Main) {
+            var open = emptySet<String>()
+            store.snapshot.collect { snapshot ->
+                val before = open
+                open = snapshot.open.mapTo(HashSet()) { it.id }
+                (before - open).filter { engine.existing(it) != null }.forEach(::leaveClosedPage)
+            }
+        }
         val selected = store.snapshot.value.selected()
         if (selected != null) {
             showTab(selected.id)
         } else {
             surfaceState.value = Surface.Start
         }
+    }
+
+    private fun leaveClosedPage(id: String) {
+        val wasShown = shownPageState.value?.id == id
+        forgetPage(id)
+        if (!wasShown || surfaceState.value != Surface.Browsing) return
+        val next = store.snapshot.value.selected()
+        if (next != null) showTab(next.id) else showDeck()
     }
 
     fun runAutoArchive() {

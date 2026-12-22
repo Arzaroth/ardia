@@ -583,3 +583,67 @@ fn only_rows_the_phone_still_shows_list_an_icon() {
     ];
     assert_eq!(shown(), rows.map(|(url, icon)| (url.to_owned(), icon)));
 }
+
+#[test]
+fn a_deleted_space_loses_its_history_once_and_its_tabs_wait_in_the_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    two_spaces(&store, "work");
+    let home = open_in(&store, "https://home.example/", Some("home"), 1);
+    let loose = open_in(&store, "https://loose.example/", None, 2);
+    let closed = open_in(&store, "https://closed.example/", Some("work"), 3);
+    store.apply(TabAction::Close { id: closed }, 4).unwrap();
+    let work = open_in(&store, "https://work.example/", Some("work"), 5);
+    for (space, at) in [(None, 1), (Some("home"), 2), (Some("work"), 3)] {
+        let space_id = space.map(str::to_owned);
+        store
+            .record_visit(&VisitInput {
+                space_id,
+                ..visit("https://seen.example/", at)
+            })
+            .unwrap();
+    }
+    let clear = |store: &Store, record: &str| {
+        store
+            .clear_deleted_space("work", record, Some("home"), 10)
+            .unwrap();
+    };
+    let spaces_visited = |store: &Store| -> Vec<Option<String>> {
+        let page = store.history_page(None, "", 10).unwrap();
+        page.into_iter().map(|visit| visit.space_id).collect()
+    };
+    let archived = |store: &Store| -> Vec<String> {
+        let page = store.archive_page(None, "", None, 10).unwrap();
+        page.into_iter().map(|tab| tab.url).collect()
+    };
+
+    clear(&store, "first");
+    let shown = store.snapshot();
+    let open: Vec<&String> = shown.open.iter().map(|tab| &tab.id).collect();
+    assert_eq!(open, [&home, &loose]);
+    assert_eq!(shown.spaces.current.as_deref(), Some("home"));
+    assert_eq!(shown.spaces.known, ["home"]);
+    assert_eq!(shown.selected_id.as_ref(), Some(&loose));
+    assert_eq!(spaces_visited(&store), [Some("home".to_owned()), None]);
+    assert_eq!(
+        archived(&store),
+        ["https://work.example/", "https://closed.example/"]
+    );
+
+    let restore = TabAction::RestoreArchived { id: work.clone() };
+    let restored = store.apply(restore, 11).unwrap().reopened;
+    assert_eq!(restored, std::slice::from_ref(&work));
+    let later = VisitInput {
+        space_id: Some("work".to_owned()),
+        ..visit("https://later.example/", 12)
+    };
+    store.record_visit(&later).unwrap();
+    store.close().unwrap();
+    let (store, _) = watched_store(dir.path());
+    clear(&store, "first");
+    assert!(store.snapshot().open.iter().any(|tab| tab.id == work));
+    assert_eq!(spaces_visited(&store).len(), 3);
+    clear(&store, "second");
+    assert!(!store.snapshot().open.iter().any(|tab| tab.id == work));
+    assert_eq!(spaces_visited(&store).len(), 2);
+}
