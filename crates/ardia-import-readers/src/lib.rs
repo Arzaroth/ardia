@@ -177,11 +177,12 @@ impl SpaceSuggestion {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HistoryEntry {
     pub url: String,
     pub title: String,
     pub visit_times: Vec<f64>,
+    pub typed_times: Vec<f64>,
 }
 
 impl HistoryEntry {
@@ -190,7 +191,11 @@ impl HistoryEntry {
     }
 
     pub fn wire(&self) -> serde_json::Value {
-        serde_json::json!({ "u": self.url, "t": self.title, "v": self.visit_times })
+        let mut page = serde_json::json!({ "u": self.url, "t": self.title, "v": self.visit_times });
+        if !self.typed_times.is_empty() {
+            page["y"] = serde_json::json!(self.typed_times);
+        }
+        page
     }
 }
 

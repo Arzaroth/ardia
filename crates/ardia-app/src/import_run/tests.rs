@@ -120,6 +120,7 @@ fn history_read(rows: usize) -> Vec<ReadProfile> {
                 url: format!("https://h{n}.example/"),
                 title: String::new(),
                 visit_times: vec![1.0],
+                ..HistoryEntry::default()
             })
             .collect())),
         ..ReadProfile::default()

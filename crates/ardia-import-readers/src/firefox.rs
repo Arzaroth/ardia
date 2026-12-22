@@ -176,6 +176,7 @@ pub fn bookmarks(places: &Path) -> Result<BookmarkNode, String> {
 
 const REDIRECT_PERMANENT: i64 = 5;
 const REDIRECT_TEMPORARY: i64 = 6;
+const TYPED: i64 = 2;
 const HIDDEN_VISITS: [i64; 3] = [0, 4, 8];
 
 pub fn history(places: &Path) -> Result<Vec<HistoryEntry>, String> {
@@ -206,6 +207,7 @@ pub fn history_cancellable(
                         .and_then(unix_micros_ms)
                         .into_iter()
                         .collect(),
+                    ..HistoryEntry::default()
                 };
                 pages.push((row.int("id").unwrap_or_default(), entry));
             }
@@ -225,6 +227,7 @@ pub fn history_cancellable(
             && row
                 .int("visit_type")
                 .is_some_and(|kind| !HIDDEN_VISITS.contains(&kind)),
+        typed: row.int("visit_type") == Some(TYPED),
     })
 }
 
@@ -709,7 +712,7 @@ mod tests {
         let found: Vec<_> = history(&places)
             .unwrap()
             .into_iter()
-            .map(|page| (page.url, page.visit_times))
+            .map(|page| (page.url, page.visit_times, page.typed_times))
             .collect();
         assert_eq!(
             found,
@@ -722,11 +725,13 @@ mod tests {
                         1_790_000_002_000.123,
                         1_790_000_006_000.0,
                         1_790_000_009_000.0
-                    ]
+                    ],
+                    vec![1_790_000_000_000.4]
                 ),
                 (
                     "https://pruned.example/".to_owned(),
-                    vec![1_780_000_000_000.0]
+                    vec![1_780_000_000_000.0],
+                    vec![]
                 ),
             ]
         );

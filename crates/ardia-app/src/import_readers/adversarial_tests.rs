@@ -681,6 +681,7 @@ fn large_history_import_batches_cleanly_cancels_promptly_and_allows_subsequent_i
             url: format!("https://batch-{i}.example/page"),
             title: format!("Page {i}"),
             visit_times: vec![1_700_000_000_000.0 + i as f64],
+            ..HistoryEntry::default()
         })
         .collect();
 

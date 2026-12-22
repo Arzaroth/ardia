@@ -53,6 +53,7 @@ pub fn read_cancellable(profile: &Path, cancel: &AtomicBool) -> Result<Vec<Histo
                     .and_then(webkit_to_unix_ms)
                     .into_iter()
                     .collect(),
+                ..HistoryEntry::default()
             };
             pages.push((row.int("id").unwrap_or_default(), entry));
         }
@@ -65,12 +66,13 @@ pub fn read_cancellable(profile: &Path, cancel: &AtomicBool) -> Result<Vec<Histo
         &db,
         pages,
         "visits",
-        "SELECT url, visit_time, transition FROM visits",
+        "SELECT * FROM visits",
         cancel,
         |row| Visit {
             page: row.int("url"),
             at: row.int("visit_time").and_then(webkit_to_unix_ms),
             shown: row.int("transition").is_some_and(shown),
+            typed: row.int("incremented_omnibox_typed_score") == Some(1),
         },
     )
 }
@@ -177,19 +179,22 @@ mod tests {
             (2, 13_000_000, REDIRECTED_AWAY),
             (4, 14_000_000, LINK),
         ]
-        .map(|(page, at, transition)| format!("({page}, {}, {transition})", START + at))
+        .map(|(page, at, transition)| {
+            let typed = i32::from(transition == TYPED);
+            format!("({page}, {}, {transition}, {typed})", START + at)
+        })
         .join(",");
         let dir = tempfile::tempdir().unwrap();
         super::super::sqlite::write_database(
             &dir.path().join("History"),
             &format!(
                 "CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, hidden INTEGER, last_visit_time INTEGER);\
-                 CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER);\
+                 CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER, incremented_omnibox_typed_score INTEGER);\
                  INSERT INTO urls VALUES (1, 'https://often.example/', 'Often', 40, 0, {0}), \
                  (2, 'https://redirect.example/', '', 1, 0, {0}), \
                  (3, 'https://pruned.example/', 'Pruned', 7, 0, {1}), \
                  (4, 'https://hidden.example/', '', 1, 1, {0});\
-                 INSERT INTO visits(url, visit_time, transition) VALUES {visits};",
+                 INSERT INTO visits(url, visit_time, transition, incremented_omnibox_typed_score) VALUES {visits};",
                 START + 12_000_000,
                 START - 5_000_000,
             ),
@@ -198,16 +203,21 @@ mod tests {
         let found: Vec<_> = read(dir.path())
             .unwrap()
             .into_iter()
-            .map(|page| (page.url, page.visit_times))
+            .map(|page| (page.url, page.visit_times, page.typed_times))
             .collect();
         assert_eq!(
             found,
             [
                 (
                     "https://often.example/".to_owned(),
-                    vec![at(0), at(400), at(9_000_123)]
+                    vec![at(0), at(400), at(9_000_123)],
+                    vec![at(400)]
                 ),
-                ("https://pruned.example/".to_owned(), vec![at(-5_000_000)]),
+                (
+                    "https://pruned.example/".to_owned(),
+                    vec![at(-5_000_000)],
+                    vec![]
+                ),
             ]
         );
     }

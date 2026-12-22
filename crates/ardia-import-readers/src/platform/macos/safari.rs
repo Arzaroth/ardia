@@ -229,7 +229,7 @@ pub fn history(file: &Path) -> Result<Vec<HistoryEntry>, String> {
                 let entry = HistoryEntry {
                     url,
                     title: row.text("title").unwrap_or_default(),
-                    visit_times: Vec::new(),
+                    ..HistoryEntry::default()
                 };
                 pages.push((row.int("id").unwrap_or_default(), entry));
             }
@@ -248,6 +248,7 @@ pub fn history(file: &Path) -> Result<Vec<HistoryEntry>, String> {
                 crate::bounded_timestamp_ms(at as f64 / 1000.0 + COCOA_EPOCH_SECONDS * 1000.0)
             }),
             shown: row.int("redirect_destination").is_none(),
+            typed: false,
         },
     )
 }
@@ -321,6 +322,7 @@ pub fn export_history(rows: &[Value]) -> Vec<HistoryEntry> {
                 .flatten()
                 .into_iter()
                 .collect(),
+            ..HistoryEntry::default()
         })
     }))
 }

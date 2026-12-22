@@ -99,6 +99,7 @@ fn history_rows(rows: usize) -> ReadProfile {
                 url: format!("https://h{n}.example/"),
                 title: String::new(),
                 visit_times: vec![1.0],
+                ..HistoryEntry::default()
             })
             .collect())),
         ..ReadProfile::default()
@@ -293,11 +294,13 @@ fn history_counts_only_rows_the_engine_keeps_and_a_failed_batch_shows() {
             url: "file:///Users/x/notes.txt".into(),
             title: String::new(),
             visit_times: vec![1.0],
+            ..HistoryEntry::default()
         });
         rows.push(HistoryEntry {
             url: "https://never.example/".into(),
             title: String::new(),
             visit_times: vec![0.0, f64::NAN],
+            ..HistoryEntry::default()
         });
     }
     apply(&app, chrome(&["history"]), vec![read]);
@@ -376,6 +379,7 @@ fn a_second_import_changes_nothing_and_the_app_knows_the_pages_without_a_restart
         .map(|(url, visit_times)| HistoryEntry {
             url: url.into(),
             title: String::new(),
+            typed_times: visit_times[..1].to_vec(),
             visit_times,
         })
         .collect();
@@ -404,6 +408,7 @@ fn history_batches_keep_a_page_whole_and_its_oldest_visits() {
         url: format!("https://{name}.example/"),
         title: String::new(),
         visit_times: (1..=visits).map(|at| at as f64).collect(),
+        ..HistoryEntry::default()
     };
     let sizes: Vec<Vec<usize>> = history_batches(vec![
         page("a", HISTORY_BATCH - 1),
@@ -884,11 +889,13 @@ fn arc_full_multi_space_import_reuses_single_main_window_and_skips_private_or_sm
                     url: "https://h1.example/".into(),
                     title: "H1".into(),
                     visit_times: vec![1.0],
+                    ..HistoryEntry::default()
                 },
                 HistoryEntry {
                     url: "https://inf.example/".into(),
                     title: "Inf".into(),
                     visit_times: vec![f64::INFINITY],
+                    ..HistoryEntry::default()
                 },
             ])),
             ..ReadProfile::default()
