@@ -465,11 +465,11 @@ mod tests {
             .shortcuts
             .insert(
                 "downloads".to_owned(),
-                vec!["е".to_owned(), "command".to_owned()],
+                vec!["д".to_owned(), "command".to_owned()],
             );
         for platform in [Platform::Linux, Platform::Windows] {
             assert_eq!(
-                page_command(platform, &state, &press(0x54, "е", ctrl)).as_deref(),
+                page_command(platform, &state, &press(0x4C, "д", ctrl)).as_deref(),
                 Some("downloads"),
                 "a shortcut bound to the Cyrillic letter wins on {platform:?}"
             );
