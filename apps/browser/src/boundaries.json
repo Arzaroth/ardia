@@ -676,9 +676,10 @@
     {
       "id": "search-engine:customEngineFrom",
       "source": "sync",
-      "guard": "A custom search template must be http(s), hold %s and keep it out of the site's address, so the typed text can never pick the host",
+      "guard": "A custom search template must be http(s), hold %s and keep it out of the site's address, so the typed text can never pick the host. The desktop app can send only a SuggestRequest, which an engine or an approved provider builds from its own template with a host the typed text can't change",
       "checks": [
-        "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error"
+        "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error",
+        "crates/ardia-omnibox/src/suggest_request.rs#fn host_is_fixed"
       ],
       "findings": [
         "C2",
@@ -1713,6 +1714,18 @@
       "guard": "The page media script selects an attached fullscreen video before audible media, including muted, silent, short and paused video. WebKit fullscreen events keep only a weak element reference. Native frame selection also prioritizes fullscreen video; commands go only to that frame, and Android carries its playback identity as well. The button shares the media script's page world so its fixed player flags are visible on iPhone; these are page-owned presentation hints, never permissions. Removed and hidden button targets are released. Assistant usage comes only from native fullscreen interactions and maps three fixed actions to consent-gated daily counts, with private or unknown-privacy pages excluded and no media identity, positions or adjustment values",
       "checks": [
         "packages/phone/android/src/test/java/com/ardia/browser/PageMediaFramesTest.kt#fullscreenVideoKeepsCommandsAndStateWhenAnotherFrameStartsAudio"
+      ],
+      "detected": false
+    },
+    {
+      "id": "iphone-favicons:siteIcon",
+      "source": "page",
+      "guard": "The iPhone app draws a site's icon from the site itself. The host comes from the page's address and must be an http(s) name with a dot that is not .localhost, .local or .internal; only https://<host>/apple-touch-icon.png and /favicon.ico are requested, over an ephemeral session with no cookies or credentials and its own 8 MB cache in Caches/SiteIcons. Incognito views pass isPrivate, which the Favicon initializer requires, and never request or store an icon. Files over 512 KiB and images over 4096 px on a side are refused before decoding, and at most 192 px is decoded. Redirects and DNS answers are not checked yet (#6321)",
+      "checks": [
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#nonisolated static func siteHost",
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#public func load",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#incognitoNeverAsksForAnIcon",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#onlyTheSiteItselfIsAsked"
       ],
       "detected": false
     },
