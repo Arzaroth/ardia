@@ -12,8 +12,8 @@ import tempfile
 import time
 
 HELP = """Films a Windows change before and after on GitHub's windows-latest, with no Windows machine here. Each side runs the
-x64 app that windows.yml already built, on the runner's own desktop, with real mouse and keyboard input. The two
-recordings come back and are stitched side by side, before on the left and after on the right.
+x64 app that windows.yml already built, with the engine its commit pins, on the runner's own desktop and with real mouse
+and keyboard input. The two recordings come back and are stitched side by side, before on the left, after on the right.
 
   scripts/agent/film-windows --scenario FILE --out VIDEO.mp4 [--before REF] [--after REF] [--dry-run]
 

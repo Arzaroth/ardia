@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("./film-windows", import.meta.url));
 const driver = readFileSync(new URL("../windows/film-gpui.ps1", import.meta.url), "utf8");
+const workflow = readFileSync(new URL("../../.github/workflows/film-windows.yml", import.meta.url), "utf8");
 const parse = (scenario) => {
   const code = `
 import importlib.machinery, importlib.util, json, sys
@@ -49,6 +50,11 @@ test("the Windows driver runs every step the script accepts, and no other", () =
   const block = driver.slice(driver.indexOf("switch ($verb) {"), driver.indexOf("default { throw"));
   const handled = [...block.matchAll(/^\s+"([a-z]+)" \{/gm)].map(([, verb]) => verb).sort();
   assert.deepEqual(handled, parse());
+});
+
+test("each side runs the engine its own commit pins, read before the engine is fetched", () => {
+  const pinned = workflow.indexOf("contents/scripts/windows/engine/prebuilt.json?ref=$($build.sha)");
+  assert.ok(pinned > 0 && pinned < workflow.indexOf("fetch-engine.ps1 -Cpu"));
 });
 
 test("help names every step", () => {

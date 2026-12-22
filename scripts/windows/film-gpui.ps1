@@ -59,20 +59,25 @@ public static class FilmInput {
 "@
 [void][FilmInput]::SetProcessDPIAware()
 
+function Rest([int]$milliseconds) {
+  $until = (Get-Date).AddMilliseconds($milliseconds)
+  while ((Get-Date) -lt $until) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+}
+
 (New-Object -ComObject Shell.Application).MinimizeAll()
-Start-Sleep -Milliseconds 800
+Rest 800
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $strip = 64
+$backdrop = New-Object System.Windows.Forms.Form -Property @{ FormBorderStyle = "None"; ShowInTaskbar = $false; StartPosition = "Manual"; BackColor = "SlateGray" }
+$backdrop.SetBounds(0, 0, $screen.Width, $screen.Height - $strip)
+$backdrop.Show()
+$backdrop.Activate()
 $note = New-Object System.Windows.Forms.Form -Property @{ FormBorderStyle = "None"; TopMost = $true; ShowInTaskbar = $false; StartPosition = "Manual"; BackColor = $(if ($Side -eq "before") { "Firebrick" } else { "DarkGreen" }) }
 $note.SetBounds(0, $screen.Height - $strip, $screen.Width, $strip)
 $label = New-Object System.Windows.Forms.Label -Property @{ Dock = "Fill"; ForeColor = "White"; TextAlign = "MiddleLeft"; Font = (New-Object System.Drawing.Font "Segoe UI", 12) }
 $note.Controls.Add($label)
 $note.Show()
 
-function Rest([int]$milliseconds) {
-  $until = (Get-Date).AddMilliseconds($milliseconds)
-  while ((Get-Date) -lt $until) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
-}
 function Say([string]$text) {
   $label.Text = "  $($Side.ToUpper()) $($build.sha.Substring(0, 10))   $text"
   $log.Add($text); Write-Host "[$Side] $text"; Rest 50
@@ -174,6 +179,7 @@ try {
   if ($recorder) { Rest 800; $recorder.StandardInput.Write("q"); $recorder.StandardInput.Close(); if (-not $recorder.WaitForExit(20000)) { $recorder.Kill() } }
   if ($script:proc -and -not $script:proc.HasExited) { $script:proc.Kill($true) }
   $note.Close()
+  $backdrop.Close()
   [System.IO.File]::WriteAllLines((Join-Path $outRoot "steps.txt"), $log, $utf8)
   Copy-Item (Join-Path $dataDir "logs") (Join-Path $outRoot "logs") -Recurse -ErrorAction SilentlyContinue
 }
