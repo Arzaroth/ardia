@@ -230,7 +230,7 @@ pub fn chain_missing_text(computer: &str) -> String {
 
 pub const NOT_SYNCING: &str = "Not syncing";
 
-pub const PAUSED_AFTER_CRASHES: &str = "Sync is paused because Ardia closed unexpectedly twice while sync was starting. Nothing was deleted. To start it again, choose Sync Now under Advanced.";
+pub const PAUSED_AFTER_CRASHES: &str = "Sync is paused because Ardia closed unexpectedly twice while sync was starting. To start it again, choose Sync Now under Advanced.";
 
 pub const WORDS: usize = 24;
 

@@ -1730,7 +1730,7 @@ fn delete_sheet(view: &SettingsWindowView, understood: bool, busy: bool) -> AnyE
                     "sync-delete-data",
                     "Delete My Sync Data",
                     ButtonKind::Destructive,
-                    !understood || busy || view.sync_status.engine.is_paused(),
+                    !understood || busy,
                     cmd("deleteData"),
                 ),
             ],

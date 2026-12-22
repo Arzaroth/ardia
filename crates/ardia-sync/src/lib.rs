@@ -2298,7 +2298,7 @@ impl SyncEngine {
         self.settle_settings_without_sync();
         self.publish(None);
         if drive_account.is_some() && self.pending_drive_cleanup().is_some() {
-            Err("Sync is off. Google Drive cleanup is pending. Retry it in Settings.".into())
+            Err(choices::DRIVE_CLEANUP_PENDING.into())
         } else {
             Ok(())
         }

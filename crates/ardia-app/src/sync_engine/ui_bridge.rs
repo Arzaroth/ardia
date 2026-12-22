@@ -146,7 +146,7 @@ fn apply_choice(engine: &Arc<SyncEngine>, held: HeldChoice) {
         SyncChoice::Type(data_type, on) => engine.queue_type_synced_then(&data_type, on, ack),
         SyncChoice::Profile(profile, on) => engine.queue_profile_synced_then(&profile, on, ack),
         SyncChoice::OpenTabs(profile, on) => engine.queue_open_tabs_synced_then(&profile, on, ack),
-        SyncChoice::Stop => {
+        SyncChoice::Stop { .. } => {
             if let Some(ack) = ack {
                 ack.answer(true);
             }
@@ -175,6 +175,7 @@ fn save_choices(coordinator: &AppCoordinator, held: Vec<HeldChoice>) {
 
 struct SaveChoices {
     ok: bool,
+    drive_cleanup_pending: bool,
     unretried_error: bool,
     remaining: Vec<HeldChoice>,
 }
@@ -195,6 +196,7 @@ fn save_choices_then(
     let remaining = iter.collect();
     SaveChoices {
         ok: written.ok,
+        drive_cleanup_pending: written.drive_cleanup_pending,
         unretried_error: written.unretried_error,
         remaining,
     }
@@ -209,17 +211,15 @@ fn write_held_choices(
         return WriteChoices {
             landed: vec![false; choices.len()],
             ok: true,
-            unretried_error: false,
             processed: choices.len(),
+            ..WriteChoices::default()
         };
     };
     let building = coordinator.bridge.lock().sync_init.building;
     if choices.is_empty() && !(closing && building) {
         return WriteChoices {
-            landed: Vec::new(),
             ok: true,
-            unretried_error: false,
-            processed: 0,
+            ..WriteChoices::default()
         };
     }
     write_choices(coordinator, &data_dir, choices, closing)
@@ -624,7 +624,7 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
             let mut bridge = coordinator.bridge.lock();
             if bridge.sync_engine.is_none() && !bridge.sync_init.closed && can_build(coordinator) {
                 bridge.sync_init.choices.push(HeldChoice {
-                    choice: SyncChoice::Stop,
+                    choice: SyncChoice::Stop { delete_data: false },
                     ack: None,
                 });
                 true

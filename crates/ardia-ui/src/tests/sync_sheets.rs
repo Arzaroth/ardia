@@ -1177,12 +1177,11 @@ fn a_pause_after_crashes_says_why_and_keeps_every_row(cx: &mut TestAppContext) {
     run(cx, handle, "understood");
     click(cx, handle, "sync-delete-data");
     assert!(
-        !host
-            .sync_actions()
+        host.sync_actions()
             .iter()
-            .any(|action| matches!(action, SyncAction::Stop { .. }))
+            .any(|action| matches!(action, SyncAction::Stop { delete_data: true }))
     );
-    run(cx, handle, "keepData");
+    assert_eq!(sheet(cx, handle), None);
     assert!(!shown(cx, handle, "sync-failure"), "the reason shows once");
     run(cx, handle, "menu:now");
     assert!(

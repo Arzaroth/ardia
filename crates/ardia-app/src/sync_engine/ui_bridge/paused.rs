@@ -1,6 +1,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use ardia_sync::choices::{DRIVE_CLEANUP_PENDING, has_its_key};
 use ardia_ui::host_data::{HostTopics, SyncFolderState, SyncStatus};
 use ardia_ui::sync_api::{
     FolderInfo, NOT_SYNCING, PAUSED_AFTER_CRASHES, SyncAction, SyncAnswer, SyncReply, SyncState,
@@ -192,7 +193,7 @@ fn preview_choices(coordinator: &AppCoordinator, status: &mut SyncStatus) {
                 }
             }
             SyncChoice::OpenTabs(..) => {}
-            SyncChoice::Stop => {
+            SyncChoice::Stop { .. } => {
                 status.enabled = false;
                 status.folder_state = SyncFolderState::Unset;
             }
@@ -230,9 +231,9 @@ fn while_paused(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
         .spawn(move || {
             let _counting = carried.enter();
             let answer = match action {
-                SyncAction::Stop { delete_data: false } => me.upgrade().map_or_else(
+                SyncAction::Stop { delete_data } => me.upgrade().map_or_else(
                     || SyncAnswer::Failed(NOT_SYNCING.to_owned()),
-                    |coordinator| stop_while_paused(&coordinator),
+                    |coordinator| stop_while_paused(&coordinator, delete_data),
                 ),
                 action => crate::sync_engine::actions::run(
                     &crate::sync_engine::actions::ActionContext::paused(store, me),
@@ -247,13 +248,27 @@ fn while_paused(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
     reply
 }
 
-fn stop_while_paused(coordinator: &AppCoordinator) -> SyncAnswer {
+fn finds_the_key(coordinator: &AppCoordinator) -> bool {
+    let scratch = coordinator.config.scratch;
+    coordinator.config.data_dir.as_deref().is_some_and(|dir| {
+        has_its_key(
+            crate::sync_engine::keys::store_for(dir, scratch).as_ref(),
+            dir,
+        )
+    })
+}
+
+fn stop_while_paused(coordinator: &AppCoordinator, delete_data: bool) -> SyncAnswer {
+    if delete_data && !finds_the_key(coordinator) {
+        log::warn!("[sync] the sync data can't be deleted without its key, so nothing changed");
+        return SyncAnswer::Failed("Sync couldn't be turned off.".to_owned());
+    }
     let drain_save = coordinator.bridge.lock().sync_init.drain_save.clone();
     let saved = {
         let _serial = drain_save.lock();
         let mut held = take_choices(coordinator);
         held.push(HeldChoice {
-            choice: SyncChoice::Stop,
+            choice: SyncChoice::Stop { delete_data },
             ack: None,
         });
         let mut saved = save_choices_then(coordinator, held, false);
@@ -262,12 +277,12 @@ fn stop_while_paused(coordinator: &AppCoordinator) -> SyncAnswer {
             coordinator,
             unsaved
                 .into_iter()
-                .filter(|held| held.choice != SyncChoice::Stop)
+                .filter(|held| !matches!(held.choice, SyncChoice::Stop { .. }))
                 .collect(),
         );
-        saved.ok
+        saved
     };
-    if !saved {
+    if !saved.ok {
         return SyncAnswer::Failed("Sync couldn't be turned off.".to_owned());
     }
     if let Some(loads) = loads_of(coordinator) {
@@ -278,6 +293,9 @@ fn stop_while_paused(coordinator: &AppCoordinator) -> SyncAnswer {
         coordinator.refresh_sync();
         engine(coordinator);
     });
+    if saved.drive_cleanup_pending {
+        return SyncAnswer::Failed(DRIVE_CLEANUP_PENDING.to_owned());
+    }
     SyncAnswer::Done
 }
 

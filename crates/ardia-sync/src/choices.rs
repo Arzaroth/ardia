@@ -30,14 +30,36 @@ pub enum SyncChoice {
     Type(String, bool),
     Profile(ProfileId, bool),
     OpenTabs(ProfileId, bool),
-    Stop,
+    Stop { delete_data: bool },
 }
 
+#[derive(Default)]
 pub struct WriteChoices {
     pub landed: Vec<bool>,
     pub ok: bool,
     pub unretried_error: bool,
     pub processed: usize,
+    pub drive_cleanup_pending: bool,
+}
+
+pub const DRIVE_CLEANUP_PENDING: &str =
+    "Sync is off. Google Drive cleanup is pending. Retry it in Settings.";
+
+pub fn has_its_key(key_store: &dyn super::keys::KeyStore, data_dir: &Path) -> bool {
+    super::store::migrate::current_doc(&super::store::RealFs, data_dir)
+        .ok()
+        .flatten()
+        .and_then(|doc| key_store.load(&doc.device_id?))
+        .is_some_and(|key| key.len() == super::keys::ENTROPY_BYTES)
+}
+
+fn turned_off(doc: &mut ardia_state::sync::SyncDoc) -> ardia_state::sync::SyncDoc {
+    let drive = |folder: &String| ardia_state::sync_api::google_drive_account(folder).is_some();
+    ardia_state::sync::SyncDoc {
+        folder: doc.folder.take().filter(|folder| !drive(folder)),
+        types: std::mem::take(&mut doc.types),
+        ..ardia_state::sync::SyncDoc::default()
+    }
 }
 
 #[cfg(test)]
@@ -76,9 +98,7 @@ pub fn write_choices_each(
             log::warn!("[sync] a sync choice wasn't saved: {problem}");
             return WriteChoices {
                 landed,
-                ok: false,
-                unretried_error: false,
-                processed: 0,
+                ..WriteChoices::default()
             };
         }
     };
@@ -97,9 +117,13 @@ pub fn write_choices_each(
         };
         if waiting {
             let written = match choice {
-                SyncChoice::Stop => {
+                SyncChoice::Stop { .. } => {
                     drop(held);
-                    write_unmigrated(&handle, data_dir, fs.as_ref(), choice)
+                    let written = write_unmigrated(&handle, data_dir, fs.as_ref(), choice);
+                    if written.is_ok() {
+                        handle.lock().run_effects(&outside, false);
+                    }
+                    written
                 }
                 _ => write_unmigrated(&handle, data_dir, fs.as_ref(), choice),
             };
@@ -169,15 +193,12 @@ pub fn write_choices_each(
                     },
                 )
             }
-            SyncChoice::Stop if !doc.enabled => Ok(base),
-            SyncChoice::Stop => {
-                let mut off = ardia_state::sync::SyncDoc {
-                    folder: doc.folder.take(),
-                    types: std::mem::take(&mut doc.types),
-                    ..ardia_state::sync::SyncDoc::default()
-                };
+            SyncChoice::Stop { .. } if !doc.enabled => Ok(base),
+            SyncChoice::Stop { delete_data } => {
+                let chain = doc.folder.clone().filter(|_| *delete_data);
+                let mut off = turned_off(&mut doc);
                 super::commits::carry_legacy_markers(&doc, &mut off);
-                sync.stop(base, off, None)
+                sync.stop(base, off, chain)
             }
         };
         {
@@ -208,6 +229,7 @@ pub fn write_choices_each(
             saved = Err(problem.to_string());
         }
     }
+    let drive_cleanup_pending = handle.lock().pending_drive_cleanup().is_some();
     if closing {
         handle.lock().close();
     }
@@ -223,6 +245,7 @@ pub fn write_choices_each(
         ok: saved.is_ok(),
         unretried_error,
         processed,
+        drive_cleanup_pending,
     }
 }
 
@@ -256,13 +279,10 @@ fn write_unmigrated(
         SyncChoice::OpenTabs(profile, on) => {
             crate::profile_sync::mark_open_tabs_synced(&mut doc, profile, *on);
         }
-        SyncChoice::Stop => {
-            let off = ardia_state::sync::SyncDoc {
-                folder: doc.folder.take(),
-                types: std::mem::take(&mut doc.types),
-                ..ardia_state::sync::SyncDoc::default()
-            };
-            return match super::store::migrate::stop_unmigrated(handle, data_dir, fs, off, None) {
+        SyncChoice::Stop { delete_data } => {
+            let chain = doc.folder.clone().filter(|_| *delete_data);
+            let off = turned_off(&mut doc);
+            return match super::store::migrate::stop_unmigrated(handle, data_dir, fs, off, chain) {
                 Ok(_) => Ok(Unmigrated::Saved),
                 Err(super::store::CommitError::Unsynced(problem)) => {
                     Ok(Unmigrated::Unconfirmed(problem))

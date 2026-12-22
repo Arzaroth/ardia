@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ardia_app::sync_engine::phrase_entropy;
 use ardia_app::sync_engine::store::codec::LOCK;
-use ardia_app::sync_engine::store::store_root;
+use ardia_app::sync_engine::store::migrate::current_doc;
+use ardia_app::sync_engine::store::{RealFs, store_root};
 use ardia_app::sync_engine::ui_bridge;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::MockBrowserEngine;
@@ -15,11 +17,11 @@ use ardia_state::{Action, BrowserState, BrowserStore, ProfileId};
 use ardia_ui::UiHost;
 use ardia_ui::host::SyncCommand;
 use ardia_ui::sync_api::{
-    NOT_SYNCING, PAUSED_AFTER_CRASHES, PhraseText, SyncAction, SyncAnswer, SyncState,
+    NOT_SYNCING, PAUSED_AFTER_CRASHES, PhraseText, SyncAction, SyncAnswer, SyncReply, SyncState,
 };
 use serde_json::json;
 
-use crate::common::{fresh_state, pump_until};
+use crate::common::{fresh_state, poll_until, pump_until};
 
 const KEY: &str = "sync-key-dev";
 const COUNT: &str = "launch-sync.json";
@@ -139,7 +141,11 @@ fn paused(app: Arc<AppCoordinator>) -> Arc<AppCoordinator> {
 }
 
 fn answer(app: &AppCoordinator, action: SyncAction) -> SyncAnswer {
-    let reply = std::cell::RefCell::new(app.sync_action(action));
+    answer_to(app, app.sync_action(action))
+}
+
+fn answer_to(app: &AppCoordinator, reply: SyncReply) -> SyncAnswer {
+    let reply = std::cell::RefCell::new(reply);
     let got = std::cell::RefCell::new(None);
     pump_until(app, |_| {
         if let Some(answer) = reply.borrow_mut().try_recv().expect("an answer") {
@@ -381,28 +387,151 @@ fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
+fn set_up(dir: &Path, folder: &Path) -> String {
+    let app = coordinator(dir);
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    turn_on(&app, folder);
+    pump_until(&app, is_updated);
+    let words = ui_bridge::running(&app).unwrap().recovery_words().unwrap();
+    app.begin_shutdown();
+    words.join(" ")
+}
+
+fn setups_in(folder: &Path) -> BTreeSet<PathBuf> {
+    std::fs::read_dir(folder.join("Ardia Sync"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+fn keys_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files = files_in(dir);
+    files.retain(|file| {
+        file.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("sync-key-"))
+    });
+    files
+}
+
+fn write_old_document(from: &Path, to: &Path, words: &str) {
+    let doc = current_doc(&RealFs, from).unwrap().unwrap();
+    let key = to.join(format!("sync-key-{}", doc.device_id.as_deref().unwrap()));
+    let entropy = phrase_entropy(words).unwrap();
+    std::fs::write(key, &entropy[..]).unwrap();
+    std::fs::write(to.join("sync.json"), doc.to_value().to_string()).unwrap();
+}
+
 #[test]
 fn neither_the_pause_nor_stopping_deletes_anything_shared() {
     let dir = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let app = coordinator(dir.path());
-    pump_until(&app, |app| ui_bridge::running(app).is_some());
-    turn_on(&app, folder.path());
-    pump_until(&app, is_updated);
-    app.begin_shutdown();
+    set_up(dir.path(), folder.path());
     let shared = contents(folder.path());
     assert!(!shared.is_empty());
     after_two_crashes(dir.path());
-
     let app = paused_start(dir.path());
-    let refused = answer(&app, SyncAction::Stop { delete_data: true });
-    assert!(matches!(refused, SyncAnswer::Failed(_)), "{refused:?}");
-    assert_eq!(contents(folder.path()), shared);
     let stopped = answer(&app, SyncAction::Stop { delete_data: false });
     assert!(matches!(stopped, SyncAnswer::Done), "{stopped:?}");
     pump_until(&app, |app| ui_bridge::running(app).is_some());
     app.begin_shutdown();
     assert_eq!(contents(folder.path()), shared);
+}
+
+#[test]
+fn deleting_the_data_while_paused_never_loads_sync_and_takes_only_this_setup() {
+    const PIN: &str = "https://stays.example/";
+    for old_document in [false, true] {
+        let [first, older, other, folder] = [(); 4].map(|()| tempfile::tempdir().unwrap());
+        let words = set_up(first.path(), folder.path());
+        let mine = setups_in(folder.path());
+        set_up(other.path(), folder.path());
+        let theirs = &setups_in(folder.path()) - &mine;
+        assert_eq!((mine.len(), theirs.len()), (1, 1));
+        let kept = contents(theirs.first().unwrap());
+        let dir = if old_document {
+            write_old_document(first.path(), older.path(), &words);
+            older.path()
+        } else {
+            first.path()
+        };
+        after_two_crashes(dir);
+
+        let app = paused_start(dir);
+        pin(&app, PIN);
+        let reply = app.sync_action(SyncAction::Stop { delete_data: true });
+        let deleted = poll_until(|| setups_in(folder.path()) == theirs);
+        assert!(deleted, "the shared data is still there");
+        assert!(ui_bridge::running(&app).is_none(), "sync was loaded for it");
+        let done = answer_to(&app, reply);
+        assert!(matches!(done, SyncAnswer::Done), "{done:?}");
+        pump_until(&app, |app| ui_bridge::running(app).is_some());
+        assert!(!app.sync_status().enabled);
+        assert_eq!(contents(theirs.first().unwrap()), kept);
+        assert_eq!(keys_in(dir), Vec::<PathBuf>::new());
+        assert_eq!(pins(&app), BTreeSet::from([PIN.to_owned()]));
+        assert_eq!(unfinished(dir), None);
+        app.begin_shutdown();
+    }
+}
+
+#[test]
+fn deleting_the_data_without_its_key_fails_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    set_up(dir.path(), folder.path());
+    for key in keys_in(dir.path()) {
+        std::fs::remove_file(key).unwrap();
+    }
+    after_two_crashes(dir.path());
+    let app = paused_start(dir.path());
+    let before = [folder.path(), &store_root(dir.path())].map(contents);
+    let refused = answer(&app, SyncAction::Stop { delete_data: true });
+    assert!(matches!(refused, SyncAnswer::Failed(_)), "{refused:?}");
+    assert_eq!(app.sync_status().engine.state, SyncState::Paused);
+    app.begin_shutdown();
+    let after = [folder.path(), &store_root(dir.path())].map(contents);
+    assert_eq!(after, before);
+    assert_eq!(unfinished(dir.path()), Some(2));
+}
+
+#[test]
+fn deleting_the_data_waits_for_a_folder_that_is_away_even_over_a_crash() {
+    for crashed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        set_up(dir.path(), folder.path());
+        let mine = setups_in(folder.path());
+        let [here, away] = ["Ardia Sync", "away"].map(|name| folder.path().join(name));
+        std::fs::rename(&here, &away).unwrap();
+        after_two_crashes(dir.path());
+        let app = paused_start(dir.path());
+        let waits = answer(&app, SyncAction::Stop { delete_data: true });
+        assert!(matches!(waits, SyncAnswer::Done), "{waits:?}");
+        pump_until(&app, |app| ui_bridge::running(app).is_some());
+        assert!(!app.sync_status().enabled);
+        app.begin_shutdown();
+        assert!(!keys_in(dir.path()).is_empty(), "the key waits too");
+        std::fs::rename(&away, &here).unwrap();
+
+        let app = if crashed {
+            after_two_crashes(dir.path());
+            let app = paused_start(dir.path());
+            assert_eq!(setups_in(folder.path()), mine, "nothing loads by itself");
+            app.sync_command(SyncCommand::Refresh);
+            pump_until(&app, |app| !app.sync_status().enabled);
+            answer(&app, SyncAction::FolderInfo(None));
+            app
+        } else {
+            coordinator(dir.path())
+        };
+        pump_until(&app, |app| ui_bridge::running(app).is_some());
+        assert_eq!(setups_in(folder.path()), BTreeSet::new());
+        assert_eq!(keys_in(dir.path()), Vec::<PathBuf>::new());
+        app.begin_shutdown();
+    }
 }
 
 #[test]
@@ -427,9 +556,6 @@ fn stop_syncing_while_paused_turns_sync_off_without_its_key() {
     sync_is_on(dir.path());
     after_two_crashes(dir.path());
     let app = paused_start(dir.path());
-    let refused = answer(&app, SyncAction::Stop { delete_data: true });
-    assert!(matches!(refused, SyncAnswer::Failed(_)), "{refused:?}");
-    assert_eq!(app.sync_status().engine.state, SyncState::Paused);
     let stopped = answer(&app, SyncAction::Stop { delete_data: false });
     assert!(matches!(stopped, SyncAnswer::Done), "{stopped:?}");
     pump_until(&app, |app| ui_bridge::running(app).is_some());
@@ -444,7 +570,6 @@ mod held_while_loading {
     use std::os::unix::fs::OpenOptionsExt;
 
     use super::*;
-    use crate::common::poll_until;
 
     fn key_that_never_answers(dir: &Path) {
         let made = std::process::Command::new("mkfifo")

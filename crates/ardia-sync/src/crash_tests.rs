@@ -882,7 +882,7 @@ fn stop_races_unconfirmed_flushes_and_stubborn_keys() {
     assert!(doc["types"]["history"] == Value::Bool(false) && head_of(e).setup.is_none());
 
     let rig = Rig::started("cold-stop");
-    let (key, stop) = (rig.key(), [SyncChoice::Stop]);
+    let (key, stop) = (rig.key(), [SyncChoice::Stop { delete_data: false }]);
     rig.m.engine.shutdown();
     rig.disk.fail(true);
     rig.write_choices(rig.disk.clone(), &stop, false);
