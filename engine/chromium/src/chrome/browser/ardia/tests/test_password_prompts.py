@@ -9,7 +9,8 @@ from test_permission_prompts import SOURCE, STUBS as SHARED_STUBS
 
 STUBS = {
     **{name: SHARED_STUBS[name] for name in (
-        'base/functional/callback.h', 'base/no_destructor.h')},
+        'base/functional/bind.h', 'base/functional/callback.h', 'base/location.h', 'base/no_destructor.h',
+        'base/task/single_thread_task_runner.h')},
     'base/memory/weak_ptr.h': SHARED_STUBS['base/memory/weak_ptr.h'].replace(
         'std::weak_ptr<T*> live;', 'std::weak_ptr<T*> live;\n  WeakPtr(std::nullptr_t = nullptr) {}\n  WeakPtr(std::shared_ptr<T*> held) : live(held) {}'),
     'base/strings/utf_string_conversions.h': CHOOSER_STUBS['base/strings/utf_string_conversions.h'],
@@ -36,7 +37,7 @@ struct DictValue {
 #include <string>
 namespace url { struct Origin { std::string text; std::string Serialize() const { return text; } }; }
 ''',
-    'content/public/browser/web_contents.h': '#pragma once\nnamespace content { class WebContents { public: void* model = nullptr; }; }\n',
+    'content/public/browser/web_contents.h': '#pragma once\nnamespace content { enum class Visibility { HIDDEN, VISIBLE }; class WebContents { public: void* model = nullptr; Visibility visibility = Visibility::VISIBLE; bool closing = false; Visibility GetVisibility() const { return visibility; } bool IsBeingDestroyed() const { return closing; } }; }\n',
     'ardia/core/ac_hooks.h': '#pragma once\nnamespace content { class WebContents; }\nextern bool (*g_ardia_password_bubble)(content::WebContents*);\n',
     'components/password_manager/core/browser/password_string.h': r'''
 #pragma once
@@ -102,6 +103,7 @@ MAIN = r'''
 #include "chrome/browser/ardia/ac_password_prompts.h"
 #include <cassert>
 #include <utility>
+#include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/ui/passwords/passwords_model_delegate.h"
 using namespace password_manager::ui;
 
@@ -147,6 +149,24 @@ int main() {
   assert(told[0].numbers["passwordLength"] == 6);
   assert(told[0].lists["usernames"].items == std::vector<std::string>{"alex"});
   for (const auto& [key, value] : told[0].text) assert(value.find("secret") == std::string::npos);
+
+  const size_t before = told.size();
+  tab.visibility = content::Visibility::HIDDEN;
+  ardia::WithdrawPasswordPrompt(&tab);
+  tab.visibility = content::Visibility::VISIBLE;
+  tab.closing = true;
+  ardia::WithdrawPasswordPrompt(&tab);
+  tab.closing = false;
+  ours = false;
+  ardia::WithdrawPasswordPrompt(&tab);
+  ardia::WithdrawPasswordPrompt(nullptr);
+  ours = true;
+  assert(told.size() == before && base::tasks.empty());
+  ardia::WithdrawPasswordPrompt(&tab);
+  assert(told.size() == before + 1 && told.back().text["state"] == "saved" && told.back().text["username"].empty());
+  assert(model.log.empty());
+  for (auto& task : std::exchange(base::tasks, {})) std::move(task)();
+  assert(std::exchange(model.log, "") == "hidden ");
 
   auto answer = [&](State state, const char* action, std::u16string name = u"", std::u16string password = u"") {
     model.state = state;

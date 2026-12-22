@@ -77,6 +77,7 @@ MAIN = r'''
 namespace autofill {
 AutofillBubbleHandler* (*g_ardia_linux_autofill_bubble_handler)(content::WebContents*) = nullptr;
 }
+void (*g_ardia_linux_password_bubble_hidden)(content::WebContents*) = nullptr;
 namespace ardia {
 PermissionPromptHost permissions_host;
 DeviceChooserHost devices_host;
@@ -91,6 +92,7 @@ AutofillPromptHost::AutofillPromptHost(AutofillPromptHost&&) = default;
 AutofillPromptHost& AutofillPromptHost::operator=(AutofillPromptHost&&) = default;
 AutofillPromptHost::~AutofillPromptHost() = default;
 void InstallPasswordPrompts(PasswordPromptHost host) { passwords_host = std::move(host); }
+void WithdrawPasswordPrompt(content::WebContents*) {}
 void InstallAutofillPrompts(AutofillPromptHost host) { autofill_host = std::move(host); }
 autofill::AutofillBubbleHandler& AutofillPromptBubbles() { static autofill::AutofillBubbleHandler bubbles; return bubbles; }
 PermissionPromptHost::PermissionPromptHost() = default;
@@ -130,6 +132,7 @@ int main() {
   devices.tell(&tab, payload);
   assert(passwords.shows(&tab) && autofills.shows(&tab));
   assert(bubbles_for(&tab) == &ardia::AutofillPromptBubbles());
+  assert(g_ardia_linux_password_bubble_hidden == &ardia::WithdrawPasswordPrompt);
   passwords.tell(&tab, payload);
   autofills.tell(&tab, payload);
   assert((sent == std::vector<Text>{
@@ -159,6 +162,14 @@ class PromptEventTests(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stderr)
             ran = subprocess.run([str(root / 'prompts')], capture_output=True, text=True, timeout=30)
             self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_the_adapter_installs_every_hook_its_patch_defines(self):
+        patch = (REPO / 'engine/patches/chromium-linux-page-prompts.patch').read_text()
+        adapter = (SOURCE / 'ardia/desktop/ac_desktop_prompts.cc').read_text()
+        hooks = set(re.findall(r'^\+.*\(\*(g_ardia_\w+)\)', patch, re.M))
+        self.assertIn('g_ardia_linux_password_bubble_hidden', hooks)
+        for hook in hooks:
+            self.assertRegex(adapter, rf'{hook} =\s+&')
 
     def test_the_app_decodes_every_event_the_adapter_sends(self):
         adapter = (SOURCE / 'ardia/desktop/ac_desktop_prompts.cc').read_text()

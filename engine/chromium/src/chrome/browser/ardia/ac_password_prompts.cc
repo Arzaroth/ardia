@@ -3,9 +3,12 @@
 #include <utility>
 
 #include "ardia/core/ac_hooks.h"
+#include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/ui/passwords/passwords_model_delegate.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_string.h"
@@ -89,6 +92,30 @@ PasswordPromptHost::~PasswordPromptHost() = default;
 void InstallPasswordPrompts(PasswordPromptHost host) {
   Host() = std::move(host);
   g_ardia_password_bubble = &HandlePasswordBubble;
+}
+
+void WithdrawPasswordPrompt(content::WebContents* contents) {
+  if (!contents || contents->IsBeingDestroyed() ||
+      contents->GetVisibility() == content::Visibility::HIDDEN ||
+      !Host().shows || !Host().shows.Run(contents)) {
+    return;
+  }
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<PasswordsModelDelegate> model) {
+                       if (model) {
+                         model->OnBubbleHidden();
+                       }
+                     },
+                     ModelFor(contents)));
+  base::DictValue prompt;
+  prompt.Set("state", "saved");
+  prompt.Set("origin", "");
+  prompt.Set("username", "");
+  prompt.Set("passwordLength", 0);
+  prompt.Set("federation", "");
+  prompt.Set("usernames", base::ListValue());
+  Host().tell.Run(contents, std::move(prompt));
 }
 
 std::optional<base::DictValue> OpenPasswordPrompt(

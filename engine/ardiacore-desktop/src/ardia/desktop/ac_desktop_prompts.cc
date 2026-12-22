@@ -19,6 +19,9 @@ extern AutofillBubbleHandler* (*g_ardia_linux_autofill_bubble_handler)(
     content::WebContents* web_contents);
 }
 
+extern void (*g_ardia_linux_password_bubble_hidden)(
+    content::WebContents* web_contents);
+
 namespace ardia::desktop {
 
 namespace {
@@ -90,6 +93,7 @@ void InstallPasswords(const DesktopBridgeEventEmitter& emit) {
       },
       emit);
   InstallPasswordPrompts(std::move(host));
+  g_ardia_linux_password_bubble_hidden = &WithdrawPasswordPrompt;
 }
 
 autofill::AutofillBubbleHandler* AutofillBubblesFor(

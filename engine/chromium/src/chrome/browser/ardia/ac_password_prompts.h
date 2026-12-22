@@ -26,6 +26,8 @@ struct PasswordPromptHost {
 
 void InstallPasswordPrompts(PasswordPromptHost host);
 
+void WithdrawPasswordPrompt(content::WebContents* contents);
+
 std::optional<base::DictValue> OpenPasswordPrompt(
     content::WebContents* contents);
 
