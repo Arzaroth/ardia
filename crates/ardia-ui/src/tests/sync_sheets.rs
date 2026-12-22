@@ -1146,3 +1146,30 @@ fn a_long_stall_reason_wraps_inside_the_section_instead_of_running_off_the_windo
         "the reason wraps onto more lines: {text:?}"
     );
 }
+
+#[gpui::test]
+fn a_pause_after_crashes_says_why_and_keeps_every_row(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    let mut status = on(SyncState::Paused);
+    status.engine.error = Some(crate::sync_api::PAUSED_AFTER_CRASHES.into());
+    status.data_types = [("history".to_owned(), true)].into();
+    host.set_sync_status(status);
+    cx.run_until_parked();
+    for kept in [
+        "sync-error-text",
+        "sync-connect",
+        "sync-advanced",
+        "sync-type:history",
+    ] {
+        assert!(shown(cx, handle, kept), "{kept}");
+    }
+    click(cx, handle, "sync-connect");
+    assert_eq!(sheet(cx, handle), None, "connecting needs the sync key");
+    run(cx, handle, "menu:now");
+    assert!(
+        host.sync_actions()
+            .iter()
+            .any(|action| matches!(action, SyncAction::SyncNow))
+    );
+}

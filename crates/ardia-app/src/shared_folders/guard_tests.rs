@@ -15,7 +15,14 @@ struct Mac {
 }
 
 fn mac(launch: &str, held_doc: bool) -> (Mac, Option<std::sync::mpsc::Sender<()>>) {
-    let data = tempfile::tempdir().unwrap();
+    mac_in(tempfile::tempdir().unwrap(), launch, held_doc)
+}
+
+fn mac_in(
+    data: tempfile::TempDir,
+    launch: &str,
+    held_doc: bool,
+) -> (Mac, Option<std::sync::mpsc::Sender<()>>) {
     let shared = tempfile::tempdir().unwrap();
     let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
         launch,
@@ -200,6 +207,26 @@ fn shared_folders_run_and_can_be_removed_without_the_sync_engine() {
     mac.pump_until(|mac| !mac.has_group() && !mac.bound());
     assert!(crate::sync_engine::ui_bridge::running(&mac.app).is_none());
     drop(release);
+    mac.app.begin_shutdown();
+}
+
+#[test]
+fn shared_folders_run_and_can_be_removed_while_sync_is_paused() {
+    script(true);
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join("launch-sync.json"),
+        br#"{"unfinishedLoads":2}"#,
+    )
+    .unwrap();
+    let (mac, _) = mac_in(data, "guard-paused", false);
+    mac.pump_until(|mac| mac.bound());
+    assert!(crate::sync_engine::ui_bridge::running(&mac.app).is_none());
+    let _ = mac.app.dispatch_action(Action::DeleteGroup {
+        group: mac.group.clone(),
+    });
+    mac.pump_until(|_| asked() == 1);
+    mac.pump_until(|mac| !mac.has_group() && !mac.bound());
     mac.app.begin_shutdown();
 }
 

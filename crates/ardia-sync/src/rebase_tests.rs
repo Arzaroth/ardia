@@ -26,6 +26,8 @@ use super::tests::{Mac, counted, mac, mac_with_fs, open_engine, open_win, tmp};
 use super::vault::PlainFolders;
 use super::{APP_SCOPE, SyncEngine, profile_scope};
 
+mod lost_session;
+
 pub(super) fn store_of(state: BrowserState, launch: &str) -> Arc<BrowserStore> {
     Arc::new(BrowserStore::in_memory(state, IdGen::with_launch(launch)))
 }
