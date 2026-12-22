@@ -85,10 +85,14 @@ try {
   await control.request(asked++, "hello", { protocol: CONTROL_PROTOCOL });
   const tall = await Page.open(page);
   for (const format of ["png", "jpeg", "webp"]) {
-    const start = performance.now();
-    const answer = await tall.shot(format);
-    const single = performance.now() - start;
-    console.log(`RESULT ${format}: ${answer.result ? `${answer.result.data.length} characters, ${mark(answer.result.data)}, ${single.toFixed(0)} ms` : JSON.stringify(answer.error)}`);
+    const marks = [], times = [];
+    for (let i = 0; i < 3; i += 1) {
+      const start = performance.now();
+      const answer = await tall.shot(format);
+      times.push((performance.now() - start).toFixed(0));
+      marks.push(answer.result ? mark(answer.result.data) : JSON.stringify(answer.error));
+    }
+    console.log(`RESULT ${format}: ${marks.join(" ")}, ${times.join(" ")} ms`);
   }
   const before = memory();
   const stalls = async () => (await control.request(asked++, "profile", {})).main_thread;
