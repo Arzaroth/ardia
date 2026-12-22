@@ -56,7 +56,6 @@ fn a_window_that_stays_active_hands_its_page_the_keys(cx: &mut TestAppContext) {
     assert_eq!(asks, vec![tab]);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn a_dialog_that_opens_as_the_window_returns_keeps_the_keys(cx: &mut TestAppContext) {
     let (browser, tab) = page_with_the_keys(cx);
@@ -79,7 +78,6 @@ fn a_dialog_that_opens_as_the_window_returns_keeps_the_keys(cx: &mut TestAppCont
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn a_tab_opened_while_away_waits_for_the_window_to_return(cx: &mut TestAppContext) {
     let (browser, _) = page_with_the_keys(cx);

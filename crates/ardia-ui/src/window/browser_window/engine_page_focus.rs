@@ -5,10 +5,6 @@ use gpui::{Context, Window};
 
 use super::{BrowserWindowView, FocusRestore};
 
-fn page_may_take_keys(window: &Window) -> bool {
-    cfg!(target_os = "macos") || window.is_window_active()
-}
-
 impl BrowserWindowView {
     pub(super) fn focus_engine_page(
         &self,
@@ -42,7 +38,7 @@ impl BrowserWindowView {
                     }
                     return;
                 }
-                if !page_may_take_keys(window) {
+                if window.keys_are_elsewhere() {
                     return;
                 }
                 let took = host.focus_page(tab);
