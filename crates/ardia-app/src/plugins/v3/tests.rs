@@ -327,10 +327,9 @@ fn a_plugin_reaches_engine_services_but_never_the_one_that_deletes_a_profile() {
             "main.ts",
             r#"import { call } from "ardia/engine"; import { set } from "ardia/storage";
 const at = { profile: "Default" };
-let refused = "";
-try { await call("ac_profile_data_delete", { folder: "Profile work" }, at); } catch (error) { refused = String(error); }
-await call("ac_history_query", {}, at);
-set("refused", refused || "deleted");"#,
+call("ac_profile_data_delete", { folder: "Profile work" }, at)
+  .then(() => "deleted", (error) => String(error))
+  .then((answer) => call("ac_history_query", {}, at).then(() => set("refused", answer)));"#,
         )],
     );
     world.approve("eraser");
