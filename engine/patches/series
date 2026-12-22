@@ -203,6 +203,7 @@ chromium chromium-regexp-interpreter-fallback.patch
 chromium chromium-viz-keep-undrawn-frames.patch
 chromium chromium-download-question-without-page.patch
 chromium chromium-console-flood-limit.patch
+chromium chromium-linux-dma-buf-modifier-bits.patch linux
 
 layer engine/chromium
 layer engine/ardiacore mac
