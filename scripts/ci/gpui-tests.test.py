@@ -259,7 +259,10 @@ class CoverageTest(unittest.TestCase):
             stack.enter_context(patch.object(gpui, "focused_selectors", return_value=selectors))
             stack.enter_context(patch.object(gpui, "focused_test_batches", return_value=[(["ardia-ui"], ["--lib"], [])]))
             stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
-            lists = stack.enter_context(patch.object(gpui, "list_libtests", side_effect=[["ignored"], ["native::one", "portable", "ignored"]]))
+            lists = stack.enter_context(patch.object(
+                gpui, "list_libtests",
+                side_effect=lambda *a, ignored=False, **_kw: ["ignored"] if ignored else ["native::one", "portable", "ignored"],
+            ))
             stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=run))
             mac = self.reports / "focused.json"
             gpui.run_macos(["ardia-ui"], mac)
@@ -299,11 +302,11 @@ class CoverageTest(unittest.TestCase):
         for name in isolated:
             self.assertIn([name], [job.names for job in jobs if not job.race])
         self.assertEqual([len(job.names) for job in jobs if len(job.names) > 1], [8] * 6)
-        with patch.object(gpui, "list_libtests", side_effect=[[], ordinary]):
+        with patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else ordinary):
             library = [("ardia-app", "ardia_app", ("lib",), Path("app"), self.reports)]
             batches, _, _ = gpui.macos_libtest_jobs(library, ["ardia-app"])
         self.assertEqual([len(job.names) for job in batches], [24, 24])
-        with patch.object(gpui, "list_libtests", side_effect=[[], ordinary]):
+        with patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else ordinary):
             linux, _, _ = gpui.linux_libtest_jobs(standard, ["ardia-app"])
         self.assertEqual([len(job.names) for job in linux], [4] * 12)
         self.assertEqual(expected, {f"ardia-app/integration/{name}" for name in names})
@@ -317,7 +320,7 @@ class CoverageTest(unittest.TestCase):
         standard = [("ardia-engine", "integration", ("test",), Path("engine"), self.reports)]
         selectors = {"ardia-engine": {"integration": (["macos::"], [])}}
         for focused in (False, True):
-            with patch.object(gpui, "list_libtests", side_effect=[[], probes + portable]):
+            with patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else probes + portable):
                 jobs, expected, _ = gpui.macos_libtest_jobs(standard, ["ardia-engine"], focused=focused, selectors=selectors)
             self.assertEqual(expected, {f"ardia-engine/integration/{name}" for name in probes + portable})
             self.assertCountEqual([job.names for job in jobs], [[n] for n in probes] + ([] if focused else [portable]))
@@ -394,7 +397,7 @@ class CoverageTest(unittest.TestCase):
         )]
         names = [f"ordinary_{index}" for index in range(93)] + waits
         standard = [("ardia-app", "ardia_app", ("lib",), Path("app"), self.reports)]
-        with patch.object(gpui, "list_libtests", side_effect=[[], names]):
+        with patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else names):
             jobs, _, _ = gpui.macos_libtest_jobs(standard, ["ardia-app"])
         queue = gpui.LibtestQueue(1)
         queue.add(jobs)
@@ -412,7 +415,7 @@ class CoverageTest(unittest.TestCase):
         ordinary = [f"ordinary_{index}" for index in range(48)]
         names = ordinary + list(outliers)
         standard = [("ardia-app", "ardia_app", ("lib",), Path("app"), self.reports)]
-        with patch.object(gpui, "list_libtests", side_effect=[[], names, [], names]):
+        with patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else names):
             jobs, expected, _ = gpui.macos_libtest_jobs(standard, ["ardia-app"])
             linux, portable, _ = gpui.linux_libtest_jobs(standard, ["ardia-app"])
         self.assertEqual(expected, portable)
@@ -442,7 +445,7 @@ class CoverageTest(unittest.TestCase):
         exe = self.reports / "theme"
         standard = [("ardia-theme", "ardia_theme", ("lib",), exe, self.reports)]
         with patch.object(gpui, "build_all_tests", return_value=({}, standard)) as build, \
-                patch.object(gpui, "list_libtests", side_effect=[[], ["portable"]]) as listing, \
+                patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else ["portable"]) as listing, \
                 patch.object(gpui, "run_libtest_jobs", return_value={name}) as run, \
                 patch.object(gpui, "discover_selectors") as discover, contextlib.redirect_stdout(io.StringIO()):
             macos = self.reports / "macos.json"
@@ -513,7 +516,7 @@ class CoverageTest(unittest.TestCase):
         standard = [("ardia-theme", "ardia_theme", ("lib",), Path("theme"), self.reports)]
         output = self.reports / "missing.json"
         with patch.object(gpui, "build_all_tests", return_value=({}, standard)), \
-                patch.object(gpui, "list_libtests", side_effect=[[], ["required"]]), \
+                patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else ["required"]), \
                 patch.object(gpui, "run_libtest_jobs", return_value={"extra"}), \
                 self.assertRaisesRegex(ValueError, "macos: missing .*required.*unexpected .*extra"):
             gpui.run_macos(["ardia-theme"], output, all_tests=True)
@@ -1518,7 +1521,7 @@ class RunnerTest(unittest.TestCase):
             "tests::titlebar_double_click_targets::double_clicking_the_top_of_the_page_never_zooms",
         ]
         standard = [("ardia-ui", "ardia_ui", ("lib",), Path("ardia_ui"), self.scratch)]
-        with patch.object(gpui, "list_libtests", side_effect=[[], [*ordinary, *heavy]]):
+        with patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else [*ordinary, *heavy]):
             jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-ui"])
         shards = [gpui.shard_libtest_jobs(jobs, index, 5) for index in range(1, 6)]
         self.assertEqual(
@@ -1690,7 +1693,7 @@ class RunnerTest(unittest.TestCase):
         standard = [("ardia-app", "ardia_app", ("lib",), Path("app.exe"), self.scratch)]
         names = [gpui.CONTROL_WRITE_ORDERINGS, *[f"race_lab::other{i}" for i in range(99)]]
         names.extend(f"ordinary{i}" for i in range(24000))
-        with patch.object(gpui, "list_libtests", side_effect=[[], names]):
+        with patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else names):
             jobs, expected, _ = gpui.windows_libtest_jobs(standard, ["ardia-app"])
         initial = gpui.windows_shard_initial_loads(gpui.WINDOWS_HARNESSES, ["ardia-app", "gpui_windows"], 5)
         shards = [gpui.shard_libtest_jobs(jobs, i, 5, initial_loads=initial) for i in range(1, 6)]
@@ -2841,7 +2844,7 @@ class RunnerTest(unittest.TestCase):
             stack.enter_context(patch.object(gpui.os, "cpu_count", return_value=6))
             stack.enter_context(patch.object(gpui, "run_lanes", side_effect=check_lanes))
             stack.enter_context(patch.object(gpui, "build_all_tests", return_value=(executables, standard)))
-            stack.enter_context(patch.object(gpui, "list_libtests", side_effect=[[], ["a"]]))
+            stack.enter_context(patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else ["a"]))
             stack.enter_context(patch.object(gpui, "run_libtest_jobs", side_effect=libtest))
             stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=harness))
             stack.enter_context(patch.object(gpui, "start_clippy", side_effect=start_clippy))
@@ -2963,7 +2966,7 @@ class RunnerTest(unittest.TestCase):
                 stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
                 stack.enter_context(patch.object(gpui, "wait_for_ffmpeg", side_effect=lambda cancelled: self.note("ffmpeg")))
                 stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=harness))
-                stack.enter_context(patch.object(gpui, "list_libtests", side_effect=[[], ["a"]]))
+                stack.enter_context(patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **_kw: [] if ignored else ["a"]))
                 capture = stack.enter_context(patch.object(gpui, "capture"))
                 lanes = stack.enter_context(patch.object(gpui, "run_lanes", wraps=gpui.run_lanes))
                 run = stack.enter_context(patch.object(gpui, "run_libtest_jobs", side_effect=libtest))
@@ -3383,7 +3386,10 @@ class RunnerTest(unittest.TestCase):
                     raise ValueError(error)
 
                 stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
-                stack.enter_context(patch.object(gpui, "list_libtests", side_effect=fail if failure == "list" else [[], ["a"]]))
+                stack.enter_context(patch.object(
+                    gpui, "list_libtests",
+                    side_effect=fail if failure == "list" else (lambda *a, ignored=False, **_kw: [] if ignored else ["a"]),
+                ))
                 stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=fail))
                 stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=fail))
                 stack.enter_context(patch.object(gpui, "stop_active_processes", side_effect=stopped.set))
@@ -3513,7 +3519,10 @@ class RunnerTest(unittest.TestCase):
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
             stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=[]))
             stack.enter_context(patch.object(gpui, "build_all_tests", return_value=({}, standard)))
-            stack.enter_context(patch.object(gpui, "list_libtests", side_effect=[[], [name.split("/")[-1]]]))
+            stack.enter_context(patch.object(
+                gpui, "list_libtests",
+                side_effect=lambda *a, ignored=False, **_kw: [] if ignored else [name.split("/")[-1]],
+            ))
             stack.enter_context(patch.object(gpui, "discover_selectors", return_value={}))
             stack.enter_context(patch.object(gpui, "run_libtest_jobs", return_value={name}))
             gpui.run_macos(["ardia-hotpatch"], self.scratch / "hotpatch.json")
@@ -5453,8 +5462,8 @@ class WindowsArchiveTest(unittest.TestCase):
             archive = self.root / "linux-tests.tar.zst"
             archive.write_bytes(b"z")
             gpui.pack_linux_tests([sample], archive, self.root)
-        self.assertIn("-6", piped.call_args.args[1])
-        self.assertNotIn("-1", piped.call_args.args[1])
+        self.assertIn("-1", piped.call_args.args[1])
+        self.assertNotIn("-6", piped.call_args.args[1])
         self.assertIn("-T0", piped.call_args.args[1])
         self.assertIn("--long=30", piped.call_args.args[1])
         self.assertIn("--zstd=ldmMinMatch=32", piped.call_args.args[1])
@@ -5464,6 +5473,49 @@ class WindowsArchiveTest(unittest.TestCase):
         with patch.object(gpui, "pipe") as unpack, patch.object(gpui, "zstd_program", return_value="zstd"):
             gpui.load_linux_tests(self.root, [], [])
         self.assertIn("--long=30", unpack.call_args.args[0])
+
+    def test_list_binaries_parallel_runs_ignored_and_all_concurrently_per_binary(self):
+        barrier = threading.Barrier(2, timeout=5)
+
+        def fake_list(exe, manifest_dir, *, ignored=False, cancelled=None):
+            barrier.wait()
+            return ["skip"] if ignored else ["keep", "skip"]
+
+        with patch.object(gpui, "list_libtests", side_effect=fake_list):
+            result = gpui.list_binaries_parallel([(Path("bin_a"), self.root)])
+        self.assertEqual(result, [({"skip"}, ["keep"])])
+
+    def test_macos_streaming_lists_two_binaries_concurrently(self):
+        barrier = threading.Barrier(2, timeout=5)
+        standard = [
+            ("ardia-ui", "ardia_ui", ("lib",), Path("ui"), self.root),
+            ("ardia-state", "ardia_state", ("lib",), Path("state"), self.root),
+        ]
+
+        def fake_list(exe, manifest_dir, *, ignored=False, cancelled=None):
+            if not ignored:
+                barrier.wait()
+            return [] if ignored else [f"{exe.name}_test"]
+
+        def fake_build(*args, on_executable, **kwargs):
+            for pkg, target, kinds, exe, folder in standard:
+                on_executable((pkg, target), (exe, folder), kinds)
+            return {}, standard
+
+        def fake_run(job, *, cancelled):
+            return {job.identity(name) for name in job.names}
+
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=[]))
+            stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=fake_build))
+            stack.enter_context(patch.object(gpui, "list_libtests", side_effect=fake_list))
+            stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=fake_run))
+            output = self.root / "concurrent-listing.json"
+            gpui.run_macos(["ardia-ui", "ardia-state"], output, all_tests=True)
+        self.assertEqual(
+            set(json.loads(output.read_text())["passed"]),
+            {"ardia-ui/ardia_ui/ui_test", "ardia-state/ardia_state/state_test"},
+        )
 
     def test_pack_linux_tests_strips_unneeded_elf_symbols_without_mutating_originals(self):
         elf_ok = self.put("target/debug/deps/app-1", b"\x7fELForiginal-debug-payload")
@@ -7080,7 +7132,10 @@ unused = { path = "unused", optional = true }
                 gpui, "build_all_tests",
                 side_effect=lambda flags, expected_harnesses=(), **k: (macos_built.append((flags, list(expected_harnesses))) or ({}, standard)),
             ))
-            listing = stack.enter_context(patch.object(gpui, "list_libtests", side_effect=[[], ["t_mac"]]))
+            listing = stack.enter_context(patch.object(
+                gpui, "list_libtests",
+                side_effect=lambda *a, ignored=False, **_kw: [] if ignored else ["t_mac"],
+            ))
             stack.enter_context(patch.object(gpui, "discover_selectors", return_value={"ardia_ui": ({""}, set())}))
             stack.enter_context(patch.object(gpui, "run_libtest_jobs", return_value={"ardia-ui/ardia_ui/t_mac"}))
             gpui.run_macos(

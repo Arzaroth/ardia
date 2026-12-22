@@ -330,44 +330,55 @@ jobs:
         timeout-minutes: 6
         with: *lint-checkout
       - &start-linux-sources
-        name: Check out Linux sources during sticky disk and Rust setup
+        name: Expand Linux sources using main's cached blobs
         env:
           GPUI_SOURCES: *gpui-sources
-        run: &expand-sources |
-          set -euo pipefail
-          rm -f "$RUNNER_TEMP/sources.status"
-          cat > "$RUNNER_TEMP/sources.sh" <<'BASH'
-          export GIT_TERMINAL_PROMPT=0
-          if [[ -n "${GPUI_SOURCES:-}" ]]; then
-            args=(sparse-checkout set --cone --stdin)
-          elif [[ "${GITHUB_JOB:-}" == windows-build ]]; then
-            args=(-c core.sparseCheckoutCone=false sparse-checkout add --stdin)
-          else
-            args=(sparse-checkout set --no-cone --stdin)
-          fi
-          limit=(/usr/bin/timeout -k 5 55)
-          if [[ ! -x /usr/bin/timeout ]]; then
-            limit=(perl -e 'alarm 55; exec @ARGV')
-          fi
-          for attempt in 1 2 3; do
-            rc=0
-            if gitdir=$(git rev-parse --git-dir); then
-              rm -f "$gitdir/index.lock" "$gitdir/info/sparse-checkout.lock"
+          EXPAND_SOURCES: &expand-sources |
+            set -euo pipefail
+            rm -f "$RUNNER_TEMP/sources.status"
+            cat > "$RUNNER_TEMP/sources.sh" <<'BASH'
+            export GIT_TERMINAL_PROMPT=0
+            if [[ -n "${GPUI_SOURCES:-}" ]]; then
+              args=(sparse-checkout set --cone --stdin)
+            elif [[ "${GITHUB_JOB:-}" == windows-build ]]; then
+              args=(-c core.sparseCheckoutCone=false sparse-checkout add --stdin)
+            else
+              args=(sparse-checkout set --no-cone --stdin)
             fi
-            "${limit[@]}" git "${args[@]}" <<< "${GPUI_SOURCES:-$WINDOWS_SOURCES}" || rc=$?
-            [[ $rc == 0 ]] && break
-            echo "Sparse checkout attempt $attempt failed ($rc)"
-            [[ $attempt == 3 ]] || sleep "$attempt"
-          done
-          echo "$rc" > "$RUNNER_TEMP/sources.part"
-          mv "$RUNNER_TEMP/sources.part" "$RUNNER_TEMP/sources.status"
+            limit=(/usr/bin/timeout -k 5 55)
+            if [[ ! -x /usr/bin/timeout ]]; then
+              limit=(perl -e 'alarm 55; exec @ARGV')
+            fi
+            for attempt in 1 2 3; do
+              rc=0
+              if gitdir=$(git rev-parse --git-dir); then
+                rm -f "$gitdir/index.lock" "$gitdir/info/sparse-checkout.lock"
+              fi
+              "${limit[@]}" git "${args[@]}" <<< "${GPUI_SOURCES:-$WINDOWS_SOURCES}" || rc=$?
+              [[ $rc == 0 ]] && break
+              echo "Sparse checkout attempt $attempt failed ($rc)"
+              [[ $attempt == 3 ]] || sleep "$attempt"
+            done
+            echo "$rc" > "$RUNNER_TEMP/sources.part"
+            mv "$RUNNER_TEMP/sources.part" "$RUNNER_TEMP/sources.status"
+            BASH
+            nohup bash "$RUNNER_TEMP/sources.sh" > "$RUNNER_TEMP/sources.log" 2>&1 </dev/null &
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/sticky-ready" "$RUNNER_TEMP/sources.status" "$RUNNER_TEMP/source-pack.log"
+          nohup bash -s >"$RUNNER_TEMP/source-pack.log" 2>&1 <<'BASH' &
+          if [[ $(git config --get remote.origin.promisor) == true ]]; then
+            until [[ -f "$RUNNER_TEMP/sticky-ready" || $SECONDS -ge 12 ]]; do sleep 0.05; done
+            pack="${CARGO_TARGET_DIR%/target}/sources.pack"
+            if [[ -f "$RUNNER_TEMP/sticky-ready" && -s "$pack" ]]; then
+              timeout 10 git index-pack --stdin <"$pack" || echo "Source pack unavailable, fetching from origin"
+            fi
+          fi
+          bash -ec "$EXPAND_SOURCES" || echo 1 > "$RUNNER_TEMP/sources.status"
           BASH
-          nohup bash "$RUNNER_TEMP/sources.sh" > "$RUNNER_TEMP/sources.log" 2>&1 </dev/null &
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
-      - name: Free disk
-        run: scripts/ci/free-disk.sh
       - name: Mount lint sticky disk (read-only)
         id: sticky_reader
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
@@ -384,8 +395,13 @@ jobs:
           path: /home/runner/.gpui-cache/lint
           commit: "true"
       - name: Prepare sticky disk writes
-        run: scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
-      - name: Prepare lint cache directories and dev packages
+        run: |
+          scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
+          touch "$RUNNER_TEMP/sticky-ready"
+      - id: cache-prep
+        name: Prepare lint cache directories and dev packages
+        env:
+          NEED_DEV_PACKAGES: ${{ needs.plan.outputs.run_linux_clippy == 'true' || needs.plan.outputs.full == 'true' }}
         run: |
           set -euo pipefail
           sticky="${CARGO_TARGET_DIR%/target}"
@@ -394,24 +410,46 @@ jobs:
             cp -a "$HOME/.rustup/." "$RUSTUP_HOME/"
           fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-          scripts/ci/gpui-linux-dev-packages.sh "$sticky/gpui-apt"
+          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          [[ $channel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          PATH="$CARGO_HOME/bin:$PATH" TOOLCHAIN="$channel" COMPONENTS="clippy rustfmt" bash .github/actions/rust-env/toolchain.sh --start
+          if [ "$NEED_DEV_PACKAGES" = true ]; then
+            log="$RUNNER_TEMP/gpui-dev-packages.log"
+            status="$RUNNER_TEMP/gpui-dev-packages.status"
+            runner="$RUNNER_TEMP/gpui-dev-packages.sh"
+            rm -f "$log" "$status" "$status.part"
+            cat >"$runner" <<'EOF'
+          rc=0
+          sticky="$3"
+          scripts/ci/gpui-linux-dev-packages.sh "$sticky/gpui-apt" >"$1" 2>&1 || rc=$?
+          printf "%s\n" "$rc" >"$2.part"
+          mv "$2.part" "$2"
+          EOF
+            nohup bash "$runner" "$log" "$status" "$sticky" >/dev/null 2>&1 </dev/null &
+          fi
       - id: env
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-lint-linux-v1
+          cache_toolchain: "false"
+          toolchain: ${{ steps.cache-prep.outputs.channel }}
+          toolchain_started: "true"
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore_cargo_cache: "false"
           restore_times: "false"
           times_file: /home/runner/.gpui-cache/lint/target/gpui-source-times.json
           components: clippy rustfmt
-          use_mold: "true"
+          use_mold: ${{ needs.plan.outputs.run_linux_clippy == 'true' || needs.plan.outputs.full == 'true' }}
+          defer_mold_check: "true"
       - &finish-linux-sources
         name: Finish Linux checkout and restore source timestamps
         run: |
           set -euo pipefail
           status="$RUNNER_TEMP/sources.status"
           until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
-          cat "$RUNNER_TEMP/sources.log"
+          [ -f "$RUNNER_TEMP/source-pack.log" ] && cat "$RUNNER_TEMP/source-pack.log"
+          [ -f "$RUNNER_TEMP/sources.log" ] && cat "$RUNNER_TEMP/sources.log"
           [[ -f "$status" ]] || { echo "::error::Linux source checkout timed out"; exit 1; }
           [[ $(<"$status") == 0 ]] || { echo "::error::Linux source checkout failed"; exit 1; }
           python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" "$CARGO_TARGET_DIR/gpui-source-times.json"
@@ -421,6 +459,25 @@ jobs:
         if: steps.node.outputs.ready != 'true'
         with:
           node-version: 24
+      - name: Wait for Linux dev packages
+        if: needs.plan.outputs.run_linux_clippy == 'true' || needs.plan.outputs.full == 'true'
+        run: &wait-linux-dev-packages |
+          set -euo pipefail
+          log="$RUNNER_TEMP/gpui-dev-packages.log"
+          status="$RUNNER_TEMP/gpui-dev-packages.status"
+          deadline=$((SECONDS + 600))
+          until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 0.1; done
+          [ -f "$log" ] && cat "$log"
+          if [ ! -f "$status" ]; then
+            echo "::error::Linux dev packages install did not finish in 10 minutes"
+            exit 1
+          fi
+          rc=$(cat "$status")
+          if [ "$rc" != 0 ]; then
+            echo "::error::Linux dev packages install failed with exit code $rc"
+            exit 1
+          fi
+          command -v mold >/dev/null || { echo "::error::mold is missing after Linux dev packages install"; exit 1; }
       - name: Rustfmt, pattern lint, and Clippy
         env:
           GPUI_CRATES: &warm-lint-crates ${{ github.event_name == 'pull_request' && needs.plan.outputs.full != 'true' && steps.env.outputs.main_lock_hit == 'true' && env.WARM_LINT_CRATES || env.GPUI_CRATES }}
@@ -481,6 +538,15 @@ jobs:
           : "${LOCK:?Missing sticky disk lock hash}"
           python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$CARGO_TARGET_DIR/gpui-source-times.json"
           printf '%s\n' "$LOCK" > "$CARGO_TARGET_DIR/gpui-lock-hash"
+      - &save-linux-source-pack
+        name: Cache checked-out source blobs for the next sparse checkout
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          pack="${CARGO_TARGET_DIR%/target}/sources.pack"
+          git ls-files -ts | awk '$1 == "H" && $2 != "160000" {print $3}' |
+            git pack-objects --window=0 --stdout >"$pack.part"
+          mv "$pack.part" "$pack"
       - name: Bound sticky disk usage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: python3 -I scripts/ci/gpui-tests.py prune-sticky "${CARGO_TARGET_DIR%/target}"
@@ -516,28 +582,10 @@ jobs:
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: *linux-bootstrap
-      - name: Expand Linux sources using main's cached blobs
-        env:
-          GPUI_SOURCES: *gpui-sources
-          EXPAND_SOURCES: *expand-sources
-        run: |
-          set -euo pipefail
-          rm -f "$RUNNER_TEMP/sticky-ready" "$RUNNER_TEMP/sources.status"
-          nohup bash -s >"$RUNNER_TEMP/source-pack.log" 2>&1 <<'BASH' &
-          if [[ $(git config --get remote.origin.promisor) == true ]]; then
-            until [[ -f "$RUNNER_TEMP/sticky-ready" || $SECONDS -ge 12 ]]; do sleep 0.05; done
-            pack="${CARGO_TARGET_DIR%/target}/sources.pack"
-            if [[ -f "$RUNNER_TEMP/sticky-ready" && -s "$pack" ]]; then
-              timeout 10 git index-pack --stdin <"$pack" || echo "Source pack unavailable, fetching from origin"
-            fi
-          fi
-          bash -ec "$EXPAND_SOURCES" || echo 1 > "$RUNNER_TEMP/sources.status"
-          BASH
+      - *start-linux-sources
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
-      - name: Free disk
-        run: scripts/ci/free-disk.sh
       - name: Mount Linux build sticky disk (read-only)
         id: sticky_reader
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
@@ -567,7 +615,18 @@ jobs:
           fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           PATH="$CARGO_HOME/bin:$PATH" bash .github/actions/rust-env/toolchain.sh --start
-          scripts/ci/gpui-linux-dev-packages.sh "$sticky/gpui-apt"
+          log="$RUNNER_TEMP/gpui-dev-packages.log"
+          status="$RUNNER_TEMP/gpui-dev-packages.status"
+          runner="$RUNNER_TEMP/gpui-dev-packages.sh"
+          rm -f "$log" "$status" "$status.part"
+          cat >"$runner" <<'EOF'
+          rc=0
+          sticky="$3"
+          scripts/ci/gpui-linux-dev-packages.sh "$sticky/gpui-apt" >"$1" 2>&1 || rc=$?
+          printf "%s\n" "$rc" >"$2.part"
+          mv "$2.part" "$2"
+          EOF
+          nohup bash "$runner" "$log" "$status" "$sticky" >/dev/null 2>&1 </dev/null &
       - id: env
         uses: ./.github/actions/rust-env
         with:
@@ -584,9 +643,10 @@ jobs:
           restore_times: "false"
           times_file: /home/runner/.gpui-cache/linux/target/gpui-source-times.json
           use_mold: "true"
+          defer_mold_check: "true"
       - *finish-linux-sources
-      - name: Show source pack reuse
-        run: cat "$RUNNER_TEMP/source-pack.log"
+      - name: Wait for Linux dev packages
+        run: *wait-linux-dev-packages
       - name: Build and archive Linux tests
         env:
           HARNESSES: ${{ needs.plan.outputs.run_linux_os == 'true' && '--harnesses' || '' }}
@@ -615,14 +675,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env: *sticky-lock
         run: *record-sticky-cache
-      - name: Cache checked-out source blobs for the next sparse checkout
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          set -euo pipefail
-          pack="${CARGO_TARGET_DIR%/target}/sources.pack"
-          git ls-files -ts | awk '$1 == "H" && $2 != "160000" {print $3}' |
-            git pack-objects --window=0 --stdout >"$pack.part"
-          mv "$pack.part" "$pack"
+      - *save-linux-source-pack
       - name: Bound sticky disk usage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: python3 -I scripts/ci/gpui-tests.py prune-sticky "${CARGO_TARGET_DIR%/target}"
@@ -906,6 +959,14 @@ jobs:
             /scripts/ci/tune-runner.sh
             /scripts/ci/xcode-cache-build.sh
       - uses: ./.github/actions/tune-runner
+      - &start-macos-rust
+        name: Start minimal Rust before source checkout and cache action downloads
+        id: macos-rust
+        run: |
+          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          [[ $channel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          TOOLCHAIN="$channel" bash .github/actions/rust-env/toolchain.sh --start
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - &start-macos-sources
         name: Check out macOS sources during Rust cache restore
         env:
@@ -928,6 +989,9 @@ jobs:
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-macos-v3
+          cache_toolchain: "false"
+          toolchain: ${{ steps.macos-rust.outputs.channel }}
+          toolchain_started: "true"
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           main_scope_suffix: ${{ needs.plan.outputs.full == 'true' && 'full' || '' }}
           metal: "if-needed"
@@ -1194,12 +1258,16 @@ jobs:
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - *macos-checkout
       - uses: ./.github/actions/tune-runner
+      - *start-macos-rust
       - *start-macos-sources
       - id: env
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-bundle-macos-v2
           fallback_cache_prefix: gpui-macos-v3
+          cache_toolchain: "false"
+          toolchain: ${{ steps.macos-rust.outputs.channel }}
+          toolchain_started: "true"
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           metal: "if-needed"
           restore_times: "false"
@@ -1356,7 +1424,9 @@ jobs:
           path: /home/runner/.gpui-cache/windows-lint
           commit: "true"
       - name: Prepare sticky disk writes
-        run: scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
+        run: |
+          scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
+          touch "$RUNNER_TEMP/sticky-ready"
       - id: cache-prep
         name: Prepare Windows lint cache directories
         run: |
@@ -1367,6 +1437,10 @@ jobs:
             cp -a "$HOME/.rustup/." "$RUSTUP_HOME/"
           fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          [[ $channel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          PATH="$CARGO_HOME/bin:$PATH" TOOLCHAIN="$channel" COMPONENTS="clippy" TARGET="x86_64-pc-windows-msvc" bash .github/actions/rust-env/toolchain.sh --start
           if [ -n "$(find "$XWIN_CACHE_DIR" -maxdepth 4 -type d -name crt 2>/dev/null)" ]; then
             echo "xwin_warm=true" >> "$GITHUB_OUTPUT"
           else
@@ -1425,6 +1499,9 @@ jobs:
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-lint-windows-xwin-v1
+          cache_toolchain: "false"
+          toolchain: ${{ steps.cache-prep.outputs.channel }}
+          toolchain_started: "true"
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore_cargo_cache: "false"
           restore_times: "false"
@@ -1478,6 +1555,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env: *sticky-lock
         run: *record-sticky-cache
+      - *save-linux-source-pack
       - name: Bound sticky disk usage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: python3 -I scripts/ci/gpui-tests.py prune-sticky "${CARGO_TARGET_DIR%/target}"

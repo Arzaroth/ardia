@@ -2378,18 +2378,25 @@ def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, can
 
 
 def list_binaries_parallel(binaries, *, cancelled=None):
+    if not binaries:
+        return []
     options = {"cancelled": cancelled} if cancelled is not None else {}
+    tasks = [(exe, manifest_dir, ignored) for exe, manifest_dir in binaries for ignored in (True, False)]
 
-    def list_one(entry):
-        exe, manifest_dir = entry
-        skipped = set(list_libtests(exe, manifest_dir, ignored=True, **options))
-        names = [name for name in list_libtests(exe, manifest_dir, **options) if name not in skipped]
-        return skipped, names
+    def list_one(task):
+        exe, manifest_dir, ignored = task
+        if ignored:
+            return list_libtests(exe, manifest_dir, ignored=True, **options)
+        return list_libtests(exe, manifest_dir, **options)
 
-    if len(binaries) <= 1:
-        return [list_one(entry) for entry in binaries]
-    with ThreadPoolExecutor(max_workers=min(len(binaries), os.cpu_count() or 4)) as pool:
-        return list(pool.map(list_one, binaries))
+    with ThreadPoolExecutor(max_workers=min(len(tasks), max(2, os.cpu_count() or 4))) as pool:
+        results = list(pool.map(list_one, tasks))
+    listings = []
+    for index in range(0, len(results), 2):
+        skipped = set(results[index])
+        names = [name for name in results[index + 1] if name not in skipped]
+        listings.append((skipped, names))
+    return listings
 
 
 def unix_libtest_jobs(standard, packages, *, macos, selectors=None, cancelled=None, filter_inventory=False):
@@ -2964,7 +2971,7 @@ def pack_windows_tests(files, archive, root=REPO):
 
 def pack_linux_tests(files, archive, root=REPO, *, stage=None):
     return pack_test_archive(
-        files, archive, root, ["-6", LINUX_ZSTD_WINDOW, "--zstd=ldmMinMatch=32"], stage=stage,
+        files, archive, root, ["-1", LINUX_ZSTD_WINDOW, "--zstd=ldmMinMatch=32"], stage=stage,
     )
 
 
@@ -3529,6 +3536,7 @@ class MacosTests:
         self.targets = targets
         self.filter_inventory = filter_inventory
         self.cancelled = threading.Event()
+        self.lock = threading.Lock()
         self.errors = []
         self.executables = {}
         self.attached = None
@@ -3544,14 +3552,19 @@ class MacosTests:
     def run(self, task, *args):
         try:
             if self.cancelled.is_set():
-                if self.errors:
-                    raise self.errors[0]
+                with self.lock:
+                    if self.errors:
+                        raise self.errors[0]
                 raise CancelledError()
             return task(*args)
         except BaseException as error:
-            if not self.cancelled.is_set():
-                self.errors.append(error)
-                self.cancelled.set()
+            should_stop = False
+            with self.lock:
+                if not self.cancelled.is_set():
+                    self.errors.append(error)
+                    self.cancelled.set()
+                    should_stop = True
+            if should_stop:
                 stop_active_processes()
             raise
 
@@ -3565,28 +3578,39 @@ class MacosTests:
         return output
 
     def release_deferred(self):
-        pending, self.deferred = self.deferred, None
-        for task, *args in pending:
-            task(*args)
+        with self.lock:
+            pending, self.deferred = self.deferred, None
+        if pending:
+            for task, *args in pending:
+                task(*args)
 
-    def enqueue(self, jobs):
+    def _enqueue_locked(self, jobs):
         if jobs:
             self.queue.add(jobs)
             self.early.extend(self.workers.submit(self.run, self.queue.work) for _ in range(min(2, len(jobs))))
 
+    def enqueue(self, jobs):
+        if jobs:
+            with self.lock:
+                self._enqueue_locked(jobs)
+
     def start(self, pair, executable, kinds):
-        if self.deferred is not None and "test" in kinds and pair in self.targets and pair != MACOS_RENDERER_FREE_SCALE:
-            self.deferred.append((self.start, pair, executable, kinds))
-            return
+        if "test" in kinds and pair in self.targets and pair != MACOS_RENDERER_FREE_SCALE:
+            with self.lock:
+                if self.deferred is not None:
+                    self.deferred.append((self.start, pair, executable, kinds))
+                    return
         if "test" in kinds and pair in self.targets and pair in MACOS_HEADLESS_HARNESSES:
             for lane in headless_lanes(self.executables, [pair], cancelled=self.cancelled):
-                self.visual.setdefault(pair, []).append((lane, self.pool.submit(self.run, run_lane, lane)))
+                with self.lock:
+                    self.visual.setdefault(pair, []).append((lane, self.pool.submit(self.run, run_lane, lane)))
         elif "test" in kinds and pair == MACOS_APP_HARNESS:
             commands = macos_harness_commands([pair], self.executables)
             _, own, serial, _ = split_macos_harnesses(commands)
             for lane in [serial, *([item] for item in own)]:
                 jobs = [harness_job(commands, item, cancelled=self.cancelled) for item in lane]
-                self.lanes[lane[0]] = (lane, self.pool.submit(self.run, run_lane, jobs))
+                with self.lock:
+                    self.lanes[lane[0]] = (lane, self.pool.submit(self.run, run_lane, jobs))
         else:
             entry = (*pair, kinds, *executable)
             result = macos_libtest_jobs(
@@ -3598,15 +3622,16 @@ class MacosTests:
                 filter_inventory=self.filter_inventory,
             )
             jobs = result[0]
-            if self.deferred is None:
-                self.enqueue(jobs)
-            else:
-                ready, blocked = [], []
-                for job in jobs:
-                    (ready if can_overlap_attached(job, kinds) else blocked).append(job)
-                self.enqueue(ready)
-                if blocked:
-                    self.deferred.append((self.enqueue, blocked))
+            with self.lock:
+                if self.deferred is None:
+                    self._enqueue_locked(jobs)
+                else:
+                    ready, blocked = [], []
+                    for job in jobs:
+                        (ready if can_overlap_attached(job, kinds) else blocked).append(job)
+                    self._enqueue_locked(ready)
+                    if blocked:
+                        self.deferred.append((self.enqueue, blocked))
             return result
 
     def linked(self, pair, executable, kinds=("test",)):
@@ -3696,7 +3721,7 @@ def run_macos(packages, output, *, run_visual=False, run_attached=False, all_tes
     targets = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     cpus = os.cpu_count() or 4
     with ThreadPoolExecutor(max_workers=min(3, max(1, cpus // 2))) as pool, \
-            ThreadPoolExecutor(max_workers=min(2, cpus)) as workers, ThreadPoolExecutor(max_workers=1) as listing, \
+            ThreadPoolExecutor(max_workers=min(2, cpus)) as workers, ThreadPoolExecutor(max_workers=2) as listing, \
             ThreadPoolExecutor(max_workers=1) as native:
         streaming = MacosTests(pool, listing, workers, native, packages, targets, filter_inventory=focused_only)
         try:

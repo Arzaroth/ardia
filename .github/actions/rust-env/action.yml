@@ -33,6 +33,8 @@ inputs:
     default: "false"
   use_mold:
     default: "false"
+  defer_mold_check:
+    default: "false"
   metal:
     description: "true installs during restore. if-needed returns metal_stamp for the caller to verify after checkout."
     default: "false"
@@ -393,12 +395,13 @@ runs:
       env:
         USE_LLD: ${{ inputs.use_lld }}
         USE_MOLD: ${{ inputs.use_mold }}
+        DEFER_MOLD_CHECK: ${{ inputs.defer_mold_check }}
       run: |
         set -euo pipefail
         log="$RUNNER_TEMP/rust-toolchain.log"
         status="$RUNNER_TEMP/rust-toolchain.status"
         deadline=$((SECONDS + 900))
-        until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 1; done
+        until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 0.1; done
         [ -f "$log" ] && cat "$log"
         if [ ! -f "$status" ]; then
           echo "::error::The Rust toolchain install did not finish in 15 minutes"
@@ -417,7 +420,9 @@ runs:
         fi
         linker=""
         if [ "$RUNNER_OS" = Linux ] && [ "$USE_MOLD" = true ]; then
-          command -v mold >/dev/null || { echo "::error::use_mold is set but mold isn't installed; pass linux_packages: \"true\""; exit 1; }
+          if [ "$DEFER_MOLD_CHECK" != true ]; then
+            command -v mold >/dev/null || { echo "::error::use_mold is set but mold isn't installed; pass linux_packages: \"true\""; exit 1; }
+          fi
           linker=mold
         elif [ "$RUNNER_OS" = Linux ] && [ "$USE_LLD" = true ] && command -v ld.lld >/dev/null; then
           linker=lld
@@ -463,7 +468,7 @@ runs:
         log="$RUNNER_TEMP/metal-toolchain.log"
         status="$RUNNER_TEMP/metal-toolchain.status"
         deadline=$((SECONDS + 900))
-        until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 1; done
+        until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 0.1; done
         [ -f "$log" ] && cat "$log"
         if [ ! -f "$status" ]; then
           echo "::error::The Metal toolchain install did not finish in 15 minutes"

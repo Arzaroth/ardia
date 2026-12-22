@@ -651,7 +651,10 @@ test("gpui.yml builds GPUI Linux once on an 8-vCPU Blacksmith runner with mold a
   assert.match(linuxTest, /^          name: gpui-report-linux-\$\{\{ matrix\.shard \}\}$/m);
   const lint = text.match(/^  lint:\n((?: {4}[^\n]*\n|\n)+)/m)?.[1];
   assert.match(lint, /^    runs-on: blacksmith-4vcpu-ubuntu-2404$/m);
-  assert.match(lint, /^          use_mold: "true"$/m);
+  assert.match(lint, /^          use_mold: \$\{\{ needs\.plan\.outputs\.run_linux_clippy == 'true' \|\| needs\.plan\.outputs\.full == 'true' \}\}$/m);
+  assert.doesNotMatch(lint, /name: Free disk|run: scripts\/ci\/free-disk\.sh/);
+  assert.doesNotMatch(linux, /name: Free disk|run: scripts\/ci\/free-disk\.sh/);
+  assert.doesNotMatch(linux, /name: Show source pack reuse/);
   assert.match(text, /^    name: GPUI Linux shards\n    needs: \[plan, linux, linux-test\]$/m);
   assert.match(text, /verify-linux "\$RUNNER_TEMP"\/gpui-linux-reports\/linux-\*\.json/);
   assert.match(text, /^    name: GPUI crates\n    needs: \[plan, planner-tests, lint, linux, linux-shards, macos, macos-lint, bundle, windows-lint, windows-shards\]$/m);
@@ -688,9 +691,9 @@ test("sticky disk readers discard overlays before post actions and only writers 
         assert.equal(steps.at(-2).if, "always() && steps.sticky_writer.outcome == 'success' && steps.build.outputs.maintenance == 'started'");
         assert.match(steps.at(-3).uses, /^actions\/upload-artifact@/);
       } else {
-        if (id === "linux") {
-          assert.match(steps.find(step => step.env?.GPUI_SOURCES).run, /sticky-ready" \|\| \$SECONDS -ge 12/);
-        }
+        assert.match(steps.find(step => step.env?.GPUI_SOURCES).run, /sticky-ready" \|\| \$SECONDS -ge 12/);
+        assert.match(prepare.run, /touch "\$RUNNER_TEMP\/sticky-ready"/);
+        assert.ok(steps.some(step => step.name === "Cache checked-out source blobs for the next sparse checkout" && step.if === writer.if), id);
         const prune = steps.at(-2);
         assert.match(prune.run, /gpui-tests\.py prune-sticky/);
         assert.equal(prune.if, writer.if);
@@ -2139,7 +2142,7 @@ test("GPUI lint keeps the design diff base, pattern rules, workspace and embedde
   assert.equal(checkout["fetch-depth"], 2);
   assert.equal(checkout["sparse-checkout-cone-mode"], false);
   const expansion = steps.find((step) => step.env?.GPUI_SOURCES);
-  assert.match(expansion.run, /sparse-checkout set --cone --stdin/);
+  assert.match(expansion.env.EXPAND_SOURCES, /sparse-checkout set --cone --stdin/);
   assert.equal(steps.find((step) => step.run?.includes("gpui-checks.sh lint")).env.ARDIA_DESIGN_BASE, "HEAD^1");
   const dir = mkdtempSync(join(tmpdir(), "lint-sparse-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -5097,7 +5100,41 @@ test("GPUI Linux sticky jobs store rustup and apt caches on their sticky disks",
     const prep = jobs[id].steps.find((step) => step.run?.includes("gpui-linux-dev-packages.sh"));
     assert.ok(prep, `${id} installs dev packages from sticky disk`);
     assert.match(prep.run, /gpui-linux-dev-packages\.sh "\$sticky\/gpui-apt"/);
+    assert.match(prep.run, /nohup bash "\$runner" "\$log" "\$status" "\$sticky"/);
+    const waitStep = jobs[id].steps.find((step) => step.name === "Wait for Linux dev packages");
+    assert.ok(waitStep, `${id} joins background dev packages install`);
+    const rust = jobs[id].steps.find((step) => step.id === "env");
+    assert.equal(rust.with.defer_mold_check, "true", id);
+    assert.ok(jobs[id].steps.indexOf(prep) < jobs[id].steps.indexOf(rust));
+    assert.ok(jobs[id].steps.indexOf(rust) < jobs[id].steps.indexOf(waitStep));
+    if (id === "lint") {
+      assert.equal(prep.env.NEED_DEV_PACKAGES, "${{ needs.plan.outputs.run_linux_clippy == 'true' || needs.plan.outputs.full == 'true' }}");
+      assert.equal(waitStep.if, "needs.plan.outputs.run_linux_clippy == 'true' || needs.plan.outputs.full == 'true'");
+    }
   }
+  for (const id of ["macos", "bundle"]) {
+    const { steps } = jobs[id];
+    const startRust = steps.findIndex((step) => step.id === "macos-rust");
+    const startSources = steps.findIndex((step) => step.env?.GPUI_SOURCES);
+    const rust = steps.find((step) => step.id === "env");
+    assert.ok(startRust >= 0 && startRust < startSources, id);
+    assert.match(steps[startRust].run, /TOOLCHAIN="\$channel" bash \.github\/actions\/rust-env\/toolchain\.sh --start/);
+    assert.equal(rust.with.cache_toolchain, "false", id);
+    assert.equal(rust.with.toolchain, "${{ steps.macos-rust.outputs.channel }}", id);
+    assert.equal(rust.with.toolchain_started, "true", id);
+  }
+  for (const id of ["lint", "windows-lint"]) {
+    const { steps } = jobs[id];
+    const prep = steps.find((step) => step.id === "cache-prep");
+    const rust = steps.find((step) => step.id === "env");
+    assert.match(prep.run, /toolchain\.sh --start/);
+    assert.equal(rust.with.cache_toolchain, "false", id);
+    assert.equal(rust.with.toolchain, "${{ steps.cache-prep.outputs.channel }}", id);
+    assert.equal(rust.with.toolchain_started, "true", id);
+  }
+  const rustEnvText = repoFile(".github/actions/rust-env/action.yml");
+  assert.doesNotMatch(rustEnvText, /until \[ -f "\$status" \] \|\| \(\( SECONDS > deadline \)\); do sleep 1; done/);
+  assert.equal((rustEnvText.match(/until \[ -f "\$status" \] \|\| \(\( SECONDS > deadline \)\); do sleep 0\.1; done/g) ?? []).length, 2);
   const xwin = jobs["windows-lint"].steps.find((step) => step.name === "Start cross-compile tools install for cargo-xwin");
   assert.equal(xwin.env.ARDIA_APT_CACHE, "/home/runner/.gpui-cache/windows-lint/xwin-apt");
   assert.equal(xwin.env.ARDIA_APT_OFFLINE, "1");
