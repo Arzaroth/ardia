@@ -90,7 +90,7 @@ impl Field {
             gone: String::new(),
             pressed: None,
             submitted: 0,
-            opened: Instant::now(),
+            opened: crate::sidebar::motion_clock::now(),
             now: Duration::ZERO,
         }
     }
@@ -483,7 +483,7 @@ fn a_newer_paste_takes_the_return_away_and_both_pastes_land_in_order() {
 
 #[test]
 fn only_so_many_pastes_wait_in_one_field() {
-    let now = Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let mut queue = PasteQueue::<()>::default();
     for _ in 0..MOST_WAITING {
         assert!(queue.ask("", 0..0, now).is_some());
