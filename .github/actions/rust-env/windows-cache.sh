@@ -40,8 +40,9 @@ zstd_bin=$(resolve_zstd)
 
 same_windows_drive() {
   local src_win dst_win src_drive dst_drive
-  src_win=$(cygpath -w "$1" 2>/dev/null) || return 0
-  dst_win=$(cygpath -w "$2" 2>/dev/null) || return 0
+  src_win=$(cygpath -aw "$1" 2>/dev/null) || return 0
+  dst_win=$(cygpath -aw "$2" 2>/dev/null) || return 0
+  [[ $src_win == [A-Za-z]:* && $dst_win == [A-Za-z]:* ]] || return 0
   src_drive=$(printf '%s' "${src_win%%:*}" | tr '[:upper:]' '[:lower:]')
   dst_drive=$(printf '%s' "${dst_win%%:*}" | tr '[:upper:]' '[:lower:]')
   [[ $src_drive == "$dst_drive" ]]
@@ -49,9 +50,9 @@ same_windows_drive() {
 
 robocopy_dir() {
   local src_win dst_win rc=0
-  src_win=$(cygpath -w "$1")
-  dst_win=$(cygpath -w "$2")
   mkdir -p "$2"
+  src_win=$(cygpath -aw "$1")
+  dst_win=$(cygpath -aw "$2")
   MSYS_NO_PATHCONV=1 robocopy.exe "$src_win" "$dst_win" /E /IS /IT /MT:8 /COPY:DAT /DCOPY:DAT /NFL /NDL /NJH /NJS /NP /R:2 /W:1 >/dev/null || rc=$?
   (( rc < 8 ))
 }

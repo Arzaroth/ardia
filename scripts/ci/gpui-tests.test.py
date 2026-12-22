@@ -6128,6 +6128,74 @@ class WindowsArchiveTest(unittest.TestCase):
             self.assertEqual((workspace / "target/marker.txt").read_text(), "fallback-ok")
             self.assertEqual(list(workspace.glob(".cargo-cache-pack.*")), [])
 
+    def test_windows_cache_same_drive_relative_paths_use_mv_and_cross_drive_uses_robocopy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workspace = root / "ws"
+            workspace.mkdir()
+            home = root / "home"
+            home.mkdir()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            robocopy_log = root / "robocopy.log"
+            cygpath = bin_dir / "cygpath"
+            cygpath.write_text(
+                "#!/usr/bin/env bash\n"
+                "mode=$1\n"
+                "path=$2\n"
+                f"if [[ $mode == -u ]]; then echo '{root}'; exit 0; fi\n"
+                "if [[ $mode == -w ]]; then echo \"$path\"; exit 0; fi\n"
+                "if [[ $mode == -aw ]]; then\n"
+                f"  if [[ $path == '{home}'* ]]; then\n"
+                f"    rel=${{path#'{home}'}}\n"
+                "    printf 'C:%s\\n' \"$(printf '%s' \"$rel\" | tr '/' '\\\\')\"\n"
+                "  elif [[ $path == /* ]]; then\n"
+                "    printf 'D:%s\\n' \"$(printf '%s' \"$path\" | tr '/' '\\\\')\"\n"
+                "  else\n"
+                "    printf 'd:\\\\ws\\\\%s\\n' \"$(printf '%s' \"$path\" | tr '/' '\\\\')\"\n"
+                "  fi\n"
+                "  exit 0\n"
+                "fi\n"
+                "echo \"$path\"\n"
+            )
+            cygpath.chmod(0o755)
+            robocopy = bin_dir / "robocopy.exe"
+            robocopy.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$*\" >> '{robocopy_log}'\n"
+                "exit 1\n"
+            )
+            robocopy.chmod(0o755)
+            ready = workspace / ".cargo-cache-restore/ready"
+            (ready / "target").mkdir(parents=True)
+            (ready / "target/marker.txt").write_text("same-drive")
+            (ready / ".cargo/registry/index").mkdir(parents=True)
+            (ready / ".cargo/registry/index/entry").write_text("cross-drive")
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "GITHUB_WORKSPACE": str(workspace),
+                "RUNNER_TEMP": str(root / "temp"),
+                "SYSTEMROOT": str(root),
+                "HOME": str(home),
+                "CACHE_PATHS": "target\n",
+            }
+            cache_sh = str(gpui.REPO / ".github/actions/rust-env/windows-cache.sh")
+            proc = subprocess.run(["bash", cache_sh, "unpack"], cwd=workspace, capture_output=True, text=True, env=env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual((workspace / "target/marker.txt").read_text(), "same-drive")
+            self.assertFalse(robocopy_log.exists())
+            (ready / ".cargo/registry/index").mkdir(parents=True, exist_ok=True)
+            (ready / ".cargo/registry/index/entry").write_text("cross-drive")
+            cross_env = {**env, "CACHE_PATHS": "~/.cargo/registry/index\n"}
+            proc_cross = subprocess.run(["bash", cache_sh, "unpack"], cwd=workspace, capture_output=True, text=True, env=cross_env)
+            self.assertEqual(proc_cross.returncode, 0, proc_cross.stderr)
+            self.assertTrue(robocopy_log.is_file())
+            logged = robocopy_log.read_text()
+            self.assertIn("/E /IS /IT /MT:8", logged)
+            self.assertIn("d:\\ws\\", logged)
+            self.assertIn("C:\\.cargo\\registry\\index", logged)
+
     def test_sticky_retention_covers_host_cross_and_verifier_targets_without_following_links(self):
         protected = self.put("cargo/registry/keep")
         stamp = self.put("target/gpui-lock-hash")
