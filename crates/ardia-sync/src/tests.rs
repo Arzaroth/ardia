@@ -1326,6 +1326,35 @@ fn windows_folder_matching_folds_unicode_case_and_keeps_root_meaning() {
 }
 
 #[test]
+fn deleting_sync_data_requires_the_stored_key_even_while_unlocked() {
+    for reopen in [true, false] {
+        let folder = tmp();
+        let machine = mac("Missing Key");
+        machine.turn_on_dir(folder.path());
+        let dev = machine.dev_id();
+        if reopen {
+            machine.engine.shutdown();
+        }
+        fs::remove_file(machine.data.path().join(format!("sync-key-{dev}"))).unwrap();
+        let engine = if reopen {
+            open_engine(machine.data.path(), machine.store.clone(), &machine.name)
+        } else {
+            machine.engine.clone()
+        };
+        let status = engine.status();
+        assert_eq!(status.state == SyncState::Locked, reopen);
+        let error = engine.stop_checked(true).unwrap_err();
+        assert!(error.contains("recovery phrase"));
+        assert!(engine.enabled());
+        assert_eq!(engine.published().status, status);
+        assert!(super::vault::has_sync_data(folder.path()));
+        engine.stop_checked(false).unwrap();
+        assert!(!engine.enabled());
+        assert!(super::vault::has_sync_data(folder.path()));
+    }
+}
+
+#[test]
 fn an_enabled_sync_reports_its_deleted_legacy_icloud_folder_as_missing() {
     let root = tmp();
     let folder = root

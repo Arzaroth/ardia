@@ -2268,15 +2268,35 @@ impl SyncEngine {
             return self.confirm_saved();
         }
         let _remote_edits = self.remote_edits.lock();
-        {
-            let mut schedule = self.schedule.lock();
-            schedule.forget_wakes();
-        }
-        let shown = self.inner.lock().doc.lock().folder.clone();
+        let shown = self.doc.lock().folder.clone();
         let drive_account = shown
             .as_deref()
             .and_then(google_drive_account)
             .map(str::to_owned);
+        let check_delete_key = |writer: &Writer| {
+            if !delete_data {
+                return Ok(());
+            }
+            let key = writer
+                .head()
+                .and_then(|head| head.device)
+                .or_else(|| self.doc.lock().device_id.clone())
+                .and_then(|device| writer.outside().key_for(&device));
+            if key.is_some() {
+                return Ok(());
+            }
+            self.stopping.store(false, Ordering::Release);
+            let target = if drive_account.is_some() {
+                "your sync data in Google Drive"
+            } else {
+                "the sync folder"
+            };
+            Err(format!(
+                "Your synced data wasn't deleted because this {COMPUTER}'s sync key is missing. Enter your recovery phrase first, or delete {target} by hand."
+            ))
+        };
+        check_delete_key(&self.inner.lock().writer)?;
+        self.schedule.lock().forget_wakes();
         if self.status().state != SyncState::Locked {
             self.run_cycle_now(true, false);
         }
@@ -2312,6 +2332,12 @@ impl SyncEngine {
             let consent = ardia_telemetry::counts::consent_in_scope();
             writer.consent_from(consent.clone());
             let device = doc.lock().device_id.clone();
+            if let Err(problem) = check_delete_key(writer) {
+                if status.state != SyncState::Locked {
+                    self.schedule(Duration::from_millis(AFTER_EDIT_MS));
+                }
+                return Err(problem);
+            }
             writer.outside().using(None, None);
             let target = delete_data.then(|| folder.clone().or(shown)).flatten();
             let unmigrated = writer.deferred();
