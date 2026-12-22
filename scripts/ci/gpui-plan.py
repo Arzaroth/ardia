@@ -922,7 +922,7 @@ def is_gpui_input(packages, path):
     return matches(path, GPUI_INPUTS) or any(path.startswith(pkg + "/") for pkg in packages)
 
 
-def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=True, file_only=None):
+def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
     packages = {path: pkg for path, pkg in packages.items() if pkg["name"] not in MOBILE_ONLY | {"ardia-test-features"}}
     workspace_names = {pkg["name"] for pkg in packages.values()}
     ignored_paths = MOBILE_ONLY_PATHS + PLANNER_ONLY
@@ -932,12 +932,11 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
     file_only = {path: os_name for path, os_name in (file_only or {}).items() if path in active_paths and os_name in ALL_OS}
     lint_only = any(matches(path, LINT_ONLY) for path in paths)
     clippy_only = any(matches(path, CLIPPY_ONLY) for path in paths)
-    lint_paths_full = not allow_lint_only and (lint_only or clippy_only)
-    build_paths = paths if not allow_lint_only else [path for path in paths if not matches(path, LINT_ONLY + CLIPPY_ONLY)]
+    build_paths = [path for path in paths if not matches(path, LINT_ONLY + CLIPPY_ONLY)]
     only = {path: platform_path(path) or file_only.get(path) for path in build_paths}
     roots = {path: input_roots(packages, path, only[path]) for path in build_paths}
     shared = [path for path in build_paths if not only[path]]
-    workspace = full or lint_paths_full or any(matches(path, WORKSPACE) for path in shared)
+    workspace = full or any(matches(path, WORKSPACE) for path in shared)
     rustdoc = "scripts/ci/gpui-rustdoc.rs" in shared
     native = set(only.values()) | set().union(*(changes[path] for path in build_paths if path in changes))
     gpui = any(path.startswith(("third_party/gpui/gpui/", "third_party/gpui/gpui_platform/")) for path in shared)
@@ -1019,24 +1018,10 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
     windows_lint_names = names_for("windows", packages) if clippy_only else windows_names
     linux_unify_names = names_for("linux", unify_scope_for(linux_scope)) if linux else set()
     macos_unify_names = names_for("macos", unify_scope_for(macos_scope)) if macos else set()
-    windows_portable = windows_names - linux_names - {"gpui_windows"}
-    if not windows_tests_run:
-        windows_tests = "none"
-    elif linux and not windows_portable:
-        windows_tests = "focused"
-    elif windows_names & linux_names:
-        windows_tests = "mixed"
-    else:
-        windows_tests = "all"
+    windows_tests = "focused" if windows_tests_run else "none"
     linux_shards = shard_list(linux_names, LINUX_SHARDS, full=full) if linux else [1]
     windows_unify_names = windows_names | names_for("windows", unify_scope_for(windows_scope)) if windows_tests_run else set()
-    if windows_tests == "focused":
-        windows_shards = [1, 2] if {"ardia-app", "gpui_windows"} <= windows_names else [1]
-    else:
-        if windows_tests == "mixed":
-            windows_shards = list(range(1, WINDOWS_SHARDS + 1)) if {"ardia-app", "ardia-ui"} & windows_portable else [1, 2]
-        else:
-            windows_shards = shard_list(windows_names, WINDOWS_SHARDS, full=full) if windows_tests == "all" else [1]
+    windows_shards = [1, 2] if windows_tests == "focused" and {"ardia-app", "gpui_windows"} <= windows_names else [1]
     main_lint = lint_crates_csv(names_for("linux", packages))
     main_macos_lint = lint_crates_csv(macos_clippy_crates(workspace_names))
     return {
@@ -1052,7 +1037,7 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
         "macos_crates_csv": ",".join(sorted(names_for("macos", macos_test_scope))),
         "macos_unify_crates_csv": ",".join(sorted(macos_unify_names)),
         "windows_test_crates_csv": ",".join(sorted(windows_names)),
-        "windows_portable_crates_csv": ",".join(sorted(windows_portable)) if windows_tests == "mixed" else "",
+        "windows_portable_crates_csv": "",
         "windows_unify_crates_csv": ",".join(sorted(windows_unify_names)),
         "windows_lint_crates_csv": lint_crates_csv(windows_lint_names),
         "windows_tests": windows_tests,
@@ -1064,6 +1049,7 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
         "run_linux_clippy": run_linux_clippy,
         "run_linux_portable": linux,
         "run_linux_os": linux_os,
+        "linux_visual": "ardia-ui" in linux_names,
         "run_macos": macos,
         "run_macos_lint": bool(macos_lint),
         "run_macos_bundle": bundle,
@@ -1084,7 +1070,8 @@ def package_rules(platform):
         *(("scripts/verify-packaged-features.mjs", "scripts/release/windows-*") if platform == "windows" else ()),
     )
     build = (
-        ".github/actions/ubo/*", ".github/actions/rust-*", "crates/ardia-engine/*", "crates/ardia-app-host/*",
+        ".github/actions/ubo/*", ".github/actions/ubo-seed/*", "crates/ardia-app/resources/ubo.sh", "scripts/ubo/*",
+        ".github/actions/rust-*", "crates/ardia-engine/*", "crates/ardia-app-host/*",
         "packages/core-rs/Cargo.toml", "packages/core-rs/Cargo.lock", "packages/core-rs/rust-toolchain.toml",
         "packages/core-rs/crates/ardia-update-verify/*", "packages/core-rs/crates/ardia-update-core/*",
         "packages/core-rs/crates/ardia-crypto/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
@@ -1180,7 +1167,6 @@ def main():
         cargo_packages(), paths, use_full,
         changes,
         land=args.land,
-        allow_lint_only=not args.push and os.environ.get("GITHUB_EVENT_NAME") != "push",
         file_only=file_only,
     )
     print(json.dumps(data, indent=2))

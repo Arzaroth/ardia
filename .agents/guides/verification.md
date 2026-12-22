@@ -7,6 +7,7 @@ This guide is an optional local verification reference, not a prerequisite for p
 | What changed | Proof |
 | --- | --- |
 | Click, drag, focus, shortcut, menu, gesture | Real input: `cua-driver` on an unlocked Mac under `scripts/agent/locked pointer --wait 300 -- <script>`, or socket `input` on a hidden instance with `ARDIA_TEST_INPUT=1`. |
+| Sidebar, toolbar, command bar, New Tab or Settings at rest | `scripts/ui-goldens.mjs check` compares rendered images with their references on macOS and Linux ([Reference images](#reference-images)). CI runs it; the before/after video is still owed. |
 | Layout, hover, popover, sidebar, visual polish | Before/after video across layouts (`scripts/agent/config-matrix`), with zoomed stills beside it for pixel detail. |
 | Animation, flicker, swipe, transition | Max-FPS recording analyzed with `scripts/agent/scan-recording.sh` plus zoomed crops of the spike frames ([Frame Analysis](#frame-analysis)). |
 | Liquid Glass | WindowServer / ScreenCaptureKit capture of key windows over an identical backdrop ([Filming](#filming-liquid-glass-and-locked-screen-captures)). |
@@ -85,7 +86,7 @@ Monitor application activation throughout. If Settings unexpectedly becomes fron
 
 ## Filming, Liquid Glass, and Locked-Screen Captures
 
-- **Keep hidden GPUI drawing**: covered windows stop drawing, so `screencapture -l <windowID> -o` returns a stale frame. Launch with `ARDIA_FRAME_TAP=<scratch>` alongside `ARDIA_BACKGROUND=1` to keep frames updating. Note: the tap MP4 itself has only GPUI's layer (missing webpage content and native glass); use WindowServer captures for shareable proof and inspect a decoded frame before sharing.
+- **Keep hidden GPUI drawing**: covered windows stop drawing, so `screencapture -l <windowID> -o` returns a stale frame. Launch with `ARDIA_FRAME_TAP=<scratch>` alongside `ARDIA_BACKGROUND=1` to keep frames updating. Note: the tap MP4 itself has only GPUI's layer. Web pages, glass and vibrancy film as mid grey, on which light and dark text both stay readable; use WindowServer captures when those are what changed, and inspect a decoded frame before sharing.
 - **Finish each capture before the next case**: record one short interaction, close the capture, and check its encoded frame count and decoded before/changed/settled frames against the input and setting records. Retain encoder stderr. Trace rows are not one-to-one with encoded images: captures can share a slot, and missed 60 fps slots repeat the latest capture, even if that capture was skipped at its original slot. A row's movie index can show an earlier image while its pixels appear at a later displayed time. Inspect decoded images and PTS rather than inferring pixels or timing from trace rows. Traces can continue after encoding fails, so rows beyond the movie's last encoded frame are not visual proof.
 - **Liquid Glass requires WindowServer / ScreenCaptureKit**: `devSnapshotWindow` and layer-mode `selfrec` drop Liquid Glass rims/bodies/shadows. Compare **key** windows (inactive `NSGlassEffectView` hides rim/alpha errors) over an identical borderless pattern backdrop placed directly below each window (`order(.below, relativeTo:)`), captured at native 2x resolution (`max_image_dimension: 0`). A surface people see while it isn't key (Picture in Picture, floating panels over other apps) must also be captured non-key and while focus moves in and out: AppKit renders its glass subdued unless the window answers `_hasActiveAppearance` (#10543). `cua-driver list_windows` omits Ardia's PiP window, so find it with `CGWindowListCopyWindowInfo` (layer > 0 for the app's pid).
 - **ScreenCaptureKit rules**:
@@ -101,8 +102,30 @@ Monitor application activation throughout. If Settings unexpectedly becomes fron
 - **Film in a light or colored theme**: never record before/after videos or screenshots in the pitch-black dark theme, where states and changes barely show; use a light or colored sidebar theme. For a dark-mode-only bug, use a visibly colored dark theme and say why in the PR.
 - **Before/after proof**: for any user-noticeable change it is a video; record old-failing and new-passing in identical state, stitch side-by-side or sequentially with `ffmpeg`, and watch your own frames for clipped/overlapping UI or staging bugs.
 - **Reuse the prebuilt main.app for "Before"**: `scripts/agent/film-flow --scenario <name> --before main --after <app> --out <mp4>` films `~/ardia-warm/main.app` (`ARDIA_WARM_MAIN_APP`) with no build when its `main.app.sha` stamp matches `--base` (default `origin/main`), and refuses with the fix when it doesn't: refresh with `scripts/agent/warm-main --sync --app`, or pass a `.app` built from the base. Build the "After" app with `scripts/build-gpui-macos.sh --release` from a target seeded with `ARDIA_WARM_PROFILE=release`, so only the changed crates compile and both sides are release builds ([Warm Targets](git-and-prs.md#warm-targets-and-prebuilt-mainapp)).
+- **Same edits on a changed layout**: when the After UI moves a control, give each input step a `beforeParams` with the old layout's coordinates so both sides make the same edit (`settings-profile-theme` does this for the color pad); without it both sides replay `params`.
+- **Release apps on a Mac without the Metal compiler**: `--release` makes the build strict, so it no longer switches to run-time shaders by itself and fails in `gpui_apple`'s build script; pass `--runtime-shaders` for a filming-only build there (CI keeps precompiled shaders).
 - **Film while CI runs**: push and open the PR once the targeted tests, fail-on-revert and structural checks pass, then record the video in parallel with CI and the Codex review and attach it with `gh pr edit --attach` ([Push-First Parallel Pipeline](git-and-prs.md#push-first-parallel-pipeline)).
+- **Footage is checked before it is stitched**: `film-flow` fails when a side is blank, when light mode shows more than 5 % solid black (a build from before the tap filmed see-through areas as grey), or when neither side changes after the first action. A before side that doesn't change is fine: that is what a dead control looks like. The refused recordings are kept beside `--out`. It can't tell whether the right thing moved, so still watch the video.
+- **Filming on Linux**: run the same command on Linux with `--before` and `--after` naming a `.tar.xz` package or its extracted folder. It opens each side on its own private Xvfb screen, waits until the window has painted, records it at 30 fps with ffmpeg, presses `ctrl` where a scenario says `cmd`, and stops the app, recorder and screen afterwards. It needs `Xvfb` and `ffmpeg`. Without a Linux machine: `scripts/agent/run --ci --runner ubuntu --artifact target/film -- <command>`. Software rendering misses frames, so motion timing isn't checked there: film smoothness on real hardware.
+- **Windows has no before/after recording yet**: use the attached-window captures (`scripts/agent/run --runner windows`) and the lab VM's screenshots.
 - **Keyframes at a static ending**: `film-flow` probes the stitched video's last frame and takes any keyframe timed past it from that frame, and fails if ffmpeg writes no PNG, so a scenario that ends on a still screen never loses its final keyframe.
+
+## Reference Images
+
+`crates/ardia-ui/tests/shots/golden.rs` draws the sidebar, toolbar, command bar, New Tab and Settings offscreen from the real views, with a stepped clock, bundled fonts, a mock host and fixed sizes. Each surface has five images that cover every pair of light or dark, 1x or 2x, narrow or wide, and glass or classic. References are in `tests/shots/goldens/<os>`, one set per OS, because Metal and Vulkan blend and rasterize differently.
+
+```sh
+scripts/ui-goldens.mjs check
+scripts/ui-goldens.mjs update --only sidebar
+scripts/ui-goldens.mjs accept ~/scratch/ui-goldens-linux
+```
+
+- A change writes `<name>.before.png`, `.after.png`, `.diff.png` and an `index.html` to `target/ui-goldens`. Look at them before running `update`, and commit the new references with the change that caused them.
+- CI uploads the same images as `ui-goldens-macos` and `ui-goldens-linux`. For an OS you can't run, download that artifact into a folder of that name and `accept` it. When a surface or look was renamed or removed, the artifact's `obsolete.txt` names the references nothing draws any more, and `accept` deletes those and prints them.
+- An image fails when 8 pixels in any 8 by 8 patch, or 0.2 % of all pixels, change visibly. Never raise those limits to get a run through: find what isn't deterministic.
+- Linux draws them on every shared UI change, with Mesa's software Vulkan. macOS draws them when the macOS job runs `--visual`.
+- **Not covered:** Windows, where GPUI has no offscreen renderer yet, so nothing is compared. Glass itself, blur behind windows and web pages, which the OS or Chromium composites: a glass image shows what Ardia draws around the glass. Motion, which still needs a recording.
+- In CI a harness that prints that it skipped or rendered nothing fails (`DID_NOTHING` in `scripts/ci/gpui-tests.py`). The one exception is `framework_load`, which only warns, because the job has no Chromium framework for it to load (#13277). It is listed in `IDLE_HARNESSES`, and that list only shrinks.
 
 ## Frame Analysis
 

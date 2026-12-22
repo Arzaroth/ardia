@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
 import { checkRepo, checkTexts, evaluate, reaching } from "./cache-trust.mjs";
+import { requirePackage } from "../lib/packages.cjs";
+
+const { parse } = requirePackage("yaml");
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -47,15 +49,18 @@ test("a matching main lock skips the immutable PR key and only a miss enables th
   const [main, direct] = restores;
   assert.match(main.uses, /^actions\/cache\/restore@/);
   assert.equal(direct.uses, main.uses);
-  const prefix = "${{ steps.key.outputs.base }}-main-${{ inputs.lock_hash }}-";
+  const prefix = "${{ steps.key.outputs.base }}-main-${{ inputs.lock_hash }}-${{ steps.key.outputs.xcode_prefix }}";
   assert.equal(main.with.key, prefix + "latest");
-  assert.equal(main.with["restore-keys"], prefix);
+  const [mainPrimary, mainPrevious] = main.with["restore-keys"].trim().split("\n");
+  assert.equal(mainPrimary, prefix);
+  assert.equal(mainPrevious, "${{ steps.key.outputs.xcode_prefix && steps.key.outputs.previous_base && format('{0}-main-{1}-', steps.key.outputs.previous_base, inputs.lock_hash) || '' }}");
   assert.equal(direct.with.key, "${{ steps.key.outputs.base }}-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, inputs.lock_hash) || steps.key.outputs.main_scope }}");
   assert.equal(save.with.key, direct.with.key.replace("steps.key.outputs.base", "inputs.key_prefix")
     .replace("inputs.lock_hash", "inputs.lock").replace("steps.key.outputs.main_scope", "inputs.main_scope"));
   assert.equal(save.if, "inputs.save == 'true'");
-  const [lock, toolchain, legacy, ...fallback] = direct.with["restore-keys"].trim().split("\n");
-  assert.equal(lock, "${{ github.event_name != 'pull_request' && format('{0}-main-{1}-', steps.key.outputs.base, inputs.lock_hash) || '' }}");
+  const [lock, xcodeFallback, toolchain, legacy, ...fallback] = direct.with["restore-keys"].trim().split("\n");
+  assert.equal(lock, "${{ github.event_name != 'pull_request' && format('{0}-main-{1}-{2}', steps.key.outputs.base, inputs.lock_hash, steps.key.outputs.xcode_prefix) || '' }}");
+  assert.equal(xcodeFallback, "${{ steps.key.outputs.xcode_prefix && format('{0}-main-{1}-', steps.key.outputs.base, inputs.lock_hash) || '' }}");
   assert.equal(toolchain, "${{ steps.key.outputs.base }}-main-");
   assert.equal(legacy, "${{ steps.key.outputs.legacy }}-main-");
   for (const key of fallback) assert.match(key, /format\('\{0\}-main-/);
@@ -66,7 +71,10 @@ test("a matching main lock skips the immutable PR key and only a miss enables th
   const pr = "gpui-pr-11811-abc";
   const fresh = "gpui-main-abc-new";
   function restorePR(newestFirst) {
-    const lockPrefix = main.with["restore-keys"].replace("${{ steps.key.outputs.base }}", "gpui").replace("${{ inputs.lock_hash }}", "abc");
+    const lockPrefix = mainPrimary
+      .replace("${{ steps.key.outputs.base }}", "gpui")
+      .replace("${{ inputs.lock_hash }}", "abc")
+      .replace("${{ steps.key.outputs.xcode_prefix }}", "");
     const matched = newestFirst.find((key) => key.startsWith(lockPrefix)) ?? "";
     const [probe, fallback] = enabled("pull_request", matched);
     assert.equal(probe, true);
@@ -173,6 +181,63 @@ test("Linux install containers save on main pushes and allow main dispatches for
     }
     assert.equal(evaluate(ready.replace("github.ref", "'refs/heads/topic'"), "workflow_dispatch"), false);
   }
+});
+
+const RUNS_AFTER_FAILURE = /\b(?:always|cancelled|failure)\(\)/;
+const NAMES_SUCCESS = /steps\.[\w-]+\.(?:outcome|conclusion) == 'success'/;
+const savesAfterFailure = (steps) =>
+  steps.filter(({ if: condition = "", uses = "", with: { key = "", path = "" } = {} }) => {
+    if (!/^(?:actions\/cache\/save@|\.\/\.github\/actions\/[\w-]*cache-save$)/.test(uses) || !RUNS_AFTER_FAILURE.test(condition)) return false;
+    const onlyThisRun = /github\.(?:run_id|sha)\b/.test(key);
+    const namesContent = String(path).split("\n").some((saved) => saved && key.includes(`hashFiles('${saved}/`));
+    return !NAMES_SUCCESS.test(condition) && !onlyThisRun && !namesContent;
+  });
+const cacheSteps = () =>
+  globSync([".github/workflows/*.yml", ".github/actions/*/action.yml"], { cwd: ROOT }).flatMap((file) => {
+    const { env, jobs, runs } = parse(readFileSync(`${ROOT}${file}`, "utf8"), { merge: true });
+    return Object.entries(jobs ?? { action: runs }).map(([job, { steps = [], env: jobEnv }]) => ({ where: `${file} ${job}`, steps, env: { ...env, ...jobEnv } }));
+  });
+
+test("a failed job never saves a cache under a key later runs reuse", () => {
+  const cached = (condition, key = "deps-${{ hashFiles('lock') }}", uses = "actions/cache/save@abc") => savesAfterFailure([{ if: condition, uses, with: { path: "deps", key } }]).length;
+  assert.equal(cached("${{ !cancelled() && steps.gradle.outputs.cache-hit != 'true' }}"), 1);
+  assert.equal(cached("always()"), 1);
+  assert.equal(cached("${{ !cancelled() }}", undefined, "./.github/actions/rust-cache-save"), 1);
+  assert.equal(cached("${{ success() && steps.gradle.outputs.cache-hit != 'true' }}"), 0);
+  assert.equal(cached("${{ github.event_name == 'push' }}"), 0);
+  assert.equal(cached("${{ !cancelled() && steps.install.outcome == 'success' }}"), 0);
+  assert.equal(cached("always()", "deps-${{ github.run_id }}"), 0);
+  assert.equal(cached("always()", "maps-${{ hashFiles('deps/*.gz') }}"), 0);
+  const jobs = cacheSteps();
+  assert.ok(jobs.flatMap(({ steps }) => steps).filter(({ uses }) => uses?.startsWith("actions/cache/save@")).length > 30);
+  const found = jobs.flatMap(({ where, steps }) => savesAfterFailure(steps).map(({ with: { key } = {} }) => `${where}: ${key}`));
+  assert.deepEqual(found, [], "a partial install saved under a fixed key breaks every later run: drop !cancelled(), or require steps.<id>.outcome == 'success' of the step that fills it");
+});
+
+test("no cache path holds a .. segment, which actions/cache refuses with only a warning", () => {
+  const climbs = (env) => ({ uses = "", with: { path = "" } = {} }) =>
+    /^actions\/cache(?:\/|@)/.test(uses) && /(?:^|\/)\.\.(?:\/|$)/m.test(String(path).replace(/\$\{\{ *env\.(\w+) *\}\}/g, (whole, name) => env[name] ?? whole));
+  const overlay = { uses: "actions/cache/save@abc", with: { path: "${{ env.OVERLAY }}" } };
+  assert.ok(climbs({ OVERLAY: "${{ github.workspace }}/../engine-overlay" })(overlay));
+  assert.ok(!climbs({ OVERLAY: "/home/runner/engine-overlay" })(overlay));
+  assert.deepEqual(cacheSteps().flatMap(({ where, steps, env }) => steps.filter(climbs(env)).map(({ with: { path } }) => `${where}: ${path}`)), []);
+});
+
+test("a job that installs zstd, itself or through mac_tree.sh, does it before its first cache step, so saves and restores use one format", () => {
+  const installs = ({ run = "" }) => /brew install[^\n]*\bzstd\b/.test(run);
+  const late = (steps) => {
+    const cache = steps.findIndex(({ uses = "" }) => /^actions\/cache(?:\/|@)/.test(uses));
+    if (cache < 0 || !steps.some((step) => installs(step) || /\bmac_tree\.sh\b/.test(step.run ?? ""))) return false;
+    return !steps.slice(0, cache).some(installs);
+  };
+  const restore = { uses: "actions/cache/restore@abc" };
+  const install = { run: "command -v zstd >/dev/null || brew install -q zstd" };
+  const tree = { run: "scripts/engine/ci/mac_tree.sh prefix" };
+  assert.ok(late([tree, restore, tree]));
+  assert.ok(late([restore, install]));
+  assert.ok(!late([install, restore, tree]));
+  assert.ok(!late([restore]));
+  assert.deepEqual(cacheSteps().filter(({ steps }) => late(steps)).map(({ where }) => where), []);
 });
 
 test("the check sees this repository's untrusted events, reusable calls and composite actions", () => {

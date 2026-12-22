@@ -28,6 +28,8 @@ public final class WebTab: NSObject {
   var desktopSiteHost: String?
   private var pendingURL: URL?
   private var insets = UIEdgeInsets.zero
+  private var steadyOffsetY: CGFloat?
+  private var applyingInsets = false
   private var pendingState: Data?
   private var refusedSite: UntrustedSite?
   private var committedGeneration = 0
@@ -48,6 +50,7 @@ public final class WebTab: NSObject {
   private var isProvisional = false
   private var lastCommittedURL: URL?
   private var restoring: Task<Void, Never>?
+  private var blockerWait: Task<Void, Never>?
   private var progressGate = ProgressGate()
   private var progressFlush: Task<Void, Never>?
   private var mediaAnchor: (report: MediaReport, at: Double)?
@@ -99,21 +102,42 @@ public final class WebTab: NSObject {
 
   @discardableResult
   private func startPending(in view: WKWebView) -> Bool {
+    guard pendingState != nil || pendingURL != nil else { return false }
+    guard let blocker = session?.blocker, !blocker.isReady else {
+      performPending(in: view)
+      return true
+    }
+    if blockerWait != nil { return true }
+    blockerWait = Task { [weak self, weak view] in
+      await blocker.waitUntilReady()
+      guard !Task.isCancelled, let self, let view, self.webView === view else { return }
+      self.blockerWait = nil
+      self.performPending(in: view)
+    }
+    return true
+  }
+
+  private func performPending(in view: WKWebView) {
+    let host = (pendingURL ?? state.url)?.host()
+    session?.blocker.prepare(view.configuration.userContentController, forHost: host, isPrivate: isPrivate)
     if let restore = pendingState {
       pendingState = nil
       pendingTransition = .restored
       view.interactionState = restore
-      if view.url == nil, let pendingURL { view.load(URLRequest(url: pendingURL)) }
+      if view.url == nil, let pendingURL {
+        session?.blocker.prepare(view.configuration.userContentController, forHost: pendingURL.host(), isPrivate: isPrivate)
+        view.load(URLRequest(url: pendingURL))
+      }
       pendingURL = nil
-      return true
+      return
     }
-    guard let pendingURL else { return false }
+    guard let pendingURL else { return }
     self.pendingURL = nil
     view.load(URLRequest(url: pendingURL))
-    return true
   }
 
   public func park() {
+    finishElementZap()
     state.isLive = false
     lastShown = .now
     captureSnapshot()
@@ -125,14 +149,26 @@ public final class WebTab: NSObject {
     pendingTransition = .typed
     restoring?.cancel()
     restoring = nil
+    blockerWait?.cancel()
+    blockerWait = nil
     if let webView {
+      if let blocker = session?.blocker, !blocker.isReady, webView.url == nil {
+        pendingURL = url
+        pendingState = nil
+        state.url = url
+        updateSecurity(url: url, hasOnlySecureContent: false)
+        startPending(in: webView)
+        return
+      }
       pendingURL = nil
       pendingState = nil
+      session?.blocker.prepare(webView.configuration.userContentController, forHost: url.host(), isPrivate: isPrivate)
       webView.load(URLRequest(url: url))
     } else {
       pendingURL = url
       pendingState = nil
       state.url = url
+      updateSecurity(url: url, hasOnlySecureContent: false)
     }
   }
 
@@ -146,14 +182,34 @@ public final class WebTab: NSObject {
     state.failure = nil
     guard restoring == nil else { return }
     guard let webView else { return makeLive() }
-    if webView.url == nil, let url = state.url {
+    if webView.url == nil {
+      if blockerWait != nil { return }
+      if pendingState != nil || pendingURL != nil {
+        startPending(in: webView)
+        return
+      }
+      guard let url = state.url else { return }
+      if let blocker = session?.blocker, !blocker.isReady {
+        pendingURL = url
+        startPending(in: webView)
+        return
+      }
+      session?.blocker.prepare(webView.configuration.userContentController, forHost: url.host(), isPrivate: isPrivate)
       webView.load(URLRequest(url: url))
     } else {
       webView.reload()
     }
   }
 
-  public func stopLoading() { webView?.stopLoading() }
+  public func stopLoading() {
+    if let blockerWait {
+      blockerWait.cancel()
+      self.blockerWait = nil
+      pendingState = nil
+      pendingURL = nil
+    }
+    webView?.stopLoading()
+  }
 
   public func goBack() {
     state.failure = nil
@@ -166,11 +222,18 @@ public final class WebTab: NSObject {
   }
 
   public func visitDespiteCertificate() {
-    guard let refusedSite, let url = state.failure?.failingURL else { return }
+    if let url = acceptCertificateException() { load(url) }
+  }
+
+  func acceptCertificateException() -> URL? {
+    guard let refusedSite, let url = state.failure?.failingURL else { return nil }
     session?.allowCertificate(refusedSite, isPrivate: isPrivate)
+    if session?.certificateExceptions.covers(state.url, isPrivate: isPrivate) == true {
+      state.security = .notSecure
+    }
     self.refusedSite = nil
     state.failure = nil
-    load(url)
+    return url
   }
 
   public func presentFind(query: String? = nil) {
@@ -269,6 +332,8 @@ public final class WebTab: NSObject {
     summaryTask?.cancel()
     restoring?.cancel()
     restoring = nil
+    blockerWait?.cancel()
+    blockerWait = nil
     stopViewWork()
     if let webView { teardown(webView) }
   }
@@ -391,21 +456,40 @@ public final class WebTab: NSObject {
   }
 
   private func apply(_ wanted: UIEdgeInsets, to webView: WKWebView, previousTop: CGFloat) {
-    guard webView.fullscreenState == .notInFullscreen else { return }
+    guard webView.fullscreenState == .notInFullscreen, !applyingInsets else { return }
+    applyingInsets = true
+    defer { applyingInsets = false }
     if webView.obscuredContentInsets != wanted { webView.obscuredContentInsets = wanted }
     let viewportInset = UIEdgeInsets(top: 0, left: 0, bottom: wanted.bottom, right: 0)
     if webView.minimumViewportInset != viewportInset { webView.setMinimumViewportInset(viewportInset, maximumViewportInset: viewportInset) }
     let scroll = webView.scrollView
-    let sides = PageSideInsets(safeArea: webView.safeAreaInsets)
+    let safeArea = (webView.superview === pageContainer ? pageContainer?.safeAreaInsets : nil) ?? webView.safeAreaInsets
+    let sides = PageSideInsets(safeArea: safeArea)
     if scroll.contentInsetAdjustmentBehavior != sides.adjustment { scroll.contentInsetAdjustmentBehavior = sides.adjustment }
+    let previousContentInsetTop = scroll.contentInset.top
     let contentInset = sides.contentInset(top: wanted.top)
+    let indicatorTop = sides.indicatorTop(wanted: wanted.top)
     let wasAtTop = scroll.contentOffset.y <= -previousTop + 1
     if scroll.contentInset != contentInset {
       scroll.contentInset = contentInset
-      scroll.verticalScrollIndicatorInsets.top = wanted.top
+    }
+    if scroll.verticalScrollIndicatorInsets.top != indicatorTop {
+      scroll.verticalScrollIndicatorInsets.top = indicatorTop
     }
     if wanted.top != previousTop, wasAtTop {
       scroll.contentOffset.y = -wanted.top
+    } else if let restored = PageSideInsets.restoredOffsetY(
+      current: scroll.contentOffset.y,
+      previousSteady: steadyOffsetY,
+      wantedTop: wanted.top,
+      previousContentInsetTop: previousContentInsetTop,
+      newContentInsetTop: contentInset.top,
+      interacting: Self.interacting(with: scroll)
+    ) {
+      scroll.contentOffset.y = restored
+    }
+    if abs(scroll.adjustedContentInset.top - wanted.top) <= 0.5 {
+      steadyOffsetY = scroll.contentOffset.y
     }
   }
 
@@ -441,7 +525,7 @@ public final class WebTab: NSObject {
     view.allowsLinkPreview = true
     view.isFindInteractionEnabled = true
     view.scrollView.delegate = self
-    view.scrollView.contentInsetAdjustmentBehavior = .never
+    view.scrollView.contentInsetAdjustmentBehavior = .always
     view.scrollView.topEdgeEffect.isHidden = true
     view.scrollView.bottomEdgeEffect.isHidden = true
     view.backgroundColor = .systemBackground
@@ -461,6 +545,8 @@ public final class WebTab: NSObject {
   }
 
   private func teardown(_ view: WKWebView) {
+    blockerWait?.cancel()
+    blockerWait = nil
     stopFloatingVideo()
     observations.forEach { $0.invalidate() }
     observations.removeAll()
@@ -485,6 +571,8 @@ public final class WebTab: NSObject {
     session?.blocker.forget(view.configuration.userContentController)
     view.removeFromSuperview()
     loadedView = nil
+    steadyOffsetY = nil
+    committedGeneration = 0
     state.hasPainted = false
     hasInstalledZap = false
   }
@@ -578,8 +666,22 @@ public final class WebTab: NSObject {
 
   private func securityChanged() {
     guard let webView else { return }
-    let exception = session?.certificateExceptions.covers(webView.url, isPrivate: isPrivate) ?? false
-    let security = PageSecurity.of(url: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent, hasCertificateException: exception)
+    updateSecurity(url: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent)
+  }
+
+  func refreshPendingSecurity() {
+    guard committedGeneration == 0, state.security == .none,
+      let url = webView?.url ?? state.url, url.scheme?.lowercased() == "https" else { return }
+    updateSecurity(url: url, hasOnlySecureContent: false)
+  }
+
+  func updateSecurity(url: URL?, hasOnlySecureContent: Bool) {
+    let security = PageSecurity.of(
+      url: url,
+      hasOnlySecureContent: hasOnlySecureContent,
+      hasCertificateException: session?.certificateExceptions.covers(url, isPrivate: isPrivate) ?? false,
+      beforeFirstCommit: committedGeneration == 0
+    )
     if state.security != security { state.security = security }
   }
 
@@ -748,6 +850,7 @@ extension WebTab: WKNavigationDelegate {
     case .web:
       if isMainFrame, let session {
         session.blocker.prepare(webView.configuration.userContentController, forHost: request.url?.host(), isPrivate: isPrivate)
+        session.prepareNavigation?(webView, request.url?.host(), isPrivate)
       }
       if isMainFrame {
         preferences.preferredContentMode = desktopSite(for: request.url) ? .desktop : .mobile
@@ -837,7 +940,11 @@ extension WebTab: WKNavigationDelegate {
     let failingURL = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? (provisional ? nil : webView.url)
     let certificate = Self.leafCertificate(of: Self.trust(in: error.userInfo[NSURLErrorFailingURLPeerTrustErrorKey]))
     guard let failure = PageFailure.from(domain: error.domain, code: error.code, failingURL: failingURL, hasCertificate: certificate != nil) else { return }
-    refusedSite = failure.canVisitAnyway ? UntrustedSite(url: failingURL, certificate: certificate) : nil
+    showFailure(failure, certificate: certificate)
+  }
+
+  func showFailure(_ failure: PageFailure, certificate: Data?) {
+    refusedSite = failure.canVisitAnyway ? UntrustedSite(url: failure.failingURL, certificate: certificate) : nil
     state.failure = refusedSite == nil && failure.kind == .notPrivate ? PageFailure(
       kind: failure.kind, title: failure.title, message: failure.message, failingURL: failure.failingURL, canVisitAnyway: false
     ) : failure
@@ -1058,12 +1165,20 @@ extension WebTab: UIScrollViewDelegate {
 
   public func scrollViewDidScroll(_ scrollView: UIScrollView) {
     guard scrollView === webView?.scrollView else { return }
+    if !applyingInsets, abs(scrollView.adjustedContentInset.top - insets.top) <= 0.5 {
+      steadyOffsetY = scrollView.contentOffset.y
+    }
     guard scrollView.isTracking || scrollView.isDecelerating else {
       scrollTracker.reanchor(offset: scrollMetrics(for: scrollView).offset)
       return
     }
     let velocity = scrollView.isTracking ? -Double(scrollView.panGestureRecognizer.velocity(in: scrollView).y) : 0
     updateScrollDirection(in: scrollView, velocity: velocity)
+  }
+
+  public func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
+    guard scrollView === webView?.scrollView, !applyingInsets else { return }
+    safeAreaChanged()
   }
 
   func updateScrollDirection(in scrollView: UIScrollView, velocity: Double) {

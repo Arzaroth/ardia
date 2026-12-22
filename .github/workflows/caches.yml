@@ -60,9 +60,14 @@ jobs:
           --newest-only core-rs-v2-Windows-
           --newest-only core-rs-v2-Linux-
           --newest-only core-rs-v2-macOS-
+          --newest-only core-rs-v3-Windows-
+          --newest-only core-rs-v3-Linux-
+          --newest-only core-rs-v3-macOS-
           --drop-prefix core-rs-exports-v1-
           --newest-only core-rs-exports-v2-Linux-
           --newest-only core-rs-exports-workspace-v2-Linux-
+          --newest-only core-rs-exports-v3-Linux-
+          --newest-only core-rs-exports-workspace-v3-Linux-
           --newest-only core-rs-rustup-v1-Linux-
           --newest-only core-rs-rustup-v1-Windows-
           --main-only core-rs-rustup-v1-macOS-
@@ -129,7 +134,9 @@ jobs:
           --drop-prefix gpui-release-target-x86_64-v2-
           --newest-only gpui-release-target-arm64-v4-
           --newest-only gpui-release-target-x86_64-v3-
-          --newest-only gpui-ubo-v1-
+          --drop-prefix gpui-ubo-v1-
+          --newest-only gpui-ubo-v2-
+          --newest-only gpui-ubo-win-v2-
           --newest-only gpui-smoke-zips-v1-
           --newest-only sparkle-sdk-v1-
           --drop-prefix gpui-linux-app-v2-
@@ -178,12 +185,12 @@ jobs:
           --newest-only apt-v2-ubuntu-24.04-x86_64-linux-release-tar-
           --newest-only apt-v2-ubuntu-24.04-x86_64-linux-release-deb-
           --newest-only apt-v2-ubuntu-24.04-x86_64-linux-release-rpm-
-          --newest-only apt-v2-ubuntu-24.04-x86_64-linux-release-appimage-
+          --drop-prefix apt-v2-ubuntu-24.04-x86_64-linux-release-appimage-
           --newest-only apt-v2-ubuntu-24.04-x86_64-linux-release-flatpak-
           --newest-only apt-v2-ubuntu-24.04-aarch64-linux-release-tar-
           --newest-only apt-v2-ubuntu-24.04-aarch64-linux-release-deb-
           --newest-only apt-v2-ubuntu-24.04-aarch64-linux-release-rpm-
-          --newest-only apt-v2-ubuntu-24.04-aarch64-linux-release-appimage-
+          --drop-prefix apt-v2-ubuntu-24.04-aarch64-linux-release-appimage-
           --newest-only apt-v2-ubuntu-24.04-aarch64-linux-release-flatpak-
           --newest-only apt-v3-ubuntu-24.04-x86_64-linux-verify-
           --newest-only apt-v3-ubuntu-24.04-aarch64-linux-verify-
