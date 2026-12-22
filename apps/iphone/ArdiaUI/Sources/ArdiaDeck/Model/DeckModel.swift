@@ -169,7 +169,7 @@ public final class DeckModel {
   }
 
   public func currentCard(geometry: DeckGeometry) -> (tab: DeckTab, frame: CGRect)? {
-    guard !isSearching, !isPageMoving, let tab = tabs.first(where: { $0.id == snapshot.selectedId }),
+    guard !isSearching, !isPageMoving, geometry.keyboardBottom == 0, let tab = tabs.first(where: { $0.id == snapshot.selectedId }),
       let frame = cardFrame(of: tab.id, geometry: geometry)
     else { return nil }
     return (tab, frame)

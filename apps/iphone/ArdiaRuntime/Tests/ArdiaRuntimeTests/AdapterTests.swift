@@ -454,6 +454,7 @@ struct AdapterRuleTests {
     coalescer.add(.tabsChanged(revision: 3))
     coalescer.add(.tabsChanged(revision: 5))
     #expect(coalescer.drain() == [.tabsChanged(revision: 5)])
+    #expect(CoreMapping.event(.spacesChanged) == .spacesChanged)
     coalescer.add(.spacesChanged)
     coalescer.add(.spacesChanged)
     #expect(coalescer.drain() == [.spacesChanged])
