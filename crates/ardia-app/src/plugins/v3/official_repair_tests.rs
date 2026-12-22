@@ -23,6 +23,7 @@ fn listed(manager: &Manager, state: OfficialPluginState) -> OfficialPlugin {
         update: None,
         example: None,
     }];
+    manager.settle_shown();
     manager.show_officials(&mut shown);
     shown.remove(0)
 }
@@ -366,6 +367,7 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
     fresh.set_official_catalog(catalog);
     fresh.discover();
 
+    fresh.settle_shown();
     let first = fresh.official_plugins();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].state, OfficialPluginState::Installed);
@@ -390,9 +392,11 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
         "steady-state UI queries must reuse the cached verification"
     );
 
+    fresh.settle_shown();
     let binary = fresh.official_root().join("cli/bin/ardia");
     std::fs::write(&binary, "#!/bin/sh\necho tampered\n").unwrap();
 
+    fresh.settle_shown();
     let after_tamper = fresh.official_plugins();
     assert_eq!(after_tamper[0].state, OfficialPluginState::Available);
     assert_eq!(fresh.intact_hash_passes(), 2);
@@ -410,7 +414,9 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
     }
     assert_eq!(fresh.intact_hash_passes(), 2);
 
+    fresh.settle_shown();
     std::fs::remove_dir_all(fresh.official_root().join("cli")).unwrap();
+    fresh.settle_shown();
     let after_remove = fresh.official_plugins();
     assert_eq!(after_remove[0].state, OfficialPluginState::Available);
     assert_eq!(fresh.intact_hash_passes(), 2);

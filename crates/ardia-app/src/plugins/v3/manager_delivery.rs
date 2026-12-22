@@ -128,6 +128,7 @@ impl Manager {
         {
             self.restore_approved_control(&ctx.manifest, true);
         }
+        self.look_at_officials();
         self.env.changed();
         installed
     }
@@ -423,6 +424,7 @@ impl Manager {
         }
         self.plugins.lock().remove(name);
         self.discover_locked();
+        self.shown.forget(name);
         self.env.changed();
         Ok((!warnings.is_empty()).then(|| warnings.join(" ")))
     }
