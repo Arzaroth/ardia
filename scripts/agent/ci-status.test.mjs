@@ -74,11 +74,15 @@ test("each check counts by its latest result per workflow: a later failure isn't
     pr(8, { state: "SUCCESS", checks: [["build", "COMPLETED", "FAILURE", "2026-11-30T20:00:00Z"], ["build", "COMPLETED", "SUCCESS", "2026-11-30T20:05:00Z"]] }),
     pr(9, { state: "FAILURE", checks: [["gate", "COMPLETED", "SUCCESS", "2026-11-30T20:05:00Z", "GPUI"], ["gate", "COMPLETED", "FAILURE", "2026-11-30T20:00:00Z", "iOS"]] }),
     pr(10, { state: "FAILURE", checks: [["build", "COMPLETED", "CANCELLED"]] }),
+    pr(11, { state: "FAILURE", checks: [["evaluate", "COMPLETED", "CANCELLED", "2026-11-30T20:00:00Z", "Land"], ["build", "COMPLETED", "SUCCESS"]] }),
+    pr(12, { state: "FAILURE", checks: [["evaluate", "COMPLETED", "FAILURE", "2026-11-30T20:00:00Z", "Land"], ["build", "COMPLETED", "SUCCESS"]] }),
   );
   assert.match(run(["7"]).stdout, /, red, /, "a failure after a pass");
   assert.match(run(["8"]).stdout, /, green, /, "a pass after a failure");
   assert.match(run(["9"]).stdout, /, red, /, "same job name in two workflows stays apart");
   assert.match(run(["10"]).stdout, /, red, /, "a lone cancelled check");
+  assert.match(run(["11"]).stdout, /, green, /, "a Land job another event replaced");
+  assert.match(run(["12"]).stdout, /, red, /, "a Land job that failed");
 });
 
 test("a PR with more checks or threads than one page is never green from the partial list", (t) => {
