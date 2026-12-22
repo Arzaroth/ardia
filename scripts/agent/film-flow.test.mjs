@@ -75,6 +75,7 @@ const EXPECTED_SCENARIOS = [
   "settings-filter-lists",
   "page-loading",
   "tab-clone",
+  "tab-hover-card-glass",
   "close-last-tab-home",
   "settings-rule-drag",
   "cmd-t-pinned",
