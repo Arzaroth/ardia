@@ -789,6 +789,7 @@ pub struct ApplyRecords<'a> {
     held: &'a dyn Fn() -> bool,
     landed: std::cell::RefCell<HashSet<String>>,
     deferred: std::cell::RefCell<HashSet<String>>,
+    settled_as: std::cell::RefCell<HashMap<String, Option<Value>>>,
     local_metadata: std::cell::RefCell<Fields>,
 }
 
@@ -809,6 +810,7 @@ impl<'a> ApplyRecords<'a> {
             held,
             landed: Default::default(),
             deferred: Default::default(),
+            settled_as: Default::default(),
             local_metadata: Default::default(),
         }
     }
@@ -843,6 +845,14 @@ impl<'a> ApplyRecords<'a> {
 
     pub fn deferred_keys(&self) -> HashSet<String> {
         self.deferred.borrow().clone()
+    }
+
+    pub fn settle_as(&self, key: &str, local: Option<Value>) {
+        self.settled_as.borrow_mut().insert(key.to_owned(), local);
+    }
+
+    pub fn settled_values(&self) -> HashMap<String, Option<Value>> {
+        self.settled_as.borrow().clone()
     }
 
     pub fn set_local_metadata(&self, field: &str, value: Value) {
@@ -1905,8 +1915,14 @@ fn apply_adapter(
         })
         .clone();
     let rebasing_now = rebasing(state, adapter);
-    let (ok, landed, deferred_here, local_metadata) = if held() {
-        (false, HashSet::new(), HashSet::new(), Fields::new())
+    let (ok, landed, deferred_here, settled_as, local_metadata) = if held() {
+        (
+            false,
+            HashSet::new(),
+            HashSet::new(),
+            HashMap::new(),
+            Fields::new(),
+        )
     } else {
         let mut records = ApplyRecords::new(state, now, horizon, mode == "joined", held);
         records.rebasing = rebasing_now;
@@ -1916,6 +1932,7 @@ fn apply_adapter(
             ok,
             landed,
             records.deferred_keys(),
+            records.settled_values(),
             records.local_metadata.into_inner(),
         )
     };
@@ -1960,8 +1977,13 @@ fn apply_adapter(
         apply_as.insert(prefix, "joined".into());
     }
     for key in &mine {
-        if !deferred.contains(key) {
-            settle(state, key);
+        if deferred.contains(key) {
+            continue;
+        }
+        match settled_as.get(key) {
+            Some(Some(local)) => state.put_base(key, canonical(local)),
+            Some(None) => state.drop_base(key),
+            None => settle(state, key),
         }
     }
     let all: Vec<String> = mine.iter().cloned().collect();

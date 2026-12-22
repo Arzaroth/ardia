@@ -771,6 +771,12 @@ impl Adapter for GroupLooksAdapter {
     }
 }
 
+enum LocalHome {
+    OwnRow,
+    Blank,
+    Address(String),
+}
+
 pub struct HomesAdapter {
     cx: CycleContext,
     profile: ProfileId,
@@ -782,6 +788,37 @@ impl HomesAdapter {
             cx: cx.clone(),
             profile: profile.clone(),
         }
+    }
+
+    fn local_homes(&self) -> Option<IndexMap<String, LocalHome>> {
+        let s = self.cx.view.profile_view(&self.profile)?;
+        let mut homes = IndexMap::new();
+        let mut note = |key: &str, member: bool, home: Option<&str>| {
+            homes.entry(key.to_owned()).or_insert_with(|| {
+                match home.filter(|h| !is_blank_address(h)) {
+                    _ if !member => LocalHome::OwnRow,
+                    None => LocalHome::Blank,
+                    Some(home) => LocalHome::Address(home.to_owned()),
+                }
+            });
+        };
+        let members = pinned_members(&s);
+        let home = home_window(&s, &self.profile);
+        for w in windows_home_first(&s, home.as_ref()) {
+            for id in &w.tab_ids {
+                let Some(t) = s.tabs.get(id) else { continue };
+                if t.profile_id == self.profile && (t.pin.is_some() || members.contains(id)) {
+                    note(t.pin_key(), t.pin.is_none(), t.pinned_url.as_deref());
+                }
+            }
+        }
+        if let Some(park) = s.persisted.parked_pins.get(&self.profile) {
+            for p in &park.tabs {
+                let home = pin_home_address(p.snapshot.pinned_url.as_deref(), &p.snapshot.url);
+                note(&p.id, p.group_id.is_some(), home.as_deref());
+            }
+        }
+        Some(homes)
     }
 }
 
@@ -795,46 +832,22 @@ impl Adapter for HomesAdapter {
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
-        let s = self.cx.view.profile_view(&self.profile)?;
+        let homes = self.local_homes()?;
+        let known: HashSet<String> = homes.keys().cloned().collect();
         let mut values = IndexMap::new();
-        let mut known: HashSet<String> = HashSet::new();
         let mut held: HashSet<String> = HashSet::new();
-        let mut offer =
-            |key: &str, member: bool, home: Option<&str>, values: &mut IndexMap<String, Value>| {
-                if !known.insert(key.to_owned()) || !member {
-                    return;
+        for (key, home) in homes {
+            let k = format!("{PIN_HOME}{key}");
+            match home {
+                LocalHome::OwnRow => {}
+                LocalHome::Blank => {
+                    held.insert(key);
                 }
-                let k = format!("{PIN_HOME}{key}");
-                match home.filter(|h| !is_blank_address(h)) {
-                    None => {
-                        held.insert(key.to_owned());
-                    }
-                    Some(home) => {
-                        if cx.base(&k).is_some() || cx.remote(&k).is_none_or(Value::is_null) {
-                            values.insert(k, json!(home));
-                        }
+                LocalHome::Address(home) => {
+                    if cx.base(&k).is_some() || cx.remote(&k).is_none_or(Value::is_null) {
+                        values.insert(k, json!(home));
                     }
                 }
-            };
-        let members = pinned_members(&s);
-        let home = home_window(&s, &self.profile);
-        for w in windows_home_first(&s, home.as_ref()) {
-            for id in &w.tab_ids {
-                let Some(t) = s.tabs.get(id) else { continue };
-                if t.profile_id == self.profile && (t.pin.is_some() || members.contains(id)) {
-                    offer(
-                        t.pin_key(),
-                        t.pin.is_none(),
-                        t.pinned_url.as_deref(),
-                        &mut values,
-                    );
-                }
-            }
-        }
-        if let Some(park) = s.persisted.parked_pins.get(&self.profile) {
-            for p in &park.tabs {
-                let home = pin_home_address(p.snapshot.pinned_url.as_deref(), &p.snapshot.url);
-                offer(&p.id, p.group_id.is_some(), home.as_deref(), &mut values);
             }
         }
         let base_tabs: HashSet<String> = cx
@@ -861,7 +874,13 @@ impl Adapter for HomesAdapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool {
-        super::homes::keep_refused_waiting(visible, changed, records);
+        let own = self.local_homes().unwrap_or_default();
+        super::homes::keep_own_over_refused(visible, changed, records, |k| {
+            match own.get(key_of(PIN_HOME, k)) {
+                Some(LocalHome::Address(home)) => Some(home.clone()),
+                _ => None,
+            }
+        });
         let incoming: HashMap<&str, String> = changed
             .iter()
             .filter_map(|k| synced_home(visible.get(k)).map(|h| (key_of(PIN_HOME, k), h)))

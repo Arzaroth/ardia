@@ -7,14 +7,16 @@ pub(super) fn is_syncable(home: &str) -> bool {
     ardia_sync_protocol::tabs::is_web_url(home) || home == ardia_state::tabs::NEW_TAB_ADDRESS
 }
 
-pub(super) fn keep_refused_waiting(
+pub(super) fn keep_own_over_refused(
     visible: &IndexMap<String, Value>,
     changed: &IndexSet<String>,
     records: &ApplyRecords,
+    own: impl Fn(&str) -> Option<String>,
 ) {
     for key in changed {
         if super::offered_home(visible.get(key)).is_some_and(|home| !is_syncable(&home)) {
-            records.defer(key);
+            let agreed = records.base(key).filter(|_| !records.rebasing);
+            records.settle_as(key, agreed.or_else(|| own(key).map(Value::from)));
         }
     }
 }
