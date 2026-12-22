@@ -143,14 +143,19 @@ class DevelopmentWebViewEngine(
 
     var onSoundKeptPlaying by sound::onKeptPlaying
 
+    private val soundRecheck: Runnable = Runnable { sound.soundChanged(); if (webViewLifecycle.needsRecheck) mainHandler.postDelayed(soundRecheck, WebViewLifecyclePause.SOUND_RECHECK_MILLIS) }
+    private fun heldBySound(): Boolean = mediaKeepsPlaying() && (soundIsPlaying || sound.state == SoundHold.State.Lingering)
+    private fun heldOutsideSound(): Boolean = WebViewTimerHolds.held || mediaKeeper.controlsHeld(SystemClock.uptimeMillis())
     private val webViewLifecycle: WebViewLifecyclePause<WebView> = WebViewLifecyclePause(
         live = { roster.allPages.mapNotNull { it.webViewOrNull } },
         pauseView = WebView::onPause,
         resumeView = WebView::onResume,
         pauseTimers = WebView::pauseTimers,
         resumeTimers = WebView::resumeTimers,
-        timersHeld = { WebViewTimerHolds.held || mediaKeeper.controlsHeld(SystemClock.uptimeMillis()) || (mediaKeepsPlaying() && (soundIsPlaying || sound.state == SoundHold.State.Lingering)) },
+        timersHeld = { heldOutsideSound() || heldBySound() },
         keepsRunning = { (it as? PageMediaWebView)?.holdsWindowVisible == true },
+        heldBySoundOnly = { !heldOutsideSound() && roster.allPages.none { (it.webViewOrNull as? PageMediaWebView)?.holdsWindowVisible == true } && heldBySound() },
+        scheduleRecheck = { on -> mainHandler.removeCallbacks(soundRecheck); if (on) mainHandler.postDelayed(soundRecheck, WebViewLifecyclePause.SOUND_RECHECK_MILLIS) },
     )
 
     fun isShown(id: String): Boolean = shownPage.isShown(id)
@@ -275,7 +280,8 @@ class DevelopmentWebViewEngine(
 
     internal val mediaSettings = PageMediaSettingsStore(appContext)
     internal fun mediaKeepsPlaying(): Boolean = mediaSettings.current.keepsPlaying
-    internal fun mediaDocumentStarted(pageId: String) = mediaAway.forgot(pageId)
+    val inUse = PagesInUse { sound.soundingPages() }
+    internal fun mediaDocumentStarted(pageId: String) = mediaAway.forgot(pageId).also { inUse.captureEnded(pageId) }
 
     private val mediaAwayCheck: Runnable = Runnable { mediaAway.fire() }
 
@@ -437,13 +443,11 @@ class DevelopmentWebViewEngine(
             passkeysNoted = passkeys
             PagePasskeys.noteEntitled(appContext, passkeys)
         }
-        webViewLifecycle.viewReady(webView)
         return webView
     }
 
-    internal fun beforeDestroyWebView(webView: WebView) {
-        webViewLifecycle.beforeDestroy(webView)
-    }
+    internal fun webViewReady(webView: WebView) = webViewLifecycle.viewReady(webView)
+    internal fun beforeDestroyWebView(webView: WebView) = webViewLifecycle.beforeDestroy(webView)
 
     override fun cookieHeader(url: String, isPrivate: Boolean): String? {
         if (!BrowserUrl.isWeb(url)) return null

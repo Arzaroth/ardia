@@ -219,7 +219,11 @@ fn a_shown_settings_window_never_stands_in_for_a_minimized_or_closed_browser_win
         .expect("a main window");
     let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
     let settings: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
-    app.bridge.lock().gpui.insert(main.clone(), browser);
+    {
+        let mut bridge = app.bridge.lock();
+        bridge.gpui.insert(main.clone(), browser);
+        bridge.mirror_escape_facts(&main);
+    }
     let only_settings = move |window: &mut gpui::Window| window.window_handle() == settings;
     let only_browser = move |window: &mut gpui::Window| window.window_handle() == browser;
 
@@ -356,7 +360,11 @@ fn the_last_window_quits_only_when_no_window_opened_before_the_check_ran(
     app.open_home_window_now(None);
     let main = app.store().snapshot().window_order[0].clone();
     let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
-    app.bridge.lock().gpui.insert(main.clone(), browser);
+    {
+        let mut bridge = app.bridge.lock();
+        bridge.gpui.insert(main.clone(), browser);
+        bridge.mirror_escape_facts(&main);
+    }
     let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
     assert_eq!(
         shell.quits_with_last_window,
@@ -926,5 +934,66 @@ fn launch_binds_the_keymap_the_first_window_would_otherwise_reinstall(
     assert!(
         !cx.update(|cx| ardia_ui::keybindings::sync(&state, cx)),
         "the first window's sync_shortcuts finds the launch keymap already bound"
+    );
+}
+
+#[gpui::test]
+fn a_question_closes_when_its_asker_stops_waiting(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use ardia_engine::MockBrowserEngine;
+
+    use crate::ShellEffect;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("withdrawn-question"),
+    ));
+    let app = crate::AppCoordinator::new(
+        store,
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+    let id = ardia_state::WindowId::new("w");
+    let handle: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    app.bridge.lock().gpui.insert(id.clone(), handle);
+    let question = ardia_ui::Confirmation {
+        title: "Delete “Work”?".into(),
+        message: String::new(),
+        confirm: "Delete".into(),
+        destructive: true,
+    };
+    let asked = || {
+        let reply = app.ask_confirmation(Some(id.clone()), question.clone(), "Cancel");
+        let effect = app
+            .take_effects()
+            .into_iter()
+            .find(|effect| matches!(effect, ShellEffect::Confirm(_)))
+            .expect("a question for the shell");
+        (reply, effect)
+    };
+    let drawn = |cx: &mut gpui::TestAppContext| {
+        handle
+            .update(cx, |_, window, _| window.active_prompt_id().is_some())
+            .expect("the window is open")
+    };
+
+    let (reply, effect) = asked();
+    cx.update(|cx| shell.apply(effect, cx));
+    cx.run_until_parked();
+    assert!(drawn(cx), "the question shows while its asker waits");
+    drop(reply);
+    cx.run_until_parked();
+    assert!(!drawn(cx), "the question closes once nobody waits for it");
+
+    let (reply, effect) = asked();
+    drop(reply);
+    cx.update(|cx| shell.apply(effect, cx));
+    cx.run_until_parked();
+    assert!(
+        !drawn(cx),
+        "a question withdrawn before it was drawn never shows"
     );
 }

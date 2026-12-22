@@ -11,6 +11,7 @@
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
 #import "sheets/instant_sheets.h"
+#import "sheets/kept_panels.h"
 #import "tab_adopt.h"
 
 @interface ACPageCover : NSView
@@ -211,6 +212,7 @@ static NSString *StageSharedImage(NSData *image) {
 @end
 
 namespace {
+const void *const kPageFullscreenKey = &kPageFullscreenKey;
 void ReplyForDelegateAttempt(uint64_t attempt, BOOL quit);
 }
 
@@ -1743,6 +1745,7 @@ static void RevealInsertedTab(ArdiaCoreWindow *window, ArdiaCoreTab *tab, ArdiaC
 }
 
 - (void)window:(ArdiaCoreWindow *)window tab:(ArdiaCoreTab *)tab didChangeFullscreen:(BOOL)fullscreen {
+  objc_setAssociatedObject(tab, kPageFullscreenKey, @(fullscreen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   Emit(@{@"event" : @"fullscreen", @"window" : @(WindowIdent(window)), @"tab" : @(TabIdent(tab)), @"fullscreen" : @(fullscreen)});
 }
 
@@ -2580,7 +2583,6 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
       @"nativeDisplayPicker" : ^id(ArdiaCoreEngine *, NSDictionary *) {
         return [E respondsToSelector:@selector(nativeDisplayPicker)] ? @([E nativeDisplayPicker]) : @NO;
       },
-      @"isTracing" : ENGINE_BOOL([E isTracing]),
       @"holdTabsForCli" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
         NSMutableArray<ArdiaCoreTab *> *tabs = [NSMutableArray array];
         NSMutableArray<NSNumber *> *until = [NSMutableArray array];
@@ -2880,6 +2882,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"preferredSize" : @{@"width" : @(preferred.width), @"height" : @(preferred.height)},
     @"mediaCaptureSourceId" : tab.mediaCaptureSourceId ?: NSNull.null,
     @"hasDevTools" : @(tab.devToolsView != nil),
+    @"fullscreen" : objc_getAssociatedObject(tab, kPageFullscreenKey) ?: @NO,
   };
 }
 
@@ -3198,8 +3201,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_engine_async(const char *json, uint64_
                  if (profile) [done finish:@{@"profile" : @(HeldProfileIdent(profile))}];
                  else [done fail:@"the profile didn't load"];
                }];
-    } else if ([op isEqualToString:@"beginTracing"]) {
-      [EngineClass() beginTracing:^(BOOL started) { [done finish:@{@"started" : @(started)}]; }];
     } else if ([op isEqualToString:@"pickNativeDisplaySource"]) {
       Class engineClass = EngineClass();
       if ([engineClass respondsToSelector:@selector(pickNativeDisplaySource:completion:)]) {
@@ -3208,9 +3209,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_engine_async(const char *json, uint64_
       } else {
         [done finish:@{@"source" : NSNull.null}];
       }
-    } else if ([op isEqualToString:@"endTracing"]) {
-      [EngineClass() endTracing:Flag(args, @"keep")
-                     completion:^(NSString *path) { [done finish:@{@"path" : path ?: NSNull.null}]; }];
     } else {
       Bad(@"unknown engine request");
     }
@@ -3248,12 +3246,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
                             if (offTheRecord) [done finish:@{@"profile" : @(HeldProfileIdent(offTheRecord))}];
                             else [done fail:error ?: @"the private profile didn't open"];
                           }];
-    } else if ([op isEqualToString:@"delete"]) {
-      [engine deleteProfile:profile
-                 completion:^(BOOL deleted) {
-                   if (deleted) [Profiles() drop:profileId];
-                   [done finish:@{@"deleted" : @(deleted)}];
-                 }];
     } else if ([op isEqualToString:@"clearBrowsingData"]) {
       id since = args[@"sinceMs"];
       NSDate *date = [since isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[since doubleValue] / 1000] : nil;
@@ -3588,7 +3580,6 @@ extern "C" void ardia_bridge_free(char *text) {
 namespace armed_panels {
 
 int gOwnPanels = 0;
-const void *const kPicksKey = &kPicksKey;
 
 struct OwnPanel {
   OwnPanel() { gOwnPanels += 1; }
@@ -3609,21 +3600,16 @@ uint64_t ParentIdent(NSWindow *parent) {
   return 0;
 }
 
-void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks) {
-  objc_setAssociatedObject(panel, kPicksKey, picks, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-  static NSMutableSet<NSValue *> *patched = [NSMutableSet set];
-  for (SEL selector : {@selector(URLs), @selector(URL)}) {
-    Method method = class_getInstanceMethod(object_getClass(panel), selector);
-    if (!method || [patched containsObject:[NSValue valueWithPointer:method]]) continue;
-    [patched addObject:[NSValue valueWithPointer:method]];
-    auto original = (id (*)(id, SEL))method_getImplementation(method);
-    const bool many = selector == @selector(URLs);
-    method_setImplementation(method, imp_implementationWithBlock(^id(id self_) {
-      NSArray<NSURL *> *urls = objc_getAssociatedObject(self_, kPicksKey);
-      if (urls) return many ? urls : urls.firstObject;
-      return original(self_, selector);
-    }));
-  }
+kept_panels::Desk PanelDesk() {
+  return {
+      ^{ return bool([SharedEngine().keepAliveState containsString:@"trying_to_quit=1"]); },
+      ^(NSWindow *window) {
+        for (ArdiaCoreWindow *core in [Windows() liveObjects])
+          if (core.window == window && !core.internal && core.activeProfile)
+            return kept_panels::Session{ProfileIdent(core.activeProfile), bool(core.activeProfile.offTheRecord)};
+        return kept_panels::Session{};
+      },
+  };
 }
 
 bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
@@ -3646,7 +3632,7 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   for (NSString *path in paths) [picks addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
   NSLog(@"[ardia-engine] save panel answered for the ardia command: %@",
         picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
-  if (picks.count) ReturnPicks(panel, picks);
+  if (picks.count) kept_panels::ReturnPicks(panel, picks);
   *response = picks.count ? NSModalResponseOK : NSModalResponseCancel;
   return true;
 }
@@ -3657,7 +3643,8 @@ void Hook(Class cls) {
     auto original = (void (*)(id, SEL, NSWindow *, void (^)(NSModalResponse)))method_getImplementation(method);
     IMP replacement = imp_implementationWithBlock(^(NSSavePanel *panel, NSWindow *window, void (^handler)(NSModalResponse)) {
       NSModalResponse response = NSModalResponseCancel;
-      if (!Answered(panel, window, &response)) return original(panel, sheet, window, handler);
+      if (!Answered(panel, window, &response))
+        return kept_panels::Begin(panel, window, handler, PanelDesk(), ^(kept_panels::Finish finish) { original(panel, sheet, window, finish); });
       if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(response); });
     });
     if (!class_addMethod(cls, sheet, replacement, method_getTypeEncoding(method))) method_setImplementation(method, replacement);

@@ -131,6 +131,66 @@ pub struct PresentationHealth {
     pub display_link_attached: bool,
     pub drawables_parked: bool,
     pub pending_presents: u32,
+    pub renderer: Option<RendererHealth>,
+}
+
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RendererHealth {
+    pub presentation: &'static str,
+    pub gesture_mode: bool,
+    pub pending_material_motion: bool,
+    pub presents_with_transaction: bool,
+    pub uses_chrome_surfaces: bool,
+    pub chrome_surfaces_bound: bool,
+    pub observing_commit: bool,
+    pub unpresented_frames: u32,
+    pub unavailable_drawables: u64,
+    pub deferred_presents_pending: u32,
+    pub deferred_presents_presented: u64,
+    pub deferred_presents_superseded: u64,
+    pub link_frames_deferred: u64,
+    pub composited_frames: u64,
+    pub composited_live: u32,
+    pub composited_placed: u32,
+    pub stall_recoveries: u64,
+    pub stalled_with: StallFlags,
+}
+
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StallFlags(pub u16);
+
+#[allow(missing_docs)]
+impl StallFlags {
+    pub const NAMES: [&'static str; 10] = [
+        "display_link_attached",
+        "display_link_paused",
+        "frame_demand_pending",
+        "gesture_mode",
+        "pending_material_motion",
+        "presents_with_transaction",
+        "uses_chrome_surfaces",
+        "chrome_surfaces_bound",
+        "observing_commit",
+        "deferred_presents_pending",
+    ];
+
+    pub fn from_set(set: [bool; 10]) -> Self {
+        Self(
+            set.iter()
+                .enumerate()
+                .fold(0, |bits, (index, on)| bits | (u16::from(*on) << index)),
+        )
+    }
+
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMES
+            .into_iter()
+            .enumerate()
+            .filter(move |(index, _)| self.0 & (1 << index) != 0)
+            .map(|(_, name)| name)
+    }
 }
 
 /// A change to the connected displays, reported through
@@ -861,6 +921,13 @@ impl Debug for DisplayId {
     }
 }
 
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMoveRequest {
+    OnPress,
+    Held,
+}
+
 /// Which part of the window to resize
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeEdge {
@@ -1569,6 +1636,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     #[allow(missing_docs)]
+    fn supports_native_view_warp(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_native_view_warp(&self, _id: crate::NativeViewId, _warp: Option<crate::NativeViewWarp>) {
+    }
+    #[allow(missing_docs)]
     fn set_foreign_window_shades(&self, _shades: &[crate::ForeignWindowShade]) {}
     #[allow(missing_docs)]
     fn wake_native_view_behind(
@@ -1593,7 +1667,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draw_first_frame(&self, _scene: &Scene) -> bool {
         false
     }
-    fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) -> bool {
         crate::fast::composition::draw_uncomposed(self, scene)
     }
     fn enable_window_composition(&self) -> Result<()> {
@@ -1685,7 +1759,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn request_decorations(&self, _decorations: WindowDecorations) {}
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn start_window_move(&self) {}
-    fn pointer_after_release(&self) -> Option<oneshot::Receiver<Option<PointerTarget>>> {
+    #[allow(missing_docs)]
+    fn recover_frame_source(&self) -> bool {
+        false
+    }
+    fn start_held_window_move(&self) {
+        self.start_window_move()
+    }
+    fn start_tab_drag(&self) -> Option<oneshot::Receiver<Option<PointerTarget>>> {
         None
     }
     fn can_start_external_drag(&self) -> bool {
@@ -2529,6 +2610,7 @@ impl PlatformInputHandler {
             .update(|window, cx| {
                 self.handler
                     .replace_text_in_range(replacement_range, text, window, cx);
+                window.recover_stalled_frames(cx);
             })
             .ok();
     }
@@ -2547,7 +2629,8 @@ impl PlatformInputHandler {
                     new_selected_range,
                     window,
                     cx,
-                )
+                );
+                window.recover_stalled_frames(cx);
             })
             .ok();
     }
@@ -2555,13 +2638,19 @@ impl PlatformInputHandler {
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn unmark_text(&mut self) {
         self.cx
-            .update(|window, cx| self.handler.unmark_text(window, cx))
+            .update(|window, cx| {
+                self.handler.unmark_text(window, cx);
+                window.recover_stalled_frames(cx);
+            })
             .ok();
     }
 
     pub fn paste(&mut self, item: ClipboardItem) {
         self.cx
-            .update(|window, cx| self.handler.paste(item, window, cx))
+            .update(|window, cx| {
+                self.handler.paste(item, window, cx);
+                window.recover_stalled_frames(cx);
+            })
             .ok();
     }
 

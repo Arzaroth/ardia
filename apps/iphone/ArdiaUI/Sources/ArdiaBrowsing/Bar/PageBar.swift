@@ -47,6 +47,7 @@ struct PageBar: View {
   @Environment(\.searchMorphNamespace) private var morph
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.glassClarity) private var clarity
+  @Environment(\.deckTransition) private var deckTransition
   @State private var labelWidth: CGFloat = 100
   @State private var labelSlot: CGFloat = 200
 
@@ -85,7 +86,12 @@ struct PageBar: View {
   private var anchorTint: RGBA? { incognito ? nil : tint }
 
   private var glass: Glass {
-    GlassTokens.glass(clarity: clarity, interactive: true, tint: tint, incognito: incognito)
+    GlassTokens.glass(clarity: clarity, interactive: !isDeckMoving, tint: tint, incognito: incognito)
+  }
+
+  private var isDeckMoving: Bool {
+    guard let phase = deckTransition?.phase else { return false }
+    return phase != .idle
   }
 
   private var row: some View {
@@ -308,7 +314,7 @@ struct PageBar: View {
         .padding(.trailing, BarLabel.spacing)
         .accessibilityHidden(true)
     } else if !incognito {
-      Favicon(image: nil, pageURL: page.url?.absoluteString, size: size)
+      Favicon(image: nil, pageURL: page.url?.absoluteString, isPrivate: incognito, size: size)
         .frame(width: size * siteIcon, alignment: .leading)
         .opacity(siteIcon)
         .padding(.trailing, BarLabel.spacing * siteIcon)
@@ -402,7 +408,7 @@ private struct PullSearchGhost: View {
     HStack(spacing: Spacing.tight) {
       Image(systemName: "magnifyingglass")
         .font(.system(size: BarGlyph.deckSearch, weight: .medium))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.primary)
       Text(String(localized: "Search Tabs"))
         .font(.callout)
         .foregroundStyle(Color(uiColor: .placeholderText))

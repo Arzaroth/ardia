@@ -6,7 +6,7 @@ The native app uses Compose, WebView and the Rust mobile core. The default build
 ## Build
 
 From the repository root, run `cd apps/android`, then
-`./gradlew :app:assembleDebug :app:testDebugUnitTest :ardia-mobile:testDebugUnitTest`.
+`./gradlew :app:assembleDebug :app:testDebugUnitTest :engine:testDebugUnitTest :design:testDebugUnitTest :ardia-mobile:testDebugUnitTest`.
 Use `-Pardia.core.abis=arm64-v8a` for a phone or `-Pardia.core.abis=x86_64` for an Intel emulator.
 `-PardiaBuildRoot=<absolute-directory>` redirects Gradle output.
 
@@ -14,6 +14,16 @@ The engine and app share Kotlin sources, the design module (`ardia-design`), the
 resources (`res-launcher`, `res-system`, `res-shortcuts`) and the development key from `packages/phone/android`.
 The seeded Material palettes come from `packages/phone/src/materialSchemes.ts`. The build reads nothing from
 `apps/phone`.
+
+## Shared tests
+
+Tests of Kotlin shared from `packages/phone/android` stay in `packages/phone/android/src/test`.
+`packages/phone/android/test-modules.json` says which module compiles each one: `app`, `engine`, or `uncompiled` when no
+module compiles its subject. A test goes with the module that lists its subject. `engineSupport` names main sources only
+the engine's tests need. Run one class with `./gradlew :engine:testDebugUnitTest --tests '*LoginStoreTest'`.
+`scripts/ci/mobile-tests-run.test.mjs` fails when CI runs a Kotlin or Swift test file nowhere, and `boundaries.test.mjs`
+fails when a boundary row cites a test CI doesn't run. Robolectric uses the Android images named in
+`apps/android/build.gradle.kts`, so a new `@Config(sdk = ...)` level needs its image added there.
 
 ## Test an upgrade
 
@@ -58,6 +68,11 @@ These count migration outcomes and retries, so they do not measure unique phones
   ABI when building. The APK includes the engine and its third-party notices.
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
+
+## Tabs in use
+
+A page counts as using the camera or microphone from the moment it is allowed to until its document ends, even
+after a call is over, because WebView doesn't report when a page stops capturing (`PagesInUse`, #13855).
 
 ## System entry points
 

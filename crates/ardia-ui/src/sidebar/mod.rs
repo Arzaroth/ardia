@@ -742,9 +742,8 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
             div()
                 .ml(px(FIELD_CONTROL_INSET))
                 .relative()
-                .child(crate::window::hover_hold::site_button_probe(
+                .child(crate::window::hover_hold::sidebar_site_button_probe(
                     c.window.id.as_str().to_owned(),
-                    true,
                 ))
                 .child(field_control(
                     c,
@@ -826,9 +825,8 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
             div()
                 .flex_none()
                 .relative()
-                .child(crate::window::hover_hold::site_button_probe(
+                .child(crate::window::hover_hold::sidebar_site_button_probe(
                     c.window.id.as_str().to_owned(),
-                    true,
                 ))
                 .child(field_control(
                     c,
@@ -2143,7 +2141,7 @@ pub fn floating_sidebar(
     painted_backdrop: Option<crate::window::backdrop_fallback::PanelFallback>,
 ) -> AnyElement {
     drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
-    let radius = c.layout.sidebar_peek_radius();
+    let radius = c.layout.frame.radius;
     let emit = c.emit.clone();
     let fades = !c.layout.sidebar_shows_address();
     let shown = c.layout.peek_shown();

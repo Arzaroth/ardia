@@ -6,6 +6,9 @@ use objc2_foundation::{NSHTTPURLResponse, NSURLResponse};
 use std::path::PathBuf;
 use std::sync::{Mutex as SafetyMutex, OnceLock as SafetyOnce};
 
+#[path = "page_safety/examined.rs"]
+mod examined;
+
 use crate::page_events::PageEvent;
 use crate::page_text::{self as text, Interstitial};
 use crate::{certs, downloads};
@@ -317,6 +320,7 @@ struct Safety {
     history_generation: u64,
     strict_url: Option<String>,
     strict_loading: bool,
+    restricted_port_page: Option<String>,
 }
 
 type ExternalGrant = (String, String, String);
@@ -542,22 +546,22 @@ fn answer_parked_challenges() {
     }
 }
 
-fn check_challenge_off_main(
+fn check_challenge_off_main<T: Send + 'static>(
     answer: ChallengeAnswer,
     trust: HeldTrust,
-    evaluate: impl FnOnce(&HeldTrust) -> Vec<String> + Send + 'static,
-    allows: impl FnOnce(&[String]) -> bool + Send + 'static,
+    examine: impl FnOnce(&HeldTrust) -> T + Send + 'static,
+    allows: impl FnOnce(&T) -> bool + Send + 'static,
     spawn: impl FnOnce(MainJob) -> std::io::Result<()>,
     post: impl FnOnce(MainJob) + Send + 'static,
 ) {
     let id = park_challenge(answer);
     let work: MainJob = Box::new(move || {
-        let errors = evaluate(&trust);
+        let examined = examine(&trust);
         post(Box::new(move || {
             let Some(answer) = take_challenge(id) else {
                 return;
             };
-            if allows(&errors) {
+            if allows(&examined) {
                 answer.give(Some(trust));
             } else {
                 answer.give(None);
@@ -2101,14 +2105,15 @@ fn answer_challenge(
         store,
         private,
         host,
-        print,
     } = check;
     let carried = crate::counted::carried();
     check_challenge_off_main(
         answer,
         trust,
-        |trust| security::evaluate(trust.address()),
-        move |errors| !errors.is_empty() && certs::allows(&store, private, &host, &print, errors),
+        |trust| examined::Examined::of(trust.address()),
+        move |examined| {
+            examined.allowed(|print, errors| certs::allows(&store, private, &host, print, errors))
+        },
         |work| {
             std::thread::Builder::new()
                 .name("ardia-webkit-trust".into())
@@ -2127,7 +2132,6 @@ struct ExceptionCheck {
     store: String,
     private: bool,
     host: String,
-    print: String,
 }
 
 unsafe fn exception_check(
@@ -2149,7 +2153,6 @@ unsafe fn exception_check(
         let host: Retained<NSString> = msg_send![&*space, host];
         let host = host.to_string();
         let (store, private) = store_key(delegate);
-        let print = security::fingerprint(trust as usize)?;
         if !certs::has_exception(&store, private, &host) {
             return None;
         }
@@ -2158,7 +2161,6 @@ unsafe fn exception_check(
             store,
             private,
             host,
-            print,
         })
     }
 }
@@ -4599,7 +4601,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["expired".into()],
+            |_| vec!["expired".to_owned()],
             |_| true,
             |work| {
                 drop(work);
@@ -4618,7 +4620,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["expired".into()],
+            |_| vec!["expired".to_owned()],
             |_| true,
             inline,
             drop,
@@ -4647,7 +4649,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["self-signed".into()],
+            |_| vec!["self-signed".to_owned()],
             move |errors| {
                 seen.fetch_add(errors.len(), Ordering::SeqCst);
                 true
@@ -4669,7 +4671,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| Vec::new(),
+            |_| Vec::<String>::new(),
             |errors| !errors.is_empty(),
             inline,
             |job: MainJob| job(),

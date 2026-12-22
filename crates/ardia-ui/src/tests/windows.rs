@@ -595,7 +595,9 @@ fn settings_panes_controls_popups_and_history_work_end_to_end(cx: &mut TestAppCo
     s.reveal("appearance.theme");
     s.click("card:appearance.theme:dark");
     assert_eq!(s.cfg().appearance, Appearance::Dark);
-    s.clicks(&["settings-pane:Profiles", "preset:green"]);
+    s.click("settings-pane:Profiles");
+    s.reveal("profiles.themeColor");
+    s.click("preset:green");
     assert_eq!(s.first_profile().color.preset(), ProfileColor::Green);
 
     let mut s = Win::settings(cx);
@@ -1396,6 +1398,14 @@ fn settings_search_finds_commands_and_counts_usage(cx: &mut TestAppContext) {
 #[cfg(target_os = "macos")]
 fn mac_settings_search_filters_shortcuts_lists_app_menu_and_reveals_rows(cx: &mut TestAppContext) {
     let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+    s.click("settings-search");
+    assert!(s.update(|v, window, cx| v.search.read(cx).is_focused(window)));
+    s.click("shortcuts-key-search");
+    assert!(s.read(|v| v.key_searching));
+    assert!(!s.update(|v, window, cx| v.search.read(cx).is_focused(window)));
+    s.keys("alt-l");
+    assert!(s.read(|v| !v.key_searching && v.shortcut_query == "⌥L"));
+    assert!(s.update(|v, _, cx| v.search_text(cx).is_empty()));
     s.click("shortcuts-key-search");
     assert!(s.read(|v| v.key_searching));
     s.keys("cmd-t");
@@ -1448,9 +1458,7 @@ fn settings_no_results_wraps_inside_the_search_column(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn little_ardia_offers_keep_window_on_top_where_the_desktop_has_no_menu_bar(
-    cx: &mut TestAppContext,
-) {
+fn little_ardia_offers_keep_window_on_top_where_the_desktop_supports_it(cx: &mut TestAppContext) {
     let (mut w, little) = open_little(cx, |_| {});
     let offered = crate::window::offers_keep_on_top_button_on(Platform::current(), false);
     assert_eq!(w.has("little-keep-on-top"), offered);
@@ -2353,6 +2361,11 @@ fn onboarding_texture_menu(cx: &mut TestAppContext) -> Win<'_, OnboardingWindowV
         cx.notify();
     });
     o.settle();
+    super::settings_profiles::open_color_controls(&mut VisualTestContext::from_window(
+        o.handle.into(),
+        o.cx,
+    ));
+    o.click("theme-finish");
     o
 }
 
@@ -2419,6 +2432,12 @@ fn fitted_popup_arc_space_names_are_verbatim(cx: &mut TestAppContext) {
             from_sync: false,
         });
         s.update(|_, w, _| w.activate_a11y_for_tests());
+        s.reveal("profiles.themeColor");
+        super::settings_profiles::open_color_controls(&mut VisualTestContext::from_window(
+            s.handle.into(),
+            s.cx,
+        ));
+        s.click("theme-profile");
         s.click("theme-import-arc");
         assert!(s.has("menu-item:space"));
         let menu_label = |s: &mut Win<'_, SettingsWindowView>| {

@@ -477,6 +477,22 @@ impl AppCoordinator {
         reply
     }
 
+    fn add_extension_from_link(&self, profile: &ProfileId, link: &str) -> CallReply {
+        let (answer, reply) = oneshot::channel();
+        let result = match ardia_state::extension_rules::web_store_extension_id(link) {
+            None => Err(ardia_state::extension_rules::NOT_A_STORE_LINK.to_owned()),
+            Some(id) => {
+                self.open_in_extension_profile(
+                    profile,
+                    &[ardia_state::extension_rules::web_store_detail_url(&id)],
+                );
+                Ok(json!({ "opened": id }))
+            }
+        };
+        let _ = answer.send(result);
+        reply
+    }
+
     fn choose_unpacked_extension(&self) -> CallReply {
         let chosen = self.choose_path(crate::path_picker::PathRequest::OpenFolder);
         let (answer, reply) = oneshot::channel();
@@ -614,6 +630,9 @@ impl AppCoordinator {
                 text,
             } => {
                 return self.save_user_filters_for_settings(profile, expected, text);
+            }
+            SettingsCall::AddExtensionFromLink(profile, link) => {
+                return self.add_extension_from_link(profile, link);
             }
             SettingsCall::ChooseUnpackedExtension(_) => {
                 return self.choose_unpacked_extension();
@@ -835,6 +854,7 @@ impl AppCoordinator {
                 | SettingsCall::RestoreHiddenElements { .. }
                 | SettingsCall::ReadUserFilters(_)
                 | SettingsCall::SaveUserFilters { .. }
+                | SettingsCall::AddExtensionFromLink(..)
                 | SettingsCall::ChooseUnpackedExtension(_) => Err("unreachable".to_owned()),
             };
             if let Some(me) = me.upgrade() {

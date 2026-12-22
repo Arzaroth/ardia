@@ -40,6 +40,10 @@ mod catalog;
 mod delivery;
 #[path = "manager_entry.rs"]
 mod entry;
+#[path = "manager_removal.rs"]
+mod removal;
+#[path = "manager_shown.rs"]
+mod shown;
 #[path = "manager_updates.rs"]
 mod updates;
 #[path = "manager_upgrade.rs"]
@@ -102,6 +106,7 @@ pub struct Manager {
     book: Mutex<GrantBook>,
     plugins: Mutex<BTreeMap<String, Entry>>,
     lifecycle: Mutex<()>,
+    launch: safe::LaunchGate,
     stopped: AtomicBool,
     pending_work: AtomicUsize,
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
@@ -120,6 +125,7 @@ pub struct Manager {
     official_installs: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     official_transport: Mutex<Option<Arc<dyn crate::plugins::official::Download>>>,
     intact_cache: Mutex<BTreeMap<String, IntactCacheEntry>>,
+    shown: shown::Shown,
     #[cfg(test)]
     tree_hashes_before: AtomicUsize,
     #[cfg(test)]
@@ -163,11 +169,10 @@ impl Manager {
             &config.data_dir,
             config.persist_grants,
         ));
+        let (shown, asked) = shown::Shown::new(super::official::read_receipts(&config.data_dir));
         #[cfg(test)]
-        let tree_hashes_before = crate::plugins::official::tree_hashes_beneath(
-            &discovery::roots(&config.data_dir, &config.config_dir)[1].0,
-        );
-        Arc::new(Manager {
+        let tree_hashes_before = crate::plugins::official::tree_hashes_so_far();
+        let manager = Arc::new(Manager {
             config,
             env,
             ui,
@@ -176,6 +181,7 @@ impl Manager {
             book: Mutex::new(book),
             plugins: Mutex::new(BTreeMap::new()),
             lifecycle: Mutex::new(()),
+            launch: safe::LaunchGate::default(),
             stopped: AtomicBool::new(false),
             pending_work: AtomicUsize::new(0),
             folder_watch: Mutex::new(None),
@@ -196,11 +202,14 @@ impl Manager {
             official_installs: Mutex::new(BTreeMap::new()),
             official_transport: Mutex::new(official_transport),
             intact_cache: Mutex::new(BTreeMap::new()),
+            shown,
             #[cfg(test)]
             tree_hashes_before: AtomicUsize::new(tree_hashes_before),
             #[cfg(test)]
             hashes_during_discovery: AtomicUsize::new(0),
-        })
+        });
+        manager.look_when_asked(asked);
+        manager
     }
 
     #[cfg(test)]
@@ -237,6 +246,10 @@ impl Manager {
     }
 
     pub fn start(self: &Arc<Self>) {
+        {
+            let _serial = self.lifecycle.lock();
+            super::official::interrupted::repair(&self.config.data_dir, &self.official_root());
+        }
         let started = Instant::now();
         self.start_journal_watch();
         self.discover();
@@ -253,12 +266,6 @@ impl Manager {
                     .is_some_and(|effective| effective.enabled)
             })
             .collect();
-        let launching = if self.refuses_in_safe_mode() {
-            BTreeSet::new()
-        } else {
-            keep.clone()
-        };
-        self.warm_intact_cache_except(&launching);
         self.pillar_shared.reconcile_orphans(keep);
         self.pillar_shared.set_safe(self.refuses_in_safe_mode());
         self.reconcile_programs_at_start();
@@ -275,9 +282,9 @@ impl Manager {
                 log::warn!(target: "ardia_app::plugins::v3", "{id} didn't start: {problem}");
             }
         }
+        self.look_at_officials();
         self.watch_folders();
         self.start_hot_reload();
-        self.warm_intact_cache();
         self.env.changed();
         self.update_plugins_for_browser(crate::cli::app_version());
     }
@@ -503,7 +510,7 @@ impl Manager {
         if self.refuses_in_safe_mode() {
             return Err(super::safe_mode::SAFE_MODE_ON.into());
         }
-        if self.is_running(id) {
+        if self.is_running(id) || self.launch.waiting() {
             return Ok(());
         }
         let started = Instant::now();

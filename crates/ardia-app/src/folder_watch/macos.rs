@@ -499,7 +499,7 @@ impl FolderWatcher {
         release
     }
 
-    pub(super) fn on_its_queue(&self, job: impl FnOnce() + Send + 'static) {
+    pub(crate) fn on_its_queue(&self, job: impl FnOnce() + Send + 'static) {
         self.post(false, move |_| job());
     }
 
@@ -537,5 +537,9 @@ impl FolderWatcher {
     pub(super) fn live_streams(&self) -> Arc<std::sync::atomic::AtomicUsize> {
         let inner = unsafe { &*self.inner };
         Arc::clone(&inner.state.lock().streams)
+    }
+
+    pub(super) fn detach_stream(&self) {
+        self.post(true, |info| stop_stream(&mut info.inner().state.lock()));
     }
 }

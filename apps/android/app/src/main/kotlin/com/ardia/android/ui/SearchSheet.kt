@@ -81,6 +81,7 @@ import com.ardia.android.browse.Browser
 import com.ardia.android.browse.SearchSession
 import com.ardia.android.reading.BrowseForMeRow
 import com.ardia.android.theme.MaterialType
+import com.ardia.browser.SystemTrust
 import com.ardia.design.ArdiaIconButton
 import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
@@ -102,11 +103,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-private val suggestClient by lazy { OkHttpClient.Builder().callTimeout(3, TimeUnit.SECONDS).build() }
+internal data class SearchRows<T>(val query: String, val local: List<T>, val merged: List<T>? = null) {
+    fun shown(text: String, incognito: Boolean): List<T> = when {
+        query != text -> emptyList()
+        incognito -> local
+        else -> merged ?: local
+    }
+}
+
+private val suggestClient by lazy { SystemTrust.client().callTimeout(3, TimeUnit.SECONDS).build() }
 
 private suspend fun remoteSuggestions(browser: Browser, query: String): RemoteSuggestions {
     val empty = RemoteSuggestions(queries = emptyList(), sites = emptyList())
@@ -115,12 +123,15 @@ private suspend fun remoteSuggestions(browser: Browser, query: String): RemoteSu
         val url = browser.store.omnibox.remoteRequest(query) ?: return@withContext empty
         runCatching {
             suggestClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                browser.store.omnibox.remoteAnswered(url, response.code.toUShort())
                 if (!response.isSuccessful) return@use empty
                 browser.store.omnibox.parseRemote(response.body?.bytes() ?: ByteArray(0))
             }
         }.getOrDefault(empty)
     }
 }
+
+private const val REMOTE_SUGGESTION_PAUSE_MS = 160L
 
 @Composable
 fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<Float, *>, onVoiceSearch: () -> Unit = {}) {
@@ -152,8 +163,8 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
     var completion by remember(session.serial) { mutableStateOf("") }
     var preventInline by remember(session.serial) { mutableStateOf(false) }
     var field by remember(session.serial) { mutableStateOf(TextFieldValue(session.text, TextRange(0, session.text.length))) }
-    var rows by remember(session.serial) { mutableStateOf<List<Suggestion>>(emptyList()) }
-    var warmedFor by remember(session.serial) { mutableStateOf<String?>(null) }
+    var results by remember(session.serial) { mutableStateOf<SearchRows<Suggestion>?>(null) }
+    val rows = results?.shown(typed, incognito).orEmpty()
     var searchScope by remember(session.serial) { mutableStateOf<SearchScopeInfo?>(null) }
     var offered by remember(session.serial) { mutableStateOf<SearchScopeInfo?>(null) }
     var closing by remember(session.serial) { mutableStateOf(false) }
@@ -184,14 +195,12 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
     }
     fun warm(query: String) {
         if (query.isBlank()) {
-            rows = emptyList()
+            results = null
             offered = null
-            warmedFor = query
             return
         }
         val local = runCatching { browser.store.omnibox.suggestWarm(query, options(browser, selected?.id, selected?.url, preventInline, noRemote)) }.getOrNull() ?: return
-        warmedFor = query
-        rows = local.items
+        results = SearchRows(query, local.items)
         showCompletion(query, local.completion)
     }
     fun enterScope(next: SearchScopeInfo) {
@@ -199,39 +208,39 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
         offered = null
         typed = ""
         completion = ""
-        rows = emptyList()
+        results = null
         field = TextFieldValue("")
     }
     fun leaveScope() {
         searchScope = null
         warm(typed)
     }
-    LaunchedEffect(typed, incognito, preventInline, searchScope) {
+    LaunchedEffect(session.serial, typed, incognito, preventInline, searchScope) {
         val query = typed
         if (searchScope != null) return@LaunchedEffect
         if (query.isBlank()) {
-            rows = emptyList()
+            results = null
             completion = ""
             offered = null
             return@LaunchedEffect
         }
         val token = CancelToken()
         try {
-            if (warmedFor != query) {
+            if (results?.query != query) {
                 val local = withContext(Dispatchers.Default) {
                     runCatching {
                         browser.store.omnibox.suggestWarm(query, options(browser, selected?.id, selected?.url, preventInline, noRemote))
                     }.getOrNull()
                 } ?: browser.store.suggest(query, options(browser, selected?.id, selected?.url, preventInline, noRemote), token)
-                warmedFor = query
-                rows = local.items
+                results = SearchRows(query, local.items)
                 showCompletion(query, local.completion)
             }
             if (!incognito) {
-                delay(40)
+                delay(REMOTE_SUGGESTION_PAUSE_MS)
                 val remote = remoteSuggestions(browser, query)
                 if (remote.queries.isNotEmpty() || remote.sites.isNotEmpty()) {
-                    rows = browser.store.suggest(query, options(browser, selected?.id, selected?.url, preventInline, remote), token).items
+                    val merged = browser.store.suggest(query, options(browser, selected?.id, selected?.url, preventInline, remote), token)
+                    results?.takeIf { it.query == query }?.let { results = it.copy(merged = merged.items) }
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -319,7 +328,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                     )
                 }
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp).padding(horizontal = Spacing.page),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 340.dp).padding(horizontal = Spacing.page),
                     verticalArrangement = Arrangement.spacedBy(Spacing.micro),
                 ) {
                     itemsIndexed(rows, key = { _, row -> row.rowKey() }) { index, row ->
@@ -418,7 +427,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                             offered = null
                             typed = ""
                             completion = ""
-                            rows = emptyList()
+                            results = null
                             field = TextFieldValue("")
                         }, width = 44.dp)
                     } else {

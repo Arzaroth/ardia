@@ -44,6 +44,7 @@ pub(crate) struct TestWindowState {
     reveals_native_views: bool,
     woken_native_views: Vec<(NativeViewId, NativeViewId)>,
     refuses_native_view_wakes: bool,
+    loses_draws: bool,
     native_view_placements_shown: Option<bool>,
     shades_foreign_windows: bool,
     hit_test_native_view_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>>,
@@ -65,6 +66,7 @@ pub(crate) struct TestWindowState {
     window_menu: Option<Point<Pixels>>,
     window_controls: crate::WindowControls,
     resize_edges: Vec<ResizeEdge>,
+    window_moves: Vec<crate::WindowMoveRequest>,
     maximized: bool,
     virtual_keyboard_dismissals: usize,
     moved_callback: Option<Box<dyn FnMut()>>,
@@ -76,6 +78,8 @@ pub(crate) struct TestWindowState {
     commit_draw_requests: usize,
     presents: usize,
     frame_scheduled: bool,
+    frame_source_recoveries: usize,
+    swallows_frame_requests: bool,
     frame_callback_pending: bool,
     input_handler: Option<PlatformInputHandler>,
     text_input_configurations: Vec<TextInputConfiguration>,
@@ -174,6 +178,7 @@ impl TestWindow {
             window_menu: None,
             window_controls: crate::WindowControls::default(),
             resize_edges: Vec::new(),
+            window_moves: Vec::new(),
             maximized: false,
             virtual_keyboard_dismissals: 0,
             moved_callback: None,
@@ -185,6 +190,7 @@ impl TestWindow {
             reveals_native_views: false,
             woken_native_views: Vec::new(),
             refuses_native_view_wakes: false,
+            loses_draws: false,
             native_view_placements_shown: None,
             shades_foreign_windows: true,
             hit_test_native_view_callback: None,
@@ -196,6 +202,8 @@ impl TestWindow {
             commit_draw_requests: 0,
             presents: 0,
             frame_scheduled: false,
+            frame_source_recoveries: 0,
+            swallows_frame_requests: false,
             frame_callback_pending: false,
             input_handler: None,
             text_input_configurations: Vec::new(),
@@ -268,6 +276,15 @@ impl TestWindow {
     }
 
     #[allow(missing_docs)]
+    pub fn set_loses_draws(&self, loses: bool) {
+        self.0.lock().loses_draws = loses;
+    }
+
+    pub(crate) fn loses_draws(&self) -> bool {
+        self.0.lock().loses_draws
+    }
+
+    #[allow(missing_docs)]
     pub fn set_refuses_native_view_wakes(&self, refuses: bool) {
         self.0.lock().refuses_native_view_wakes = refuses;
     }
@@ -287,6 +304,18 @@ impl TestWindow {
 
     pub fn frame_scheduled(&self) -> bool {
         self.0.lock().frame_scheduled
+    }
+
+    #[allow(missing_docs)]
+    pub fn frame_source_recoveries(&self) -> usize {
+        self.0.lock().frame_source_recoveries
+    }
+
+    #[allow(missing_docs)]
+    pub fn swallow_frame_requests(&self) {
+        let mut state = self.0.lock();
+        state.swallows_frame_requests = true;
+        state.frame_scheduled = false;
     }
 
     pub fn simulate_visibility_change(&self, visibility: WindowVisibility) {
@@ -367,6 +396,10 @@ impl TestWindow {
 
     pub fn take_resize_edges(&self) -> Vec<ResizeEdge> {
         std::mem::take(&mut self.0.lock().resize_edges)
+    }
+
+    pub fn take_window_moves(&self) -> Vec<crate::WindowMoveRequest> {
+        std::mem::take(&mut self.0.lock().window_moves)
     }
 
     pub fn virtual_keyboard_dismissals(&self) -> usize {
@@ -881,8 +914,23 @@ impl PlatformWindow for TestWindow {
         self.0.lock().input_latency_callback = callback;
     }
 
+    fn recover_frame_source(&self) -> bool {
+        let mut state = self.0.lock();
+        if state.visibility != WindowVisibility::Visible {
+            return false;
+        }
+        state.frame_source_recoveries += 1;
+        state.swallows_frame_requests = false;
+        state.skips_draws = false;
+        state.frame_scheduled = true;
+        true
+    }
+
     fn schedule_frame(&self) {
         let mut state = self.0.lock();
+        if state.swallows_frame_requests {
+            return;
+        }
         if !state.frame_callback_pending {
             state.frame_scheduled = true;
         }
@@ -890,6 +938,9 @@ impl PlatformWindow for TestWindow {
 
     fn draw_with_next_commit(&self) {
         let mut state = self.0.lock();
+        if state.swallows_frame_requests {
+            return;
+        }
         state.commit_draw_requests += 1;
         state.frame_scheduled = true;
     }
@@ -1105,7 +1156,19 @@ impl PlatformWindow for TestWindow {
         self.0.lock().window_controls
     }
 
-    fn start_window_move(&self) {}
+    fn start_window_move(&self) {
+        self.0
+            .lock()
+            .window_moves
+            .push(crate::WindowMoveRequest::OnPress);
+    }
+
+    fn start_held_window_move(&self) {
+        self.0
+            .lock()
+            .window_moves
+            .push(crate::WindowMoveRequest::Held);
+    }
 
     fn start_window_resize(&self, edge: ResizeEdge) {
         self.0.lock().resize_edges.push(edge);

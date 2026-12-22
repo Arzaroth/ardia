@@ -8,7 +8,7 @@ use ardia_theme::IconTheme;
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ImportProgress, SyncStatus};
 use gpui::AnyWindowHandle;
 
-use crate::maps::{BiMap, ProfileMap};
+use crate::maps::ProfileMap;
 use crate::prompts::PromptBook;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +28,16 @@ impl Default for Applied {
             pinned: false,
             asleep: false,
             contents_background: None,
+        }
+    }
+}
+
+impl Applied {
+    pub fn for_fresh_page(zoom: f64, kept: Applied) -> Self {
+        Self {
+            zoom,
+            asleep: kept.asleep,
+            ..Self::default()
         }
     }
 }
@@ -118,7 +128,6 @@ pub(crate) struct EngineTabState {
     pub devtools_tool: Option<ardia_ui::DevToolsTool>,
     pub new_tab: bool,
     pub theme_stale: bool,
-    pub focused_link_frame: Option<String>,
     pub home: super::TabHomeState,
     pub first_page: FirstPage,
 }
@@ -138,6 +147,7 @@ pub(crate) struct TabRuntime {
     pub action_states: Option<Arc<crate::extensions::TabActions>>,
     pub media_access: Option<ardia_engine::MediaAccess>,
     pub replace_note: Option<ardia_ui::host::ReplaceNote>,
+    pub find_field: crate::find_replace::FindField,
     link_peek: Option<std::time::Instant>,
 }
 
@@ -209,12 +219,43 @@ impl Bridge {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EscapeFacts {
+    pub popup_tab: Option<EngineTabId>,
+    pub has_gpui: bool,
+    pub chrome_recoverable: bool,
+    pub overlay_generation: Option<u64>,
+}
+
+impl Bridge {
+    pub(crate) fn mark_chrome_recoverable(&mut self, window: WindowId, recoverable: bool) {
+        if recoverable {
+            self.chrome_recoverable.insert(window.clone());
+        } else {
+            self.chrome_recoverable.remove(&window);
+        }
+        self.mirror_escape_facts(&window);
+    }
+
+    pub(crate) fn mirror_escape_facts(&self, window: &WindowId) {
+        let facts = EscapeFacts {
+            popup_tab: self.popups.get(window).map(|popup| popup.engine_tab),
+            has_gpui: self.gpui.contains_key(window),
+            chrome_recoverable: self.chrome_recoverable.contains(window),
+            overlay_generation: self.overlay_holds.current(window),
+        };
+        self.escape_facts.set(
+            window.clone(),
+            (facts != EscapeFacts::default()).then_some(facts),
+        );
+    }
+}
+
 #[derive(Default)]
 pub struct Bridge {
-    pub linux_page_holds: crate::linux_page_keys::PageHolds,
     pub path_pickers: crate::path_picker::PathPickers,
-    pub windows: BiMap<WindowId, EngineWindowId>,
-    pub tabs: BiMap<TabId, EngineTabId>,
+    pub windows: crate::maps::MirroredBiMap<WindowId, EngineWindowId>,
+    pub tabs: crate::maps::MirroredBiMap<TabId, EngineTabId>,
     pub tab_bindings: HashMap<TabId, TabBinding>,
     pub(crate) tab_runtime: HashMap<TabId, TabRuntime>,
     pub(crate) pending_openings:
@@ -242,9 +283,12 @@ pub struct Bridge {
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
     pub(crate) link_clicks: HashMap<EngineTabId, crate::link_clicks::LinkClick>,
     pub(crate) link_waits: HashSet<EngineTabId>,
+    pub(crate) little_downloads:
+        HashMap<EngineTabId, crate::counted::Counted<crate::little_downloads::LittleDownload>>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
+    pub(crate) pages_peeking_other_sites: Vec<EngineTabId>,
     pub(crate) search_settings_sent: Option<Arc<ardia_state::settings::Settings>>,
     pub(crate) adaptive_dark_sent: Option<crate::adaptive_dark::Plan>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
@@ -293,6 +337,7 @@ pub struct Bridge {
     pub(crate) history_loaded: HashMap<ProfileId, crate::history_sync::HistoryLoadState>,
     pub downloads_watched: HashSet<String>,
     pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
+    pub(crate) downloads_shown: HashSet<(String, bool)>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
@@ -305,6 +350,7 @@ pub struct Bridge {
     pub settings_data: crate::settings_data::SettingsData,
     pub settings_services: crate::settings_services::SettingsServices,
     pub program_control: crate::program_control::ProgramControlBook,
+    pub remote_control: crate::remote_control::RemoteControlBook,
     pub handoffs: crate::handoff::HandoffBook,
     pub cli_active_tab: crate::cli_active_tab::SentActive,
     pub prompts: PromptBook,
@@ -312,7 +358,10 @@ pub struct Bridge {
     pub site: crate::site::SiteBook,
     pub translate: crate::translate::TranslateBook,
     pub blocker: crate::content_blocker::BlockerBook,
-    pub closing_windows: HashMap<EngineWindowId, crate::counted::Token>,
+    pub closing_windows: crate::maps::SharedMap<EngineWindowId, crate::counted::Token>,
+    pub(crate) escape_facts: crate::maps::SharedMap<WindowId, EscapeFacts>,
+    pub(crate) focused_link_frames: crate::maps::SharedMap<TabId, String>,
+    pub(crate) extension_windows: crate::extension_windows::ExtensionWindows,
     pub closing_tabs: HashSet<EngineTabId>,
     pub reparenting_tabs: HashSet<EngineTabId>,
     pub leave_states: HashMap<EngineTabId, LeaveState>,
@@ -349,6 +398,10 @@ pub struct Bridge {
     pub import: Option<ImportProgress>,
     pub import_runs: u64,
     pub import_groups_made: usize,
+    pub import_tabs_lost: usize,
+    pub import_favorites_lost: usize,
+    #[cfg(test)]
+    pub import_batches_refused: usize,
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub import_browser_scans: u64,

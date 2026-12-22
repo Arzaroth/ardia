@@ -27,7 +27,7 @@ pub fn launch_config(args: impl IntoIterator<Item = OsString>) -> LaunchConfig {
     launch_config_with(args, &env, platform::ENGINE_READS_ENV_DATA_DIR)
 }
 
-fn launch_config_with(
+pub(crate) fn launch_config_with(
     args: impl IntoIterator<Item = OsString>,
     env: &dyn Fn(&str) -> Option<String>,
     engine_reads_env_data_dir: bool,
@@ -185,6 +185,17 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance:
     Ok(instance)
 }
 
+pub fn page_view_gone(view: ardia_engine::NativeViewHandle) {
+    let coordinator = HOSTED.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|hosted| hosted.coordinator.clone()))
+    });
+    if let Some(coordinator) = coordinator {
+        coordinator.forget_gone_view(view);
+    }
+}
+
 pub fn request_quit() {
     let engine = HOSTED.with(|slot| {
         slot.try_borrow()
@@ -202,17 +213,48 @@ pub fn request_quit() {
 }
 
 pub fn stop() -> bool {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     let Some(hosted) = HOSTED.with_borrow_mut(Option::take) else {
         return true;
     };
+    let_go(hosted)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LastSaves {
+    drained: bool,
+    settings_ended: bool,
+}
+
+fn save_profile_then_settings(
+    deadline: std::time::Instant,
+    drain: impl FnOnce() -> bool,
+    settings: impl FnOnce(std::time::Duration) -> bool,
+) -> LastSaves {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let drained = catch_unwind(AssertUnwindSafe(drain)).unwrap_or(false);
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let settings_ended = catch_unwind(AssertUnwindSafe(|| {
+        settings(crate::windows_updates::PREFS_FLUSH_AT_QUIT.min(left))
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("the app panicked while it saved the update settings");
+        false
+    });
+    LastSaves {
+        drained,
+        settings_ended,
+    }
+}
+
+fn let_go(hosted: Hosted) -> bool {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     let Hosted {
         instance,
         coordinator,
         app,
         kept,
     } = hosted;
-    let deadline = std::time::Instant::now() + QUIT_DRAIN.total;
+    let deadline = crate::boot::arm_shutdown_watchdog(QUIT_DRAIN);
     let channel = crate::updater::current_channel();
     if catch_unwind(AssertUnwindSafe(|| {
         let install = crate::windows_updates::install_at_quit(
@@ -229,19 +271,20 @@ pub fn stop() -> bool {
                 crate::windows_updates::session_ending,
             );
         }
-        crate::updater::flush_settings(
-            crate::windows_updates::PREFS_FLUSH_AT_QUIT
-                .min(deadline.saturating_duration_since(std::time::Instant::now())),
-        );
     }))
     .is_err()
     {
-        log::error!("the app panicked while it saved update settings or started the held update");
+        log::error!("the app panicked while it started the held update");
     }
-    let drained = catch_unwind(AssertUnwindSafe(|| {
-        drain_profile_writers_by(&coordinator, QUIT_DRAIN, deadline)
-    }))
-    .unwrap_or(false);
+    let LastSaves {
+        drained,
+        settings_ended,
+    } = save_profile_then_settings(
+        deadline,
+        || drain_profile_writers_by(&coordinator, QUIT_DRAIN, deadline),
+        crate::updater::flush_settings,
+    );
+    crate::boot::end_if_undrained(drained, crate::shutdown_watchdog::conclude);
     let instance = if drained {
         Some(instance)
     } else {
@@ -260,7 +303,8 @@ pub fn stop() -> bool {
         coordinator.detach_app_windows()
     });
     step("shut the coordinator down", &mut || {
-        coordinator.begin_shutdown();
+        coordinator.hold_for_quit();
+        coordinator.stop_extras();
     });
     let mut app = app;
     step("closed its windows", &mut || {
@@ -277,7 +321,14 @@ pub fn stop() -> bool {
         kept.clear();
         crate::profiling::stop();
     });
-    drop(instance);
+    if settings_ended && std::time::Instant::now() < deadline {
+        drop(instance);
+    } else {
+        log::warn!(
+            "the quit ran past its limit or a settings write may still run; the data folder stays locked until the process ends"
+        );
+        std::mem::forget(instance);
+    }
     log::info!("the engine is stopping: the app has let go of its windows and writers");
     drained
 }
@@ -285,6 +336,148 @@ pub fn stop() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const STUCK_STOP: &str = "ARDIA_HOSTED_STUCK_STOP_DIR";
+    const LETTING_GO: &str = "letting go";
+
+    #[test]
+    fn quitting_saves_the_session_before_it_waits_for_the_update_settings() {
+        use std::time::{Duration, Instant};
+        for (left, drained, settings_ended) in [
+            (Duration::from_secs(60), true, true),
+            (Duration::from_secs(60), true, false),
+            (Duration::ZERO, false, true),
+        ] {
+            let session_saved = std::cell::Cell::new(false);
+            let waited = std::cell::Cell::new(None);
+            let answer = save_profile_then_settings(
+                Instant::now() + left,
+                || {
+                    session_saved.set(true);
+                    drained
+                },
+                |at_most| {
+                    assert!(session_saved.get(), "the session comes first");
+                    waited.set(Some(at_most));
+                    settings_ended
+                },
+            );
+            assert_eq!(
+                answer,
+                LastSaves {
+                    drained,
+                    settings_ended
+                }
+            );
+            assert_eq!(
+                waited.get(),
+                Some(crate::windows_updates::PREFS_FLUSH_AT_QUIT.min(left))
+            );
+        }
+    }
+
+    #[test]
+    fn a_hosted_stop_whose_session_save_is_stuck_in_the_kernel() {
+        let Ok(dir) = std::env::var(STUCK_STOP) else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let (store, _) = ardia_state::BrowserStore::open(
+            ardia_state::DataDir::new(&dir),
+            ardia_state::persistence::session::LoadOptions::default(),
+        )
+        .unwrap();
+        let store = Arc::new(store);
+        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let coordinator =
+            AppCoordinator::new(store.clone(), engine, crate::CoordinatorConfig::default());
+        coordinator.start();
+        coordinator.pump();
+        let crate::instance::Claim::Ours(instance) = crate::instance::claim(&dir).unwrap() else {
+            panic!("the scratch folder was already locked");
+        };
+        let (reached, _resume) = ardia_state::persistence::pause_next_admitted_rename_in(&dir);
+        store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap();
+        std::thread::spawn(move || store.flush(std::time::Duration::from_secs(60)));
+        reached
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the session save reached its rename");
+        println!("{LETTING_GO}");
+        let drained = let_go(Hosted {
+            instance,
+            coordinator,
+            app: None,
+            kept: Vec::new(),
+        });
+        println!("let go, drained {drained}");
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn a_stuck_write_ends_a_linux_or_windows_quit_at_the_drain_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "hosted_desktop::tests::a_hosted_stop_whose_session_save_is_stuck_in_the_kernel",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(STUCK_STOP, dir.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let output = child.stdout.take().unwrap();
+        let (began, beginning) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(output)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if line.trim_end().ends_with(LETTING_GO) {
+                    let _ = began.send(std::time::Instant::now());
+                }
+            }
+        });
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= limit {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the stopped app was still running 40 s later");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let began = beginning
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("the child reached its stop");
+        let took = began.elapsed();
+        assert_eq!(
+            status.code(),
+            Some(crate::boot::DRAIN_TIMEOUT_EXIT),
+            "a stop whose writes never finished went on past its drain instead of ending the process"
+        );
+        assert!(
+            took >= QUIT_DRAIN
+                .total
+                .saturating_sub(std::time::Duration::from_millis(100))
+                && took <= QUIT_DRAIN.total + std::time::Duration::from_millis(1500),
+            "the stuck stop ended {took:?} after it began; its budget is {:?}",
+            QUIT_DRAIN.total
+        );
+    }
     use crate::windows_updates::{QuitInstall, install_at_quit, reopens_after};
 
     fn held_update_app() -> Arc<AppCoordinator> {

@@ -1,4 +1,4 @@
-use crate::window::swipe_overlay::{PageSwipe, SwipeHaptic, SwipeList};
+use crate::window::swipe_overlay::{DetentWeight, PageSwipe, SwipeHaptic, SwipeList};
 use std::sync::Arc;
 
 use ardia_engine::{
@@ -13,9 +13,11 @@ use gpui::{AnyWindowHandle, App, ExternalWindowHandle, Image, Window};
 pub use crate::onboarding::OnboardingRecord;
 use crate::pages::reader::ReaderStatus;
 pub use dispatched_new_tab::DispatchedNewTab;
+pub use extension_command::ExtensionCommand;
 pub use window_corner::WindowCorner;
 
 mod dispatched_new_tab;
+mod extension_command;
 mod window_corner;
 
 pub type PipTabs = smallvec::SmallVec<[TabId; 1]>;
@@ -99,46 +101,6 @@ pub enum ImportCommand {
         urls: Vec<String>,
     },
     NoteStorePagesOpened,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExtensionCommand {
-    ExecuteAction {
-        tab: TabId,
-        extension_id: String,
-    },
-    SetPinned {
-        window: WindowId,
-        extension_id: String,
-        pinned: bool,
-    },
-    ClosePopup(WindowId),
-    Remove {
-        window: WindowId,
-        extension_id: String,
-    },
-    Move {
-        window: WindowId,
-        extension_id: String,
-        to: usize,
-    },
-    ToggleSidePanel {
-        window: WindowId,
-        extension_id: String,
-    },
-    CloseSidePanel(WindowId),
-    ResolveInstall {
-        request_id: String,
-        accepted: bool,
-    },
-    SetPinDialog {
-        window: WindowId,
-        open: bool,
-    },
-    InstallCrx {
-        window: WindowId,
-        path: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,9 +222,16 @@ pub enum HostCommand {
     ToggleReader(TabId),
 }
 
-pub trait UiHost: Send + Sync + 'static {
+pub type ConditionalDispatch =
+    Box<dyn FnOnce(Action, Box<dyn FnOnce(&ardia_state::BrowserState) -> bool>) -> bool>;
+
+pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
+    fn conditional_dispatch(&self) -> ConditionalDispatch {
+        let store = Arc::clone(self.store());
+        Box::new(move |action, commits| matches!(store.dispatch_if(action, commits), Ok(Some(_))))
+    }
     fn dispatch_new_tab(
         &self,
         window: WindowId,
@@ -680,9 +649,9 @@ pub trait UiHost: Send + Sync + 'static {
     fn search_suggestions(
         &self,
         profile_id: ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
-        let _ = (profile_id, url);
+        let _ = (profile_id, request);
         let (answer, reply) = futures::channel::oneshot::channel();
         let _ = answer.send(None);
         reply
@@ -692,13 +661,13 @@ pub trait UiHost: Send + Sync + 'static {
         ardia_state::ntp_extras::NtpExtras::default()
     }
 
-    fn change_ntp_extras(&self, change: ardia_state::ntp_extras::NtpExtrasChange) {
-        let _ = change;
-    }
+    fn change_ntp_extras(&self, _change: ardia_state::ntp_extras::NtpExtrasChange) {}
 
     fn export_bookmarks(&self, window_id: WindowId, profile_id: ProfileId) {
         let _ = (window_id, profile_id);
     }
+
+    fn profile_data_stays(&self, profile: &ProfileId) -> futures::channel::oneshot::Receiver<bool>;
 
     fn confirm_attached(
         &self,
@@ -965,6 +934,8 @@ pub trait UiHost: Send + Sync + 'static {
     }
 
     fn swipe_haptic(&self, _haptic: SwipeHaptic) {}
+
+    fn detent_haptic(&self, _fallback: SwipeHaptic, _weight: DetentWeight) {}
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<Image>> {
         None

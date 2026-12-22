@@ -158,7 +158,16 @@ impl Tx<'_> {
         if let Some(opener) = opener {
             self.group_with_opener(&id, &opener, spec.background && !spec.opens_split);
         }
-        if adjacent.is_some() {
+        if let Some(group) = spec.group.filter(|g| self.s.groups.contains_key(g)) {
+            self.drop_into_group(group, vec![id.clone()])?;
+            if spec.index.is_some()
+                && let Some(w) = self.window_mut(window)
+            {
+                w.tab_ids.retain(|t| *t != id);
+                w.tab_ids.insert(index.min(w.tab_ids.len()), id.clone());
+            }
+            self.reorder_window(window);
+        } else if adjacent.is_some() {
             self.batch_tail = Some((id.clone(), index));
         } else {
             self.reorder_window(window);
@@ -193,14 +202,7 @@ impl Tx<'_> {
         let creates = background && self.s.settings.cmd_click_creates_tab_group;
         if self.s.in_pinned_container(opener.as_str()) {
             let gathered = self
-                .s
-                .groups
-                .values()
-                .find(|g| {
-                    g.pinned_opener_id.as_ref() == Some(opener)
-                        && g.profile_id == profile
-                        && !g.tab_ids.is_empty()
-                })
+                .gathered_group(opener, &tab.window_id, &profile)
                 .map(|g| g.id.clone());
             if let Some(group) = gathered {
                 self.join_group(&group, id);
@@ -382,13 +384,12 @@ impl Tx<'_> {
             self.sidebar_moves.insert(id.clone());
         }
         if from != *window {
-            self.settle_peeks(&HashSet::from([id.clone()]));
-            let gone = HashSet::from([id.clone()]);
-            let (mut carried, dissolved) = self.detach_from_splits(&gone);
-            if let Some(origin) = carried.shift_remove(id) {
-                self.restore_origin_pin(id, &origin);
+            if self.move_lone_pin(id, window, index)? {
+                return Ok(());
             }
-            self.restore_dissolved_origins(dissolved);
+            let gone = HashSet::from([id.clone()]);
+            self.settle_peeks(&gone);
+            self.leave_splits(id, &gone);
             let left = groups::leave_groups(&self.s.groups, &gone);
             self.set_groups(left);
             let source = self.require_window(&from)?;
@@ -792,9 +793,8 @@ impl Tx<'_> {
             if let Some(v) = update.can_go_forward {
                 live.can_go_forward = v;
             }
-            if let Some(v) = update.audible {
-                live.audible = v;
-            }
+            live.audible = update.audible.unwrap_or(live.audible);
+            live.in_use = update.in_use.unwrap_or(live.in_use);
             if let Some(v) = update.discarded {
                 live.discarded = v;
             }

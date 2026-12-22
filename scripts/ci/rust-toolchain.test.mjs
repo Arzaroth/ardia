@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const SCRIPT = join(REPO, ".github/actions/rust-env/toolchain.sh");
@@ -236,7 +238,7 @@ test("rust-env skips cache I/O only for a verifiable pin with every requested co
   const env = { COMPONENTS: "llvm-tools", TARGET: "aarch64-pc-windows-msvc" };
   const installed = { components: [`rustfmt-${HOST}`, "clippy", `llvm-tools-${HOST}`], targets: [env.TARGET, HOST] };
   const toml = PINNED_TOML + `targets = ["${HOST}"]\n`;
-  assert.deepEqual(keyOutputs(env, toml, installed), { enabled: "false" });
+  assert.deepEqual(keyOutputs(env, toml, installed), { enabled: "false", ready: "true" });
   assert.deepEqual(keyOutputs({ ...env, TOOLCHAIN: "1.100.0" }, null, installed), { enabled: "false" });
   for (const list of ["components", "targets"]) {
     for (const item of installed[list]) {
@@ -246,7 +248,13 @@ test("rust-env skips cache I/O only for a verifiable pin with every requested co
   }
   assert.equal(keyOutputs(env, toml).enabled, "true");
   assert.match(step(/- id: rustup-key\n/).text, /COMPONENTS: \$\{\{ inputs.components \}\}/);
-  assert.match(step(/- id: rustup-cache\n/).text, /if: steps\.rustup-key\.outputs\.enabled == 'true'/);
+  assert.equal(step(/- id: rustup-cache\n/).text.includes("if: steps.rustup-key.outputs.enabled == 'true'"), true);
+  assert.match(step(/name: Start the Rust toolchain install\n/).text, /if: inputs\.toolchain_started != 'true' && steps\.rustup-key\.outputs\.ready != 'true'/);
+  const joinStep = step(/name: Rust toolchain\n/).text;
+  assert.match(joinStep, /TOOLCHAIN_READY: \$\{\{ steps\.rustup-key\.outputs\.ready \}\}/);
+  assert.match(joinStep, /if \[ "\$\{TOOLCHAIN_READY:-\}" != true \]; then/);
+  assert.match(joinStep, /sleep 0\.2/);
+  assert.match(step(/name: Metal toolchain\n/).text, /sleep 0\.2/);
 });
 
 test("the toolchain cache key names the runner, the pinned channel and the target, and jobs that differ only in components share it", () => {
@@ -338,6 +346,34 @@ exit 42
   assert.equal(readFileSync(status, "utf8").trim(), "42");
   assert.match(readFileSync(join(dir, "rust-toolchain.log"), "utf8"), /worker released/);
   assert.match(wait.stdout, /worker released[\s\S]*install failed with exit code 42/);
+});
+
+test("rust-env skips waiting on a background worker when rustup-key already verified the toolchain", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "rust-ready-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeExecutable(join(bin, "rustc"), '#!/bin/bash\necho "rustc 1.100.0 (ready)"\n');
+  const ghPath = join(dir, "github-path");
+  writeFileSync(ghPath, "");
+  const wait = spawnSync("bash", ["--norc", "-c", runBlock(step(/name: Rust toolchain\n/).text)], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: 5000,
+    env: {
+      PATH: `${bin}:/usr/bin:/bin`,
+      HOME: dir,
+      RUNNER_OS: "macOS",
+      RUNNER_TEMP: dir,
+      GITHUB_PATH: ghPath,
+      TOOLCHAIN_READY: "true",
+      USE_LLD: "false",
+      USE_MOLD: "false",
+    },
+  });
+  assert.equal(wait.status, 0, wait.stderr);
+  assert.match(wait.stdout, /rustc 1\.100\.0 \(ready\)/);
+  assert.match(readFileSync(ghPath, "utf8"), new RegExp(`${dir.replace(/[.+^${}()|[\]\\]/g, "\\$&")}/\\.cargo/bin`));
 });
 
 test("rust-env restores the pinned nextest binary and only saves main push misses", () => {
@@ -532,8 +568,6 @@ test("GitHub-hosted main keys rotate at UTC window boundaries and default to dai
     assert.equal(action.runs.steps.find((step) => step.id === "key").env.CACHE_WINDOW_HOURS, "${{ inputs.cache_window_hours }}");
     const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
     const lint = jobs["macos-lint"].steps.find((step) => step.id === "env").with;
-    const macos = jobs.macos.steps.find((step) => step.id === "env").with;
-    assert.equal(macos.cache_window_hours, "2");
     writeFileSync(join(dir, "date"), `#!/bin/bash
 [ "$*" = "-u +%Y%m%d%H" ] || exit 2
 echo "$STAMP"
@@ -545,7 +579,7 @@ echo "$STAMP"
       const daily = "main-deadbeef-" + stamp.slice(0, 8);
       assert.equal(scope(stamp), daily);
       assert.equal(scope(stamp, lint.cache_window_hours, "github-hosted", lint.components), daily + "-" + bucket);
-      assert.equal(scope(stamp, macos.cache_window_hours, "self-hosted"), daily + "-" + bucket);
+      assert.equal(scope(stamp, "2", "self-hosted"), daily + "-" + bucket);
     }
     for (const environment of ["github-hosted", "self-hosted"]) {
       for (const invalid of ["0", "-1", "5", "25", "02", "1+1"]) {
@@ -588,7 +622,13 @@ test("rust-env rotates Blacksmith and GitHub-hosted Clippy main keys with the Ru
     }).main_scope);
     const windowedSelfHosted = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted", CACHE_WINDOW_HOURS: "2" });
     assert.match(windowedSelfHosted.main_scope, /^main-deadbeef-\d{8}-\d{2}$/, "explicit cache_window_hours throttles Blacksmith inside a git repo");
-    const first = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted" });
+    const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
+    const native = jobs.macos.steps.find((step) => step.id === "env").with;
+    const nativeScope = () => mainScopeOutputs(dir, {
+      RUNNER_ENVIRONMENT: "self-hosted", PREFIX: native.cache_prefix,
+      CACHE_WINDOW_HOURS: native.cache_window_hours ?? YAML.parse(ACTION).inputs.cache_window_hours.default,
+    });
+    const first = nativeScope();
     assert.deepEqual(clippyScopes(), [first.main_scope, first.main_scope]);
     assert.match(first.main_scope, /^main-deadbeef-[0-9a-f]{12}$/, "Blacksmith hashes git tree/blob OIDs into a 12-char hex suffix");
     const ghInRepo = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "github-hosted" });
@@ -597,19 +637,19 @@ test("rust-env rotates Blacksmith and GitHub-hosted Clippy main keys with the Ru
     writeFileSync(join(dir, "apps/site/index.html"), "v2\n");
     git("add", "apps/site/index.html");
     git("commit", "-qm", "site only");
-    const afterSite = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted" });
+    const afterSite = nativeScope();
     assert.equal(afterSite.main_scope, first.main_scope, "unrelated changes outside Rust workspace inputs keep the same scope");
 
     git("sparse-checkout", "init", "--cone");
     git("sparse-checkout", "set", "crates");
-    const sparse = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted" });
+    const sparse = nativeScope();
     assert.deepEqual(clippyScopes(), [first.main_scope, first.main_scope]);
     assert.equal(sparse.main_scope, first.main_scope, "sparse checkouts resolve the same HEAD:<path> OIDs");
 
     writeFileSync(join(dir, "crates/demo/lib.rs"), "pub fn b() {}\n");
     git("add", "crates/demo/lib.rs");
     git("commit", "-qm", "crate change");
-    const afterCrate = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted" });
+    const afterCrate = nativeScope();
     assert.match(afterCrate.main_scope, /^main-deadbeef-[0-9a-f]{12}$/);
     assert.deepEqual(clippyScopes(), [afterCrate.main_scope, afterCrate.main_scope]);
     assert.equal(YAML.parse(ACTION).runs.steps.find((step) => step.id === "key").env.COMPONENTS, "${{ inputs.components }}");
