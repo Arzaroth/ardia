@@ -17,7 +17,7 @@ address, so nothing can reach the real collector. It gets a local receiver inste
   --cases A,B    only these cases                     --no-install   skip apt
 
 Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page process), off (sharing off gives
-none), later (sharing turned on after the crash gives none for it), other (another data folder never sends it).
+none, and nothing but the anonymous daily count), later (sharing turned on after the crash gives none for it), other (another data folder never sends it).
 
 Prints a table and writes results.json with the checked fields only. Crash dumps, the user and the working folder are
 deleted at the end; installed packages stay. Exits 0 when all pass, 1 when one fails, 3 when a case could not be run.'
@@ -127,6 +127,21 @@ options = parser.parse_args()
 USER = pwd.getpwnam(options.account)
 BUILD_ID = re.compile(r"[0-9a-f]{40}")
 OFFSET = re.compile(r"0x[0-9a-f]{1,13}")
+OPEN_PAGE = """
+import json, socket, sys
+control = socket.socket(socket.AF_UNIX)
+control.settimeout(20)
+control.connect(sys.argv[1])
+replies = control.makefile()
+for number, (method, params) in enumerate([("hello", {"protocol": 4}), ("new_tab", {"url": sys.argv[2]})], 1):
+    control.sendall((json.dumps({"id": number, "method": method, "params": params}) + "\\n").encode())
+    while True:
+        reply = json.loads(replies.readline())
+        if reply.get("id") == number:
+            break
+    if reply.get("error"):
+        sys.exit(1)
+"""
 
 
 class Blocked(Exception):
@@ -209,16 +224,15 @@ def processes():
 
 
 class App:
-    def __init__(self, lab, folder, page=False):
+    def __init__(self, lab, folder):
         self.lab, self.folder = lab, folder
-        target = [f"http://127.0.0.1:{lab.receiver.port}/{lab.receiver.token}"] if page else []
         env = {
             "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": lab.home, "USER": options.account, "LOGNAME": options.account,
             "XDG_RUNTIME_DIR": f"{lab.home}/run", "XDG_CONFIG_HOME": f"{lab.home}/config", "XDG_DATA_HOME": f"{lab.home}/data",
             "XDG_CACHE_HOME": f"{lab.home}/cache", "XDG_SESSION_TYPE": "x11", "DISPLAY": lab.display, "ARDIA_BACKGROUND": "1",
             "ARDIA_DATA_DIR": folder, "ARDIA_TEST_TELEMETRY_ENDPOINT": f"http://127.0.0.1:{lab.receiver.port}/otel/v1/logs",
         }
-        command = ["dbus-run-session", "--", options.launcher, "--no-onboarding", "--ozone-platform=x11", *target]
+        command = ["dbus-run-session", "--", options.launcher, "--no-onboarding", "--ozone-platform=x11"]
         self.child = lab.spawn(command, env)
 
     def tree(self):
@@ -252,7 +266,7 @@ class App:
 class Lab:
     def __init__(self, name, number):
         self.home = os.path.join(options.home, f"{name}-{number}")
-        self.receiver, self.children, self.problems = Receiver(), [], []
+        self.receiver, self.children, self.problems, self.installs = Receiver(), [], [], []
         for part in ("", "run", "config", "data", "cache"):
             self.make(os.path.join(self.home, part))
         read, write = os.pipe()
@@ -286,8 +300,9 @@ class Lab:
         path = os.path.join(self.home, name)
         self.make(path)
         now = int(time.time() * 1000)
+        self.installs.append(str(uuid.uuid4()))
         self.write(f"{path}/telemetry.json", {
-            "version": 2, "sharing": sharing, "installId": str(uuid.uuid4()), "epoch": str(uuid.uuid4()) if sharing else None,
+            "version": 2, "sharing": sharing, "installId": self.installs[-1], "epoch": str(uuid.uuid4()) if sharing else None,
             "decidedAt": now - 60000, "askDoneAt": now - 60000, "crashCursor": now - 60000,
         })
         window = {"id": "w1", "profileId": "default", "incognito": False, "sidebarOpen": True, "frame": [80, 80, 1080, 720],
@@ -296,7 +311,7 @@ class Lab:
         self.write(f"{path}/session.json", {
             "version": 2, "profiles": {"default": {"id": "default", "name": "Personal", "color": "#007AFF", "icon": None, "createdAt": 1}},
             "profileOrder": ["default"], "windows": [window], "windowOrder": ["w1"], "focusedWindowId": "w1", **{key: [] for key in empty},
-            "settings": {"defaultProfileId": "default", "onboardingCompleted": True, "restoreSession": True, "warnBeforeQuitting": False,
+            "settings": {"defaultProfileId": "default", "onboardingCompleted": True, "cliControl": True, "restoreSession": True, "warnBeforeQuitting": False,
                          "warnBeforeClosingWindow": False, "warnBeforeClosingLastTab": False},
         })
         return path
@@ -321,9 +336,16 @@ class Lab:
 
     def start(self, path, page=False):
         seen = len(self.receiver.named("app_launched"))
-        app = App(self, path, page)
+        app = App(self, path)
         wait_for(lambda: len(self.receiver.named("app_launched")) > seen, options.patience, "the receiver didn't hear the app start")
         if page:
+            control = f"{path}/ArdiaControl.sock"
+            wait_for(lambda: os.path.exists(control), options.patience, "the control socket didn't appear")
+            address = f"http://127.0.0.1:{self.receiver.port}/{self.receiver.token}"
+            opened = subprocess.run(["python3", "-c", OPEN_PAGE, control, address], env={"PATH": "/usr/bin:/bin"}, cwd=self.home, timeout=60, check=False,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, user=USER.pw_uid, group=USER.pw_gid, extra_groups=[])
+            if opened.returncode:
+                raise Blocked("the app refused to open the test page")
             wait_for(lambda: self.receiver.pages and app.page_processes(), options.patience, "the test page didn't load")
         return app
 
@@ -420,7 +442,9 @@ def case_off(lab):
     lab.start_silent(path)
     lab.expect(0, "with sharing off")
     lab.local_launches(path)
-    lab.check(not lab.receiver.events, f"{len(lab.receiver.events)} events were sent with sharing off")
+    sent = sorted({str(event.get("event")) for event in lab.receiver.events} - {"daily_active"})
+    lab.check(not sent, f"sent with sharing off: {', '.join(sent)}")
+    lab.check(not any(install.encode() in body for install in lab.installs for body in lab.receiver.bodies), "the install ID was sent with sharing off")
 
 
 def case_later(lab):

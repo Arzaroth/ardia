@@ -10,7 +10,7 @@ const script = fileURLToPath(new URL("./crash-report-test.sh", import.meta.url))
 const linux = process.platform === "linux" && spawnSync("sudo", ["-n", "true"]).status === 0;
 
 const FAKE = String.raw`#!/usr/bin/env python3
-import glob, json, os, signal, subprocess, sys, time, urllib.request, uuid
+import glob, json, os, signal, socket, subprocess, sys, threading, time, urllib.request, uuid
 bug = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bug")).read()
 data = os.environ["ARDIA_DATA_DIR"]
 dumps = data + "/Chromium/Ardia Crash Reports"
@@ -32,14 +32,30 @@ if page:
 state = json.load(open(data + "/telemetry.json"))
 broken = bug == "breaks-after-a-quit" and glob.glob(dumps + "/*-quit.dmp")
 def send(event, **more):
-    if state["sharing"] or bug == "sends-when-off":
+    if state["sharing"] or bug == "sends-when-off" or event == "daily_active":
         attributes = [{"key": k, "value": {"stringValue": v}} for k, v in {"event": event, "uuid": str(uuid.uuid4()), **more}.items()]
         body = {"resourceLogs": [{"scopeLogs": [{"logRecords": [{"attributes": attributes}]}]}]}
         urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], json.dumps(body).encode()))
 os.makedirs(data + "/Telemetry/local", exist_ok=True)
 with open(data + "/Telemetry/local/today.jsonl", "a") as log:
     log.write(json.dumps({"at": 1, "sent": state["sharing"], "event": "app_launched"}, separators=(",", ":")) + "\n")
+def control(server):
+    while True:
+        client = server.accept()[0]
+        for line in client.makefile():
+            asked = json.loads(line)
+            if asked["method"] == "new_tab":
+                urllib.request.urlopen(asked["params"]["url"]).read()
+                subprocess.Popen([sys.executable, os.path.abspath(__file__), "--type=renderer"])
+            client.sendall((json.dumps({"id": asked["id"], "result": {}}) + "\n").encode())
+if os.path.exists(data + "/ArdiaControl.sock"):
+    os.unlink(data + "/ArdiaControl.sock")
+server = socket.socket(socket.AF_UNIX)
+server.bind(data + "/ArdiaControl.sock")
+server.listen()
+threading.Thread(target=control, args=(server,), daemon=True).start()
 send("app_launched")
+send("daily_active", distinct_id=state["installId"] if bug == "names-the-install-in-the-daily-count" else str(uuid.uuid4()))
 if broken:
     os._exit(1)
 folders = [dumps] if bug != "reads-other-folders" else glob.glob(os.environ["HOME"] + "/*/Chromium/Ardia Crash Reports")
@@ -56,10 +72,6 @@ for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"
 state["crashCursor"] = int(time.time() * 1000) + 1
 if state["sharing"] and bug != "forgets":
     json.dump(state, open(data + "/telemetry.json", "w"))
-target = [a for a in sys.argv[1:] if a.startswith("http")]
-if target:
-    urllib.request.urlopen(target[0]).read()
-    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--type=renderer"])
 pause()
 `;
 
@@ -109,7 +121,8 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["breaks-after-a-quit", "on", /a normal quit left a crash dump; the browser process wasn't running/],
     ["wrong-version", "on", /crashed version 0\.0\.1/],
     ["leaks-path", "on", /the home folder was sent/],
-    ["sends-when-off", "off", /events were sent with sharing off/],
+    ["sends-when-off", "off", /sent with sharing off: app_launched/],
+    ["names-the-install-in-the-daily-count", "off", /the install ID was sent with sharing off/],
     ["ignores-cursor", "later", /1 crash reports for a crash from before sharing/],
     ["reads-other-folders", "other", /1 crash reports from another data folder/],
   ]) {
