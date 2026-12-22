@@ -60,8 +60,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "callFrame": {
@@ -878,8 +878,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "reload": {
@@ -941,8 +941,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "resolvePasswordPrompt": {
@@ -963,8 +963,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "resolveUnresponsive": {

@@ -151,11 +151,6 @@
       "issue": 6739,
       "reason": "beforeunload confirmation op is not wired in DispatchDesktopTabOp"
     },
-    "tab.autofillPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Autofill prompt query op is not wired in DispatchDesktopTabOp"
-    },
     "tab.callFrame": {
       "status": "tracked",
       "issue": 13138,
@@ -197,21 +192,6 @@
     "tab.openPopupWindow": {
       "status": "macOS-only",
       "reason": "macOS ABPopupWindow AppKit popup sheet host"
-    },
-    "tab.passwordPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Password prompt query op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.resolveAutofillPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Autofill prompt resolution op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.resolvePasswordPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Password prompt resolution op is not wired in DispatchDesktopTabOp"
     },
     "tab.resolveUnresponsive": {
       "status": "tracked",
@@ -433,11 +413,6 @@
       "issue": 6739,
       "reason": "beforeunload confirmation op is not wired in DispatchDesktopTabOp"
     },
-    "tab.autofillPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Autofill prompt query op is not wired in DispatchDesktopTabOp"
-    },
     "tab.callFrame": {
       "status": "tracked",
       "issue": 13138,
@@ -484,21 +459,6 @@
     "tab.openPopupWindow": {
       "status": "macOS-only",
       "reason": "macOS ABPopupWindow AppKit popup sheet host"
-    },
-    "tab.passwordPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Password prompt query op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.resolveAutofillPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Autofill prompt resolution op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.resolvePasswordPrompt": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Password prompt resolution op is not wired in DispatchDesktopTabOp"
     },
     "tab.setContentsBackgroundColor": {
       "status": "macOS-only",

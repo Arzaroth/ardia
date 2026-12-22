@@ -29,7 +29,7 @@ const PERMISSION_NEEDS_ENGINE: &str = concat!(
     answered_by_the_person!()
 );
 const PASSWORD_NEEDS_ENGINE: &str = concat!(
-    "Answering a password prompt waits for engine support: the engine names no offer and doesn't report whether an answer took (an offer id and a resolve result in ac_password_prompt.mm). passwords.prompts lists them. ",
+    "Answering a password prompt waits for engine support: the engine names no offer and doesn't report whether an answer took (an offer id and a resolve result in ac_password_prompts.cc). passwords.prompts lists them. ",
     answered_by_the_person!()
 );
 

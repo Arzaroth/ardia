@@ -78,81 +78,6 @@ class ACLocationBar : public LocationBar {
   raw_ptr<BrowserWindowInterface> browser_ = nullptr;
 };
 
-class ACAutofillBubbleHandler : public autofill::AutofillBubbleHandler {
- public:
-  ACAutofillBubbleHandler();
-  ~ACAutofillBubbleHandler() override;
-
-  autofill::AutofillBubbleBase* ShowSaveCreditCardBubble(
-      content::WebContents* web_contents,
-      autofill::SaveCardBubbleController* controller,
-      bool is_user_gesture) override;
-  autofill::AutofillBubbleBase* ShowIbanBubble(
-      content::WebContents* web_contents,
-      autofill::IbanBubbleController* controller,
-      bool is_user_gesture,
-      autofill::IbanBubbleType bubble_type) override;
-  autofill::AutofillBubbleBase* ShowOfferNotificationBubble(
-      content::WebContents* web_contents,
-      autofill::OfferNotificationBubbleController* controller,
-      bool is_user_gesture) override;
-  autofill::AutofillBubbleBase* ShowSaveAutofillAiDataBubble(
-      content::WebContents* web_contents,
-      autofill::AutofillAiImportDataController* controller) override;
-  autofill::AutofillBubbleBase* ShowAutofillAiLocalSaveNotification(
-      content::WebContents* web_contents,
-      autofill::AutofillAiImportDataController* controller) override;
-  autofill::AutofillBubbleBase* ShowSaveAddressProfileBubble(
-      content::WebContents* web_contents,
-      std::unique_ptr<autofill::SaveAddressBubbleController> controller,
-      bool is_user_gesture) override;
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  autofill::AutofillBubbleBase* ShowAddressSignInPromo(
-      content::WebContents* web_contents,
-      const autofill::AutofillProfile& autofill_profile) override;
-#endif
-  autofill::AutofillBubbleBase* ShowUpdateAddressProfileBubble(
-      content::WebContents* web_contents,
-      std::unique_ptr<autofill::UpdateAddressBubbleController> controller,
-      bool is_user_gesture) override;
-  autofill::AutofillBubbleBase* ShowFilledCardInformationBubble(
-      content::WebContents* web_contents,
-      autofill::FilledCardInformationBubbleController* controller,
-      bool is_user_gesture) override;
-  autofill::AutofillBubbleBase* ShowVirtualCardEnrollBubble(
-      content::WebContents* web_contents,
-      autofill::VirtualCardEnrollBubbleController* controller,
-      bool is_user_gesture) override;
-  autofill::AutofillBubbleBase* ShowVirtualCardEnrollConfirmationBubble(
-      content::WebContents* web_contents,
-      autofill::VirtualCardEnrollBubbleController* controller) override;
-  autofill::AutofillBubbleBase* ShowMandatoryReauthBubble(
-      content::WebContents* web_contents,
-      autofill::MandatoryReauthBubbleController* controller,
-      bool is_user_gesture,
-      autofill::MandatoryReauthBubbleType bubble_type) override;
-  autofill::AutofillBubbleBase* ShowSaveCardConfirmationBubble(
-      content::WebContents* web_contents,
-      autofill::SaveCardBubbleController* controller) override;
-  autofill::AutofillBubbleBase* ShowSaveIbanConfirmationBubble(
-      content::WebContents* web_contents,
-      autofill::IbanBubbleController* controller) override;
-  autofill::AutofillBubbleBase* ShowOmniboxAutofillBubble(
-      content::WebContents* web_contents,
-      autofill::OmniboxAutofillBubbleController* controller) override;
-  autofill::AutofillBubbleBase* ShowPaymentsChurnedUsersBubble(
-      content::WebContents* web_contents,
-      autofill::PaymentsChurnedUsersBubbleController* controller,
-      bool is_user_gesture) override;
-  autofill::AutofillBubbleBase* ShowPaymentsChurnedUsersConfirmationBubble(
-      content::WebContents* web_contents,
-      autofill::PaymentsChurnedUsersBubbleController* controller) override;
-  autofill::AutofillBubbleBase* ShowWalletReminderNoticeBubble(
-      content::WebContents* web_contents,
-      autofill::WalletReminderNoticeBubbleController* controller,
-      bool is_user_gesture) override;
-};
-
 class ACFindBar : public FindBar {
  public:
   ACFindBar();
@@ -374,7 +299,6 @@ class ACBrowserWindow : public BrowserWindow,
   raw_ptr<Browser> browser_ = nullptr;
   std::unique_ptr<ACLocationBar> location_bar_;
   std::unique_ptr<ExtensionShortcuts> extension_shortcuts_;
-  ACAutofillBubbleHandler autofill_bubble_handler_;
   std::optional<ui::ScopedUnownedUserData<autofill::AutofillBubbleHandler>>
       autofill_bubble_handler_registration_;
   bool tab_fullscreen_ = false;

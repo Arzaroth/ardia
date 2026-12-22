@@ -1034,7 +1034,7 @@ Needed for the full feature:
   rebuilds an `ACContextMenu` for that frame with those params and calls `ExecuteCommand` when `IsCommandIdEnabled`,
   returning NO when the frame is gone, its document changed, the token was replaced or the time ran out. Until then:
   listed, every pick refused.
-- *A password offer id and a resolve result* (`ac_password_prompt.mm`), for `passwords.respond`. `PasswordPrompt(contents)`
+- *A password offer id and a resolve result* (`ac_password_prompts.cc`), for `passwords.respond`. `PasswordPrompt(contents)`
   adds `@"offer"`, a number the engine increments each time the `PasswordsModelDelegate` enters
   `PENDING_PASSWORD_STATE` or `PENDING_PASSWORD_UPDATE_STATE` and each time its pending form is replaced (the
   manual-save fallback included), kept on the `WebContents` as user data; `ResolvePasswordPrompt(contents, action,
@@ -1052,7 +1052,7 @@ Needed for the full feature:
   answering refused.
 
 Can wait:
-- *An explicit autofill result* (`ac_autofill_prompt.mm`). `ResolveAutofillPrompt(contents, prompt_id, action)` returns
+- *An explicit autofill result* (`ac_autofill_prompts.cc`). `ResolveAutofillPrompt(contents, prompt_id, action)` returns
   whether that prompt was answered; today the app reads `autofillPrompt` again and treats a closed or replaced prompt
   as answered.
 - *More captured commands.* With the frame-bound command above, every item of a captured menu (Open Link in New Tab,
@@ -1075,7 +1075,7 @@ hex value into it) wasn't measured here; row 14's run found no keyboard path for
 
 | Sheet | Who shows it | Socket |
 | --- | --- | --- |
-| Save or update password, save address or card | Ardia (`Prompts.tsx`, from `ac_password_prompt.mm` and `ac_autofill_prompt.mm`) | ✅ listed and answered above |
+| Save or update password, save address or card | Ardia (`Prompts.tsx`, from `ac_password_prompts.cc` and `ac_autofill_prompts.cc`) | ✅ listed and answered above |
 | Payment sheet (`PaymentRequest.show()`) | Chromium's views dialog (`PaymentRequestDialogView`, from `ChromePaymentRequestDelegate::ShowDialog`), not Ardia | 🗺️ needs engine code |
 | Chrome's WebAuthn sheet (choose a passkey, phone, security key) | Chromium's views dialog (`AuthenticatorRequestDialogView`) | 🗺️ needs engine code |
 | iCloud Keychain passkey sheet, Touch ID, the macOS password prompt | macOS (`ASAuthorizationController`, `LAContext`) | ⛔ macOS owns it; the socket can't list or answer it |

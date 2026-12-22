@@ -30,7 +30,6 @@ source_set("core") {
   sources = [
     "ac_app_urls.h",
     "ac_app_urls.mm",
-    "ac_autofill_bubble_handler.mm",
     "ac_autofill_prompt.h",
     "ac_autofill_prompt.mm",
     "ac_autofill_trigger.h",

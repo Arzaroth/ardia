@@ -7,9 +7,17 @@
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/functional/bind.h"
 #include "base/values.h"
+#include "chrome/browser/ardia/ac_autofill_prompts.h"
 #include "chrome/browser/ardia/ac_device_choosers.h"
+#include "chrome/browser/ardia/ac_password_prompts.h"
 #include "chrome/browser/ardia/ac_permission_prompts.h"
+#include "chrome/browser/ui/autofill/autofill_bubble_handler.h"
 #include "content/public/browser/web_contents.h"
+
+namespace autofill {
+extern AutofillBubbleHandler* (*g_ardia_linux_autofill_bubble_handler)(
+    content::WebContents* web_contents);
+}
 
 namespace ardia::desktop {
 
@@ -70,11 +78,45 @@ void InstallDevices(const DesktopBridgeEventEmitter& emit) {
   InstallDeviceChoosers(std::move(host));
 }
 
+void InstallPasswords(const DesktopBridgeEventEmitter& emit) {
+  PasswordPromptHost host;
+  host.shows = base::BindRepeating(&ShowsTab);
+  host.tell = base::BindRepeating(
+      [](const DesktopBridgeEventEmitter& emit, content::WebContents* contents,
+         base::DictValue prompt) {
+        EmitForTab(emit, "passwordPrompt", "prompt", contents,
+                   std::move(prompt));
+      },
+      emit);
+  InstallPasswordPrompts(std::move(host));
+}
+
+autofill::AutofillBubbleHandler* AutofillBubblesFor(
+    content::WebContents* contents) {
+  return ShowsTab(contents) ? &AutofillPromptBubbles() : nullptr;
+}
+
+void InstallAutofill(const DesktopBridgeEventEmitter& emit) {
+  AutofillPromptHost host;
+  host.shows = base::BindRepeating(&ShowsTab);
+  host.tell = base::BindRepeating(
+      [](const DesktopBridgeEventEmitter& emit, content::WebContents* contents,
+         base::DictValue prompt) {
+        EmitForTab(emit, "autofillPrompt", "prompt", contents,
+                   std::move(prompt));
+      },
+      emit);
+  InstallAutofillPrompts(std::move(host));
+  autofill::g_ardia_linux_autofill_bubble_handler = &AutofillBubblesFor;
+}
+
 }
 
 void InstallDesktopPrompts(DesktopBridgeEventEmitter emit) {
   InstallPermissions(emit);
   InstallDevices(emit);
+  InstallPasswords(emit);
+  InstallAutofill(emit);
 }
 
 }

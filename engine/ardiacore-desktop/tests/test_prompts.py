@@ -40,6 +40,7 @@ struct DictValue {
 }
 ''',
     'content/public/browser/web_contents.h': '#pragma once\n#include <string>\nnamespace content { class WebContents { public: std::string key; }; }\n',
+    'chrome/browser/ui/autofill/autofill_bubble_handler.h': '#pragma once\nnamespace autofill { class AutofillBubbleHandler {}; }\n',
     'ardia/desktop/ac_desktop_tab_observer.h': r'''
 #pragma once
 #include "content/public/browser/web_contents.h"
@@ -67,12 +68,31 @@ MAIN = r'''
 #include <cassert>
 #include <vector>
 #include "ardia/desktop/ac_desktop_prompts.h"
+#include "chrome/browser/ardia/ac_autofill_prompts.h"
 #include "chrome/browser/ardia/ac_device_choosers.h"
+#include "chrome/browser/ardia/ac_password_prompts.h"
 #include "chrome/browser/ardia/ac_permission_prompts.h"
+#include "chrome/browser/ui/autofill/autofill_bubble_handler.h"
 #include "content/public/browser/web_contents.h"
+namespace autofill {
+AutofillBubbleHandler* (*g_ardia_linux_autofill_bubble_handler)(content::WebContents*) = nullptr;
+}
 namespace ardia {
 PermissionPromptHost permissions_host;
 DeviceChooserHost devices_host;
+PasswordPromptHost passwords_host;
+AutofillPromptHost autofill_host;
+PasswordPromptHost::PasswordPromptHost() = default;
+PasswordPromptHost::PasswordPromptHost(PasswordPromptHost&&) = default;
+PasswordPromptHost& PasswordPromptHost::operator=(PasswordPromptHost&&) = default;
+PasswordPromptHost::~PasswordPromptHost() = default;
+AutofillPromptHost::AutofillPromptHost() = default;
+AutofillPromptHost::AutofillPromptHost(AutofillPromptHost&&) = default;
+AutofillPromptHost& AutofillPromptHost::operator=(AutofillPromptHost&&) = default;
+AutofillPromptHost::~AutofillPromptHost() = default;
+void InstallPasswordPrompts(PasswordPromptHost host) { passwords_host = std::move(host); }
+void InstallAutofillPrompts(AutofillPromptHost host) { autofill_host = std::move(host); }
+autofill::AutofillBubbleHandler& AutofillPromptBubbles() { static autofill::AutofillBubbleHandler bubbles; return bubbles; }
 PermissionPromptHost::PermissionPromptHost() = default;
 PermissionPromptHost::PermissionPromptHost(PermissionPromptHost&&) = default;
 PermissionPromptHost& PermissionPromptHost::operator=(PermissionPromptHost&&) = default;
@@ -90,11 +110,17 @@ int main() {
   ardia::desktop::InstallDesktopPrompts([&](base::DictValue event) { sent.push_back(event.text); });
   auto& permissions = ardia::permissions_host;
   auto& devices = ardia::devices_host;
+  auto& passwords = ardia::passwords_host;
+  auto& autofills = ardia::autofill_host;
+  auto* bubbles_for = autofill::g_ardia_linux_autofill_bubble_handler;
   content::WebContents tab{"tab-key"}, unkeyed{""}, unwatched{"unwatched"};
   base::DictValue payload;
   payload.Set("id", "7");
   for (content::WebContents* page : {&unkeyed, &unwatched}) {
     assert(!permissions.shows(page) && !devices.shows(page));
+    assert(!passwords.shows(page) && !autofills.shows(page) && !bubbles_for(page));
+    passwords.tell(page, payload);
+    autofills.tell(page, payload);
     assert(!permissions.ask(page, payload));
     devices.tell(page, payload);
   }
@@ -102,10 +128,16 @@ int main() {
   assert(permissions.ask(&tab, payload));
   permissions.dismissed("p7");
   devices.tell(&tab, payload);
+  assert(passwords.shows(&tab) && autofills.shows(&tab));
+  assert(bubbles_for(&tab) == &ardia::AutofillPromptBubbles());
+  passwords.tell(&tab, payload);
+  autofills.tell(&tab, payload);
   assert((sent == std::vector<Text>{
       {{"event", "permissionRequest"}, {"key", "tab-key"}, {"request", "payload:7"}},
       {{"event", "permissionDismissed"}, {"requestId", "p7"}},
-      {{"event", "deviceChooser"}, {"key", "tab-key"}, {"chooser", "payload:7"}}}));
+      {{"event", "deviceChooser"}, {"key", "tab-key"}, {"chooser", "payload:7"}},
+      {{"event", "passwordPrompt"}, {"key", "tab-key"}, {"prompt", "payload:7"}},
+      {{"event", "autofillPrompt"}, {"key", "tab-key"}, {"prompt", "payload:7"}}}));
 }
 '''
 
@@ -131,10 +163,10 @@ class PromptEventTests(unittest.TestCase):
     def test_the_app_decodes_every_event_the_adapter_sends(self):
         adapter = (SOURCE / 'ardia/desktop/ac_desktop_prompts.cc').read_text()
         decoder = (REPO / 'crates/ardia-engine/src/bridge_event.rs').read_text()
-        names = set(re.findall(r'"((?:permission|device)[A-Z]\w+)"', adapter))
-        self.assertEqual(names, {'permissionRequest', 'permissionDismissed', 'deviceChooser'})
+        names = set(re.findall(r'"((?:permission|device|password|autofill)[A-Z]\w+)"', adapter))
+        self.assertEqual(names, {'permissionRequest', 'permissionDismissed', 'deviceChooser', 'passwordPrompt', 'autofillPrompt'})
         for name in names:
-            self.assertIn(f'"{name}" => EngineEvent::', decoder)
+            self.assertRegex(decoder, rf'"{name}" => (?:EngineEvent::|\{{\s+let \(window, tab\) = in_window\(\)\?;)')
 
 
 if __name__ == '__main__':

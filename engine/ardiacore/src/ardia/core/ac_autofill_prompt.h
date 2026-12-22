@@ -3,33 +3,13 @@
 
 #import <Foundation/Foundation.h>
 
-#include <memory>
-
-namespace autofill {
-class AutofillBubbleBase;
-class SaveAddressBubbleController;
-class SaveCardBubbleController;
-class UpdateAddressBubbleController;
-}
-
 namespace content {
 class WebContents;
 }
 
 namespace ardiacore {
 
-autofill::AutofillBubbleBase* ShowSaveAddressPrompt(
-    content::WebContents* contents,
-    std::unique_ptr<autofill::SaveAddressBubbleController> controller);
-autofill::AutofillBubbleBase* ShowUpdateAddressPrompt(
-    content::WebContents* contents,
-    std::unique_ptr<autofill::UpdateAddressBubbleController> controller);
-autofill::AutofillBubbleBase* ShowSaveCardPrompt(
-    content::WebContents* contents,
-    autofill::SaveCardBubbleController* controller);
-autofill::AutofillBubbleBase* SkipIbanBubble(content::WebContents* contents);
-autofill::AutofillBubbleBase* SkipOfferNotification(content::WebContents* contents);
-autofill::AutofillBubbleBase* SkipAddressSignInPromo(content::WebContents* contents);
+void InstallAutofillPrompts();
 
 NSDictionary<NSString*, id>* AutofillPrompt(content::WebContents* contents);
 

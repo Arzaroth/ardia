@@ -179,13 +179,10 @@
       "title": "Synced password vault and autofill",
       "core": "ardia-sync-merge, ardia-crypto",
       "macos": "shared",
-      "windows": "tracked:#13139",
-      "linux": "tracked:#13139",
+      "windows": "shared",
+      "linux": "shared",
       "iphone": "shared",
-      "android": "shared",
-      "needs": [
-        "op:tab.passwordPrompt"
-      ]
+      "android": "shared"
     },
     "picture-in-picture": {
       "title": "Automatic Picture in Picture on tab switch",

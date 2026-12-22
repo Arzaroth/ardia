@@ -9,6 +9,7 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/ardia/ac_autofill_prompts.h"
 #include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/devtools/devtools_ui_controller.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
@@ -105,7 +106,7 @@ void ACBrowserWindow::AttachBrowser(Browser* browser) {
   browser_ = browser;
   Register(browser);
   autofill_bubble_handler_registration_.emplace(
-      browser->GetUnownedUserDataHost(), autofill_bubble_handler_);
+      browser->GetUnownedUserDataHost(), ardia::AutofillPromptBubbles());
   location_bar_->set_browser(browser);
   devtools_ui_controller_ = std::make_unique<DevtoolsUIController>(
       browser,
@@ -287,7 +288,7 @@ gfx::Size ACBrowserWindow::GetContentsSize() const {
 }
 
 autofill::AutofillBubbleHandler* ACBrowserWindow::GetAutofillBubbleHandler() {
-  return &autofill_bubble_handler_;
+  return &ardia::AutofillPromptBubbles();
 }
 
 LocationBar* ACBrowserWindow::GetLocationBar() const {

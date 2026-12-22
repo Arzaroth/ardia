@@ -138,7 +138,6 @@ class WindowHost : public TabStripModelObserver,
   void ActiveTabChanged(Browser* browser, content::WebContents* contents);
   void DevToolsDockChanged(content::WebContents* inspected,
                            content::WebContents* devtools);
-  bool OfferPasswordSave(content::WebContents* contents);
   void FullscreenChanged(content::WebContents* contents, bool fullscreen);
   bool acted_fullscreen() const { return acted_fullscreen_; }
   void set_acted_fullscreen(bool acted) { acted_fullscreen_ = acted; }
