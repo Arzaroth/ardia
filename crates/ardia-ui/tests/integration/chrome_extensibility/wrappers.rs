@@ -43,7 +43,14 @@ impl Render for Beside {
                     .h_full()
                     .children(self.keeps_page.then(|| native_slot(None))),
             )
-            .child(div().w(px(PANEL_WIDTH)).flex_none().h_full().child(row))
+            .child(
+                div()
+                    .w(px(PANEL_WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .bg(gpui::white())
+                    .child(row),
+            )
     }
 }
 
@@ -152,4 +159,115 @@ fn a_page_kept_by_a_wrapper_made_for_its_window_survives_every_change(cx: &mut T
             Rc::new(move |_, _| beside.clone().into()),
         )
     });
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    PanelClick,
+    PageClick,
+    Title,
+    Hover,
+    Redraw,
+}
+
+const CHANGES: [Change; 5] = [
+    Change::PanelClick,
+    Change::PageClick,
+    Change::Title,
+    Change::Hover,
+    Change::Redraw,
+];
+
+fn cut_page(opened: &Opened) -> Option<String> {
+    let tab = opened.active();
+    let page = opened
+        .host
+        .measured_page_slots()
+        .into_iter()
+        .find(|(shown, _)| *shown == tab)?
+        .1;
+    let (x, y) = (page.x + page.width / 2.0, page.y + page.height / 2.0);
+    let holes = opened.host.measured_page_holes_for(&tab);
+    holes
+        .iter()
+        .any(|hole| {
+            let frame = hole.frame;
+            x >= frame.x && x < frame.x + frame.width && y >= frame.y && y < frame.y + frame.height
+        })
+        .then(|| format!("page {page:?}, holes {holes:?}"))
+}
+
+#[gpui::test]
+fn a_wrapper_never_cuts_away_the_page_it_keeps(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |host| host.enable_page_slots());
+    let tab = opened.active();
+    let beside = cx.update(|cx| {
+        cx.new(|_| Beside {
+            clicks: 0,
+            keeps_page: true,
+        })
+    });
+    let _registered = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "beside",
+                SlotId::ContentRoot,
+                Composition::Wrap,
+                beside.into(),
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    assert_eq!(cut_page(&opened), None, "at the start");
+    let mut wrong = Vec::new();
+    for code in 0..CHANGES.len().pow(2) {
+        for change in [CHANGES[code % 5], CHANGES[code / 5]] {
+            let page = opened.host.measured_page_slots();
+            let scale = opened.visual(cx).update(|window, _| window.scale_factor());
+            let middle = page.first().map(|(_, frame)| {
+                point(
+                    px((frame.x + frame.width / 2.0) as f32 / scale),
+                    px((frame.y + frame.height / 2.0) as f32 / scale),
+                )
+            });
+            match change {
+                Change::PanelClick => click(&opened, cx, "beside-row"),
+                Change::PageClick => {
+                    if let Some(at) = middle {
+                        opened
+                            .visual(cx)
+                            .simulate_click(at, gpui::Modifiers::none());
+                    }
+                }
+                Change::Title => opened.act(
+                    cx,
+                    ardia_state::Action::UpdatePage {
+                        tab: tab.clone(),
+                        update: ardia_state::PageUpdate {
+                            title: Some(format!("title {code}")),
+                            ..Default::default()
+                        },
+                    },
+                ),
+                Change::Hover => {
+                    let row = opened.drawn(cx, "beside-row").center();
+                    opened
+                        .visual(cx)
+                        .simulate_mouse_move(row, None, gpui::Modifiers::none());
+                }
+                Change::Redraw => opened.redraw(cx),
+            }
+            cx.run_until_parked();
+            if let Some(cut) = cut_page(&opened) {
+                wrong.push(format!("{change:?} in run {code}: {cut}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} cuts, first {:?}",
+        wrong.len(),
+        wrong.first()
+    );
 }
