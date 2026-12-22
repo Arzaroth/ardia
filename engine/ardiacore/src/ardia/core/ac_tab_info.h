@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include "base/values.h"
+
 class GURL;
 
 namespace content {
@@ -12,6 +14,8 @@ class WebContents;
 }
 
 namespace ardiacore {
+
+NSDictionary* DictionaryFromValue(base::DictValue value);
 
 NSDictionary* SecurityInfoFor(content::WebContents* contents);
 

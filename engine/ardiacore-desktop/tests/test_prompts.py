@@ -1,0 +1,141 @@
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO = pathlib.Path(__file__).resolve().parents[3]
+SOURCE = REPO / 'engine/ardiacore-desktop/src'
+SHARED = REPO / 'engine/chromium/src'
+sys.path.insert(0, str(SHARED / 'chrome/browser/ardia/tests'))
+
+from test_permission_prompts import STUBS as SHARED_STUBS
+
+STUBS = {
+    'base/functional/callback.h': SHARED_STUBS['base/functional/callback.h'],
+    'base/functional/bind.h': r'''
+#pragma once
+#include <type_traits>
+#include "base/functional/callback.h"
+namespace base {
+template <class F, class... A>
+auto BindRepeating(F f, A... a) {
+  return [=](auto&&... rest) { return f(a..., std::forward<decltype(rest)>(rest)...); };
+}
+}
+''',
+    'base/values.h': r'''
+#pragma once
+#include <map>
+#include <string>
+#include <string_view>
+namespace base {
+struct DictValue {
+  std::map<std::string, std::string> text;
+  void Set(std::string_view key, std::string_view value) { text[std::string(key)] = value; }
+  void Set(std::string_view key, DictValue value) { text[std::string(key)] = "payload:" + value.text["id"]; }
+};
+}
+''',
+    'content/public/browser/web_contents.h': '#pragma once\n#include <string>\nnamespace content { class WebContents { public: std::string key; }; }\n',
+    'ardia/desktop/ac_desktop_tab_observer.h': r'''
+#pragma once
+#include "content/public/browser/web_contents.h"
+namespace ardia::desktop {
+struct DesktopTabObserver {
+  std::string name;
+  const std::string& key() const { return name; }
+  static DesktopTabObserver* FromWebContents(content::WebContents* contents) {
+    static DesktopTabObserver observer;
+    observer.name = contents->key;
+    return contents->key == "unwatched" ? nullptr : &observer;
+  }
+};
+}
+''',
+    'ardia/desktop/ac_desktop_engine_ops.h': r'''
+#pragma once
+#include "base/functional/callback.h"
+#include "base/values.h"
+namespace ardia::desktop { using DesktopBridgeEventEmitter = base::RepeatingCallback<void(base::DictValue)>; }
+''',
+}
+
+MAIN = r'''
+#include <cassert>
+#include <vector>
+#include "ardia/desktop/ac_desktop_prompts.h"
+#include "chrome/browser/ardia/ac_device_choosers.h"
+#include "chrome/browser/ardia/ac_permission_prompts.h"
+#include "content/public/browser/web_contents.h"
+namespace ardia {
+PermissionPromptHost permissions_host;
+DeviceChooserHost devices_host;
+PermissionPromptHost::PermissionPromptHost() = default;
+PermissionPromptHost::PermissionPromptHost(PermissionPromptHost&&) = default;
+PermissionPromptHost& PermissionPromptHost::operator=(PermissionPromptHost&&) = default;
+PermissionPromptHost::~PermissionPromptHost() = default;
+DeviceChooserHost::DeviceChooserHost() = default;
+DeviceChooserHost::DeviceChooserHost(DeviceChooserHost&&) = default;
+DeviceChooserHost& DeviceChooserHost::operator=(DeviceChooserHost&&) = default;
+DeviceChooserHost::~DeviceChooserHost() = default;
+void InstallPermissionPrompts(PermissionPromptHost host) { permissions_host = std::move(host); }
+void InstallDeviceChoosers(DeviceChooserHost host) { devices_host = std::move(host); }
+}
+int main() {
+  using Text = std::map<std::string, std::string>;
+  std::vector<Text> sent;
+  ardia::desktop::InstallDesktopPrompts([&](base::DictValue event) { sent.push_back(event.text); });
+  auto& permissions = ardia::permissions_host;
+  auto& devices = ardia::devices_host;
+  content::WebContents tab{"tab-key"}, unkeyed{""}, unwatched{"unwatched"};
+  base::DictValue payload;
+  payload.Set("id", "7");
+  for (content::WebContents* page : {&unkeyed, &unwatched}) {
+    assert(!permissions.shows(page) && !devices.shows(page));
+    assert(!permissions.ask(page, payload));
+    devices.tell(page, payload);
+  }
+  assert(sent.empty() && permissions.shows(&tab) && devices.shows(&tab));
+  assert(permissions.ask(&tab, payload));
+  permissions.dismissed("p7");
+  devices.tell(&tab, payload);
+  assert((sent == std::vector<Text>{
+      {{"event", "permissionRequest"}, {"key", "tab-key"}, {"request", "payload:7"}},
+      {{"event", "permissionDismissed"}, {"requestId", "p7"}},
+      {{"event", "deviceChooser"}, {"key", "tab-key"}, {"chooser", "payload:7"}}}));
+}
+'''
+
+
+class PromptEventTests(unittest.TestCase):
+    def test_requests_carry_their_tab_and_unknown_pages_fall_back(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-prompts-') as scratch:
+            root = pathlib.Path(scratch)
+            for name, content in STUBS.items():
+                path = root / 'stubs' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            (root / 'main.cc').write_text(MAIN)
+            built = subprocess.run(
+                [os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                 '-I', str(root / 'stubs'), '-I', str(SOURCE), '-I', str(SHARED),
+                 str(SOURCE / 'ardia/desktop/ac_desktop_prompts.cc'), str(root / 'main.cc'), '-o', str(root / 'prompts')],
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            ran = subprocess.run([str(root / 'prompts')], capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_the_app_decodes_every_event_the_adapter_sends(self):
+        adapter = (SOURCE / 'ardia/desktop/ac_desktop_prompts.cc').read_text()
+        decoder = (REPO / 'crates/ardia-engine/src/bridge_event.rs').read_text()
+        names = set(re.findall(r'"((?:permission|device)[A-Z]\w+)"', adapter))
+        self.assertEqual(names, {'permissionRequest', 'permissionDismissed', 'deviceChooser'})
+        for name in names:
+            self.assertIn(f'"{name}" => EngineEvent::', decoder)
+
+
+if __name__ == '__main__':
+    unittest.main()

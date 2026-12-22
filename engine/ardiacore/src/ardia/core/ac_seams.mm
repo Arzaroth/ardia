@@ -186,7 +186,7 @@ void InstallChromeHooks() {
   InstallActionPopupHook();
   g_ardia_password_bubble = &HandlePasswordBubble;
   g_ardia_extension_install_prompt = &HostExtensionInstallPrompt;
-  g_ardia_device_chooser = &HandleDeviceChooser;
+  InstallDeviceChoosers();
   g_ardia_media_access_request = &AnswerNativeDisplayCapture;
   g_ardia_wants_cast_dialog = &WantsCastDialog;
   g_ardia_cast_dialog = &HandleCastDialog;
