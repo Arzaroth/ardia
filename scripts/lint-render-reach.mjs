@@ -787,12 +787,13 @@ function callersOf(workspace, reached) {
   const note = (target, step, line) => {
     const name = step.fn.file === target.file ? workspace.label(step.fn) : `${step.fn.file}::${workspace.label(step.fn)}`;
     const known = lookup(callers, target.key, () => new Map());
-    if (!known.has(name)) known.set(name, { step, line });
+    if (!known.has(name)) known.set(name, { step, line, platform: 0 });
+    known.get(name).platform |= step.platform & target.entry.platform;
   };
   for (const steps of reached.values()) {
     for (const step of steps) {
       if (step.via) note(step.fn, step.via, step.line);
-      else lookup(callers, step.fn.key, () => new Map()).set("main", null);
+      else lookup(callers, step.fn.key, () => new Map()).set("main", { step: null, platform: step.platform });
       for (const [target, line] of workspace.callees(step.fn)) if ((step.platform & target.entry.platform) !== 0) note(target, step, line);
     }
   }
@@ -813,16 +814,14 @@ function blockingSites(workspace, reached, insideHelpers) {
   const helpers = insideHelpers ? new Map() : blockingHelpers(workspace, direct);
   const callers = callersOf(workspace, reached);
   const report = (fn, sites, name, caller) => {
-    const chain = chainTo(fn, caller);
+    const chain = chainTo(fn, caller?.step ? caller : null);
     const found = sites.map(({ call, text }) => ({ file: fn.file, line: call.line, call: text.split("\n")[0].trim(), name: call.name, function: fn.name, caller: name, chain }));
     if (found.length > 0) lookup(groups, `${fn.file}::${workspace.label(fn)} from ${name}`, () => []).push(...found);
   };
   for (const steps of reached.values()) {
     const fn = steps[0]?.fn;
     if (!fn || (!insideHelpers && sharedHelpers.test(fn.file))) continue;
-    const platform = steps.reduce((sum, step) => sum | step.platform, 0);
-    const sites = [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, platform)];
-    for (const [name, caller] of callers.get(fn.key)) report(fn, sites, name, caller);
+    for (const [name, caller] of callers.get(fn.key)) report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, caller.platform)], name, caller);
   }
   for (const fn of insideHelpers ? [] : workspace.entries.flatMap((entry) => entry.functions)) {
     if (reached.get(fn.key)?.length > 0 || !fn.calls.some((call) => call.posted)) continue;

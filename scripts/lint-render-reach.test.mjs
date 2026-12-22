@@ -293,6 +293,13 @@ test("guard: a shared helper that blocks on another operating system only isn't 
   });
   finds(files("linux"), []);
   finds(files("macos"), ["on_click"]);
+  const shared = {
+    ...files("linux"),
+    [`${app}/save.rs`]: "pub fn save() { ardia_fs::tidy() }\n",
+    [`${app}/view/linux.rs`]: "fn on_click(cx: &mut App) { crate::save::save(); }\n",
+    [`${app}/view/macos.rs`]: "fn on_click(cx: &mut App) { crate::save::save(); }\n",
+  };
+  assert.deepEqual(finds(shared, ["save"]).findings.map((finding) => finding.caller), [`${app}/view/macos.rs::on_click`]);
 });
 
 test("blind spot: a blocking call written directly in a posted closure is reported, and the worker's own isn't", () => {
