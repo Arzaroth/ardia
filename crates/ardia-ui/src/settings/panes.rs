@@ -31,6 +31,7 @@ use crate::settings::memo::{Listed, Memos, Same, SameArc, group_piece, wrapped};
 use crate::settings::rows::{self, Act, Control, Custom, Pane, Row, rows_for};
 use crate::settings::shortcut_rows::{command_rows, expanded_rows, menu_anchor};
 
+mod app_icon;
 mod shortcut_names;
 
 use crate::settings::subpages::Preferences;
@@ -2593,8 +2594,6 @@ pub(crate) fn open_page_in_profile(profile: &ProfileId, url: String) -> Msg {
 pub const APP_ICON_SIZE: f32 = 56.0;
 pub const APP_ICON_CARD: f32 = 70.0;
 pub const APP_ICON_COLUMN: f32 = 72.0;
-const APP_ICON_CHECK: f32 = 12.0;
-const APP_ICON_LABEL_MAX: f32 = APP_ICON_COLUMN + space::S - APP_ICON_CHECK - space::XS;
 
 fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let p = view.look.p;
@@ -2638,33 +2637,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     )
                     .map(|face| PushButton::picture_frame(face, group_name, selected, &p)),
             )
-            .child(
-                div()
-                    .relative()
-                    .max_w(px(APP_ICON_LABEL_MAX))
-                    .when(selected, |this| {
-                        this.child(
-                            div()
-                                .debug_selector(|| "app-icon-check".into())
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .right(gpui::relative(1.))
-                                .pr(px(space::XS))
-                                .flex()
-                                .items_center()
-                                .child(icon(Icon::CheckCircleFill, APP_ICON_CHECK, p.form_accent)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .debug_selector(|| format!("app-icon-label:{id}"))
-                            .text_size(px(crate::primitives::tokens::type_size::small()))
-                            .text_color(if selected { p.text } else { p.text_secondary })
-                            .truncate()
-                            .child(choice.name.clone()),
-                    ),
-            )
+            .child(app_icon::label(choice, selected, &p))
     };
     let choices = view.app_icons();
     let both = choices.iter().any(|c| c.flat) && choices.iter().any(|c| !c.flat);
