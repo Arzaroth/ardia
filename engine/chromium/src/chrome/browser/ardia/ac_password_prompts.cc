@@ -128,7 +128,7 @@ std::optional<base::DictValue> OpenPasswordPrompt(
 void ResolvePasswordPrompt(content::WebContents* contents,
                            std::string_view action,
                            const std::u16string& username,
-                           const std::u16string& password) {
+                           std::u16string password) {
   base::WeakPtr<PasswordsModelDelegate> model = ModelFor(contents);
   if (!model || !Accepts(model->GetState(), action)) {
     return;
@@ -138,7 +138,7 @@ void ResolvePasswordPrompt(content::WebContents* contents,
     model->SavePassword(
         username.empty() ? pending.username_value : username,
         password.empty() ? pending.password_value
-                         : password_manager::PasswordString(password));
+                         : password_manager::PasswordString(std::move(password)));
   } else if (action == "never") {
     model->NeverSavePassword();
   } else if (action == "nope") {

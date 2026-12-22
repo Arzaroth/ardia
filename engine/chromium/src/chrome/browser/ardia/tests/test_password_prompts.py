@@ -44,7 +44,7 @@ namespace url { struct Origin { std::string text; std::string Serialize() const 
 namespace password_manager {
 struct PasswordString {
   std::u16string text;
-  explicit PasswordString(std::u16string value) : text(std::move(value)) {}
+  explicit PasswordString(std::u16string&& value) : text(std::move(value)) {}
   size_t size() const { return text.size(); }
 };
 }

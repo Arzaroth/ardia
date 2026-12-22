@@ -32,7 +32,7 @@ std::optional<base::DictValue> OpenPasswordPrompt(
 void ResolvePasswordPrompt(content::WebContents* contents,
                            std::string_view action,
                            const std::u16string& username,
-                           const std::u16string& password);
+                           std::u16string password);
 
 }
 

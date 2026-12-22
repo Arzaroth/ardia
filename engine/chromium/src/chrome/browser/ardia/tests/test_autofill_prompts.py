@@ -402,8 +402,10 @@ int main() {
   assert(Log() == "skipped skipped skipped skipped ");
 
   told.clear();
-  save();
+  AutofillBubbleBase* unseen = save();
   ours = false;
+  RunTasks();
+  unseen->Hide();
   RunTasks();
   assert(told.empty());
   ours = true;
