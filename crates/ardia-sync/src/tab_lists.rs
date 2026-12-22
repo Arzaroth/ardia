@@ -1,27 +1,30 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use ardia_state::closed::{CleanedUp, ClosedTab};
 use ardia_state::sync::SyncDoc;
 use ardia_state::sync_engine::scope::ScopeState;
-use ardia_state::sync_engine::{IndexMap, IndexSet, hlc_wall};
+use ardia_state::sync_engine::{IndexMap, hlc_wall};
 use ardia_state::{BrowserState, Millis, ProfileId};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::adapters::CycleContext;
-use crate::adapters::pinned::open_tabs::{
-    OPEN_TAB, OPEN_TABS_ON, cleaned_up_here, newly_cleaned_up, open_tabs_on,
-};
+use crate::adapters::pinned::open_tabs::{OPEN_TAB, OPEN_TABS_ON, open_tabs_on};
+use crate::commits::DocOp;
 use crate::store::migrate::patch_value;
 use crate::{AFTER_EDIT_MS, SyncEngine};
 
 pub const CLOSES: &str = "tabCloses";
 pub const CLEANED: &str = "tabsCleaned";
-pub const LISTS: [&str; 2] = [CLOSES, CLEANED];
-const UNDO_ELSEWHERE_MS: Millis = 24 * 60 * 60 * 1000;
+const LISTS: [&str; 2] = [CLOSES, CLEANED];
+const DAY_MS: Millis = 24 * 60 * 60 * 1000;
+const JOINED_FOR_MS: Millis = 7 * DAY_MS;
 
-type Cleaned = IndexMap<String, IndexSet<String>>;
+type Times = IndexMap<String, Option<Millis>>;
+type Cleaned = IndexMap<String, Times>;
 
 pub fn keep_live(live: &SyncDoc, meta: &mut SyncDoc) {
     for name in LISTS {
@@ -72,56 +75,105 @@ pub fn carry_deferred(
     Ok(())
 }
 
-fn cleaned(doc: &SyncDoc) -> Cleaned {
-    let keys = |list: &Value| {
-        let keys = list.as_array().into_iter().flatten();
-        keys.filter_map(|key| key.as_str().map(str::to_owned))
-            .collect()
+fn times_in(field: Option<&Value>) -> Cleaned {
+    let time = |at: &Value| at.as_i64().or_else(|| at.as_f64().map(|at| at as Millis));
+    let keys = |list: &Value| -> Times {
+        let untimed = list.as_array().into_iter().flatten();
+        let untimed = untimed.filter_map(|key| Some((key.as_str()?.to_owned(), None)));
+        let timed = list.as_object().into_iter().flatten();
+        let timed = timed.map(|(key, at)| (key.clone(), time(at)));
+        untimed.chain(timed).collect()
     };
-    let profiles = doc.extra.get(CLEANED).and_then(Value::as_object);
+    let profiles = field.and_then(Value::as_object).into_iter().flatten();
     profiles
-        .into_iter()
-        .flatten()
         .map(|(profile, list)| (profile.clone(), keys(list)))
         .collect()
 }
 
-fn save_cleaned(doc: &mut SyncDoc, was: &Cleaned, now: &Cleaned) -> bool {
-    if now == was {
-        return false;
+fn renew(keys: &mut Times, key: String, at: Option<Millis>) {
+    let known = keys.entry(key).or_insert(at);
+    *known = (*known).max(at);
+}
+
+pub fn merge_cleaned(saved: Option<&Value>, was: Option<&Value>, next: Option<&Value>) -> Value {
+    let (was, next) = (times_in(was), times_in(next));
+    let mut merged = times_in(saved);
+    for (profile, keys) in &was {
+        let still_there = next.get(profile);
+        let Some(kept) = merged.get_mut(profile) else {
+            continue;
+        };
+        for (key, at) in keys {
+            let dropped = still_there.is_none_or(|keys| !keys.contains_key(key));
+            if dropped && kept.get(key).is_some_and(|saved| saved <= at) {
+                kept.shift_remove(key);
+            }
+        }
     }
-    let lists: Map<String, Value> = now
-        .iter()
-        .map(|(profile, keys)| (profile.clone(), json!(keys)))
-        .collect();
-    doc.extra.insert(CLEANED.to_owned(), Value::Object(lists));
-    true
+    for (profile, keys) in next {
+        let kept = merged.entry(profile).or_default();
+        for (key, at) in keys {
+            renew(kept, key, at);
+        }
+    }
+    json!(merged)
+}
+
+fn edit_cleaned(doc: &mut SyncDoc, edit: impl FnOnce(&mut Cleaned)) -> bool {
+    let was = times_in(doc.extra.get(CLEANED));
+    let mut now = was.clone();
+    edit(&mut now);
+    let changed = now != was;
+    if changed {
+        doc.extra.insert(CLEANED.to_owned(), json!(now));
+    }
+    changed
+}
+
+pub fn remember(doc: &mut SyncDoc, cleaned_up: &[CleanedUp]) -> bool {
+    let linked: HashSet<String> = doc.profiles.keys().cloned().collect();
+    edit_cleaned(doc, |all| {
+        for (profile, key, at) in cleaned_up {
+            if linked.contains(profile.as_str()) {
+                let keys = all.entry(profile.to_string()).or_default();
+                renew(keys, key.clone(), Some(*at));
+            }
+        }
+    })
+}
+
+pub fn added(prev: &BrowserState, next: &BrowserState) -> Vec<CleanedUp> {
+    if Arc::ptr_eq(&prev.closed, &next.closed) {
+        return Vec::new();
+    }
+    let before = prev.closed.cleaned_tabs.iter().map(|c| c.id.as_str());
+    let before: HashSet<&str> = before.collect();
+    let entries = next.closed.cleaned_tabs.iter();
+    entries
+        .filter(|c| !before.contains(c.id.as_str()))
+        .filter_map(ClosedTab::cleaned_up)
+        .collect()
 }
 
 pub fn note(doc: &Mutex<SyncDoc>, prev: &BrowserState, next: &BrowserState) -> bool {
-    let cleaned_up = newly_cleaned_up(prev, next);
-    let left_recently_cleaned = newly_cleaned_up(next, prev);
+    let cleaned_up = added(prev, next);
+    let left_recently_cleaned = added(next, prev);
     if cleaned_up.is_empty() && left_recently_cleaned.is_empty() {
         return false;
     }
     let mut doc = doc.lock();
-    let was = cleaned(&doc);
-    let mut now = was.clone();
-    for (profile, key) in cleaned_up {
-        if doc.profiles.contains_key(profile.as_str()) {
-            now.entry(profile.to_string()).or_default().insert(key);
+    let remembered = remember(&mut doc, &cleaned_up);
+    let restored = edit_cleaned(&mut doc, |all| {
+        for (profile, key, _) in left_recently_cleaned {
+            let mut tabs = next.tabs.values();
+            if let Some(keys) = all.get_mut(profile.as_str())
+                && tabs.any(|t| t.profile_id == profile && t.pin_key() == key)
+            {
+                keys.shift_remove(&key);
+            }
         }
-    }
-    for (profile, key) in left_recently_cleaned {
-        let Some(keys) = now.get_mut(profile.as_str()) else {
-            continue;
-        };
-        let mut tabs = next.tabs.values();
-        if tabs.any(|t| t.profile_id == profile && t.pin_key() == key) {
-            keys.shift_remove(&key);
-        }
-    }
-    save_cleaned(&mut doc, &was, &now)
+    });
+    remembered || restored
 }
 
 fn really_closed(state: &ScopeState, key: &str, now: Millis) -> bool {
@@ -134,16 +186,7 @@ fn really_closed(state: &ScopeState, key: &str, now: Millis) -> bool {
     tab.v.is_null()
         && open_tabs_on(Some(&on.v)) == Some(true)
         && tab.h > on.h
-        && now - hlc_wall(&tab.h) >= UNDO_ELSEWHERE_MS
-}
-
-#[derive(Default)]
-struct AgedOutRead(HashSet<ProfileId>);
-
-fn aged_out_unread(cx: &CycleContext, profile: &ProfileId) -> bool {
-    let mut memory = cx.memory.lock();
-    let read = memory.slot::<AgedOutRead>("aged-out-cleaned-tabs");
-    read.0.insert(profile.clone())
+        && now - hlc_wall(&tab.h) >= DAY_MS
 }
 
 pub fn settle(
@@ -153,49 +196,76 @@ pub fn settle(
     tabs_sync: bool,
     at: Millis,
 ) {
-    let reads_aged_out = aged_out_unread(cx, profile);
     let mut doc = cx.doc.lock();
     let s = cx.host.state();
-    let was = cleaned(&doc);
-    let mut now = was.clone();
-    now.retain(|id, _| s.profiles.contains_key(id.as_str()));
-    let mut keys = now.shift_remove(profile.as_str()).unwrap_or_default();
-    keys.extend(cleaned_up_here(&s, profile));
-    if reads_aged_out {
-        let aged_out = s.closed.aged_out.iter().filter(|(p, _)| p == profile);
-        keys.extend(aged_out.map(|(_, key)| key.clone()));
-    }
-    if !keys.is_empty() {
-        for tab in s.tabs.values().filter(|t| t.profile_id == *profile) {
-            keys.shift_remove(tab.pin_key());
+    edit_cleaned(&mut doc, |all| {
+        all.retain(|id, _| s.profiles.contains_key(id.as_str()));
+        let listed = all.contains_key(profile.as_str());
+        let mut keys = all.shift_remove(profile.as_str()).unwrap_or_default();
+        let entries = s.closed.cleaned_tabs.iter();
+        for (owner, key, closed_at) in entries.filter_map(ClosedTab::cleaned_up) {
+            if owner == *profile {
+                renew(&mut keys, key, Some(closed_at));
+            }
         }
-        let parked = s.persisted.parked_pins.get(profile);
-        for pin in parked.into_iter().flat_map(|parked| &parked.tabs) {
-            keys.shift_remove(&pin.id);
+        if !keys.is_empty() {
+            for tab in s.tabs.values().filter(|t| t.profile_id == *profile) {
+                keys.shift_remove(tab.pin_key());
+            }
+            let parked = s.persisted.parked_pins.get(profile);
+            for pin in parked.into_iter().flat_map(|parked| &parked.tabs) {
+                keys.shift_remove(&pin.id);
+            }
+            keys.retain(|key, _| {
+                let may_have_a_record = tabs_sync
+                    || !state.joined
+                    || state.records.contains_key(&format!("{OPEN_TAB}{key}"));
+                may_have_a_record && !really_closed(state, key, at)
+            });
         }
-        keys.retain(|key| {
-            let may_have_a_record = tabs_sync
-                || !state.joined
-                || state.records.contains_key(&format!("{OPEN_TAB}{key}"));
-            may_have_a_record && !really_closed(state, key, at)
-        });
-    }
-    if !keys.is_empty() || was.contains_key(profile.as_str()) {
-        now.insert(profile.to_string(), keys);
-    }
-    save_cleaned(&mut doc, &was, &now);
+        if listed || !keys.is_empty() {
+            all.insert(profile.to_string(), keys);
+        }
+    });
+}
+
+fn times_of(cx: &CycleContext, profile: &ProfileId) -> Times {
+    let mut all = times_in(cx.doc.lock().extra.get(CLEANED));
+    all.shift_remove(profile.as_str()).unwrap_or_default()
 }
 
 pub fn kept_away(cx: &CycleContext, profile: &ProfileId) -> HashSet<String> {
-    let lists = cleaned(&cx.doc.lock());
-    let keys = lists.get(profile.as_str());
-    keys.into_iter().flatten().cloned().collect()
+    times_of(cx, profile).into_keys().collect()
+}
+
+pub fn too_old_to_join(cx: &CycleContext, profile: &ProfileId, now: Millis) -> HashSet<String> {
+    let times = times_of(cx, profile).into_iter();
+    let lately = |at: Millis| (-DAY_MS..=JOINED_FOR_MS).contains(&now.saturating_sub(at));
+    times
+        .filter(|(_, at)| !at.is_some_and(lately))
+        .map(|(key, _)| key)
+        .collect()
 }
 
 impl SyncEngine {
     pub fn note_cleaned_tabs(&self, prev: &BrowserState, next: &BrowserState) {
         if !self.quitting.load(Ordering::Acquire) && note(&self.doc, prev, next) {
             self.schedule(Duration::from_millis(AFTER_EDIT_MS));
+        }
+    }
+
+    pub(crate) fn remember_aged_out(&self) {
+        let aged_out = self.host.state().closed.aged_out.clone();
+        if aged_out.is_empty() {
+            return;
+        }
+        let op: DocOp = Arc::new(move |doc: &mut SyncDoc| {
+            remember(doc, &aged_out);
+            true
+        });
+        if let Err(problem) = self.save_setting_alone(&op) {
+            log::warn!("[sync] older cleaned tabs will be saved with the next change: {problem}");
+            op(&mut self.doc.lock());
         }
     }
 }

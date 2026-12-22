@@ -523,6 +523,7 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
                 let next = update.state.tab_diff_snapshot();
                 let prev = std::mem::replace(&mut *previous.lock(), next);
                 engine.note_pin_choices(&prev, &update.state);
+                engine.note_cleaned_tabs(&prev, &update.state);
                 if !engine.enabled() {
                     return;
                 }
@@ -532,7 +533,6 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
                     engine.host().quitting(),
                 );
                 engine.record_open_tab_closes(&closes);
-                engine.note_cleaned_tabs(&prev, &update.state);
                 let edited = update.changes.topics.intersects(
                     Topics::BOOKMARKS | Topics::SETTINGS | Topics::PROFILES | Topics::GROUPS,
                 );

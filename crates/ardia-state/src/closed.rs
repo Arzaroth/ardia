@@ -7,6 +7,7 @@ use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 mod aged_out;
+pub use aged_out::CleanedUp;
 mod whole_closes;
 
 pub const MAX_CLOSED_TABS: usize = 50;
@@ -483,7 +484,7 @@ pub struct ClosedLists {
     pub deleted_groups: Vec<ClosedGroup>,
     pub cleaned_tabs: Vec<ClosedTab>,
     pub private_cleaned: indexmap::IndexMap<WindowId, Vec<ClosedTab>>,
-    pub aged_out: Vec<(ProfileId, String)>,
+    pub aged_out: Vec<CleanedUp>,
 }
 
 impl ClosedLists {

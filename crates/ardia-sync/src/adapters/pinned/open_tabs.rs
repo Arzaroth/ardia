@@ -321,7 +321,7 @@ fn switched_later(state: &ScopeState, on: bool, flag: Option<&str>) -> bool {
     })
 }
 
-pub fn cleaned_up_here(s: &BrowserState, profile: &ProfileId) -> HashSet<String> {
+fn cleaned_up_here(s: &BrowserState, profile: &ProfileId) -> HashSet<String> {
     s.closed
         .cleaned_tabs
         .iter()
@@ -463,7 +463,8 @@ pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState, n
                 return;
             }
             let closed: HashSet<String> = closes(cx, profile).into_iter().collect();
-            let missing = orphans(&s, profile, state, &closed);
+            let not_joined = &closed | &tab_lists::too_old_to_join(cx, profile, now);
+            let missing = orphans(&s, profile, state, &not_joined);
             if missing.is_empty() {
                 return;
             }
@@ -855,7 +856,9 @@ impl Adapter for OpenTabsAdapter {
                 let closed: HashSet<String> = closes(&self.cx, &self.profile).into_iter().collect();
                 if super::claims::joining(records.state()) {
                     let s = self.cx.host.state();
-                    let missing = orphans(&s, &self.profile, records.state(), &closed);
+                    let not_joined =
+                        &closed | &tab_lists::too_old_to_join(&self.cx, &self.profile, records.now);
+                    let missing = orphans(&s, &self.profile, records.state(), &not_joined);
                     if !missing.is_empty() {
                         adopt_matching_tabs(&self.cx, &self.profile, records.state(), &missing);
                     }
@@ -1260,25 +1263,9 @@ pub fn closed_open_tabs(
     out
 }
 
-pub(crate) fn newly_cleaned_up(
-    prev: &BrowserState,
-    next: &BrowserState,
-) -> HashSet<(ProfileId, String)> {
-    if Arc::ptr_eq(&prev.closed, &next.closed) {
-        return HashSet::new();
-    }
-    let before: HashSet<&str> = prev
-        .closed
-        .cleaned_tabs
-        .iter()
-        .map(|c| c.id.as_str())
-        .collect();
-    next.closed
-        .cleaned_tabs
-        .iter()
-        .filter(|c| !before.contains(c.id.as_str()))
-        .filter_map(|c| Some((c.tab.profile_id.clone(), c.sync_key()?)))
-        .collect()
+fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<(ProfileId, String)> {
+    let added = tab_lists::added(prev, next).into_iter();
+    added.map(|(profile, key, _)| (profile, key)).collect()
 }
 
 #[cfg(test)]

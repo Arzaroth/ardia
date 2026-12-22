@@ -17,7 +17,7 @@ use super::model::{
 };
 use super::writer::store_root;
 use super::{StoreHandle, SyncStore, shared};
-use crate::tab_lists::LISTS;
+use crate::tab_lists::{CLEANED, merge_cleaned};
 
 pub const LEGACY_DOC: &str = "sync.json";
 pub const LEGACY_STATE: &str = "sync-state.nns";
@@ -206,15 +206,19 @@ pub(crate) fn patch_value(
         if was == next {
             continue;
         }
+        if path.is_empty() && key == CLEANED {
+            raw.insert(key.clone(), merge_cleaned(raw.get(key), was, next));
+            continue;
+        }
         path.push(key.clone());
         let problem = |why| format!("sync.json {} {why}", path.join("."));
-        let remove_queue = path.len() == 1 && LISTS.contains(&key.as_str()) && next.is_none();
+        let remove_queue = path.len() == 1 && key == "tabCloses" && next.is_none();
         let empty_queue = Map::new();
         let updated_object = next
             .and_then(Value::as_object)
             .or_else(|| remove_queue.then_some(&empty_queue));
         if path.len() == 2
-            && LISTS.contains(&path[0].as_str())
+            && path[0] == "tabCloses"
             && was.is_none_or(Value::is_array)
             && next.is_none_or(Value::is_array)
         {

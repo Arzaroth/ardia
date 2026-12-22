@@ -551,28 +551,42 @@ It covers profiles that share another's data (tabs are each profile's own).
   with nothing gets a New Tab page instead of closing.
 - **Cleaned tabs.** Recently Cleaned forgets (it keeps 100 entries, or a whole larger sweep, for a week), so it can't be
   the memory of what was cleaned: each entry it dropped used to come back at the next sync (#14016). The keys are kept in
-  `tabsCleaned`, per local profile id, in this computer's own sync document, next to `tabCloses`
-  (`crates/ardia-sync/src/tab_lists.rs`). It is never shared, and no shared record or merge rule depends on it.
+  `tabsCleaned`, in this computer's own sync document, next to `tabCloses` (`crates/ardia-sync/src/tab_lists.rs`):
+  `{ "<local profile id>": { "<tab key>": <time of the clean-up in ms> } }`. It is never shared, and no shared record or
+  merge rule depends on it.
+  - **The key alone keeps a tab away.** Its time only decides joining: a tab opened here joins another computer's tab with
+    the same address, unless this computer cleaned that tab up more than 7 days ago. So a page opened and cleaned up every
+    day stays one tab on the other computers, and closing it by hand within the week closes it there too. After the week
+    each computer has its own tab. A time up to a day ahead counts as just now; one further ahead, or one that isn't a
+    number, counts as more than 7 days ago and still keeps the tab away.
   - **Added** by the store watcher at each clean-up, whatever the profile's switch says, since another computer can turn
-    the switch on; and at each sync from Recently Cleaned, with the entries that aged out while the session loaded
-    (`ClosedLists::aged_out`, never saved). A clean-up asks for a sync within 3 seconds, as closing by hand does.
-  - **Dropped** when the tab is open here again (at once on Undo), when its profile is gone, and when the tab was really
-    closed: its deletion is a day old and newer than an `otab:on` that says `on`. The day leaves room for an Undo of
-    Clear, or for a later write from a computer that still uses the tab: both bring the record back under the same key,
-    and a computer that synced in between would open the tab. A deletion from a clock ahead waits longer. Switching All Open Tabs off deletes every record too,
-    and those deletions must not count, or other computers' tabs would open here once it is back on. In doubt the key
-    stays. While the switch is off, keys that have no record are dropped once the profile's data has been read.
+    the switch on; and at each sync from Recently Cleaned, with the time the entry was cleaned. The later time wins. A
+    clean-up asks for a sync within 3 seconds, as closing by hand does. Entries that aged out while the session loaded
+    (`ClosedLists::aged_out`, never saved with the session) are saved to the sync document at launch, before the key is
+    read or the folder is looked for. If that save fails they stay in memory and go out with the next save.
+  - **Dropped** when the tab is open here again (at once on Undo, also while sync is off), when its profile is gone, and
+    when the tab was really closed: its deletion is a day old and newer than an `otab:on` that says `on`. The day leaves
+    room for an Undo of Clear, or for a later write from a computer that still uses the tab: both bring the record back
+    under the same key, and a computer that synced in between would open the tab. A deletion from a clock ahead waits
+    longer. Switching All Open Tabs off deletes every record too, and those deletions must not count, or other computers'
+    tabs would open here once it is back on. In doubt the key stays. While the switch is off, keys that have no record are
+    dropped once the profile's data has been read.
   - **Kept** through a running cycle, the move out of `sync.json`, and turning sync off and on. An emptied list stays in
     the document as an empty list; removing it would let a finishing cycle bring the older copy back.
+  - **Merged** key by key when two writers changed it (`merge_cleaned`): the later time wins, and a key one side dropped
+    goes unless the other side cleaned it again since. It can't fail, because a merge that fails keeps sync from opening;
+    anything unreadable is left out, or kept without a time.
   - **Not covered.** The tab stays open on the other computers, and a computer that joins later opens it. A tab can come
-    back once after a crash within seconds of a clean-up that also pushed it out of Recently Cleaned; if the version
-    before this list had already dropped it but not reopened it; if it was cleaned while all of sync was off and has left
-    Recently Cleaned; if the switch was off for more than 45 days; or if two computers switch All Open Tabs off and on
-    at the same moment. An older version that runs in between doesn't know the list and can open cleaned tabs again.
-    Another computer's own tab on the same page has its own key, so it still arrives. Opening a cleaned page again here
-    joins the other computer's tab, as for any record waiting with the same address (`adopted_tabs`), so closing it by
-    hand closes it there too (tested). With a single computer the list only grows, as the live records behind it already
-    did; nothing deletes either yet.
+    back once after a crash within seconds of a clean-up that also pushed it out of Recently Cleaned; after a crash while
+    sync is locked, since new entries are then saved only when Ardia quits normally; if the version before this list had
+    already dropped it but not reopened it; if it was cleaned while all of sync was off and has left Recently Cleaned; if
+    the sync store was deleted and sync set up again; if the switch was off for more than 45 days; or if two computers
+    switch All Open Tabs off and on at the same moment. An older version that runs in between doesn't know the list and can
+    open cleaned tabs again. Another computer's own tab on the same page has its own key, so it still arrives. A tab
+    someone moves to another profile on another computer opens here in that profile, since moving it counts as wanting it.
+    A tab another computer deletes and brings back more than a day later stays away here while Recently Cleaned still has
+    it. With a single computer the list only grows, as the live records behind it already did; nothing deletes either yet
+    ([#14105](https://github.com/ardia-browser/ardia/issues/14105)).
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
   sync with a window for the profile checks for live records that have no local tab and weren't closed here, and opens

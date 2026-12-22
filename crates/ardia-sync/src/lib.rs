@@ -721,6 +721,7 @@ impl SyncEngine {
             return;
         }
         if enabled && let Some(device) = device {
+            self.remember_aged_out();
             let unlocked = self.unlock(&device);
             self.inner.lock().writer.run_launch_effects();
             if unlocked {
@@ -2071,6 +2072,7 @@ impl SyncEngine {
             if let Some(head) = writer.head() {
                 commits::carry_between_setups(&head.doc, &mut fresh);
             }
+            tab_lists::carry(tab_lists::CLEANED, &doc.lock(), &mut fresh);
             writer.consent_from(ardia_telemetry::counts::consent_in_scope());
             let here = self.host.state();
             session_marks::mark_new_sync(&mut fresh, writer, here.sync_mark());
