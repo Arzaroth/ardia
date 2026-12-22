@@ -263,15 +263,25 @@ pub fn read_plan_reading(
             continue;
         }
         let tabs_key = key.as_ref().and_then(|k| k.as_ref().ok());
-        let mut read = read_chromium(plan, profile, cancel, tabs_key, asks);
+        let sidebar_only = family(plan) == Family::Arc && crate::import::only_in_sidebar(profile);
+        let mut read = if sidebar_only {
+            ReadProfile {
+                name: profile.name.clone(),
+                ..ReadProfile::default()
+            }
+        } else {
+            read_chromium(plan, profile, cancel, tabs_key, asks)
+        };
         if cancel.load(Ordering::Acquire) {
             break;
         }
         read.color = None;
-        if let Some(key) = &key {
+        if let Some(key) = &key
+            && !sidebar_only
+        {
             read_secrets(plan, profile, key, cancel, &mut read);
         }
-        if wants(plan, "autofill") && !cancel.load(Ordering::Acquire) {
+        if wants(plan, "autofill") && !sidebar_only && !cancel.load(Ordering::Acquire) {
             read_autofill(plan, Path::new(&profile.path), tabs_key, cancel, &mut read);
         }
         if index + 1 == plan.profiles.len() || cancel.load(Ordering::Acquire) {
@@ -288,14 +298,24 @@ pub fn read_plan_reading(
                         .cloned()
                         .collect()
                 })
-                .ok_or_else(|| "No Arc sidebar data".to_owned());
+                .ok_or_else(|| ARC_SIDEBAR_UNREAD.to_owned());
+            if all.is_err() {
+                read.notes.push(ARC_SIDEBAR_UNREAD.to_owned());
+            }
             read.spaces = Some(all.map(|all| spaces_wanted(plan, all)));
         }
         if family(plan) == Family::Arc && wants(plan, "favorites") {
-            read.favorites = Some(Ok(arc
-                .as_ref()
-                .and_then(|sidebar| sidebar.favorites.get(&profile.id).cloned())
-                .unwrap_or_default()));
+            read.favorites = Some(
+                arc.as_ref()
+                    .map(|sidebar| {
+                        sidebar
+                            .favorites
+                            .get(&profile.id)
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                    .ok_or_else(|| ARC_SIDEBAR_UNREAD.to_owned()),
+            );
         }
         if family(plan) == Family::Arc && index == 0 {
             read_arc_extras(plan, home, arc.as_ref(), &mut read);

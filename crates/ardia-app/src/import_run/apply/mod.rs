@@ -71,6 +71,7 @@ impl AppCoordinator {
             .target
             .clone()
             .unwrap_or_else(|| self.store.snapshot().last_active_profile());
+        self.bridge.lock().import_tabs_lost = 0;
         let mut batch = ImportBatch::default();
         let mut engines: Vec<(bool, Option<ImportedSearchEngine>)> = Vec::new();
         let mut destinations = 0usize;
@@ -423,6 +424,24 @@ impl AppCoordinator {
             );
             ardia_telemetry::counts::add("import_arc_glyph_icons", arc_glyphs as u64);
             ardia_telemetry::counts::add("import_arc_cached_icons", arc_cached as u64);
+        }
+        let lost = std::mem::take(&mut self.bridge.lock().import_tabs_lost);
+        if lost > 0 {
+            let kind = if wants(&plan, "tabs") {
+                "tabs"
+            } else {
+                "favorites"
+            };
+            let problem = format!("{} couldn't be added.", plural(lost, "tab"));
+            notes.push(format!(
+                "{problem} Import again to add what's missing: tabs you already have are skipped."
+            ));
+            batch
+                .tallies
+                .entry(kind)
+                .or_default()
+                .problems
+                .push(problem);
         }
         let mut seen_notes = HashSet::new();
         notes.retain(|n| seen_notes.insert(n.clone()));

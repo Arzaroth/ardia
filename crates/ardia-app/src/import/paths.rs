@@ -169,13 +169,13 @@ pub(super) fn windows_package_folder(
         })
         .collect();
     folders.sort();
-    folders
-        .into_iter()
-        .find(|(folder, package)| {
-            let user_data = folder.join("User Data");
-            user_data.is_dir() && resolves_inside(&user_data, package)
-        })
-        .map(|(folder, _)| folder)
+    let holding = |name: &str| {
+        folders
+            .iter()
+            .find(|(folder, package)| resolves_inside(&folder.join(name), package))
+            .map(|(folder, _)| folder.clone())
+    };
+    holding("User Data").or_else(|| holding(crate::import_readers::arc_sidebar::SIDEBAR_FILE))
 }
 
 fn resolves_inside(path: &Path, real_root: &Path) -> bool {
