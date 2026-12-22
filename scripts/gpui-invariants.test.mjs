@@ -6170,7 +6170,7 @@ function checkSparkleLoadsOffMain(source) {
   assert.match(functionBody(schedule, "deferred_start"), /prepare_then\(\s*prepare,\s*on_worker,/, "the preparation gets a worker");
   assert.match(functionBody(schedule, "on_worker"), /^\{\s*crate::counted::thread_under\([^;]*, job\)\s*\}$/, "at normal priority, since the main thread can end up waiting for it");
   const start = functionBody(shared, "start_for");
-  assert.ok(start.indexOf("platform::after_launch(") < start.indexOf("schedule_deferred_start("));
+  assert.match(start, /platform::after_launch\([\s\S]*schedule_deferred_start\(/, "the preparation is set before the start is scheduled");
   assert.doesNotMatch(start, /(?<![.\w])with\(|backend_available|Sparkle::/, "launch itself never reaches the framework");
 }
 
@@ -6180,6 +6180,7 @@ test("the start after launch loads Sparkle on a worker, never on the main thread
     ["macos", "super::prepare_start_with(Sparkle::available);", ""],
     ["mod", "deferred_start(generation, isolated, background);", "deferred_start_if(generation, isolated, background, retries_stopped());"],
     ["mod", "schedule_deferred_start(scratch, background);", "with(scratch, background, |_| ());"],
+    ["mod", "platform::after_launch(coordinator);", ""],
     ["schedule", "crate::counted::thread_under(", "crate::counted::utility_under("],
     ["schedule", "        on_worker,\n", "        |job| Ok(job()),\n"],
   ]) {
