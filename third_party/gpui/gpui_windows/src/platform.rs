@@ -41,6 +41,7 @@ use windows::{
     core::*,
 };
 
+use crate::fast::early_devices::{Early, take_or_make};
 use crate::*;
 use gpui::*;
 
@@ -83,6 +84,7 @@ pub struct WindowsPlatform {
     initial_windowing: RefCell<Option<WindowingRequest>>,
     /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
     vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
+    early_devices: RefCell<Option<Early<DirectXDevices>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     /// Created with `headless()`: never windowed, and without a real text system.
     headless: bool,
@@ -245,7 +247,9 @@ impl WindowsPlatform {
                 "this thread already runs an attached GPUI platform"
             ));
         }
+        let early_devices = Early::start(DirectXDevices::new);
         let platform = Self::new(false)?;
+        *platform.early_devices.borrow_mut() = early_devices;
         *platform.inner.host_quit.borrow_mut() = Some(Rc::new(request_host_quit));
         ATTACHED_PLATFORM.with(|attached| *attached.borrow_mut() = Rc::downgrade(&platform.inner));
         Ok(platform)
@@ -336,6 +340,7 @@ impl WindowsPlatform {
             raw_window_handles,
             initial_windowing: RefCell::new(None),
             vsync_stop: RefCell::new(None),
+            early_devices: RefCell::new(None),
             headless,
             icon,
             background_executor,
@@ -455,25 +460,37 @@ impl WindowsPlatform {
     /// Panics if DirectX can't be initialized, since the app can't start. Starts headless if this
     /// process can't show windows, for example when started over SSH.
     fn connect_initially(&self) {
+        if self.starts_windowed() {
+            self.attach_gpu()
+                .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
+        }
+        self.early_devices.borrow_mut().take();
+    }
+
+    fn starts_windowed(&self) -> bool {
         let request = self
             .initial_windowing
             .borrow_mut()
             .take()
             .unwrap_or_else(|| WindowingRequest::Windowed(GraphicalEnvironment::detect()));
         let WindowingRequest::Windowed(environment) = request else {
-            return;
+            return false;
         };
         if let Err(error) = check_can_show_windows(&environment) {
             log::info!("starting headless: {error:#}");
-            return;
+            return false;
         }
-        self.attach_gpu()
-            .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
+        true
     }
 
     /// Creates the DirectX devices that windows draw with, and starts vsync.
     fn attach_gpu(&self) -> Result<()> {
-        let devices = DirectXDevices::new().context("Creating DirectX devices")?;
+        let devices = take_or_make(
+            self.early_devices.borrow_mut().take(),
+            |devices: &DirectXDevices| !check_device_lost(&devices.device),
+            DirectXDevices::new,
+        )
+        .context("Creating DirectX devices")?;
         *self.inner.state.directx_devices.borrow_mut() = Some(devices);
         self.begin_vsync_thread();
         Ok(())
@@ -2343,28 +2360,26 @@ mod tests {
 
     use crate::clipboard::read_raw_clipboard_text;
     use crate::{read_from_clipboard, write_to_clipboard};
-    use gpui::ClipboardItem;
+    use gpui::{ClipboardItem, Platform, WindowingRequest};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::Security::Credentials::{
         CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
         CredWriteW,
     };
-    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
+    use windows::core::{PCWSTR, PWSTR, w};
 
-    use super::{encode_restart_arguments, username_and_password};
+    use super::{
+        Early, WindowsPlatform, check_device_lost, encode_restart_arguments, take_or_make,
+        username_and_password,
+    };
 
-    #[test]
-    fn vsync_dispatch_accepts_a_window_closed_after_taking_its_request() {
-        use crate::fast::frame_schedule::{FrameRequest, take_request};
-        use windows::{
-            Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow},
-            core::w,
-        };
-
-        let hwnd = unsafe {
+    fn hidden_window() -> HWND {
+        unsafe {
             CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
-                w!("gpui_vsync_close"),
+                w!("gpui_hidden_window"),
                 Default::default(),
                 0,
                 0,
@@ -2376,7 +2391,37 @@ mod tests {
                 None,
             )
             .unwrap()
-        };
+        }
+    }
+
+    #[test]
+    fn a_window_gets_the_device_its_platform_started_early() {
+        let platform = WindowsPlatform::new_attached(|| {}).unwrap();
+        let early = platform.early_devices.borrow_mut().take();
+        let started = take_or_make(early, |_| true, || panic!("made twice")).unwrap();
+        let handed_over = started.clone();
+        *platform.early_devices.borrow_mut() = Early::start(move || Ok(handed_over));
+        platform.attach_gpu().unwrap();
+        let drawn_with = platform.generate_creation_info().directx_devices.device;
+        assert_eq!(drawn_with, started.device);
+        assert!(!check_device_lost(&drawn_with));
+    }
+
+    #[test]
+    fn a_platform_that_starts_headless_lets_go_of_its_early_device() {
+        let platform = WindowsPlatform::new_attached(|| {}).unwrap();
+        assert!(platform.early_devices.borrow().is_some());
+        platform.set_initial_windowing(WindowingRequest::Headless);
+        platform.connect_initially();
+        assert!(platform.early_devices.borrow().is_none());
+        assert!(!platform.is_windowed());
+    }
+
+    #[test]
+    fn vsync_dispatch_accepts_a_window_closed_after_taking_its_request() {
+        use crate::fast::frame_schedule::{FrameRequest, take_request};
+
+        let hwnd = hidden_window();
         let request = FrameRequest::new(Default::default());
         request.request();
         assert!(take_request(hwnd, &request));
