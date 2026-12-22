@@ -178,7 +178,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     ("shared_folders/bindings.rs start thread", "per-event"),
     ("shell/effects.rs apply executor", "token-captured"),
-    ("shell/effects.rs apply executor", "token-captured"),
+    ("shell/effects.rs ask_confirm executor", "token-captured"),
     (
         "shell/downloads.rs ask_about_downloads executor",
         "token-captured",
@@ -387,6 +387,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("strip_follow.rs inserted", "data"),
     ("sync_engine/host.rs sender", "data"),
     ("webkit/autofill.rs queue", "no-telemetry"),
+    ("webkit/notification_hub.rs held", "data"),
     ("webkit/page/macos/mod.rs CLOSED_HELD", "data"),
     ("webkit/page_safety.rs waiting", "no-telemetry"),
     ("webkit/services/mod.rs order", "data"),
