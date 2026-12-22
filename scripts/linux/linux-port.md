@@ -2501,7 +2501,7 @@ It works as on the Mac ([cli.md](../../spec/cli.md), [automation.md](../../spec/
   Native crash reports come from Chromium's own crash handler (Crash reports, below); with an engine that doesn't
   list its dumps `ArdiaApp.crashReports` answers an empty list, and "crash reports" there means page-process exits
   and JavaScript errors. The group has no crash-report control of its own to hide.
-- **Crash reports.** `chrome_crashpad_handler` runs beside every Ardia process and writes a minidump for each crash of
+- **Crash reports.** The GPUI app writes its dumps to `<profile>/Ardia Crash Reports`: `ardia-launch` always sets `BREAKPAD_DUMP_LOCATION` to it, over any inherited value, and the app (`crates/ardia-telemetry/src/native_crash/dump_folder.rs`) reads that folder only when both agree. The launcher picks that profile by the app's own rule (`app_crash_folder`, checked against the app in `crates/ardia-app/src/hosted_desktop/linux.rs`), not by the engine's `--user-data-dir`; a headless or web UI launch, or one that names two data folders, writes to `Crash Reports`, which the app never reads. The binary started without the launcher writes to the shared default folder below, also never read, unless it inherits a `BREAKPAD_DUMP_LOCATION`. The calls, folders and `.ts` files below served the retired web UI. `chrome_crashpad_handler` runs beside every Ardia process and writes a minidump for each crash of
   the browser, page, GPU and helper processes into `~/.config/ardia/Crash Reports` (`pending/<uuid>.dmp`), or `<user
   data dir>/Crash Reports` for an instance started with `--user-data-dir` (`ardia-launch` sets
   `BREAKPAD_DUMP_LOCATION`, which Chromium reads before it starts the handler, so a test instance never leaves its
@@ -3226,11 +3226,6 @@ These were open at the time of the PR.
     modification date), and the downloads list keeps the entry;
   - the `extensions.installFailed` event. The Mac sends it when a `.crx` dropped on the window fails to install
     (`ArdiaHostEngineDelegate.mm`); Linux has no dropped-`.crx` install to fail, so it needs that install path first;
-  - performance recording (`engine.beginTracing`, `endTracing`, `isTracing`). It isn't a shared service: the Mac's is
-    Objective-C in its own layer (`engine/ardiacore/src/ardia/core/ardiacore_engine_tracing.mm`, about 150 lines over
-    `content::TracingController`, which Linux has too). Its only caller is the problem report sheet's slow-page
-    recording, which Linux never opens (see Report a Problem), so a port would advertise a call nothing uses. Port it
-    with the report sheet.
 - **Profiles.** Deleting the data of an engine profile that was loaded in this run waits for the next launch
   (Profiles and private windows › Deleting a profile's data). In a window that shows several engine profiles:
   - a page's own fullscreen in a companion's tab makes only its viewport fullscreen, not the window;

@@ -45,6 +45,9 @@ mod hidden_windows;
 mod host_info;
 #[path = "desktop_ops.rs"]
 mod ops;
+mod page_chrome;
+#[path = "desktop_peek.rs"]
+mod peek;
 #[path = "desktop_window_flags.rs"]
 mod window_flags;
 
@@ -898,6 +901,7 @@ impl DesktopState {
                     profile: Some(profile),
                     zoom_factor: 1.0,
                     pinch_scale: 1.0,
+                    fullscreen: Some(false),
                     ..TabInfo::default()
                 },
                 phase: Phase::Opening {
@@ -1263,14 +1267,14 @@ impl DesktopShared {
         }
         match decode_bridge_value(&Value::Object(event)) {
             Some(mut decoded) => {
-                self.remember_prompt(&mut decoded);
+                self.remember(&mut decoded);
                 self.bus.publish(decoded);
             }
             None => self.reject("a bridge event its decoder refused"),
         }
     }
 
-    fn remember_prompt(&self, event: &mut EngineEvent) {
+    fn remember(&self, event: &mut EngineEvent) {
         let mut state = self.state.lock();
         match event {
             EngineEvent::PasswordPrompt { tab, prompt, .. } => {
@@ -1284,6 +1288,7 @@ impl DesktopShared {
                         matches!(prompt.state.as_str(), "save" | "update").then(|| prompt.clone());
                 }
             }
+            EngineEvent::DevToolsChanged { tab, open, .. } => state.note_dev_tools(*tab, *open),
             EngineEvent::AutofillPrompt { tab, prompt, .. } => {
                 if let Some(entry) = state.tabs.get_mut(tab) {
                     if !prompt.closed {
@@ -1458,6 +1463,9 @@ impl DesktopShared {
                         None => origin.is_some() && origin != entry.info.committed_origin,
                     };
                     if documents.is_some() || !committed.is_empty() {
+                        if origin != entry.info.committed_origin {
+                            entry.info.favicon_url = None;
+                        }
                         entry.info.committed_origin = origin.clone();
                         entry.info.document_origin = origin;
                     }
@@ -1506,10 +1514,7 @@ impl DesktopShared {
                         progress: entry.info.progress,
                     });
                 }
-                "favicon" => events.push(EngineEvent::FaviconChanged {
-                    tab,
-                    url: Some(text("url")).filter(|u| !u.is_empty()),
-                }),
+                "favicon" => events.push(entry.favicon_changed(tab, text("url"))),
                 "status" => events.push(EngineEvent::StatusText {
                     tab,
                     text: text("text"),
@@ -1549,11 +1554,13 @@ impl DesktopShared {
                     description: text("text"),
                 }),
                 "fullscreen" => {
+                    let fullscreen = flag("fullscreen");
+                    entry.info.fullscreen = Some(fullscreen);
                     if let Some(window) = window {
                         events.push(EngineEvent::FullscreenChanged {
                             window,
                             tab,
-                            fullscreen: flag("fullscreen"),
+                            fullscreen,
                         });
                     }
                 }
@@ -1907,6 +1914,11 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .and_then(Value::as_str)
             .filter(|dir| !dir.is_empty())
             .map(str::to_owned)
+    }
+
+    pub fn host_keeps_crashes_in_profile(&self) -> bool {
+        self.host_info()
+            .is_ok_and(|info| info.get("crashesStayInProfile") == Some(&Value::Bool(true)))
     }
 
     pub fn stop(&self) {
@@ -2791,14 +2803,12 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         }
     }
 
+    fn set_pages_peeking_other_sites(&self, pages: &[EngineTabId]) -> EngineResult<()> {
+        self.send_pages_peeking_other_sites(pages)
+    }
+
     fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
-        if self.backend() != EngineBackend::Windows {
-            self.shared.note_unsupported_op();
-            return Err(EngineError::Unsupported("set the link peek keys"));
-        }
-        self.require_host("set the link peek keys")?;
-        self.sync("peek.config", json!({ "peek": peek, "split": split }), 0)
-            .map(|_| ())
+        self.send_link_keys(peek, split)
     }
 
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {
@@ -3875,6 +3885,31 @@ mod tests {
             before,
             "Linux takes no peek.config"
         );
+    }
+
+    #[test]
+    fn the_windows_host_learns_which_pages_peek_other_sites_by_their_keys() {
+        let (engine, host, window, profile) = desktop();
+        let pinned = open(&engine, window, profile, true);
+        let key = key_of(&engine, pinned);
+        let gone = EngineTabId::from_raw(9_999).expect("an id no tab has");
+        engine
+            .set_pages_peeking_other_sites(&[pinned, gone])
+            .unwrap();
+        let (verb, args, native) = host.calls.lock().last().cloned().unwrap();
+        assert_eq!(verb, "peek.config");
+        assert_eq!(args, json!({ "otherSitePages": [key] }));
+        assert_eq!(native, 0);
+        engine.set_pages_peeking_other_sites(&[]).unwrap();
+        let (_, args, _) = host.calls.lock().last().cloned().unwrap();
+        assert_eq!(args, json!({ "otherSitePages": [] }));
+        *host.linux.lock() = true;
+        let before = host.calls.lock().len();
+        assert!(matches!(
+            engine.set_pages_peeking_other_sites(&[pinned]),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(host.calls.lock().len(), before);
     }
 
     #[test]
@@ -6045,6 +6080,48 @@ mod tests {
                 "{reply} is refused"
             );
         }
+    }
+
+    #[test]
+    fn tab_info_keeps_the_icon_devtools_and_full_screen_the_host_last_reported() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let report = |name: &str, data: Value| {
+            send(
+                &host,
+                "tab",
+                json!({ "key": key, "name": name, "data": data }),
+            );
+        };
+        let devtools = |open: bool| {
+            send(
+                &host,
+                "bridge",
+                json!({ "event": "devToolsChanged", "key": key, "open": open }),
+            );
+        };
+        let shown = || {
+            let info = engine.tab_info(tab).unwrap();
+            (info.favicon_url, info.has_dev_tools, info.fullscreen)
+        };
+        assert_eq!(shown(), (None, false, Some(false)));
+        let icon = "https://a.example/icon.svg".to_owned();
+        let page = |site: &str, count: u32| {
+            json!({ "url": format!("https://{site}/"), "committedUrl": format!("https://{site}/"),
+                    "committedOrigin": format!("https://{site}"), "documentCount": count })
+        };
+        report("navigation", page("a.example", 1));
+        report("favicon", json!({ "url": icon }));
+        report("fullscreen", json!({ "fullscreen": true }));
+        devtools(true);
+        assert_eq!(shown(), (Some(icon.clone()), true, Some(true)));
+        report("navigation", page("a.example", 2));
+        assert_eq!(shown().0, Some(icon), "a page of the same site keeps it");
+        report("fullscreen", json!({ "fullscreen": false }));
+        devtools(false);
+        report("navigation", page("b.example", 3));
+        assert_eq!(shown(), (None, false, Some(false)));
     }
 
     #[test]
