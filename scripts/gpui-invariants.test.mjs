@@ -137,6 +137,38 @@ test("app tests never sync to an invented absolute folder, since the Linux watch
   assert.deepEqual(tests.filter((path) => invented.test(read(path))), []);
 });
 
+test("every way input reaches a GPUI window runs the frame-stall recovery once it has been dispatched", () => {
+  const gpui = "third_party/gpui/gpui/src";
+  const callers = new Set();
+  for (const path of rust(gpui)) {
+    for (const { name, body } of rustFns(production(read(path)))) {
+      if (/\.dispatch_scoped_event\s*\(/.test(body)) callers.add(name);
+    }
+  }
+  assert.deepEqual(
+    [...callers].sort(),
+    ["dispatch_event", "dispatch_with_control_clicks"],
+    "input dispatched any other way skips recover_stalled_frames; route it through Window::dispatch_event or dispatch_platform_event",
+  );
+  const body = (path, name) => rustFns(production(read(path))).find((fn) => fn.name === name)?.body ?? "";
+  for (const [path, name] of [[`${gpui}/window.rs`, "dispatch_event"], [`${gpui}/window/control_click.rs`, "dispatch_platform_event"]]) {
+    assert.match(body(path, name), /\.dispatch_(?:scoped_event|with_control_clicks)\s*\([\s\S]*\brecover_stalled_frames\s*\(/, `${path}::${name}`);
+  }
+  for (const path of [`${gpui}/fast/misc/reentrant_window.rs`]) {
+    const code = production(read(path));
+    assert.doesNotMatch(code, /\.dispatch_scoped_event\s*\(/, path);
+    assert.match(code, /\.dispatch_platform_event\s*\(/, `${path}: platform input reaches the window through dispatch_platform_event`);
+  }
+  const platform = production(read(`${gpui}/platform.rs`));
+  const handler = platform.slice(platform.indexOf("impl PlatformInputHandler {"));
+  const methods = rustFns(handler.slice(0, handler.indexOf("\n}\n")));
+  for (const name of ["replace_text_in_range", "replace_and_mark_text_in_range", "unmark_text", "paste"]) {
+    const method = methods.find((fn) => fn.name === name);
+    assert.ok(method, `PlatformInputHandler::${name}`);
+    assert.match(method.body, /\brecover_stalled_frames\s*\(/, `input method text through PlatformInputHandler::${name} must reach the frame-stall recovery`);
+  }
+});
+
 test("sliding snapshots key PiP badges by tab instead of disabling reuse globally", () => {
   for (const path of rust("crates")) {
     const text = read(path);

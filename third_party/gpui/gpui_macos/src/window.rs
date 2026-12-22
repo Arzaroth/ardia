@@ -91,6 +91,7 @@ pub(crate) mod hosted;
 pub(crate) mod key_appearance;
 pub(crate) mod layout_writes;
 use layout_writes::Writer;
+mod debug_stall;
 #[cfg(test)]
 mod frame_liveness;
 pub mod glass_controls;
@@ -850,6 +851,7 @@ pub(crate) struct MacWindowState {
     link_frames_deferred_for_groups: u64,
     stall_recoveries: u64,
     stalled_with: gpui::StallFlags,
+    debug_stall: debug_stall::DebugStall,
     deferred_presents:
         deferred_presents::DeferredPresents<renderer::DeferredPresent, native_views::Layout>,
     deferred_present_delivery: Option<deferred_presents::DeferredPresentDelivery>,
@@ -2040,6 +2042,7 @@ impl MacWindow {
                 link_frames_deferred_for_groups: 0,
                 stall_recoveries: 0,
                 stalled_with: gpui::StallFlags::default(),
+                debug_stall: debug_stall::DebugStall::from_env(),
                 deferred_presents: Default::default(),
                 deferred_present_delivery: None,
                 cached_view_frame: Cell::new(None),
@@ -2274,6 +2277,11 @@ impl MacWindow {
         if this.keeps_drawables_parked() {
             this.unpresented_frames = 0;
             self.place_native_views_unseen(this, scene);
+            return false;
+        }
+        if this.debug_stall.refuses_present() {
+            this.frame_drawable_discarded |= this.in_frame_callback;
+            this.unpresented_frames = this.unpresented_frames.saturating_add(1);
             return false;
         }
         let groups = scene.composited_groups();
@@ -2540,6 +2548,7 @@ impl MacWindow {
             }
         };
         if drew {
+            this.debug_stall.presented();
             this.commit_frame_drew |= this.in_commit_frame;
             this.pending_drawable_size = None;
             crate::fast::anchored_popup::drawn(&this);
@@ -3679,6 +3688,7 @@ impl PlatformWindow for MacWindow {
         }
         lock.stalled_with = renderer_health::stall_flags(&lock);
         lock.stall_recoveries += 1;
+        lock.debug_stall.recovered();
         lock.exit_gesture_mode();
         lock.deferred_presents.invalidate_geometry();
         lock.renderer.release_chrome_surfaces();

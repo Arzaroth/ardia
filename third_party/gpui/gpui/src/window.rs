@@ -10427,7 +10427,7 @@ impl Window {
         (self.invalidator.is_dirty() || self.owes_present).then_some(self.presents_submitted)
     }
 
-    fn recover_stalled_frames(&mut self, cx: &App) {
+    pub(crate) fn recover_stalled_frames(&mut self, cx: &App) {
         let owed = self.owed_present();
         let now = cx.background_executor().now();
         let threshold = crate::fast::misc::frame_stall::threshold(self.refresh_interval(cx));
@@ -13997,41 +13997,134 @@ mod tests {
         (window.into(), platform_window)
     }
 
-    fn type_for(cx: &mut TestAppContext, window: AnyWindowHandle, keys: u32) {
+    struct TextTarget;
+
+    impl crate::InputHandler for TextTarget {
+        fn selected_text_range(
+            &mut self,
+            _: bool,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<crate::UTF16Selection> {
+            None
+        }
+
+        fn marked_text_range(
+            &mut self,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<std::ops::Range<usize>> {
+            None
+        }
+
+        fn text_for_range(
+            &mut self,
+            _: std::ops::Range<usize>,
+            _: &mut Option<std::ops::Range<usize>>,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<String> {
+            None
+        }
+
+        fn replace_text_in_range(
+            &mut self,
+            _: Option<std::ops::Range<usize>>,
+            _: &str,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) {
+        }
+
+        fn replace_and_mark_text_in_range(
+            &mut self,
+            _: Option<std::ops::Range<usize>>,
+            _: &str,
+            _: Option<std::ops::Range<usize>>,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) {
+        }
+
+        fn unmark_text(&mut self, _: &mut Window, _: &mut crate::App) {}
+
+        fn bounds_for_range(
+            &mut self,
+            _: std::ops::Range<usize>,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<Bounds<Pixels>> {
+            None
+        }
+
+        fn character_index_for_point(
+            &mut self,
+            _: Point<Pixels>,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<usize> {
+            None
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Typing {
+        PlatformKeys,
+        InputMethodText,
+    }
+
+    fn type_for(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        platform_window: &mut crate::platform::TestWindow,
+        typing: Typing,
+        keys: u32,
+    ) {
+        let mut text = match typing {
+            Typing::PlatformKeys => None,
+            Typing::InputMethodText => Some(
+                cx.update_window(window, |_, window, cx| {
+                    crate::PlatformInputHandler::new(window.to_async(cx), Box::new(TextTarget))
+                })
+                .expect("an input handler"),
+            ),
+        };
         for _ in 0..keys {
             cx.executor().advance_clock(Duration::from_millis(16));
-            cx.update_window(window, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::KeyDown(KeyDownEvent {
-                        keystroke: Keystroke::parse("a").expect("a keystroke"),
-                        is_held: false,
-                        prefer_character_input: false,
-                    }),
-                    cx,
-                );
-            })
-            .expect("dispatch a key");
+            match &mut text {
+                Some(handler) => handler.replace_text_in_range(None, "a"),
+                None => {
+                    platform_window
+                        .simulate_dispatch(PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: Keystroke::parse("a").expect("a keystroke"),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }))
+                        .expect("the window takes input");
+                }
+            }
         }
     }
 
     fn recovers_once_then_presents(
         cx: &mut TestAppContext,
         window: AnyWindowHandle,
-        platform_window: &crate::platform::TestWindow,
+        platform_window: &mut crate::platform::TestWindow,
+        typing: Typing,
     ) {
-        type_for(cx, window, 10);
+        type_for(cx, window, platform_window, typing, 10);
         assert_eq!(
             platform_window.frame_source_recoveries(),
             0,
             "input inside the threshold doesn't restart the frame source"
         );
-        type_for(cx, window, 8);
+        type_for(cx, window, platform_window, typing, 8);
         assert_eq!(
             platform_window.frame_source_recoveries(),
             1,
             "a window owing a present for the threshold while input arrives restarts its frame source"
         );
-        type_for(cx, window, 60);
+        type_for(cx, window, platform_window, typing, 60);
         assert_eq!(
             platform_window.frame_source_recoveries(),
             1,
@@ -14050,7 +14143,7 @@ mod tests {
             platform_window.take_presents() > 0,
             "the window presents again"
         );
-        type_for(cx, window, 60);
+        type_for(cx, window, platform_window, typing, 60);
         assert_eq!(
             platform_window.frame_source_recoveries(),
             1,
@@ -14058,11 +14151,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn a_window_whose_frame_requests_are_swallowed_recovers_once_input_keeps_arriving(
-        cx: &mut TestAppContext,
-    ) {
-        let (window, platform_window) = stall_test_window(cx);
+    fn swallowed_requests_recover(cx: &mut TestAppContext, typing: Typing) {
+        let (window, mut platform_window) = stall_test_window(cx);
         platform_window.swallow_frame_requests();
         cx.update_window(window, |_, window, _| window.refresh())
             .expect("dirty the window");
@@ -14070,14 +14160,11 @@ mod tests {
             !platform_window.frame_scheduled(),
             "the platform swallowed the request"
         );
-        recovers_once_then_presents(cx, window, &platform_window);
+        recovers_once_then_presents(cx, window, &mut platform_window, typing);
     }
 
-    #[gpui::test]
-    fn a_window_whose_presents_were_given_up_recovers_once_input_keeps_arriving(
-        cx: &mut TestAppContext,
-    ) {
-        let (window, platform_window) = stall_test_window(cx);
+    fn given_up_presents_recover(cx: &mut TestAppContext, typing: Typing) {
+        let (window, mut platform_window) = stall_test_window(cx);
         platform_window.set_skips_draws(true);
         cx.update_window(window, |_, window, _| window.refresh())
             .expect("dirty the window");
@@ -14095,17 +14182,52 @@ mod tests {
             0,
             "nothing reached the screen"
         );
-        recovers_once_then_presents(cx, window, &platform_window);
+        recovers_once_then_presents(cx, window, &mut platform_window, typing);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_frame_requests_are_swallowed_recovers_once_platform_keys_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        swallowed_requests_recover(cx, Typing::PlatformKeys);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_frame_requests_are_swallowed_recovers_once_input_method_text_keeps_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        swallowed_requests_recover(cx, Typing::InputMethodText);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_presents_were_given_up_recovers_once_platform_keys_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        given_up_presents_recover(cx, Typing::PlatformKeys);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_presents_were_given_up_recovers_once_input_method_text_keeps_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        given_up_presents_recover(cx, Typing::InputMethodText);
     }
 
     #[gpui::test]
     fn a_hidden_window_never_restarts_its_frame_source(cx: &mut TestAppContext) {
-        let (window, platform_window) = stall_test_window(cx);
+        let (window, mut platform_window) = stall_test_window(cx);
         platform_window.simulate_visibility_change(crate::WindowVisibility::Hidden);
         platform_window.swallow_frame_requests();
         cx.update_window(window, |_, window, _| window.refresh())
             .expect("dirty the window");
-        type_for(cx, window, 120);
+        type_for(cx, window, &mut platform_window, Typing::PlatformKeys, 120);
+        type_for(
+            cx,
+            window,
+            &mut platform_window,
+            Typing::InputMethodText,
+            120,
+        );
         assert_eq!(platform_window.frame_source_recoveries(), 0);
     }
 

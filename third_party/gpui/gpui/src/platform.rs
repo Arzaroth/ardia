@@ -2610,6 +2610,7 @@ impl PlatformInputHandler {
             .update(|window, cx| {
                 self.handler
                     .replace_text_in_range(replacement_range, text, window, cx);
+                window.recover_stalled_frames(cx);
             })
             .ok();
     }
@@ -2628,7 +2629,8 @@ impl PlatformInputHandler {
                     new_selected_range,
                     window,
                     cx,
-                )
+                );
+                window.recover_stalled_frames(cx);
             })
             .ok();
     }
@@ -2636,13 +2638,19 @@ impl PlatformInputHandler {
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn unmark_text(&mut self) {
         self.cx
-            .update(|window, cx| self.handler.unmark_text(window, cx))
+            .update(|window, cx| {
+                self.handler.unmark_text(window, cx);
+                window.recover_stalled_frames(cx);
+            })
             .ok();
     }
 
     pub fn paste(&mut self, item: ClipboardItem) {
         self.cx
-            .update(|window, cx| self.handler.paste(item, window, cx))
+            .update(|window, cx| {
+                self.handler.paste(item, window, cx);
+                window.recover_stalled_frames(cx);
+            })
             .ok();
     }
 
